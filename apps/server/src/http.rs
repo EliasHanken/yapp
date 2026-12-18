@@ -409,6 +409,7 @@ pub async fn join_workspace(
     )
     .await?;
     state.access_changed(&[session.user.id]).await;
+    crate::peace::suggest_after_join(&state, joined.workspace).await;
     Ok(Json(JoinWorkspaceResponse {
         workspace_id: joined.workspace,
         landing_channel_id: joined.landing.filter(|_| features.onboarding),
@@ -573,7 +574,9 @@ pub async fn list_workspaces(
     features: ClientFeatures,
 ) -> Result<Json<ListWorkspacesResponse>, AppError> {
     let sign_up = state.config.workspace_sign_up && features.onboarding;
-    let workspaces = messaging::list_workspaces(&state.pool, session.user.id, sign_up).await?;
+    let workspaces =
+        messaging::list_workspaces(&state.pool, session.user.id, sign_up, features.moderation)
+            .await?;
     let direct = direct::list(&state.pool, session.user.id).await?;
     Ok(Json(ListWorkspacesResponse { workspaces, direct }))
 }
@@ -668,7 +671,7 @@ pub async fn create_workspace(
     let id = workspaces::create_workspace(&state.pool, me, &name).await?;
     state.access_changed(&[me]).await;
     // A new workspace may make no sign-up links until an instance admin allows it.
-    let workspace = messaging::list_workspaces(&state.pool, me, false)
+    let workspace = messaging::list_workspaces(&state.pool, me, false, false)
         .await?
         .into_iter()
         .find(|w| w.id == id)

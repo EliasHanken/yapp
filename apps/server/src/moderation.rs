@@ -44,6 +44,11 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::AppKilled => "app_killed",
         AuditAction::AppUnkilled => "app_unkilled",
         AuditAction::ReportResolved => "report_resolved",
+        AuditAction::TimedOut => "timed_out",
+        AuditAction::TimeoutLifted => "timeout_lifted",
+        AuditAction::SlowModeChanged => "slow_mode_changed",
+        AuditAction::LockdownStarted => "lockdown_started",
+        AuditAction::LockdownLifted => "lockdown_lifted",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -268,6 +273,7 @@ pub(crate) async fn ban_in(
     if !actor_role.may_on(Power::BanMember, target_role) {
         return Err(AppError::Forbidden);
     }
+    ensure_not_timed_out(&mut *tx, actor, workspace).await?;
     // Only people the moderator could know exist (a ban mustn't tell whether an id is
     // taken): someone they share a space with, or who has written here before.
     if !profiles::can_see(&mut *tx, actor, target).await?
@@ -310,7 +316,7 @@ pub async fn unban(
     target: UserId,
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    ensure_may(&mut tx, actor, workspace, Power::LiftBan).await?;
+    ensure_may_moderate(&mut tx, actor, workspace, Power::LiftBan).await?;
     let lifted = sqlx::query("DELETE FROM workspace_bans WHERE workspace_id = $1 AND user_id = $2")
         .bind(workspace.as_uuid())
         .bind(target.as_uuid())
@@ -483,6 +489,32 @@ pub(crate) async fn ensure_may(
         None => Err(AppError::NotFound),
         Some(r) if r.may(power) => Ok(r),
         Some(_) => Err(AppError::Forbidden),
+    }
+}
+
+/// [`ensure_may`] for acting on someone or something as a moderator: a moderator who is
+/// timed out in `workspace` may still read what moderators read, but not act until it
+/// ends (beta slice 5b).
+pub(crate) async fn ensure_may_moderate(
+    db: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    power: Power,
+) -> Result<Role, AppError> {
+    let role = ensure_may(&mut *db, actor, workspace, power).await?;
+    ensure_not_timed_out(db, actor, workspace).await?;
+    Ok(role)
+}
+
+/// `TimedOut` while `actor` is timed out in `workspace`.
+pub(crate) async fn ensure_not_timed_out(
+    db: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+) -> Result<(), AppError> {
+    match crate::peace::timed_out_until(db, actor, workspace).await? {
+        Some(until) => Err(AppError::TimedOut(until)),
+        None => Ok(()),
     }
 }
 

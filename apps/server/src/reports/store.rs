@@ -552,6 +552,10 @@ pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, 
     let worker = ensure_works(&mut tx, actor, queue)
         .await
         .map_err(|_| AppError::NotFound)?;
+    // A moderator who is timed out reads the queue, but doesn't act on it (beta slice 5b).
+    if let Queue::Workspace(ws) = queue {
+        moderation::ensure_not_timed_out(&mut tx, actor, ws).await?;
+    }
     if !shown(&mut tx, worker, id).await? {
         return Err(AppError::NotFound);
     }

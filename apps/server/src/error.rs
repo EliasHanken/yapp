@@ -76,6 +76,9 @@ pub enum AppError {
     /// It was done already, such as closing a report that's closed (beta slice 5a).
     #[error("{0}")]
     Conflict(&'static str),
+    /// Timed out in this workspace until then (beta slice 5b).
+    #[error("you're timed out here until {0}")]
+    TimedOut(time::OffsetDateTime),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -117,6 +120,7 @@ impl AppError {
             AppError::PollClosed => ErrorCode::PollClosed,
             AppError::PollLocked => ErrorCode::PollLocked,
             AppError::Conflict(_) => ErrorCode::Conflict,
+            AppError::TimedOut(_) => ErrorCode::TimedOut,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -128,7 +132,9 @@ impl AppError {
             AppError::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
-            AppError::WrongPassword | AppError::Forbidden => StatusCode::FORBIDDEN,
+            AppError::WrongPassword | AppError::Forbidden | AppError::TimedOut(_) => {
+                StatusCode::FORBIDDEN
+            }
             AppError::InvalidInvite => StatusCode::BAD_REQUEST,
             AppError::InvalidRecovery => StatusCode::UNAUTHORIZED,
             AppError::SignUpOff => StatusCode::FORBIDDEN,

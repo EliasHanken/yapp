@@ -63,6 +63,8 @@ pub(crate) struct Shared {
     pub(crate) presence: Presences,
     /// The people you've blocked.
     pub(crate) blocks: crate::moderation::Blocks,
+    /// Slow mode, lockdowns and your time-outs, as the server last said (beta slice 5b).
+    pub(crate) peace: crate::peace::Peace,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -222,6 +224,9 @@ impl Shared {
         dir: ListWorkspacesResponse,
     ) -> Result<(), ClientError> {
         let dir = crate::directory::as_this_build_sees_it(dir);
+        for workspace in self.peace.take_directory(&dir) {
+            crate::peace::changed(&self.events, workspace);
+        }
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -668,6 +673,29 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::ReportsChanged { workspace_id, open } => {
             crate::reports::changed(sh, workspace_id, open);
         }
+        ServerFrame::WorkspaceLockdown {
+            workspace_id,
+            lockdown,
+        } => {
+            sh.peace.set_lockdown(workspace_id, lockdown);
+            crate::peace::changed(&sh.events, workspace_id);
+        }
+        ServerFrame::ModerationYou {
+            workspace_id,
+            timed_out_until,
+        } => {
+            sh.peace.set_timed_out(workspace_id, timed_out_until);
+            crate::peace::changed(&sh.events, workspace_id);
+        }
+        ServerFrame::SuggestLockdown {
+            workspace_id,
+            joins,
+        } => {
+            let _ = sh.events.send(ClientEvent::LockdownSuggested {
+                workspace_id,
+                joins,
+            });
+        }
         ServerFrame::EmojiChanged { workspace_id } => {
             crate::custom_emoji::changed(sh, workspace_id);
         }
@@ -902,13 +930,17 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
     let stored = match result {
         Ok(message) => match sh.cache.apply_messages(vec![message]).await {
             Ok(delta) => {
+                // Under slow mode, thread replies count too.
+                sh.peace.posted(it.channel_id, Instant::now());
                 sh.applied(&delta);
                 Ok(())
             }
             Err(e) => Err(e),
         },
+        // Refused for good: a time-out or a lockdown's read-only hour (403) too, which
+        // retrying can't change (beta slice 5b).
         Err(ApiError::Status {
-            status: 400 | 404 | 413,
+            status: 400 | 403 | 404 | 413,
             code,
             message,
             ..
@@ -924,8 +956,13 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
         Err(ApiError::Status {
             status: 429,
             retry_after_s,
+            limit,
             ..
         }) => {
+            if limit == Some(yapp_protocol::http::RateLimitKind::SlowMode) {
+                sh.peace
+                    .told_to_wait(it.channel_id, Instant::now(), retry_after_s.unwrap_or(1));
+            }
             let wait = i64::try_from(retry_after_s.unwrap_or(1))
                 .unwrap_or(60)
                 .saturating_mul(1000);

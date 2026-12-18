@@ -1,0 +1,13 @@
+{
+  "timeouts": [
+    {
+      "reason": "cool down",
+      "until": "2026-12-18T14:05:00Z",
+      "user": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      }
+    }
+  ]
+}

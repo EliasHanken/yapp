@@ -80,6 +80,7 @@ pub async fn vote(
     if locked.closed {
         return Err(AppError::PollClosed);
     }
+    crate::peace::ensure_may_act(&mut tx, actor, channel).await?;
     let ours: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM poll_options WHERE id = $1 AND message_id = $2)",
     )

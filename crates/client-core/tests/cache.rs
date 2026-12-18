@@ -80,6 +80,7 @@ async fn fixture() -> Fx {
         topic: String::new(),
         muted: false,
         muted_until: None,
+        slow_mode_s: 0,
     };
     cache
         .upsert_directory(
@@ -89,6 +90,8 @@ async fn fixture() -> Fx {
                 role: Role::Member,
                 sign_up_allowed: false,
                 channels: vec![chan(x, "x"), chan(y, "y")],
+                lockdown: None,
+                timed_out_until: None,
             }],
             vec![],
         )
@@ -532,6 +535,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         topic: String::new(),
         muted: false,
         muted_until: None,
+        slow_mode_s: 0,
     };
     f.cache
         .upsert_directory(
@@ -541,6 +545,8 @@ async fn upsert_removing_channel_purges_its_messages() {
                 role: Role::Member,
                 sign_up_allowed: false,
                 channels: vec![chan],
+                lockdown: None,
+                timed_out_until: None,
             }],
             vec![],
         )
@@ -571,6 +577,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
         topic: String::new(),
         muted: true,
         muted_until: until,
+        slow_mode_s: 0,
     };
     let later = now + time::Duration::hours(1);
     let past = now - time::Duration::seconds(1);
@@ -581,6 +588,8 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 name: "W".into(),
                 role: Role::Member,
                 sign_up_allowed: false,
+                lockdown: None,
+                timed_out_until: None,
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
             }],
             vec![],
@@ -1290,6 +1299,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         topic: String::new(),
         muted: false,
         muted_until: None,
+        slow_mode_s: 0,
     };
     let ws = WorkspaceDto {
         id: f.ws,
@@ -1297,6 +1307,8 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         role: Role::Member,
         sign_up_allowed: false,
         channels: vec![only_x],
+        lockdown: None,
+        timed_out_until: None,
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(

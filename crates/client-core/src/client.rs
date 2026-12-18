@@ -189,6 +189,18 @@ pub enum ClientEvent {
         root: MessageId,
     },
     ChannelsChanged,
+    /// A lockdown of the workspace started or was lifted, or your time-out there began
+    /// or ended (beta slice 5b): ask [`ClientHandle::lockdown`] and
+    /// [`ClientHandle::timed_out_until`] again.
+    PeaceChanged {
+        workspace_id: WorkspaceId,
+    },
+    /// Joins to the workspace are spiking: a lockdown may be wise. Only to those who
+    /// may start one; only a suggestion.
+    LockdownSuggested {
+        workspace_id: WorkspaceId,
+        joins: u32,
+    },
     /// Which threads you follow, or how far you've read one, changed (here, on another
     /// device, or in the list fetched on connecting); also when a followed thread's
     /// unread may have changed by reading it here.
@@ -635,6 +647,7 @@ impl ClientHandle {
             offline,
             presence: Default::default(),
             blocks: Default::default(),
+            peace: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),
@@ -1480,7 +1493,7 @@ impl ClientHandle {
     }
 
     /// Refetch the workspace and channel list now, rather than at the next resync.
-    async fn refresh_workspaces(&self) -> Result<()> {
+    pub(crate) async fn refresh_workspaces(&self) -> Result<()> {
         Ok(self.shared.refresh_directory().await?)
     }
 

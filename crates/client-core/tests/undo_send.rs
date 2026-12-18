@@ -40,7 +40,10 @@ async fn cache_with_channel() -> (tempfile::TempDir, Cache, ChannelId, UserDto) 
                     topic: String::new(),
                     muted: false,
                     muted_until: None,
+                    slow_mode_s: 0,
                 }],
+                lockdown: None,
+                timed_out_until: None,
             }],
             vec![],
         )

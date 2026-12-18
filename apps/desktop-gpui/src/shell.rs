@@ -681,6 +681,10 @@ impl Shell {
     /// `None`: events were dropped; refresh everything.
     fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
         match ev {
+            // Keeping the peace (beta slice 5b): drawn from the client on each render.
+            Some(ClientEvent::PeaceChanged { .. } | ClientEvent::LockdownSuggested { .. }) => {
+                cx.notify();
+            }
             Some(ClientEvent::MessagesChanged { channel_id }) => {
                 let unread_before = self.unread_of(channel_id);
                 self.refresh_unread(channel_id);

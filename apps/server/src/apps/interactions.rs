@@ -70,6 +70,7 @@ pub async fn interact(
     if !authz::can_post(&mut tx, person.id, channel).await? {
         return Err(AppError::NotFound);
     }
+    crate::peace::ensure_may_act(&mut tx, person.id, channel).await?;
     let (target, action, scope) = match req {
         InteractRequest::Command {
             installation_id,

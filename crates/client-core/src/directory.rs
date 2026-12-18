@@ -115,6 +115,7 @@ mod tests {
             topic: String::new(),
             muted: false,
             muted_until: None,
+            slow_mode_s: 0,
         }
     }
 
@@ -133,6 +134,8 @@ mod tests {
                     channel(4, ChannelKind::Private, ChannelMedium::Voice),
                     channel(5, ChannelKind::Public, ChannelMedium::Forum),
                 ],
+                lockdown: None,
+                timed_out_until: None,
             }],
             direct: Vec::new(),
         };

@@ -482,6 +482,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 topic: String::new(),
                 muted: false,
                 muted_until: None,
+                slow_mode_s: 0,
             });
         }
         workspaces.push(WorkspaceDto {
@@ -490,6 +491,8 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
             role: Role::Member,
             sign_up_allowed: false,
             channels,
+            lockdown: None,
+            timed_out_until: None,
         });
     }
     for threads in &spec.threads {

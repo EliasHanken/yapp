@@ -36,6 +36,14 @@ pub enum Power {
     WorkReports,
     /// Read the audit log.
     ReadAudit,
+    /// Time someone out: they may read but not post, react or vote (beta slice 5b).
+    TimeOut,
+    /// Set a channel's slow mode; those who may are exempt from it (beta slice 5b).
+    SetSlowMode,
+    /// Start or lift a raid lockdown (beta slice 5b).
+    Lockdown,
+    /// The workspace's word filter (beta slice 5b).
+    ManageWordFilter,
 }
 
 impl Power {
@@ -44,7 +52,7 @@ impl Power {
     pub fn acts_on_someone(self) -> bool {
         matches!(
             self,
-            Power::DeleteOthersMessages | Power::RemoveMember | Power::BanMember
+            Power::DeleteOthersMessages | Power::RemoveMember | Power::BanMember | Power::TimeOut
         )
     }
 }
@@ -59,7 +67,14 @@ impl Role {
             Role::Admin => power != ManageRoles,
             Role::Moderator => matches!(
                 power,
-                DeleteOthersMessages | RemoveMember | BanMember | WorkReports | ReadAudit
+                DeleteOthersMessages
+                    | RemoveMember
+                    | BanMember
+                    | WorkReports
+                    | ReadAudit
+                    | TimeOut
+                    | SetSlowMode
+                    | Lockdown
             ),
             Role::Member | Role::Unknown => false,
         }
@@ -105,6 +120,9 @@ mod tests {
             BanMember,
             WorkReports,
             ReadAudit,
+            TimeOut,
+            SetSlowMode,
+            Lockdown,
         ] {
             assert!(Role::Moderator.may(power), "{power:?}");
         }
@@ -116,6 +134,7 @@ mod tests {
             ManageInvites,
             ManageApps,
             ManageEmoji,
+            ManageWordFilter,
         ] {
             assert!(!Role::Moderator.may(power), "{power:?}");
         }

@@ -261,7 +261,10 @@ mod tests {
                         topic: String::new(),
                         muted: false,
                         muted_until: None,
+                        slow_mode_s: 0,
                     }],
+                    lockdown: None,
+                    timed_out_until: None,
                 }],
                 vec![],
             )

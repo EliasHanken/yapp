@@ -73,10 +73,15 @@ pub async fn media_rights(
 ) -> Result<MediaRights, AppError> {
     let join = can_read(conn, user, channel).await?
         && !crate::blocks::blocks_direct(conn, user, channel).await?;
+    // Timed out (beta slice 5b): they may listen, not be heard or seen.
+    let may_act = join
+        && crate::peace::ensure_may_act(conn, user, channel)
+            .await
+            .is_ok();
     Ok(MediaRights {
         join,
-        speak: join,
-        share_screen: join,
+        speak: may_act,
+        share_screen: may_act,
     })
 }
 

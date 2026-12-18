@@ -162,7 +162,10 @@ fn golden_workspaces() {
                     topic: String::new(),
                     muted: false,
                     muted_until: None,
+                    slow_mode_s: 0,
                 }],
+                lockdown: None,
+                timed_out_until: None,
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -717,6 +720,7 @@ fn workspace_management_types() {
         topic: String::new(),
         muted: false,
         muted_until: None,
+        slow_mode_s: 0,
     };
     check(
         "create_workspace_request",
@@ -733,6 +737,8 @@ fn workspace_management_types() {
                 role: Role::Owner,
                 channels: vec![channel.clone()],
                 sign_up_allowed: false,
+                lockdown: None,
+                timed_out_until: None,
             },
         },
     );
@@ -744,6 +750,8 @@ fn workspace_management_types() {
             role: Role::Owner,
             channels: vec![],
             sign_up_allowed: true,
+            lockdown: None,
+            timed_out_until: None,
         },
     );
     check(
@@ -804,6 +812,7 @@ fn timed_mute_types() {
             topic: String::new(),
             muted: true,
             muted_until: Some(datetime!(2026-12-18 17:00 UTC)),
+            slow_mode_s: 0,
         },
     );
     check(
@@ -1189,6 +1198,7 @@ fn voice_types() {
             topic: String::new(),
             muted: false,
             muted_until: None,
+            slow_mode_s: 0,
         },
     );
     check(
@@ -2188,4 +2198,98 @@ fn a_reminder_request_refuses_fields_it_doesnt_know() {
     assert!(!set.only_if_no_reply, "off unless asked");
     let extra = r#"{"remind_at":"2026-12-18T15:00:00Z","repeat":"daily"}"#;
     assert!(serde_json::from_str::<SetReminderRequest>(extra).is_err());
+}
+
+/// Keeping the peace (beta slice 5b, `moderation.v1`): the moderators' requests, the
+/// time-out list, the frames, and what the workspace list adds. An app without the
+/// feature is sent none of it (`apps/server/tests/lockdown.rs`,
+/// `older_apps_get_no_new_fields_or_frames`), so its goldens stay as they were.
+#[test]
+fn keep_the_peace_types() {
+    use yapp_protocol::peace::{
+        LockdownDto, LockdownRequest, SetSlowModeRequest, TimeOutRequest, TimeoutDto,
+        TimeoutsResponse,
+    };
+    let since = datetime!(2026-12-18 14:05 UTC);
+    let ws = WorkspaceId::from_uuid(uid(2));
+    check("set_slow_mode_request", &SetSlowModeRequest { seconds: 30 });
+    check(
+        "time_out_request",
+        &TimeOutRequest {
+            minutes: 60,
+            reason: "cool down".into(),
+        },
+    );
+    check(
+        "lockdown_request",
+        &LockdownRequest {
+            reason: "raid".into(),
+        },
+    );
+    check(
+        "timeouts_response",
+        &TimeoutsResponse {
+            timeouts: vec![TimeoutDto {
+                user: user(),
+                until: since,
+                reason: "cool down".into(),
+            }],
+        },
+    );
+    let lockdown = LockdownDto {
+        since,
+        reason: "raid".into(),
+    };
+    check(
+        "frame_workspace_lockdown",
+        &ServerFrame::WorkspaceLockdown {
+            workspace_id: ws,
+            lockdown: Some(lockdown.clone()),
+        },
+    );
+    check(
+        "frame_workspace_lockdown_lifted",
+        &ServerFrame::WorkspaceLockdown {
+            workspace_id: ws,
+            lockdown: None,
+        },
+    );
+    check(
+        "frame_moderation_you",
+        &ServerFrame::ModerationYou {
+            workspace_id: ws,
+            timed_out_until: Some(since),
+        },
+    );
+    check(
+        "frame_suggest_lockdown",
+        &ServerFrame::SuggestLockdown {
+            workspace_id: ws,
+            joins: 23,
+        },
+    );
+    check(
+        "workspace_kept_in_peace",
+        &WorkspaceDto {
+            id: ws,
+            name: "Acme".into(),
+            role: Role::Member,
+            channels: vec![ChannelDto {
+                id: ChannelId::from_uuid(uid(3)),
+                workspace_id: ws,
+                name: "general".into(),
+                kind: ChannelKind::Public,
+                medium: ChannelMedium::Text,
+                latest_seq: Seq::try_from(42).unwrap(),
+                last_read_seq: Seq::ZERO,
+                topic: String::new(),
+                muted: false,
+                muted_until: None,
+                slow_mode_s: 30,
+            }],
+            sign_up_allowed: false,
+            lockdown: Some(lockdown),
+            timed_out_until: Some(since),
+        },
+    );
 }

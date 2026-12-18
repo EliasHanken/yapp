@@ -1,10 +1,13 @@
 //! A workspace channel's name and topic (one short line under the name), set by its
-//! owners and admins. Conversations have neither. Everyone who can read the channel is
-//! told it changed.
+//! owners and admins, and its slow mode, set by its moderators too (beta slice 5b).
+//! Conversations have none of them. Everyone who can read the channel is told it
+//! changed.
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-use yapp_domain::{ChannelId, ChannelName, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, ChannelName, Power, UserId, WorkspaceId};
+use yapp_protocol::http::AuditAction;
+use yapp_protocol::peace::{SLOW_MODE_MAX_S, SLOW_MODE_MIN_S};
 
 use crate::authz;
 use crate::db;
@@ -34,13 +37,15 @@ struct Managed {
     public: bool,
 }
 
-/// Check that `actor` may change `channel`'s `what` (for the error): one they can't
-/// read is not found, a conversation has none, and only owners and admins may.
+/// Check that `actor` may change `channel`'s `what` (for the error) with `power`: one
+/// they can't read is not found, a conversation has none, and only roles with `power`
+/// may.
 async fn managed(
     conn: &mut PgConnection,
     actor: UserId,
     channel: ChannelId,
     what: &str,
+    power: Power,
 ) -> Result<Managed, AppError> {
     if !authz::can_read(conn, actor, channel).await? {
         return Err(AppError::NotFound);
@@ -57,9 +62,10 @@ async fn managed(
     };
     let workspace = WorkspaceId::from_uuid(workspace);
     let role = workspaces::role_of(conn, actor, workspace).await?;
-    if !role.is_some_and(|r| r.manages_channels()) {
+    if !role.is_some_and(|r| r.may(power)) {
         return Err(AppError::Forbidden);
     }
+    crate::moderation::ensure_not_timed_out(&mut *conn, actor, workspace).await?;
     Ok(Managed {
         workspace,
         public: kind == "public",
@@ -86,6 +92,51 @@ async fn audience(
     )
 }
 
+/// Set `channel`'s slow mode to `seconds` between one person's posts (0 turns it off) as
+/// `actor`, who needs `SetSlowMode`; audited. Returns who can see the channel, to tell
+/// them.
+pub async fn set_slow_mode(
+    pool: &PgPool,
+    actor: UserId,
+    channel: ChannelId,
+    seconds: u32,
+) -> Result<Vec<UserId>, AppError> {
+    if seconds != 0 && !(SLOW_MODE_MIN_S..=SLOW_MODE_MAX_S).contains(&seconds) {
+        return Err(AppError::InvalidRequest(format!(
+            "slow mode is off (0) or {SLOW_MODE_MIN_S} to {SLOW_MODE_MAX_S} seconds"
+        )));
+    }
+    let mut tx = pool.begin().await?;
+    let m = managed(&mut tx, actor, channel, "slow mode", Power::SetSlowMode).await?;
+    let changed =
+        sqlx::query("UPDATE channels SET slow_mode_s = $2 WHERE id = $1 AND slow_mode_s <> $2")
+            .bind(channel.as_uuid())
+            .bind(i32::try_from(seconds).unwrap_or(i32::MAX))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            > 0;
+    if changed {
+        let detail = match seconds {
+            0 => "off".to_owned(),
+            s => format!("{s} s"),
+        };
+        crate::moderation::record_in_channel(
+            &mut tx,
+            m.workspace,
+            actor,
+            AuditAction::SlowModeChanged,
+            None,
+            &detail,
+            channel,
+        )
+        .await?;
+    }
+    let can_see = audience(&mut tx, channel, &m).await?;
+    tx.commit().await?;
+    Ok(can_see)
+}
+
 /// Set `channel`'s topic as `actor` ('' clears it). Returns who can see the channel,
 /// to tell them.
 pub async fn set_topic(
@@ -96,7 +147,7 @@ pub async fn set_topic(
 ) -> Result<Vec<UserId>, AppError> {
     let topic = parse(topic)?;
     let mut tx = pool.begin().await?;
-    let m = managed(&mut tx, actor, channel, "topic").await?;
+    let m = managed(&mut tx, actor, channel, "topic", Power::ManageChannels).await?;
     sqlx::query("UPDATE channels SET topic = $2 WHERE id = $1")
         .bind(channel.as_uuid())
         .bind(topic)
@@ -116,7 +167,7 @@ pub async fn rename(
     name: &ChannelName,
 ) -> Result<Vec<UserId>, AppError> {
     let mut tx = pool.begin().await?;
-    let m = managed(&mut tx, actor, channel, "name").await?;
+    let m = managed(&mut tx, actor, channel, "name", Power::ManageChannels).await?;
     sqlx::query("UPDATE channels SET name = $2 WHERE id = $1")
         .bind(channel.as_uuid())
         .bind(name.as_str())

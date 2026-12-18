@@ -166,6 +166,7 @@ pub async fn create_channel(
         topic: String::new(),
         muted: false,
         muted_until: None,
+        slow_mode_s: 0,
     };
     Ok((channel, can_see))
 }
