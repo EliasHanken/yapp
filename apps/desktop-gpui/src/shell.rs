@@ -24,6 +24,7 @@ use yapp_domain::{
 use crate::attachments::LocalFile;
 use crate::avatar::ProfileImages;
 use crate::bench;
+use crate::channel_menu::opening::Place;
 use crate::composer::ComposeTarget;
 use crate::confirm::Confirmation;
 use crate::editing::Editing;
@@ -49,6 +50,7 @@ use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;
@@ -167,8 +169,7 @@ pub struct Shell {
     pub(crate) format_menu_keys: crate::ui::menu::MenuState,
     /// The menu for a person right-clicked outside the members panel (#144) and its
     /// keys.
-    pub(crate) person_menu: Option<crate::person_menu::OpenPersonMenu>,
-    pub(crate) person_menu_keys: crate::ui::menu::MenuState,
+    pub(crate) person_menu: crate::ui::menu::ContextMenu<crate::person_menu::PersonMenuTarget>,
     /// Whose + or Aa menu is open: the channel's composer's, or the thread's.
     pub(crate) tools_for: ComposeTarget,
     /// A person's profile card, when one is open (#145).
@@ -187,6 +188,11 @@ pub struct Shell {
     pub(crate) row_menu_keys: crate::ui::menu::MenuState,
     /// On its Remind me page: "Only if nobody replies" is on.
     pub(crate) remind_unless_replied: bool,
+    /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
+    pub(crate) channel_menu:
+        crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
+    /// When the soonest mute for a while ends, and the timer that reads the lists then.
+    pub(crate) mute_end_watch: Option<(time::OffsetDateTime, Task<()>)>,
     /// The polls whose voters are shown ("See who voted").
     pub(crate) poll_voters: crate::poll_card::ShownVoters,
     /// The toast over the page ("Muted #general. Undo").
@@ -448,8 +454,7 @@ impl Shell {
             add_menu_keys: crate::ui::menu::MenuState::new(cx),
             format_menu: Default::default(),
             format_menu_keys: crate::ui::menu::MenuState::new(cx),
-            person_menu: None,
-            person_menu_keys: crate::ui::menu::MenuState::new(cx),
+            person_menu: crate::ui::menu::ContextMenu::new(cx),
             tools_for: ComposeTarget::Channel,
             profile_card: Default::default(),
             poll_menu: None,
@@ -459,6 +464,8 @@ impl Shell {
             rows_focused: None,
             remind_unless_replied: false,
             row_menu_keys: crate::ui::menu::MenuState::new(cx),
+            channel_menu: crate::ui::menu::ContextMenu::new(cx),
+            mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
             call_details: Default::default(),
@@ -848,7 +855,7 @@ impl Shell {
     }
 
     /// Reload the channel lists; leave the open channel if it is gone.
-    fn channels_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn channels_changed(&mut self, cx: &mut Context<Self>) {
         self.reload_workspaces();
         // Drop kept views of channels that are gone (their cache rows are purged).
         let known: HashSet<ChannelId> = self.known_channels().collect();
@@ -941,7 +948,7 @@ impl Shell {
             self.hovered_row = None;
             self.over_toolbar = None;
             self.row_menu = None;
-            self.person_menu = None;
+            self.person_menu.dismiss();
             self.row_cursor = None;
         }
         let client = &self.client;
@@ -1274,11 +1281,37 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(channel) = self.channel.filter(|_| self.may_edit_channel()) {
+            self.open_channel_editor_for(channel, focus_topic, window, cx);
+        }
+    }
+
+    /// Your role in the workspace `channel` is in, if it's a workspace channel.
+    pub(crate) fn role_in_workspace_of(&self, channel: ChannelId) -> Option<yapp_domain::Role> {
+        self.workspaces
+            .iter()
+            .find(|w| w.channels.iter().any(|c| c.id == channel))
+            .map(|w| w.role)
+    }
+
+    /// The "Edit channel" dialog for `channel`, if you may edit it (owners and admins).
+    pub(crate) fn open_channel_editor_for(
+        &mut self,
+        channel: ChannelId,
+        focus_topic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::channel_editor::{ChannelEditor, ChannelEditorEvent, ChannelTarget};
-        if !self.may_edit_channel() {
+        if self.fixture
+            || !self
+                .role_in_workspace_of(channel)
+                .is_some_and(|r| r.manages_channels())
+        {
             return;
         }
-        let Some(ch) = self.current_channel() else {
+        let channels = self.workspaces.iter().flat_map(|w| &w.channels);
+        let Some(ch) = channels.into_iter().find(|c| c.id == channel) else {
             return;
         };
         let target = ChannelTarget {
@@ -1382,18 +1415,54 @@ impl Shell {
     }
 
     fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(w) = self.workspaces.get(self.ws_ix) else {
+        match self.current_channel().map(|ch| ch.id) {
+            Some(channel) => self.open_members_for(channel, false, window, cx),
+            None => self.open_members_with(self.ws_ix, None, None, window, cx),
+        }
+    }
+
+    /// The members panel for `channel`'s workspace: its people, and a private channel's
+    /// too. `invite`: from "Invite people", so a public text channel is the one the next
+    /// invite link opens in.
+    pub(crate) fn open_members_for(
+        &mut self,
+        channel: ChannelId,
+        invite: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self
+            .workspaces
+            .iter()
+            .enumerate()
+            .find_map(|(i, w)| w.channels.iter().find(|c| c.id == channel).map(|c| (i, c)));
+        let Some((ws, ch)) = found else {
             return;
         };
-        let private_channel = self
-            .current_channel()
-            .filter(|ch| ch.kind == ChannelKind::Private)
-            .map(|ch| (ch.id, ch.name.clone()));
+        let private_channel = (ch.kind == ChannelKind::Private).then(|| (ch.id, ch.name.clone()));
+        let landing =
+            (invite && ch.kind == ChannelKind::Public && ch.medium == ChannelMedium::Text)
+                .then_some(ch.id);
+        self.open_members_with(ws, private_channel, landing, window, cx);
+    }
+
+    fn open_members_with(
+        &mut self,
+        ws: usize,
+        private_channel: Option<(ChannelId, String)>,
+        landing: Option<ChannelId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(w) = self.workspaces.get(ws) else {
+            return;
+        };
         let target = MembersTarget {
             workspace: w.id,
             workspace_name: w.name.clone(),
             my_role: w.role,
             private_channel,
+            landing,
         };
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let panel = cx.new(|cx| MembersPanel::new(rt, client, theme, target, cx));
@@ -1789,11 +1858,33 @@ impl Shell {
                     },
                     cx,
                 );
+                let channel = ch.id;
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
-                    .child(row)
+                    .child(
+                        // Its menu: a right-click, or the Menu key or ⇧F10 on the row.
+                        div()
+                            .relative()
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, press, window, cx| {
+                                    this.channel_right_clicked(
+                                        channel,
+                                        Place::Sidebar,
+                                        press,
+                                        window,
+                                        cx,
+                                    )
+                                }),
+                            )
+                            .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+                                this.channel_keyed(channel, window, cx)
+                            }))
+                            .child(row)
+                            .children(self.render_channel_menu(channel, Place::Sidebar, cx)),
+                    )
                     .children(rosters.remove(&ch.id))
             })
             .collect::<Vec<_>>();
@@ -2060,13 +2151,21 @@ impl Shell {
             .aria_label(SharedString::from(aria))
             .on_click(cx.listener(move |this, _, _, cx| this.select_channel(channel, cx)))
             .when_some(person, |row, person| {
-                row.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, press, window, cx| {
-                        cx.stop_propagation();
-                        this.open_person_menu(person.clone(), press, window, cx)
-                    }),
-                )
+                // The other person's menu: a right-click, or the Menu key or ⇧F10.
+                let for_keys = person.clone();
+                row.relative()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, press, window, cx| {
+                            cx.stop_propagation();
+                            let person = person.clone();
+                            this.person_right_clicked(person, Some(channel), press, window, cx)
+                        }),
+                    )
+                    .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+                        this.person_keyed(for_keys.clone(), channel, window, cx)
+                    }))
+                    .children(self.render_person_menu(Some(channel), cx))
             })
     }
 
@@ -2166,6 +2265,7 @@ impl Shell {
                     .id("channel-title")
                     .role(Role::Heading)
                     .aria_label(title.clone())
+                    .relative()
                     .flex_none()
                     .max_w(px(240.0))
                     .flex()
@@ -2173,7 +2273,27 @@ impl Shell {
                     .gap(Theme::space(1))
                     .font_weight(FontWeight::MEDIUM)
                     .children(glyph.map(|g| icon(g, 14.0, c.muted)))
-                    .child(div().truncate().child(title)),
+                    .child(div().truncate().child(title))
+                    // A workspace channel's name opens its menu on a right-click.
+                    .when_some(self.current_channel().map(|ch| ch.id), |d, channel| {
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, press, window, cx| {
+                                this.channel_right_clicked(
+                                    channel,
+                                    Place::Header,
+                                    press,
+                                    window,
+                                    cx,
+                                )
+                            }),
+                        )
+                        .children(self.render_channel_menu(
+                            channel,
+                            Place::Header,
+                            cx,
+                        ))
+                    }),
             )
             .child(self.render_topic(cx))
             .child(
@@ -2307,6 +2427,8 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.profile_images.set_scale(window.scale_factor());
+        self.watch_mute_ends(cx);
+        self.settle_menus(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = div()
@@ -2436,7 +2558,7 @@ impl Render for Shell {
         let root = root
             .children(self.render_incoming_calls(cx))
             .children(self.render_profile_card(cx))
-            .children(self.render_person_menu(cx))
+            .children(self.render_person_menu(None, cx))
             .children(self.render_toast(cx))
             .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);

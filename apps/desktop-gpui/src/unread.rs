@@ -271,6 +271,7 @@ mod tests {
             mentions,
             topic: String::new(),
             muted,
+            muted_until: None,
         }
     }
 

@@ -419,6 +419,14 @@ pub struct ChannelDto {
     /// You muted it (your own setting); left out when not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// When your mute ends by itself (`mute.timed.v1`); left out for a mute until you
+    /// unmute, and when not muted.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub muted_until: Option<OffsetDateTime>,
 }
 
 /// A direct-message conversation: its members (you included) name it.
@@ -433,6 +441,13 @@ pub struct DirectDto {
     /// You muted it; left out when not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// When your mute ends by itself (`mute.timed.v1`), as for a channel.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub muted_until: Option<OffsetDateTime>,
 }
 
 /// `POST /v1/dms`: the conversation with exactly these people (and you), created if
@@ -896,6 +911,18 @@ pub struct HistoryResponse {
     pub messages: Vec<MessageDto>,
     pub has_more: bool,
 }
+
+/// `PUT /v1/channels/{id}/mute` with `mute.timed.v1`. No body, or no `for_seconds`, mutes
+/// until you unmute; muting again replaces how long.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MuteRequest {
+    /// How long from when the server takes it, in seconds: 1 to [`MUTE_FOR_MAX_SECONDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_seconds: Option<u32>,
+}
+
+/// The longest a mute for a while lasts: a week. Longer is "until I turn it back on".
+pub const MUTE_FOR_MAX_SECONDS: u32 = 7 * 24 * 60 * 60;
 
 /// `PUT /v1/channels/{id}/topic` (owners and admins; '' clears it). One line, at most
 /// 250 characters, trimmed. Conversations have no topic.

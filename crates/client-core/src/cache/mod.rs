@@ -21,6 +21,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, MessageId,
     ProfileImageId, ReactionEmoji, Role, Seq, UserId, WorkspaceId,
@@ -39,7 +40,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
 
 /// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
 /// if it shows in the channel (not a reply only in a thread), and in its thread's queue
@@ -96,8 +97,10 @@ pub struct ChannelSummary {
     pub mentions: u32,
     /// One line under the name ('' for none).
     pub topic: String,
-    /// You muted it.
+    /// You muted it, and the mute is still on.
     pub muted: bool,
+    /// When that mute ends by itself; `None` for a mute until you unmute (and no mute).
+    pub muted_until: Option<OffsetDateTime>,
 }
 
 /// A direct-message conversation, named by its other members.
@@ -107,8 +110,10 @@ pub struct DirectView {
     pub others: Vec<UserDto>,
     pub latest_seq: Seq,
     pub unread: u32,
-    /// You muted it.
+    /// You muted it, and the mute is still on.
     pub muted: bool,
+    /// When that mute ends by itself, as for a channel.
+    pub muted_until: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -370,6 +375,17 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        28 => {
+            // v29: muting for a while (right-click menus, slice 1). v27 and v28 are
+            // #266's and #271's.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE channels ADD COLUMN muted_until INTEGER;
+                 PRAGMA user_version = 29;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         27 => {
@@ -719,6 +735,33 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         }
         other => Err(ClientError::IncompatibleCache { version: other }),
     }
+}
+
+/// A mute as stored: whether it's on, and when it ends by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mute {
+    on: bool,
+    until: Option<OffsetDateTime>,
+}
+
+/// The mute in columns `at` (`muted`) and `at + 1` (`muted_until`) as of `now`: one whose
+/// time has passed is none, so it ends here on time without asking the server.
+fn mute_at(r: &rusqlite::Row<'_>, at: usize, now: OffsetDateTime) -> rusqlite::Result<Mute> {
+    let on: bool = r.get(at)?;
+    let until = r
+        .get::<_, Option<i64>>(at + 1)?
+        .and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok());
+    Ok(match until {
+        Some(end) if end <= now => Mute {
+            on: false,
+            until: None,
+        },
+        _ if !on => Mute {
+            on: false,
+            until: None,
+        },
+        until => Mute { on, until },
+    })
 }
 
 fn drop_all(conn: &Connection) -> Result<()> {
@@ -1423,9 +1466,10 @@ impl Cache {
                 .collect::<rusqlite::Result<_>>()?;
             let mut ch_stmt = conn.prepare_cached(
                 "SELECT id, workspace_id, name, kind, latest_seq, contiguous_seq, last_read_seq,
-                 base_seq, medium, topic, muted FROM channels WHERE workspace_id IS NOT NULL
-                 ORDER BY position",
+                 base_seq, medium, topic, muted, muted_until FROM channels
+                 WHERE workspace_id IS NOT NULL ORDER BY position",
             )?;
+            let now = OffsetDateTime::now_utc();
             let rows = ch_stmt.query_map([], |r| {
                 Ok((
                     uuid_at(r, 0)?,
@@ -1438,11 +1482,11 @@ impl Cache {
                     r.get::<_, i64>(7)?,
                     r.get::<_, String>(8)?,
                     r.get::<_, String>(9)?,
-                    r.get::<_, bool>(10)?,
+                    mute_at(r, 10, now)?,
                 ))
             })?;
             for row in rows {
-                let (id, ws, name, kind, latest, contiguous, mark, base, medium, topic, muted) =
+                let (id, ws, name, kind, latest, contiguous, mark, base, medium, topic, mute) =
                     row?;
                 let unread = read_state::unread_count(conn, &blob(id), &me, mark, base)?;
                 let mentions = match unread {
@@ -1460,7 +1504,8 @@ impl Cache {
                     unread,
                     mentions,
                     topic,
-                    muted,
+                    muted: mute.on,
+                    muted_until: mute.until,
                 };
                 if let Some(w) = out.iter_mut().find(|w| w.id == summary.workspace_id) {
                     w.channels.push(summary);
@@ -1474,10 +1519,11 @@ impl Cache {
     pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, latest_seq, last_read_seq, base_seq, muted FROM channels
+                "SELECT id, latest_seq, last_read_seq, base_seq, muted, muted_until FROM channels
                  WHERE kind = 'direct' ORDER BY position",
             )?;
             let me_blob = blob(me.as_uuid());
+            let now = OffsetDateTime::now_utc();
             let mut out: Vec<DirectView> = stmt
                 .query_map([], |r| {
                     Ok((
@@ -1485,17 +1531,18 @@ impl Cache {
                         r.get::<_, i64>(1)?,
                         r.get::<_, i64>(2)?,
                         r.get::<_, i64>(3)?,
-                        r.get::<_, bool>(4)?,
+                        mute_at(r, 4, now)?,
                     ))
                 })?
                 .map(|row| {
-                    let (id, latest, mark, base, muted) = row?;
+                    let (id, latest, mark, base, mute) = row?;
                     Ok(DirectView {
                         id: ChannelId::from_uuid(id),
                         others: Vec::new(),
                         latest_seq: seq(latest)?,
                         unread: read_state::unread_count(conn, &blob(id), &me_blob, mark, base)?,
-                        muted,
+                        muted: mute.on,
+                        muted_until: mute.until,
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -1997,11 +2044,12 @@ fn upsert_workspaces_in_tx(
             keep_ch.insert(blob(ch.id.as_uuid()));
             tx.execute(
                 "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq,
-                 last_read_seq, medium, topic, muted)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 last_read_seq, medium, topic, muted, muted_until)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (id) DO UPDATE SET workspace_id = excluded.workspace_id,
                  name = excluded.name, kind = excluded.kind, position = excluded.position,
                  medium = excluded.medium, topic = excluded.topic, muted = excluded.muted,
+                 muted_until = excluded.muted_until,
                  latest_seq = max(latest_seq, excluded.latest_seq),
                  last_read_seq = max(last_read_seq, excluded.last_read_seq)",
                 params![
@@ -2014,7 +2062,8 @@ fn upsert_workspaces_in_tx(
                     ch.last_read_seq.get(),
                     ch.medium.as_str(),
                     ch.topic,
-                    ch.muted
+                    ch.muted,
+                    ch.muted_until.map(OffsetDateTime::unix_timestamp)
                 ],
             )?;
             note_read_ahead(tx, ch.id, ch.last_read_seq, &mut ahead)?;
@@ -2024,9 +2073,10 @@ fn upsert_workspaces_in_tx(
         keep_ch.insert(blob(d.id.as_uuid()));
         tx.execute(
             "INSERT INTO channels (id, workspace_id, name, kind, position, latest_seq,
-             last_read_seq, muted)
-             VALUES (?1, NULL, '', 'direct', ?2, ?3, ?4, ?5)
+             last_read_seq, muted, muted_until)
+             VALUES (?1, NULL, '', 'direct', ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (id) DO UPDATE SET position = excluded.position, muted = excluded.muted,
+             muted_until = excluded.muted_until,
              latest_seq = max(latest_seq, excluded.latest_seq),
              last_read_seq = max(last_read_seq, excluded.last_read_seq)",
             params![
@@ -2034,7 +2084,8 @@ fn upsert_workspaces_in_tx(
                 dpos as i64,
                 d.latest_seq.get(),
                 d.last_read_seq.get(),
-                d.muted
+                d.muted,
+                d.muted_until.map(OffsetDateTime::unix_timestamp)
             ],
         )?;
         note_read_ahead(tx, d.id, d.last_read_seq, &mut ahead)?;

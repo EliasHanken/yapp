@@ -644,6 +644,7 @@ impl ClientHandle {
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),
+            server_timed_mute: Default::default(),
             server_thread_follows: Default::default(),
             server_forward: Default::default(),
             server_moderation: Default::default(),
@@ -1180,6 +1181,38 @@ impl ClientHandle {
         self.refresh_workspaces().await
     }
 
+    /// Mute a channel or conversation for `how_long` (rounded up to a second, at most
+    /// [`MUTE_FOR_MAX_SECONDS`](yapp_protocol::http::MUTE_FOR_MAX_SECONDS)), or until you
+    /// unmute (`None`), on all your devices. A mute for a while needs a server that
+    /// [mutes for a while](Self::server_has_timed_mute): an older one refuses it here
+    /// ([`ClientError::ServerOutdated`]) rather than mute for longer than asked.
+    pub async fn mute_for(
+        &self,
+        channel: ChannelId,
+        how_long: Option<std::time::Duration>,
+    ) -> Result<()> {
+        let Some(how_long) = how_long else {
+            return self.set_muted(channel, true).await;
+        };
+        if !self.server_has_timed_mute() {
+            return Err(ClientError::ServerOutdated);
+        }
+        let seconds = how_long.as_secs() + u64::from(how_long.subsec_nanos() > 0);
+        let seconds = u32::try_from(seconds)
+            .unwrap_or(u32::MAX)
+            .clamp(1, yapp_protocol::http::MUTE_FOR_MAX_SECONDS);
+        self.shared.api.mute_for(channel, seconds).await?;
+        self.refresh_workspaces().await
+    }
+
+    /// Whether the server mutes for a while (`mute.timed.v1`), as of the last connection:
+    /// offer "Mute for 1 hour…" only then; false until connected once.
+    pub fn server_has_timed_mute(&self) -> bool {
+        self.shared
+            .server_timed_mute
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Rename a workspace channel (owners and admins; the name must be free). In
     /// [`workspaces`](Self::workspaces) when this returns; others see it live.
     pub async fn rename_channel(&self, channel: ChannelId, name: &str) -> Result<()> {
@@ -1529,6 +1562,13 @@ impl ClientHandle {
                 })
             })
             .unwrap_or(origin)
+    }
+
+    /// The `yapp://` link to `channel` on this server, as people outside reach it
+    /// ([`yapp_protocol::invite::channel_link`]); `None` where the app couldn't open one
+    /// (an http server that isn't this computer).
+    pub fn channel_link(&self, channel: ChannelId) -> Option<String> {
+        yapp_protocol::invite::channel_link(&self.link_origin(), channel)
     }
 
     /// This server's origin, as this client reaches it.

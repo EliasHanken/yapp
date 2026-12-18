@@ -10,7 +10,7 @@
 
 mod opening;
 
-pub(crate) use opening::OpenPersonMenu;
+pub(crate) use opening::PersonMenuTarget;
 
 use yapp_domain::{Role, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};

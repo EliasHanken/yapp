@@ -79,6 +79,7 @@ async fn fixture() -> Fx {
         last_read_seq: Seq::ZERO,
         topic: String::new(),
         muted: false,
+        muted_until: None,
     };
     cache
         .upsert_directory(
@@ -530,6 +531,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         last_read_seq: Seq::ZERO,
         topic: String::new(),
         muted: false,
+        muted_until: None,
     };
     f.cache
         .upsert_directory(
@@ -550,6 +552,56 @@ async fn upsert_removing_channel_purges_its_messages() {
         f.cache.workspaces(f.me.id, "me").unwrap()[0].channels.len(),
         1
     );
+}
+
+/// A mute for a while (`mute.timed.v1`) is shown until its time, and from then on as no
+/// mute, without asking the server again.
+#[tokio::test]
+async fn a_mute_whose_time_has_passed_reads_as_none() {
+    let f = fixture().await;
+    let now = time::OffsetDateTime::now_utc();
+    let chan = |id, name: &str, until| ChannelDto {
+        id,
+        workspace_id: f.ws,
+        name: name.into(),
+        kind: ChannelKind::Public,
+        medium: Default::default(),
+        latest_seq: Seq::ZERO,
+        last_read_seq: Seq::ZERO,
+        topic: String::new(),
+        muted: true,
+        muted_until: until,
+    };
+    let later = now + time::Duration::hours(1);
+    let past = now - time::Duration::seconds(1);
+    f.cache
+        .upsert_directory(
+            vec![WorkspaceDto {
+                id: f.ws,
+                name: "W".into(),
+                role: Role::Member,
+                sign_up_allowed: false,
+                channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
+            }],
+            vec![],
+        )
+        .await
+        .unwrap();
+    let channels = f
+        .cache
+        .workspaces(f.me.id, "me")
+        .unwrap()
+        .remove(0)
+        .channels;
+    let (x, y) = (&channels[0], &channels[1]);
+    assert!(x.muted);
+    assert_eq!(
+        x.muted_until.map(|u| u.unix_timestamp()),
+        Some(later.unix_timestamp()),
+        "kept to the second"
+    );
+    assert!(!y.muted, "its hour is up");
+    assert_eq!(y.muted_until, None);
 }
 
 #[test]
@@ -686,6 +738,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN silent;
              ALTER TABLE messages DROP COLUMN also_in_channel;
              ALTER TABLE users DROP COLUMN bot;
+             ALTER TABLE channels DROP COLUMN muted_until;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -792,7 +845,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 28);
+    assert_eq!(version, 29);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1236,6 +1289,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         last_read_seq: Seq::ZERO,
         topic: String::new(),
         muted: false,
+        muted_until: None,
     };
     let ws = WorkspaceDto {
         id: f.ws,

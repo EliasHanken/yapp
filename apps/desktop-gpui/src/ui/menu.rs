@@ -7,8 +7,10 @@
 //! The owner keeps a [`MenuState`] (the highlight and focus) and builds the menu with
 //! each draw, so its items always show the current state. Focus the state when the menu
 //! opens. A press outside is the owner's to handle (`.on_mouse_down_out`), since only it
-//! knows what the press closed.
+//! knows what the press closed. A menu for a thing, opened by right-click, its ⋯ button
+//! or the keyboard, keeps a [`ContextMenu`] instead, which does all of that.
 
+mod context;
 mod model;
 
 use std::rc::Rc;
@@ -20,6 +22,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 
+pub use context::{ContextMenu, ShowMenu};
 pub use model::MenuModel;
 
 use crate::icons::{Icon, icon};
@@ -47,6 +50,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", Choose, context),
         KeyBinding::new("escape", Dismiss, context),
     ]);
+    context::bind_keys(cx);
 }
 
 /// What an open menu keeps between draws: the highlight, and focus for its keys.
@@ -97,6 +101,7 @@ pub struct MenuItem<A> {
     checked: Option<bool>,
     danger: bool,
     enabled: bool,
+    submenu: bool,
 }
 
 impl<A> MenuItem<A> {
@@ -112,6 +117,7 @@ impl<A> MenuItem<A> {
             checked: None,
             danger: false,
             enabled: true,
+            submenu: false,
         }
     }
 
@@ -155,6 +161,13 @@ impl<A> MenuItem<A> {
     /// Something that removes or ends: in the danger colour.
     pub fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    /// Opens a choice of options in the menu's place (Mute for…): a chevron at the end,
+    /// and told to screen readers as something that opens.
+    pub fn submenu(mut self) -> Self {
+        self.submenu = true;
         self
     }
 
@@ -218,7 +231,7 @@ impl<A: Clone + 'static> Menu<A> {
     pub fn build<V: 'static>(
         self,
         state: &MenuState,
-        slot: fn(&mut V) -> &mut MenuState,
+        slot: impl Fn(&mut V) -> &mut MenuState + Copy + 'static,
         on: impl Fn(&mut V, MenuEvent<A>, &mut Window, &mut Context<V>) + 'static,
         t: &Theme,
         cx: &mut Context<V>,
@@ -415,6 +428,10 @@ fn item_row<A>(item: MenuItem<A>, id: SharedString, lit: bool, t: &Theme) -> Sta
         )
         .when(item.checked == Some(true), |d| {
             d.child(icon(Icon::Check, 14.0, c.accent))
+        })
+        .when(item.submenu, |d| {
+            d.aria_expanded(false)
+                .child(icon(Icon::Disclose, 12.0, c.muted))
         })
 }
 

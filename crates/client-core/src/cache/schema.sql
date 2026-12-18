@@ -28,6 +28,8 @@ CREATE TABLE channels (
     topic          TEXT NOT NULL DEFAULT '',
     -- 1 if you muted it (your own setting, from the server).
     muted          INTEGER NOT NULL DEFAULT 0,
+    -- When that mute ends by itself, in Unix seconds; NULL until you unmute.
+    muted_until    INTEGER,
     -- What you typed in its composer and haven't sent (this device only).
     draft          TEXT NOT NULL DEFAULT '',
     position       INTEGER NOT NULL,

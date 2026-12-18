@@ -1,28 +1,30 @@
 //! The shell's side of the person menu (#144): a right-click on a message's author (name
 //! or picture, in the channel or a thread), a one-to-one conversation in the sidebar, or
-//! a face in a call opens it at the pointer. It runs the everyday actions; Block asks
-//! first, as the conversation's Block button does.
+//! a face in a call opens it at the pointer; the Menu key or ⇧F10 on the conversation's
+//! sidebar row opens it under the row. It's the shared `ui::menu::ContextMenu`, as the
+//! members panel's and a channel's are. It runs the everyday actions; Block asks first,
+//! as the conversation's Block button does.
 
-use gpui::{
-    Anchor, AnyElement, ClipboardItem, Context, FocusHandle, InteractiveElement as _,
-    IntoElement as _, MouseButton, MouseDownEvent, Pixels, Point, Window, point, px,
-};
+use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Window};
+use yapp_domain::ChannelId;
 use yapp_protocol::http::UserDto;
 
 use super::{PersonAction, everyday_actions, mention_text, person_menu};
 use crate::profile_card::Opener;
 use crate::shell::Shell;
-use crate::ui::menu::{self, MenuEvent};
+use crate::ui::menu::MenuEvent;
 
-/// The open menu: whose, where it was opened, and what had the keys before.
-pub(crate) struct OpenPersonMenu {
-    user: UserDto,
-    at: Point<Pixels>,
-    restore: Option<FocusHandle>,
+/// Whose menu is open, and the conversation row it hangs from, if it does: a menu from a
+/// message's author or a call's face floats over the whole window instead.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PersonMenuTarget {
+    pub user: UserDto,
+    pub row: Option<ChannelId>,
 }
 
 impl Shell {
-    /// A right-click on `user`: open their menu at the pointer.
+    /// A right-click on `user`: open their menu at the pointer. `row`: the one-to-one
+    /// conversation's sidebar row it was on.
     pub(crate) fn open_person_menu(
         &mut self,
         user: UserDto,
@@ -30,28 +32,37 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Keep the first place the keys were, if a menu is open already.
-        let restore = match self.person_menu.take() {
-            Some(open) => open.restore,
-            None => window.focused(cx),
-        };
-        self.person_menu = Some(OpenPersonMenu {
-            user,
-            at: press.position,
-            restore,
-        });
-        self.person_menu_keys.opened(window, cx);
+        self.person_right_clicked(user, None, press, window, cx);
+    }
+
+    /// A right-click on `user`, on the conversation `row` if it was one.
+    pub(crate) fn person_right_clicked(
+        &mut self,
+        user: UserDto,
+        row: Option<ChannelId>,
+        press: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = PersonMenuTarget { user, row };
+        self.person_menu.right_clicked(target, press, window, cx);
         cx.notify();
     }
 
-    /// Close the menu without doing anything, the keys going back where they were.
-    pub(crate) fn close_person_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(open) = self.person_menu.take() {
-            if let Some(focus) = open.restore {
-                window.focus(&focus, cx);
-            }
-            cx.notify();
-        }
+    /// The Menu key or ⇧F10 on the one-to-one conversation `row` with `user`.
+    pub(crate) fn person_keyed(
+        &mut self,
+        user: UserDto,
+        row: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = PersonMenuTarget {
+            user,
+            row: Some(row),
+        };
+        self.person_menu.keyed(target, window, cx);
+        cx.notify();
     }
 
     /// Whether Mention has somewhere to put the name: a channel or conversation is open
@@ -70,19 +81,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let MenuEvent::Chose(action) = event else {
-            return self.close_person_menu(window, cx);
-        };
-        let Some(open) = self.person_menu.take() else {
+        cx.notify();
+        // Where the menu was, for the card View profile opens beside it.
+        let at = self.person_menu.point();
+        let target = self.person_menu.close(window, cx);
+        let (MenuEvent::Chose(action), Some(PersonMenuTarget { user, .. })) = (event, target)
+        else {
             return;
         };
-        if let Some(focus) = &open.restore {
-            window.focus(focus, cx);
-        }
-        let user = open.user;
         match action {
             PersonAction::ViewProfile => {
-                self.open_profile_card(user, Opener::Author, open.at, window, cx)
+                let at = at.unwrap_or_default();
+                self.open_profile_card(user, Opener::Author, at, window, cx)
             }
             PersonAction::Message => self.open_conversation_with(user.id, cx),
             PersonAction::Mention => self.mention(&user, window, cx),
@@ -98,7 +108,6 @@ impl Shell {
             | PersonAction::Remove
             | PersonAction::Ban => {}
         }
-        cx.notify();
     }
 
     /// Put `@username` at the caret of the composer you're writing in, and the caret
@@ -119,43 +128,22 @@ impl Shell {
         self.focus_composer_of(target, window, cx);
     }
 
-    /// The open menu, floating at the pointer that opened it.
-    pub(crate) fn render_person_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self.person_menu.as_ref()?;
-        let blocked = self.client.is_blocked(open.user.id);
-        let actions = everyday_actions(
-            self.client.user_id(),
-            &open.user,
-            blocked,
-            self.can_mention(),
-        );
-        let at = open.at;
-        let built = person_menu(&open.user, &actions)
-            .build(
-                &self.person_menu_keys,
-                |this: &mut Self| &mut this.person_menu_keys,
-                |this, event, window, cx| this.person_menu_chose(event, window, cx),
-                &self.theme,
-                cx,
-            )
-            // A press on the menu stays in it: a click on an item would otherwise also
-            // reach the message row under it, which takes the keys back for the list
-            // (and Mention's caret with them).
-            .occlude()
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                // Give the keys back, unless the press put them elsewhere.
-                let ours = this.person_menu_keys.has_focus(window);
-                if let Some(open) = this.person_menu.take() {
-                    if ours && let Some(focus) = open.restore {
-                        window.focus(&focus, cx);
-                    }
-                    cx.notify();
-                }
-            }));
-        Some(
-            menu::floating(built, Anchor::TopLeft, point(px(0.0), px(0.0)), Some(at))
-                .into_any_element(),
+    /// The open menu, if it hangs from `row` (a conversation's sidebar row, which must
+    /// be `relative`), or with `None`, if it floats over the window.
+    pub(crate) fn render_person_menu(
+        &self,
+        row: Option<ChannelId>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let user = &self.person_menu.target().filter(|t| t.row == row)?.user;
+        let blocked = self.client.is_blocked(user.id);
+        let actions = everyday_actions(self.client.user_id(), user, blocked, self.can_mention());
+        self.person_menu.render(
+            person_menu(user, &actions),
+            |this: &mut Self| &mut this.person_menu,
+            |this, event, window, cx| this.person_menu_chose(event, window, cx),
+            &self.theme,
+            cx,
         )
     }
 }
