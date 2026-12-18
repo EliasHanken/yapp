@@ -113,6 +113,12 @@ Wrap at 72 columns.
   come with how they were measured or tested.
 - Decisions that change the architecture, the protocol or a dependency get an ADR in
   [docs/adr/](docs/adr/).
+- Older apps read what newer servers send ([ADR-0007](docs/adr/0007-wire-protocol.md),
+  "Unknown values"). A new enum or tagged union that the server sends gets an `Unknown`
+  catch-all and a test in `crates/protocol/tests/newer_values.rs`. Every place that
+  reads it handles `Unknown` (hide it, show it plainly, or skip it). An enum field in a
+  request uses `yapp_protocol::strict::known`, so the server still refuses values it
+  doesn't know.
 
 ## Working with an AI assistant
 

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
-use support::{Env, PW, eventually};
+use support::{BACK_ONLINE, Env, PW, eventually};
 use tokio::sync::Notify;
 use url::Url;
 use yapp_client_core::call::{
@@ -31,7 +31,7 @@ use yapp_client_core::call::{
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseSuppression,
-    VoiceInput,
+    VoiceChoice, VoiceInput,
 };
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium};
 use yapp_protocol::http::MediaEngine;
@@ -943,6 +943,379 @@ async fn leaving_while_connecting_gives_the_connect_up(pool: PgPool) {
     engine.release();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(engine.placed(), 0, "no call came of it");
+}
+
+/// alice's device behind a proxy whose answers can be held back, and bob watching the
+/// lounge from his own.
+async fn held_back(pool: PgPool) -> (Env, FaultProxy, Arc<FakeEngine>, ClientHandle, ClientHandle) {
+    let (env, _) = env_with_media(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device_via(&env, origin, "alice", "alice", &engine).await;
+    let bob = env.client("bob").await;
+    let online = || async { bob.connection() == ConnectionState::Online };
+    assert!(eventually(T, online).await);
+    (env, proxy, engine, alice, bob)
+}
+
+/// What bob sees of alice's seat in `room`: (muted, deafened).
+fn seen_by(bob: &ClientHandle, alice: &ClientHandle, room: ChannelId) -> Option<(bool, bool)> {
+    let alice = alice.user().id;
+    bob.voice_in(room)
+        .iter()
+        .find(|s| s.user_id == alice)
+        .map(|s| (s.self_mute, s.self_deaf))
+}
+
+/// Muting while the join is still on its way: the join told the server "unmuted", so
+/// the mute is sent once the seat is there, and the microphone never opens meanwhile.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn muting_while_the_join_is_on_its_way_stays_muted(pool: PgPool) {
+    let (env, proxy, engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    proxy.set_holding_downstream(true);
+    let joining = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.join_voice(lounge).await }
+    });
+    let seated = || async { seen_by(&bob, &alice, lounge).is_some() };
+    assert!(eventually(T, seated).await, "the server has the seat");
+    alice.set_self_mute(true).await.unwrap();
+    proxy.set_holding_downstream(false);
+    joining.await.unwrap().unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+
+    let told = || async { seen_by(&bob, &alice, lounge) == Some((true, false)) };
+    assert!(eventually(T, told).await, "the server learns the mute");
+    assert!(alice.voice_choice().self_mute);
+    let sent = engine.calls.lock().unwrap()[0]
+        .controls
+        .iter()
+        .any(|c| c.send);
+    assert!(!sent, "the microphone never opened");
+}
+
+/// Mute, then unmute before the mute is answered: the unmute goes after it, so the
+/// server ends where you did, unmuted.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_last_of_quick_changes_wins(pool: PgPool) {
+    let (env, proxy, _engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let trail = Trail::of(&alice, lounge);
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+
+    proxy.set_holding_downstream(true);
+    trail.mark("holding");
+    let muting = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.set_self_mute(true).await }
+    });
+    let muted = || async { seen_by(&bob, &alice, lounge) == Some((true, false)) };
+    assert!(
+        eventually(T, muted).await,
+        "the server has the mute, unanswered"
+    );
+    trail.mark("bob sees muted; unmuting");
+    let unmuting = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.set_self_mute(false).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        seen_by(&bob, &alice, lounge),
+        Some((true, false)),
+        "the unmute waits for the mute's answer"
+    );
+    trail.mark("releasing");
+    proxy.set_holding_downstream(false);
+    muting.await.unwrap().unwrap();
+    trail.mark("muting done");
+    unmuting.await.unwrap().unwrap();
+    trail.mark("unmuting done");
+    let unmuted = || async {
+        seen_by(&bob, &alice, lounge) == Some((false, false))
+            && alice.voice_choice() == VoiceChoice::default()
+    };
+    assert!(
+        eventually(T, unmuted).await,
+        "where you ended: bob sees {:?} (bob {:?}, seats known {}); alice {:?}: {}\n{}",
+        seen_by(&bob, &alice, lounge),
+        bob.connection(),
+        bob.voice_known(),
+        alice.connection(),
+        alice.voice_debug(),
+        trail.dump()
+    );
+}
+
+/// What a device held of its voice after each of its events, and when, for a failing
+/// test to print.
+struct Trail {
+    start: tokio::time::Instant,
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl Trail {
+    fn of(c: &ClientHandle, room: ChannelId) -> Trail {
+        let start = tokio::time::Instant::now();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let mut events = c.events();
+        let (c, held) = (c.clone(), lines.clone());
+        let names = [(c.user().id.to_string(), "me"), (room.to_string(), "room")];
+        tokio::spawn(async move {
+            let mut last = String::new();
+            loop {
+                let event = match events.recv().await {
+                    Ok(e) => format!("{e:?}"),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        format!("lagged {n}")
+                    }
+                    Err(_) => return,
+                };
+                let mut now = format!("{:?} {}", c.connection(), c.voice_debug());
+                for (id, name) in &names {
+                    now = now.replace(id.as_str(), name);
+                }
+                for (long, short) in [("VoiceChoice ", ""), ("VoiceStateDto ", "")] {
+                    now = now.replace(long, short);
+                }
+                if now != last {
+                    let ms = start.elapsed().as_millis();
+                    let event: String = event.chars().take(40).collect();
+                    held.lock().unwrap().push(format!("{ms:>6} {event}: {now}"));
+                    last = now;
+                }
+            }
+        });
+        Trail { start, lines }
+    }
+
+    fn mark(&self, what: &str) {
+        let ms = self.start.elapsed().as_millis();
+        self.lines
+            .lock()
+            .unwrap()
+            .push(format!("{ms:>6} -- {what}"));
+    }
+
+    fn dump(&self) -> String {
+        self.lines.lock().unwrap().join("\n")
+    }
+}
+
+/// A mute made while disconnected is kept (not an error: nothing is sent), and
+/// reaches the server once the connection is back, without trying again by hand.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_made_offline_reaches_the_server_once_back(pool: PgPool) {
+    let (env, proxy, _engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    let seated = || async { seen_by(&bob, &alice, lounge) == Some((false, false)) };
+    assert!(eventually(T, seated).await);
+
+    proxy.set_accepting(false);
+    proxy.cut_all().await;
+    let offline = || async { alice.connection() != ConnectionState::Online };
+    assert!(eventually(T, offline).await);
+    alice.set_self_mute(true).await.expect("kept, not an error");
+    assert!(alice.voice_choice().self_mute, "acts at once");
+    proxy.set_accepting(true);
+
+    let told = || async {
+        seen_by(&bob, &alice, lounge) == Some((true, false)) && !alice.voice_out_of_step()
+    };
+    assert!(
+        eventually(BACK_ONLINE, told).await,
+        "told once back: bob sees {:?}; alice {}",
+        seen_by(&bob, &alice, lounge),
+        alice.voice_debug()
+    );
+    assert!(!alice.mic_open(), "the microphone stays shut");
+}
+
+/// Whether no call `engine` placed ever sent from the microphone.
+fn never_sent(engine: &FakeEngine) -> bool {
+    let calls = engine.calls.lock().unwrap();
+    calls.iter().all(|c| c.controls.iter().all(|c| !c.send))
+}
+
+/// alice sets her mute to `on`, in the background.
+fn mute_soon(alice: &ClientHandle, on: bool) -> tokio::task::JoinHandle<Result<(), ClientError>> {
+    let alice = alice.clone();
+    tokio::spawn(async move { alice.set_self_mute(on).await })
+}
+
+/// alice joins `room`, in the background.
+fn join_soon(
+    alice: &ClientHandle,
+    room: ChannelId,
+) -> tokio::task::JoinHandle<Result<(), ClientError>> {
+    let alice = alice.clone();
+    tokio::spawn(async move { alice.join_voice(room).await })
+}
+
+/// A join that fails while a change is on its way leaves nothing of it behind: the next
+/// join carries your latest choice, never one from before.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_failed_join_leaves_nothing_to_reopen_the_microphone(pool: PgPool) {
+    let (env, proxy, engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.set_self_mute(true).await.unwrap();
+    proxy.set_holding_downstream(true);
+    let failing = join_soon(&alice, ChannelId::new());
+    // The join is on its way (its answer is held back however long this takes).
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    alice.set_self_mute(false).await.unwrap();
+    proxy.set_holding_downstream(false);
+    assert!(failing.await.unwrap().is_err(), "no such room");
+
+    alice.set_self_mute(true).await.unwrap();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let muted = || async { seen_by(&bob, &alice, lounge) == Some((true, false)) };
+    assert!(eventually(T, muted).await, "joined muted, as last chosen");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(never_sent(&engine), "the microphone never opened");
+}
+
+/// Unmute, then mute before the unmute is answered: you end muted, and the microphone
+/// never opens on the way (the unmute's answer is older than the mute).
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn unmuting_then_muting_quickly_ends_muted(pool: PgPool) {
+    let (env, proxy, engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.set_self_mute(true).await.unwrap();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+
+    proxy.set_holding_downstream(true);
+    let unmuting = mute_soon(&alice, false);
+    let unmuted = || async { seen_by(&bob, &alice, lounge) == Some((false, false)) };
+    assert!(
+        eventually(T, unmuted).await,
+        "the server has the unmute, unanswered"
+    );
+    let muting = mute_soon(&alice, true);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    proxy.set_holding_downstream(false);
+    unmuting.await.unwrap().unwrap();
+    muting.await.unwrap().unwrap();
+    let muted = || async {
+        seen_by(&bob, &alice, lounge) == Some((true, false)) && alice.voice_choice().self_mute
+    };
+    assert!(eventually(T, muted).await, "where you ended");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(never_sent(&engine), "the microphone never opened");
+}
+
+/// Muting while moving to another room: the mute is for the seat you move to, after
+/// the move, not for the one you're leaving.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn muting_while_moving_mutes_the_new_seat(pool: PgPool) {
+    let (env, proxy, _engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let den = alice
+        .create_channel(env.s.ws_a, "den", ChannelKind::Public, ChannelMedium::Voice)
+        .await
+        .unwrap();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+
+    proxy.set_holding_downstream(true);
+    let moving = join_soon(&alice, den);
+    let moved = || async { seen_by(&bob, &alice, den).is_some() };
+    assert!(eventually(T, moved).await, "the server has the move");
+    alice.set_self_mute(true).await.unwrap();
+    proxy.set_holding_downstream(false);
+    moving.await.unwrap().unwrap();
+    let muted = || async { seen_by(&bob, &alice, den) == Some((true, false)) };
+    assert!(eventually(T, muted).await, "muted where you are now");
+    assert!(alice.voice_choice().self_mute);
+}
+
+/// A mute pressed at any moment around a join is never lost: whether the join carries
+/// it or it follows the join.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_pressed_as_the_join_lands_is_never_lost(pool: PgPool) {
+    let (env, _proxy, _engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    for round in 0..8u64 {
+        alice.set_self_mute(false).await.unwrap();
+        let joining = join_soon(&alice, lounge);
+        tokio::time::sleep(Duration::from_millis(round * 4)).await;
+        alice.set_self_mute(true).await.unwrap();
+        joining.await.unwrap().unwrap();
+        let muted = || async {
+            seen_by(&bob, &alice, lounge) == Some((true, false)) && alice.voice_choice().self_mute
+        };
+        assert!(eventually(T, muted).await, "round {round}");
+        alice.leave_voice().await.unwrap();
+        let gone = || async { seen_by(&bob, &alice, lounge).is_none() };
+        assert!(eventually(T, gone).await);
+    }
+}
+
+/// A join that lands has joined, even if a change made while it was on its way can't
+/// be told after it (here the seat is gone again by then): that's for
+/// `voice_out_of_step` to say, not the join.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_join_that_lands_joined_even_if_the_mute_after_it_cant_be_told(pool: PgPool) {
+    let (env, proxy, engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let laptop = device(&env, "alice", "laptop", &Arc::new(FakeEngine::default())).await;
+    proxy.set_holding_downstream(true);
+    let joining = join_soon(&alice, lounge);
+    let seated = || async { seen_by(&bob, &alice, lounge).is_some() };
+    assert!(eventually(T, seated).await, "the server has the seat");
+    alice.set_self_mute(true).await.unwrap();
+    laptop.leave_voice().await.unwrap();
+    let gone = || async { seen_by(&bob, &alice, lounge).is_none() };
+    assert!(eventually(T, gone).await, "left from the laptop");
+    proxy.set_holding_downstream(false);
+    assert!(joining.await.unwrap().is_ok(), "the join itself worked");
+    let settled = || async { alice.my_voice_channel().is_none() && !alice.voice_out_of_step() };
+    assert!(eventually(T, settled).await);
+    assert!(alice.voice_choice().self_mute, "your choice stays");
+    assert!(never_sent(&engine), "the microphone never opened");
+}
+
+/// Leaving while a join is on its way leaves nothing of it behind: a mute made
+/// meanwhile stays your choice, and nothing still waiting for its echo holds you muted
+/// on the next join.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn leaving_during_a_join_leaves_nothing_of_it_behind(pool: PgPool) {
+    let (env, proxy, _engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    proxy.set_holding_downstream(true);
+    let joining = join_soon(&alice, lounge);
+    let seated = || async { seen_by(&bob, &alice, lounge).is_some() };
+    assert!(eventually(T, seated).await, "the server has the seat");
+    alice.set_self_mute(true).await.unwrap();
+    let leaving = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.leave_voice().await }
+    });
+    // Out on this device at once; the leave itself waits for the join.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    proxy.set_holding_downstream(false);
+    joining.await.unwrap().unwrap();
+    leaving.await.unwrap().unwrap();
+    let gone = || async { seen_by(&bob, &alice, lounge).is_none() };
+    assert!(eventually(T, gone).await, "left");
+    assert!(alice.voice_choice().self_mute, "your choice stays");
+
+    alice.set_self_mute(false).await.unwrap();
+    alice.join_voice(lounge).await.unwrap();
+    let open = || async {
+        seen_by(&bob, &alice, lounge) == Some((false, false))
+            && alice.voice_choice() == VoiceChoice::default()
+    };
+    assert!(
+        eventually(Duration::from_secs(2), open).await,
+        "unmuted at once: nothing held over from the join before"
+    );
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

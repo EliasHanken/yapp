@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=YAPP
+Comment=Chat, voice and screen sharing with your community
+Exec=yapp %u
+Icon=yapp
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+# yapp://invite/<host>/<code> links, for people who integrate the AppImage (to verify).
+MimeType=x-scheme-handler/yapp;

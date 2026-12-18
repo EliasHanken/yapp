@@ -1,5 +1,8 @@
-//! Sign-in screen: sign in to an account, or create one with an invite link. On success
-//! it hands the signed-in client to the root view (`SignedIn`), which opens the chat.
+//! Sign-in screen: sign in to an account, create one with an invite link, or set a new
+//! password with a recovery code ("Forgot password?"). On success it hands the
+//! signed-in client to the root view (`SignedIn`), which opens the chat. A new account's
+//! recovery codes are shown first (`recovery_sheet`), and dropped once saved. If they
+//! weren't (they waited too long), the client says so and the root asks for new ones.
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -8,10 +11,14 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use url::Url;
-use yapp_client_core::{ClientConfig, ClientHandle, NewAccount};
+use yapp_client_core::{ClientConfig, ClientHandle, NewAccount, SignedUp};
+use yapp_protocol::invite::AppInvite;
+
+use crate::invite_offer::FormFill;
 
 use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
+use crate::recovery_sheet::{CodesDone, RecoverySheet};
 use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
@@ -19,7 +26,21 @@ use crate::ui::button;
 use crate::ui::focus::reachable;
 
 /// Emitted with the new client once signing in (or creating the account) succeeds.
-pub struct SignedIn(pub ClientHandle);
+pub struct SignedIn {
+    pub client: ClientHandle,
+    /// The new account's recovery codes were put off ("Later"): not asked for again
+    /// until the next launch.
+    pub codes_put_off: bool,
+}
+
+impl SignedIn {
+    fn new(client: ClientHandle) -> SignedIn {
+        SignedIn {
+            client,
+            codes_put_off: false,
+        }
+    }
+}
 
 impl EventEmitter<SignedIn> for SignIn {}
 
@@ -28,6 +49,14 @@ enum Mode {
     SignIn,
     /// Create an account with an invite.
     Register,
+    /// Set a new password with a recovery code.
+    Recover,
+}
+
+/// What a submit came back with.
+enum Done {
+    SignedIn(ClientHandle),
+    SignedUp(SignedUp),
 }
 
 pub struct SignIn {
@@ -41,8 +70,13 @@ pub struct SignIn {
     display_name: Entity<TextInput>,
     password: Entity<TextInput>,
     confirm: Entity<TextInput>,
+    recovery_code: Entity<TextInput>,
+    /// A new account's recovery codes, shown before the chat opens; its client waits.
+    codes: Option<(Entity<RecoverySheet>, ClientHandle, Subscription)>,
     /// Why the user is here, e.g. their session was signed out elsewhere.
     notice: Option<String>,
+    /// A join-only invite link that asked to sign in first: asked about again after.
+    follow_up: Option<AppInvite>,
     error: Option<String>,
     busy: bool,
     focus: FocusHandle,
@@ -77,6 +111,7 @@ impl SignIn {
         let display_name = cx.new(|cx| TextInput::new("How others see you", colors, cx));
         let password = cx.new(|cx| TextInput::new("Password", colors, cx).masked());
         let confirm = cx.new(|cx| TextInput::new("Repeat the password", colors, cx).masked());
+        let recovery_code = cx.new(|cx| TextInput::new("yapp_r_…", colors, cx));
         let mut subs = vec![
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.theme = crate::appearance::theme(window, cx);
@@ -105,6 +140,7 @@ impl SignIn {
             &display_name,
             &password,
             &confirm,
+            &recovery_code,
         ] {
             subs.push(
                 cx.subscribe_in(input, window, |this, _, _: &Submit, window, cx| {
@@ -125,7 +161,10 @@ impl SignIn {
             display_name,
             password,
             confirm,
+            recovery_code,
+            codes: None,
             notice,
+            follow_up: None,
             error: None,
             busy: false,
             focus: cx.focus_handle(),
@@ -134,7 +173,7 @@ impl SignIn {
         }
     }
 
-    fn all_inputs(&self) -> [Entity<TextInput>; 6] {
+    fn all_inputs(&self) -> [Entity<TextInput>; 7] {
         [
             self.server.clone(),
             self.invite.clone(),
@@ -142,6 +181,7 @@ impl SignIn {
             self.display_name.clone(),
             self.password.clone(),
             self.confirm.clone(),
+            self.recovery_code.clone(),
         ]
     }
 
@@ -161,6 +201,13 @@ impl SignIn {
                 self.password.clone(),
                 self.confirm.clone(),
             ],
+            Mode::Recover => vec![
+                self.server.clone(),
+                self.username.clone(),
+                self.recovery_code.clone(),
+                self.password.clone(),
+                self.confirm.clone(),
+            ],
         }
     }
 
@@ -170,10 +217,49 @@ impl SignIn {
     }
 
     fn switch_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = match self.mode {
+        let to = match self.mode {
             Mode::SignIn => Mode::Register,
-            Mode::Register => Mode::SignIn,
+            Mode::Register | Mode::Recover => Mode::SignIn,
         };
+        self.set_mode(to, window, cx);
+    }
+
+    /// An invite link the person chose to use (`invite_offer::form_fill`): its server,
+    /// said plainly, then the sign-up form with the invite, or (for the usual server
+    /// only) signing in, after which it's asked about again ([`Self::take_follow_up`]).
+    pub fn use_invite(&mut self, fill: &FormFill, window: &mut Window, cx: &mut Context<Self>) {
+        self.server
+            .update(cx, |i, cx| i.set_text(fill.server.clone(), cx));
+        if fill.clear_username {
+            self.username.update(cx, |i, cx| i.clear(window, cx));
+        }
+        let mode = match &fill.register_with {
+            Some(link) => {
+                self.invite.update(cx, |i, cx| i.set_text(link.clone(), cx));
+                Mode::Register
+            }
+            None => Mode::SignIn,
+        };
+        self.follow_up = fill.then_ask.clone();
+        self.set_mode(mode, window, cx);
+        self.notice = Some(fill.notice.clone());
+        // The server and invite are in; what's left is the person's own.
+        let first = match mode {
+            Mode::Register => self.display_name.clone(),
+            _ => self.username.clone(),
+        };
+        window.focus(&first.focus_handle(cx), cx);
+    }
+
+    /// The invite to ask about again once signed in.
+    pub fn take_follow_up(&mut self) -> Option<AppInvite> {
+        self.follow_up.take()
+    }
+
+    fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = mode;
+        // A typed code or new password isn't kept for another form.
+        self.recovery_code.update(cx, |i, cx| i.clear(window, cx));
         self.error = None;
         self.notice = None;
         let first = self.fields()[0].clone();
@@ -202,8 +288,27 @@ impl SignIn {
                 if username.is_empty() || password.is_empty() {
                     return self.fail("Enter your username and password.".into(), cx);
                 }
-                self.rt
-                    .spawn(async move { ClientHandle::login(config, &username, &password).await })
+                self.rt.spawn(async move {
+                    ClientHandle::login(config, &username, &password)
+                        .await
+                        .map(Done::SignedIn)
+                })
+            }
+            Mode::Recover => {
+                let code = self.text(&self.recovery_code, cx);
+                if username.is_empty() {
+                    return self.fail("Enter your username.".into(), cx);
+                }
+                if let Err(problem) = form::check_recovery_code(&code).and_then(|()| {
+                    form::check_new_password(&password, &self.text(&self.confirm, cx))
+                }) {
+                    return self.fail(problem, cx);
+                }
+                self.rt.spawn(async move {
+                    ClientHandle::recover(config, &username, &code, &password)
+                        .await
+                        .map(Done::SignedIn)
+                })
             }
             Mode::Register => {
                 let invite = self.text(&self.invite, cx);
@@ -220,7 +325,9 @@ impl SignIn {
                         display_name: &display_name,
                         password: &password,
                     };
-                    ClientHandle::register(config, account).await
+                    ClientHandle::register(config, account)
+                        .await
+                        .map(Done::SignedUp)
                 })
             }
         };
@@ -243,13 +350,44 @@ impl SignIn {
 
     fn finished(
         &mut self,
-        result: Result<ClientHandle, String>,
+        result: Result<Done, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.busy = false;
         match result {
-            Ok(client) => cx.emit(SignedIn(client)),
+            Ok(Done::SignedIn(client)) => {
+                self.recovery_code.update(cx, |i, cx| i.clear(window, cx));
+                cx.emit(SignedIn::new(client))
+            }
+            Ok(Done::SignedUp(SignedUp {
+                client,
+                recovery_codes,
+            })) => {
+                match recovery_codes {
+                    // A server that makes none.
+                    None => cx.emit(SignedIn::new(client)),
+                    Some(codes) => {
+                        let (theme, rt, owner) = (self.theme, self.rt.clone(), client.clone());
+                        // "Later" too: offline, a confirm that keeps failing isn't a dead
+                        // end; the app asks again next launch.
+                        let sheet = cx
+                            .new(|cx| RecoverySheet::new(codes, owner, rt, theme, cx).with_later());
+                        let sub = cx.subscribe(&sheet, |this, _, done: &CodesDone, cx| {
+                            // The sheet dropped the codes; now the chat (or, if they
+                            // weren't saved in time, the root asks for new ones).
+                            if let Some((_, client, _)) = this.codes.take() {
+                                cx.emit(SignedIn {
+                                    client,
+                                    codes_put_off: *done == CodesDone::Later,
+                                });
+                            }
+                        });
+                        window.focus(&sheet.focus_handle(cx), cx);
+                        self.codes = Some((sheet, client, sub));
+                    }
+                }
+            }
             Err(e) => {
                 self.error = Some(e);
                 if self.mode == Mode::SignIn {
@@ -273,21 +411,42 @@ impl Render for SignIn {
         let t = self.theme;
         let c = t.colors;
         let register = self.mode == Mode::Register;
-        let (title, action, busy_label, switch) = if register {
-            (
+        let recover = self.mode == Mode::Recover;
+        let (title, action, busy_label, switch) = match self.mode {
+            Mode::Register => (
                 "Create your account",
                 "Create account",
                 "Creating…",
                 "Already have an account? Sign in",
-            )
-        } else {
-            (
+            ),
+            Mode::SignIn => (
                 "Sign in to YAPP",
                 "Sign in",
                 "Signing in…",
                 "Have an invite? Create an account",
-            )
+            ),
+            Mode::Recover => (
+                "Set a new password",
+                "Set password and sign in",
+                "Setting…",
+                "Remembered it? Sign in",
+            ),
         };
+        let (password_label, confirm_label) = match recover {
+            true => ("New password", "Repeat new password"),
+            false => ("Password", "Repeat password"),
+        };
+        if let Some((sheet, _, _)) = &self.codes {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(c.bg)
+                .text_color(c.text)
+                .text_size(px(t.size.body))
+                .child(div().w(px(420.0)).child(sheet.clone()));
+        }
         let button: SharedString = if self.busy { busy_label } else { action }.into();
         div()
             .key_context(form::KEY_CONTEXT)
@@ -328,6 +487,15 @@ impl Render for SignIn {
                     })
                     .child(form::field("Server", &self.server, &t, window, cx))
                     .child(form::field("Username", &self.username, &t, window, cx))
+                    .when(recover, |d| {
+                        d.child(form::field(
+                            "Recovery code",
+                            &self.recovery_code,
+                            &t,
+                            window,
+                            cx,
+                        ))
+                    })
                     .when(register, |d| {
                         d.child(form::field(
                             "Display name",
@@ -337,15 +505,9 @@ impl Render for SignIn {
                             cx,
                         ))
                     })
-                    .child(form::field("Password", &self.password, &t, window, cx))
-                    .when(register, |d| {
-                        d.child(form::field(
-                            "Repeat password",
-                            &self.confirm,
-                            &t,
-                            window,
-                            cx,
-                        ))
+                    .child(form::field(password_label, &self.password, &t, window, cx))
+                    .when(register || recover, |d| {
+                        d.child(form::field(confirm_label, &self.confirm, &t, window, cx))
                     })
                     .when_some(self.error.clone(), |d, e| {
                         d.child(
@@ -375,7 +537,24 @@ impl Render for SignIn {
                                 cx.listener(|this, _, window, cx| this.switch_mode(window, cx)),
                             )
                             .child(switch),
-                    ),
+                    )
+                    .when(self.mode == Mode::SignIn, |d| {
+                        d.child(
+                            div()
+                                .id("forgot-password")
+                                .role(Role::Button)
+                                .map(reachable)
+                                .text_size(px(t.size.small))
+                                .text_color(c.muted)
+                                .cursor_pointer()
+                                .flex()
+                                .justify_center()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_mode(Mode::Recover, window, cx)
+                                }))
+                                .child("Forgot password? Use a recovery code"),
+                        )
+                    }),
             )
     }
 }

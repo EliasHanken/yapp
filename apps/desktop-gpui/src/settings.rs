@@ -28,10 +28,13 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::section_label::section_label;
 
+mod about;
 mod appearance;
 mod apps;
 mod check;
+mod messages;
 mod notifications;
+mod recovery;
 mod safety;
 mod sharing;
 mod sounds;
@@ -45,6 +48,7 @@ pub enum SettingsTab {
     Devices,
     Blocked,
     Appearance,
+    Messages,
     Voice,
     Sharing,
     Sounds,
@@ -52,6 +56,7 @@ pub enum SettingsTab {
     Apps,
     Invites,
     RateLimits,
+    About,
 }
 
 /// A titled section of the settings menu.
@@ -79,10 +84,12 @@ impl SettingsTab {
                 title: "This device",
                 tabs: vec![
                     SettingsTab::Appearance,
+                    SettingsTab::Messages,
                     SettingsTab::Voice,
                     SettingsTab::Sharing,
                     SettingsTab::Sounds,
                     SettingsTab::Notifications,
+                    SettingsTab::About,
                 ],
             },
             TabGroup {
@@ -112,13 +119,15 @@ impl SettingsTab {
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Block,
             SettingsTab::Appearance => Icon::Appearance,
+            SettingsTab::Messages => Icon::Message,
             SettingsTab::Voice => Icon::Mic,
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
-            SettingsTab::Notifications => Icon::ChannelUnmuted,
+            SettingsTab::Notifications => Icon::Bell,
             SettingsTab::Apps => Icon::Apps,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
+            SettingsTab::About => Icon::Info,
         }
     }
 
@@ -129,6 +138,7 @@ impl SettingsTab {
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
             SettingsTab::Appearance => "Appearance",
+            SettingsTab::Messages => "Messages",
             SettingsTab::Voice => "Voice",
             SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
@@ -136,6 +146,7 @@ impl SettingsTab {
             SettingsTab::Apps => "Apps",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
+            SettingsTab::About => "About",
         }
     }
 }
@@ -146,6 +157,8 @@ pub enum SettingsEvent {
     SignOut,
     /// Ask this before doing it (the shell shows the question).
     Confirm(Confirmation),
+    /// Restart into the update that's in place (the shell keeps the drafts first).
+    RestartToUpdate,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -176,6 +189,8 @@ pub struct SettingsPanel {
     /// Outcome of the last password change: a confirmation or an error.
     password_result: Option<Result<String, String>>,
     changing: bool,
+    /// Recovery codes: how many are left, and making new ones.
+    recovery: recovery::RecoveryCodesState,
     voice: voice::VoicePage,
     /// Why the last sound setting didn't save.
     sounds_result: Option<String>,
@@ -183,10 +198,14 @@ pub struct SettingsPanel {
     notifications_result: Option<String>,
     /// Why the last appearance choice didn't save.
     appearance_result: Option<String>,
+    /// Why the last Undo Send choice didn't save.
+    undo_send_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
     /// The open workspace's apps; `None` unless you own or administer it.
     apps: Option<Entity<apps::AppsPage>>,
+    /// The app's updater, for About (none in tests).
+    updates: Option<Entity<crate::updates::Updates>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
@@ -253,6 +272,7 @@ impl SettingsPanel {
         let confirm = cx.new(|cx| TextInput::new("Repeat the new password", colors, cx).masked());
         let profile =
             cx.new(|cx| ProfileEditor::new(rt.clone(), client.clone(), theme, window, cx));
+        let updates = crate::updates::updates(cx);
         let mut subs = vec![cx.subscribe(&profile, |_, _, _: &Dismiss, cx| {
             cx.emit(SettingsEvent::Dismiss)
         })];
@@ -265,6 +285,9 @@ impl SettingsPanel {
             subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| {
                 cx.emit(SettingsEvent::Dismiss)
             }));
+        }
+        if let Some(updates) = &updates {
+            subs.push(cx.observe(updates, |_, _, cx| cx.notify()));
         }
         // Owners and admins manage apps, as they do channels (the server checks again).
         let apps = workspace
@@ -279,6 +302,12 @@ impl SettingsPanel {
             );
         }
         let voice = voice::VoicePage::new(theme, cx);
+        let recovery = recovery::RecoveryCodesState::new(&theme, cx);
+        subs.push(cx.subscribe_in(
+            &recovery.password,
+            window,
+            |this, _, _: &Submit, window, cx| this.make_new_codes(window, cx),
+        ));
         let mut panel = SettingsPanel {
             theme,
             rt,
@@ -295,18 +324,22 @@ impl SettingsPanel {
             confirm,
             password_result: None,
             changing: false,
+            recovery,
             voice,
             sounds_result: None,
             notifications_result: None,
             appearance_result: None,
+            undo_send_result: None,
             tab: SettingsTab::Profile,
             profile,
             apps,
             focus: cx.focus_handle(),
+            updates,
             _subs: subs,
             _tasks: Vec::new(),
         };
         panel.load_sessions(cx);
+        panel.load_codes_left(cx);
         panel.load_invites_if_admin(cx);
         panel.load_blocked(cx);
         panel
@@ -320,6 +353,9 @@ impl SettingsPanel {
         for input in self.fields() {
             input.update(cx, |i, cx| i.set_colors(colors, cx));
         }
+        self.recovery
+            .password
+            .update(cx, |i, cx| i.set_colors(colors, cx));
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
         if let Some(apps) = &self.apps {
@@ -835,11 +871,13 @@ impl SettingsPanel {
             }
             SettingsTab::Account
             | SettingsTab::Appearance
+            | SettingsTab::Messages
             | SettingsTab::Voice
             | SettingsTab::Sharing
             | SettingsTab::Sounds
             | SettingsTab::Notifications
-            | SettingsTab::Apps => {}
+            | SettingsTab::Apps
+            | SettingsTab::About => {}
         }
         cx.notify();
     }
@@ -879,6 +917,23 @@ impl SettingsPanel {
                 if selected { c.text } else { c.muted },
             ))
             .child(tab.label())
+            // A quiet reminder: the account has no saved recovery codes.
+            .when(
+                tab == SettingsTab::Account && self.recovery.needs_codes(),
+                |d| {
+                    d.child(
+                        div()
+                            .id("settings-account-dot")
+                            .aria_label("No saved recovery codes")
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(c.accent),
+                    )
+                },
+            )
+            .when(tab == SettingsTab::About && crate::updates::dot(cx), |d| {
+                d.child(crate::updates::quiet_dot(&t))
+            })
     }
 
     /// The menu down the left, in sections, with who you are and Sign out at the bottom.
@@ -957,15 +1012,23 @@ impl Render for SettingsPanel {
         let c = t.colors;
         let content: AnyElement = match self.tab {
             SettingsTab::Profile => self.profile.clone().into_any_element(),
-            SettingsTab::Account => self.render_password(window, cx).into_any_element(),
+            SettingsTab::Account => div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(6))
+                .child(self.render_password(window, cx))
+                .child(self.render_recovery(window, cx))
+                .into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
             SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
             SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
+            SettingsTab::Messages => self.render_messages(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
             SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
+            SettingsTab::About => self.render_about(cx).into_any_element(),
             SettingsTab::Apps => match &self.apps {
                 Some(apps) => apps.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -1043,7 +1106,15 @@ mod tests {
         };
         let device = TabGroup {
             title: "This device",
-            tabs: vec![Appearance, Voice, Sharing, Sounds, Notifications],
+            tabs: vec![
+                Appearance,
+                Messages,
+                Voice,
+                Sharing,
+                Sounds,
+                Notifications,
+                About,
+            ],
         };
         let workspace = TabGroup {
             title: "This workspace",

@@ -55,8 +55,8 @@ pub mod types {
     };
     pub use yapp_protocol::http::ErrorCode;
     pub use yapp_protocol::interactions::{
-        ButtonStyle, ChannelRefDto, ComponentDto, InteractionAction, InteractionData, OptionValue,
-        OptionValueDto, SelectDto, SelectOptionDto,
+        ButtonStyle, ChannelRefDto, ComponentDto, InteractionAction, InteractionData, NoteDto,
+        OptionValue, OptionValueDto, SelectDto, SelectOptionDto,
     };
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }

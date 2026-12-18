@@ -761,3 +761,77 @@ async fn the_text_with_a_gif_is_found_and_mentions_arrive_live(pool: PgPool) {
         [sent.id]
     );
 }
+
+/// A GIF picked into a thread's draft goes with the text, files and quote written under
+/// it, as one reply in the thread (threads slice 4), and stays out of the channel.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_gif_draft_posts_into_the_thread(pool: PgPool) {
+    let provider = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_provider(&provider)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root: MessageDto = c
+        .post_message(
+            &bob,
+            ch,
+            json!({ "client_message_id": ClientMessageId::new(), "body": "weekend plans?" }),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    let file = c.uploaded(&alice, "map.txt").await;
+
+    let r = c
+        .post_message(
+            &alice,
+            ch,
+            json!({
+                "client_message_id": ClientMessageId::new(),
+                "body": "this",
+                "attachment_ids": [file.id],
+                "reply_to": root.id,
+                "thread_root": root.id,
+                "gif": { "gif_id": "hike", "query": "hike" },
+            }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let sent: MessageDto = r.json().await.unwrap();
+    assert_eq!(sent.thread_root, Some(root.id));
+    assert_eq!(sent.seq, None, "only in the thread");
+
+    let page: yapp_protocol::http::ThreadPageResponse = c
+        .get(
+            &bob,
+            &format!("/v1/channels/{ch}/threads/{}/messages", root.id),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    let [reply] = page.messages.as_slice() else {
+        panic!("one reply: {:?}", page.messages);
+    };
+    assert_eq!(reply.id, sent.id);
+    assert_eq!(
+        (reply.body.as_str(), reply.gif.clone()),
+        ("this", Some(gif("hike")))
+    );
+    assert_eq!(
+        reply.attachments.iter().map(|a| a.id).collect::<Vec<_>>(),
+        [file.id]
+    );
+    assert_eq!(reply.reply_to.as_ref().map(|q| q.id), Some(root.id));
+
+    let history: HistoryResponse = c
+        .get(&bob, &format!("/v1/channels/{ch}/messages"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        history.messages.iter().all(|m| m.id != sent.id),
+        "not in the channel"
+    );
+}

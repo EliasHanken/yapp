@@ -12,6 +12,7 @@ mod a11y_tree;
 mod app_card;
 mod app_commands;
 mod app_components;
+mod app_links;
 mod app_scopes;
 mod app_widgets;
 mod appearance;
@@ -24,6 +25,7 @@ mod call_controls;
 mod call_details;
 mod calls;
 mod channel_editor;
+mod codes_step;
 mod command_chip;
 mod command_form;
 mod command_options;
@@ -53,6 +55,7 @@ mod icons;
 mod id_set;
 mod idle;
 mod image_viewer;
+mod invite_offer;
 mod lifecycle;
 mod links;
 mod list_scroll;
@@ -61,6 +64,7 @@ mod members;
 mod mention_pills;
 mod mentions;
 mod message_actions;
+mod message_body;
 mod message_list;
 mod message_panel;
 mod message_row;
@@ -81,6 +85,7 @@ mod profile_card;
 mod profile_editor;
 mod push_to_talk;
 mod reactions;
+mod recovery_sheet;
 mod remote;
 mod replies;
 mod rich_text;
@@ -109,13 +114,17 @@ mod text_input;
 mod text_layout;
 mod text_model;
 mod theme;
+mod thread_also;
+mod thread_follows;
 mod thread_panel;
 mod thread_summary;
 mod toasting;
 mod typing;
 mod ui;
 mod ui_font;
+mod undo_send;
 mod unread;
+mod updates;
 mod user_card;
 mod views;
 mod voice;
@@ -125,10 +134,14 @@ mod workspace_apps;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
 
+use yapp_single_instance::Start;
+
+use crate::app_links::Arrival;
 use crate::root::Root;
 use crate::shell::{
     AttachFiles, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel,
-    PrevUnread, Quit, SwitchWorkspace, ToggleActions, ToggleInspector, ToggleSearch, UndoToast,
+    PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector, ToggleSearch,
+    UndoToast,
 };
 
 fn main() {
@@ -164,9 +177,40 @@ fn main() {
         }
     };
     let handle = rt.handle().clone();
+    let primary = single_instance(&rt, &source);
 
+    // `yapp://` invites, from the command line now and from the system or a later start
+    // after; the root view asks about each.
+    let (links, link_rx) = tokio::sync::mpsc::unbounded_channel();
+    for invite in app_links::from_args(std::env::args()) {
+        let _ = links.send(Arrival::Invite(invite));
+    }
+    if let Some(taking) = primary {
+        let links = links.clone();
+        rt.spawn(async move {
+            let mut primary = match taking {
+                Taking::Now(primary) => primary,
+                Taking::Later(waiting) => waiting.claim().await,
+            };
+            loop {
+                let handed = primary.next().await;
+                let arrivals = std::iter::once(Arrival::Show)
+                    .chain(app_links::invites(handed).into_iter().map(Arrival::Invite));
+                for arrival in arrivals {
+                    if links.send(arrival).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
     let app = gpui_platform::application().with_assets(icons::Assets);
     app.on_reopen(lifecycle::bring_back);
+    app.on_open_urls(move |urls| {
+        for invite in app_links::invites(urls) {
+            let _ = links.send(Arrival::Invite(invite));
+        }
+    });
     app.run(move |cx: &mut App| {
         // Before any window or notification: Windows toasts need an AppUserModelID.
         cx.set_app_identity(notifications::APP_ID, notifications::APP_NAME);
@@ -180,6 +224,10 @@ fn main() {
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        match bridge::data_dir() {
+            Ok(dir) => updates::start(&handle, &dir, cx),
+            Err(e) => log::warn!("updates are off: {e}"),
+        }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         cx.open_window(
             WindowOptions {
@@ -190,13 +238,51 @@ fn main() {
             },
             move |window, cx| {
                 lifecycle::manage(window, cx);
-                cx.new(|cx| Root::new(handle, source, bench, window, cx))
+                cx.new(|cx| Root::new(handle, source, bench, link_rx, window, cx))
             },
         )
         .detach();
         cx.activate(true);
     });
     drop(rt);
+}
+
+/// Whether a start while YAPP runs hands over to it. Windows and Linux start the app
+/// again for each `yapp://` link (or a second click on its icon); macOS sends links to
+/// the running app itself, so there each start stays as it was.
+const HANDS_OVER: bool = cfg!(not(target_os = "macos"));
+
+/// The first start for this server's folder runs the app and takes later starts'
+/// links; a later one hands its links (if any) to it and ends here. If the running one
+/// takes nothing within a few seconds, this start runs too and takes over the folder
+/// once it's free; if the folder can't be locked at all, it runs on its own as before
+/// (a warning says why).
+fn single_instance(rt: &tokio::runtime::Runtime, source: &bridge::Source) -> Option<Taking> {
+    let bridge::Source::Live { config } = source else {
+        // A fixture (benchmarks) has no data folder to share.
+        return None;
+    };
+    if !HANDS_OVER {
+        return None;
+    }
+    let handed = app_links::to_hand_over(std::env::args());
+    let folder = bridge::instance_folder(config);
+    match rt.block_on(yapp_single_instance::start(&folder, &handed)) {
+        Ok(Start::First(primary)) => Some(Taking::Now(primary)),
+        Ok(Start::HandedOver) => std::process::exit(0),
+        Ok(Start::Alone(waiting)) => Some(Taking::Later(waiting)),
+        Err(e) => {
+            log::warn!("no hand-over between starts of the app: {e}");
+            None
+        }
+    }
+}
+
+/// How this start takes later starts' links: now, or once the copy that didn't answer
+/// has let go of the folder.
+enum Taking {
+    Now(yapp_single_instance::Primary),
+    Later(yapp_single_instance::Waiting),
 }
 
 fn bind_keys(cx: &mut App) {
@@ -208,6 +294,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-j", ToggleActions, shell),
         KeyBinding::new("cmd-u", AttachFiles, shell),
         KeyBinding::new("ctrl-u", AttachFiles, shell),
+        KeyBinding::new("cmd-shift-t", ThreadOnLast, shell),
+        KeyBinding::new("ctrl-shift-t", ThreadOnLast, shell),
         KeyBinding::new("alt-up", PrevChannel, shell),
         KeyBinding::new("alt-down", NextChannel, shell),
         KeyBinding::new("alt-shift-up", PrevUnread, shell),

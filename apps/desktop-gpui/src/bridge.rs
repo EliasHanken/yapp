@@ -42,19 +42,23 @@ pub fn source_from_env() -> Result<Source, String> {
     }
     let server = std::env::var("YAPP_SERVER").unwrap_or_else(|_| "http://127.0.0.1:7171".into());
     let server = Url::parse(&server).map_err(|e| format!("YAPP_SERVER: {e}"))?;
-    let data_dir = match std::env::var_os("YAPP_DATA_DIR") {
-        Some(d) => PathBuf::from(d),
-        None => dirs::data_dir()
-            .ok_or("no platform data directory; set YAPP_DATA_DIR")?
-            .join("yapp"),
-    };
-    let mut config = ClientConfig::new(server, data_dir);
+    let mut config = ClientConfig::new(server, data_dir()?);
     config.client_name = "YAPP desktop".into();
     config.token_store = token_store();
     // Voice audio through the microphone and speakers (M2a slice 3a): client-core
     // connects it while this device holds a voice seat.
     config.call_engine = Some(Arc::new(LiveKitEngine::devices()));
     Ok(Source::Live { config })
+}
+
+/// Where this device keeps the app's data: `YAPP_DATA_DIR`, else the platform's.
+pub fn data_dir() -> Result<PathBuf, String> {
+    match std::env::var_os("YAPP_DATA_DIR") {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => dirs::data_dir()
+            .map(|d| d.join("yapp"))
+            .ok_or_else(|| "no platform data directory; set YAPP_DATA_DIR".to_owned()),
+    }
 }
 
 /// The OS keychain unless `YAPP_TOKEN_STORE=file`. Without a usable keychain (e.g. no
@@ -85,5 +89,30 @@ pub async fn open(source: Source) -> Result<Opened, String> {
             Ok(None) => Ok(Opened::SignedOut),
             Err(e) => Err(e.to_string()),
         },
+    }
+}
+
+/// The folder one copy of the app has to itself: its server's, within the data folder
+/// (`data_dir/instances/<hash>`). Copies for different servers run side by side; a
+/// second for the same server hands over to the first.
+pub fn instance_folder(config: &ClientConfig) -> PathBuf {
+    yapp_client_core::paths::instance_dir(&config.data_dir, &config.server_origin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(server: &str) -> ClientConfig {
+        ClientConfig::new(Url::parse(server).unwrap(), PathBuf::from("/data/yapp"))
+    }
+
+    #[test]
+    fn each_server_has_its_own_instance_folder() {
+        let a = instance_folder(&config("https://chat.example.org"));
+        let b = instance_folder(&config("http://127.0.0.1:7292"));
+        assert_ne!(a, b);
+        assert!(a.starts_with("/data/yapp/instances"), "{}", a.display());
+        assert_eq!(a, instance_folder(&config("https://chat.example.org/")));
     }
 }

@@ -16,7 +16,9 @@ use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, c
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
-use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION, THREADS};
+use yapp_protocol::version::{
+    FEATURES, FORUM, PROTOCOL_VERSION, THREADS, THREADS_ALSO, THREADS_FOLLOW,
+};
 
 use crate::api::{Api, ApiError, Page, code_name};
 use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
@@ -73,9 +75,26 @@ pub(crate) struct Shared {
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
     pub(crate) server_threads: std::sync::atomic::AtomicBool,
+    /// Whether it takes a thread reply also sent to the channel (`threads.also.v1`).
+    pub(crate) server_threads_also: std::sync::atomic::AtomicBool,
+    /// Whether it keeps thread follows and read marks (`threads.follow.v1`).
+    pub(crate) server_thread_follows: std::sync::atomic::AtomicBool,
+    /// Thread states that came while the followed list was being fetched.
+    pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
     /// until known, or when the server wasn't told.
     pub(crate) public_origin: std::sync::Mutex<Option<String>>,
+    /// The server's version, from `ready`, as the app may show it; `None` until known,
+    /// from older servers, or when what it sent isn't fit to show.
+    pub(crate) server_version: std::sync::Mutex<Option<String>>,
+    /// Where to open first after signing up with an invite that names a channel
+    /// ([`crate::landing`]); taken once.
+    pub(crate) landing: std::sync::Mutex<Option<crate::landing::Landing>>,
+    /// The workspace list has been stored here since this session started.
+    pub(crate) directory_stored: std::sync::atomic::AtomicBool,
+    /// The account's sign-up recovery codes weren't confirmed as saved
+    /// ([`crate::session::SavedSession::recovery_codes_unsaved`]).
+    pub(crate) recovery_codes_unsaved: std::sync::atomic::AtomicBool,
     /// Threads to catch up unopened: the one shown and those you're in.
     pub(crate) thread_catch_up: std::sync::Mutex<crate::threads::CatchUp>,
     /// Who is typing where, and when you last said you were.
@@ -140,6 +159,25 @@ impl Shared {
             .send(ClientEvent::MessagesChanged { channel_id });
     }
 
+    /// Say that a local row (queued, failed, retried) changed where it shows: its
+    /// thread, if it's a reply in one, and its channel unless it's only in the thread.
+    pub(crate) fn local_changed(
+        &self,
+        channel: ChannelId,
+        thread_root: Option<yapp_domain::MessageId>,
+        also_in_channel: bool,
+    ) {
+        if let Some(root) = thread_root {
+            let _ = self.events.send(ClientEvent::ThreadChanged {
+                channel_id: channel,
+                root,
+            });
+        }
+        if thread_root.is_none() || also_in_channel {
+            self.messages_changed(channel);
+        }
+    }
+
     /// Say which channels and threads an apply changed.
     pub(crate) fn applied(&self, delta: &AppliedDelta) {
         for channel in &delta.channels {
@@ -165,6 +203,7 @@ impl Shared {
         &self,
         dir: ListWorkspacesResponse,
     ) -> Result<(), ClientError> {
+        let dir = crate::directory::as_this_build_sees_it(dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -172,6 +211,9 @@ impl Shared {
         for (channel, seq) in ahead {
             self.queue_read(channel, seq);
         }
+        // Before saying so: whoever asks for the landing on this event finds it held.
+        self.directory_stored
+            .store(true, std::sync::atomic::Ordering::Release);
         let _ = self.events.send(ClientEvent::ChannelsChanged);
         Ok(())
     }
@@ -268,7 +310,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     let hello = ClientFrame::Hello(Hello {
         protocol: PROTOCOL_VERSION,
         token: sh.api.token().expose().to_owned(),
-        features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+        features: claimed_features().map(str::to_owned).collect(),
         resume,
         revisions,
     });
@@ -284,6 +326,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     check.tick().await;
     let mut heard = true;
+    let mut skipped = SkippedFrames::default();
     loop {
         let next = tokio::select! {
             n = ws.next() => n,
@@ -322,7 +365,13 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
                         return o;
                     }
                 }
-                Ok(None) => tracing::debug!("ignoring unknown gateway frame"),
+                // A frame type a newer server sends: skipped, and the connection
+                // carries on (the compatibility rule, ADR-0007).
+                Ok(None) => {
+                    if let Some(kind) = skipped.first_time(&t) {
+                        tracing::info!(frame = %kind, "skipping gateway frames of a type this build doesn't know");
+                    }
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "malformed gateway frame");
                     return Outcome::Retry;
@@ -338,6 +387,21 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
             // Pings are answered by tungstenite while reading; pongs answer our checks.
             _ => {}
         }
+    }
+}
+
+/// The frame types a connection skipped, so each is logged once.
+#[derive(Default)]
+struct SkippedFrames(HashSet<String>);
+
+impl SkippedFrames {
+    /// Most types remembered: past this, more go unlogged.
+    const MAX: usize = 64;
+
+    /// The type of skipped frame `text`, the first time a frame of that type is skipped.
+    fn first_time(&mut self, text: &str) -> Option<String> {
+        let kind = yapp_protocol::gateway::frame_type(text)?;
+        (self.0.len() < Self::MAX && self.0.insert(kind.clone())).then_some(kind)
     }
 }
 
@@ -361,6 +425,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == THREADS),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_threads_also.store(
+                ready.features.iter().any(|f| f == THREADS_ALSO),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            let follows = ready.features.iter().any(|f| f == THREADS_FOLLOW);
+            sh.server_thread_follows
+                .store(follows, std::sync::atomic::Ordering::Relaxed);
             if let Some(limit) = ready.max_attachment_bytes {
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);
@@ -369,6 +440,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 ready.public_origin.as_deref().and_then(web_origin);
+            *sh.server_version
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = ready
+                .server_version
+                .as_deref()
+                .and_then(crate::server_version::shown);
             sh.presence.set_mine(ready.presence);
             sh.presence_changed();
             // The server registered this connection before Ready, so changes from now on
@@ -398,6 +475,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     let req = SetActivityRequest { idle: true };
                     if let Err(e) = sh.api.set_activity(&req).await {
                         tracing::debug!(error = %e, "re-sending idle after connecting failed");
+                    }
+                });
+            }
+            // Nor were follows and read marks changed on other devices.
+            if follows {
+                let follows_sh = sh.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = follows_sh.refresh_followed().await {
+                        tracing::debug!(error = %e, "fetching followed threads after connecting failed");
                     }
                 });
             }
@@ -443,6 +529,11 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     tracing::warn!(error = %e, "storing message failed");
                     return Some(Outcome::Retry);
                 }
+            }
+        }
+        ServerFrame::ThreadState(state) => {
+            if let Err(e) = sh.thread_state(state).await {
+                tracing::warn!(error = %e, "storing a thread's state failed");
             }
         }
         ServerFrame::ThreadUpdated { thread } => {
@@ -581,6 +672,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.voice.replace(sh.user.id, states);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
             crate::declines::recheck(sh);
+            // A change kept while offline (or that failed) goes now.
+            crate::voice::tell_kept(sh);
         }
         ServerFrame::VoiceJoined(seat) => {
             crate::voice::learn_unknown(sh, [seat.user_id]);
@@ -648,6 +741,10 @@ async fn reset_channel(
 // ---- outbox ---------------------------------------------------------------------------
 
 pub(crate) async fn outbox_loop(sh: Arc<Shared>) {
+    // Messages held for Undo Send when the app last quit go now: their Undo went with it.
+    if let Err(e) = sh.cache.release_holds(now_ms()).await {
+        tracing::warn!(error = %e, "releasing held sends failed");
+    }
     let mut state_rx = sh.state.subscribe();
     loop {
         if sh.auth_expired() {
@@ -695,6 +792,16 @@ fn send_backoff_ms(attempts: i64) -> i64 {
 }
 
 async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
+    // Picked: from here on Undo Send can't take it back, whatever the clock says. One
+    // taken back since it was read is not sent.
+    match sh.cache.claim_send(it.local_id).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "marking a queued send as on its way failed");
+            return;
+        }
+    }
     let result = sh
         .api
         .post_message(
@@ -707,6 +814,12 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
                 // GIFs aren't queued: they're sent at once (see `gifs.rs`).
                 gif: None,
                 thread_root: it.thread_root,
+                // Queued for a server that turned out not to take it (it would refuse
+                // the field): the reply goes to the thread alone rather than nowhere.
+                also_in_channel: it.also_in_channel
+                    && sh
+                        .server_threads_also
+                        .load(std::sync::atomic::Ordering::Relaxed),
                 poll: None,
                 silent: it.silent,
             },
@@ -758,16 +871,8 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
         }
     };
     match stored {
-        Ok(()) => match it.thread_root {
-            // Its row's delivery state changed (sent rows were announced above).
-            Some(root) => {
-                let _ = sh.events.send(ClientEvent::ThreadChanged {
-                    channel_id: it.channel_id,
-                    root,
-                });
-            }
-            None => sh.messages_changed(it.channel_id),
-        },
+        // Its row's delivery state changed (sent rows were announced above).
+        Ok(()) => sh.local_changed(it.channel_id, it.thread_root, it.also_in_channel),
         Err(e) => tracing::warn!(error = %e, "updating outbox failed"),
     }
 }
@@ -872,5 +977,51 @@ mod web_origin_tests {
         );
         assert_eq!(web_origin("ftp://chat.example.org"), None);
         assert_eq!(web_origin("not an address"), None);
+    }
+}
+
+#[cfg(test)]
+mod skipped_frames_tests {
+    use super::SkippedFrames;
+
+    #[test]
+    fn each_unknown_frame_type_is_logged_once() {
+        let mut skipped = SkippedFrames::default();
+        let forum = r#"{"t":"forum.post_updated","d":{"x":1}}"#;
+        assert_eq!(
+            skipped.first_time(forum).as_deref(),
+            Some("forum.post_updated")
+        );
+        assert_eq!(skipped.first_time(forum), None, "once");
+        let other = r#"{"t":"future.thing","d":{}}"#;
+        assert_eq!(skipped.first_time(other).as_deref(), Some("future.thing"));
+    }
+
+    #[test]
+    fn it_remembers_a_bounded_number_of_types() {
+        let mut skipped = SkippedFrames::default();
+        for n in 0..SkippedFrames::MAX + 10 {
+            skipped.first_time(&format!(r#"{{"t":"x.{n}","d":{{}}}}"#));
+        }
+        assert_eq!(skipped.0.len(), SkippedFrames::MAX);
+    }
+}
+
+/// The features this app claims (in `hello` and on every HTTP request): the protocol's,
+/// but not forums until the app can show them (forum slice 1b). Until then a forum stays
+/// hidden, as for an app from before forums.
+pub(crate) fn claimed_features() -> impl Iterator<Item = &'static str> {
+    FEATURES.iter().copied().filter(|f| *f != FORUM)
+}
+
+#[cfg(test)]
+mod claimed_tests {
+    use super::*;
+
+    #[test]
+    fn the_app_does_not_claim_forums_before_it_shows_them() {
+        assert!(FEATURES.contains(&FORUM), "the protocol has them");
+        assert!(!claimed_features().any(|f| f == FORUM));
+        assert!(claimed_features().any(|f| f == THREADS_FOLLOW));
     }
 }

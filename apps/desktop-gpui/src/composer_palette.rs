@@ -13,7 +13,7 @@ use gpui::{
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
     ATTACH, AppCommands, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, INSERT_EMOJI, MENTION,
-    REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER,
+    OPEN_LATEST_THREAD, REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER, THREAD_LAST,
 };
 use yapp_client_core::composer::{
     Action, Effect, ListKey, Palette, PaletteOutcome, Preview, Registry, Symbol, Visual,
@@ -52,7 +52,7 @@ pub(crate) struct ActionsPalette {
     model: Palette,
     input: Entity<TextInput>,
     /// The composer it acts on.
-    target: ComposeTarget,
+    pub(crate) target: ComposeTarget,
     /// The app's own actions that work here, decided when it opened.
     offered: Vec<Builtin>,
     /// The list's scroll, so the highlighted action stays in view.
@@ -126,28 +126,71 @@ impl Shell {
     }
 
     /// The app's own actions that work in `target`'s composer now. Sending later and
-    /// silently are the channel composer's, as its Send ▾ menu is.
+    /// silently are the channel composer's, as its Send ▾ menu is; so are stickers.
     fn builtins_here(&mut self, target: ComposeTarget) -> Vec<Builtin> {
-        if target == ComposeTarget::Thread {
-            return vec![CREATE_POLL, INSERT_EMOJI, MENTION];
+        let mut offered = vec![CREATE_POLL, ATTACH, INSERT_EMOJI, GIF];
+        if target == ComposeTarget::Channel {
+            offered.push(STICKER);
         }
-        let mut offered = vec![CREATE_POLL, ATTACH, INSERT_EMOJI, GIF, STICKER, MENTION];
-        offered.extend([SEND_LATER, SEND_SILENTLY]);
+        offered.push(MENTION);
+        if target == ComposeTarget::Channel {
+            offered.extend([SEND_LATER, SEND_SILENTLY]);
+        }
         if self
-            .newest_rows()
+            .newest_rows(target)
             .is_some_and(|rows| last_editable(&rows, self.client.user_id()).is_some())
         {
             offered.push(EDIT_LAST);
         }
-        if self.newest_answerable().is_some() {
+        if self.newest_answerable(target).is_some() {
             offered.push(REPLY_LAST);
+        }
+        // Threads start and open from the channel, not inside one.
+        if target == ComposeTarget::Channel {
+            if self.newest_threadable().is_some() {
+                offered.push(THREAD_LAST);
+            }
+            if self.latest_thread().is_some() {
+                offered.push(OPEN_LATEST_THREAD);
+            }
         }
         offered
     }
 
-    /// The open channel's newest rows, as far back as "edit your last message" looks.
-    fn newest_rows(&mut self) -> Option<Vec<yapp_client_core::cache::MessageView>> {
-        let list = self.list.as_mut()?;
+    /// The newest message in the channel, if it can start a thread.
+    fn newest_threadable(&mut self) -> Option<yapp_client_core::cache::MessageView> {
+        let threads = self.client.server_has_threads();
+        let rows = self.newest_rows(ComposeTarget::Channel)?;
+        crate::thread_summary::thread_target(&rows, threads).cloned()
+    }
+
+    /// The thread in this channel replied to last, as held here.
+    fn latest_thread(&self) -> Option<yapp_client_core::cache::MessageView> {
+        self.client.latest_thread(self.channel?).ok().flatten()
+    }
+
+    /// ⇧⌘T: a thread under the newest message here, with the caret in its reply. Only
+    /// from the channel's composer with nothing over it.
+    pub(crate) fn thread_on_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let over_it = self.has_modal()
+            || self.actions.is_some()
+            || self.editing.is_some()
+            || self.confirming.is_some();
+        let from_channel = self.writing_in == ComposeTarget::Channel;
+        if !crate::thread_summary::thread_key_allowed(from_channel, over_it) {
+            return;
+        }
+        if let Some(row) = self.newest_threadable() {
+            self.open_thread(&row, window, cx);
+        }
+    }
+
+    /// `target`'s newest rows, as far back as "edit your last message" looks.
+    fn newest_rows(
+        &mut self,
+        target: ComposeTarget,
+    ) -> Option<Vec<yapp_client_core::cache::MessageView>> {
+        let list = self.list_of(target)?;
         let len = list.len();
         Some(
             (len.saturating_sub(LOOKBACK)..len)
@@ -156,9 +199,12 @@ impl Shell {
         )
     }
 
-    /// The newest message here that a reply can answer (one the server has).
-    fn newest_answerable(&mut self) -> Option<yapp_client_core::cache::MessageView> {
-        self.newest_rows()?
+    /// The newest message in `target` that a reply can answer (one the server has).
+    fn newest_answerable(
+        &mut self,
+        target: ComposeTarget,
+    ) -> Option<yapp_client_core::cache::MessageView> {
+        self.newest_rows(target)?
             .into_iter()
             .rev()
             .find(|r| r.id.is_some())
@@ -276,7 +322,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match builtin {
-            b if b == ATTACH => self.pick_files(cx),
+            b if b == ATTACH => self.pick_files(target, cx),
             b if b == INSERT_EMOJI => {
                 // Into the message being edited while that's where you were typing.
                 let into = match target {
@@ -285,13 +331,19 @@ impl Shell {
                 };
                 self.open_emoji_picker(into, window, cx)
             }
-            b if b == GIF => self.open_gif_picker(window, cx),
+            b if b == GIF => self.open_gif_picker_for(EmojiTarget::Composer(target), window, cx),
             b if b == STICKER => self.open_sticker_picker(window, cx),
             b if b == MENTION => self.start_mention(target, cx),
-            b if b == EDIT_LAST => self.edit_last(window, cx),
+            b if b == EDIT_LAST => self.edit_last(target, window, cx),
             b if b == REPLY_LAST => {
-                if let Some(row) = self.newest_answerable() {
+                if let Some(row) = self.newest_answerable(target) {
                     self.start_reply(target, &row, window, cx);
+                }
+            }
+            b if b == THREAD_LAST => self.thread_on_last(window, cx),
+            b if b == OPEN_LATEST_THREAD => {
+                if let Some(root) = self.latest_thread() {
+                    self.open_thread(&root, window, cx);
                 }
             }
             b if b == CREATE_POLL => {
@@ -701,8 +753,9 @@ fn symbol_icon(symbol: Symbol) -> Icon {
         Symbol::Mention => Icon::AtSign,
         Symbol::Edit => Icon::Edit,
         Symbol::Reply => Icon::Reply,
+        Symbol::Thread => Icon::Thread,
         Symbol::Clock => Icon::Pending,
-        Symbol::Silent => Icon::ChannelMuted,
+        Symbol::Silent => Icon::BellOff,
         Symbol::Poll => Icon::Poll,
     }
 }

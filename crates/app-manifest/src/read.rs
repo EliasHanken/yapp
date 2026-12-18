@@ -29,8 +29,37 @@ const TOP: [&str; 12] = [
     "limits",
 ];
 
+/// The fields a manifest can't be read without, even as stored (a format or host API
+/// it reads but doesn't support only makes it one for a newer server).
+const IDENTITY: [&str; 5] = ["manifest", "id", "name", "version", "host_api"];
+
+/// As stored: whether `e` makes the manifest one for a newer server altogether.
+fn for_newer_server(e: &FieldError) -> bool {
+    matches!(
+        e.problem,
+        Problem::UnsupportedFormat(_) | Problem::HostApiUnsupported { .. }
+    ) || e.field == "limits"
+        || e.field.starts_with("limits.")
+}
+
+/// Read a manifest as uploaded: every problem refuses it.
 pub(crate) fn manifest(table: &Table) -> Result<Manifest, ManifestErrors> {
-    let mut r = Reader::default();
+    read(table, false).map(|(m, _)| m)
+}
+
+/// Read a manifest as stored, which may be from a newer version (after a rollback): what
+/// this version can't read is left out (unknown fields ignored; a command, widget or
+/// config field it can't read skipped whole; unknown scopes and events grant nothing)
+/// and listed. Only a manifest without its identity fails.
+pub(crate) fn stored(table: &Table) -> Result<(Manifest, Vec<FieldError>), ManifestErrors> {
+    read(table, true)
+}
+
+fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), ManifestErrors> {
+    let mut r = Reader {
+        lenient,
+        ..Reader::default()
+    };
     r.known(table, "", &TOP);
 
     if let Some(format) = r.integer(table, "", "manifest", true)
@@ -43,6 +72,16 @@ pub(crate) fn manifest(table: &Table) -> Result<Manifest, ManifestErrors> {
     let version = r.parsed(table, "", "version", bounds::VERSION_CHARS, parse_version);
     let description = r.text(table, "", "description", bounds::DESCRIPTION_CHARS, false);
     let host_api = r.parsed(table, "", "host_api", bounds::VERSION_CHARS, parse_host_api);
+    if let Some(range) = &host_api
+        && !range.matches(&HOST_API)
+    {
+        r.fail(
+            "host_api",
+            Problem::HostApiUnsupported {
+                host: HOST_API.to_string(),
+            },
+        );
+    }
 
     let scopes = r.names(
         table,
@@ -67,29 +106,57 @@ pub(crate) fn manifest(table: &Table) -> Result<Manifest, ManifestErrors> {
         }
     }
 
-    let commands = r.commands(table);
+    let mut events: BTreeSet<EventType> = events.into_iter().map(|(_, e)| e).collect();
+    let mut commands = r.commands(table);
     r.needs(&granted, "commands", !commands.is_empty(), Scope::Commands);
-    let widgets = r.widgets(table);
+    let mut widgets = r.widgets(table);
     r.needs(&granted, "widgets", !widgets.is_empty(), Scope::Widgets);
-    let config = r.config(table);
-    let limits = r.limits(table);
+    let mut config = r.config(table);
+    let mut limits = r.limits(table);
 
+    let mut granted = granted;
+    let mut needs_newer_host = false;
+    if lenient {
+        let (fatal, rest): (Vec<_>, Vec<_>) = (r.errors.drain(..))
+            .partition(|e| IDENTITY.contains(&e.field.as_str()) && !for_newer_server(e));
+        r.errors = fatal;
+        needs_newer_host = rest.iter().any(for_newer_server);
+        r.left_out.extend(rest);
+        // What needs a scope it isn't granted is left out, never kept.
+        events.retain(|e| e.required_scope().is_none_or(|s| granted.contains(&s)));
+        if !granted.contains(&Scope::Commands) {
+            commands.clear();
+        }
+        if !granted.contains(&Scope::Widgets) {
+            widgets.clear();
+        }
+        if needs_newer_host {
+            granted.clear();
+            events.clear();
+            commands.clear();
+            widgets.clear();
+            config.clear();
+            limits = Limits::default();
+        }
+    }
     if r.errors.is_empty()
         && let (Some(id), Some(name), Some(version), Some(host_api)) = (id, name, version, host_api)
     {
-        return Ok(Manifest {
+        let manifest = Manifest {
             id,
             name,
             version,
             description,
             host_api,
             scopes: granted,
-            events: events.into_iter().map(|(_, e)| e).collect(),
+            events,
             commands,
             widgets,
             config,
             limits,
-        });
+            needs_newer_host,
+        };
+        return Ok((manifest, r.left_out));
     }
     Err(ManifestErrors::new(r.errors))
 }
@@ -114,13 +181,9 @@ fn parse_host_api(text: &str) -> Result<VersionReq, Problem> {
             max: bounds::VERSION_CHARS,
         });
     }
-    if range.matches(&HOST_API) {
-        Ok(range)
-    } else {
-        Err(Problem::HostApiUnsupported {
-            host: HOST_API.to_string(),
-        })
-    }
+    // Whether this server supports it is checked by the caller: as stored, a range it
+    // doesn't support only makes the manifest one for a newer server.
+    Ok(range)
 }
 
 /// `prefix.key`, or `key` at the top.
@@ -145,6 +208,10 @@ fn shown(text: &str) -> String {
 #[derive(Default)]
 struct Reader {
     errors: Vec<FieldError>,
+    /// Reading as stored: what can't be read is left out rather than refused.
+    lenient: bool,
+    /// What was left out, reading as stored.
+    left_out: Vec<FieldError>,
 }
 
 impl Reader {
@@ -152,13 +219,31 @@ impl Reader {
         self.errors.push(FieldError::new(field, problem));
     }
 
-    /// Refuse every key `table` has beyond `keys`.
+    /// Refuse every key `table` has beyond `keys`. As stored, an unknown key at the top
+    /// is ignored (and said); inside an entry it may make the entry stricter, so it's
+    /// a problem of the entry, which is then left out whole ([`Self::skip_unread`]).
     fn known(&mut self, table: &Table, prefix: &str, keys: &[&str]) {
         for key in table.keys() {
             if !keys.contains(&key.as_str()) {
-                self.fail(&at(prefix, &shown(key)), Problem::UnknownField);
+                let unknown = FieldError::new(&at(prefix, &shown(key)), Problem::UnknownField);
+                match self.lenient && prefix.is_empty() {
+                    true => self.left_out.push(unknown),
+                    false => self.errors.push(unknown),
+                }
             }
         }
+    }
+
+    /// As stored, an entry of a list (a command, a widget, a config field) with problems
+    /// since `mark` is left out whole: they're moved to what was left out. Returns
+    /// whether to skip it.
+    fn skip_unread(&mut self, mark: usize) -> bool {
+        if !self.lenient || self.errors.len() == mark {
+            return false;
+        }
+        let problems: Vec<FieldError> = self.errors.drain(mark..).collect();
+        self.left_out.extend(problems);
+        true
     }
 
     fn value<'t>(
@@ -352,6 +437,7 @@ impl Reader {
         let mut seen = HashSet::new();
         let mut commands = Vec::new();
         for (path, t) in self.tables(table, "commands", bounds::COMMANDS) {
+            let mark = self.errors.len();
             self.known(t, &path, &["name", "description", "usage", "options"]);
             let name = self.parsed(t, &path, "name", bounds::KEY_CHARS, named(check_name));
             self.unique(&mut seen, &path, "name", &name);
@@ -364,6 +450,9 @@ impl Reader {
             );
             let usage = self.text(t, &path, "usage", bounds::USAGE_CHARS, false);
             let options = self.options(t, &path);
+            if self.skip_unread(mark) {
+                continue;
+            }
             if let (Some(name), Some(description)) = (name, description) {
                 commands.push(Command {
                     name,
@@ -493,6 +582,7 @@ impl Reader {
         let mut seen = HashSet::new();
         let mut widgets = Vec::new();
         for (path, t) in self.tables(table, "widgets", bounds::WIDGETS) {
+            let mark = self.errors.len();
             self.known(t, &path, &["id", "slot", "title"]);
             let id = self.parsed(t, &path, "id", bounds::KEY_CHARS, named(check_name));
             self.unique(&mut seen, &path, "id", &id);
@@ -500,6 +590,9 @@ impl Reader {
                 WidgetSlot::parse(s).ok_or(Problem::Invalid("must be `channel.details`"))
             });
             let title = self.text(t, &path, "title", bounds::TITLE_CHARS, true);
+            if self.skip_unread(mark) {
+                continue;
+            }
             if let (Some(id), Some(slot), Some(title)) = (id, slot, title) {
                 widgets.push(Widget { id, slot, title });
             }
@@ -511,6 +604,7 @@ impl Reader {
         let mut seen = HashSet::new();
         let mut fields = Vec::new();
         for (path, t) in self.tables(table, "config", bounds::CONFIG_FIELDS) {
+            let mark = self.errors.len();
             self.known(t, &path, &["key", "label", "type", "required"]);
             let key = self.parsed(t, &path, "key", bounds::KEY_CHARS, named(check_key));
             self.unique(&mut seen, &path, "key", &key);
@@ -520,6 +614,9 @@ impl Reader {
                     .ok_or(Problem::Invalid("must be `string`, `integer` or `boolean`"))
             });
             let required = self.boolean(t, &path, "required").unwrap_or(false);
+            if self.skip_unread(mark) {
+                continue;
+            }
             if let (Some(key), Some(label), Some(kind)) = (key, label, kind) {
                 fields.push(ConfigField {
                     key,

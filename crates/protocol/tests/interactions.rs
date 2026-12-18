@@ -78,6 +78,7 @@ fn components() -> Vec<ComponentDto> {
 
 fn bot_message() -> MessageDto {
     MessageDto {
+        forum_post: None,
         id: MessageId::from_uuid(uid(40)),
         channel_id: ChannelId::from_uuid(uid(10)),
         seq: None,
@@ -105,6 +106,20 @@ fn bot_message() -> MessageDto {
 #[test]
 fn golden_interactions() {
     check("message_components", &components());
+    // A quiet line rides along with the buttons (M3 slice 11).
+    check(
+        "message_components_with_note",
+        &vec![
+            ComponentDto::Note(NoteDto {
+                text: "Rolled 3 times · earlier 12, 2".into(),
+            }),
+            ComponentDto::Button(ButtonDto {
+                custom_id: "roll-again:2d6/3/7,12,2".into(),
+                label: "Roll again".into(),
+                style: ButtonStyle::Primary,
+            }),
+        ],
+    );
     check(
         "commands_response",
         &CommandsResponse {

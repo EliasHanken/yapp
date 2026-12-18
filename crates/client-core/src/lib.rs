@@ -19,10 +19,12 @@ mod directory;
 pub mod emoji;
 mod engine;
 pub mod error;
+mod follows;
 pub mod format;
 pub mod gifs;
 mod input_sensitivity;
 pub mod interactions;
+mod landing;
 mod moderation;
 mod notification_prefs;
 pub mod paths;
@@ -30,32 +32,38 @@ pub mod polls;
 mod presence;
 mod profiles;
 mod reads;
+mod recovery_codes;
 mod rings;
 pub mod scheduled;
 mod search;
+mod server_version;
 mod session;
 mod sound_prefs;
 mod stickers;
 mod threads;
 mod tls;
 mod typing;
+mod undo_send;
+pub mod updater;
 mod voice;
 
 pub use appearance::Appearance;
 pub use call::NoiseSuppression;
 pub use client::{
-    ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, NewAccount,
-    SendOptions,
+    ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
+    NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use notification_prefs::NotificationPrefs;
 pub use profiles::ProfileImage;
+pub use recovery_codes::RecoveryCodes;
 pub use rings::IncomingCall;
 pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope};
 pub use session::TokenStore;
 pub use sound_prefs::{SoundGroup, SoundPrefs};
 pub use stickers::Stickers;
+pub use undo_send::{TakeBack, UndoSend};
 pub use voice::{VoiceChoice, VoiceInput};
 pub use yapp_protocol::gateway::RingEnd;

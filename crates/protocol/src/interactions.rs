@@ -15,15 +15,25 @@ use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
 use crate::bot::{BotMemberDto, BotMessageDto};
 use crate::http::{MessageDto, UserDto};
 
-/// A button or a select on a bot's message.
+/// A button, a select or a note on a bot's message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ComponentDto {
     Button(ButtonDto),
     Select(SelectDto),
+    /// A quiet line between the text and the buttons (M3 slice 11): what changed, say,
+    /// when a bot updates its message in place.
+    Note(NoteDto),
     /// A kind a newer server knows: not shown. A bot may never send it.
     #[serde(other)]
     Unknown,
+}
+
+/// A note: a short muted line, at most one a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteDto {
+    /// 1 to 100 characters, one line, nothing hidden.
+    pub text: String,
 }
 
 /// A button: clicking it sends the bot `custom_id`.
@@ -189,6 +199,9 @@ pub enum OptionValue {
         #[serde(with = "time::serde::rfc3339")]
         at: OffsetDateTime,
     },
+    /// A kind a newer server checks: its value is left out. Never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A channel named in an option.
@@ -292,6 +305,9 @@ pub enum InteractionAction {
         widget_id: String,
         custom_id: String,
     },
+    /// Something a newer server lets people do: answered by no handler. Never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 /// `POST /v1/bot/interactions/{id}/answer` (`commands`): answer once. With a `body`, a

@@ -13,7 +13,7 @@ use gpui::{
 };
 use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::call::{CallQuality, CallState};
-use yapp_client_core::{ClientError, VoiceInput};
+use yapp_client_core::{ClientError, VoiceChoice, VoiceInput};
 use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::share::ShareKind;
@@ -126,6 +126,32 @@ pub(crate) fn signal(quality: CallQuality) -> Signal {
     Signal { bars, label, tone }
 }
 
+/// What the voice bar says when the server never heard your mute or deafen.
+fn out_of_step_line(choice: VoiceChoice) -> &'static str {
+    match choice.self_deaf {
+        true => "Couldn't tell others you deafened: they may see you as listening",
+        false => "Couldn't tell others you muted: they may see you unmuted",
+    }
+}
+
+/// What to say when a change of your mute or deafen didn't reach the server, if one
+/// didn't: going quieter (`out_of_step`, others may see you louder than `choice`) or
+/// louder (`louder`, the choice not told: you're still quieter).
+fn not_told_line(
+    out_of_step: bool,
+    choice: VoiceChoice,
+    louder: Option<VoiceChoice>,
+) -> Option<&'static str> {
+    if out_of_step {
+        return Some(out_of_step_line(choice));
+    }
+    let wanted = louder?;
+    Some(match choice.self_deaf && !wanted.self_deaf {
+        true => "Couldn't undeafen: you're still deafened",
+        false => "Couldn't unmute: you're still muted",
+    })
+}
+
 fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
     match tone {
         Tone::Good => c.success,
@@ -188,7 +214,9 @@ pub(crate) fn call_line(here: bool, state: CallState, channel: &str) -> CallLine
 /// voice channel, whose speaker icon stands in for the hash everywhere else.
 pub(crate) fn prose_name(ch: &ChannelSummary) -> String {
     match ch.medium {
-        ChannelMedium::Text => format!("#{}", ch.name),
+        ChannelMedium::Text | ChannelMedium::Forum | ChannelMedium::Unknown => {
+            format!("#{}", ch.name)
+        }
         ChannelMedium::Voice => ch.name.clone(),
     }
 }
@@ -197,8 +225,14 @@ pub(crate) fn prose_name(ch: &ChannelSummary) -> String {
 pub(crate) fn channel_icon(ch: &ChannelSummary) -> Icon {
     match (ch.medium, ch.kind) {
         (ChannelMedium::Voice, _) => Icon::Voice,
-        (ChannelMedium::Text, yapp_domain::ChannelKind::Private) => Icon::PrivateChannel,
-        (ChannelMedium::Text, yapp_domain::ChannelKind::Public) => Icon::Channel,
+        (
+            ChannelMedium::Text | ChannelMedium::Forum | ChannelMedium::Unknown,
+            yapp_domain::ChannelKind::Private | yapp_domain::ChannelKind::Unknown,
+        ) => Icon::PrivateChannel,
+        (
+            ChannelMedium::Text | ChannelMedium::Forum | ChannelMedium::Unknown,
+            yapp_domain::ChannelKind::Public,
+        ) => Icon::Channel,
     }
 }
 
@@ -386,7 +420,10 @@ impl Shell {
                                 .when(!explain, |d| d.truncate())
                                 .child(detail),
                         )
-                        .when(no_devices, |d| d.child(self.render_no_devices_actions(cx))),
+                        .when(no_devices, |d| d.child(self.render_no_devices_actions(cx)))
+                        .when_some(here.then(|| self.not_told()).flatten(), |d, line| {
+                            d.child(self.render_not_told(line, cx))
+                        }),
                 )
                 .children(quality.map(|q| self.render_signal(signal(q), cx)))
                 .children(self.render_mic_and_ears("voice-bar", cx))
@@ -457,6 +494,38 @@ impl Shell {
     }
 
     /// Under "Microphone unavailable": try again, and on macOS, where to allow it.
+    /// Your mute (or deafen) never reached the server: nothing is sent, but others may
+    /// see you unmuted. Says so, with a way to tell them again.
+    fn not_told(&self) -> Option<&'static str> {
+        let client = &self.client;
+        not_told_line(
+            client.voice_out_of_step(),
+            client.voice_choice(),
+            client.voice_louder_not_told(),
+        )
+    }
+
+    fn render_not_told(&self, line: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(Theme::space(2))
+            .pt(px(2.0))
+            .text_size(px(t.size.caption))
+            .child(div().text_color(c.warning).child(line))
+            .child(
+                form::link("voice-retell", "Try again", c.accent_text, &t).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let client = this.client.clone();
+                        this.voice_job(async move { client.retell_voice_choice().await }, cx);
+                    },
+                )),
+            )
+            .into_any_element()
+    }
+
     fn render_no_devices_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
@@ -521,6 +590,47 @@ mod tests {
     use yapp_protocol::share::ShareDto;
 
     use super::*;
+
+    #[test]
+    fn a_mute_the_server_never_heard_says_what_others_may_see() {
+        let muted = VoiceChoice {
+            self_mute: true,
+            self_deaf: false,
+        };
+        assert!(out_of_step_line(muted).contains("they may see you unmuted"));
+        let deaf = VoiceChoice {
+            self_mute: true,
+            self_deaf: true,
+        };
+        assert!(out_of_step_line(deaf).starts_with("Couldn't tell others you deafened"));
+    }
+
+    #[test]
+    fn an_unmute_the_server_never_heard_says_you_are_still_muted() {
+        let open = VoiceChoice::default();
+        let muted = VoiceChoice {
+            self_mute: true,
+            self_deaf: false,
+        };
+        let deaf = VoiceChoice {
+            self_mute: true,
+            self_deaf: true,
+        };
+        assert_eq!(not_told_line(false, muted, None), None, "all told");
+        assert_eq!(
+            not_told_line(false, muted, Some(open)),
+            Some("Couldn't unmute: you're still muted")
+        );
+        assert_eq!(
+            not_told_line(false, deaf, Some(muted)),
+            Some("Couldn't undeafen: you're still deafened")
+        );
+        assert!(
+            not_told_line(true, muted, None)
+                .unwrap()
+                .contains("may see you unmuted")
+        );
+    }
 
     fn channel(medium: ChannelMedium) -> ChannelSummary {
         ChannelSummary {

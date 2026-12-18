@@ -228,6 +228,27 @@ pub fn selection_quads(
     quads
 }
 
+/// A box behind the whole rows `range` is on, `width` wide, with the layout drawn at
+/// `origin`: a code block's while it's written.
+pub fn block_quad(
+    layout: &Layout,
+    range: Range<usize>,
+    origin: Point<Pixels>,
+    width: Pixels,
+    color: Hsla,
+) -> PaintQuad {
+    let top = layout.position_for(range.start).y;
+    let bottom = layout.position_for(range.end).y + layout.line_height;
+    fill(
+        Bounds::from_corners(origin + point(px(0.), top), origin + point(width, bottom)),
+        color,
+    )
+    .corner_radii(px(BLOCK_RADIUS))
+}
+
+/// How round a code block's box is.
+pub const BLOCK_RADIUS: f32 = 4.0;
+
 /// Everything a wrapped text's measured size depends on besides the available width:
 /// the key for `Window::request_keyed_measured_layout`, so unchanged text is not
 /// re-measured (and its row not re-laid-out) every frame.

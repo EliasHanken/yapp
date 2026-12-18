@@ -47,6 +47,9 @@ impl<'de> Deserialize<'de> for Seq {
 pub enum ChannelKind {
     Public,
     Private,
+    /// A kind a newer server knows: the app hides the channel. Never stored or accepted.
+    #[serde(other)]
+    Unknown,
 }
 
 impl ChannelKind {
@@ -55,6 +58,7 @@ impl ChannelKind {
         match self {
             ChannelKind::Public => "public",
             ChannelKind::Private => "private",
+            ChannelKind::Unknown => "unknown",
         }
     }
 
@@ -75,6 +79,14 @@ pub enum ChannelMedium {
     #[default]
     Text,
     Voice,
+    /// Posts instead of a running chat (docs/plans/2026-12-17-forum.md): each post is a
+    /// thread root with a title. Apps without `forum.v1` read it as `Unknown` and hide
+    /// the channel.
+    Forum,
+    /// A medium a newer server knows: the app hides the channel. Never stored or
+    /// accepted.
+    #[serde(other)]
+    Unknown,
 }
 
 impl ChannelMedium {
@@ -83,6 +95,8 @@ impl ChannelMedium {
         match self {
             ChannelMedium::Text => "text",
             ChannelMedium::Voice => "voice",
+            ChannelMedium::Forum => "forum",
+            ChannelMedium::Unknown => "unknown",
         }
     }
 
@@ -90,6 +104,7 @@ impl ChannelMedium {
         match s {
             "text" => Some(ChannelMedium::Text),
             "voice" => Some(ChannelMedium::Voice),
+            "forum" => Some(ChannelMedium::Forum),
             _ => None,
         }
     }
@@ -116,6 +131,10 @@ pub enum Role {
     /// Manages channels.
     Admin,
     Member,
+    /// A role a newer server knows (a moderator, say): shown as a member, and given no
+    /// power by this build. Never stored or accepted.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Role {
@@ -125,6 +144,15 @@ impl Role {
             Role::Owner => "owner",
             Role::Admin => "admin",
             Role::Member => "member",
+            Role::Unknown => "unknown",
+        }
+    }
+
+    /// How this build shows the role: one it doesn't know reads as a member.
+    pub fn shown(self) -> Role {
+        match self {
+            Role::Unknown => Role::Member,
+            known => known,
         }
     }
 
@@ -153,4 +181,32 @@ pub struct Message {
     pub client_message_id: ClientMessageId,
     pub body: MessageBody,
     pub created_at: OffsetDateTime,
+}
+
+crate::known::known_unless_unknown!(ChannelKind, ChannelMedium, Role);
+
+#[cfg(test)]
+mod known_tests {
+    use super::*;
+    use crate::Known;
+
+    #[test]
+    fn catch_alls_are_never_read_from_storage() {
+        assert_eq!(Role::parse("unknown"), None);
+        assert_eq!(ChannelKind::parse("unknown"), None);
+        assert_eq!(ChannelMedium::parse("unknown"), None);
+        assert!(!Role::Unknown.is_known() && Role::Member.is_known());
+        assert!(!ChannelMedium::Unknown.is_known() && ChannelMedium::Voice.is_known());
+    }
+
+    #[test]
+    fn a_forum_is_a_medium_stored_and_sent_as_forum() {
+        assert_eq!(ChannelMedium::parse("forum"), Some(ChannelMedium::Forum));
+        assert_eq!(ChannelMedium::Forum.as_str(), "forum");
+        assert_eq!(
+            serde_json::to_string(&ChannelMedium::Forum).unwrap(),
+            "\"forum\""
+        );
+        assert!(ChannelMedium::Forum.is_known() && !ChannelMedium::Forum.is_text());
+    }
 }

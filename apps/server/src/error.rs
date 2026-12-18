@@ -26,6 +26,13 @@ pub enum AppError {
     Forbidden,
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
+    /// One answer for an unknown user, a wrong code and a used one.
+    #[error("that username and recovery code don't work")]
+    InvalidRecovery,
+    #[error("those recovery codes are no longer waiting to be saved")]
+    RecoveryCodesExpired,
+    #[error("sign-up links aren't allowed in this workspace")]
+    SignUpOff,
     #[error("username is taken")]
     UsernameTaken,
     #[error("a channel with that name exists")]
@@ -87,6 +94,9 @@ impl AppError {
             AppError::WrongPassword => ErrorCode::WrongPassword,
             AppError::Forbidden => ErrorCode::Forbidden,
             AppError::InvalidInvite => ErrorCode::InvalidInvite,
+            AppError::InvalidRecovery => ErrorCode::InvalidRecovery,
+            AppError::RecoveryCodesExpired => ErrorCode::RecoveryCodesExpired,
+            AppError::SignUpOff => ErrorCode::SignUpOff,
             AppError::UsernameTaken => ErrorCode::UsernameTaken,
             AppError::NameTaken => ErrorCode::NameTaken,
             AppError::UnknownEndpoint => ErrorCode::UnknownEndpoint,
@@ -116,6 +126,8 @@ impl AppError {
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             AppError::WrongPassword | AppError::Forbidden => StatusCode::FORBIDDEN,
             AppError::InvalidInvite => StatusCode::BAD_REQUEST,
+            AppError::InvalidRecovery => StatusCode::UNAUTHORIZED,
+            AppError::SignUpOff => StatusCode::FORBIDDEN,
             AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
             AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
@@ -128,7 +140,7 @@ impl AppError {
                 StatusCode::FORBIDDEN
             }
             AppError::BotLimited(_) => StatusCode::TOO_MANY_REQUESTS,
-            AppError::InteractionExpired => StatusCode::GONE,
+            AppError::InteractionExpired | AppError::RecoveryCodesExpired => StatusCode::GONE,
             AppError::PollClosed | AppError::PollLocked => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }

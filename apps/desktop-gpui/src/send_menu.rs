@@ -105,7 +105,7 @@ pub(crate) fn entries(
                 items.push(
                     Entry::new(SendAction::Silently, "Send silently")
                         .detail("No one is notified")
-                        .glyph(Icon::ChannelMuted),
+                        .glyph(Icon::BellOff),
                 );
                 items.push(
                     Entry::new(SendAction::Show(SendPage::Later), "Send later…")

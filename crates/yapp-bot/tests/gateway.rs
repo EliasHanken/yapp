@@ -243,3 +243,47 @@ async fn a_token_the_server_refuses_stops_the_bot() {
         );
     }
 }
+
+#[tokio::test]
+async fn what_a_newer_server_sends_is_skipped_or_acked_and_the_bot_carries_on() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let bot = Bot::new(Client::new(&server, BotToken::new(TOKEN).unwrap()).unwrap());
+    let running = tokio::spawn(run(Arc::new(bot), Options::default()));
+
+    let mut ws = accept(&listener).await;
+    say_ready(&mut ws).await;
+    // A frame type this build doesn't know: skipped, the connection stays.
+    ws.send(Message::text(r#"{"type":"draining","in_secs":30}"#))
+        .await
+        .unwrap();
+    // An event type it doesn't know: acked (no handler wants it), so it isn't re-sent
+    // forever.
+    let mut newer = serde_json::to_value(event()).unwrap();
+    newer["type"] = "channel.created".into();
+    newer["data"] = serde_json::json!({ "channel": { "name": "help" } });
+    let id: DeliveryId = serde_json::from_value(newer["delivery_id"].clone()).unwrap();
+    ws.send(Message::text(
+        serde_json::json!({ "type": "event", "event": newer }).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(acked(&mut ws).await, id);
+    // And what it knows still works on the same connection.
+    let e = event();
+    send(
+        &mut ws,
+        &BotServerFrame::Event {
+            event: Box::new(e.clone()),
+        },
+    )
+    .await;
+    assert_eq!(acked(&mut ws).await, e.delivery_id);
+
+    close_with(&mut ws, close::REPLACED).await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ended, Err(Error::Replaced)), "{ended:?}");
+}

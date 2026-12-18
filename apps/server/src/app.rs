@@ -67,6 +67,18 @@ pub struct Config {
     /// `ready` so clients put it in invite links. A bare origin: `config::public_origin`
     /// checks it.
     pub public_origin: Option<String>,
+    /// Where the invite page sends people to download the app (`--downloads-url`,
+    /// checked by `config::downloads_url`); none leaves the download links out.
+    pub downloads_url: Option<String>,
+    /// Owners of workspaces an instance admin allowed may make sign-up links
+    /// (`--workspace-sign-up`, beta slice 4).
+    pub workspace_sign_up: bool,
+    /// Accounts made by all workspaces' sign-up links together in an hour: a ceiling for
+    /// a raid from many addresses. Only sign-ups that worked count; the operator's own
+    /// invites don't.
+    pub workspace_sign_ups_per_hour: usize,
+    /// Accounts made by any one workspace's sign-up links in an hour.
+    pub sign_ups_per_workspace_per_hour: usize,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
@@ -85,6 +97,9 @@ pub struct Config {
     /// starting or switching a share. Each tells every reader of the channel. Going
     /// quieter is never limited.
     pub voice_changes_per_user: (usize, Duration),
+    /// Forum posts a user may start (replies count as messages only): each lands at the
+    /// top of a forum's list for everyone.
+    pub forum_posts_per_user: (usize, Duration),
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
     /// Reverse proxies whose `X-Forwarded-For` names the client (`--trusted-proxy`).
@@ -120,6 +135,10 @@ impl Default for Config {
             objects_dir: std::env::temp_dir().join("yapp-objects"),
             max_attachment_bytes: 25 * 1024 * 1024,
             public_origin: None,
+            workspace_sign_up: false,
+            downloads_url: None,
+            workspace_sign_ups_per_hour: 30,
+            sign_ups_per_workspace_per_hour: 10,
             voice_grace: crate::voice::DEFAULT_GRACE,
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
@@ -129,6 +148,7 @@ impl Default for Config {
             // stays free, while ringing anyone over and over is held to one a minute.
             calls_per_user: (5, Duration::from_secs(5 * 60)),
             voice_changes_per_user: (20, Duration::from_secs(10)),
+            forum_posts_per_user: (10, Duration::from_secs(60 * 60)),
             ring_timeout: crate::calls::RING_TIMEOUT,
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
@@ -149,6 +169,8 @@ pub struct AppState {
     pub login_limiter: Arc<LoginLimiter>,
     /// Per-IP login limiter.
     pub login_ip_limiter: Arc<LoginLimiter>,
+    /// The ceilings for workspace sign-up links ([`Config::workspace_sign_ups_per_hour`]).
+    pub sign_up_ceilings: Arc<crate::sign_up_ceiling::SignUpCeilings>,
     /// Per-account delay after repeated failed logins.
     pub login_backoff: Arc<LoginBackoff>,
     pub send_limiter: Arc<LoginLimiter>,
@@ -156,6 +178,7 @@ pub struct AppState {
     pub gif_limiter: Arc<LoginLimiter>,
     pub call_limiter: Arc<LoginLimiter>,
     pub voice_limiter: Arc<LoginLimiter>,
+    pub forum_post_limiter: Arc<LoginLimiter>,
     /// The bot API's per-installation limits.
     pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
     /// Rung after a change queues events for bots, so webhooks go out at once.
@@ -205,6 +228,10 @@ impl AppState {
                 config.login_attempts_per_ip.0,
                 config.login_attempts_per_ip.1,
             )),
+            sign_up_ceilings: Arc::new(crate::sign_up_ceiling::SignUpCeilings::new(
+                config.workspace_sign_ups_per_hour,
+                config.sign_ups_per_workspace_per_hour,
+            )),
             login_backoff: Arc::new(LoginBackoff::new(
                 config.login_backoff_free,
                 config.login_backoff_max,
@@ -228,6 +255,10 @@ impl AppState {
             voice_limiter: Arc::new(LoginLimiter::new(
                 config.voice_changes_per_user.0,
                 config.voice_changes_per_user.1,
+            )),
+            forum_post_limiter: Arc::new(LoginLimiter::new(
+                config.forum_posts_per_user.0,
+                config.forum_posts_per_user.1,
             )),
             bot_limiter: Arc::default(),
             events_waiting: Arc::default(),
@@ -332,6 +363,7 @@ impl AppState {
             RateLimitKind::Gifs => &self.gif_limiter,
             RateLimitKind::Calls => &self.call_limiter,
             RateLimitKind::Voice => &self.voice_limiter,
+            RateLimitKind::ForumPosts => &self.forum_post_limiter,
             _ => &self.send_limiter,
         };
         (
@@ -354,6 +386,13 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/current", delete(http::logout))
         .route("/v1/sessions/{id}", delete(http::revoke_session))
         .route("/v1/account", get(http::account))
+        .route("/v1/account/recover", post(http::recover))
+        .route("/v1/account/recovery-codes", post(http::new_recovery_codes))
+        .route(
+            "/v1/account/recovery-codes/confirm",
+            post(http::confirm_recovery_codes),
+        )
+        .route("/v1/account/threads", get(http::followed_threads))
         .route("/v1/account/password", post(http::change_password))
         .route(
             "/v1/account/profile",
@@ -479,8 +518,20 @@ pub fn router(state: AppState) -> Router {
             get(http::history).post(http::post_message),
         )
         .route(
+            "/v1/channels/{id}/posts",
+            get(http::forum_page).post(http::create_post),
+        )
+        .route(
             "/v1/channels/{id}/threads/{root}/messages",
             get(http::thread_page),
+        )
+        .route(
+            "/v1/channels/{id}/threads/{root}/follow",
+            put(http::follow_thread).delete(http::unfollow_thread),
+        )
+        .route(
+            "/v1/channels/{id}/threads/{root}/read",
+            put(http::mark_thread_read),
         )
         .route(
             "/v1/workspaces/{id}/members/{user_id}",
@@ -550,6 +601,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::rename_channel),
         )
         .route("/v1/invites/join", post(http::join_workspace))
+        .route("/v1/invites/preview", post(http::preview_invite))
         .route(
             "/v1/workspaces/{id}/invites",
             get(http::list_workspace_invites).post(http::create_workspace_invite),
@@ -607,13 +659,8 @@ pub fn router(state: AppState) -> Router {
         .merge(api)
         .merge(uploads)
         .route("/healthz", get(|| async { "ok" }))
-        // An invite link opened in a browser: explain, without saying if the code works.
-        .route(
-            "/i/{code}",
-            get(|| async {
-                "This is an invite to a YAPP server.\n\nOpen the YAPP app, choose \"Create an account\", and paste this link.\n"
-            }),
-        )
+        // The page an invite link opens in a browser (beta slice 4).
+        .route("/i/{code}", get(crate::invite_page::show))
         .route("/v1/gateway", get(crate::gateway::upgrade))
         .fallback(|| async { AppError::UnknownEndpoint })
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))

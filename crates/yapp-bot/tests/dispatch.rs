@@ -88,6 +88,39 @@ async fn interactions_reach_their_routes_and_other_events_the_fallback() {
     assert_eq!(log[3], "event message.created");
 }
 
+/// `name`'s golden event with `change` made to its JSON: what a newer server sends.
+fn newer(name: &str, change: impl FnOnce(&mut serde_json::Value)) -> EventEnvelope {
+    let mut v = serde_json::to_value(golden(name)).unwrap();
+    change(&mut v);
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test]
+async fn events_and_interactions_a_newer_server_sends_go_to_the_fallback() {
+    let log = Log::default();
+    let bot = recording_bot(&log);
+    let event = newer("event_app_installed", |v| {
+        v["type"] = "channel.created".into()
+    });
+    assert_eq!(bot.dispatch(event).await.unwrap(), Dispatched::Handled);
+    let click = newer("event_interaction_button", |v| {
+        v["data"]["kind"] = "modal_submit".into();
+    });
+    assert_eq!(bot.dispatch(click).await.unwrap(), Dispatched::Handled);
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["event unknown", "event interaction"],
+        "no route claims them"
+    );
+
+    // With no fallback, an unknown event is ignored, which still acknowledges it.
+    let plain = Bot::new(client());
+    let event = newer("event_app_installed", |v| {
+        v["type"] = "channel.created".into()
+    });
+    assert_eq!(plain.dispatch(event).await.unwrap(), Dispatched::Ignored);
+}
+
 #[tokio::test]
 async fn a_replayed_webhook_runs_once_and_a_failed_one_runs_again() {
     let secret = WebhookSecret::new("yapp_whsec_dispatch").unwrap();

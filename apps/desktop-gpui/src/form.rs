@@ -166,6 +166,30 @@ pub fn check_invite(invite: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Why `code` can't be sent yet: nothing typed, or not the shape of a recovery code
+/// (`yapp_r_` and 16 letters and digits, in any case, dashes and spaces left out).
+pub fn check_recovery_code(code: &str) -> Result<(), String> {
+    if code.trim().is_empty() {
+        return Err("Enter one of your recovery codes.".into());
+    }
+    if yapp_protocol::recovery::canonical(code).is_none() {
+        return Err("That doesn't look like a recovery code. They start with yapp_r_.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod recovery_code_tests {
+    use super::check_recovery_code;
+
+    #[test]
+    fn a_recovery_code_is_checked_before_it_is_sent() {
+        assert!(check_recovery_code("  ").is_err());
+        assert!(check_recovery_code("yapp_i_abc").is_err());
+        assert!(check_recovery_code("yapp_r_7kq2 m9xd 0a1b c3ef").is_ok());
+    }
+}
+
 /// A small text button. Its text names it; a symbol (like "×") needs an `.aria_label`.
 pub fn link(
     id: impl Into<gpui::ElementId>,

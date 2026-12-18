@@ -8,7 +8,7 @@ use yapp_domain::{
     ChannelId, InteractionId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
 };
 
-use crate::http::{MessageDto, ReactionDto, ThreadDto, UserDto, VoiceStateDto};
+use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
 use crate::polls::PollChange;
 
@@ -186,6 +186,10 @@ pub enum ServerFrame {
     /// A thread's summary changed (`threads.v1`): keep it if its `rev` is newer.
     #[serde(rename = "thread.updated")]
     ThreadUpdated { thread: ThreadDto },
+    /// Your following or read mark in a thread changed (`threads.v1`). Sent only to your
+    /// own connections.
+    #[serde(rename = "thread.state")]
+    ThreadState(ThreadStateDto),
     /// A bot answered your interaction (M3 slice 5): stop waiting for it. Sent only to
     /// your own connections.
     #[serde(rename = "interaction.answered")]
@@ -229,6 +233,11 @@ pub struct Ready {
     /// when the server wasn't told, and from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_origin: Option<String>,
+    /// The server's release, such as `0.0.1` or `0.0.1 (abc1234)`, for Settings → About
+    /// and bug reports: said only to signed-in connections, never on a public endpoint.
+    /// Missing from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_version: Option<String>,
 }
 
 fn is_online(p: &Presence) -> bool {
@@ -312,6 +321,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "thread.reply",
     "thread.reply_updated",
     "thread.updated",
+    "thread.state",
     "interaction.answered",
     "message.ephemeral",
     "widgets.changed",
@@ -319,6 +329,15 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "channel.unavailable",
     "resync_required",
 ];
+
+/// A frame's type (`t`), whatever it is: for saying which one was skipped.
+pub fn frame_type(text: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        t: String,
+    }
+    serde_json::from_str::<Envelope>(text).ok().map(|e| e.t)
+}
 
 impl ServerFrame {
     /// Decode a server frame. Returns `Ok(None)` for a frame type this build does not

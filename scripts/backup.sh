@@ -25,6 +25,17 @@ pg_use_url "$DATABASE_URL"
 mkdir -p "$out"
 umask 077
 pg pg_dump --format=custom --no-owner --no-privileges --dbname="$PG_URL" > "$out/db.dump"
-tar -C "$YAPP_DATA_DIR" -czf "$out/files.tar.gz" .
+# objects/incoming holds uploads still arriving (storage.rs stages them there and
+# renames them into place when done), so it's left out: nothing there is a file yet.
+# Files still change while the server runs; GNU tar says so with exit 1 and still
+# writes a usable archive, so that is a warning. Anything else is an error.
+tar_rc=0
+tar -C "$YAPP_DATA_DIR" --exclude=./objects/incoming -czf "$out/files.tar.gz" . || tar_rc=$?
+if [ "$tar_rc" = 1 ] && grep -q 'GNU tar' <<<"$(tar --version 2>/dev/null)"; then
+    echo "warning: a file changed while it was read (tar exit 1); the backup is kept" >&2
+elif [ "$tar_rc" != 0 ]; then
+    echo "tar failed (exit $tar_rc): no backup" >&2
+    exit "$tar_rc"
+fi
 (cd "$out" && shasum -a 256 db.dump files.tar.gz > SHA256SUMS)
 echo "backed up to $out ($(du -sh "$out" | cut -f1))"

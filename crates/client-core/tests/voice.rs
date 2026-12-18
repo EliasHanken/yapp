@@ -114,6 +114,7 @@ async fn a_restarted_server_forgets_voice_and_so_does_the_client(pool: PgPool) {
     let lounge = voice_channel(&env, &alice, "lounge").await;
     alice.join_voice(lounge).await.unwrap();
     env.stop_server().await;
+    support::gone_offline(&[&alice]).await;
     let forgotten = || async { alice.voice_in(lounge).is_empty() };
     assert!(eventually(T, forgotten).await, "unknown while disconnected");
     env.start_server().await;

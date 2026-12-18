@@ -184,10 +184,12 @@ pub async fn expire_interactions(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Event `id` reached its bot: it goes, and its installation's last delivery is now.
+/// Event `id` reached its bot: it goes, and its installation's last delivery is now. A
+/// dead letter stays one (it expired while the attempt was out): it's final.
 pub async fn delivered(pool: &PgPool, id: Uuid) -> anyhow::Result<()> {
     sqlx::query(
-        "WITH gone AS (DELETE FROM app_events WHERE id = $1 RETURNING installation_id) \
+        "WITH gone AS (DELETE FROM app_events WHERE id = $1 AND dead_at IS NULL \
+         RETURNING installation_id) \
          UPDATE app_installations SET last_delivery_at = now(), last_delivery_error = NULL \
          WHERE id IN (SELECT installation_id FROM gone)",
     )
@@ -211,7 +213,8 @@ async fn record_failure(pool: &PgPool, installation: Uuid, why: &str) -> anyhow:
 }
 
 /// An attempt at `event` failed (`why`, in a few words): try again after a backoff, or,
-/// a day after its first attempt, make it a dead letter without its data. An interaction
+/// a day after its first attempt, make it a dead letter without its data. One that
+/// expired while the attempt was out stays a dead letter: it's final. An interaction
 /// is never tried again, nor kept: it's useless after its few seconds.
 pub async fn failed(
     pool: &PgPool,
@@ -238,7 +241,7 @@ pub async fn failed(
              <= now() - make_interval(secs => $4) THEN now() END, \
          data = CASE WHEN coalesce(first_attempt_at, now()) \
              <= now() - make_interval(secs => $4) THEN '{}'::jsonb ELSE data END \
-         WHERE id = $1 RETURNING dead_at IS NOT NULL",
+         WHERE id = $1 AND dead_at IS NULL RETURNING dead_at IS NOT NULL",
     )
     .bind(event.id)
     .bind(why)

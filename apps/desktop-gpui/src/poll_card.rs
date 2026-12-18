@@ -181,7 +181,7 @@ impl Shell {
                 .border_1()
                 .border_color(c.muted)
                 .into_any_element(),
-            (false, PollChoice::Many) => div()
+            (false, PollChoice::Many | PollChoice::Unknown) => div()
                 .size(px(12.0))
                 .m(px(1.0))
                 .rounded(px(t.radius.xs))
@@ -206,7 +206,7 @@ impl Shell {
                     .id(SharedString::from(format!("poll-{}-{index}", at.message)))
                     .role(match poll.choice {
                         PollChoice::One => Role::RadioButton,
-                        PollChoice::Many => Role::CheckBox,
+                        PollChoice::Many | PollChoice::Unknown => Role::CheckBox,
                     })
                     .aria_label(SharedString::from(spoken))
                     .aria_selected(picked)

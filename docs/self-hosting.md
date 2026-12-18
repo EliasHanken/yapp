@@ -185,6 +185,19 @@ audio:
   smooth_intervals: 1
 ```
 
+And let LiveKit send repair packets (FlexFEC) with a screen share to the people watching
+it: a watcher on a lossy network (bad Wi-Fi) then rebuilds lost packets instead of
+freezing until the next keyframe. It's sent only to watchers whose app asks, which the
+desktop app does only while the share it watches loses packets. Meanwhile it costs them
+a quarter to a half more of the share's bandwidth; on a clean network, nothing
+([research/share-loss.md](research/share-loss.md)):
+
+```yaml
+rtc:
+  flexfec:
+    downstream_enabled: true
+```
+
 ## 6. The first account
 
 ```sh
@@ -195,6 +208,24 @@ It reads the password from the first line you type. The password shows on screen
 type it, so clear the terminal afterwards. Then sign in from the desktop app with
 `https://chat.example.org`. As an instance admin you invite people under
 Settings → Invites, or from the command line with `yapp-server admin invite`.
+
+Workspace owners can't make links that create accounts unless you let them: anyone with
+an account can make a workspace and own it. With `YAPP_WORKSPACE_SIGN_UP=1` set, allow
+one workspace at a time; `--revoke` stops its live links at once:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin allow-sign-up --workspace <id or unique name>'
+```
+
+It prints the workspace's owner, so check that it's the one you meant. Those links make at
+most 10 accounts an hour per workspace and 30 for all workspaces together
+(`YAPP_MAX_SIGN_UPS_PER_WORKSPACE_PER_HOUR`, `YAPP_MAX_SIGN_UPS_PER_HOUR`); your own
+invites count against neither.
+
+An invite link opened in a browser shows a plain page that names the workspace, offers
+the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
+get the app (an https address, such as your releases page); without it the page has no
+download links.
 
 ## 7. Backups
 

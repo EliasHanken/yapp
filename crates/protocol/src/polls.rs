@@ -28,7 +28,7 @@ pub struct NewPoll {
     pub question: String,
     /// 2–10 options, in the order they're shown.
     pub options: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::strict::known")]
     pub choice: PollChoice,
     /// Ends on its own this many seconds after it's posted (a minute to 30 days); never,
     /// if left out (the author can still close it).

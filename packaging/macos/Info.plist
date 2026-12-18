@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The release app's Info.plist (scripts/release-macos.sh fills @@VERSION@@ from
+     apps/desktop-gpui/Cargo.toml). The dev build is dev.yapp.desktop.dev
+     (scripts/dev-app.sh), so the two keep separate permissions and keychain items. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>dev.yapp.desktop</string>
+  <key>CFBundleName</key><string>YAPP</string>
+  <key>CFBundleDisplayName</key><string>YAPP</string>
+  <key>CFBundleExecutable</key><string>yapp-gpui</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>@@VERSION@@</string>
+  <key>CFBundleVersion</key><string>@@VERSION@@</string>
+  <!-- The Rust toolchain's default for Apple silicon; screen sharing needs 14.4 and
+       says so in the app (to verify on the oldest Mac we can find). -->
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <!-- Voice channels and the microphone test. Screen sharing uses ScreenCaptureKit's
+       system picker, which needs no usage string; the camera isn't used. -->
+  <!-- yapp://invite/<host>/<code> links open the app, which asks before anything
+       happens (apps/desktop-gpui/src/app_links.rs). The dev build doesn't claim the
+       scheme, so it never takes links meant for the installed app. -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>dev.yapp.desktop.invite</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>CFBundleURLSchemes</key><array><string>yapp</string></array>
+    </dict>
+  </array>
+  <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
+</dict>
+</plist>

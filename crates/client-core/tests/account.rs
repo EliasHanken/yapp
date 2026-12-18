@@ -152,3 +152,15 @@ async fn changing_the_password_signs_out_other_devices(pool: PgPool) {
     assert!(signed_out(&phone).await, "other devices are signed out");
     assert_eq!(desktop.sessions().await.unwrap().len(), 1, "this one stays");
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_servers_version_is_known_once_connected(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let wait = std::time::Duration::from_secs(5);
+    assert!(
+        support::eventually(wait, || async { alice.server_version().is_some() }).await,
+        "the server says it in ready"
+    );
+    assert_eq!(alice.server_version(), Some(yapp_server::version::text()));
+}

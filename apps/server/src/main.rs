@@ -90,11 +90,36 @@ enum Command {
         /// app is connected to, which is `127.0.0.1` behind a proxy on the same machine.
         #[arg(long, env = "YAPP_PUBLIC_ORIGIN")]
         public_origin: Option<String>,
+        /// Where the invite page sends people to download the app, such as the releases
+        /// page; the page adds `#macos`, `#windows` or `#linux`. Without it, the page has
+        /// no download links.
+        #[arg(long, env = "YAPP_DOWNLOADS_URL")]
+        downloads_url: Option<String>,
         /// Development only: let apps' webhooks use plain `http://` and loopback or
         /// private addresses (a bot on this machine or network). Never on a server
         /// others use: a webhook could then reach anything this server can.
         #[arg(long)]
         dev_webhooks: bool,
+        /// Let workspace owners make sign-up links: links that create accounts on this
+        /// server (beta slice 4), in workspaces an instance admin allowed with
+        /// `admin allow-sign-up`. Off by default. Read whenever a link is used, so turning
+        /// it off stops every such link at once, without revoking any.
+        /// In the environment, `1`, `true`, `yes` or `on`; `0`, `false`, `no`, `off` or
+        /// empty is off.
+        #[arg(long, env = "YAPP_WORKSPACE_SIGN_UP", value_parser = clap::builder::FalseyValueParser::new())]
+        workspace_sign_up: bool,
+        /// The most accounts all workspaces' sign-up links make together in an hour: a
+        /// ceiling for a raid from many addresses (each address is limited too). Invites
+        /// made with `admin invite` don't count.
+        #[arg(long, env = "YAPP_MAX_SIGN_UPS_PER_HOUR", default_value_t = 30)]
+        max_sign_ups_per_hour: usize,
+        /// The most accounts any one workspace's sign-up links make in an hour.
+        #[arg(
+            long,
+            env = "YAPP_MAX_SIGN_UPS_PER_WORKSPACE_PER_HOUR",
+            default_value_t = 10
+        )]
+        max_sign_ups_per_workspace_per_hour: usize,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -137,9 +162,20 @@ enum AdminCommand {
         #[arg(long)]
         revoke: bool,
     },
+    /// Let a workspace's owner make sign-up links (while the server allows them with
+    /// --workspace-sign-up), or with --revoke stop letting them; that stops its live
+    /// links at once.
+    AllowSignUp {
+        /// The workspace's id, or its name if no other workspace has it.
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        revoke: bool,
+    },
     /// Create an invite and print its link.
     Invite {
-        /// Workspace (by name) that people who use the invite join.
+        /// Workspace that people who use the invite join: its id, or its name if no
+        /// other workspace has it.
         #[arg(long)]
         workspace: Option<String>,
         /// How many accounts the invite may create.
@@ -188,7 +224,11 @@ async fn main() -> anyhow::Result<()> {
             trusted_proxies,
             per_address_ipv6,
             public_origin,
+            downloads_url,
             dev_webhooks,
+            workspace_sign_up,
+            max_sign_ups_per_hour,
+            max_sign_ups_per_workspace_per_hour,
         } => {
             if dev_webhooks {
                 tracing::warn!(
@@ -197,6 +237,8 @@ async fn main() -> anyhow::Result<()> {
             }
             let public_origin = config::public_origin(public_origin.as_deref())
                 .context("--public-origin / YAPP_PUBLIC_ORIGIN")?;
+            let downloads_url = config::downloads_url(downloads_url.as_deref())
+                .context("--downloads-url / YAPP_DOWNLOADS_URL")?;
             match &public_origin {
                 Some(origin) if yapp_protocol::invite::is_loopback(origin) => tracing::warn!(
                     %origin,
@@ -275,6 +317,10 @@ async fn main() -> anyhow::Result<()> {
                 trusted_proxies,
                 per_address_ipv6,
                 public_origin,
+                downloads_url,
+                workspace_sign_up,
+                workspace_sign_ups_per_hour: max_sign_ups_per_hour,
+                sign_ups_per_workspace_per_hour: max_sign_ups_per_workspace_per_hour,
                 delivery: yapp_server::apps::delivery::DeliveryConfig {
                     development: dev_webhooks,
                     ..Default::default()
@@ -318,6 +364,26 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command: AdminCommand::AllowSignUp { workspace, revoke },
+        } => {
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let found = invites::workspace_for_operator(&pool, &workspace)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            if !invites::set_sign_up_allowed(&pool, found.id, !revoke).await? {
+                anyhow::bail!("workspace {} is gone", found.id);
+            }
+            let what = if revoke { "may no longer" } else { "may now" };
+            println!(
+                "The owner of {:?} ({}), {}, {what} make sign-up links",
+                found.name,
+                found.id,
+                found.owner.as_deref().unwrap_or("nobody")
+            );
+            Ok(())
+        }
+        Command::Admin {
             command:
                 AdminCommand::Invite {
                     workspace,
@@ -329,16 +395,19 @@ async fn main() -> anyhow::Result<()> {
             let pool = db::connect(&url, 2).await?;
             db::MIGRATOR.run(&pool).await?;
             let workspace_id = match &workspace {
-                Some(name) => Some(
-                    invites::workspace_by_name(&pool, name)
-                        .await?
-                        .with_context(|| format!("no workspace named {name:?}"))?,
+                Some(given) => Some(
+                    invites::workspace_for_operator(&pool, given)
+                        .await
+                        .map_err(anyhow::Error::msg)?
+                        .id,
                 ),
                 None => None,
             };
             let req = invites::NewInvite {
                 workspace: workspace_id,
                 creates_accounts: true,
+                issued_as: invites::IssuedAs::Instance,
+                landing: None,
                 max_uses: Some(uses),
                 expires_in_hours: Some(hours),
             };

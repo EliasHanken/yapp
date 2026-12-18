@@ -346,7 +346,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::InteractionsChanged { .. }
                         | ClientEvent::WidgetsChanged { .. }
                         // The channel's own messages only: replies in threads aren't tailed.
-                        | ClientEvent::ThreadChanged { .. },
+                        | ClientEvent::ThreadChanged { .. }
+                        | ClientEvent::ThreadFollowsChanged,
                     ) => false,
                     Err(RecvError::Lagged(_)) => true,
                     Err(RecvError::Closed) => break,
@@ -609,6 +610,7 @@ mod tests {
             thread: None,
             poll: None,
             silent: false,
+            deleted: false,
         }
     }
 

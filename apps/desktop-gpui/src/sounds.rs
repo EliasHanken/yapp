@@ -114,8 +114,40 @@ pub struct Sounds {
     /// `None` when sounds are off for this run (`YAPP_SOUNDS=off`, a fixture); the
     /// output thread starts with the first sound.
     output: Option<Option<Output>>,
-    /// The newest mention of you noted (see [`Sounds::note_mention`]).
-    last_mention: Option<i64>,
+    /// Which mentions of you have had their chance to sound (see
+    /// [`Sounds::note_mention`]).
+    mentions: NotedMentions,
+}
+
+/// How many noted mentions are remembered one by one; older ones count as seen.
+const NOTED_KEPT: usize = 64;
+
+/// The mentions of you (by local id) that have had their chance to sound: each one
+/// noted by a check (a channel's or a thread's), and all up to the newest when you
+/// left the window.
+#[derive(Default)]
+struct NotedMentions {
+    seen_up_to: Option<i64>,
+    noted: std::collections::BTreeSet<i64>,
+}
+
+impl NotedMentions {
+    fn note(&mut self, id: i64) -> bool {
+        if self.seen_up_to.is_some_and(|seen| id <= seen) || !self.noted.insert(id) {
+            return false;
+        }
+        while self.noted.len() > NOTED_KEPT {
+            if let Some(oldest) = self.noted.pop_first() {
+                self.seen_up_to(oldest);
+            }
+        }
+        true
+    }
+
+    fn seen_up_to(&mut self, id: i64) {
+        self.seen_up_to = self.seen_up_to.max(Some(id));
+        self.noted.retain(|&noted| noted > id);
+    }
 }
 
 impl Sounds {
@@ -124,7 +156,7 @@ impl Sounds {
         Sounds {
             cues: Cues::default(),
             output: audible.then_some(None),
-            last_mention: None,
+            mentions: NotedMentions::default(),
         }
     }
 
@@ -172,14 +204,18 @@ impl Sounds {
         }
     }
 
-    /// Note the newest mention of you (by local id): whether it is one not noted
-    /// before. The shell notes it on leaving the window too, so a mention you already
-    /// saw never sounds later for someone else's message.
+    /// Note the newest mention of you in some place (by local id): whether it's news,
+    /// not noted before by any check (a channel's or a thread's) nor seen.
     pub fn note_mention(&mut self, newest: Option<i64>) -> bool {
-        let Some(newest) = newest else {
-            return false;
-        };
-        self.last_mention.replace(newest) != Some(newest)
+        newest.is_some_and(|id| self.mentions.note(id))
+    }
+
+    /// Leaving the window: mentions up to `newest` were seen (or could have been), so
+    /// a mention you already saw never sounds later for someone else's message.
+    pub fn mentions_seen_up_to(&mut self, newest: Option<i64>) {
+        if let Some(id) = newest {
+            self.mentions.seen_up_to(id);
+        }
     }
 
     fn act(&mut self, cues: Vec<Cue>, client: &ClientHandle) {
@@ -231,11 +267,39 @@ mod tests {
     fn a_mention_is_new_once_and_only_after_the_last_one_seen() {
         let mut sounds = Sounds::new(false);
         // Leaving the window notes the newest mention so far: it's not news later.
-        sounds.note_mention(Some(7));
+        sounds.mentions_seen_up_to(Some(7));
         assert!(!sounds.note_mention(Some(7)));
+        assert!(!sounds.note_mention(Some(6)), "older than that, seen too");
         assert!(sounds.note_mention(Some(8)));
         assert!(!sounds.note_mention(Some(8)));
         assert!(!sounds.note_mention(None));
+    }
+
+    /// Review of #230: a channel's and a thread's checks each note their own newest
+    /// mention. One noted by either is never news again; one neither has noted is, even
+    /// if it's older than one noted (a thread's newer mention checked first).
+    #[test]
+    fn each_mention_is_news_once_whichever_check_notes_it_first() {
+        let mut sounds = Sounds::new(false);
+        assert!(
+            sounds.note_mention(Some(12)),
+            "the thread's, newer, checked first"
+        );
+        assert!(
+            sounds.note_mention(Some(11)),
+            "the channel's, older, never noted"
+        );
+        assert!(!sounds.note_mention(Some(12)), "the thread's again");
+        assert!(!sounds.note_mention(Some(11)), "the channel's again");
+        // Only a bounded number are remembered; the oldest then count as seen.
+        for id in 100..100 + NOTED_KEPT as i64 {
+            assert!(sounds.note_mention(Some(id)));
+        }
+        assert!(
+            !sounds.note_mention(Some(11)),
+            "forgotten, so taken as seen"
+        );
+        assert!(sounds.note_mention(Some(13)), "never noted");
     }
 
     #[test]

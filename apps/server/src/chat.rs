@@ -62,7 +62,12 @@ pub async fn post(
 /// Publish a committed post to everyone reading `channel`. Only after commit: the
 /// transaction must already be durable.
 pub(crate) fn publish_post(state: &AppState, channel: ChannelId, posted: &messaging::Posted) {
-    let messaging::Posted { message, thread } = posted;
+    let messaging::Posted {
+        message,
+        thread,
+        follows,
+    } = posted;
+    publish_thread_states(state, follows);
     match message.thread_root {
         // A reply only in a thread: never as `message.created`, and only to apps that
         // speak threads, with the thread's new summary (ADR-0015).
@@ -85,7 +90,28 @@ pub(crate) fn publish_post(state: &AppState, channel: ChannelId, posted: &messag
                     message: message.clone(),
                 },
             );
+            // A reply also sent to the channel: its thread's new summary too.
+            if let Some(thread) = thread {
+                let summary = ServerFrame::ThreadUpdated {
+                    thread: thread.clone(),
+                };
+                state.hub.publish_to(channel, &summary, Audience::Threads);
+            }
         }
+    }
+}
+
+/// Tell each person whose state in a thread changed, on their own connections that
+/// speak thread follows (and forums, for a forum post's).
+pub(crate) fn publish_thread_states(state: &AppState, changed: &[crate::thread_follows::Changed]) {
+    for c in changed {
+        let frame = ServerFrame::ThreadState(c.state.clone());
+        let audience = if c.in_forum {
+            Audience::ForumFollows
+        } else {
+            Audience::ThreadFollows
+        };
+        state.hub.send_to_user_as(c.user, &frame, audience);
     }
 }
 

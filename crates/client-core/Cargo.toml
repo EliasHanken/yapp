@@ -12,6 +12,10 @@ license = "Apache-2.0 OR MIT"
 yapp-domain = { path = "../domain" }
 emojis = "0.9"
 yapp-protocol = { path = "../protocol" }
+yapp-updater = { path = "../updater" }
+# Update downloads and the update serials: unique temporary files beside their
+# targets, removed if dropped (beta slice 3).
+tempfile = "3"
 # 0.43: libsqlite3-sys 0.40 must satisfy sqlx-sqlite's `links` range (<0.41) even though the server
 # does not enable sqlx's sqlite backend (cargo resolves `links` across optional deps).
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -48,13 +52,15 @@ yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-client-core = { path = ".", features = ["testing"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 rusqlite = "0.43"
-tempfile = "3"
 anyhow = "1"
 tokio = { version = "1", features = ["full", "test-util"] }
 tokio-util = "0.7"
 # Dates written as literals in tests.
 time = { version = "0.3", features = ["macros"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# Signing test manifests, as the release side does (beta slice 3).
+ring = "0.17"
+base64 = "0.23"
 
 [lints]
 workspace = true

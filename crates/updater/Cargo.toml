@@ -1,0 +1,27 @@
+[package]
+name = "yapp-updater"
+version = "0.0.1"
+description = "The desktop app's update checks (ADR-0018): signed manifests, rollback and freeze rules, download checks. Pure logic, no I/O."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# Linked into the client core (Apache-2.0 OR MIT, ADR-0001), so the same.
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+# ed25519 and SHA-256, from the crypto library TLS already uses here.
+ring = "0.17"
+base64 = "0.23"
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = { version = "0.3", features = ["serde-well-known"] }
+url = { version = "2", features = ["serde"] }
+
+[dev-dependencies]
+time = { version = "0.3", features = ["macros"] }
+
+[lints]
+workspace = true

@@ -1,7 +1,8 @@
 //! How presence looks (M1 slice 7b): a small badge on the corner of an avatar. Each
 //! status has its own shape as well as its colour, so it reads without colour too:
 //! online is a filled dot, idle a crescent, do not disturb a dot with a bar, offline a
-//! ring.
+//! ring. A status a newer server knows has no badge at all: it is neither online nor
+//! offline, and drawing either would claim what we don't know.
 
 use gpui::{AnyElement, Hsla, IntoElement, ParentElement as _, Styled as _, div, px};
 use yapp_domain::{Presence, Status};
@@ -15,7 +16,7 @@ pub fn color(status: Status, t: &Theme) -> Hsla {
         Status::Online => c.success,
         Status::Idle => c.warning,
         Status::DoNotDisturb => c.danger,
-        Status::Offline => c.muted,
+        Status::Offline | Status::Unknown => c.muted,
     }
 }
 
@@ -26,6 +27,7 @@ pub fn label(status: Status) -> &'static str {
         Status::Idle => "Idle",
         Status::DoNotDisturb => "Do not disturb",
         Status::Offline => "Offline",
+        Status::Unknown => "Status unknown",
     }
 }
 
@@ -44,6 +46,7 @@ pub fn choice_hint(presence: Presence) -> &'static str {
         Presence::Idle => "Away for a bit",
         Presence::DoNotDisturb => "Tells others you're busy",
         Presence::Invisible => "Look offline, use everything",
+        Presence::Unknown => "Chosen in a newer version of YAPP",
     }
 }
 
@@ -82,6 +85,8 @@ pub fn badge(status: Status, size: f32, ring: Hsla, t: &Theme) -> AnyElement {
             .border(px((size * 0.25).max(2.0)))
             .border_color(fill)
             .bg(ring),
+        // No badge: neither online nor offline.
+        Status::Unknown => div(),
     }
     .into_any_element()
 }
@@ -95,6 +100,9 @@ pub fn with_status(
     ring: Hsla,
     t: &Theme,
 ) -> AnyElement {
+    if status == Status::Unknown {
+        return avatar;
+    }
     let crate::ui::avatar::Badge { dot, ring: border } = crate::ui::avatar::badge_for(size);
     div()
         .flex_none()
@@ -122,6 +130,13 @@ mod tests {
     fn every_status_and_choice_has_words() {
         assert_eq!(label(Status::DoNotDisturb), "Do not disturb");
         assert_eq!(label(Status::Offline), "Offline");
+        assert_eq!(
+            label(Status::Unknown),
+            "Status unknown",
+            "neither online nor offline"
+        );
+        assert_eq!(choice_label(Presence::Unknown), "Status unknown");
+        assert!(!Presence::ALL.contains(&Presence::Unknown), "never offered");
         assert_eq!(choice_label(Presence::Invisible), "Invisible");
         for p in Presence::ALL {
             assert!(

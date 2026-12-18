@@ -132,7 +132,7 @@ impl Interaction {
             InteractionAction::Button { custom_id, .. }
             | InteractionAction::Select { custom_id, .. }
             | InteractionAction::WidgetButton { custom_id, .. } => split_custom_id(custom_id).1,
-            InteractionAction::Command { .. } => "",
+            InteractionAction::Command { .. } | InteractionAction::Unknown => "",
         }
     }
 
@@ -189,6 +189,18 @@ impl Interaction {
             ephemeral: true,
         };
         self.send(&answer).await.map(drop)
+    }
+
+    /// Change the message whose button or select this came from to `message` (its own
+    /// messages only, `messages:write`), then acknowledge: the reply updates in place
+    /// instead of adding another. A command has no message to change: that's an error.
+    pub async fn update(self, message: impl Into<Message>) -> Result<BotMessageDto> {
+        let Some(on) = self.message_id() else {
+            return Err(Error::NotOnAMessage);
+        };
+        let updated = self.client.edit(self.channel_id(), on, message).await?;
+        self.ack().await?;
+        Ok(updated)
     }
 
     /// Acknowledge without a word (say, after updating a widget).
@@ -264,5 +276,12 @@ mod tests {
         assert_eq!(i.text_option("what"), Some("stretch"));
         assert_eq!(i.text_option("when"), None, "not text");
         assert_eq!(i.person_option("who"), None, "not given");
+    }
+
+    #[tokio::test]
+    async fn a_command_has_no_message_to_update() {
+        // Refused before anything is sent: the client's address has nothing behind it.
+        let err = used(vec![]).update("rolled again").await.unwrap_err();
+        assert!(matches!(err, Error::NotOnAMessage), "{err}");
     }
 }
