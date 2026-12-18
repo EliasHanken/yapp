@@ -1,0 +1,23 @@
+[package]
+name = "yapp-single-instance"
+version = "0.0.1"
+description = "One YAPP per data folder: a later start hands its links to the one running."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio = { version = "1", features = ["net", "io-util", "time", "rt"] }
+tracing = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+tempfile = "3"
+
+[lints]
+workspace = true

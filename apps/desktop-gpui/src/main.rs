@@ -131,6 +131,7 @@ mod workspace_apps;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
 
+use crate::app_links::Arrival;
 use crate::root::Root;
 use crate::shell::{
     AttachFiles, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel,
@@ -171,18 +172,34 @@ fn main() {
         }
     };
     let handle = rt.handle().clone();
+    let primary = single_instance(&rt, &source);
 
-    // `yapp://` invites, from the command line now and from the system later; the root
-    // view asks about each.
+    // `yapp://` invites, from the command line now and from the system or a later start
+    // after; the root view asks about each.
     let (links, link_rx) = tokio::sync::mpsc::unbounded_channel();
     for invite in app_links::from_args(std::env::args()) {
-        let _ = links.send(invite);
+        let _ = links.send(Arrival::Invite(invite));
+    }
+    if let Some(mut primary) = primary {
+        let links = links.clone();
+        rt.spawn(async move {
+            loop {
+                let handed = primary.next().await;
+                let arrivals = std::iter::once(Arrival::Show)
+                    .chain(app_links::invites(handed).into_iter().map(Arrival::Invite));
+                for arrival in arrivals {
+                    if links.send(arrival).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
     }
     let app = gpui_platform::application().with_assets(icons::Assets);
     app.on_reopen(lifecycle::bring_back);
     app.on_open_urls(move |urls| {
         for invite in app_links::invites(urls) {
-            let _ = links.send(invite);
+            let _ = links.send(Arrival::Invite(invite));
         }
     });
     app.run(move |cx: &mut App| {
@@ -215,6 +232,36 @@ fn main() {
         cx.activate(true);
     });
     drop(rt);
+}
+
+/// Whether a start while YAPP runs hands over to it. Windows and Linux start the app
+/// again for each `yapp://` link (or a second click on its icon); macOS sends links to
+/// the running app itself, so there each start stays as it was.
+const HANDS_OVER: bool = cfg!(not(target_os = "macos"));
+
+/// The first start with this data folder runs the app and takes later starts' links;
+/// a later one hands its links (if any) to it and ends here. If neither works, this
+/// start runs on its own, as it did before (a warning says why).
+fn single_instance(
+    rt: &tokio::runtime::Runtime,
+    source: &bridge::Source,
+) -> Option<yapp_single_instance::Primary> {
+    let bridge::Source::Live { config } = source else {
+        // A fixture (benchmarks) has no data folder to share.
+        return None;
+    };
+    if !HANDS_OVER {
+        return None;
+    }
+    let handed = app_links::to_hand_over(std::env::args());
+    match rt.block_on(yapp_single_instance::start(&config.data_dir, &handed)) {
+        Ok(yapp_single_instance::Start::First(primary)) => Some(primary),
+        Ok(yapp_single_instance::Start::HandedOver) => std::process::exit(0),
+        Err(e) => {
+            log::warn!("no hand-over between starts of the app: {e}");
+            None
+        }
+    }
 }
 
 fn bind_keys(cx: &mut App) {

@@ -1,12 +1,31 @@
 //! `yapp://` links handed to the app (beta slice 4): by the system while it runs or as it
 //! starts (macOS, through GPUI's open-URL callback), or as an argument when the system
-//! starts it for one (Windows and Linux register `"<app>" "%1"` / `%u`). Only
+//! starts it for one (Windows and Linux register `"<app>" "%1"` / `%u`). There a start
+//! while YAPP runs hands its links to the running one and ends
+//! (`yapp_single_instance`), which parses them here like any other. Only
 //! `yapp://invite/<host>/<code>` is taken ([`yapp_protocol::invite::parse_app_link`]);
 //! anything else is dropped, and the log never carries a link, since its code lets
 //! anyone in. What's taken goes to the root view, which asks before anything happens
 //! (`invite_offer`).
 
 use yapp_protocol::invite::{APP_SCHEME, AppInvite, parse_app_link};
+
+/// What reaches the running app.
+#[derive(Debug)]
+pub(crate) enum Arrival {
+    /// Another start of the app handed over to this one: show the window.
+    Show,
+    Invite(AppInvite),
+}
+
+/// What a start hands to the copy already running: its `yapp:` arguments, as given (the
+/// running copy parses each).
+pub(crate) fn to_hand_over(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    args.into_iter()
+        .skip(1)
+        .filter(|a| is_app_link(a))
+        .collect()
+}
 
 /// The invites among `urls`; the rest are dropped.
 pub(crate) fn invites(urls: impl IntoIterator<Item = String>) -> Vec<AppInvite> {
@@ -54,6 +73,27 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].host, "chat.example.org");
         assert_eq!(got[0].code, "yapp_i_abc");
+    }
+
+    #[test]
+    fn a_later_start_hands_over_its_links_and_nothing_else() {
+        let got = to_hand_over(args(&[
+            "yapp://invite/not-the-program/yapp_i_x",
+            "--bench-scroll",
+            "yapp://invite/chat.example.org/yapp_i_abc",
+            "YAPP://settings/delete-account",
+            "https://chat.example.org/i/yapp_i_abc",
+        ]));
+        // The running copy parses each, so an unknown `yapp:` link goes too and is
+        // dropped there.
+        assert_eq!(
+            got,
+            args(&[
+                "yapp://invite/chat.example.org/yapp_i_abc",
+                "YAPP://settings/delete-account"
+            ])
+        );
+        assert_eq!(invites(got).len(), 1);
     }
 
     #[test]

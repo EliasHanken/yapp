@@ -18,6 +18,7 @@ use gpui::{
 use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
 use yapp_protocol::invite::AppInvite;
 
+use crate::app_links::Arrival;
 use crate::appearance::{self, Chosen};
 use crate::bench::{self, PaintProbe};
 use crate::bridge::{self, Opened, Source};
@@ -73,7 +74,7 @@ impl Root {
         rt: tokio::runtime::Handle,
         source: Source,
         bench: Option<bench::Mode>,
-        mut links: tokio::sync::mpsc::UnboundedReceiver<AppInvite>,
+        mut links: tokio::sync::mpsc::UnboundedReceiver<Arrival>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -112,9 +113,13 @@ impl Root {
             _open: open,
             _codes_check: None,
             _links: cx.spawn_in(window, async move |this, cx| {
-                while let Some(invite) = links.recv().await {
-                    let delivered = this.update_in(cx, |this, window, cx| {
-                        this.invite_arrived(invite, window, cx)
+                while let Some(arrival) = links.recv().await {
+                    let delivered = this.update_in(cx, |this, window, cx| match arrival {
+                        Arrival::Show => {
+                            window.activate_window();
+                            cx.activate(true);
+                        }
+                        Arrival::Invite(invite) => this.invite_arrived(invite, window, cx),
                     });
                     if delivered.is_err() {
                         break;
