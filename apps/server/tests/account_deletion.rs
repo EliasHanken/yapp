@@ -485,3 +485,116 @@ async fn a_deleted_account_signs_in_nowhere(pool: sqlx::PgPool) {
         .await;
     assert_eq!(left, 0);
 }
+
+/// Every column that points at `users`, and whether an emptied account's rows there stay
+/// (they record what others see or what moderators need) or must be gone. A new table
+/// that points at `users` is listed here, so a deletion never forgets it.
+const KEPT: &[(&str, &str)] = &[
+    ("messages", "author_id"),
+    ("message_reactions", "user_id"),
+    ("poll_votes", "user_id"),
+    ("pins", "pinned_by"),
+    ("audit_log", "actor_id"),
+    ("audit_log", "target_user_id"),
+    ("reports", "reporter_id"),
+    ("reports", "target_user_id"),
+    ("reports", "handled_by"),
+    ("report_snapshots", "author_id"),
+    ("workspace_bans", "user_id"),
+    ("workspace_bans", "banned_by"),
+    ("custom_emoji", "created_by"),
+    ("stickers", "created_by"),
+    ("invites", "created_by"),
+    ("app_installations", "installed_by"),
+    ("apps", "developer_id"),
+    ("app_installations", "bot_id"),
+    // A direct conversation keeps both its people, so the other keeps it.
+    ("channel_members", "user_id"),
+    ("account_deletions", "user_id"),
+];
+
+const EMPTIED: &[(&str, &str)] = &[
+    ("sessions", "user_id"),
+    ("memberships", "user_id"),
+    ("read_states", "user_id"),
+    ("attachments", "uploader_id"),
+    ("profile_images", "user_id"),
+    ("user_blocks", "blocker_id"),
+    ("user_blocks", "blocked_id"),
+    ("stickers", "owner_id"),
+    ("saved_messages", "user_id"),
+    ("channel_mutes", "user_id"),
+    ("app_interactions", "user_id"),
+    ("scheduled_messages", "author_id"),
+    ("thread_follows", "user_id"),
+    ("recovery_codes", "user_id"),
+    ("message_reminders", "user_id"),
+];
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let bob = c.login("bob").await;
+    let said = c.say(&bob, "remind me later").await;
+    // A reminder of his own, as Remind me keeps them.
+    sqlx::query(
+        "INSERT INTO message_reminders (user_id, message_id, remind_at) \
+         VALUES ($1, $2, now() + interval '1 day')",
+    )
+    .bind(c.s.bob.as_uuid())
+    .bind(said.id.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    c.delete_account(&bob, delete_bob()).await;
+    c.asked_days_ago(c.s.bob, 7).await;
+    eventually(3, || c.deleted(c.s.bob)).await;
+
+    let pointing: Vec<(String, String)> = sqlx::query_as(
+        "SELECT cl.relname::text, a.attname::text FROM pg_constraint k \
+         JOIN pg_class cl ON cl.oid = k.conrelid \
+         JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = k.conkey[1] \
+         WHERE k.contype = 'f' AND k.confrelid = 'users'::regclass ORDER BY 1, 2",
+    )
+    .fetch_all(&c.pool)
+    .await
+    .unwrap();
+    let undecided: Vec<String> = pointing
+        .iter()
+        .filter(|(t, c)| {
+            let pair = (t.as_str(), c.as_str());
+            !KEPT.contains(&pair) && !EMPTIED.contains(&pair)
+        })
+        .map(|(t, c)| format!("{t}.{c}"))
+        .collect();
+    let stale: Vec<_> = KEPT
+        .iter()
+        .chain(EMPTIED)
+        .filter(|(t, c)| !pointing.iter().any(|(pt, pc)| pt == t && pc == c))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "listed but not pointing at users: {stale:?}"
+    );
+    assert!(
+        undecided.is_empty(),
+        "these point at users: decide whether deletion empties them: {undecided:?}"
+    );
+    for (table, column) in &pointing {
+        if !EMPTIED.contains(&(table.as_str(), column.as_str())) {
+            continue;
+        }
+        // Safe: both names were just found in EMPTIED, a list of literals.
+        let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table} WHERE {column} = $1"
+        )))
+        .bind(c.s.bob.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            left, 0,
+            "{table}.{column} still holds the deleted account's rows"
+        );
+    }
+}
