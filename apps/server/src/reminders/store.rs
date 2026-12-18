@@ -78,19 +78,27 @@ pub async fn set(
         .bind(owner.as_uuid())
         .execute(&mut *tx)
         .await?;
-    // Only those the owner can see in a list (any app's) and so clear: one on a message
-    // deleted since, or that they can no longer read, is dropped at its time anyway.
-    const OTHERS: &str = concat!(
-        "SELECT count(*) FROM message_reminders r JOIN messages m ON m.id = r.message_id \
-         JOIN channels c ON c.id = m.channel_id \
-         WHERE r.user_id = $1 AND r.message_id <> $2 AND m.deleted_at IS NULL AND ",
-        readable_predicate!("$1")
+    // Those on a message deleted since, or that the owner can no longer read, can't be
+    // seen or cleared (and would be dropped at their time): drop them now, so the count
+    // is of all they hold, and coming back to a channel can't take them past the cap.
+    const HIDDEN: &str = concat!(
+        "DELETE FROM message_reminders r USING messages m, channels c \
+         WHERE r.user_id = $1 AND m.id = r.message_id AND c.id = m.channel_id \
+         AND (m.deleted_at IS NOT NULL OR NOT ",
+        readable_predicate!("$1"),
+        ")"
     );
-    let others: i64 = sqlx::query_scalar(OTHERS)
+    sqlx::query(HIDDEN)
         .bind(owner.as_uuid())
-        .bind(message.as_uuid())
-        .fetch_one(&mut *tx)
+        .execute(&mut *tx)
         .await?;
+    let others: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_reminders WHERE user_id = $1 AND message_id <> $2",
+    )
+    .bind(owner.as_uuid())
+    .bind(message.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
     if others >= MAX_REMINDERS as i64 {
         return Err(AppError::InvalidRequest(format!(
             "you can have at most {MAX_REMINDERS} reminders: clear some first"

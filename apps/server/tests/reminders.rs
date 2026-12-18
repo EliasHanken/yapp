@@ -398,3 +398,61 @@ async fn a_reminder_the_app_couldnt_show_is_refused_not_kept(pool: PgPool) {
         .await;
     assert_eq!(r.status(), StatusCode::OK);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn leaving_and_coming_back_cant_go_past_the_cap(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let secret = c
+        .say(&alice, c.s.a_private, json!({"body": "secret"}))
+        .await;
+    // The cap's worth of reminders, all in the private channel.
+    sqlx::query(
+        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body) \
+         SELECT gen_random_uuid(), channel_id, 1000000 + g, author_id, gen_random_uuid(), body \
+         FROM messages, generate_series(1, $2) g WHERE id = $1",
+    )
+    .bind(secret.id.as_uuid())
+    .bind(yapp_domain::MAX_REMINDERS as i32)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO message_reminders (user_id, message_id, remind_at) \
+         SELECT $1, id, now() + interval '1 hour' FROM messages \
+         WHERE channel_id = $2 AND seq > 1000000",
+    )
+    .bind(c.s.alice.as_uuid())
+    .bind(c.s.a_private.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let m = c.say(&alice, c.s.a_general, json!({"body": "hi"})).await;
+    let at = json!({"remind_at": in_ms(60_000)});
+    let r = c.remind(&alice, c.s.a_general, m.id, at.clone()).await;
+    assert_eq!(error_code(r).await, "invalid_request", "at the cap");
+    // She leaves the private channel: those can't be seen or cleared, so one more is
+    // allowed...
+    let members = "DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2";
+    sqlx::query(members)
+        .bind(c.s.a_private.as_uuid())
+        .bind(c.s.alice.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = c.remind(&alice, c.s.a_general, m.id, at).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    // ...and coming back doesn't take her past it.
+    sqlx::query("INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)")
+        .bind(c.s.a_private.as_uuid())
+        .bind(c.s.alice.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM message_reminders WHERE user_id = $1")
+        .bind(c.s.alice.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert!(held <= yapp_domain::MAX_REMINDERS as i64, "{held} held");
+}
