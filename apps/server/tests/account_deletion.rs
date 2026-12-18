@@ -511,6 +511,10 @@ const KEPT: &[(&str, &str)] = &[
     // A direct conversation keeps both its people, so the other keeps it.
     ("channel_members", "user_id"),
     ("account_deletions", "user_id"),
+    // Keeping the peace (slice 5b): who acted, as with `workspace_bans.banned_by`.
+    ("member_timeouts", "by_user"),
+    ("word_filters", "created_by"),
+    ("workspace_lockdowns", "started_by"),
 ];
 
 const EMPTIED: &[(&str, &str)] = &[
@@ -529,6 +533,11 @@ const EMPTIED: &[(&str, &str)] = &[
     ("thread_follows", "user_id"),
     ("recovery_codes", "user_id"),
     ("message_reminders", "user_id"),
+    // Keeping the peace (slice 5b): their unposted held messages, a time-out on them,
+    // and slow mode's note of when they last posted.
+    ("held_messages", "author_id"),
+    ("member_timeouts", "user_id"),
+    ("slow_mode_posts", "user_id"),
 ];
 
 #[sqlx::test(migrations = "./migrations")]
@@ -546,6 +555,21 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     .execute(&c.pool)
     .await
     .unwrap();
+    for seed in [
+        "INSERT INTO held_messages (id, channel_id, author_id, client_message_id, body, matched) \
+         VALUES (gen_random_uuid(), $2, $1, gen_random_uuid(), 'held words', 'held')",
+        "INSERT INTO member_timeouts (workspace_id, user_id, until) \
+         VALUES ($3, $1, now() + interval '1 day')",
+        "INSERT INTO slow_mode_posts (channel_id, user_id, posted_at) VALUES ($2, $1, now())",
+    ] {
+        sqlx::query(seed)
+            .bind(c.s.bob.as_uuid())
+            .bind(c.s.a_general.as_uuid())
+            .bind(c.s.ws_a.as_uuid())
+            .execute(&c.pool)
+            .await
+            .unwrap();
+    }
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(3, || c.deleted(c.s.bob)).await;

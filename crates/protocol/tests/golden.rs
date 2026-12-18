@@ -2295,6 +2295,8 @@ fn keep_the_peace_types() {
             timed_out_until: Some(since),
         },
     );
+}
+
 #[test]
 fn account_deletion() {
     use yapp_protocol::account::{DeleteAccountRequest, DeleteAccountResponse};

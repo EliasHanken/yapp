@@ -349,6 +349,9 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM thread_follows WHERE user_id = $1",
         "DELETE FROM app_interactions WHERE user_id = $1",
         "DELETE FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1",
+        "DELETE FROM held_messages WHERE author_id = $1",
+        "DELETE FROM member_timeouts WHERE user_id = $1",
+        "DELETE FROM slow_mode_posts WHERE user_id = $1",
     ] {
         sqlx::query(table).bind(id).execute(&mut *tx).await?;
     }
