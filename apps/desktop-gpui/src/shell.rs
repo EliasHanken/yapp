@@ -726,6 +726,11 @@ impl Shell {
                 }
                 cx.notify();
             }
+            // Rules started or stopped waiting (beta slice 6): drawn from the client on
+            // each render.
+            Some(ClientEvent::WelcomeChanged { .. }) => {
+                cx.notify();
+            }
             Some(ClientEvent::MessagesChanged { channel_id }) => {
                 let unread_before = self.unread_of(channel_id);
                 self.refresh_unread(channel_id);

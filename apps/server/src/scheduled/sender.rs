@@ -183,6 +183,9 @@ fn refusal(e: &AppError) -> Option<String> {
         AppError::InvalidRequest(why) => Some(format!("It couldn't be sent: {why}.")),
         AppError::TimedOut(_) => Some("You were timed out here when it was due.".into()),
         AppError::Filtered(note) => Some(format!("{note}.")),
+        AppError::RulesNotAccepted => {
+            Some("This workspace has rules to agree to first; it wasn't sent.".into())
+        }
         _ => None,
     }
 }

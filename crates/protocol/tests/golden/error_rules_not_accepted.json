@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "rules_not_accepted",
+    "message": "read and agree to this workspace's rules first (update YAPP if you can't see them)"
+  }
+}

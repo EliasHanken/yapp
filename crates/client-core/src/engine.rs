@@ -18,7 +18,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     CRASH_REPORTS, FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROTOCOL_VERSION, READ_UNREAD,
-    REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW,
+    REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW, WELCOME,
 };
 
 use crate::api::{Api, ApiError, Page, code_name};
@@ -65,6 +65,8 @@ pub(crate) struct Shared {
     pub(crate) blocks: crate::moderation::Blocks,
     /// Slow mode, lockdowns and your time-outs, as the server last said (beta slice 5b).
     pub(crate) peace: crate::peace::Peace,
+    /// Which workspaces' rules wait for you (beta slice 6).
+    pub(crate) welcome: crate::welcome::Welcome,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -103,6 +105,9 @@ pub(crate) struct Shared {
     pub(crate) server_forums: std::sync::atomic::AtomicBool,
     /// Whether it takes crash reports (`crash_reports.v1`).
     pub(crate) server_crash_reports: std::sync::atomic::AtomicBool,
+
+    /// Whether it has templates and welcome pages (`welcome.v1`).
+    pub(crate) server_welcome: std::sync::atomic::AtomicBool,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -232,6 +237,9 @@ impl Shared {
         let dir = crate::directory::as_this_build_sees_it(dir);
         for workspace in self.peace.take_directory(&dir) {
             crate::peace::changed(&self.events, workspace);
+        }
+        for workspace in self.welcome.take_directory(&dir) {
+            crate::welcome::changed(&self.events, workspace);
         }
         let ahead = self
             .cache
@@ -478,6 +486,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 std::sync::atomic::Ordering::Relaxed,
             );
             crate::reports::reconnected(sh);
+            sh.server_welcome.store(
+                ready.features.iter().any(|f| f == WELCOME),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);
             sh.server_reminders
                 .store(reminders, std::sync::atomic::Ordering::Relaxed);
@@ -1000,6 +1012,14 @@ async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<crate::api:
             message,
             ..
         }) => {
+            // Rules this device didn't know of yet (offline at start): learn of them, so
+            // the app can show them.
+            if code == yapp_protocol::http::ErrorCode::RulesNotAccepted
+                && let Err(e) = sh.refresh_directory().await
+            {
+                let e = ClientError::from(e);
+                tracing::debug!(error = %e, "refreshing the workspace list failed");
+            }
             sh.cache
                 .mark_failed(it.local_id, format!("{}: {message}", code_name(code)))
                 .await

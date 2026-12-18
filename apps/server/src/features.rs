@@ -8,7 +8,7 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, FEATURES_HEADER, FORUM, MODERATION, ONBOARDING, THREADS, header_names,
+    ACCOUNT, FEATURES_HEADER, FORUM, MODERATION, ONBOARDING, THREADS, WELCOME, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -25,6 +25,10 @@ pub struct ClientFeatures {
     /// `account.v1`: it may ask for its account to be deleted, and is told when signing
     /// in cancelled that.
     pub account: bool,
+
+    /// `welcome.v1`: it shows welcome pages, so it is told where rules wait (beta
+    /// slice 6).
+    pub welcome: bool,
 }
 
 impl ClientFeatures {
@@ -42,6 +46,7 @@ impl ClientFeatures {
             forum: named(FORUM),
             moderation: named(MODERATION),
             account: named(ACCOUNT),
+            welcome: named(WELCOME),
         }
     }
 }

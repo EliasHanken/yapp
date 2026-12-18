@@ -89,6 +89,11 @@ pub enum AppError {
     /// [`HELD_FOR_OLDER_APPS`], so no app shows a held message as sent.
     #[error("{HELD_FOR_OLDER_APPS}")]
     Held(Box<yapp_protocol::peace::HeldDto>),
+
+    /// The workspace has rules this person hasn't agreed to (beta slice 6). Said so an
+    /// app without `welcome.v1`, which shows the message, points its person somewhere.
+    #[error("read and agree to this workspace's rules first (update YAPP if you can't see them)")]
+    RulesNotAccepted,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -135,6 +140,7 @@ impl AppError {
             AppError::Conflict(_) => ErrorCode::Conflict,
             AppError::TimedOut(_) => ErrorCode::TimedOut,
             AppError::Filtered(_) | AppError::Held(_) => ErrorCode::Filtered,
+            AppError::RulesNotAccepted => ErrorCode::RulesNotAccepted,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -146,9 +152,10 @@ impl AppError {
             AppError::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
-            AppError::WrongPassword | AppError::Forbidden | AppError::TimedOut(_) => {
-                StatusCode::FORBIDDEN
-            }
+            AppError::WrongPassword
+            | AppError::Forbidden
+            | AppError::TimedOut(_)
+            | AppError::RulesNotAccepted => StatusCode::FORBIDDEN,
             AppError::InvalidInvite | AppError::Filtered(_) | AppError::Held(_) => {
                 StatusCode::BAD_REQUEST
             }

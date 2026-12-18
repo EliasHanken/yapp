@@ -240,7 +240,7 @@ async fn seed_load_emits_working_private_tokens(pool: PgPool) {
         );
     }
     // user 3 reads c003 and hot only.
-    let ws = yapp_server::messaging::list_workspaces(&pool, s.user.id, false, false)
+    let ws = yapp_server::messaging::list_workspaces(&pool, s.user.id, Default::default())
         .await
         .unwrap();
     let mut names: Vec<_> = ws[0].channels.iter().map(|c| c.name.clone()).collect();

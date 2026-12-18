@@ -265,6 +265,7 @@ mod tests {
                     }],
                     lockdown: None,
                     timed_out_until: None,
+                    rules_pending: false,
                 }],
                 vec![],
             )

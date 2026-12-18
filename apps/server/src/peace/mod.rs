@@ -3,7 +3,8 @@
 //!
 //! [`Gate`] is the one place for "may this person act in this channel now": read access
 //! is checked first by the caller ([`crate::authz`]); the gate adds a time-out, a
-//! lockdown's read-only hour, and slow mode. Posting, thread replies, reactions, votes,
+//! lockdown's read-only hour, rules not yet agreed to (beta slice 6,
+//! [`crate::welcome`]), and slow mode. Posting, thread replies, reactions, votes,
 //! app commands and buttons, voice speaking and new conversations all ask it.
 
 mod http;
@@ -37,6 +38,10 @@ pub struct Gate {
     pub joined_at: Option<OffsetDateTime>,
     /// The channel's own slow mode, in seconds.
     pub slow_mode_s: u32,
+    /// The workspace's rules' version: 0 while it has no rules (beta slice 6).
+    pub rules_version: u32,
+    /// The version they agreed to; 0 is none.
+    pub rules_accepted: u32,
 }
 
 impl Gate {
@@ -49,8 +54,11 @@ impl Gate {
     ) -> Result<Gate, AppError> {
         let row: Option<GateRow> = sqlx::query_as(
             "SELECT m.role, u.kind = 'bot' AS bot, t.until, l.started_at, m.created_at, \
-             c.slow_mode_s \
+             c.slow_mode_s, \
+             CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
+             coalesce(m.rules_accepted_version, 0) AS rules_accepted \
              FROM channels c \
+             JOIN workspaces w ON w.id = c.workspace_id \
              JOIN users u ON u.id = $2 \
              LEFT JOIN memberships m ON m.workspace_id = c.workspace_id AND m.user_id = $2 \
              LEFT JOIN member_timeouts t ON t.workspace_id = c.workspace_id \
@@ -72,11 +80,14 @@ impl Gate {
             lockdown_since: row.started_at,
             joined_at: row.created_at,
             slow_mode_s: u32::try_from(row.slow_mode_s).unwrap_or(0),
+            rules_version: u32::try_from(row.rules_version).unwrap_or(0),
+            rules_accepted: u32::try_from(row.rules_accepted).unwrap_or(0),
         })
     }
 
     /// Whether they may act at all: `TimedOut` while timed out; `Forbidden` for someone
-    /// who joined in the hour before a lockdown, until it's lifted.
+    /// who joined in the hour before a lockdown, until it's lifted; `RulesNotAccepted`
+    /// while the workspace has rules they haven't agreed to, unless they write them.
     pub fn may_act(&self) -> Result<(), AppError> {
         if self.bot {
             return Ok(());
@@ -90,7 +101,18 @@ impl Gate {
         {
             return Err(AppError::Forbidden);
         }
+        if self.rules_pending() {
+            return Err(AppError::RulesNotAccepted);
+        }
         Ok(())
+    }
+
+    /// The workspace has rules they must still agree to: everyone but bots and those who
+    /// write the rules (owners and admins).
+    pub fn rules_pending(&self) -> bool {
+        !self.bot
+            && self.rules_accepted < self.rules_version
+            && !self.role.is_some_and(|r| r.may(Power::ManageSettings))
     }
 
     /// Seconds they must leave between posts here: the channel's slow mode, at least
@@ -115,6 +137,8 @@ struct GateRow {
     started_at: Option<OffsetDateTime>,
     created_at: Option<OffsetDateTime>,
     slow_mode_s: i32,
+    rules_version: i32,
+    rules_accepted: i32,
 }
 
 /// [`Gate::may_act`] for `user` in `channel`, for actions other than posting.
@@ -243,6 +267,47 @@ mod tests {
             locked(130, Role::Moderator).may_act().is_ok(),
             "a new moderator keeps working"
         );
+    }
+
+    #[test]
+    fn rules_wait_for_everyone_but_those_who_write_them_and_bots() {
+        let gate = |role, accepted| Gate {
+            role: Some(role),
+            rules_version: 2,
+            rules_accepted: accepted,
+            ..Gate::default()
+        };
+        for role in [Role::Member, Role::Moderator] {
+            assert!(matches!(
+                gate(role, 1).may_act(),
+                Err(AppError::RulesNotAccepted)
+            ));
+            assert!(gate(role, 2).may_act().is_ok());
+        }
+        for role in [Role::Owner, Role::Admin] {
+            assert!(gate(role, 0).may_act().is_ok(), "{role:?}");
+        }
+        let bot = Gate {
+            bot: true,
+            ..gate(Role::Member, 0)
+        };
+        assert!(bot.may_act().is_ok());
+        let no_rules = Gate {
+            rules_version: 0,
+            ..gate(Role::Member, 0)
+        };
+        assert!(no_rules.may_act().is_ok());
+    }
+
+    #[test]
+    fn a_time_out_is_said_before_the_rules() {
+        let gate = Gate {
+            role: Some(Role::Member),
+            timed_out_until: Some(at(10)),
+            rules_version: 1,
+            ..Gate::default()
+        };
+        assert!(matches!(gate.may_act(), Err(AppError::TimedOut(_))));
     }
 
     #[test]

@@ -32,4 +32,5 @@ pub mod scheduled;
 pub mod share;
 pub mod strict;
 pub mod version;
+pub mod welcome;
 pub mod widgets;

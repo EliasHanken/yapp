@@ -92,6 +92,7 @@ async fn fixture() -> Fx {
                 channels: vec![chan(x, "x"), chan(y, "y")],
                 lockdown: None,
                 timed_out_until: None,
+                rules_pending: false,
             }],
             vec![],
         )
@@ -547,6 +548,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 channels: vec![chan],
                 lockdown: None,
                 timed_out_until: None,
+                rules_pending: false,
             }],
             vec![],
         )
@@ -1313,6 +1315,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         channels: vec![only_x],
         lockdown: None,
         timed_out_until: None,
+        rules_pending: false,
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(

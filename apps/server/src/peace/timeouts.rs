@@ -205,6 +205,9 @@ pub async fn may_start_direct(
             lockdown_since: w.started_at,
             joined_at: Some(w.created_at),
             slow_mode_s: 0,
+            // A workspace's rules are for acting in it, not for conversations.
+            rules_version: 0,
+            rules_accepted: 0,
         };
         match gate.may_act() {
             Ok(()) => free.push(w.workspace_id),

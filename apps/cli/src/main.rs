@@ -328,6 +328,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                     Ok(
                         ClientEvent::ChannelsChanged
                         | ClientEvent::PeaceChanged { .. }
+                        | ClientEvent::WelcomeChanged { .. }
                         | ClientEvent::LockdownSuggested { .. }
                         | ClientEvent::HeldChanged { .. }
                         | ClientEvent::ReadChanged { .. }

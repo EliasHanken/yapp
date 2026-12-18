@@ -534,6 +534,14 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(crate::peace::time_out).delete(crate::peace::lift_timeout),
         )
         .route(
+            "/v1/workspaces/{id}/welcome",
+            get(crate::welcome::get_welcome).put(crate::welcome::put_welcome),
+        )
+        .route(
+            "/v1/workspaces/{id}/welcome/accept",
+            post(crate::welcome::post_accept),
+        )
+        .route(
             "/v1/workspaces/{id}/lockdown",
             axum::routing::put(crate::peace::start_lockdown).delete(crate::peace::lift_lockdown),
         )

@@ -130,6 +130,7 @@ async fn fixture() -> Fx {
                 channels: vec![chan(x, "x"), chan(y, "y")],
                 lockdown: None,
                 timed_out_until: None,
+                rules_pending: false,
             }],
             vec![],
         )

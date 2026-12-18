@@ -17,7 +17,9 @@ mod reaction;
 mod release;
 mod scheduling;
 mod sticker;
+mod template;
 mod text;
+mod welcome;
 pub mod when;
 
 pub use code_block::{CodeBlock, code_blocks};
@@ -55,10 +57,15 @@ pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
     StickerNameError,
 };
+pub use template::{Template, TemplateChannel, WorkspaceTemplate};
 pub use text::{
     Bio, BioError, BodyError, ChannelName, ChannelNameError, DisplayName, DisplayNameError,
     MAX_BIO_CHARS, MAX_BIO_LINES, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS,
     MAX_DISPLAY_NAME_CHARS, MAX_FILE_NAME_BYTES, MAX_PASSWORD_CHARS, MAX_WORKSPACE_NAME_CHARS,
     MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError, Username, UsernameError,
     WorkspaceName, WorkspaceNameError, clean_file_name, has_hidden_characters,
+};
+pub use welcome::{
+    Description, MAX_DESCRIPTION_CHARS, MAX_DESCRIPTION_LINES, MAX_RULES_CHARS, MAX_RULES_LINES,
+    MAX_SUGGESTED_CHANNELS, Rules, WelcomeTextError,
 };

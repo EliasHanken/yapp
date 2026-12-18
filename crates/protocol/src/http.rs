@@ -414,6 +414,10 @@ pub struct WorkspaceDto {
         skip_serializing_if = "Option::is_none"
     )]
     pub timed_out_until: Option<OffsetDateTime>,
+    /// The workspace has rules you haven't agreed to (beta slice 6): read its welcome
+    /// page and agree before you post. Only to apps with `welcome.v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rules_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,11 +503,15 @@ pub struct ListPeopleResponse {
     pub people: Vec<UserDto>,
 }
 
-/// `POST /v1/workspaces`: the caller becomes its owner; it starts with `#general`.
+/// `POST /v1/workspaces`: the caller becomes its owner; it starts with `#general`, or
+/// with what `template` brings (beta slice 6). Send `template` only to servers with
+/// `welcome.v1`: older ones refuse the field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateWorkspaceRequest {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<yapp_domain::WorkspaceTemplate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1074,6 +1082,10 @@ pub enum ErrorCode {
     /// The workspace's word filter refused the message (beta slice 5b); the message is
     /// the workspace's note, for the sender. Not worth sending again unchanged.
     Filtered,
+
+    /// This workspace has rules you haven't agreed to (beta slice 6): read its welcome
+    /// page and agree first.
+    RulesNotAccepted,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1137,6 +1149,10 @@ pub enum AuditAction {
     /// a moderator released one.
     MessageHeld,
     MessageReleased,
+
+    /// The welcome page changed (beta slice 6); the detail says whether the rules did,
+    /// and their new version.
+    WelcomeChanged,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

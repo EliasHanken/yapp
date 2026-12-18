@@ -168,6 +168,7 @@ fn golden_workspaces() {
                 }],
                 lockdown: None,
                 timed_out_until: None,
+                rules_pending: false,
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -729,6 +730,7 @@ fn workspace_management_types() {
         "create_workspace_request",
         &CreateWorkspaceRequest {
             name: "Board Games".into(),
+            template: None,
         },
     );
     check(
@@ -742,6 +744,7 @@ fn workspace_management_types() {
                 sign_up_allowed: false,
                 lockdown: None,
                 timed_out_until: None,
+                rules_pending: false,
             },
         },
     );
@@ -755,6 +758,7 @@ fn workspace_management_types() {
             sign_up_allowed: true,
             lockdown: None,
             timed_out_until: None,
+            rules_pending: false,
         },
     );
     check(
@@ -2311,6 +2315,7 @@ fn keep_the_peace_types() {
             sign_up_allowed: false,
             lockdown: Some(lockdown),
             timed_out_until: Some(since),
+            rules_pending: false,
         },
     );
 }
@@ -2461,4 +2466,73 @@ fn account_export() {
     let newer: AccountExportResponse =
         serde_json::from_str(r#"{"export":{"state":"queued","position":3}}"#).unwrap();
     assert_eq!(newer.export, Some(ExportDto::Unknown));
+}
+
+#[test]
+fn golden_welcome() {
+    use yapp_protocol::welcome::{
+        AcceptRulesRequest, SetWelcomeRequest, SuggestedChannelDto, WelcomeDto,
+    };
+    let ws = WorkspaceId::from_uuid(uid(1));
+    let general = ChannelId::from_uuid(uid(3));
+    check(
+        "create_workspace_from_template_request",
+        &CreateWorkspaceRequest {
+            name: "Open Sauce".into(),
+            template: Some(yapp_domain::WorkspaceTemplate::OpenSource),
+        },
+    );
+    check(
+        "welcome_response",
+        &WelcomeDto {
+            description: "A place to build things together.".into(),
+            rules: "Be kind.\nNo spam.".into(),
+            rules_version: 2,
+            rules_changed_at: Some(datetime!(2026-12-18 09:00:00 UTC)),
+            accepted_version: 1,
+            must_accept: true,
+            suggested: vec![SuggestedChannelDto {
+                channel_id: general,
+                name: "general".into(),
+                topic: "Talk about the project".into(),
+            }],
+        },
+    );
+    check(
+        "set_welcome_request",
+        &SetWelcomeRequest {
+            description: "A place to build things together.".into(),
+            rules: "Be kind.\nNo spam.".into(),
+            suggested: vec![general],
+        },
+    );
+    check(
+        "accept_rules_request",
+        &AcceptRulesRequest { rules_version: 2 },
+    );
+    check(
+        "workspace_with_rules_pending",
+        &WorkspaceDto {
+            id: ws,
+            name: "Acme".into(),
+            role: Role::Member,
+            channels: vec![],
+            sign_up_allowed: false,
+            lockdown: None,
+            timed_out_until: None,
+            rules_pending: true,
+        },
+    );
+    check(
+        "error_rules_not_accepted",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::RulesNotAccepted,
+                message: "read and agree to this workspace's rules first (update YAPP if you \
+                          can't see them)"
+                    .into(),
+                limit: None,
+            },
+        },
+    );
 }

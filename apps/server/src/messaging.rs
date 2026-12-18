@@ -1339,21 +1339,40 @@ struct WorkspaceRow {
     lockdown_since: Option<time::OffsetDateTime>,
     lockdown_reason: Option<String>,
     timed_out_until: Option<time::OffsetDateTime>,
+    /// The rules' version, 0 while there are none, and the one `viewer` agreed to.
+    rules_version: i32,
+    rules_accepted: i32,
 }
 
-/// Workspaces `viewer` belongs to, each with only the channels `viewer` may read.
-/// `sign_up` is whether to say where `viewer` may make sign-up links (the operator allows
-/// them, and the app knows what they are); `moderation` whether the app speaks
-/// `moderation.v1`, and so is told of slow mode, lockdowns and time-outs.
+/// What the app asking for the workspace list is told, beyond what every app is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// Where the viewer may make sign-up links (the operator allows them, and the app
+    /// knows what they are).
+    pub sign_up: bool,
+    /// The app speaks `moderation.v1`: slow mode, lockdowns and time-outs.
+    pub moderation: bool,
+    /// The app speaks `welcome.v1`: where rules wait for the viewer.
+    pub welcome: bool,
+}
+
+/// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
+/// what `listing` says the app is told.
 pub async fn list_workspaces(
     pool: &PgPool,
     viewer: UserId,
-    sign_up: bool,
-    moderation: bool,
+    listing: Listing,
 ) -> Result<Vec<WorkspaceDto>, AppError> {
+    let Listing {
+        sign_up,
+        moderation,
+        welcome,
+    } = listing;
     let workspaces: Vec<WorkspaceRow> = sqlx::query_as(
         "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
-         l.reason AS lockdown_reason, t.until AS timed_out_until FROM workspaces w \
+         l.reason AS lockdown_reason, t.until AS timed_out_until, \
+         CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
+         m.rules_accepted_version AS rules_accepted FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
@@ -1427,6 +1446,12 @@ pub async fn list_workspaces(
                     }
                 }),
                 timed_out_until: w.timed_out_until.filter(|_| moderation),
+                rules_pending: welcome
+                    && crate::welcome::rules_pending(
+                        role,
+                        u32::try_from(w.rules_version).unwrap_or(0),
+                        u32::try_from(w.rules_accepted).unwrap_or(0),
+                    ),
             })
         })
         .collect()
