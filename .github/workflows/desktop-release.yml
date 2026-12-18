@@ -4,8 +4,9 @@
 # (scripts/release-macos.sh) and uploaded to the same draft; the draft is published by
 # hand once every platform's asset is there (docs/ops/releasing.md).
 #
-# - Windows: YAPP.exe in a zip, UNSIGNED for now (SmartScreen warns). The signing step
-#   is a marked hook, off until an option is chosen and bought (docs/ops/releasing.md).
+# - Windows: YAPP.exe in a zip, and an installer (Inno Setup, per user, no admin) that
+#   registers yapp:// links; UNSIGNED for now (SmartScreen warns). The signing step is a
+#   marked hook, off until an option is chosen and bought (docs/ops/releasing.md).
 # - Linux: an AppImage, and the bare binary in a tar.gz. appimagetool and the AppImage
 #   runtime are downloaded here only, pinned and checked against their SHA-256
 #   (docs/ops/releasing.md, "Linux AppImage").
@@ -116,6 +117,20 @@ jobs:
         run: |
           echo "::error::YAPP_WINDOWS_SIGNING is on, but no signing command is written yet (docs/ops/releasing.md)"
           exit 1
+      # The installer (beta slice 4): per user, no admin, and it registers yapp:// links.
+      # Inno Setup comes with the runner image; nothing is downloaded. It wraps the
+      # (signed, once the hook is on) YAPP.exe; the installer itself isn't signed yet.
+      - name: Installer (Inno Setup, preinstalled on the runner)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) {
+            Write-Output "::error::Inno Setup's ISCC.exe isn't on this runner image: the installer can't be built (docs/ops/releasing.md)"
+            exit 1
+          }
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DSourceExe=$PWD\dist\windows\YAPP.exe" "/O$PWD\dist" packaging\windows\yapp.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Size, package, upload
         shell: bash
         env:
@@ -132,12 +147,16 @@ jobs:
           (cd dist/windows && 7z a -tzip -bso0 "../$asset" YAPP.exe)
           sha=$(sha256sum "dist/$asset" | cut -d' ' -f1)
           gh release upload "desktop-v$VERSION" "dist/$asset" --repo "$GITHUB_REPOSITORY"
+          setup="YAPP-$VERSION-windows-x86_64-setup.exe"
+          setup_sha=$(sha256sum "dist/$setup" | cut -d' ' -f1)
+          gh release upload "desktop-v$VERSION" "dist/$setup" --repo "$GITHUB_REPOSITORY"
           {
             echo "### desktop-v$VERSION (Windows x86_64, unsigned)"
             echo
             echo "| Asset | Installed size | SHA-256 |"
             echo "|---|---|---|"
             echo "| \`$asset\` | $size MB | \`$sha\` |"
+            echo "| \`$setup\` (installer, registers yapp:// links) | $size MB | \`$setup_sha\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
   linux:

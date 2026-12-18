@@ -1,22 +1,28 @@
 //! The window's root view: opens the client, then shows the sign-in screen or the chat,
 //! and switches between them on sign-in and sign-out. An account whose sign-up recovery
-//! codes were never saved gets "Make your recovery codes" (`codes_step`) first. It also owns the paint probe that
+//! codes were never saved gets "Make your recovery codes" (`codes_step`) first. A
+//! `yapp://` invite (`app_links`) is asked about over whichever screen can act on it
+//! (`invite_offer`); until there is one, it waits. It also owns the paint probe that
 //! startup marks and benchmarks read.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Styled,
-    Subscription, Task, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::{ClientConfig, ClientHandle};
+use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
+use yapp_protocol::invite::AppInvite;
 
 use crate::appearance::{self, Chosen};
 use crate::bench::{self, PaintProbe};
 use crate::bridge::{self, Opened, Source};
 use crate::codes_step::{CodesStep, CodesStepDone, Showing, after_check, show_at_start};
+use crate::invite_offer::{Here, InviteOffer, Offer, OfferEvent};
 use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
 use crate::sign_in::{SignIn, SignedIn};
 
@@ -34,6 +40,7 @@ enum Screen {
     },
     Chat {
         view: Entity<Shell>,
+        client: ClientHandle,
         _sub: Subscription,
     },
 }
@@ -47,11 +54,18 @@ pub struct Root {
     screen: Screen,
     /// "Later" on the recovery codes, for this launch.
     codes_put_off: bool,
+    /// The invite being asked about, over the screen.
+    offer: Option<(Entity<InviteOffer>, Subscription)>,
+    /// Invites waiting for a screen that can act on them, or for a join in progress.
+    pending: VecDeque<AppInvite>,
+    /// Joining with the card's invite.
+    _join: Option<Task<()>>,
     _appearance: Subscription,
     _chosen_appearance: Subscription,
     _visibility: Subscription,
     _open: Task<()>,
     _codes_check: Option<Task<()>>,
+    _links: Task<()>,
 }
 
 impl Root {
@@ -59,6 +73,7 @@ impl Root {
         rt: tokio::runtime::Handle,
         source: Source,
         bench: Option<bench::Mode>,
+        mut links: tokio::sync::mpsc::UnboundedReceiver<AppInvite>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -85,6 +100,9 @@ impl Root {
             probe,
             screen: Screen::Opening,
             codes_put_off: false,
+            offer: None,
+            pending: VecDeque::new(),
+            _join: None,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             _chosen_appearance: cx.observe_global_in::<Chosen>(window, |_, _, cx| cx.notify()),
             // macOS draws only windows it reports visible; this shows when that changes.
@@ -93,6 +111,16 @@ impl Root {
             }),
             _open: open,
             _codes_check: None,
+            _links: cx.spawn_in(window, async move |this, cx| {
+                while let Some(invite) = links.recv().await {
+                    let delivered = this.update_in(cx, |this, window, cx| {
+                        this.invite_arrived(invite, window, cx)
+                    });
+                    if delivered.is_err() {
+                        break;
+                    }
+                }
+            }),
         }
     }
 
@@ -183,22 +211,23 @@ impl Root {
             },
         );
         self.screen = Screen::Codes { view, _sub: sub };
-        cx.notify();
+        self.screen_changed(window, cx);
     }
 
     fn show_chat(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, bench, probe) = (self.rt.clone(), self.bench, self.probe.clone());
         let fixture = self.config.is_none();
         appearance::choose(client.appearance(), cx);
-        let shell = cx.new(|cx| Shell::new(rt, client, fixture, bench, probe, window, cx));
+        let shell = cx.new(|cx| Shell::new(rt, client.clone(), fixture, bench, probe, window, cx));
         let sub = cx.subscribe_in(&shell, window, |this, _, e: &SignedOut, window, cx| {
             this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)
         });
         self.screen = Screen::Chat {
             view: shell,
+            client,
             _sub: sub,
         };
-        cx.notify();
+        self.screen_changed(window, cx);
     }
 
     fn show_sign_in(
@@ -215,11 +244,144 @@ impl Root {
         };
         let rt = self.rt.clone();
         let view = cx.new(|cx| SignIn::new(rt, config, username, notice, window, cx));
-        let sub = cx.subscribe_in(&view, window, |this, _, e: &SignedIn, window, cx| {
+        let sub = cx.subscribe_in(&view, window, |this, view, e: &SignedIn, window, cx| {
+            // A join-only link that asked to sign in first is asked about again now.
+            if let Some(invite) = view.update(cx, |v, _| v.take_follow_up()) {
+                this.pending.push_back(invite);
+            }
             this.signed_in(e.client.clone(), e.codes_put_off, window, cx)
         });
         self.screen = Screen::SignIn { view, _sub: sub };
+        self.screen_changed(window, cx);
+    }
+
+    /// A new link: it takes the card's place, unless that one is joining (then it
+    /// waits its turn).
+    fn invite_arrived(&mut self, invite: AppInvite, window: &mut Window, cx: &mut Context<Self>) {
+        let busy = self
+            .offer
+            .as_ref()
+            .is_some_and(|(o, _)| !o.read(cx).replaceable());
+        if !busy {
+            self.offer = None;
+        }
+        self.pending.push_back(invite);
+        self.offer_pending(window, cx);
+    }
+
+    /// A new screen: an invite being asked about is asked again for it (signed in or
+    /// out, the answer differs), first; one joining is left to finish.
+    fn screen_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((offer, _)) = self.offer.take() {
+            let offer = offer.read(cx);
+            if offer.replaceable() {
+                self.pending.push_front(offer.invite().clone());
+            }
+        }
+        self.offer_pending(window, cx);
         cx.notify();
+    }
+
+    /// Ask about the next waiting invite, if no card is up and this screen can act.
+    fn offer_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.config.clone() else {
+            // A fixture has no server.
+            self.pending.clear();
+            return;
+        };
+        if self.offer.is_some() {
+            return;
+        }
+        let here = match &self.screen {
+            Screen::SignIn { .. } => None,
+            Screen::Chat { client, .. } => Some(client.clone()),
+            Screen::Opening | Screen::Failed(_) | Screen::Codes { .. } => return,
+        };
+        let Some(invite) = self.pending.pop_front() else {
+            return;
+        };
+        let offer = match &here {
+            None => Offer::new(
+                invite.clone(),
+                Here::Out {
+                    current: host_of(&config.server_origin),
+                    known: config.server_origin.origin().ascii_serialization() == invite.origin,
+                },
+            ),
+            Some(client) if client.serves(&invite.origin) => Offer::new(invite, Here::OnItsServer),
+            Some(client) => Offer::new(
+                invite,
+                Here::OnAnotherServer {
+                    host: client.server_host(),
+                },
+            ),
+        };
+        let (rt, theme) = (self.rt.clone(), appearance::theme(window, cx));
+        let view = cx.new(|cx| InviteOffer::new(offer, rt, config, theme, cx));
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            |this, card, e: &OfferEvent, window, cx| match e {
+                OfferEvent::Dismiss => this.close_offer(window, cx),
+                OfferEvent::Fill(fill) => {
+                    if let Screen::SignIn { view, .. } = &this.screen {
+                        view.update(cx, |v, cx| v.use_invite(fill, window, cx));
+                    }
+                    this.close_offer(window, cx);
+                }
+                OfferEvent::Join(invite) => this.join(card.clone(), invite, window, cx),
+            },
+        );
+        window.focus(&view.focus_handle(cx), cx);
+        self.offer = Some((view, sub));
+        cx.notify();
+    }
+
+    fn close_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.offer = None;
+        self.offer_pending(window, cx);
+        cx.notify();
+    }
+
+    /// Join with the card's invite; the card shows "Joining…" until the answer, which
+    /// opens the workspace or tells the card why not.
+    fn join(
+        &mut self,
+        card: Entity<InviteOffer>,
+        invite: &AppInvite,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Chat { client, .. } = &self.screen else {
+            return;
+        };
+        let client = client.clone();
+        let link = yapp_protocol::invite::link(&invite.origin, &invite.code);
+        let host = invite.host.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.join_workspace(&link).await });
+        self._join = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = job.await.unwrap_or(Err(ClientError::Closed));
+            let _ = this.update_in(cx, |this, window, cx| {
+                let shown = this.offer.as_ref().is_some_and(|(o, _)| *o == card);
+                match result {
+                    Ok(joined) => {
+                        if let Screen::Chat { view, .. } = &this.screen {
+                            view.update(cx, |v, cx| {
+                                v.open_joined(joined.workspace, joined.landing, cx)
+                            });
+                        }
+                        if shown {
+                            this.close_offer(window, cx);
+                        }
+                    }
+                    Err(e) => card.update(cx, |c, cx| {
+                        c.join_failed(crate::errors::user_message(&e, &host), cx)
+                    }),
+                }
+            });
+        }));
     }
 }
 
@@ -235,11 +397,37 @@ impl Render for Root {
         };
         div()
             .size_full()
+            .relative()
             .bg(t.colors.bg)
             .text_color(t.colors.text)
             .font_family(".SystemUIFont")
             .text_size(px(t.size.body))
             .child(content)
+            // Over everything, and nothing under it takes clicks: an invite is answered
+            // or cancelled on its card.
+            .when_some(self.offer.as_ref(), |d, (offer, _)| {
+                d.child(
+                    div()
+                        .id("invite-offer-scrim")
+                        .absolute()
+                        .inset_0()
+                        .bg(t.colors.scrim)
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(offer.clone()),
+                )
+            })
             .child(PaintProbe(self.probe.clone()))
+    }
+}
+
+/// A server's host (and port) as people read it.
+fn host_of(origin: &url::Url) -> String {
+    let host = origin.host_str().unwrap_or_default();
+    match origin.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
     }
 }

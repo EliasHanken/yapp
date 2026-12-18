@@ -14,7 +14,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use support::Ctx;
 use yapp_domain::WorkspaceId;
-use yapp_protocol::http::CreateInviteResponse;
+use yapp_protocol::http::{CreateInviteResponse, InvitePreviewResponse};
 use yapp_protocol::version::{FEATURES_HEADER, ONBOARDING};
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::invites;
@@ -131,15 +131,81 @@ async fn the_invite_page_shows_only_name_and_icon(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn open_in_yapp_waits_until_the_app_handles_its_links(pool: PgPool) {
-    // Nothing registers `yapp://` yet (slice 4's last PR does): a button to it would be
-    // the page's main action, and broken.
+async fn open_in_yapp_is_offered_where_the_app_takes_links(pool: PgPool) {
     let c = ctx(pool).await;
     let alice = c.login("alice").await;
     let link = c.invite(&alice, c.s.ws_a, true).await;
-    let page = c.page(&link.code).await;
-    assert!(!page.body.contains("yapp://"), "{}", page.body);
-    assert!(!page.body.contains("Open in YAPP"), "{}", page.body);
+    let mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15";
+    let page = c.page_as(&link.code, mac).await;
+    assert!(page.body.contains("Open in YAPP"), "{}", page.body);
+    let app = format!("href=\"yapp://invite/chat.example.org/{}\"", link.code);
+    assert!(page.body.contains(&app), "{}", page.body);
+    // Not yet where a second click would start a second copy of the app (no hand-over
+    // to the running one yet), nor where the system is unknown.
+    for agent in [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15",
+        "test",
+    ] {
+        let page = c.page_as(&link.code, agent).await;
+        assert!(!page.body.contains("yapp://"), "{agent}: {}", page.body);
+        assert!(!page.body.contains("Open in YAPP"), "{agent}");
+        assert!(
+            page.body.contains(&format!("{PUBLIC}/i/{}", link.code)),
+            "the link to copy stays"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_app_previews_an_invite_like_the_page(pool: PgPool) {
+    let c = Ctx::with_config(
+        pool,
+        Config {
+            login_attempts_per_ip: (4, Duration::from_secs(60)),
+            ..config()
+        },
+    )
+    .await;
+    assert!(
+        invites::set_sign_up_allowed(&c.pool, c.s.ws_a, true)
+            .await
+            .unwrap()
+    );
+    let alice = c.login("alice").await;
+    let link = c.invite(&alice, c.s.ws_a, true).await;
+    // No session: the app asks before anyone is signed in. The code goes in the body,
+    // never the address, which access logs keep.
+    let preview = |code: String| {
+        c.http
+            .post(c.url("/v1/invites/preview"))
+            .json(&json!({ "code": code }))
+            .send()
+    };
+    let r = preview(link.code.clone()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let body: InvitePreviewResponse = r.json().await.unwrap();
+    assert_eq!(body.workspace_name.as_deref(), Some("Workspace A"));
+    assert!(body.creates_accounts);
+
+    // One answer for every unusable code, as on the page.
+    let unknown = preview("yapp_i_nothing".into()).await.unwrap();
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+    let unknown = unknown.text().await.unwrap();
+    assert!(unknown.contains("invalid_invite"), "{unknown}");
+    let junk = preview("not a code".into())
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(junk, unknown);
+    // The page's limit, per address, shared with the page: the page takes the fourth
+    // try, so the fifth is refused.
+    assert_eq!(c.page("yapp_i_nothing").await.status, StatusCode::NOT_FOUND);
+    let limited = preview(link.code.clone()).await.unwrap();
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -1,0 +1,69 @@
+//! `yapp://` links handed to the app (beta slice 4): by the system while it runs or as it
+//! starts (macOS, through GPUI's open-URL callback), or as an argument when the system
+//! starts it for one (Windows and Linux register `"<app>" "%1"` / `%u`). Only
+//! `yapp://invite/<host>/<code>` is taken ([`yapp_protocol::invite::parse_app_link`]);
+//! anything else is dropped, and the log never carries a link, since its code lets
+//! anyone in. What's taken goes to the root view, which asks before anything happens
+//! (`invite_offer`).
+
+use yapp_protocol::invite::{APP_SCHEME, AppInvite, parse_app_link};
+
+/// The invites among `urls`; the rest are dropped.
+pub(crate) fn invites(urls: impl IntoIterator<Item = String>) -> Vec<AppInvite> {
+    urls.into_iter()
+        .filter(|u| is_app_link(u))
+        .filter_map(|u| {
+            let invite = parse_app_link(&u);
+            if invite.is_none() {
+                log::warn!("ignored a yapp:// link that isn't an invite");
+            }
+            invite
+        })
+        .collect()
+}
+
+/// The invites in the command line: the arguments after the program that are `yapp:`
+/// links (the system passes one; any other argument is the app's own).
+pub(crate) fn from_args(args: impl IntoIterator<Item = String>) -> Vec<AppInvite> {
+    invites(args.into_iter().skip(1))
+}
+
+fn is_app_link(arg: &str) -> bool {
+    arg.get(..APP_SCHEME.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(APP_SCHEME))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_command_line_gives_only_invites() {
+        let got = from_args(args(&[
+            "yapp://invite/not-the-program/yapp_i_x",
+            "--bench-scroll",
+            "yapp://invite/chat.example.org/yapp_i_abc",
+            "yapp://invite/chat.example.org/yapp_i_abc?then=more",
+            "yapp://settings/delete-account",
+            "https://chat.example.org/i/yapp_i_abc",
+        ]));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].host, "chat.example.org");
+        assert_eq!(got[0].code, "yapp_i_abc");
+    }
+
+    #[test]
+    fn links_from_the_system_are_read_the_same_way() {
+        let got = invites(args(&[
+            "YAPP://invite/Chat.Example.org/yapp_i_abc/",
+            "yapp://invite/user@evil.example/yapp_i_abc",
+            "file:///etc/passwd",
+        ]));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].origin, "https://chat.example.org");
+    }
+}

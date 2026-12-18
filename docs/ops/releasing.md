@@ -11,7 +11,7 @@ Each vendor fact is either cited or marked *to verify*.
 | Platform | Built by | What ships | Signed |
 |---|---|---|---|
 | macOS (Apple silicon) | The founder's Mac: `scripts/release-macos.sh` | `YAPP-<version>-macos-arm64.dmg` holding `YAPP.app` | Developer ID, hardened runtime, notarized and stapled (the app and the DMG) |
-| Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64.zip` holding `YAPP.exe` | **No, not yet** (see "Windows signing") |
+| Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64-setup.exe`, an installer (Inno Setup, `packaging/windows/yapp.iss`: per user, no admin, registers `yapp://`), and `YAPP-<version>-windows-x86_64.zip` holding `YAPP.exe` | **No, not yet** (see "Windows signing") |
 | Linux (x86_64) | GitHub Actions: the same workflow | `YAPP-<version>-linux-x86_64.AppImage`, and the bare binary as `YAPP-<version>-linux-x86_64.tar.gz` | No (Linux has no common scheme); SHA-256 in the run's summary |
 
 - **Version:** taken from `apps/desktop-gpui/Cargo.toml`. The release is tagged
@@ -198,8 +198,9 @@ something new:
   `docs/roadmap.md`). A universal build needs the `x86_64-apple-darwin` target and
   libwebrtc for it: two more downloads and build time. Revisit when a tester asks.
 - **App icon:** the bundle has none yet (`CFBundleIconFile`).
-- **The installers** (a DMG layout with an Applications link, a Windows installer,
-  registering `yapp://`) come with beta slice 4.
+- **The DMG layout** (an Applications link and a background): the app inside registers
+  `yapp://` already. The Windows installer and the Linux `.desktop` came with beta
+  slice 4.
 - **The beta plan's check** that a release grows less than 10 % over the last one
   without a note: there is no "last release" yet.
 
@@ -217,3 +218,14 @@ something new:
 6. That the Linux tar.gz and AppImage run on a stock Ubuntu 24.04 desktop and on Fedora.
 7. That `APPIMAGE_EXTRACT_AND_RUN=1` lets appimagetool run on the runner without FUSE,
    and that the Lucide SVG is accepted as the AppImage's icon.
+8. `yapp://` links (beta slice 4):
+   - macOS: that clicking "Open in YAPP" opens the installed app (`CFBundleURLTypes`)
+     and GPUI's open-URL callback delivers it, both when YAPP is closed and when it runs;
+   - Windows: that ISCC is found on the `windows-2025` image (on `PATH` or under
+     `Program Files (x86)\Inno Setup 6`), that `ArchitecturesAllowed=x64compatible` is
+     accepted by its version, that `{autopf}` lands in `%LocalAppData%\Programs\YAPP`,
+     and that a link reaches the app as its argument. A link while YAPP already runs
+     starts a second copy until the single-instance hand-over lands, so the invite page
+     offers "Open in YAPP" only to macOS visitors until then;
+   - Linux: that a desktop that integrates the AppImage picks up `MimeType`, and the
+     same second-copy caveat.

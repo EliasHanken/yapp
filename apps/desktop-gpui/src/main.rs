@@ -12,6 +12,7 @@ mod a11y_tree;
 mod app_card;
 mod app_commands;
 mod app_components;
+mod app_links;
 mod app_scopes;
 mod app_widgets;
 mod appearance;
@@ -54,6 +55,7 @@ mod icons;
 mod id_set;
 mod idle;
 mod image_viewer;
+mod invite_offer;
 mod lifecycle;
 mod links;
 mod list_scroll;
@@ -170,8 +172,19 @@ fn main() {
     };
     let handle = rt.handle().clone();
 
+    // `yapp://` invites, from the command line now and from the system later; the root
+    // view asks about each.
+    let (links, link_rx) = tokio::sync::mpsc::unbounded_channel();
+    for invite in app_links::from_args(std::env::args()) {
+        let _ = links.send(invite);
+    }
     let app = gpui_platform::application().with_assets(icons::Assets);
     app.on_reopen(lifecycle::bring_back);
+    app.on_open_urls(move |urls| {
+        for invite in app_links::invites(urls) {
+            let _ = links.send(invite);
+        }
+    });
     app.run(move |cx: &mut App| {
         // Before any window or notification: Windows toasts need an AppUserModelID.
         cx.set_app_identity(notifications::APP_ID, notifications::APP_NAME);
@@ -195,7 +208,7 @@ fn main() {
             },
             move |window, cx| {
                 lifecycle::manage(window, cx);
-                cx.new(|cx| Root::new(handle, source, bench, window, cx))
+                cx.new(|cx| Root::new(handle, source, bench, link_rx, window, cx))
             },
         )
         .detach();

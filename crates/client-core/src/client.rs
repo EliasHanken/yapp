@@ -19,8 +19,8 @@ use yapp_domain::{
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
-    GifChange, InviteDto, LoginResponse, MemberDto, MessageDto, RecoverRequest, RegisterRequest,
-    SessionDto, UserDto,
+    GifChange, InviteDto, InvitePreviewRequest, InvitePreviewResponse, LoginResponse, MemberDto,
+    MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
 };
 
 use crate::api::{self, Api, ApiError, Page, Token};
@@ -408,6 +408,27 @@ impl ClientHandle {
             client,
             recovery_codes,
         })
+    }
+
+    /// What the invite `code` on `config`'s server is for, asked before joining or signing
+    /// up with it; nothing is used. `Ok(None)` from a server too old to say; an unusable
+    /// code is [`ClientError::InvalidInvite`].
+    pub async fn preview_invite(
+        config: ClientConfig,
+        code: &str,
+    ) -> Result<Option<InvitePreviewResponse>> {
+        check_origin(&config.server_origin)?;
+        let http = http_client(&config)?;
+        let req = InvitePreviewRequest {
+            code: code.to_owned(),
+        };
+        match api::preview_invite(&http.client, &config.server_origin, &req).await {
+            Ok(preview) => Ok(Some(preview)),
+            Err(e) => match ClientError::from(e) {
+                ClientError::ServerOutdated => Ok(None),
+                other => Err(other),
+            },
+        }
     }
 
     /// Set a new password with a recovery code, when the old one is forgotten, and sign
@@ -1436,6 +1457,28 @@ impl ClientHandle {
             .workspaces
             .iter()
             .any(|w| w.id == workspace && w.sign_up_allowed))
+    }
+
+    /// Whether `origin` (`https://chat.example.org`) is this client's server, as it
+    /// reaches it or as people outside do.
+    pub fn serves(&self, origin: &str) -> bool {
+        self.is_this_server(origin)
+    }
+
+    /// This server's host (and port) as people know it: the public origin's when the
+    /// server says one, else the one this client reaches.
+    pub fn server_host(&self) -> String {
+        let origin = self.public_origin().unwrap_or_else(|| self.origin());
+        Url::parse(&origin)
+            .ok()
+            .and_then(|u| {
+                let host = u.host_str()?.to_owned();
+                Some(match u.port() {
+                    Some(p) => format!("{host}:{p}"),
+                    None => host,
+                })
+            })
+            .unwrap_or(origin)
     }
 
     /// This server's origin, as this client reaches it.

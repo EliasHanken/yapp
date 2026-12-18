@@ -20,16 +20,16 @@ use yapp_protocol::http::{
     ConfirmRecoveryCodesRequest, CreateChannelRequest, CreateChannelResponse, CreateInviteRequest,
     CreateInviteResponse, CreateWorkspaceInviteRequest, CreateWorkspaceRequest,
     CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse, EditMessageRequest,
-    ErrorBody, ErrorCode, GifChange, GifPageDto, HistoryResponse, InviteDto, JoinVoiceRequest,
-    JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
-    ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
-    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
-    MarkReadRequest, MediaGrantDto, MemberDto, MessageDto, NewRecoveryCodesRequest,
-    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
-    RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse,
-    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
-    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
-    UpdateVoiceRequest, UserDto, WorkspaceDto,
+    ErrorBody, ErrorCode, GifChange, GifPageDto, HistoryResponse, InviteDto, InvitePreviewRequest,
+    InvitePreviewResponse, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest,
+    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
+    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
+    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto,
+    MessageDto, NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse, PostMessageRequest,
+    ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse,
+    RecoverRequest, RecoveryCodesResponse, RegisterRequest, SearchResponse, SessionDto,
+    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
+    ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::version::FEATURES_HEADER;
@@ -231,6 +231,21 @@ pub(crate) async fn register(
 ) -> Result<LoginResponse, ApiError> {
     let resp = http
         .post(join(base, "/v1/accounts"))
+        .json(req)
+        .send()
+        .await
+        .map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
+/// `POST /v1/invites/preview`, with no session.
+pub(crate) async fn preview_invite(
+    http: &reqwest::Client,
+    base: &Url,
+    req: &InvitePreviewRequest,
+) -> Result<InvitePreviewResponse, ApiError> {
+    let resp = http
+        .post(join(base, "/v1/invites/preview"))
         .json(req)
         .send()
         .await

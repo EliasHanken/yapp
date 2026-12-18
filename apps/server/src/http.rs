@@ -24,15 +24,16 @@ use yapp_protocol::http::{
     CreateInviteResponse, CreateWorkspaceInviteRequest, CreateWorkspaceRequest,
     CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse, EditMessageRequest,
     FollowedThreadsResponse, GifChange, GifChoice, GifPageDto, HistoryResponse, InviteDto,
-    JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
-    ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
-    ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
-    LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MessageDto,
-    NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse, PinsResponse,
-    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind,
-    ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest, SavedResponse,
-    SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
-    StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
+    InvitePreviewRequest, InvitePreviewResponse, JoinVoiceRequest, JoinVoiceResponse,
+    JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse,
+    ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
+    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
+    MediaGrantDto, MessageDto, NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse,
+    PinsResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
+    RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest,
+    SavedResponse, SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
+    UpdateVoiceRequest,
 };
 use yapp_protocol::share::StartShareRequest;
 
@@ -366,6 +367,30 @@ pub async fn revoke_workspace_invite(
     workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
     invites::revoke(&state.pool, session.user.id, id, Some(workspace)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// What an invite is for, with or without a session, so the app can ask before joining.
+/// The invite page's rule and per-address limit; never uses the invite.
+pub async fn preview_invite(
+    State(state): State<AppState>,
+    client: Client,
+    body: Result<Json<InvitePreviewRequest>, JsonRejection>,
+) -> Result<Json<InvitePreviewResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    state
+        .login_ip_limiter
+        .check(&crate::invite_page::limit_key(&client))
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
+    let preview = invites::preview(&state.pool, &req.code, state.config.workspace_sign_up)
+        .await?
+        .ok_or(AppError::InvalidInvite)?;
+    Ok(Json(InvitePreviewResponse {
+        workspace_name: preview.workspace_name,
+        creates_accounts: preview.creates_accounts,
+    }))
 }
 
 /// Join an invite's workspace with the signed-in account.

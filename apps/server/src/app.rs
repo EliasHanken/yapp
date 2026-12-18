@@ -601,6 +601,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::rename_channel),
         )
         .route("/v1/invites/join", post(http::join_workspace))
+        .route("/v1/invites/preview", post(http::preview_invite))
         .route(
             "/v1/workspaces/{id}/invites",
             get(http::list_workspace_invites).post(http::create_workspace_invite),

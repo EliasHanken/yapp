@@ -660,9 +660,12 @@ fn secrets_never_appear_in_debug_output() {
     let join = JoinWorkspaceRequest {
         code: "yapp_i_join-secret".into(),
     };
+    let preview = InvitePreviewRequest {
+        code: "yapp_i_preview-secret".into(),
+    };
     let all = format!(
         "{login:?} {change:?} {response:?} {register:?} {created:?} {join:?} {recover:?} \
-         {renew:?} {codes:?}"
+         {renew:?} {codes:?} {preview:?}"
     );
     for secret in [
         "LOGIN-SECRET",
@@ -672,6 +675,7 @@ fn secrets_never_appear_in_debug_output() {
         "CODES-SECRET",
         "hunter2-secret",
         "yapp_i_join-secret",
+        "yapp_i_preview-secret",
         "old-secret",
         "new-secret",
         "yapp_s_secret",
@@ -825,6 +829,19 @@ fn workspace_invite_types() {
         &JoinWorkspaceResponse {
             workspace_id: WorkspaceId::from_uuid(uid(2)),
             landing_channel_id: Some(ChannelId::from_uuid(uid(3))),
+        },
+    );
+    check(
+        "invite_preview_request",
+        &InvitePreviewRequest {
+            code: "yapp_i_code".into(),
+        },
+    );
+    check(
+        "invite_preview_response",
+        &InvitePreviewResponse {
+            workspace_name: Some("Dev Collective".into()),
+            creates_accounts: true,
         },
     );
 }
