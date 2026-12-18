@@ -340,6 +340,10 @@ async fn main() -> anyhow::Result<()> {
             }
             let config = yapp_server::app::Config {
                 objects_dir: data_dir.join("objects"),
+                exports: yapp_server::account::export::ExportConfig {
+                    dir: data_dir.join("exports"),
+                    ..Default::default()
+                },
                 media,
                 gifs,
                 trusted_proxies,

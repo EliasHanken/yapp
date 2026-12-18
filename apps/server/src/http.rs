@@ -186,7 +186,7 @@ pub async fn revoke_session(
 
 /// Rate-limit key for password-change attempts: per user, since the caller is already
 /// authenticated and a stolen session must not become an unlimited password oracle.
-fn password_change_key(session: &AuthedSession) -> String {
+pub(crate) fn password_change_key(session: &AuthedSession) -> String {
     format!("password:{}", session.user.id)
 }
 

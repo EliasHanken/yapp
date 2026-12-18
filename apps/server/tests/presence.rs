@@ -213,6 +213,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_forums: false,
             wants_moderation: false,
             wants_reminders: false,
+            wants_account: false,
         });
         rx
     };

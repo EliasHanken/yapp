@@ -538,6 +538,7 @@ const EMPTIED: &[(&str, &str)] = &[
     ("held_messages", "author_id"),
     ("member_timeouts", "user_id"),
     ("slow_mode_posts", "user_id"),
+    ("account_exports", "user_id"),
 ];
 
 #[sqlx::test(migrations = "./migrations")]
@@ -570,6 +571,16 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
             .await
             .unwrap();
     }
+    // And an export waiting to be downloaded.
+    sqlx::query(
+        "INSERT INTO account_exports (id, user_id, state, size, ready_at, expires_at) \
+         VALUES ($1, $2, 'ready', 0, now(), now() + interval '7 days')",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(3, || c.deleted(c.s.bob)).await;

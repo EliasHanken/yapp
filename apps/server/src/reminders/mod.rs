@@ -12,3 +12,4 @@ mod store;
 
 pub use due::bring_due;
 pub use http::{clear_reminder, list_reminders, set_reminder};
+pub(crate) use store::list;

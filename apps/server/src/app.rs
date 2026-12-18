@@ -126,6 +126,8 @@ pub struct Config {
     /// How often deleted accounts past their grace period are emptied, and their
     /// messages deleted if they asked (beta slice 7).
     pub account_every: Duration,
+    /// Where exports of people's data are built and kept, and how often (beta slice 7).
+    pub exports: crate::account::export::ExportConfig,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
 }
@@ -173,6 +175,7 @@ impl Default for Config {
             delivery: Default::default(),
             scheduled_every: crate::scheduled::SEND_EVERY,
             account_every: crate::account::deletion::EVERY,
+            exports: Default::default(),
             call_join_pause: None,
         }
     }
@@ -230,6 +233,8 @@ pub struct AppState {
     pub typing: Arc<crate::typing::Throttle>,
     /// When each workspace was last suggested a lockdown (beta slice 5b).
     pub lockdown_suggested: Arc<crate::peace::Suggested>,
+    /// Wakes the export builder when someone asks for one (beta slice 7).
+    pub exports_wake: Arc<tokio::sync::Notify>,
 }
 
 impl AppState {
@@ -320,6 +325,7 @@ impl AppState {
             gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             typing: Arc::default(),
             lockdown_suggested: Arc::default(),
+            exports_wake: Arc::default(),
         }
     }
 
@@ -435,6 +441,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/account", get(http::account))
         .route("/v1/account/recover", post(http::recover))
         .route("/v1/account/delete", post(http::delete_account))
+        .route(
+            "/v1/account/export",
+            get(crate::account::export::http::get_export).post(crate::account::export::http::ask),
+        )
+        .route(
+            "/v1/account/export/download",
+            get(crate::account::export::http::download),
+        )
         .route("/v1/account/recovery-codes", post(http::new_recovery_codes))
         .route(
             "/v1/account/recovery-codes/confirm",
@@ -856,6 +870,7 @@ async fn spawn_inner(
     crate::apps::delivery::spawn(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
+    crate::account::export::spawn_job(state.clone());
     let recorder_stop = CancellationToken::new();
     let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };

@@ -778,6 +778,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
         }
         ServerFrame::ScheduledChanged(list) => sh.scheduled_now(list.messages),
+        ServerFrame::AccountExport(export) => {
+            let _ = sh.events.send(ClientEvent::ExportChanged(export));
+        }
         ServerFrame::RemindersChanged => {
             let sh = sh.clone();
             tokio::spawn(async move {

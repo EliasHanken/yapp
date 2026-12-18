@@ -105,6 +105,16 @@ impl ObjectStore {
         }
     }
 
+    /// [`Self::open`], for code already on a blocking thread (writing an export).
+    pub fn open_blocking(&self, key: &str) -> io::Result<Option<std::fs::File>> {
+        let ObjectStore::Local { root } = self;
+        match std::fs::File::open(object_path(root, key)) {
+            Ok(f) => Ok(Some(f)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Remove the object; removing one that isn't there is fine.
     pub async fn delete(&self, key: &str) -> io::Result<()> {
         let ObjectStore::Local { root } = self;

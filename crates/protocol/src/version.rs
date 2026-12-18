@@ -78,9 +78,10 @@ pub const MUTE_TIMED: &str = "mute.timed.v1";
 /// An app offers Mark unread only on a server with it.
 pub const READ_UNREAD: &str = "read.unread.v1";
 
-/// Your account's end (beta slice 7, docs/plans/2026-12-18-beta-slice7.md):
-/// `POST /v1/account/delete`, and `deletion_cancelled` in `LoginResponse`. A server
-/// without it has no such endpoint, and an app without it isn't answered there.
+/// Your account's data and end (beta slice 7, docs/plans/2026-12-18-beta-slice7.md):
+/// `POST /v1/account/delete`, `deletion_cancelled` in `LoginResponse`, the
+/// `/v1/account/export` routes and the `account.export` frame. A server without it has
+/// no such endpoints, and an app without it isn't answered there or sent the frame.
 pub const ACCOUNT: &str = "account.v1";
 
 /// Crash reports (beta slice 8, docs/plans/2026-12-18-beta-slice8.md):

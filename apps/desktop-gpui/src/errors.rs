@@ -60,6 +60,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::Votes) => "You're voting too fast",
         Some(RateLimitKind::ForumPosts) => "Too many new posts",
         Some(RateLimitKind::Reports) => "Too many reports for now. Try again later",
+        Some(RateLimitKind::Export) => "One export a day",
         Some(RateLimitKind::Search) => "Too many searches",
         Some(RateLimitKind::Presence) => "Too many status changes",
         Some(RateLimitKind::Voice) => "Too many mute and share changes",

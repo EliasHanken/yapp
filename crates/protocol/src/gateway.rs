@@ -196,6 +196,11 @@ pub enum ServerFrame {
     /// connections; fetch `GET /v1/workspaces/{id}/held` again.
     #[serde(rename = "held.changed")]
     HeldChanged { workspace_id: WorkspaceId },
+
+    /// Your export (`account.v1`, beta slice 7) is ready, or failed. Sent only to your
+    /// own devices that speak `account.v1`.
+    #[serde(rename = "account.export")]
+    AccountExport(crate::account::ExportDto),
     /// A workspace you're in gained or lost a custom emoji (M1.5): fetch its list again.
     #[serde(rename = "emoji.changed")]
     EmojiChanged { workspace_id: WorkspaceId },
@@ -366,6 +371,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "poll.changed",
     "scheduled.changed",
     "reminders.changed",
+    "account.export",
     "emoji.changed",
     "stickers.changed",
     "reports.changed",

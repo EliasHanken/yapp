@@ -293,6 +293,9 @@ pub enum ClientEvent {
         newly_due: Vec<yapp_protocol::reminders::ReminderDto>,
         cleared: Vec<yapp_domain::MessageId>,
     },
+    /// Your export (`account.v1`) is ready, or failed: read it with
+    /// [`ClientHandle::export`], save it with [`ClientHandle::download_export`].
+    ExportChanged(yapp_protocol::account::ExportDto),
 }
 
 /// `text` as a message's body, which may be blank only when it carries `attachments`

@@ -202,3 +202,67 @@ async fn asking_for_deletion_signs_this_device_out(pool: PgPool) {
     assert!(back.take_deletion_cancelled());
     assert!(!back.take_deletion_cancelled());
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_export_downloads_to_a_file(pool: PgPool) {
+    use yapp_client_core::{ClientError, ClientEvent};
+    use yapp_protocol::account::ExportDto;
+    let env = Env::new(pool).await;
+    let bob = env.client("bob").await;
+    let mut events = bob.events();
+    assert_eq!(bob.export().await.unwrap(), None);
+
+    let wrong = bob.request_export("not it").await.unwrap_err();
+    assert!(matches!(wrong, ClientError::WrongPassword), "{wrong:?}");
+    let started = bob.request_export(PW).await.unwrap();
+    assert!(matches!(started, ExportDto::Building { .. }), "{started:?}");
+
+    // The device hears when it's ready.
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Ok(ClientEvent::ExportChanged(e @ ExportDto::Ready { .. })) = events.recv().await
+            {
+                return e;
+            }
+        }
+    })
+    .await
+    .expect("told it's ready");
+    let ExportDto::Ready { size, .. } = ready else {
+        unreachable!()
+    };
+    assert_eq!(bob.export().await.unwrap(), Some(ready.clone()));
+
+    let folder = tempfile::tempdir().unwrap();
+    let first = bob.download_export(folder.path()).await.unwrap();
+    let name = first.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("YAPP export ") && name.ends_with(".zip"),
+        "{name}"
+    );
+    let bytes = std::fs::read(&first).unwrap();
+    assert_eq!(bytes.len() as u64, size);
+    assert!(bytes.starts_with(b"PK\x03\x04"), "a zip");
+    // Downloading again keeps the first.
+    let second = bob.download_export(folder.path()).await.unwrap();
+    assert_ne!(first, second);
+    assert!(first.exists() && second.exists());
+    assert_eq!(
+        std::fs::read_dir(folder.path()).unwrap().count(),
+        2,
+        "and nothing half-written is left"
+    );
+
+    // One a day.
+    let again = bob.request_export(PW).await.unwrap_err();
+    assert!(
+        matches!(
+            again,
+            ClientError::RateLimited {
+                limit: Some(yapp_protocol::http::RateLimitKind::Export),
+                ..
+            }
+        ),
+        "{again:?}"
+    );
+}
