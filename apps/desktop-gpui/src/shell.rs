@@ -98,6 +98,7 @@ pub(crate) enum ModalKind {
     Forward,
     Report,
     Reminders,
+    WhatsNew,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -561,6 +562,12 @@ impl Shell {
             shell.note_mentions_seen();
         }
         shell.start_notifications(cx);
+        // After an update, once: what's new in it. Never in tests or a fixture.
+        if !cfg!(test) && !fixture {
+            cx.defer_in(window, |this, window, cx| {
+                this.whats_new_at_start(window, cx)
+            });
+        }
         if let Some((ws, ch)) = shell.initial_channel() {
             shell.ws_ix = ws;
             shell.select_channel(ch, cx);
@@ -1243,6 +1250,10 @@ impl Shell {
                 }
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::RestartToUpdate => this.restart_to_update(cx),
+                SettingsEvent::WhatsNew => {
+                    this.close_modal(window, cx);
+                    this.open_whats_new(window, cx);
+                }
             },
         );
         self.open_modal(ModalKind::Settings, panel.clone(), sub, window, cx);

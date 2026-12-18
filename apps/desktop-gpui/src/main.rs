@@ -136,6 +136,7 @@ mod views;
 mod voice;
 mod watching;
 mod welcome;
+mod whats_new;
 mod workspace_apps;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};

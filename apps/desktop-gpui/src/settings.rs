@@ -159,6 +159,8 @@ pub enum SettingsEvent {
     Confirm(Confirmation),
     /// Restart into the update that's in place (the shell keeps the drafts first).
     RestartToUpdate,
+    /// Show this version's notes again (Settings › About).
+    WhatsNew,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
