@@ -481,6 +481,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 last_read_seq: Seq::ZERO,
                 topic: String::new(),
                 muted: false,
+                muted_until: None,
             });
         }
         workspaces.push(WorkspaceDto {

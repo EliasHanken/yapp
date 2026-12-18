@@ -25,6 +25,7 @@ mod call_controls;
 mod call_details;
 mod calls;
 mod channel_editor;
+mod channel_menu;
 mod codes_step;
 mod command_chip;
 mod command_form;

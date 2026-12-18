@@ -912,6 +912,16 @@ impl Api {
             .await
     }
 
+    /// Mute `channel` for `seconds` (`mute.timed.v1`).
+    pub(crate) async fn mute_for(&self, channel: ChannelId, seconds: u32) -> Result<(), ApiError> {
+        let body = yapp_protocol::http::MuteRequest {
+            for_seconds: Some(seconds),
+        };
+        let path = format!("/v1/channels/{channel}/mute");
+        self.send_json(reqwest::Method::PUT, &path, &body).await?;
+        Ok(())
+    }
+
     pub(crate) async fn rename_channel(
         &self,
         channel: ChannelId,

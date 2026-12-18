@@ -1,0 +1,593 @@
+//! The menu for a channel (docs/design/right-click.md, slice 1): right-click a text or
+//! voice channel in the sidebar or the open channel's name in the header, or press the
+//! Menu key or ⇧F10 on its sidebar row. Which rows it has, for whom, is plain data
+//! ([`channel_actions`], [`page_actions`]), so the tests check them without drawing;
+//! [`channel_menu`] draws them with the menu kit, and `opening` does what's chosen.
+//!
+//! Rows follow the design's order: open or go first, then the everyday actions, then
+//! copy and settings, then what can't be undone, in red, after a line. Only what you may
+//! do is listed. Mute and Notify about open a choice in the menu's place, as the Send ▾
+//! menu's pages do; Back or Escape returns. A server without `mute.timed.v1` offers Mute
+//! as plain on and off.
+//!
+//! Deleting a channel isn't offered: the server has no way to delete one yet.
+
+pub(crate) mod opening;
+
+use std::time::Duration;
+
+use time::PrimitiveDateTime;
+use yapp_domain::{ChannelKind, ChannelMedium, Role};
+
+use crate::icons::Icon;
+use crate::ui::menu::{Menu, MenuItem};
+
+/// How long a mute lasts, from the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MuteFor {
+    Hour,
+    EightHours,
+    Day,
+    /// Until I turn it back on.
+    Unmuted,
+}
+
+impl MuteFor {
+    pub(crate) const ALL: [MuteFor; 4] = [
+        MuteFor::Hour,
+        MuteFor::EightHours,
+        MuteFor::Day,
+        MuteFor::Unmuted,
+    ];
+
+    /// How long it lasts; `None` until unmuted.
+    pub(crate) fn duration(self) -> Option<Duration> {
+        let hours = |h: u64| Some(Duration::from_secs(h * 60 * 60));
+        match self {
+            MuteFor::Hour => hours(1),
+            MuteFor::EightHours => hours(8),
+            MuteFor::Day => hours(24),
+            MuteFor::Unmuted => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            MuteFor::Hour => "For 1 hour",
+            MuteFor::EightHours => "For 8 hours",
+            MuteFor::Day => "For a day",
+            MuteFor::Unmuted => "Until I turn it back on",
+        }
+    }
+
+    /// How a toast says it: "Muted #general for 1 hour".
+    pub(crate) fn said(self) -> &'static str {
+        match self {
+            MuteFor::Hour => " for 1 hour",
+            MuteFor::EightHours => " for 8 hours",
+            MuteFor::Day => " for a day",
+            MuteFor::Unmuted => "",
+        }
+    }
+}
+
+/// What you hear about from a channel. Mentions only is what muting does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Notify {
+    All,
+    Mentions,
+}
+
+/// Which rows the menu shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Page {
+    #[default]
+    Main,
+    /// How long to mute for.
+    MuteFor,
+    /// All messages, or mentions only.
+    NotifyAbout,
+}
+
+/// Something to do with a channel, chosen from its menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChannelAction {
+    MarkRead,
+    /// Join its call (or move your call here, or take your seat to this device).
+    JoinVoice,
+    /// The same, with your microphone off.
+    JoinMuted,
+    LeaveVoice,
+    /// Mute: the choice of how long, or at once where the server only mutes on and off.
+    Mute,
+    MuteFor(MuteFor),
+    Unmute,
+    NotifyAbout,
+    Notify(Notify),
+    /// Make an invite with this channel picked, or add people to a private one.
+    InvitePeople,
+    CopyLink,
+    Edit,
+    /// Leave a private channel (asks first).
+    Leave,
+    /// Back to the first page.
+    Back,
+}
+
+/// Where you are with a voice channel's call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seat {
+    /// In this call, on this device.
+    Here,
+    /// In this call on another device.
+    OtherDevice,
+    /// In another call.
+    OtherCall,
+    /// In no call.
+    None,
+}
+
+/// What the menu needs to know about a channel and you.
+#[derive(Debug, Clone)]
+pub(crate) struct ChannelFacts {
+    pub name: String,
+    pub kind: ChannelKind,
+    pub medium: ChannelMedium,
+    /// Your role in its workspace.
+    pub role: Role,
+    pub unread: u32,
+    pub muted: bool,
+    /// When the mute ends by itself, as you'd read it ("today 17:00").
+    pub muted_until: Option<String>,
+    /// The server mutes for a while (`mute.timed.v1`).
+    pub timed_mute: bool,
+    /// Where you are with its call (voice channels).
+    pub seat: Seat,
+    /// The server is at an address a `yapp://` link can name.
+    pub linkable: bool,
+}
+
+impl ChannelFacts {
+    fn voice(&self) -> bool {
+        self.medium == ChannelMedium::Voice
+    }
+}
+
+/// The rows of the first page, in order.
+pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
+    use ChannelAction::*;
+    let mut rows = Vec::new();
+    if f.voice() {
+        match f.seat {
+            Seat::Here => rows.push(LeaveVoice),
+            _ => rows.extend([JoinVoice, JoinMuted]),
+        }
+    } else {
+        if f.unread > 0 {
+            rows.push(MarkRead);
+        }
+        rows.push(if f.muted { Unmute } else { Mute });
+        rows.push(NotifyAbout);
+    }
+    // Owners and admins make invites; anyone in a private channel may add people to it.
+    if f.role.manages_channels() || f.kind == ChannelKind::Private {
+        rows.push(InvitePeople);
+    }
+    if f.linkable {
+        rows.push(CopyLink);
+    }
+    if f.role.manages_channels() {
+        rows.push(Edit);
+    }
+    if f.kind == ChannelKind::Private {
+        rows.push(Leave);
+    }
+    rows
+}
+
+/// The rows of `page`, in order.
+pub(crate) fn page_actions(page: Page, f: &ChannelFacts) -> Vec<ChannelAction> {
+    match page {
+        Page::Main => channel_actions(f),
+        Page::MuteFor => MuteFor::ALL
+            .into_iter()
+            .map(ChannelAction::MuteFor)
+            .chain([ChannelAction::Back])
+            .collect(),
+        Page::NotifyAbout => vec![
+            ChannelAction::Notify(Notify::All),
+            ChannelAction::Notify(Notify::Mentions),
+            ChannelAction::Back,
+        ],
+    }
+}
+
+/// The page a row opens, if it opens one rather than doing something.
+pub(crate) fn opens(action: ChannelAction, f: &ChannelFacts) -> Option<Page> {
+    match action {
+        ChannelAction::Mute if f.timed_mute => Some(Page::MuteFor),
+        ChannelAction::NotifyAbout => Some(Page::NotifyAbout),
+        ChannelAction::Back => Some(Page::Main),
+        _ => None,
+    }
+}
+
+/// The design's groups, in order; a line goes between two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Open,
+    Everyday,
+    /// Copy and settings share one group: two short groups of one row each would be
+    /// more lines than rows.
+    CopyAndSettings,
+    Danger,
+    Back,
+}
+
+fn group(action: ChannelAction) -> Group {
+    use ChannelAction::*;
+    match action {
+        MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
+        Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
+        CopyLink | Edit => Group::CopyAndSettings,
+        Leave => Group::Danger,
+        Back => Group::Back,
+    }
+}
+
+/// The menu for the channel `f` on `page`; `now` is the wall clock, for when a mute for
+/// a while would end.
+pub(crate) fn channel_menu(
+    page: Page,
+    f: &ChannelFacts,
+    now: PrimitiveDateTime,
+) -> Menu<ChannelAction> {
+    let name = match page {
+        Page::Main => f.name.clone(),
+        Page::MuteFor => format!("Mute {}", f.name),
+        Page::NotifyAbout => format!("Notify about {}", f.name),
+    };
+    let mut menu = Menu::new("channel-menu", name).width(240.0);
+    let mut last: Option<Group> = None;
+    for action in page_actions(page, f) {
+        let g = group(action);
+        if last.is_some_and(|l| l != g) {
+            menu = menu.separator();
+        }
+        last = Some(g);
+        menu = menu.item(item(action, f, now));
+    }
+    menu
+}
+
+fn item(
+    action: ChannelAction,
+    f: &ChannelFacts,
+    now: PrimitiveDateTime,
+) -> MenuItem<ChannelAction> {
+    use ChannelAction::*;
+    let voice = f.voice();
+    let (glyph, label): (Icon, String) = match action {
+        MarkRead => (Icon::Check, "Mark as read".into()),
+        JoinVoice => (Icon::Call, join_label(f.seat).into()),
+        JoinMuted => (Icon::Muted, "Join muted".into()),
+        LeaveVoice => (Icon::LeaveVoice, "Leave voice".into()),
+        Mute if f.timed_mute => (Icon::BellOff, "Mute…".into()),
+        Mute => (Icon::BellOff, "Mute".into()),
+        Unmute => (Icon::Bell, "Unmute".into()),
+        MuteFor(m) => (Icon::Pending, m.label().into()),
+        NotifyAbout => (Icon::Bell, "Notify about…".into()),
+        Notify(self::Notify::All) => (Icon::Bell, "All messages".into()),
+        Notify(self::Notify::Mentions) => (Icon::AtSign, "Mentions only".into()),
+        InvitePeople => (Icon::Invites, "Invite people".into()),
+        CopyLink if voice => (Icon::Link, "Copy link to the call".into()),
+        CopyLink => (Icon::Link, "Copy link to the channel".into()),
+        Edit if voice => (Icon::Edit, "Edit voice channel".into()),
+        Edit => (Icon::Edit, "Edit channel".into()),
+        Leave => (Icon::SignOut, "Leave the channel".into()),
+        Back => (Icon::Previous, "Back".into()),
+    };
+    let item = MenuItem::new(action, label).icon(glyph);
+    match action {
+        Mute | NotifyAbout if opens(action, f).is_some() => {
+            let item = item.submenu();
+            match action {
+                NotifyAbout => item.detail(match f.muted {
+                    true => "Mentions only",
+                    false => "All messages",
+                }),
+                _ => item,
+            }
+        }
+        Unmute => match &f.muted_until {
+            Some(until) => item.detail(format!("Muted until {until}")),
+            None => item,
+        },
+        MuteFor(m) => match m.duration() {
+            Some(d) => {
+                let ends = now + time::Duration::seconds(d.as_secs() as i64);
+                item.detail(format!("Until {}", yapp_domain::when::describe(ends, now)))
+            }
+            None => item,
+        },
+        Notify(n) => item.checked((n == self::Notify::Mentions) == f.muted),
+        Leave => item.danger(),
+        _ => item,
+    }
+}
+
+/// What Join says, by where you are: as the call's own Join button does.
+fn join_label(seat: Seat) -> &'static str {
+    match seat {
+        Seat::OtherDevice => "Join here",
+        Seat::OtherCall => "Switch to this call",
+        Seat::Here | Seat::None => "Join voice",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Context, IntoElement, Render, TestAppContext, VisualTestContext, Window};
+    use time::macros::datetime;
+
+    use super::*;
+    use crate::a11y_tree;
+    use crate::theme::Theme;
+    use crate::ui::menu::{self, MenuEvent, MenuState};
+    use ChannelAction::*;
+
+    const NOW: PrimitiveDateTime = datetime!(2026-12-18 14:10);
+
+    fn text(role: Role, kind: ChannelKind) -> ChannelFacts {
+        ChannelFacts {
+            name: "#general".into(),
+            kind,
+            medium: ChannelMedium::Text,
+            role,
+            unread: 0,
+            muted: false,
+            muted_until: None,
+            timed_mute: true,
+            seat: Seat::None,
+            linkable: true,
+        }
+    }
+
+    fn voice(role: Role, seat: Seat) -> ChannelFacts {
+        ChannelFacts {
+            name: "Lounge".into(),
+            medium: ChannelMedium::Voice,
+            seat,
+            ..text(role, ChannelKind::Public)
+        }
+    }
+
+    #[test]
+    fn a_member_of_a_public_channel_gets_mute_notify_and_copy_only() {
+        let rows = channel_actions(&text(Role::Member, ChannelKind::Public));
+        assert_eq!(rows, [Mute, NotifyAbout, CopyLink]);
+    }
+
+    #[test]
+    fn mark_as_read_comes_first_and_only_with_unread_messages() {
+        let f = ChannelFacts {
+            unread: 3,
+            ..text(Role::Member, ChannelKind::Public)
+        };
+        assert_eq!(channel_actions(&f)[0], MarkRead);
+        assert!(!channel_actions(&text(Role::Member, ChannelKind::Public)).contains(&MarkRead));
+    }
+
+    #[test]
+    fn an_admin_also_invites_and_edits_and_an_owner_the_same() {
+        for role in [Role::Admin, Role::Owner] {
+            assert_eq!(
+                channel_actions(&text(role, ChannelKind::Public)),
+                [Mute, NotifyAbout, InvitePeople, CopyLink, Edit],
+                "{role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn anyone_in_a_private_channel_may_add_people_and_leave_last() {
+        let rows = channel_actions(&text(Role::Member, ChannelKind::Private));
+        assert_eq!(rows, [Mute, NotifyAbout, InvitePeople, CopyLink, Leave]);
+        let admin = channel_actions(&text(Role::Admin, ChannelKind::Private));
+        assert_eq!(admin.last(), Some(&Leave), "the danger row is always last");
+    }
+
+    #[test]
+    fn a_muted_channel_offers_unmute_and_says_until_when() {
+        let f = ChannelFacts {
+            muted: true,
+            muted_until: Some("today 17:00".into()),
+            ..text(Role::Member, ChannelKind::Public)
+        };
+        assert_eq!(channel_actions(&f)[0], Unmute);
+        assert_eq!(opens(Unmute, &f), None, "unmuting is one step");
+    }
+
+    #[test]
+    fn mute_opens_how_long_only_where_the_server_mutes_for_a_while() {
+        let timed = text(Role::Member, ChannelKind::Public);
+        assert_eq!(opens(Mute, &timed), Some(Page::MuteFor));
+        assert_eq!(
+            page_actions(Page::MuteFor, &timed),
+            [
+                MuteFor(super::MuteFor::Hour),
+                MuteFor(super::MuteFor::EightHours),
+                MuteFor(super::MuteFor::Day),
+                MuteFor(super::MuteFor::Unmuted),
+                Back
+            ]
+        );
+        let older = ChannelFacts {
+            timed_mute: false,
+            ..timed
+        };
+        assert_eq!(
+            opens(Mute, &older),
+            None,
+            "an older server: on and off only"
+        );
+        assert_eq!(channel_actions(&older)[0], Mute);
+    }
+
+    #[test]
+    fn notify_about_offers_all_messages_or_mentions_only() {
+        let f = text(Role::Member, ChannelKind::Public);
+        assert_eq!(opens(NotifyAbout, &f), Some(Page::NotifyAbout));
+        assert_eq!(
+            page_actions(Page::NotifyAbout, &f),
+            [
+                Notify(super::Notify::All),
+                Notify(super::Notify::Mentions),
+                Back
+            ]
+        );
+        assert_eq!(opens(Back, &f), Some(Page::Main));
+    }
+
+    #[test]
+    fn a_voice_channel_offers_join_and_join_muted_then_its_link() {
+        let rows = channel_actions(&voice(Role::Member, Seat::None));
+        assert_eq!(rows, [JoinVoice, JoinMuted, CopyLink]);
+        let admin = channel_actions(&voice(Role::Admin, Seat::None));
+        assert_eq!(admin, [JoinVoice, JoinMuted, InvitePeople, CopyLink, Edit]);
+    }
+
+    #[test]
+    fn in_the_call_here_a_voice_channel_offers_leave_instead() {
+        let rows = channel_actions(&voice(Role::Member, Seat::Here));
+        assert_eq!(rows, [LeaveVoice, CopyLink]);
+        assert_eq!(join_label(Seat::OtherDevice), "Join here");
+        assert_eq!(join_label(Seat::OtherCall), "Switch to this call");
+        assert_eq!(join_label(Seat::None), "Join voice");
+    }
+
+    #[test]
+    fn without_a_link_the_app_can_open_copy_link_is_left_out() {
+        let f = ChannelFacts {
+            linkable: false,
+            ..text(Role::Member, ChannelKind::Public)
+        };
+        assert!(!channel_actions(&f).contains(&CopyLink));
+    }
+
+    type Heard = Rc<RefCell<Vec<MenuEvent<ChannelAction>>>>;
+
+    struct Shown {
+        keys: MenuState,
+        page: Page,
+        facts: ChannelFacts,
+        heard: Heard,
+    }
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            let heard = self.heard.clone();
+            channel_menu(self.page, &self.facts, NOW).build(
+                &self.keys,
+                |this: &mut Self| &mut this.keys,
+                move |_, event, _, _| heard.borrow_mut().push(event),
+                &t,
+                cx,
+            )
+        }
+    }
+
+    fn shown(
+        cx: &mut TestAppContext,
+        page: Page,
+        facts: ChannelFacts,
+    ) -> (&mut VisualTestContext, Heard) {
+        cx.update(menu::bind_keys);
+        let heard = Heard::default();
+        let log = heard.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Shown {
+            keys: MenuState::new(cx),
+            page,
+            facts,
+            heard: log,
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
+        cx.run_until_parked();
+        (cx, heard)
+    }
+
+    fn items(cx: &mut VisualTestContext) -> Vec<String> {
+        a11y_tree::tree(cx)
+            .nodes
+            .iter()
+            .filter(|n| n.role == "MenuItem" || n.role == "MenuItemRadio")
+            .filter_map(|n| n.label.clone())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn the_menu_is_named_for_the_channel_and_says_each_row(cx: &mut TestAppContext) {
+        let f = ChannelFacts {
+            unread: 2,
+            ..text(Role::Admin, ChannelKind::Private)
+        };
+        let (cx, heard) = shown(cx, Page::Main, f);
+        assert_eq!(
+            a11y_tree::tree(cx).one("Menu").label.as_deref(),
+            Some("#general")
+        );
+        assert_eq!(
+            items(cx),
+            [
+                "Mark as read",
+                "Mute…",
+                "Notify about…",
+                "Invite people",
+                "Copy link to the channel",
+                "Edit channel",
+                "Leave the channel"
+            ]
+        );
+        cx.simulate_keystrokes("end enter escape");
+        assert_eq!(
+            *heard.borrow(),
+            [MenuEvent::Chose(Leave), MenuEvent::Dismissed]
+        );
+    }
+
+    #[gpui::test]
+    fn the_mute_page_says_when_each_choice_ends(cx: &mut TestAppContext) {
+        let (cx, _) = shown(cx, Page::MuteFor, text(Role::Member, ChannelKind::Public));
+        let tree = a11y_tree::tree(cx);
+        assert_eq!(tree.one("Menu").label.as_deref(), Some("Mute #general"));
+        assert_eq!(
+            items(cx),
+            [
+                "For 1 hour",
+                "For 8 hours",
+                "For a day",
+                "Until I turn it back on",
+                "Back"
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_voice_channels_menu_names_the_call(cx: &mut TestAppContext) {
+        let (cx, _) = shown(cx, Page::Main, voice(Role::Owner, Seat::OtherCall));
+        assert_eq!(
+            items(cx),
+            [
+                "Switch to this call",
+                "Join muted",
+                "Invite people",
+                "Copy link to the call",
+                "Edit voice channel"
+            ]
+        );
+    }
+}

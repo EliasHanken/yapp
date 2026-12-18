@@ -55,6 +55,9 @@ pub struct MembersTarget {
     pub my_role: Role,
     /// The open channel, when it is private: its people can be managed too.
     pub private_channel: Option<(ChannelId, String)>,
+    /// The channel the next invite link opens in, picked already ("Invite people" in a
+    /// channel's menu); a public text channel.
+    pub landing: Option<ChannelId>,
 }
 
 pub enum MembersEvent {
@@ -112,10 +115,8 @@ pub struct MembersPanel {
     error: Option<String>,
     images: ProfileImages,
     focus: FocusHandle,
-    /// The person menu (#144): whose it is, whether it's open, its highlight and keys.
-    person_menu: Option<person::OpenPersonMenu>,
-    person_toggle: crate::popover::PopoverToggle,
-    person_keys: crate::ui::menu::MenuState,
+    /// The person menu (#144): whose it is, where it opened, its highlight and keys.
+    person_menu: crate::ui::menu::ContextMenu<MemberDto>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -176,7 +177,11 @@ impl MembersPanel {
             channel_members: target.private_channel.as_ref().map(|_| Remote::Loading),
             invites: target.my_role.manages_channels().then_some(Remote::Loading),
             invite_note: None,
-            invite_form: invite_form::InviteForm::new(target.my_role),
+            invite_form: {
+                let mut form = invite_form::InviteForm::new(target.my_role);
+                form.set_landing(target.landing);
+                form
+            },
             landing_picker,
             landing_choices: Vec::new(),
             bans: target
@@ -198,9 +203,7 @@ impl MembersPanel {
             error: None,
             images: ProfileImages::default(),
             focus: cx.focus_handle(),
-            person_menu: None,
-            person_toggle: Default::default(),
-            person_keys: crate::ui::menu::MenuState::new(cx),
+            person_menu: crate::ui::menu::ContextMenu::new(cx),
             _tasks: Vec::new(),
         };
         panel.load(cx);
@@ -643,7 +646,7 @@ impl MembersPanel {
     fn member_row(&self, i: usize, m: &MemberDto, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let id = m.user.id;
-        let (for_click, for_button) = (m.clone(), m.clone());
+        let (for_click, for_button, for_keys) = (m.clone(), m.clone(), m.clone());
         let label = format!("Actions for {}", shown_name(&m.user));
         let shown = (!m.user.bot).then(|| self.client.status_of(id));
         person_row(&m.user, role_badge(m.role), shown, &self.images, &t)
@@ -651,6 +654,12 @@ impl MembersPanel {
                 MouseButton::Right,
                 cx.listener(move |this, press, window, cx| {
                     this.person_right_clicked(&for_click, press, window, cx)
+                }),
+            )
+            // The Menu key or ⇧F10 while the row's ⋯ button has the keys.
+            .on_action(
+                cx.listener(move |this, _: &crate::ui::menu::ShowMenu, window, cx| {
+                    this.person_keyed(&for_keys, window, cx)
                 }),
             )
             .child(
@@ -974,6 +983,7 @@ mod tests {
             workspace_name: "Gamers".into(),
             my_role: Role::Member,
             private_channel: None,
+            landing: None,
         };
         let handle = rt.handle().clone();
         let (view, cx) = cx.add_window_view(|_, cx| {

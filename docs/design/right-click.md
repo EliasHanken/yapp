@@ -21,15 +21,15 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 
 | Group | Row | Who | Notes |
 |---|---|---|---|
-| Open | Mark as read | everyone | Only when it has unread messages |
-| Everyday | Mute ✅ / Unmute ✅ · for 1 hour, 8 hours, a day, until I turn it back on | everyone | ✅ mute exists; the timed choices are new |
-| | Notify about… ✅ all messages, mentions only, nothing | everyone | ✅ in Details › Notify |
+| Open | Mark as read ✅ | everyone | Only when it has unread messages |
+| Everyday | Mute ✅ / Unmute ✅ · for 1 hour, 8 hours, a day, until I turn it back on ✅ | everyone | The timed choices need a server with `mute.timed.v1`; older servers get on and off |
+| | Notify about… ✅ all messages, mentions only | everyone | Mentions only is a mute; "nothing" needs a notify level on the server |
 | | Invite people ✅ | who may invite | Opens the invite with this channel picked |
 | | Pin to top of the sidebar | everyone | Your own order, only for you |
-| Copy | Copy link to the channel | everyone | A `yapp://` link |
+| Copy | Copy link to the channel ✅ | everyone | A `yapp://channel/…` link; opening it in the app comes next |
 | Settings | Edit channel ✅ (name ✅, topic ✅) | admins | Opens the channel's details |
 | Danger | Leave the channel ✅ | members of a private channel | |
-| | Delete the channel | admins | Asks; says how many messages go with it |
+| | Delete the channel | admins | Asks; says how many messages go with it. Waits for the server to delete channels |
 
 **Editable details** (Details panel, Edit channel):
 
@@ -49,12 +49,12 @@ Right-click on the voice channel in the sidebar, or on its call bar.
 
 | Group | Row | Who | Notes |
 |---|---|---|---|
-| Open | Join voice ✅ / Leave voice ✅ | everyone | "Leave your call and start one here" ✅ when you're in another call |
-| | Join muted | everyone | Joins with your microphone off |
+| Open | Join voice ✅ / Leave voice ✅ | everyone | "Switch to this call" ✅ when you're in another call |
+| | Join muted ✅ | everyone | Joins with your microphone off |
 | Everyday | Invite people ✅ | who may invite | |
 | | Mute the chat | everyone | The voice channel's text, not the call |
-| Copy | Copy link to the call | everyone | Opens the app and asks before joining (as invites do ✅) |
-| Settings | Edit voice channel | admins | |
+| Copy | Copy link to the call ✅ | everyone | Opens the app and asks before joining (as invites do ✅); opening comes next |
+| Settings | Edit voice channel ✅ | admins | |
 | Danger | Disconnect everyone | admins | Asks |
 | | Delete the voice channel | admins | Asks; disconnects anyone in it |
 
@@ -170,9 +170,9 @@ Right-click on empty space in the sidebar: New channel · New voice channel · N
 
 ## How to build it
 
-One small menu component, `ui/menu` (the person menu ✅ is the first; this generalises it), opened by right-click, ⋯ and the Menu key on the focused row. Each object gives it a list of rows from its own model, so a test checks each object's rows without drawing. Slices, smallest first:
+One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the first; this generalises it), opened by right-click, ⋯ and the Menu key or ⇧F10 on the focused row. Each object gives it a list of rows from its own model, so a test checks each object's rows without drawing. Slices, smallest first:
 
-1. Channel and voice channel menus (Mark as read, Mute with times, Invite, Copy link, Edit, Leave, Delete).
+1. ✅ Channel and voice channel menus (Mark as read, Mute with times, Invite, Copy link, Edit, Leave), on `ui::menu::ContextMenu`. Delete waits for the server; opening copied links comes next.
 2. Right-click on messages opens the existing More; Copy link to the message; Mark unread from here.
 3. Conversation and workspace menus.
 4. Call menus: per-person volume and mute for me.

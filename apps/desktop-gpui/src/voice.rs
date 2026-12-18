@@ -645,6 +645,7 @@ mod tests {
             mentions: 0,
             topic: String::new(),
             muted: false,
+            muted_until: None,
         }
     }
 

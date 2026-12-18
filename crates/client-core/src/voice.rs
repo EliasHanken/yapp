@@ -181,10 +181,21 @@ impl ClientHandle {
     /// while it's on its way follows it, and if that can't be told, it's
     /// [`Self::voice_out_of_step`] that says so, not this.
     pub async fn join_voice(&self, channel: ChannelId) -> Result<(), ClientError> {
+        self.join_voice_as(channel, false).await
+    }
+
+    /// [`Self::join_voice`], with your microphone off there: the new seat starts muted
+    /// and stays so until you unmute, as if you'd pressed mute on arriving. The call
+    /// you're leaving isn't muted on the way, and a join that fails leaves no mute.
+    pub async fn join_voice_muted(&self, channel: ChannelId) -> Result<(), ClientError> {
+        self.join_voice_as(channel, true).await
+    }
+
+    async fn join_voice_as(&self, channel: ChannelId, muted: bool) -> Result<(), ClientError> {
         // Joins, leaves and telling the server your choice go one at a time, in the
         // order asked: each is for the seat the one before left.
         let _turn = self.shared.voice.turn().lock().await;
-        let joined = self.join_now(channel).await;
+        let joined = self.join_now(channel, muted).await;
         // Changed while the join was on its way (or, if it failed, for the seat you
         // still hold): the server has the choice from before.
         if let Err(e) = tell(&self.shared, false).await {
@@ -193,10 +204,10 @@ impl ClientHandle {
         joined
     }
 
-    async fn join_now(&self, channel: ChannelId) -> Result<(), ClientError> {
+    async fn join_now(&self, channel: ChannelId, muted: bool) -> Result<(), ClientError> {
         // The seat can reach us from the gateway before this answer does; the call waits
         // for the pass that comes with it instead of fetching another.
-        let joining = Joining::start(&self.shared, channel);
+        let joining = Joining::start(&self.shared, channel, muted);
         let carried = joining.ticket.telling.sent;
         let req = JoinVoiceRequest {
             self_mute: carried.self_mute,
@@ -397,8 +408,8 @@ struct Joining<'a> {
 }
 
 impl<'a> Joining<'a> {
-    fn start(sh: &'a Shared, channel: ChannelId) -> Self {
-        let ticket = sh.voice.begin_join(channel);
+    fn start(sh: &'a Shared, channel: ChannelId, muted: bool) -> Self {
+        let ticket = sh.voice.begin_join_as(channel, muted);
         Joining {
             sh,
             channel,
@@ -872,7 +883,16 @@ impl Voices {
 
     /// A join of `channel` from this device starts, carrying your choice now; hand its
     /// answer the ticket.
+    #[cfg(test)]
     pub(crate) fn begin_join(&self, channel: ChannelId) -> JoinTicket {
+        self.begin_join_as(channel, false)
+    }
+
+    /// A join of `channel`, `muted` there whatever your choice: the new seat starts
+    /// muted, and the seat you're leaving is left as it is (not quieter meanwhile, here
+    /// or on the server). Answered, the server's word on the new seat makes muted your
+    /// choice, as pressing mute there would; failed, nothing of it stays.
+    pub(crate) fn begin_join_as(&self, channel: ChannelId, muted: bool) -> JoinTicket {
         let mut state = self.lock();
         if !state.seated() {
             state.mine.floor = VoiceChoice::default();
@@ -880,7 +900,16 @@ impl Voices {
         state.joining = Some(channel);
         state.joining_on = state.connections;
         let wanted = state.mine.wanted;
-        let telling = state.mine.send(wanted, Some(channel), true);
+        let carried = VoiceChoice {
+            self_mute: wanted.self_mute || muted,
+            ..wanted
+        };
+        let floor = state.mine.floor;
+        let telling = state.mine.send(carried, Some(channel), true);
+        if carried != wanted {
+            // The mute is the new seat's: the answer sets it there (`joined_room`).
+            state.mine.floor = floor;
+        }
         JoinTicket {
             here_changes: state.here_changes,
             connection: state.connections,
@@ -1726,6 +1755,34 @@ mod tests {
             self_deaf: true,
         };
         assert_eq!(voices.choice(), deaf, "deafened on the server: here too");
+    }
+
+    /// Join muted: the new seat starts muted, and the call you're leaving isn't muted
+    /// on the way (nor locally quieter); once there, muted is your choice, as after
+    /// pressing mute.
+    #[test]
+    fn joining_muted_mutes_only_the_new_seat() {
+        let (voices, me, _old) = seated();
+        let new = ChannelId::new();
+        let ticket = voices.begin_join_as(new, true);
+        assert_eq!(ticket.telling.sent, MUTED, "the join asks for muted");
+        assert_eq!(voices.choice(), OPEN, "the old call isn't muted meanwhile");
+        voices.joined_room(me, new, vec![seat(me, new, true, false)], None, ticket);
+        assert_eq!(voices.choice(), MUTED, "muted in the new call");
+        voices.joined(me, seat(me, new, true, false));
+        assert_eq!(voices.choice(), MUTED, "and its echo makes it your choice");
+    }
+
+    /// A join muted that fails leaves you as you were: unmuted where you are, and the
+    /// next plain join carries no mute.
+    #[test]
+    fn a_failed_join_muted_leaves_no_mute_behind() {
+        let (voices, _me, _old) = seated();
+        let new = ChannelId::new();
+        let ticket = voices.begin_join_as(new, true);
+        assert!(voices.join_ended(new, &ticket));
+        assert_eq!(voices.choice(), OPEN);
+        assert_eq!(voices.begin_join(new).telling.sent, OPEN);
     }
 
     /// A join that fails leaves nothing behind: the next one carries your latest

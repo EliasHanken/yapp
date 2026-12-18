@@ -17,8 +17,8 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    FEATURES, FORUM, FORWARD, MODERATION, PROTOCOL_VERSION, REMINDERS, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW,
+    FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROTOCOL_VERSION, REMINDERS, THREADS,
+    THREADS_ALSO, THREADS_FOLLOW,
 };
 
 use crate::api::{Api, ApiError, Page, code_name};
@@ -90,6 +90,8 @@ pub(crate) struct Shared {
     pub(crate) open_reports: crate::reports::OpenReports,
     /// Whether it keeps reminders (`reminders.v1`).
     pub(crate) server_reminders: std::sync::atomic::AtomicBool,
+    /// Whether it mutes for a while (`mute.timed.v1`).
+    pub(crate) server_timed_mute: std::sync::atomic::AtomicBool,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -438,6 +440,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_threads_also.store(
                 ready.features.iter().any(|f| f == THREADS_ALSO),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_timed_mute.store(
+                ready.features.iter().any(|f| f == MUTE_TIMED),
                 std::sync::atomic::Ordering::Relaxed,
             );
             let follows = ready.features.iter().any(|f| f == THREADS_FOLLOW);

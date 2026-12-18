@@ -28,12 +28,12 @@ use yapp_protocol::http::{
     JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse,
     ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
     ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
-    MediaGrantDto, MessageDto, NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse,
-    PinsResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
-    RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest,
-    SavedResponse, SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest,
-    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
-    UpdateVoiceRequest,
+    MediaGrantDto, MessageDto, MuteRequest, NewRecoveryCodesRequest, OpenDirectRequest,
+    OpenDirectResponse, PinsResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
+    RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse,
+    RegisterRequest, SavedResponse, SearchResponse, SendGifRequest, SetActivityRequest,
+    SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse,
+    UpdateProfileRequest, UpdateVoiceRequest,
 };
 use yapp_protocol::share::StartShareRequest;
 
@@ -953,12 +953,20 @@ pub async fn rename_channel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `PUT /v1/channels/{id}/mute`: until unmuted, or for a while with a [`MuteRequest`]
+/// (`mute.timed.v1`). An older app sends no body.
 pub async fn mute_channel(
     State(state): State<AppState>,
     session: AuthedSession,
     Path(channel): Path<String>,
+    body: Result<Option<Json<MuteRequest>>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
-    set_muted(state, session, channel, true).await
+    let req = body
+        .map_err(json_error)?
+        .map(|Json(r)| r)
+        .unwrap_or_default();
+    let mute = crate::mutes::Mute::on(req.for_seconds)?;
+    set_muted(state, session, channel, mute).await
 }
 
 pub async fn unmute_channel(
@@ -966,18 +974,18 @@ pub async fn unmute_channel(
     session: AuthedSession,
     Path(channel): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    set_muted(state, session, channel, false).await
+    set_muted(state, session, channel, crate::mutes::Mute::Off).await
 }
 
 async fn set_muted(
     state: AppState,
     session: AuthedSession,
     channel: String,
-    on: bool,
+    mute: crate::mutes::Mute,
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let me = session.user.id;
-    crate::mutes::set(&state.pool, me, channel, on).await?;
+    crate::mutes::set(&state.pool, me, channel, mute).await?;
     state.directory_changed(&[me]);
     Ok(StatusCode::NO_CONTENT)
 }

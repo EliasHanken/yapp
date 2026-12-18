@@ -1,28 +1,17 @@
-//! The members panel's person menu (#144): right-click a member's row, or press its ⋯
-//! button, for what you can do with them (`crate::person_menu`). Blocking, removing and
-//! banning still ask first, in the confirm dialog.
+//! The members panel's person menu (#144): right-click a member's row, press its ⋯
+//! button, or the Menu key or ⇧F10 on it, for what you can do with them
+//! (`crate::person_menu`, drawn by the shared `ui::menu::ContextMenu`). Blocking,
+//! removing and banning still ask first, in the confirm dialog.
 
-use gpui::{
-    Anchor, AnyElement, ClickEvent, ClipboardItem, Context, InteractiveElement as _,
-    IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Styled as _,
-    Window, div, point, px,
-};
+use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, MouseDownEvent, Window};
 use yapp_domain::UserId;
 use yapp_protocol::http::MemberDto;
 
 use super::{MembersEvent, MembersPanel};
 use crate::errors;
 use crate::person_menu::{PersonAction, person_actions, person_menu};
-use crate::popover;
 use crate::report_sheet::ReportSubject;
-use crate::ui::menu::{self, MenuEvent};
-
-/// Whose menu is open, and where: at the pointer after a right-click, or under the
-/// row's ⋯ button (`at` is `None`).
-pub(super) struct OpenPersonMenu {
-    member: MemberDto,
-    at: Option<Point<Pixels>>,
-}
+use crate::ui::menu::MenuEvent;
 
 impl MembersPanel {
     /// The row's ⋯ button was pressed: open `member`'s menu under it, or close it if it
@@ -34,23 +23,8 @@ impl MembersPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let same = self
-            .person_menu
-            .as_ref()
-            .is_some_and(|m| m.member.user.id == member.user.id && m.at.is_none());
-        if !same {
-            // Another row's button: the press that closed the open menu shouldn't keep
-            // this one shut.
-            self.person_toggle.close();
-        }
-        self.person_toggle.clicked(popover::pressed_at(click));
-        self.person_menu = Some(OpenPersonMenu {
-            member: member.clone(),
-            at: None,
-        });
-        if self.person_toggle.is_open() {
-            self.person_keys.opened(window, cx);
-        }
+        self.person_menu
+            .button_clicked(member.clone(), click, window, cx);
         cx.notify();
     }
 
@@ -62,20 +36,19 @@ impl MembersPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.person_toggle.close();
-        self.person_toggle.clicked(None);
-        self.person_menu = Some(OpenPersonMenu {
-            member: member.clone(),
-            at: Some(press.position),
-        });
-        self.person_keys.opened(window, cx);
+        self.person_menu
+            .right_clicked(member.clone(), press, window, cx);
         cx.notify();
     }
 
-    /// Close the menu and give the keys back to the panel.
-    fn close_person_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.person_toggle.close();
-        window.focus(&self.focus, cx);
+    /// The Menu key or ⇧F10 on `member`'s row: open their menu under it.
+    pub(super) fn person_keyed(
+        &mut self,
+        member: &MemberDto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.person_menu.keyed(member.clone(), window, cx);
         cx.notify();
     }
 
@@ -85,11 +58,12 @@ impl MembersPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_person_menu(window, cx);
-        let (MenuEvent::Chose(action), Some(open)) = (event, self.person_menu.take()) else {
+        let member = self.person_menu.close(window, cx);
+        cx.notify();
+        let (MenuEvent::Chose(action), Some(member)) = (event, member) else {
             return;
         };
-        let user = open.member.user;
+        let user = member.user;
         match action {
             PersonAction::Message => self.message(user.id, cx),
             PersonAction::CopyUsername => {
@@ -128,59 +102,22 @@ impl MembersPanel {
         }));
     }
 
-    /// The open menu, if it is `user`'s: placed under the row's ⋯ button, which it
-    /// belongs beside in the tree.
+    /// The open menu, if it is `user`'s: beside the row it was opened from.
     pub(super) fn render_person_menu(
         &self,
         user: UserId,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let open = self
-            .person_menu
-            .as_ref()
-            .filter(|m| self.person_toggle.is_open() && m.member.user.id == user)?;
+        let member = self.person_menu.target().filter(|m| m.user.id == user)?;
         let blocked = self.client.is_blocked(user);
         let moderation = self.client.server_has_moderation();
-        let actions = person_actions(
-            self.me,
-            self.target.my_role,
-            &open.member,
-            blocked,
-            moderation,
-        );
-        let built = person_menu(&open.member.user, &actions)
-            .build(
-                &self.person_keys,
-                |this: &mut Self| &mut this.person_keys,
-                |this, event, window, cx| this.person_chose(event, window, cx),
-                &self.theme,
-                cx,
-            )
-            // A right-click on the menu stays in it rather than reaching the row below.
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
-                this.person_toggle.pressed_outside(press.position);
-                // Give the keys back to the panel, unless the press put them elsewhere.
-                cx.defer_in(window, |this, window, cx| {
-                    if this.person_keys.has_focus(window) {
-                        window.focus(&this.focus, cx);
-                    }
-                });
-                cx.notify();
-            }));
-        // From the pointer, the menu opens down and right of it; from the button, below
-        // it, right edges lined up.
-        let (anchor, offset) = match open.at {
-            Some(_) => (Anchor::TopLeft, point(px(0.0), px(0.0))),
-            None => (Anchor::TopRight, point(px(0.0), px(4.0))),
-        };
-        Some(
-            div()
-                .absolute()
-                .top_full()
-                .right_0()
-                .child(menu::floating(built, anchor, offset, open.at))
-                .into_any_element(),
+        let actions = person_actions(self.me, self.target.my_role, member, blocked, moderation);
+        self.person_menu.render(
+            person_menu(&member.user, &actions),
+            |this: &mut Self| &mut this.person_menu,
+            |this, event, window, cx| this.person_chose(event, window, cx),
+            &self.theme,
+            cx,
         )
     }
 }

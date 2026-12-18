@@ -1,0 +1,276 @@
+//! The shell's side of a channel's menu: a right-click on a channel's sidebar row or on
+//! the open channel's name in the header opens it at the pointer, and the Menu key or
+//! ⇧F10 on a sidebar row opens it under the row. It does what's chosen; Leave asks
+//! first. The rows are `channel_menu`'s.
+
+use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Window};
+use yapp_client_core::cache::ChannelSummary;
+use yapp_domain::{ChannelId, ChannelMedium};
+
+use super::{ChannelAction, ChannelFacts, MuteFor, Notify, Page, Seat, channel_menu, opens};
+use crate::confirm::{Confirmation, asks};
+use crate::shell::Shell;
+use crate::ui::menu::MenuEvent;
+
+/// Where a channel's menu was opened from, so it shows there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Sidebar,
+    Header,
+}
+
+/// Which channel the open menu is for, where, and which of its pages shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChannelMenuTarget {
+    pub channel: ChannelId,
+    pub place: Place,
+    pub page: Page,
+}
+
+impl ChannelMenuTarget {
+    fn new(channel: ChannelId, place: Place) -> Self {
+        ChannelMenuTarget {
+            channel,
+            place,
+            page: Page::Main,
+        }
+    }
+}
+
+impl Shell {
+    /// A right-click on `channel` (its sidebar row, or its name in the header).
+    pub(crate) fn channel_right_clicked(
+        &mut self,
+        channel: ChannelId,
+        place: Place,
+        press: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fixture {
+            return;
+        }
+        let target = ChannelMenuTarget::new(channel, place);
+        self.channel_menu.right_clicked(target, press, window, cx);
+        cx.notify();
+    }
+
+    /// The Menu key or ⇧F10 on `channel`'s sidebar row.
+    pub(crate) fn channel_keyed(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fixture {
+            return;
+        }
+        let target = ChannelMenuTarget::new(channel, Place::Sidebar);
+        self.channel_menu.keyed(target, window, cx);
+        cx.notify();
+    }
+
+    fn channel_summary(&self, channel: ChannelId) -> Option<&ChannelSummary> {
+        self.workspaces
+            .iter()
+            .flat_map(|w| w.channels.iter())
+            .find(|c| c.id == channel)
+    }
+
+    /// What `channel`'s menu needs to know.
+    fn channel_facts(&self, ch: &ChannelSummary) -> Option<ChannelFacts> {
+        let role = self.role_in_workspace_of(ch.id)?;
+        let seat = match (self.client.voice_here(), self.client.my_voice_channel()) {
+            (Some(here), _) if here == ch.id => Seat::Here,
+            (_, Some(mine)) if mine == ch.id => Seat::OtherDevice,
+            (_, Some(_)) => Seat::OtherCall,
+            (_, None) => Seat::None,
+        };
+        let now = crate::local_time::now();
+        let muted_until = ch
+            .muted_until
+            .map(|until| yapp_domain::when::describe(crate::local_time::wall_clock(until), now));
+        Some(ChannelFacts {
+            name: crate::voice::prose_name(ch),
+            kind: ch.kind,
+            medium: ch.medium,
+            role,
+            unread: ch.unread,
+            muted: ch.muted,
+            muted_until,
+            timed_mute: self.client.server_has_timed_mute(),
+            seat,
+            linkable: self.client.channel_link(ch.id).is_some(),
+        })
+    }
+
+    fn channel_menu_chose(
+        &mut self,
+        event: MenuEvent<ChannelAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let Some(target) = self.channel_menu.target().copied() else {
+            return;
+        };
+        let facts = self
+            .channel_summary(target.channel)
+            .and_then(|ch| self.channel_facts(ch));
+        let (action, Some(facts)) = (event, facts) else {
+            self.channel_menu.close(window, cx);
+            return;
+        };
+        let action = match action {
+            // Escape on a page of choices goes back to the first; on the first, closes.
+            MenuEvent::Dismissed if target.page != Page::Main => ChannelAction::Back,
+            MenuEvent::Dismissed => {
+                self.channel_menu.close(window, cx);
+                return;
+            }
+            MenuEvent::Chose(action) => action,
+        };
+        if let Some(page) = opens(action, &facts) {
+            if let Some(open) = self.channel_menu.target_mut() {
+                open.page = page;
+            }
+            self.channel_menu.turned_page(window, cx);
+            return;
+        }
+        self.channel_menu.close(window, cx);
+        let channel = target.channel;
+        match action {
+            ChannelAction::MarkRead => self.mark_channel_read(channel, cx),
+            ChannelAction::JoinVoice => self.join_voice(channel, cx),
+            ChannelAction::JoinMuted => {
+                // Muted in the new call only: the call you're leaving isn't muted on the
+                // way, and a join that fails leaves no mute behind.
+                let client = self.client.clone();
+                self.voice_job(async move { client.join_voice_muted(channel).await }, cx);
+            }
+            ChannelAction::LeaveVoice => self.leave_call(cx),
+            // Only where the server mutes on and off: otherwise Mute opens a page.
+            ChannelAction::Mute => self.mute_channel(channel, MuteFor::Unmuted, cx),
+            ChannelAction::MuteFor(how_long) => self.mute_channel(channel, how_long, cx),
+            ChannelAction::Unmute => self.unmute_channel(channel, cx),
+            ChannelAction::Notify(Notify::All) if facts.muted => self.unmute_channel(channel, cx),
+            ChannelAction::Notify(Notify::Mentions) if !facts.muted => {
+                self.mute_channel(channel, MuteFor::Unmuted, cx)
+            }
+            ChannelAction::Notify(_) => {}
+            ChannelAction::InvitePeople => self.open_members_for(channel, true, window, cx),
+            ChannelAction::CopyLink => self.copy_channel_link(channel, &facts, cx),
+            ChannelAction::Edit => self.open_channel_editor_for(channel, false, window, cx),
+            ChannelAction::Leave => self.ask_to_leave(channel, &facts, window, cx),
+            // Pages: handled above.
+            ChannelAction::NotifyAbout | ChannelAction::Back => {}
+        }
+    }
+
+    /// Mark everything in `channel` read, here and on your other devices.
+    fn mark_channel_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.mark_read(channel).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                const WHAT: &str = "Not marked read";
+                match result {
+                    Ok(Ok(())) => this.reload_workspaces(),
+                    Ok(Err(e)) => this.show_failure(Some(WHAT), &e, cx),
+                    Err(e) => this.show_problem(format!("{WHAT}: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn copy_channel_link(
+        &mut self,
+        channel: ChannelId,
+        facts: &ChannelFacts,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(link) = self.client.channel_link(channel) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(link));
+        let text = match facts.medium {
+            ChannelMedium::Voice => format!("Copied the link to the call in {}", facts.name),
+            _ => format!("Copied the link to {}", facts.name),
+        };
+        self.show_toast(text, None, cx);
+    }
+
+    /// Leave the private `channel`, once you've said yes.
+    fn ask_to_leave(
+        &mut self,
+        channel: ChannelId,
+        facts: &ChannelFacts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = facts.name.trim_start_matches('#');
+        let ask = asks::leave_channel(name);
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            let (client, me) = (this.client.clone(), this.client.user_id());
+            let job = this
+                .rt
+                .spawn(async move { client.remove_channel_member(channel, me).await });
+            cx.spawn(async move |this, cx| {
+                let result = job.await;
+                let _ = this.update(cx, |this, cx| {
+                    const WHAT: &str = "Not left";
+                    match result {
+                        Ok(Ok(())) => this.channels_changed(cx),
+                        Ok(Err(e)) => this.show_failure(Some(WHAT), &e, cx),
+                        Err(e) => this.show_problem(format!("{WHAT}: {e}")),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        });
+        self.ask(confirmation, window, cx);
+    }
+
+    /// Before each draw: a channel's menu whose channel has gone (left, or removed from
+    /// the lists) closes, and a closed menu still holding the keys gives them back.
+    pub(crate) fn settle_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = self
+            .channel_menu
+            .target()
+            .is_some_and(|t| self.channel_summary(t.channel).is_none());
+        if gone {
+            self.channel_menu.dismiss();
+        }
+        self.channel_menu.settle(window, cx);
+        self.person_menu.settle(window, cx);
+    }
+
+    /// The open menu, if it's `channel`'s and was opened at `place`: draw it in what was
+    /// right-clicked (which must be `relative`).
+    pub(crate) fn render_channel_menu(
+        &self,
+        channel: ChannelId,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let target = self
+            .channel_menu
+            .target()
+            .filter(|t| t.channel == channel && t.place == place)?;
+        let facts = self.channel_facts(self.channel_summary(channel)?)?;
+        let menu = channel_menu(target.page, &facts, crate::local_time::now());
+        self.channel_menu.render(
+            menu,
+            |this: &mut Self| &mut this.channel_menu,
+            |this, event, window, cx| this.channel_menu_chose(event, window, cx),
+            &self.theme,
+            cx,
+        )
+    }
+}
