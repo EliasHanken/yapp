@@ -692,6 +692,7 @@ impl ClientHandle {
             open_reports: Default::default(),
             server_reminders: Default::default(),
             server_forums: Default::default(),
+            server_crash_reports: Default::default(),
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),

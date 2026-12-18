@@ -585,6 +585,20 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
+    /// Authenticated POST of JSON already encoded, sent byte for byte; no answer body.
+    pub(crate) async fn post_json_bytes(&self, path: &str, body: Vec<u8>) -> Result<(), ApiError> {
+        let resp = self
+            .http
+            .post(join(&self.base, path))
+            .bearer_auth(self.token.expose())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await.map(drop)
+    }
+
     /// Authenticated request with a JSON body.
     pub(crate) async fn send_json(
         &self,

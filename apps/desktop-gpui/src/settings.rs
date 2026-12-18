@@ -34,6 +34,7 @@ mod apps;
 mod check;
 mod messages;
 mod notifications;
+pub(crate) mod privacy;
 mod recovery;
 mod safety;
 mod sharing;
@@ -53,6 +54,7 @@ pub enum SettingsTab {
     Sharing,
     Sounds,
     Notifications,
+    Privacy,
     Apps,
     Invites,
     RateLimits,
@@ -89,6 +91,7 @@ impl SettingsTab {
                     SettingsTab::Sharing,
                     SettingsTab::Sounds,
                     SettingsTab::Notifications,
+                    SettingsTab::Privacy,
                     SettingsTab::About,
                 ],
             },
@@ -124,6 +127,7 @@ impl SettingsTab {
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
             SettingsTab::Notifications => Icon::Bell,
+            SettingsTab::Privacy => Icon::PrivateChannel,
             SettingsTab::Apps => Icon::Apps,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
@@ -143,6 +147,7 @@ impl SettingsTab {
             SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
             SettingsTab::Notifications => "Notifications",
+            SettingsTab::Privacy => "Privacy",
             SettingsTab::Apps => "Apps",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
@@ -200,6 +205,8 @@ pub struct SettingsPanel {
     notifications_result: Option<String>,
     /// Why the last appearance choice didn't save.
     appearance_result: Option<String>,
+    /// Crash reports on this device (beta slice 8).
+    privacy: privacy::PrivacyPage,
     /// Why the last Undo Send choice didn't save.
     undo_send_result: Option<String>,
     tab: SettingsTab,
@@ -332,6 +339,7 @@ impl SettingsPanel {
             notifications_result: None,
             appearance_result: None,
             undo_send_result: None,
+            privacy: privacy::PrivacyPage::new(),
             tab: SettingsTab::Profile,
             profile,
             apps,
@@ -840,6 +848,9 @@ impl SettingsPanel {
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
         }
+        if tab == SettingsTab::Privacy {
+            self.privacy.reload();
+        }
         if let (SettingsTab::Apps, Some(apps)) = (tab, &self.apps) {
             apps.update(cx, |a, cx| a.reload(cx));
         }
@@ -878,6 +889,7 @@ impl SettingsPanel {
             | SettingsTab::Sharing
             | SettingsTab::Sounds
             | SettingsTab::Notifications
+            | SettingsTab::Privacy
             | SettingsTab::Apps
             | SettingsTab::About => {}
         }
@@ -1029,6 +1041,7 @@ impl Render for SettingsPanel {
             SettingsTab::Sharing => self.render_sharing().into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
+            SettingsTab::Privacy => self.render_privacy(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
             SettingsTab::About => self.render_about(cx).into_any_element(),
             SettingsTab::Apps => match &self.apps {
@@ -1115,6 +1128,7 @@ mod tests {
                 Sharing,
                 Sounds,
                 Notifications,
+                Privacy,
                 About,
             ],
         };

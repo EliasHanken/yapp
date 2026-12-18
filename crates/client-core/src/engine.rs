@@ -17,8 +17,8 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
-    THREADS, THREADS_ALSO, THREADS_FOLLOW,
+    CRASH_REPORTS, FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROTOCOL_VERSION, READ_UNREAD,
+    REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW,
 };
 
 use crate::api::{Api, ApiError, Page, code_name};
@@ -101,6 +101,8 @@ pub(crate) struct Shared {
     pub(crate) server_mark_unread: std::sync::atomic::AtomicBool,
     /// The server has forum channels (`forum.v1`).
     pub(crate) server_forums: std::sync::atomic::AtomicBool,
+    /// Whether it takes crash reports (`crash_reports.v1`).
+    pub(crate) server_crash_reports: std::sync::atomic::AtomicBool,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -481,6 +483,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 .store(reminders, std::sync::atomic::Ordering::Relaxed);
             sh.server_forums.store(
                 ready.features.iter().any(|f| f == FORUM),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_crash_reports.store(
+                ready.features.iter().any(|f| f == CRASH_REPORTS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             if let Some(limit) = ready.max_attachment_bytes {

@@ -3,4 +3,10 @@
 //! scrubs when it writes a report; the server scrubs again what it receives, so a
 //! modified app can't store a secret in plain text through it.
 
+pub mod dump;
+pub mod native;
+pub mod panic_hook;
+pub mod paths;
+pub mod report;
 pub mod scrub;
+pub mod store;

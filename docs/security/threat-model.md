@@ -167,6 +167,11 @@ and checked.
   forged and replayed webhooks, SSRF, a hammering bot, a dead bot's queue; T33–T36 and T38). There
   has been no outside review or penetration test. No security claims are made.
 - Membership revocation while connected, an open item in M0, was built in M1 (T27).
+- A native crash's minidump (macOS and Windows) sits on disk from the crash until the next
+  launch, in the person's own app data folder (mode 0600 on unix). It holds thread stacks,
+  which can hold message text or the session token. It is never sent: the next launch reads
+  the exception and module offsets from it, then deletes it. With crash reports set to
+  Never it isn't written at all (T68).
 
 ## Out of scope until their milestone
 
