@@ -1334,7 +1334,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(channel) = self.channel.filter(|_| self.may_edit_channel()) {
+        // Who may open it (renaming, or only slow mode) is `open_channel_editor_for`'s call.
+        if let Some(channel) = self.channel {
             self.open_channel_editor_for(channel, focus_topic, window, cx);
         }
     }
