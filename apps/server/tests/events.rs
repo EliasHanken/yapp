@@ -661,6 +661,63 @@ async fn an_edit_before_delivery_means_the_old_text_is_never_sent(pool: PgPool) 
     }
 }
 
+/// An event its bot may no longer get is dropped, unsent; but one that became a dead
+/// letter meanwhile (the sender's expiry ran between `take`'s look and its re-check)
+/// stays one: a dead letter is final, and kept. Dropping it raced the sender on a slow
+/// runner and lost `a_dead_letter_keeps_no_message_text`'s row.
+#[sqlx::test(migrations = "./migrations")]
+async fn dropping_an_unsendable_event_never_takes_a_dead_letter(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    // No webhook and no bot connected: nothing but this test attempts them.
+    c.hooked_app(
+        &alice,
+        "com.example.dropped",
+        &["messages:read"],
+        MESSAGE_EVENTS,
+        None,
+    )
+    .await;
+    c.says(&alice, c.s.a_general, "first").await;
+    c.says(&alice, c.s.a_general, "second").await;
+    let ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM app_events WHERE message_id IS NOT NULL ORDER BY ord")
+            .fetch_all(&c.pool)
+            .await
+            .unwrap();
+    let [live, dead] = ids[..] else {
+        panic!("two events: {ids:?}");
+    };
+    sqlx::query(
+        "UPDATE app_events SET dead_at = now(), data = '{}'::jsonb, last_error = 'expired' \
+         WHERE id = $1",
+    )
+    .bind(dead)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let there = |id: Uuid| {
+        let pool = c.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM app_events WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(matches!(
+        queue::drop_unsendable(&c.pool, dead).await.unwrap(),
+        Taken::Nothing
+    ));
+    assert_eq!(there(dead).await, 1, "the dead letter stays");
+    assert!(matches!(
+        queue::drop_unsendable(&c.pool, live).await.unwrap(),
+        Taken::Dropped
+    ));
+    assert_eq!(there(live).await, 0, "a waiting event goes");
+}
+
 /// An attempt still in flight when its event expired, and failing (or answered) after,
 /// leaves it a dead letter: a dead letter is final, and never comes back without its
 /// data to be tried again.

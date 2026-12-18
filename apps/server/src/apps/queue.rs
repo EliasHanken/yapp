@@ -116,7 +116,7 @@ pub enum Taken {
     /// Its installation may no longer receive it: deleted, unsent.
     Dropped,
     /// Nothing to do: it was delivered, dead-lettered or rescheduled since the caller
-    /// looked, or its app now gets events the other way.
+    /// looked (even during the re-check), or its app now gets events the other way.
     Nothing,
 }
 
@@ -158,15 +158,26 @@ pub async fn take(pool: &PgPool, id: Uuid, via: Via) -> anyhow::Result<Taken> {
                 .await?
         }
     };
-    let Some(found) = found else {
-        sqlx::query("DELETE FROM app_events WHERE id = $1")
-            .bind(id)
-            .execute(pool)
-            .await?;
-        tracing::debug!(%id, "event dropped: no longer for this bot");
-        return Ok(Taken::Dropped);
-    };
-    Ok(Taken::Send(Box::new(found)))
+    match found {
+        Some(found) => Ok(Taken::Send(Box::new(found))),
+        None => drop_unsendable(pool, id).await,
+    }
+}
+
+/// Event `id`, which its installation may no longer receive, goes unsent; unless it
+/// became a dead letter since [`take`] looked (the sender's expiry can run between its
+/// two queries): a dead letter is final, and kept for its time.
+pub async fn drop_unsendable(pool: &PgPool, id: Uuid) -> anyhow::Result<Taken> {
+    let gone = sqlx::query("DELETE FROM app_events WHERE id = $1 AND dead_at IS NULL")
+        .bind(id)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    if gone == 0 {
+        return Ok(Taken::Nothing);
+    }
+    tracing::debug!(%id, "event dropped: no longer for this bot");
+    Ok(Taken::Dropped)
 }
 
 /// Interactions whose time ran out: their events, unsent, go; and the interactions
