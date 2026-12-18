@@ -870,6 +870,16 @@ pub struct MarkReadRequest {
     pub seq: Seq,
 }
 
+/// `PUT /v1/channels/{id}/unread` (`read.unread.v1`): mark the channel unread from the
+/// message at `from` on. Your read mark goes to just before it, back if it was further;
+/// never past the newest message. Your other devices hear of it live (`read.updated`
+/// with `exact`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkUnreadRequest {
+    pub from: Seq,
+}
+
 /// `PATCH /v1/channels/{id}/messages/{message_id}`: new text for your own message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

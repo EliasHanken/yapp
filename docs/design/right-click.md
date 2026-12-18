@@ -99,7 +99,7 @@ Right-click on someone's tile or row in a call.
 
 ## Message
 
-The message's ⋯ More ✅ and its hover bar ✅ already hold these; right-click opens the same menu.
+The message's ⋯ More ✅ and its hover bar ✅ already hold these; right-click opens the same menu ✅, at the pointer.
 
 | Group | Row | Who | Today |
 |---|---|---|---|
@@ -107,8 +107,8 @@ The message's ⋯ More ✅ and its hover bar ✅ already hold these; right-click
 | | Forward… | everyone | #266 |
 | | Remind me… | everyone | slice 9, building |
 | | Save (S) ✅ · Pin (P) ✅ | everyone / who may pin | ✅ |
-| | Mark unread from here | everyone | to build |
-| Copy | Copy text ✅ · Copy code ✅ (code blocks) · Copy link to the message | everyone | link is new |
+| | Mark unread from here ✅ | everyone | In a channel's own list, on a server with `read.unread.v1` |
+| Copy | Copy text ✅ · Copy code ✅ (code blocks) · Copy link to the message ✅ | everyone | A `yapp://message/…` link; opening it comes with channel links |
 | Settings | Edit (⌘E) ✅ | the author | ✅ |
 | Danger | Delete ✅ | the author, moderators | ✅ |
 | | Report… | everyone but the author | #265 |
@@ -173,7 +173,7 @@ Right-click on empty space in the sidebar: New channel · New voice channel · N
 One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the first; this generalises it), opened by right-click, ⋯ and the Menu key or ⇧F10 on the focused row. Each object gives it a list of rows from its own model, so a test checks each object's rows without drawing. Slices, smallest first:
 
 1. ✅ Channel and voice channel menus (Mark as read, Mute with times, Invite, Copy link, Edit, Leave), on `ui::menu::ContextMenu`. Delete waits for the server; opening copied links comes next.
-2. Right-click on messages opens the existing More; Copy link to the message; Mark unread from here.
+2. ✅ Right-click on messages opens the existing More; Copy link to the message; Mark unread from here. More moves onto `ContextMenu` once #245 lands.
 3. Conversation and workspace menus.
 4. Call menus: per-person volume and mute for me.
 5. Voice channel details: people limit, audio quality.

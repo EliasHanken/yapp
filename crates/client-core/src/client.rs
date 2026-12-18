@@ -626,6 +626,7 @@ impl ClientHandle {
             outbox_wake: Notify::new(),
             pending_reads: PendingReads::default(),
             reads_wake: Notify::new(),
+            reads_turn: Default::default(),
             cancel: CancellationToken::new(),
             request_timeout,
             link_check,
@@ -645,6 +646,7 @@ impl ClientHandle {
             server_threads: Default::default(),
             server_threads_also: Default::default(),
             server_timed_mute: Default::default(),
+            server_mark_unread: Default::default(),
             server_thread_follows: Default::default(),
             server_forward: Default::default(),
             server_moderation: Default::default(),
@@ -1048,6 +1050,43 @@ impl ClientHandle {
             });
         }
         Ok(())
+    }
+
+    /// Mark `channel` unread from the message at `from` on, on all your devices: your read
+    /// mark goes back to just before it (never forward). Needs a connection and a server
+    /// that [marks unread](Self::server_has_mark_unread) ([`ClientError::ServerOutdated`]
+    /// otherwise). A read of yours still waiting to be sent never undoes it. Your own
+    /// messages after `from` still read what came before them, as replying does.
+    pub async fn mark_unread(&self, channel: ChannelId, from: Seq) -> Result<()> {
+        if !self.server_has_mark_unread() {
+            return Err(ClientError::ServerOutdated);
+        }
+        let Some(back) = from
+            .get()
+            .checked_sub(1)
+            .and_then(|s| Seq::try_from(s).ok())
+        else {
+            return Ok(());
+        };
+        let _turn = self.shared.reads_turn.lock().await;
+        self.shared
+            .pending_reads
+            .moved_back(channel, back, self.shared.api.mark_unread(channel, from))
+            .await?;
+        if self.shared.cache.set_read_back(channel, back).await? {
+            let _ = self.shared.events.send(ClientEvent::ReadChanged {
+                channel_id: channel,
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether the server marks unread (`read.unread.v1`), as of the last connection:
+    /// offer "Mark unread" only then; false until connected once.
+    pub fn server_has_mark_unread(&self) -> bool {
+        self.shared
+            .server_mark_unread
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// What you typed in the composer of `timeline` (a channel, or a thread) and haven't
@@ -1569,6 +1608,12 @@ impl ClientHandle {
     /// (an http server that isn't this computer).
     pub fn channel_link(&self, channel: ChannelId) -> Option<String> {
         yapp_protocol::invite::channel_link(&self.link_origin(), channel)
+    }
+
+    /// The `yapp://` link to `message` in `channel` on this server
+    /// ([`yapp_protocol::invite::message_link`]); `None` as for [`Self::channel_link`].
+    pub fn message_link(&self, channel: ChannelId, message: MessageId) -> Option<String> {
+        yapp_protocol::invite::message_link(&self.link_origin(), channel, message)
     }
 
     /// This server's origin, as this client reaches it.

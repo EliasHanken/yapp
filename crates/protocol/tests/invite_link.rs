@@ -115,6 +115,29 @@ fn a_channel_link_names_the_host_and_the_channel() {
 }
 
 #[test]
+fn a_message_link_names_the_host_the_channel_and_the_message() {
+    use yapp_domain::{ChannelId, MessageId};
+    use yapp_protocol::invite::message_link;
+    let channel = ChannelId::from_uuid(uuid::Uuid::from_u128(
+        0x0190_0000_0000_7000_8000_0000_0000_0003,
+    ));
+    let message = MessageId::from_uuid(uuid::Uuid::from_u128(
+        0x0190_0000_0000_7000_8000_0000_0000_0009,
+    ));
+    assert_eq!(
+        message_link("https://Chat.example.org", channel, message).as_deref(),
+        Some(
+            "yapp://message/chat.example.org/01900000-0000-7000-8000-000000000003/\
+             01900000-0000-7000-8000-000000000009"
+        )
+    );
+    assert_eq!(
+        message_link("http://chat.example.org", channel, message),
+        None
+    );
+}
+
+#[test]
 fn an_app_link_gives_the_server_and_the_code() {
     use yapp_protocol::invite::{AppInvite, app_link, parse_app_link};
     let invite = |origin: &str, host: &str, code: &str| AppInvite {

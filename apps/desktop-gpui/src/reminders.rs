@@ -9,8 +9,8 @@ pub(crate) mod menu;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, Context, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, px,
+    Context, InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point, Role,
+    SharedString, StatefulInteractiveElement as _, Window,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
@@ -27,7 +27,7 @@ use crate::message_panel::{PanelKind, PanelRow, server_row};
 use crate::message_row::RowMenu;
 use crate::search::ChannelEntry;
 use crate::shell::{ModalKind, Shell};
-use crate::ui::menu::{self as ui_menu, Menu, MenuEvent, MenuItem};
+use crate::ui::menu::{Menu, MenuEvent, MenuItem};
 use crate::ui::pill;
 use crate::ui::row::Row;
 use crate::ui::toast::OnUndo;
@@ -256,11 +256,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// The menu on `local_id`'s row, on its Remind me page.
+    /// The menu on `local_id`'s row, on its Remind me page, where the menu was (`at`).
     pub(crate) fn open_remind_page(
         &mut self,
         local_id: i64,
         pane: ComposeTarget,
+        at: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -268,15 +269,18 @@ impl Shell {
             local_id,
             pane,
             remind: true,
+            at,
         });
         self.row_menu_keys.opened(window, cx);
     }
 
+    /// Do `action` from row `row`'s Remind me page, which was at `at`.
     fn run_remind(
         &mut self,
         action: RemindAction,
         pane: ComposeTarget,
         row: &MessageView,
+        at: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -299,7 +303,7 @@ impl Shell {
             }
             RemindAction::UnlessReplied => {
                 self.remind_unless_replied = !self.remind_unless_replied;
-                self.open_remind_page(row.local_id, pane, window, cx);
+                self.open_remind_page(row.local_id, pane, at, window, cx);
             }
             RemindAction::Clear => self.clear_reminder(channel, message, cx),
         }
@@ -362,9 +366,11 @@ impl Shell {
                 &self.row_menu_keys,
                 |this: &mut Self| &mut this.row_menu_keys,
                 move |this, event, window, cx| {
-                    this.row_menu = None;
+                    let at = this.row_menu.take().and_then(|m| m.at);
                     match event {
-                        MenuEvent::Chose(action) => this.run_remind(action, pane, &row, window, cx),
+                        MenuEvent::Chose(action) => {
+                            this.run_remind(action, pane, &row, at, window, cx)
+                        }
                         MenuEvent::Dismissed => window.focus(&this.list_focus, cx),
                     }
                     cx.notify();
@@ -376,16 +382,7 @@ impl Shell {
                 this.row_menu = None;
                 cx.notify();
             }));
-        div()
-            .absolute()
-            .top_full()
-            .right_0()
-            .child(ui_menu::floating(
-                built,
-                Anchor::TopRight,
-                point(px(0.0), px(4.0)),
-                None,
-            ))
+        self.place_row_menu(built)
     }
 
     /// The sidebar's Reminders place, with how many are due.

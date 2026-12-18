@@ -72,6 +72,12 @@ pub const REMINDERS: &str = "reminders.v1";
 /// until unmuted, so an app offers only on and off there.
 pub const MUTE_TIMED: &str = "mute.timed.v1";
 
+/// Mark unread (right-click menus, slice 2): `PUT /v1/channels/{id}/unread` moves your
+/// read mark back to just before a message ([`crate::http::MarkUnreadRequest`]), and
+/// `read.updated` says `exact` when a mark moved back, so your other devices follow it.
+/// An app offers Mark unread only on a server with it.
+pub const READ_UNREAD: &str = "read.unread.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -90,6 +96,7 @@ pub const FEATURES: &[&str] = &[
     FORWARD,
     REMINDERS,
     MUTE_TIMED,
+    READ_UNREAD,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP
