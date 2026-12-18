@@ -4,6 +4,7 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
@@ -66,8 +67,26 @@ pub(crate) async fn connect(dir: &Path) -> io::Result<NamedPipeClient> {
             "the data folder names a pipe this app didn't make",
         ));
     }
-    ClientOptions::new().open(&name)
+    // Each instance takes one client; the running start makes the next only after it
+    // has taken one. Starts at once can find every instance busy (ERROR_PIPE_BUSY), so
+    // try again briefly, as the pipe's own documentation says to.
+    let mut tries = 0;
+    loop {
+        match ClientOptions::new().open(&name) {
+            Err(e) if e.raw_os_error() == Some(PIPE_BUSY) && tries < BUSY_TRIES => {
+                tries += 1;
+                tokio::time::sleep(BUSY_WAIT).await;
+            }
+            other => return other,
+        }
+    }
 }
+
+/// `ERROR_PIPE_BUSY`: every instance of the pipe has a client.
+const PIPE_BUSY: i32 = 231;
+/// How often, and how long between, a start retries a busy pipe: two seconds at most.
+const BUSY_TRIES: u32 = 100;
+const BUSY_WAIT: Duration = Duration::from_millis(20);
 
 /// Writes the name whole or not at all: a start reading it never sees half.
 fn write_name(dir: &Path, name: &str) -> io::Result<()> {
