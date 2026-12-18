@@ -903,10 +903,12 @@ pub async fn edit_message(
             "a forwarded message can't be edited".into(),
         ));
     }
-    // Rewriting an old message is saying something new: a block stops it too.
+    // Rewriting an old message is saying something new: a block stops it too, and so
+    // do a time-out and a lockdown's read-only hour (beta slice 5b).
     if blocks::blocks_direct(&mut tx, actor, channel).await? {
         return Err(AppError::Forbidden);
     }
+    crate::peace::ensure_may_act(&mut tx, actor, channel).await?;
     polls::revise(
         &mut tx,
         message,

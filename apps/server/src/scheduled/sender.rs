@@ -97,7 +97,7 @@ async fn send_one(state: &AppState, id: Uuid) -> Result<(), AppError> {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-            Some((ChannelId::from_uuid(row.channel_id), posted))
+            Some((ChannelId::from_uuid(row.channel_id), *posted))
         }
         Attempt::Refused(reason) => {
             sqlx::query("UPDATE scheduled_messages SET failed = $2 WHERE id = $1")
@@ -119,7 +119,7 @@ async fn send_one(state: &AppState, id: Uuid) -> Result<(), AppError> {
 
 /// What came of trying to send a due message.
 enum Attempt {
-    Sent(messaging::Posted),
+    Sent(Box<messaging::Posted>),
     /// The rules refuse it now, said for the author.
     Refused(String),
     /// Not yet: its author's turn under slow mode comes in this many seconds.
@@ -149,7 +149,7 @@ async fn post(tx: &mut PgConnection, row: &Row) -> Result<Attempt, AppError> {
         // A replay: a send that committed before a crash took it off the queue.
         Ok(PostOutcome::Created(p) | PostOutcome::Replayed(p)) => {
             savepoint.commit().await?;
-            Ok(Attempt::Sent(p))
+            Ok(Attempt::Sent(Box::new(p)))
         }
         Err(AppError::RateLimited {
             retry_after_s,

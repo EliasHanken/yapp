@@ -343,3 +343,42 @@ async fn older_apps_get_no_new_fields_or_frames(pool: PgPool) {
     .await;
     assert!(heard.is_err(), "no new frames");
 }
+
+/// Someone read-only in a lockdown can't rewrite what they posted before it either.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_lockdown_newcomer_cant_edit_their_messages(pool: PgPool) {
+    let c = ctx(pool).await;
+    let (ws, ch) = (c.s.ws_a, c.s.a_general);
+    let alice = c.login("alice").await;
+    let (newcomer, nina) = c.joined("nina", ws, "member").await;
+    c.joined_ago(ws, newcomer, 20).await;
+    let said = c.said(&nina, ch, "hi all").await;
+    c.lock_down(&alice, ws).await;
+    let r = c.edit(&nina, ch, said, "spam spam").await;
+    assert_eq!(error_code(r).await, "forbidden");
+    c.lift_lockdown(&alice, ws).await;
+    assert_eq!(
+        c.edit(&nina, ch, said, "hi everyone").await.status(),
+        StatusCode::OK
+    );
+}
+
+/// Nor start a conversation with someone they share only that workspace with.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_lockdown_newcomer_cant_start_a_conversation(pool: PgPool) {
+    let c = ctx(pool).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let (newcomer, nina) = c.joined("nina", ws, "member").await;
+    c.joined_ago(ws, newcomer, 20).await;
+    c.lock_down(&alice, ws).await;
+    let r = c
+        .post_json(&nina, "/v1/dms", &json!({ "user_ids": [c.s.alice] }))
+        .await;
+    assert_eq!(error_code(r).await, "forbidden");
+    c.lift_lockdown(&alice, ws).await;
+    let r = c
+        .post_json(&nina, "/v1/dms", &json!({ "user_ids": [c.s.alice] }))
+        .await;
+    assert!(r.status().is_success(), "{}", r.status());
+}

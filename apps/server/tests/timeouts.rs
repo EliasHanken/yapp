@@ -264,3 +264,26 @@ async fn a_moderator_times_out_only_members_for_five_minutes_to_a_week(pool: PgP
         StatusCode::FORBIDDEN
     );
 }
+
+/// Rewriting an old message is saying something new: a time-out stops it too.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_timed_out_member_cant_edit_their_messages(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (ws, ch) = (c.s.ws_a, c.s.a_general);
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let said = c.said(&bob, ch, "hello").await;
+    assert_eq!(
+        c.time_out(&alice, ws, c.s.bob, 60).await,
+        StatusCode::NO_CONTENT
+    );
+    let r = c.edit(&bob, ch, said, "something worse").await;
+    assert_eq!(error_code(r).await, "timed_out");
+    assert_eq!(
+        c.lift_timeout(&alice, ws, c.s.bob).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        c.edit(&bob, ch, said, "hello there").await.status(),
+        StatusCode::OK
+    );
+}

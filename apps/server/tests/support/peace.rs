@@ -43,6 +43,33 @@ impl Ctx {
             .unwrap()
     }
 
+    /// Edit `message` in `ch` to `text`, as `token`.
+    pub async fn edit(
+        &self,
+        token: &str,
+        ch: ChannelId,
+        message: yapp_domain::MessageId,
+        text: &str,
+    ) -> Response {
+        self.http
+            .patch(self.url(&format!("/v1/channels/{ch}/messages/{message}")))
+            .bearer_auth(token)
+            .json(&json!({ "body": text }))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// Post `text` in `ch` as `token`, and its id.
+    pub async fn said(&self, token: &str, ch: ChannelId, text: &str) -> yapp_domain::MessageId {
+        let r = self.say(token, ch, text).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        r.json::<yapp_protocol::http::MessageDto>()
+            .await
+            .unwrap()
+            .id
+    }
+
     pub async fn delete(&self, token: &str, path: &str) -> Response {
         self.http
             .delete(self.url(path))

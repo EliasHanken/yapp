@@ -5,7 +5,7 @@
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{Power, UserId, WorkspaceId};
+use yapp_domain::{Power, Role, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::peace::{
     MAX_PEACE_REASON_CHARS, TIMEOUT_MAX_MINUTES, TIMEOUT_MIN_MINUTES, TimeoutDto,
@@ -176,35 +176,76 @@ pub async fn timed_out_until(
 }
 
 /// Whether `me` may start a new conversation with `others`: not if they share no
-/// workspace with one of them except where `me` is timed out (`TimedOut`).
+/// workspace with one of them except where the gate holds `me` back: timed out
+/// (`TimedOut`) or read-only in a lockdown (`Forbidden`).
 pub async fn may_start_direct(
     conn: &mut PgConnection,
     me: UserId,
     others: &[Uuid],
 ) -> Result<(), AppError> {
-    let free: i64 = sqlx::query_scalar(
-        "SELECT count(DISTINCT m2.user_id) FROM memberships m1 \
-         JOIN memberships m2 ON m2.workspace_id = m1.workspace_id \
-         WHERE m1.user_id = $1 AND m2.user_id = ANY($2) \
-         AND NOT EXISTS (SELECT 1 FROM member_timeouts t WHERE t.workspace_id = m1.workspace_id \
-             AND t.user_id = $1 AND t.until > now())",
+    // Each workspace I'm in, and whether the gate lets me act there now.
+    let mine: Vec<MyWorkspace> = sqlx::query_as(
+        "SELECT m.workspace_id, m.role, m.created_at, l.started_at, t.until \
+         FROM memberships m \
+         LEFT JOIN workspace_lockdowns l ON l.workspace_id = m.workspace_id \
+         LEFT JOIN member_timeouts t ON t.workspace_id = m.workspace_id \
+             AND t.user_id = m.user_id AND t.until > now() \
+         WHERE m.user_id = $1",
     )
     .bind(me.as_uuid())
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut free = Vec::new();
+    let mut refusal: Option<AppError> = None;
+    for w in mine {
+        let gate = super::Gate {
+            role: Role::parse(&w.role),
+            bot: false,
+            timed_out_until: w.until,
+            lockdown_since: w.started_at,
+            joined_at: Some(w.created_at),
+            slow_mode_s: 0,
+        };
+        match gate.may_act() {
+            Ok(()) => free.push(w.workspace_id),
+            // The latest time-out says when; a time-out says more than a lockdown.
+            Err(AppError::TimedOut(until)) => {
+                refusal = Some(match refusal {
+                    Some(AppError::TimedOut(other)) => AppError::TimedOut(other.max(until)),
+                    _ => AppError::TimedOut(until),
+                });
+            }
+            Err(e) => {
+                if refusal.is_none() {
+                    refusal = Some(e);
+                }
+            }
+        }
+    }
+    let Some(refusal) = refusal else {
+        // Nothing holds me back: the caller's own reachability check answers.
+        return Ok(());
+    };
+    let reachable: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT user_id) FROM memberships \
+         WHERE workspace_id = ANY($1) AND user_id = ANY($2)",
+    )
+    .bind(&free)
     .bind(others)
     .fetch_one(&mut *conn)
     .await?;
-    if free == others.len() as i64 {
-        return Ok(());
+    if reachable == i64::try_from(others.len()).unwrap_or(i64::MAX) {
+        Ok(())
+    } else {
+        Err(refusal)
     }
-    let until: Option<OffsetDateTime> = sqlx::query_scalar(
-        "SELECT max(until) FROM member_timeouts WHERE user_id = $1 AND until > now()",
-    )
-    .bind(me.as_uuid())
-    .fetch_one(&mut *conn)
-    .await?;
-    match until {
-        Some(until) => Err(AppError::TimedOut(until)),
-        // Not a time-out: the caller's own reachability check answers.
-        None => Ok(()),
-    }
+}
+
+#[derive(sqlx::FromRow)]
+struct MyWorkspace {
+    workspace_id: Uuid,
+    role: String,
+    created_at: OffsetDateTime,
+    started_at: Option<OffsetDateTime>,
+    until: Option<OffsetDateTime>,
 }
