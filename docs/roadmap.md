@@ -148,6 +148,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | `forum_post` on every forum root | The server puts `forum_post` on a post's root for every app, not only `forum.v1` ones | An app without forums keeps no message of a forum channel (#228), so the field never reaches anything that reads it; gating it would mean a feature check in every place a `MessageDto` is built | If a later change lets an older app see forum messages (say a read-only stand-in, open question 4), this must become gated | A forum stand-in for older apps is built |
 | Forum post rate limit | Its own limiter (`ForumPosts`, 10 an hour per person) checked before `Messages`, not a count in the database | Same shape as the other limits; no new table | In memory, so it resets on a restart (T51's residual); a refused post's `ForumPosts` count still stands | Abuse shows up in a forum |
 | `forum.post_updated` frame | Waits for the slice that first changes a title, tag or lock (slices 2 and 5) | Slice 1 can't change any of them, and a frame with no sender is dead code | None for slice 1 | Slice 2 |
+| YAPP Play's shape (proposed, ADR-0019) | Wasmtime on both sides, out of process: the game's `client` in a separate `yapp-play` binary fetched on first use (no network, no token, supervised), its authoritative `sim` on the server with fuel and a tick cap. Our own small 2D SDK first, Bevy as an ECS adapter later. A developer's backend through our relay to declared hosts; leaderboards the only storage with us, submitted by the sim. Sessions belong to a voice channel, on their own WebSocket. A pop-out window first, docking only if measured within budget. Pong first, then a party game | AGENT.md §15.2 and §15.6; keeps the base app's size and idle cost; a crash or runaway game never touches the call; no player IP to developers by default | Pop-out may feel less together than Discord's in-call Activities; our own SDK is less familiar than web frameworks; the relay is new SSRF-prone code; leaderboards-only may be too little for saved progress; Wasmtime's size is unmeasured | Slice 0's numbers, a game needing lower latency, or developers asking for Bevy or storage |
 
 ## Ideas to build, borrowed from the best apps (founder 2026-12-17: "we should have all these")
 
@@ -203,6 +204,10 @@ out rendering untrusted HTML and loading untrusted native code, a webview would 
 browser's attack surface and its memory to a lean app, and WASM gives us hard limits we
 can test. The cost: developers learn our SDK instead of using any web framework, so
 adoption is slower; first-party games and good templates have to show what's possible.
+
+The spec: [docs/plans/2026-12-18-play.md](plans/2026-12-18-play.md) and
+[ADR-0019](adr/0019-play-runtime.md) (draft, 2026-12-18) answer the questions below,
+some after slice 0's measurements.
 
 Open questions for the spec: embedded in the window or a pop-out window first (AGENT.md
 allows a pop-out for the first slice); how a game's backend is reached (a relay through
