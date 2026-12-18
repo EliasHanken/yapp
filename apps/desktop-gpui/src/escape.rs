@@ -67,6 +67,20 @@ impl Layer {
         Layer::Highlight,
         Layer::AnswerCard,
     ];
+
+    /// Whether it's something the composer holds (what's being written, or about to
+    /// be), which Escape from elsewhere mustn't throw away.
+    pub(crate) fn in_composer(self) -> bool {
+        matches!(
+            self,
+            Layer::Suggestions
+                | Layer::CommandForm
+                | Layer::Command
+                | Layer::DraftGif
+                | Layer::Reply
+                | Layer::AnswerCard
+        )
+    }
 }
 
 /// The topmost open layer, by `open`.
@@ -75,6 +89,19 @@ pub(crate) fn topmost(open: impl Fn(Layer) -> bool) -> Option<Layer> {
 }
 
 impl Shell {
+    /// Escape away from the composer (on a message list): close the topmost open thing
+    /// unless it's the composer's, which is kept. Returns whether something closed.
+    pub(crate) fn escape_outside_composer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match topmost(|l| self.is_open(l, cx)) {
+            Some(layer) if !layer.in_composer() => self.escape(window, cx),
+            _ => false,
+        }
+    }
+
     /// Close the topmost open thing. Returns whether there was one.
     pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(layer) = topmost(|l| self.is_open(l, cx)) else {
@@ -121,6 +148,23 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #245 review: Escape on a message list goes back to the composer, keeping what's
+    /// in it (a reply, a command, a GIF), so only these are the composer's.
+    #[test]
+    fn the_composer_s_layers_are_what_it_holds() {
+        let composer = [
+            Layer::Suggestions,
+            Layer::CommandForm,
+            Layer::Command,
+            Layer::DraftGif,
+            Layer::Reply,
+            Layer::AnswerCard,
+        ];
+        for layer in Layer::TOP_FIRST {
+            assert_eq!(layer.in_composer(), composer.contains(&layer), "{layer:?}");
+        }
+    }
 
     #[test]
     fn the_topmost_open_layer_goes_first() {

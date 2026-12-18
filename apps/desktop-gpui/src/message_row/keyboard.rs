@@ -1,8 +1,8 @@
 //! Moving through a message list by keyboard (#238). ⇧Tab in a composer puts the
 //! keyboard on its list's newest row; ↑ ↓ Home End move; the row reached shows its bar
 //! and the bar's keys act on it (`toolbar.rs`); Enter opens its thread, ⌘E edits it, M
-//! opens More, and Escape closes what's open, else goes back to the composer (Tab
-//! moves focus on). Focus stays on the list, and
+//! opens More, and Escape closes what's open (not the composer's own), else goes back
+//! to the composer (Tab moves focus on). Focus stays on the list, and
 //! the row is reported to screen readers as the focused item (`aria_active_descendant`).
 
 use gpui::{
@@ -158,12 +158,13 @@ impl Shell {
         ))
         .on_action(Self::row_key::<EditRow>(pane, Self::edit_cursor_row, cx))
         .on_action(Self::row_key::<RowMore>(pane, Self::open_cursor_more, cx))
-        // Escape closes what's open first, as anywhere (`escape.rs`); with nothing
-        // open, it goes back to writing.
+        // Escape closes what's open first, as anywhere (`escape.rs`), but not what the
+        // composer holds (a reply, a command, a GIF): with that, or nothing, open it
+        // goes back to writing.
         .on_action(Self::row_key::<LeaveRows>(
             pane,
             |s, p, window, cx| {
-                if !s.escape(window, cx) {
+                if !s.escape_outside_composer(window, cx) {
                     s.focus_composer_of(p, window, cx);
                 }
                 cx.notify();
