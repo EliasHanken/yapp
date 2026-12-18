@@ -276,6 +276,20 @@ pub struct SendOptions {
     pub also_in_channel: bool,
     /// Without notifying anyone (#165): no ping or mention badge; still unread.
     pub silent: bool,
+    /// Undo Send: held in the outbox this long, during which
+    /// [`take_back`](ClientHandle::take_back) can still stop it. Text alone: a message
+    /// with files goes at once.
+    pub hold: Option<Duration>,
+}
+
+/// A message just queued by [`ClientHandle::send_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Queued {
+    pub message: ClientMessageId,
+    /// Held for Undo Send: until when, on this computer's steady clock, it can surely
+    /// still be taken back (the hold started before it was saved). Offer Undo until
+    /// then, however long the save took.
+    pub undo_until: Option<std::time::Instant>,
 }
 
 /// A logged-in client. Clones share one engine; `shutdown` or `logout` stops it for all.
@@ -778,8 +792,8 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
     ) -> Result<ClientMessageId> {
-        self.send_with(channel, text, attachments, SendOptions::default())
-            .await
+        let queued = self.send_with(channel, text, attachments, SendOptions::default());
+        Ok(queued.await?.message)
     }
 
     /// [`send_message_with`](Self::send_message_with), answering the message `to` in
@@ -795,7 +809,10 @@ impl ClientHandle {
             reply_to: Some(to),
             ..SendOptions::default()
         };
-        self.send_with(channel, text, attachments, options).await
+        Ok(self
+            .send_with(channel, text, attachments, options)
+            .await?
+            .message)
     }
 
     /// Queue a reply in the thread under `root` (a message in `channel`), quoting
@@ -813,7 +830,10 @@ impl ClientHandle {
             thread_root: Some(root),
             ..SendOptions::default()
         };
-        self.send_with(channel, text, Vec::new(), options).await
+        Ok(self
+            .send_with(channel, text, Vec::new(), options)
+            .await?
+            .message)
     }
 
     /// Queue text, files or both in `channel`, as `options` say: the one way every send
@@ -824,7 +844,7 @@ impl ClientHandle {
         text: &str,
         attachments: Vec<AttachmentDto>,
         options: SendOptions,
-    ) -> Result<ClientMessageId> {
+    ) -> Result<Queued> {
         let invalid = |why: String| ClientError::InvalidMessage(why);
         let body = MessageBody::parse_optional(text).map_err(|e| invalid(e.to_string()))?;
         if body.is_none() && attachments.is_empty() {
@@ -835,6 +855,12 @@ impl ClientHandle {
                 "a message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
             )));
         }
+        let hold = options.hold.filter(|_| attachments.is_empty());
+        // Read together: the hold ends at the same moment by both clocks.
+        let (started, started_ms) = (std::time::Instant::now(), now_ms());
+        let held_until_ms = hold.map(|hold| {
+            started_ms.saturating_add(i64::try_from(hold.as_millis()).unwrap_or(i64::MAX))
+        });
         let draft = crate::cache::Draft {
             body: body.map(MessageBody::into_string).unwrap_or_default(),
             attachments,
@@ -842,8 +868,13 @@ impl ClientHandle {
             thread_root: options.thread_root,
             also_in_channel: options.thread_root.is_some() && options.also_in_channel,
             silent: options.silent,
+            held_until_ms,
         };
-        self.enqueue(channel, draft).await
+        let message = self.enqueue(channel, draft).await?;
+        Ok(Queued {
+            message,
+            undo_until: hold.and_then(|hold| started.checked_add(hold)),
+        })
     }
 
     /// The server this client talks to, as an origin (`https://chat.example.org`).
@@ -1087,6 +1118,7 @@ impl ClientHandle {
             thread_root: None,
             also_in_channel: false,
             silent: false,
+            held_until_ms: None,
         };
         self.enqueue(channel, draft).await
     }

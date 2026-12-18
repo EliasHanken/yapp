@@ -111,6 +111,10 @@ pub enum ClientError {
     Keychain(String),
     #[error("{0}")]
     Network(String),
+    /// Something that goes at once waited for messages written before it, still held
+    /// or queued, and they didn't go in time; it wasn't sent, so the order holds.
+    #[error("an earlier message is still on its way; try again in a moment")]
+    EarlierStillSending,
     /// The server understood the request and won't do it; the reason is for people.
     #[error("{0}")]
     Refused(String),

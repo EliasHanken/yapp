@@ -625,6 +625,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN thread_seq;
              ALTER TABLE outbox DROP COLUMN thread_root;
+             ALTER TABLE outbox DROP COLUMN held_until_ms;
              ALTER TABLE messages DROP COLUMN components;
              ALTER TABLE messages DROP COLUMN poll;
              ALTER TABLE messages DROP COLUMN poll_rev;
@@ -737,7 +738,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 25);
+    assert_eq!(version, 26);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -864,6 +865,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN thread_root;
              ALTER TABLE messages DROP COLUMN thread_seq;
              ALTER TABLE outbox DROP COLUMN thread_root;
+             ALTER TABLE outbox DROP COLUMN held_until_ms;
              ALTER TABLE messages DROP COLUMN attachments;
              ALTER TABLE messages DROP COLUMN reactions;
              ALTER TABLE messages DROP COLUMN reactions_rev;

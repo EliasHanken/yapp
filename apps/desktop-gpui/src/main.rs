@@ -121,6 +121,7 @@ mod thread_summary;
 mod toasting;
 mod typing;
 mod ui;
+mod undo_send;
 mod unread;
 mod updates;
 mod user_card;

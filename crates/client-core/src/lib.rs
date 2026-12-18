@@ -43,6 +43,7 @@ mod stickers;
 mod threads;
 mod tls;
 mod typing;
+mod undo_send;
 pub mod updater;
 mod voice;
 
@@ -50,7 +51,7 @@ pub use appearance::Appearance;
 pub use call::NoiseSuppression;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
-    NewAccount, SendOptions, SignedUp, WorkspaceInvite,
+    NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
@@ -63,5 +64,6 @@ pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope};
 pub use session::TokenStore;
 pub use sound_prefs::{SoundGroup, SoundPrefs};
 pub use stickers::Stickers;
+pub use undo_send::{TakeBack, UndoSend};
 pub use voice::{VoiceChoice, VoiceInput};
 pub use yapp_protocol::gateway::RingEnd;

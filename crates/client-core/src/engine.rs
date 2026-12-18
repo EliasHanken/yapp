@@ -741,6 +741,10 @@ async fn reset_channel(
 // ---- outbox ---------------------------------------------------------------------------
 
 pub(crate) async fn outbox_loop(sh: Arc<Shared>) {
+    // Messages held for Undo Send when the app last quit go now: their Undo went with it.
+    if let Err(e) = sh.cache.release_holds(now_ms()).await {
+        tracing::warn!(error = %e, "releasing held sends failed");
+    }
     let mut state_rx = sh.state.subscribe();
     loop {
         if sh.auth_expired() {
@@ -788,6 +792,16 @@ fn send_backoff_ms(attempts: i64) -> i64 {
 }
 
 async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
+    // Picked: from here on Undo Send can't take it back, whatever the clock says. One
+    // taken back since it was read is not sent.
+    match sh.cache.claim_send(it.local_id).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "marking a queued send as on its way failed");
+            return;
+        }
+    }
     let result = sh
         .api
         .post_message(
