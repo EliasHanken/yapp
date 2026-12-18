@@ -8,6 +8,14 @@ use std::time::Duration;
 use tokio::time::timeout;
 use yapp_single_instance::{MAX_LINK, MAX_LINKS, Primary, Start, start};
 
+/// A first start that has stopped listening but not yet let go of the folder (say, it
+/// is quitting): it holds the lock and nothing else.
+fn ending_first(dir: &std::path::Path) -> std::fs::File {
+    let lock = std::fs::File::create(dir.join("instance.lock")).unwrap();
+    lock.try_lock().unwrap();
+    lock
+}
+
 const LINK: &str = "yapp://invite/chat.example.org/yapp_i_abc";
 
 fn links(list: &[&str]) -> Vec<String> {
@@ -17,7 +25,7 @@ fn links(list: &[&str]) -> Vec<String> {
 async fn first(dir: &std::path::Path) -> Primary {
     match start(dir, &[]).await.unwrap() {
         Start::First(p) => p,
-        Start::HandedOver => panic!("nothing was running"),
+        other => panic!("nothing was running, yet {other:?}"),
     }
 }
 
@@ -58,6 +66,53 @@ async fn once_the_first_has_ended_the_next_start_runs() {
     drop(first(dir.path()).await);
     // What the first left behind (its socket, its pipe's name) doesn't stop this one.
     let mut primary = first(dir.path()).await;
+    let got = tokio::spawn(async move { next(&mut primary).await });
+    assert!(matches!(
+        start(dir.path(), &links(&[LINK])).await.unwrap(),
+        Start::HandedOver
+    ));
+    assert_eq!(got.await.unwrap(), links(&[LINK]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_while_the_first_is_ending_takes_over_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = ending_first(dir.path());
+    let later = tokio::spawn({
+        let dir = dir.path().to_owned();
+        async move { start(&dir, &links(&[LINK])).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(lock);
+    let mut primary = match later.await.unwrap().unwrap() {
+        Start::First(p) => p,
+        other => panic!("the lock was free: {other:?}"),
+    };
+    // And it is the first now: the next start hands over to it.
+    let got = tokio::spawn(async move { next(&mut primary).await });
+    assert!(matches!(
+        start(dir.path(), &links(&[LINK])).await.unwrap(),
+        Start::HandedOver
+    ));
+    assert_eq!(got.await.unwrap(), links(&[LINK]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_cant_reach_the_first_runs_alone_and_takes_the_lock_when_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = ending_first(dir.path());
+    let waiting = match start(dir.path(), &links(&[LINK])).await.unwrap() {
+        Start::Alone(w) => w,
+        other => panic!("nothing took the links: {other:?}"),
+    };
+    let claimed = tokio::spawn(waiting.claim());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!claimed.is_finished(), "the lock is still held");
+    drop(lock);
+    let mut primary = timeout(Duration::from_secs(10), claimed)
+        .await
+        .expect("the lock, once free")
+        .unwrap();
     let got = tokio::spawn(async move { next(&mut primary).await });
     assert!(matches!(
         start(dir.path(), &links(&[LINK])).await.unwrap(),

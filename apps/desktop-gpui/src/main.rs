@@ -131,6 +131,8 @@ mod workspace_apps;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
 
+use yapp_single_instance::Start;
+
 use crate::app_links::Arrival;
 use crate::root::Root;
 use crate::shell::{
@@ -180,9 +182,13 @@ fn main() {
     for invite in app_links::from_args(std::env::args()) {
         let _ = links.send(Arrival::Invite(invite));
     }
-    if let Some(mut primary) = primary {
+    if let Some(taking) = primary {
         let links = links.clone();
         rt.spawn(async move {
+            let mut primary = match taking {
+                Taking::Now(primary) => primary,
+                Taking::Later(waiting) => waiting.claim().await,
+            };
             loop {
                 let handed = primary.next().await;
                 let arrivals = std::iter::once(Arrival::Show)
@@ -239,13 +245,12 @@ fn main() {
 /// the running app itself, so there each start stays as it was.
 const HANDS_OVER: bool = cfg!(not(target_os = "macos"));
 
-/// The first start with this data folder runs the app and takes later starts' links;
-/// a later one hands its links (if any) to it and ends here. If neither works, this
-/// start runs on its own, as it did before (a warning says why).
-fn single_instance(
-    rt: &tokio::runtime::Runtime,
-    source: &bridge::Source,
-) -> Option<yapp_single_instance::Primary> {
+/// The first start for this server's folder runs the app and takes later starts'
+/// links; a later one hands its links (if any) to it and ends here. If the running one
+/// takes nothing within a few seconds, this start runs too and takes over the folder
+/// once it's free; if the folder can't be locked at all, it runs on its own as before
+/// (a warning says why).
+fn single_instance(rt: &tokio::runtime::Runtime, source: &bridge::Source) -> Option<Taking> {
     let bridge::Source::Live { config } = source else {
         // A fixture (benchmarks) has no data folder to share.
         return None;
@@ -254,14 +259,23 @@ fn single_instance(
         return None;
     }
     let handed = app_links::to_hand_over(std::env::args());
-    match rt.block_on(yapp_single_instance::start(&config.data_dir, &handed)) {
-        Ok(yapp_single_instance::Start::First(primary)) => Some(primary),
-        Ok(yapp_single_instance::Start::HandedOver) => std::process::exit(0),
+    let folder = bridge::instance_folder(config);
+    match rt.block_on(yapp_single_instance::start(&folder, &handed)) {
+        Ok(Start::First(primary)) => Some(Taking::Now(primary)),
+        Ok(Start::HandedOver) => std::process::exit(0),
+        Ok(Start::Alone(waiting)) => Some(Taking::Later(waiting)),
         Err(e) => {
             log::warn!("no hand-over between starts of the app: {e}");
             None
         }
     }
+}
+
+/// How this start takes later starts' links: now, or once the copy that didn't answer
+/// has let go of the folder.
+enum Taking {
+    Now(yapp_single_instance::Primary),
+    Later(yapp_single_instance::Waiting),
 }
 
 fn bind_keys(cx: &mut App) {

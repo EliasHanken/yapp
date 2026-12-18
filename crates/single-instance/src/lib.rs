@@ -18,17 +18,24 @@
 //!   a pipe on another computer).
 //!
 //! What's handed over is text, never trusted: lines, then an empty line to end, at most
-//! [`MAX_LINKS`] of at most [`MAX_LINK`] bytes each, read within a second, one start at a time. The app
-//! parses each line as a link and drops anything else.
+//! [`MAX_LINKS`] of at most [`MAX_LINK`] bytes each, read within a second, at most
+//! four starts at a time. The app parses each line as a link and drops anything else.
+//!
+//! A first start that is ending (holding the lock, no longer listening) is waited out:
+//! the later start tries the lock again for a few seconds. Only after that does it run
+//! alone, and it takes the lock as soon as it is free.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{
     AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _,
 };
+use tokio::sync::{Semaphore, mpsc};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 #[cfg(any(windows, test))]
@@ -56,6 +63,10 @@ const LOCK: &str = "instance.lock";
 /// to listen (or ending, leaving the lock to this one).
 const WAIT: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_millis(50);
+/// How often a start running alone tries the lock again.
+const CLAIM_EVERY: Duration = Duration::from_secs(1);
+/// The most later starts read at once.
+const AT_ONCE: usize = 4;
 /// How long the first start waits for a later one to say its part.
 const READ: Duration = Duration::from_secs(1);
 /// How long a later start waits for the first to take its links: longer than [`READ`],
@@ -71,64 +82,139 @@ pub enum Start {
     First(Primary),
     /// Another start runs the app and has its links: this one ends.
     HandedOver,
+    /// Another start holds the folder but took nothing within a few seconds (say, it
+    /// hangs). Last resort: this one runs too, and takes the lock when it's free
+    /// ([`Waiting::claim`]).
+    Alone(Waiting),
 }
 
 /// The start that runs the app: it holds the folder's lock until dropped (or the process
 /// ends) and takes hand-overs from later starts.
 #[derive(Debug)]
 pub struct Primary {
-    listener: channel::Listener,
+    handovers: mpsc::Receiver<Vec<String>>,
+    /// Takes connections, each read in its own task; stopped with this.
+    serving: Option<JoinHandle<()>>,
     _lock: File,
 }
 
 impl Primary {
+    /// Listens in `dir`, whose lock this start has. Without a channel (say, a socket
+    /// path too long for the system) it still holds the lock; later starts then run
+    /// alone after a few seconds.
+    fn new(dir: &Path, lock: File) -> Primary {
+        let (tx, handovers) = mpsc::channel(MAX_LINKS);
+        let serving = match channel::Listener::bind(dir) {
+            Ok(listener) => Some(tokio::spawn(serve(listener, tx))),
+            Err(e) => {
+                tracing::warn!("later starts can't hand over: {e}");
+                None
+            }
+        };
+        Primary {
+            handovers,
+            serving,
+            _lock: lock,
+        }
+    }
+
     /// The next hand-over: the links a later start brought, unchecked (none: it only
     /// asks for the window). A connection that fails, or isn't this user's, is skipped.
     pub async fn next(&mut self) -> Vec<String> {
-        loop {
-            let mut stream = match self.listener.accept().await {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!("a later start couldn't connect: {e}");
-                    sleep(RETRY).await;
-                    continue;
-                }
-            };
-            match receive(&mut stream).await {
-                Ok(links) => return links,
-                Err(e) => tracing::warn!("a hand-over failed: {e}"),
-            }
+        match self.handovers.recv().await {
+            Some(links) => links,
+            None => std::future::pending().await,
         }
     }
 }
 
-/// Claims `dir` for this process, or hands `links` to the process that has it.
+impl Drop for Primary {
+    fn drop(&mut self) {
+        if let Some(serving) = &self.serving {
+            serving.abort();
+        }
+    }
+}
+
+/// A start running alone, waiting for the folder's lock.
+#[derive(Debug)]
+pub struct Waiting {
+    dir: PathBuf,
+}
+
+impl Waiting {
+    /// Waits for the folder's lock, then is the first: later starts hand over to it.
+    pub async fn claim(self) -> Primary {
+        loop {
+            match try_lock(&self.dir) {
+                Ok(Some(lock)) => return Primary::new(&self.dir, lock),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("the data folder's lock: {e}"),
+            }
+            sleep(CLAIM_EVERY).await;
+        }
+    }
+}
+
+/// Claims `dir` for this process, or hands `links` to the process that has it. Until a
+/// few seconds have passed, a failed hand-over (the first may be ending) means trying
+/// the lock again; after that this start runs alone ([`Start::Alone`]).
 ///
-/// An error means neither happened: the folder can't be locked or listened in, or the
-/// first start didn't take the links within a few seconds.
+/// An error means the folder can't be made or locked at all.
 pub async fn start(dir: &Path, links: &[String]) -> io::Result<Start> {
     std::fs::create_dir_all(dir)?;
     let give_up = Instant::now() + WAIT;
     loop {
         if let Some(lock) = try_lock(dir)? {
-            let listener = channel::Listener::bind(dir)?;
-            return Ok(Start::First(Primary {
-                listener,
-                _lock: lock,
-            }));
+            return Ok(Start::First(Primary::new(dir, lock)));
         }
-        match channel::connect(dir).await {
-            Ok(mut stream) => {
-                // Not retried from here on: the first may already have the links.
-                send(&mut stream, links).await?;
-                return Ok(Start::HandedOver);
-            }
+        match hand_over(dir, links).await {
+            Ok(()) => return Ok(Start::HandedOver),
             Err(e) if Instant::now() < give_up => {
-                tracing::debug!("the running app isn't listening yet: {e}");
+                tracing::debug!("no hand-over yet: {e}");
                 sleep(RETRY).await;
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                tracing::warn!("the running app took nothing ({e}); this one runs alone");
+                return Ok(Start::Alone(Waiting {
+                    dir: dir.to_owned(),
+                }));
+            }
         }
+    }
+}
+
+async fn hand_over(dir: &Path, links: &[String]) -> io::Result<()> {
+    let mut stream = channel::connect(dir).await?;
+    send(&mut stream, links).await
+}
+
+/// Takes connections, at most [`AT_ONCE`] being read at a time, each in its own task so
+/// one that says nothing holds up no other.
+async fn serve(mut listener: channel::Listener, handovers: mpsc::Sender<Vec<String>>) {
+    let at_once = Arc::new(Semaphore::new(AT_ONCE));
+    loop {
+        let Ok(slot) = at_once.clone().acquire_owned().await else {
+            return;
+        };
+        let mut stream = match listener.accept().await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("a later start couldn't connect: {e}");
+                sleep(RETRY).await;
+                continue;
+            }
+        };
+        let handovers = handovers.clone();
+        tokio::spawn(async move {
+            let _slot = slot;
+            match receive(&mut stream).await {
+                Ok(links) => {
+                    let _ = handovers.send(links).await;
+                }
+                Err(e) => tracing::warn!("a hand-over failed: {e}"),
+            }
+        });
     }
 }
 
@@ -219,23 +305,29 @@ mod tests {
     async fn first(dir: &Path) -> Primary {
         match start(dir, &[]).await.unwrap() {
             Start::First(p) => p,
-            Start::HandedOver => panic!("nothing was running"),
+            other => panic!("nothing was running, yet {other:?}"),
         }
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_start_that_says_nothing_doesnt_hold_up_the_next() {
+    async fn starts_that_say_nothing_dont_hold_up_the_next() {
         let dir = tempfile::tempdir().unwrap();
         let mut primary = first(dir.path()).await;
         let got = tokio::spawn(async move { primary.next().await });
-        let _silent = channel::connect(dir.path()).await.unwrap();
+        let mut silent = Vec::new();
+        for _ in 0..AT_ONCE - 1 {
+            silent.push(channel::connect(dir.path()).await.unwrap());
+        }
         let link = "yapp://invite/chat.example.org/yapp_i_abc".to_string();
+        let began = Instant::now();
         assert!(matches!(
             start(dir.path(), std::slice::from_ref(&link))
                 .await
                 .unwrap(),
             Start::HandedOver
         ));
+        // Read one after another, it would wait out a silent one: a whole `READ`.
+        assert!(began.elapsed() < READ * 3 / 4, "{:?}", began.elapsed());
         assert_eq!(got.await.unwrap(), vec![link]);
     }
 

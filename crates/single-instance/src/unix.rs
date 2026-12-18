@@ -35,7 +35,7 @@ impl Listener {
     }
 
     /// The next connection from this user; anyone else's is closed unread.
-    pub(crate) async fn accept(&self) -> io::Result<UnixStream> {
+    pub(crate) async fn accept(&mut self) -> io::Result<UnixStream> {
         loop {
             let (stream, _) = self.listener.accept().await?;
             match stream.peer_cred() {

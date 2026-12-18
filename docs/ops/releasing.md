@@ -226,6 +226,8 @@ something new:
      accepted by its version, that `{autopf}` lands in `%LocalAppData%\Programs\YAPP`,
      and that a link reaches the app as its argument, both when YAPP is closed and,
      handed over through the pipe, when it runs (no second window; the running one
-     comes forward with the invite card);
+     comes forward, restored if minimized, with the invite card);
    - Linux: that a desktop that integrates the AppImage picks up `MimeType`, and the
-     same two cases through the socket in the data folder.
+     same two cases through the socket in the server's folder. On X11 the window
+     comes forward; on Wayland it may only ask for attention (GPUI can't use an
+     activation token from a later start), which is expected.
