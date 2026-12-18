@@ -381,15 +381,18 @@ pub fn finish_previous(sys: &dyn System, install: &Install) {
 /// The real disk and tools. Run only by the app itself, on its own install.
 #[derive(Debug, Default)]
 pub struct RealSystem {
+    /// Unix only: Windows won't remove a running exe, so it needs no record of it
+    /// (`is_running`).
+    #[cfg(unix)]
     running: Option<Running>,
 }
 
-/// The running app's executable as it was at start: where it sits in the app, and
-/// (Unix) which file it is, so it's recognised after a swap moves it.
+/// The running app's executable as it was at start: where it sits in the app, and which
+/// file it is, so it's recognised after a swap moves it.
+#[cfg(unix)]
 #[derive(Debug)]
 struct Running {
     within_app: PathBuf,
-    #[cfg(unix)]
     file: (u64, u64),
 }
 
@@ -404,31 +407,29 @@ impl RealSystem {
 
     /// As if the running app's executable were `exe`, inside `install`'s app (or the app
     /// itself, for an exe or an AppImage).
+    #[cfg(unix)]
     pub fn started_from(install: &Install, exe: &Path) -> RealSystem {
+        use std::os::unix::fs::MetadataExt as _;
         let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
         let (exe, app) = (canonical(exe), canonical(&install.app));
         let Ok(within_app) = exe.strip_prefix(&app).map(Path::to_owned) else {
             return RealSystem::default();
         };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt as _;
-            let Ok(meta) = std::fs::metadata(&exe) else {
-                return RealSystem::default();
-            };
-            RealSystem {
-                running: Some(Running {
-                    within_app,
-                    file: (meta.dev(), meta.ino()),
-                }),
-            }
+        let Ok(meta) = std::fs::metadata(&exe) else {
+            return RealSystem::default();
+        };
+        RealSystem {
+            running: Some(Running {
+                within_app,
+                file: (meta.dev(), meta.ino()),
+            }),
         }
-        #[cfg(not(unix))]
-        {
-            RealSystem {
-                running: Some(Running { within_app }),
-            }
-        }
+    }
+
+    /// Windows keeps no record of the running exe (see `RealSystem`).
+    #[cfg(not(unix))]
+    pub fn started_from(_install: &Install, _exe: &Path) -> RealSystem {
+        RealSystem::default()
     }
 }
 
