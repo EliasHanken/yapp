@@ -69,15 +69,16 @@ real pace is known.
 | 2 | **Connect and the Developer page**: incoming webhooks, the Developer page and bot templates (M3+), then a read-only YAPP MCP server | Custom bots already work (M3's SDKs and CLI); this makes them easy for anyone. Reuses M3's scopes and audit log | M + M + M |
 | 3 | **App panels**: a bot owns a live page in a channel (see Build anything inside YAPP) | Dashboards for a home, a server, a game: the declarative widgets we have, grown into a page. Small, and safe by design | M |
 | 4 | **M4 slice 1–2**: events with voice Join, then an iCal feed | Communities run on events; Join opens the voice room at the start time | M + S |
-| 5 | **YAPP Play, brought forward** (from M6): the sandboxed runtime, a first game, a Rust SDK | The founder's call (2026-12-18): people coding games and apps for YAPP is the fun that makes it ours. Proposed; see below | L |
+| 5 | **YAPP Play, brought forward** (from M6): the sandboxed runtime, a first game, a Rust SDK | The founder's call (2026-12-18): people coding games and apps for YAPP is the fun that makes it ours. See Build anything inside YAPP | L |
 | 6 | **The Activity inbox** and **voice messages** | The two biggest "calm" and "fun" gaps left from the ideas list | M + M |
 | 7 | **Share, together** stages 1–2, and **send a file directly** | Both ride on WebRTC data channels | M + M + M |
 | 8 | **E2EE**: encrypted calls (LiveKit E2EE), then DMs on MLS | Its own threat-modelled milestone; no "encrypted" claim before an outside review | L |
 | 9 | **M5 Studio templates**, then **Mobile** | Welcome, event and leaderboard pages; phones after the desktop settles (founder 2026-12-17) | L + L |
 | 10 | M7 Library, M8 workflows, M9 optional AI, M10 | As before | L each |
 
-Items 3, 5 and 7 moved up on 2026-12-18 (proposed, waiting for the founder's yes); E2EE
-moved from 6th to 8th as a result.
+Items 3, 5 and 7 moved up on 2026-12-18, with the founder's yes; E2EE moved from 6th to
+8th as a result. The Play spec (sandbox, SDK, first game) is written during the beta so
+building can start right after it.
 
 ### Founder steps before the friends beta
 
@@ -123,6 +124,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 
 | Decision | Chosen | Why | Self-critique: what could be better or go wrong | Revisit when |
 |---|---|---|---|---|
+| Play before E2EE (founder 2026-12-18) | After the beta: Connect and the Developer page, app panels, events, then **Play** (WASM sandbox, Rust SDK, a first game), and E2EE after the inbox and Share, together | People building games and apps inside YAPP is what makes it ours and brings people back; app panels and Play share the developer story | Encrypted calls and DMs come later, which some privacy-minded beta users will ask for; Play is a big platform promise we can't easily break once others build on it, so its spec must be careful | If the soft launch's users ask for encryption more than for games, or the Play spec finds the sandbox too costly |
 | Two beta gates (2026-12-18) | A closed **friends beta** after slices 0–4 and 5a; the **community soft launch** after slices 5b–10 | Friends can test updates, invites and reports days earlier, and their findings shape 5b–9 before strangers arrive | Friends forgive what strangers won't, so the friends beta can make the app look readier than it is; moderation without slow mode or lockdown is fine among friends but not in public | When the friends beta has run a week, or before the first link to strangers |
 | Mobile timing | After the desktop app is finished and stable (after M5 at the earliest) | One front end to change while the design still moves; the founder's call | Beta users will want phone notifications, and some may drift away without them. A cheap bridge would be an email digest of mentions. client-core must stay portable or the phone gets expensive later | Beta feedback ranks "phone" as the top ask, or M5 is done |
 | Beta hosting | One **Hetzner Cloud** server (CX23: 2 vCPU, 4 GB, 20 TB traffic, about €6 a month; the ARM CAX11 if the CX23 is sold out), in the EU, run from the `hcloud` CLI. Postgres and LiveKit on the same box, nightly encrypted backups to separate storage, SSH only over Tailscale | Cheapest box with enough memory for the server, Postgres and LiveKit; lots of included traffic for voice and screen share; a complete CLI; plain VMs with UDP, which LiveKit needs (app platforms like Fly.io handle UDP media awkwardly) | One box is one point of failure. Screen share with many viewers will saturate 2 shared vCPUs. Hetzner raised prices in 2026 and its cheapest plans sell out. DigitalOcean (`doctl`) is the fallback, at roughly 2× the price for the same memory | Calls stutter, or more than about 30 people are active at once: move LiveKit to its own box |
@@ -190,7 +192,7 @@ meet it. Three layers, cheapest first:
 |---|---|---|---|
 | **Bots** | Commands, buttons, forms, replies, scheduled posts | The developer's server talks to ours over the bot gateway (M3) | **Done**: Rust and TypeScript SDKs, `yapp app` CLI, the demo bot. The Developer page and templates make it easy (M3+) |
 | **App panels** | A live page in a channel: charts, lists, statuses, buttons, forms, images. A home dashboard, a CI monitor, a game server's player list | The bot sends a declarative layout and updates it; the app draws it with our own components. No code from the developer runs on your computer | Next after Connect: M3's widgets grown into a page |
-| **Play** | Games and interactive apps with their own drawing: a party game in voice, a board game, a 2D world; 3D later | Compiled to WebAssembly (Rust first, through Bevy or macroquad; other languages that target WASM later), run by Wasmtime in a separate process with CPU, memory and GPU limits. It reaches only the hosts it declares (its own backend), through us; never the disk, the mic, the clipboard or your session. A crash or a runaway game never touches chat or voice | AGENT.md's M6, proposed to come sooner |
+| **Play** | Games and interactive apps with their own drawing: a party game in voice, a board game, a 2D world; 3D later | Compiled to WebAssembly (Rust first, through Bevy or macroquad; other languages that target WASM later), run by Wasmtime in a separate process with CPU, memory and GPU limits. It reaches only the hosts it declares (its own backend), through us; never the disk, the mic, the clipboard or your session. A crash or a runaway game never touches chat or voice | AGENT.md's M6, brought forward to 5th after the beta (founder 2026-12-18) |
 
 A big game (a full Minecraft-like) would also work as its own app, outside YAPP: **Play
 together** gives it "Sign in with YAPP", invites from a voice room and presence ("Bob is
