@@ -63,3 +63,34 @@ async fn forwarding_where_you_cant_post_says_so(pool: PgPool) {
     let refused = bob.forward(ch, sent().unwrap(), env.s.a_private).await;
     assert!(matches!(refused, Err(ClientError::NotFound)), "{refused:?}");
 }
+
+/// A forwarded copy repeats someone else's words: an `@name` in them was meant for the
+/// original's readers, so the copy pings no one again (it's still unread).
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_forwarded_mention_is_no_new_mention(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    let key = alice.send_message(ch, "@bob can you look?").await.unwrap();
+    let sent = || alice.sent_message(key).unwrap().and_then(|m| m.id);
+    assert!(eventually(T, || async { sent().is_some() }).await);
+    let mentioned = || bob.mentions(10).map(|m| m.len()).unwrap_or_default();
+    assert!(eventually(T, || async { mentioned() == 1 }).await);
+
+    // Forwarded where Bob reads it: one more unread, no more mentions.
+    alice.forward(ch, sent().unwrap(), ch).await.unwrap();
+    let badge = || {
+        let held = (bob.workspaces().ok()?.into_iter())
+            .flat_map(|w| w.channels)
+            .find(|c| c.id == ch)?;
+        Some((held.unread, held.mentions))
+    };
+    assert!(
+        eventually(T, || async { badge() == Some((2, 1)) }).await,
+        "{:?}",
+        badge()
+    );
+    assert_eq!(mentioned(), 1, "only the original");
+}

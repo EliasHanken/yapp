@@ -138,7 +138,8 @@ fn read_position(conn: &Connection, channel: &[u8], me: &[u8], mark: i64) -> Res
 
 /// Unread messages in a channel that mention `username` (`me`'s): others' messages after
 /// the read position, among the last [`UNREAD_COUNT_CAP`] unread ones the cache holds.
-/// One sent silently (#165) isn't counted: it's unread, but no badge.
+/// One sent silently (#165) isn't counted, nor a forwarded copy (its `@name`s were for
+/// the original's readers): unread, but no badge.
 pub(super) fn unread_mentions(
     conn: &Connection,
     channel: &[u8],
@@ -150,7 +151,7 @@ pub(super) fn unread_mentions(
     let needle = format!("@{}", username.to_lowercase());
     let mut stmt = conn.prepare_cached(
         "SELECT body FROM messages WHERE channel_id = ?1 AND seq > ?2 AND NOT deleted
-         AND NOT silent AND author_id <> ?3 AND instr(lower(body), ?4) > 0
+         AND NOT silent AND forwarded IS NULL AND author_id <> ?3 AND instr(lower(body), ?4) > 0
          ORDER BY seq DESC LIMIT ?5",
     )?;
     let bodies = stmt.query_map(params![channel, read, me, needle, UNREAD_COUNT_CAP], |r| {

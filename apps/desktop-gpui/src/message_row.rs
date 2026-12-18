@@ -87,8 +87,7 @@ impl Shell {
             new_line,
         );
         let highlighted = self.highlighted == Some(row.local_id);
-        let mentions_me =
-            row.author.id != me && yapp_domain::mentions(&row.body, self.client.username());
+        let mentions_me = row.author.id != me && row.mentions(self.client.username());
         let time = time_label(row.created_at_ms, &self.tz);
         let name: SharedString = if row.author.display_name.is_empty() {
             row.author.username.clone().into()

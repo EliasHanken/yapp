@@ -85,6 +85,15 @@ pub struct MessageView {
     pub forwarded: Option<yapp_protocol::forward::ForwardedDto>,
 }
 
+impl MessageView {
+    /// Whether it mentions `username`. A forwarded copy mentions no one: its `@name`s
+    /// were written for the original's readers, and the copy mustn't ping them again
+    /// under the forwarder's name.
+    pub fn mentions(&self, username: &str) -> bool {
+        self.forwarded.is_none() && yapp_domain::mentions(&self.body, username)
+    }
+}
+
 /// A thread under a message, as its summary line shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadSummary {

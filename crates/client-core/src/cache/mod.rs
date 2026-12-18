@@ -1813,7 +1813,7 @@ impl Cache {
     /// millisecond, by the server's id, which follows the order it took them in), at most
     /// `limit`,
     /// leaving out authors `skip` names: the text index finds `@username` anywhere, then
-    /// [`yapp_domain::mentions`] keeps only whole names.
+    /// [`MessageView::mentions`] keeps only whole names (and no forwarded copies).
     pub fn mentions(
         &self,
         me: UserId,
@@ -1887,9 +1887,7 @@ impl Cache {
                 for row in rows {
                     read += 1;
                     let mention = row?;
-                    if !skip(mention.message.author.id)
-                        && yapp_domain::mentions(&mention.message.body, username)
-                    {
+                    if !skip(mention.message.author.id) && mention.message.mentions(username) {
                         found.push(mention);
                         if found.len() == limit {
                             break;
