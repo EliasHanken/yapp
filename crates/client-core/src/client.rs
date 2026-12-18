@@ -533,6 +533,7 @@ impl ClientHandle {
         codes_unsaved: bool,
     ) -> Result<ClientHandle> {
         let landing = resp.landing_channel_id;
+        let deletion_cancelled = resp.deletion_cancelled;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -547,6 +548,10 @@ impl ClientHandle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             landing.map(|channel| crate::landing::Landing::new(channel, std::time::Instant::now()));
+        handle
+            .shared
+            .deletion_cancelled
+            .store(deletion_cancelled, std::sync::atomic::Ordering::Release);
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -691,6 +696,7 @@ impl ClientHandle {
             public_origin: Default::default(),
             server_version: Default::default(),
             landing: Default::default(),
+            deletion_cancelled: Default::default(),
             directory_stored: Default::default(),
             recovery_codes_unsaved: Default::default(),
             thread_catch_up: Default::default(),
@@ -1599,6 +1605,14 @@ impl ClientHandle {
         }
     }
 
+    /// Signing in just now cancelled this account's deletion, asked for less than 7
+    /// days ago: say so, once. Then `false`.
+    pub fn take_deletion_cancelled(&self) -> bool {
+        self.shared
+            .deletion_cancelled
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
     /// Whether you may make sign-up links in `workspace` now: you're its owner, and the
     /// server and an instance admin allow it there. Asked of the server each time.
     pub async fn may_make_sign_up_links(&self, workspace: WorkspaceId) -> Result<bool> {
@@ -1789,6 +1803,38 @@ impl ClientHandle {
         }
         saved.recovery_codes_unsaved = needed;
         storage.save(&saved)
+    }
+
+    /// Ask for this account to be deleted, with its `password` and its `username` typed
+    /// to confirm; `delete_messages` deletes every message it wrote too, afterwards.
+    /// Every session ends at once, this one too: call [`ClientHandle::logout`] next to
+    /// delete what this device holds. The account goes at the time returned, unless
+    /// someone signs in to it before then. Refused while it owns a workspace or apps,
+    /// or is the server's only admin ([`ClientError::Refused`], with why).
+    pub async fn delete_account(
+        &self,
+        password: &str,
+        username: &str,
+        delete_messages: bool,
+    ) -> Result<OffsetDateTime> {
+        let req = yapp_protocol::account::DeleteAccountRequest {
+            password: password.to_owned(),
+            username: username.trim().to_owned(),
+            delete_messages,
+        };
+        let resp = self
+            .shared
+            .api
+            .delete_account(&req)
+            .await
+            .map_err(|e| match e {
+                ApiError::Status {
+                    code: ErrorCode::WrongPassword,
+                    ..
+                } => ClientError::WrongPassword,
+                other => other.into(),
+            })?;
+        Ok(resp.delete_at)
     }
 
     pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {

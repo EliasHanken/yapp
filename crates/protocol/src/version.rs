@@ -78,6 +78,11 @@ pub const MUTE_TIMED: &str = "mute.timed.v1";
 /// An app offers Mark unread only on a server with it.
 pub const READ_UNREAD: &str = "read.unread.v1";
 
+/// Your account's end (beta slice 7, docs/plans/2026-12-18-beta-slice7.md):
+/// `POST /v1/account/delete`, and `deletion_cancelled` in `LoginResponse`. A server
+/// without it has no such endpoint, and an app without it isn't answered there.
+pub const ACCOUNT: &str = "account.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -97,6 +102,7 @@ pub const FEATURES: &[&str] = &[
     REMINDERS,
     MUTE_TIMED,
     READ_UNREAD,
+    ACCOUNT,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

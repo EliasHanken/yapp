@@ -167,7 +167,8 @@ pub async fn recover(
     const FIND: &str = "SELECT rc.id, u.id, u.username, u.display_name, u.avatar_id \
         FROM recovery_codes rc JOIN users u ON u.id = rc.user_id \
         WHERE rc.code_hash = $1 AND rc.used_at IS NULL AND rc.pending_until IS NULL \
-        AND lower(u.username) = lower($2) AND u.kind = 'person'";
+        AND lower(u.username) = lower($2) AND u.kind = 'person' \
+        AND u.deleted_at IS NULL";
     let found: Option<(Uuid, Uuid, String, String, Option<Uuid>)> = sqlx::query_as(FIND)
         .bind(&hash)
         .bind(username.trim())

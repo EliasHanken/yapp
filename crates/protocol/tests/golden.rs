@@ -97,6 +97,7 @@ fn golden_login() {
             user: user(),
             landing_channel_id: None,
             recovery_codes: None,
+            deletion_cancelled: false,
         },
     );
     check(
@@ -110,6 +111,7 @@ fn golden_login() {
                 batch: RecoveryBatchId::from_uuid(uid(9)),
                 recovery_codes: vec!["yapp_r_0000-0000-0000-0001".into()],
             }),
+            deletion_cancelled: false,
         },
     );
     check(
@@ -639,6 +641,7 @@ fn secrets_never_appear_in_debug_output() {
             batch: RecoveryBatchId::from_uuid(uid(9)),
             recovery_codes: vec!["yapp_r_LOGIN-SECRET".into()],
         }),
+        deletion_cancelled: false,
     };
     let recover = RecoverRequest {
         username: "alice".into(),
@@ -2292,6 +2295,39 @@ fn keep_the_peace_types() {
             timed_out_until: Some(since),
         },
     );
+#[test]
+fn account_deletion() {
+    use yapp_protocol::account::{DeleteAccountRequest, DeleteAccountResponse};
+    let req = DeleteAccountRequest {
+        password: "delete-pw-secret".into(),
+        username: "Alice".into(),
+        delete_messages: true,
+    };
+    check("delete_account_request", &req);
+    assert!(!format!("{req:?}").contains("delete-pw-secret"));
+    check(
+        "delete_account_response",
+        &DeleteAccountResponse {
+            delete_at: datetime!(2026-12-25 10:00:00 UTC),
+        },
+    );
+    check(
+        "login_response_deletion_cancelled",
+        &LoginResponse {
+            token: "yapp_s_example".into(),
+            expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            user: user(),
+            landing_channel_id: None,
+            recovery_codes: None,
+            deletion_cancelled: true,
+        },
+    );
+    // Off unless asked, and nothing it doesn't know.
+    let plain: DeleteAccountRequest =
+        serde_json::from_str(r#"{"password":"p","username":"alice"}"#).unwrap();
+    assert!(!plain.delete_messages);
+    let extra = r#"{"password":"p","username":"alice","keep_files":true}"#;
+    assert!(serde_json::from_str::<DeleteAccountRequest>(extra).is_err());
 }
 
 /// The word filter and messages held for review (beta slice 5b): what owners and admins

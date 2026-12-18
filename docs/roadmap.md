@@ -44,7 +44,7 @@ The beta has **two gates**, so friends can test long before strangers arrive:
 | 🔨 | 5a | Report and review (moderator role, report queue, audit-log filters) | Server half built, PR today; the app half next |
 | ⬜ | 5b | Keep the peace: word filter, slow mode, time-outs, raid lockdown | After 5a |
 | ⬜ | 6 | Templates and the welcome/rules page | Not started |
-| ⬜ | 7 | Export and delete your account | Not started |
+| 🔨 | 7 | Export and delete your account | Design (#280); delete on the server and client-core in review; export and Settings › Account next |
 | ⬜ | 8 | Opt-in crash reports | Not started |
 | 🔨 | 9 | What's new, Undo Send, Remind me, Forward | Undo Send merged; Forward, Remind me and What's new in review, each its own PR |
 | ⬜ | 10 | Measure on the box, rehearse a restore, the founder's walk | After 1–9 |
@@ -201,6 +201,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Adding a filter entry is `POST` (5b) | `POST /v1/workspaces/{id}/word-filter` returns the entry (`201`); the spec drew `PUT` | It creates a new entry with a server id | None | Never |
 | Keeping the peace in the app (5b) | The word filter, held messages, time-outs and Lock down live in the Members panel beside emoji and reports; Time out… opens a small form at its top; the lockdown suggestion is a banner under the header (Lock down, Dismiss), not a toast; a moderator opens Edit channel with only the slow-mode picker | The panel is where the workspace's settings already are; toasts here only offer Undo; moderators may set slow mode but not rename | The Members panel grows long for an owner; the spec put the filter under workspace settings | Workspace settings get their own page |
 | A timed-out person's reactions and votes (5b) | Not disabled ahead: the server refuses them and the app says so | One check in the server; the buttons stay simple | A click that's sure to fail | Friends try it and find it confusing |
+| Deleting an account | Password and username typed; every session ends at once; 7 days' wait that any sign-in cancels; then the row stays as an emptied tombstone ("Deleted account", `deleted-` and 24 hex digits) and messages stay unless "delete my messages" was ticked; the old username is held 90 days; owners, app developers and the only admin are refused until they hand over (docs/plans/2026-12-18-beta-slice7.md) | A tombstone keeps every conversation readable and every foreign key whole, with no cascade through messages others replied to. Ending every session at once means a stolen session can't keep using an account its owner is leaving, and the wait undoes a mistake or an attacker's request. Refusing owners avoids orphaned workspaces without inventing a hand-over rule now | Someone at an unlocked computer who knows the password can still ask. Nothing tells the person by email during the wait (there is no email). There's no hand-over of a workspace yet, so an owner can only delete it to leave | People ask to hand over a workspace, or for an email when deletion is asked |
 
 ## Ideas to build, borrowed from the best apps (founder 2026-12-17: "we should have all these")
 

@@ -48,6 +48,10 @@ pub struct LoginResponse {
     /// Made only for apps with `onboarding.v1`, which show them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_codes: Option<RecoveryCodesResponse>,
+    /// Signing in cancelled the account's deletion, asked for less than 7 days ago
+    /// (beta slice 7). Only to apps with `account.v1`, which say so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deletion_cancelled: bool,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -58,6 +62,7 @@ impl std::fmt::Debug for LoginResponse {
             .field("user", &self.user)
             .field("landing_channel_id", &self.landing_channel_id)
             .field("recovery_codes", &Redacted)
+            .field("deletion_cancelled", &self.deletion_cancelled)
             .finish()
     }
 }

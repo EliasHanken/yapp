@@ -8,7 +8,7 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    FEATURES_HEADER, FORUM, MODERATION, ONBOARDING, THREADS, header_names,
+    ACCOUNT, FEATURES_HEADER, FORUM, MODERATION, ONBOARDING, THREADS, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -22,6 +22,9 @@ pub struct ClientFeatures {
     pub forum: bool,
     /// `moderation.v1`: it is told of slow mode, lockdowns and time-outs (beta slice 5b).
     pub moderation: bool,
+    /// `account.v1`: it may ask for its account to be deleted, and is told when signing
+    /// in cancelled that.
+    pub account: bool,
 }
 
 impl ClientFeatures {
@@ -38,6 +41,7 @@ impl ClientFeatures {
             onboarding: named(ONBOARDING),
             forum: named(FORUM),
             moderation: named(MODERATION),
+            account: named(ACCOUNT),
         }
     }
 }

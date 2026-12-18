@@ -16,6 +16,7 @@ use yapp_domain::{
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, ProfileImageId,
     ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
 };
+use yapp_protocol::account::{DeleteAccountRequest, DeleteAccountResponse};
 use yapp_protocol::forum::{CreatePostRequest, ForumPageResponse, ForumSort, MAX_FORUM_PAGE};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
@@ -37,6 +38,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::StartShareRequest;
 
+use crate::account;
 use crate::invites::{self, Registration};
 
 use crate::app::AppState;
@@ -98,6 +100,7 @@ fn parse_channel(id: &str) -> Result<ChannelId, AppError> {
 pub async fn login(
     State(state): State<AppState>,
     client: Client,
+    features: ClientFeatures,
     headers: HeaderMap,
     body: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
@@ -142,12 +145,14 @@ pub async fn login(
             }
             Err(e) => return Err(e),
         };
+    let cancelled = account::deletion::cancel_on_sign_in(&state.pool, user.id).await?;
     Ok(Json(LoginResponse {
         token,
         expires_at: session.expires_at,
         user,
         landing_channel_id: None,
         recovery_codes: None,
+        deletion_cancelled: cancelled && features.account,
     }))
 }
 
@@ -183,6 +188,40 @@ pub async fn revoke_session(
 /// authenticated and a stolen session must not become an unlimited password oracle.
 fn password_change_key(session: &AuthedSession) -> String {
     format!("password:{}", session.user.id)
+}
+
+/// Ask for this account to be deleted (beta slice 7): every session ends, this one too,
+/// and the account goes after the grace period unless its owner signs in again.
+pub async fn delete_account(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    body: Result<Json<DeleteAccountRequest>, JsonRejection>,
+) -> Result<Json<DeleteAccountResponse>, AppError> {
+    if !features.account {
+        return Err(AppError::UnknownEndpoint);
+    }
+    let Json(req) = body.map_err(json_error)?;
+    // Guessing the password here is limited like changing it, on the same key.
+    state
+        .login_limiter
+        .check(&password_change_key(&session))
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
+    let (delete_at, ended) = account::deletion::request(
+        &state.pool,
+        session.user.id,
+        &req.password,
+        &req.username,
+        req.delete_messages,
+    )
+    .await?;
+    for id in ended {
+        state.hub.revoke_session(SessionId::from_uuid(id));
+    }
+    Ok(Json(DeleteAccountResponse { delete_at }))
 }
 
 pub async fn change_password(
@@ -466,6 +505,7 @@ pub async fn register(
         user: registered.user,
         landing_channel_id: registered.landing.filter(|_| features.onboarding),
         recovery_codes: registered.recovery_codes.map(codes_response),
+        deletion_cancelled: false,
     }))
 }
 
@@ -473,6 +513,7 @@ pub async fn register(
 pub async fn recover(
     State(state): State<AppState>,
     client: Client,
+    features: ClientFeatures,
     headers: HeaderMap,
     body: Result<Json<RecoverRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
@@ -522,12 +563,14 @@ pub async fn recover(
     state
         .login_backoff
         .succeeded(auth::LoginSubject::Account(recovered.user.id));
+    let cancelled = account::deletion::cancel_on_sign_in(&state.pool, recovered.user.id).await?;
     Ok(Json(LoginResponse {
         token: recovered.token,
         expires_at: recovered.session.expires_at,
         user: recovered.user,
         landing_channel_id: None,
         recovery_codes: None,
+        deletion_cancelled: cancelled && features.account,
     }))
 }
 

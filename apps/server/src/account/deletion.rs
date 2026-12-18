@@ -1,0 +1,420 @@
+//! Deleting your account. Asking needs your password and your username typed, and ends
+//! every session at once. The account then waits [`GRACE_DAYS`]; signing in before then
+//! cancels it ([`cancel_on_sign_in`]). After that a background job empties it in one
+//! transaction: the `users` row stays as a tombstone named "Deleted account", so the
+//! messages, reactions and audit rows that point at it still read sensibly, but
+//! everything personal goes, it leaves every workspace, and its username is held for
+//! [`HOLD_USERNAME_DAYS`] so nobody can pose as the person who left. With "delete my
+//! messages", the job then deletes their messages, [`MESSAGES_PER_ROUND`] at a time, the
+//! normal way (others see tombstones), and forgets the deletion when none are left.
+
+use std::time::Duration;
+
+use anyhow::Context as _;
+use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
+use yapp_protocol::gateway::ServerFrame;
+
+use crate::app::AppState;
+use crate::auth;
+use crate::error::AppError;
+use crate::messaging;
+use crate::profiles::user_dto;
+
+/// Days between asking and the account being emptied.
+pub const GRACE_DAYS: i32 = 7;
+
+/// Days a deleted account's username can't be taken by anyone else.
+pub const HOLD_USERNAME_DAYS: i32 = 90;
+
+/// What a deleted account is called wherever it still shows.
+pub const DELETED_NAME: &str = "Deleted account";
+
+/// How often waiting deletions are looked for, by default.
+pub const EVERY: Duration = Duration::from_secs(60);
+
+/// A deleted account's messages deleted per round, when it asked for that.
+const MESSAGES_PER_ROUND: i64 = 500;
+
+/// Accounts emptied per round; the rest wait for the next.
+const ACCOUNTS_PER_ROUND: i64 = 20;
+
+/// Why `user` can't ask for deletion yet, in words for them; `None` if they can. Checked
+/// in `tx`, which holds the instance admins' rows so two admins can't both leave.
+async fn blocked(tx: &mut PgConnection, user: UserId) -> Result<Option<&'static str>, AppError> {
+    let owns: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM memberships WHERE user_id = $1 AND role = 'owner')",
+    )
+    .bind(user.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
+    if owns {
+        return Ok(Some(
+            "you own a workspace: delete it first, or ask to have it handed over",
+        ));
+    }
+    let develops: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM apps WHERE developer_id = $1)")
+            .bind(user.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+    if develops {
+        return Ok(Some("you registered apps: delete them first"));
+    }
+    let admins: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT u.id, d.user_id IS NOT NULL FROM users u \
+         LEFT JOIN account_deletions d ON d.user_id = u.id \
+         WHERE u.instance_admin AND u.deleted_at IS NULL ORDER BY u.id FOR UPDATE OF u",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let is_admin = admins.iter().any(|(id, _)| *id == user.as_uuid());
+    let others_staying = admins
+        .iter()
+        .any(|(id, leaving)| *id != user.as_uuid() && !leaving);
+    if is_admin && !others_staying {
+        return Ok(Some(
+            "you're this server's only admin: make someone else an admin first",
+        ));
+    }
+    Ok(None)
+}
+
+/// `user` asks for their account to be deleted, with `password` and their username
+/// `typed`. Every one of their sessions ends (the ids returned, for the hub to close);
+/// the account is emptied at the time returned unless they sign in before then.
+pub async fn request(
+    pool: &PgPool,
+    user: UserId,
+    password: &str,
+    typed: &str,
+    delete_messages: bool,
+) -> Result<(OffsetDateTime, Vec<Uuid>), AppError> {
+    let mut tx = pool.begin().await?;
+    let (username, phc): (String, String) = sqlx::query_as(
+        "SELECT username, password_hash FROM users \
+         WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(user.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
+    let password = password.to_owned();
+    let ok = tokio::task::spawn_blocking(move || auth::verify_password(&password, &phc))
+        .await
+        .context("password verification task")?;
+    if !ok {
+        return Err(AppError::WrongPassword);
+    }
+    if !typed.trim().eq_ignore_ascii_case(&username) {
+        return Err(AppError::InvalidRequest(
+            "type your username to confirm".into(),
+        ));
+    }
+    if let Some(why) = blocked(&mut tx, user).await? {
+        return Err(AppError::InvalidRequest(why.into()));
+    }
+    // Asking again starts the wait again, with the latest choice about messages.
+    let delete_at: OffsetDateTime = sqlx::query_scalar(
+        "INSERT INTO account_deletions (user_id, delete_messages) VALUES ($1, $2) \
+         ON CONFLICT (user_id) DO UPDATE SET requested_at = now(), \
+             delete_messages = EXCLUDED.delete_messages \
+         RETURNING requested_at + make_interval(days => $3)",
+    )
+    .bind(user.as_uuid())
+    .bind(delete_messages)
+    .bind(GRACE_DAYS)
+    .fetch_one(&mut *tx)
+    .await?;
+    let ended: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE sessions SET revoked_at = now() \
+         WHERE user_id = $1 AND revoked_at IS NULL RETURNING id",
+    )
+    .bind(user.as_uuid())
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    tracing::info!(%user, delete_messages, "account deletion asked for");
+    Ok((delete_at, ended))
+}
+
+/// `user` just signed in: a deletion waiting out its grace period is cancelled. Says
+/// whether there was one.
+pub async fn cancel_on_sign_in(pool: &PgPool, user: UserId) -> Result<bool, AppError> {
+    let cancelled =
+        sqlx::query("DELETE FROM account_deletions WHERE user_id = $1 AND purged_at IS NULL")
+            .bind(user.as_uuid())
+            .execute(pool)
+            .await?
+            .rows_affected();
+    if cancelled > 0 {
+        tracing::info!(%user, "account deletion cancelled by signing in");
+    }
+    Ok(cancelled > 0)
+}
+
+/// May `username` (lower case) be taken by a new account: not held for a deleted one?
+pub(crate) async fn username_held(
+    conn: &mut PgConnection,
+    username: &str,
+) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM held_usernames \
+         WHERE username_lower = lower($1) AND held_until > now())",
+    )
+    .bind(username)
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
+/// Empty waiting accounts and delete departed authors' messages until shutdown.
+pub fn spawn_job(state: AppState) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(state.config.account_every);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                () = state.shutdown.cancelled() => return,
+            }
+            if let Err(e) = round(&state).await {
+                tracing::warn!(error = %e, "deleting accounts failed");
+            }
+        }
+    });
+}
+
+/// One round: every account due is emptied, then messages are deleted for those that
+/// asked.
+pub async fn round(state: &AppState) -> Result<(), AppError> {
+    let due: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM account_deletions WHERE purged_at IS NULL \
+         AND requested_at <= now() - make_interval(days => $1) \
+         ORDER BY requested_at LIMIT $2",
+    )
+    .bind(GRACE_DAYS)
+    .bind(ACCOUNTS_PER_ROUND)
+    .fetch_all(&state.pool)
+    .await?;
+    for user in due {
+        // One failing doesn't hold up the rest; it's tried again next round.
+        if let Err(e) = purge(state, UserId::from_uuid(user)).await {
+            tracing::warn!(error = %e, %user, "emptying a deleted account failed");
+        }
+    }
+    delete_messages(state).await
+}
+
+/// What was removed with an account, for after its transaction commits.
+struct Purged {
+    /// Who saw the account, told of its new name.
+    watchers: Vec<UserId>,
+    /// Stored bytes of its pictures, stickers and unsent uploads.
+    objects: Vec<Uuid>,
+}
+
+async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
+    let mut tx = state.pool.begin().await?;
+    // Still due, and not cancelled by a sign-in that holds the row.
+    let waiting: Option<bool> = sqlx::query_scalar(
+        "SELECT delete_messages FROM account_deletions WHERE user_id = $1 \
+         AND purged_at IS NULL AND requested_at <= now() - make_interval(days => $2) \
+         FOR UPDATE SKIP LOCKED",
+    )
+    .bind(user.as_uuid())
+    .bind(GRACE_DAYS)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(delete_messages) = waiting else {
+        return Ok(());
+    };
+    // Asking checked these; only an operator's change since can make them true.
+    if let Some(why) = blocked(&mut tx, user).await? {
+        sqlx::query("DELETE FROM account_deletions WHERE user_id = $1")
+            .bind(user.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        tracing::warn!(%user, why, "account deletion cancelled: no longer allowed");
+        return Ok(());
+    }
+    let purged = empty(&mut tx, user).await?;
+    if delete_messages {
+        sqlx::query("UPDATE account_deletions SET purged_at = now() WHERE user_id = $1")
+            .bind(user.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query("DELETE FROM account_deletions WHERE user_id = $1")
+            .bind(user.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+    }
+    let (username, display_name): (String, String) =
+        sqlx::query_as("SELECT username, display_name FROM users WHERE id = $1")
+            .bind(user.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    tracing::info!(%user, "account deleted");
+
+    for key in &purged.objects {
+        if let Err(e) = state.objects.delete(&key.to_string()).await {
+            tracing::warn!(error = %e, object = %key, "deleting a deleted account's file failed");
+        }
+    }
+    let frame = ServerFrame::UserUpdated {
+        user: user_dto(user.as_uuid(), username, display_name, None, false),
+    };
+    for watcher in &purged.watchers {
+        state.hub.send_to_user(*watcher, &frame);
+    }
+    // It left every workspace: anything still held for it (a voice seat) goes. Others
+    // only see a new name, so their connections stay.
+    state.access_changed(&[user]).await;
+    Ok(())
+}
+
+/// Everything personal of `user` goes, in `tx`; the row stays, renamed and emptied.
+async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> {
+    let watchers = crate::presence::watchers(&mut *tx, user).await?;
+    let id = user.as_uuid();
+    let username: String =
+        sqlx::query_scalar("SELECT lower(username) FROM users WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    sqlx::query(
+        "INSERT INTO held_usernames (username_lower, held_until) \
+         VALUES ($1, now() + make_interval(days => $2)) \
+         ON CONFLICT (username_lower) DO UPDATE SET held_until = EXCLUDED.held_until",
+    )
+    .bind(&username)
+    .bind(HOLD_USERNAME_DAYS)
+    .execute(&mut *tx)
+    .await?;
+
+    // Leave every workspace the usual way: its private channels too, and links made.
+    let workspaces: Vec<Uuid> =
+        sqlx::query_scalar("SELECT workspace_id FROM memberships WHERE user_id = $1")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+    for ws in workspaces {
+        crate::workspaces::remove_in(&mut *tx, user, WorkspaceId::from_uuid(ws), user).await?;
+    }
+
+    // Unset first: the users row points at its pictures.
+    sqlx::query(
+        "UPDATE users SET username = $2, display_name = $3, password_hash = '!', bio = '', \
+         avatar_id = NULL, banner_id = NULL, presence = 'invisible', instance_admin = false, \
+         deleted_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(tombstone_username(user))
+    .bind(DELETED_NAME)
+    .execute(&mut *tx)
+    .await?;
+    let mut objects: Vec<Uuid> =
+        sqlx::query_scalar("DELETE FROM profile_images WHERE user_id = $1 RETURNING id")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+    objects.extend(
+        sqlx::query_scalar::<_, Uuid>("DELETE FROM stickers WHERE owner_id = $1 RETURNING id")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?,
+    );
+    objects.extend(
+        sqlx::query_scalar::<_, Uuid>(
+            "DELETE FROM attachments WHERE uploader_id = $1 AND message_id IS NULL RETURNING id",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?,
+    );
+    for table in [
+        "DELETE FROM sessions WHERE user_id = $1",
+        "DELETE FROM recovery_codes WHERE user_id = $1",
+        "DELETE FROM read_states WHERE user_id = $1",
+        "DELETE FROM saved_messages WHERE user_id = $1",
+        "DELETE FROM scheduled_messages WHERE author_id = $1",
+        "DELETE FROM channel_mutes WHERE user_id = $1",
+        "DELETE FROM thread_follows WHERE user_id = $1",
+        "DELETE FROM app_interactions WHERE user_id = $1",
+        "DELETE FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1",
+    ] {
+        sqlx::query(table).bind(id).execute(&mut *tx).await?;
+    }
+    Ok(Purged { watchers, objects })
+}
+
+/// `deleted-` and the last 24 hex digits of the account's id: 32 characters, the most a
+/// username has, and unique in practice (the id's random part).
+fn tombstone_username(user: UserId) -> String {
+    let hex = user.as_uuid().simple().to_string();
+    format!("deleted-{}", &hex[hex.len() - 24..])
+}
+
+/// Delete a round of messages of accounts emptied with "delete my messages"; an account
+/// with none left is forgotten.
+async fn delete_messages(state: &AppState) -> Result<(), AppError> {
+    let mine: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT m.author_id, m.channel_id, m.id FROM account_deletions d \
+         JOIN messages m ON m.author_id = d.user_id \
+         WHERE d.purged_at IS NOT NULL AND m.deleted_at IS NULL AND m.call IS NULL \
+         ORDER BY m.id LIMIT $1",
+    )
+    .bind(MESSAGES_PER_ROUND)
+    .fetch_all(&state.pool)
+    .await?;
+    for (author, channel, message) in mine {
+        let (author, channel) = (UserId::from_uuid(author), ChannelId::from_uuid(channel));
+        // One failing doesn't hold up the rest; it's tried again next round.
+        match delete_one(state, author, channel, MessageId::from_uuid(message)).await {
+            Ok(deleted) => {
+                crate::chat::publish_delete(state, channel, deleted).await;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, %message, "deleting a deleted account's message failed");
+            }
+        }
+    }
+    let done: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM account_deletions d WHERE d.purged_at IS NOT NULL AND NOT EXISTS \
+         (SELECT 1 FROM messages m WHERE m.author_id = d.user_id \
+          AND m.deleted_at IS NULL AND m.call IS NULL) RETURNING user_id",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    for user in done {
+        tracing::info!(%user, "a deleted account's messages are all deleted");
+    }
+    Ok(())
+}
+
+async fn delete_one(
+    state: &AppState,
+    author: UserId,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<messaging::Deleted, AppError> {
+    let mut tx = state.pool.begin().await?;
+    let deleted = messaging::delete_departed_authors_in(&mut tx, author, channel, message).await?;
+    tx.commit().await?;
+    Ok(deleted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tombstone_username_fits_the_username_rules() {
+        let name = tombstone_username(UserId::new());
+        assert_eq!(name.len(), 32);
+        yapp_domain::Username::parse(&name).unwrap();
+    }
+}

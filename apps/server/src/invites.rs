@@ -415,6 +415,10 @@ pub async fn register(
     else {
         return Err(AppError::InvalidInvite);
     };
+    // A deleted account's username is held a while: nobody may pose as who left.
+    if crate::account::deletion::username_held(&mut tx, r.username.as_str()).await? {
+        return Err(AppError::UsernameTaken); // rolls back the invite use
+    }
     let id = UserId::new();
     let inserted = sqlx::query(
         "INSERT INTO users (id, username, display_name, password_hash) VALUES ($1, $2, $3, $4) \
