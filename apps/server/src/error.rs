@@ -79,9 +79,22 @@ pub enum AppError {
     /// Timed out in this workspace until then (beta slice 5b).
     #[error("you're timed out here until {0}")]
     TimedOut(time::OffsetDateTime),
+    /// The word filter refused it (beta slice 5b): the workspace's note, for the sender.
+    /// `400`, so older apps mark the message failed rather than send it again.
+    #[error("{0}")]
+    Filtered(String),
+    /// Not an error: the word filter held the message for review. Apps on
+    /// `moderation.v1` are answered `202` with it where posting is handled; anywhere it
+    /// reaches as an error it reads as [`AppError::Filtered`] with
+    /// [`HELD_FOR_OLDER_APPS`], so no app shows a held message as sent.
+    #[error("{HELD_FOR_OLDER_APPS}")]
+    Held(Box<yapp_protocol::peace::HeldDto>),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
+
+/// What an app without `moderation.v1` is told about its message held for review.
+pub const HELD_FOR_OLDER_APPS: &str = "Your message is waiting for a moderator";
 
 impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
@@ -121,6 +134,7 @@ impl AppError {
             AppError::PollLocked => ErrorCode::PollLocked,
             AppError::Conflict(_) => ErrorCode::Conflict,
             AppError::TimedOut(_) => ErrorCode::TimedOut,
+            AppError::Filtered(_) | AppError::Held(_) => ErrorCode::Filtered,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -135,7 +149,9 @@ impl AppError {
             AppError::WrongPassword | AppError::Forbidden | AppError::TimedOut(_) => {
                 StatusCode::FORBIDDEN
             }
-            AppError::InvalidInvite => StatusCode::BAD_REQUEST,
+            AppError::InvalidInvite | AppError::Filtered(_) | AppError::Held(_) => {
+                StatusCode::BAD_REQUEST
+            }
             AppError::InvalidRecovery => StatusCode::UNAUTHORIZED,
             AppError::SignUpOff => StatusCode::FORBIDDEN,
             AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,

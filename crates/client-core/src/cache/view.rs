@@ -41,8 +41,17 @@ macro_rules! select_rows {
 pub enum DeliveryState {
     Pending,
     Sent,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
+    /// The workspace's word filter held it for a moderator (beta slice 5b): no one sees
+    /// it until it's released, when it becomes `Sent`.
+    Held,
 }
+
+/// A failed send's reason that means held for a moderator, not failed (see
+/// [`super::Cache::mark_held`]).
+pub(crate) const HELD_REASON: &str = "Held for a moderator to review";
 
 /// A message row ready to render.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,8 +275,9 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         created_at_ms: r.get(7)?,
         state: match state.as_str() {
             "pending" => DeliveryState::Pending,
-            "failed" => DeliveryState::Failed {
-                reason: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+            "failed" => match r.get::<_, Option<String>>(9)?.unwrap_or_default() {
+                reason if reason == HELD_REASON => DeliveryState::Held,
+                reason => DeliveryState::Failed { reason },
             },
             _ => DeliveryState::Sent,
         },

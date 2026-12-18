@@ -195,6 +195,11 @@ pub enum ClientEvent {
     PeaceChanged {
         workspace_id: WorkspaceId,
     },
+    /// Messages held for review in the workspace changed (beta slice 5b): ask
+    /// [`ClientHandle::held`] again. Only to those who work on reports there.
+    HeldChanged {
+        workspace_id: WorkspaceId,
+    },
     /// Joins to the workspace are spiking: a lockdown may be wise. Only to those who
     /// may start one; only a suggestion.
     LockdownSuggested {

@@ -1711,12 +1711,20 @@ async fn gif_page(
 pub async fn post_message(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(id): Path<String>,
     body: Result<Json<PostMessageRequest>, JsonRejection>,
 ) -> Result<Response, AppError> {
     let channel = parse_channel(&id)?;
     let Json(req) = body.map_err(json_error)?;
-    post(&state, &session, channel, req).await
+    match post(&state, &session, channel, req).await {
+        // Held for review by the word filter (beta slice 5b): an app that knows says so;
+        // an older one is refused, so it never shows the message as sent.
+        Err(AppError::Held(held)) if features.moderation => {
+            Ok((StatusCode::ACCEPTED, Json(*held)).into_response())
+        }
+        other => other,
+    }
 }
 
 /// Post `req` as the session's message in `channel`: its text and files checked first,
@@ -1742,7 +1750,8 @@ async fn post(
     .replying_to(req.reply_to)
     .in_thread(req.thread_root)
     .also_in_channel(req.also_in_channel)
-    .silently(req.silent);
+    .silently(req.silent)
+    .holdable();
     send(
         state,
         session,

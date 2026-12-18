@@ -373,6 +373,15 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::SlowModeChanged => format!("{actor} set slow mode to {}", entry.detail),
         AuditAction::LockdownStarted => format!("{actor} locked the workspace down"),
         AuditAction::LockdownLifted => format!("{actor} lifted the lockdown"),
+        AuditAction::WordFilterChanged => format!("{actor} {} in the word filter", entry.detail),
+        AuditAction::MessageHeld => format!(
+            "The word filter held {target}'s message in {}",
+            entry.detail
+        ),
+        AuditAction::MessageReleased => format!(
+            "{actor} released {target}'s held message in {}",
+            entry.detail
+        ),
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",

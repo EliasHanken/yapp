@@ -55,6 +55,15 @@ impl fmt::Debug for Token {
     }
 }
 
+/// What posting a message came to.
+#[derive(Debug)]
+pub(crate) enum Sent {
+    Message(Box<MessageDto>),
+    /// Held for a moderator by the word filter: it reached no one yet. The message's
+    /// own key finds it again when it's released.
+    Held,
+}
+
 #[derive(Debug)]
 pub(crate) enum ApiError {
     /// Connection failure or timeout: the request may or may not have reached the server.
@@ -415,14 +424,41 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
+    /// Post a message: posted, or held for a moderator by the word filter (`202`,
+    /// beta slice 5b).
+    pub(crate) async fn send_message(
+        &self,
+        channel: ChannelId,
+        req: &PostMessageRequest,
+    ) -> Result<Sent, ApiError> {
+        let path = format!("/v1/channels/{channel}/messages");
+        let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
+        if resp.status() == reqwest::StatusCode::ACCEPTED {
+            return Ok(Sent::Held);
+        }
+        resp.json()
+            .await
+            .map(|m| Sent::Message(Box::new(m)))
+            .map_err(transport)
+    }
+
+    /// [`Self::send_message`] for what is sent at once (a GIF, a poll), which the
+    /// filter never holds, only blocks: a hold reads as a refusal.
     pub(crate) async fn post_message(
         &self,
         channel: ChannelId,
         req: &PostMessageRequest,
     ) -> Result<MessageDto, ApiError> {
-        let path = format!("/v1/channels/{channel}/messages");
-        let resp = self.send_json(reqwest::Method::POST, &path, req).await?;
-        resp.json().await.map_err(transport)
+        match self.send_message(channel, req).await? {
+            Sent::Message(message) => Ok(*message),
+            Sent::Held => Err(ApiError::Status {
+                status: 400,
+                code: ErrorCode::Filtered,
+                message: "Your message is waiting for a moderator".into(),
+                retry_after_s: None,
+                limit: None,
+            }),
+        }
     }
 
     /// A new post in a forum (`forum.v1`).

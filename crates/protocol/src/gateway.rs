@@ -191,6 +191,11 @@ pub enum ServerFrame {
         workspace_id: WorkspaceId,
         joins: u32,
     },
+    /// Messages held for review in a workspace changed (beta slice 5b): one was held,
+    /// released or deleted. To those who work on reports there, on `moderation.v1`
+    /// connections; fetch `GET /v1/workspaces/{id}/held` again.
+    #[serde(rename = "held.changed")]
+    HeldChanged { workspace_id: WorkspaceId },
     /// A workspace you're in gained or lost a custom emoji (M1.5): fetch its list again.
     #[serde(rename = "emoji.changed")]
     EmojiChanged { workspace_id: WorkspaceId },
@@ -367,6 +372,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "workspace.lockdown",
     "moderation.you",
     "moderation.suggest_lockdown",
+    "held.changed",
     "call.rings",
     "call.ringing",
     "call.ring_ended",

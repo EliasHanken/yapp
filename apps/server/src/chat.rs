@@ -51,6 +51,11 @@ pub async fn post(
     let (created, posted) = match outcome {
         PostOutcome::Created(posted) => (true, posted),
         PostOutcome::Replayed(posted) => (false, posted),
+        // Held for review: it reached no one. The HTTP post answers this (`202`).
+        PostOutcome::Held(held) => {
+            crate::word_filter::http::held_changed_soon(state, channel);
+            return Err(AppError::Held(held));
+        }
     };
     publish_post(state, channel, &posted);
     Ok(Sent {

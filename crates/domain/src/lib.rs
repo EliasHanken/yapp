@@ -26,9 +26,10 @@ pub use custom_emoji::{
 };
 pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use ids::{
-    AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, IdParseError,
-    InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId,
-    RecoveryBatchId, ReportId, ScheduledMessageId, SessionId, StickerId, UserId, WorkspaceId,
+    AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, HeldMessageId,
+    IdParseError, InstallationId, InteractionId, InviteId, MessageId, PollOptionId, ProfileImageId,
+    RecoveryBatchId, ReportId, ScheduledMessageId, SessionId, StickerId, UserId, WordFilterEntryId,
+    WorkspaceId,
 };
 pub use known::Known;
 pub use mention::{

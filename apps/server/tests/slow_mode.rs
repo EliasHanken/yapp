@@ -128,13 +128,23 @@ async fn moderators_are_exempt(pool: PgPool) {
         c.set_slow_mode(&alice, ch, 60).await,
         StatusCode::NO_CONTENT
     );
+    // The word filter (beta slice 5b's second part) spares them too.
+    let r = c
+        .post_json(
+            &alice,
+            &format!("/v1/workspaces/{}/word-filter", c.s.ws_a),
+            &serde_json::json!({ "pattern": "darn", "action": "block" }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
     for who in [&moderator, &alice] {
-        for text in ["one", "two"] {
+        for text in ["one", "two darn"] {
             assert_eq!(c.say(who, ch, text).await.status(), StatusCode::CREATED);
         }
     }
     // A member is not.
     let bob = c.login("bob").await;
+    assert_eq!(error_code(c.say(&bob, ch, "darn").await).await, "filtered");
     c.say(&bob, ch, "one").await;
     let r = c.say(&bob, ch, "two").await;
     assert_eq!(error_code(r).await, "rate_limited");

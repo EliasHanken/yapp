@@ -49,6 +49,9 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::SlowModeChanged => "slow_mode_changed",
         AuditAction::LockdownStarted => "lockdown_started",
         AuditAction::LockdownLifted => "lockdown_lifted",
+        AuditAction::WordFilterChanged => "word_filter_changed",
+        AuditAction::MessageHeld => "message_held",
+        AuditAction::MessageReleased => "message_released",
         AuditAction::Unknown => "unknown",
     }
 }

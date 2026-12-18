@@ -178,7 +178,7 @@ async fn a_channel_holds_at_most_fifty(pool: PgPool) {
         )
         .await
         .unwrap();
-        let id = posted.message().id;
+        let id = posted.message().unwrap().id;
         assert_eq!(c.pin(&alice, ch, id, true).await, StatusCode::NO_CONTENT);
     }
     let one_more = c.say(&alice, ch, "one more").await;

@@ -11,6 +11,18 @@
 //!   `204`, `conflict` if it was started or lifted already; those with `Lockdown`.
 //!   Everyone in the workspace hears `workspace.lockdown`.
 //!
+//! - `GET /v1/workspaces/{id}/word-filter` ([`WordFilterResponse`]),
+//!   `POST …/word-filter` ([`AddWordFilterRequest`], `201` with the entry; `name_taken`
+//!   for one that matches the same as an entry there), `DELETE …/word-filter/{entry}`,
+//!   `PUT …/word-filter/note` ([`FilterNoteRequest`]): those with `ManageWordFilter`.
+//! - `GET /v1/workspaces/{id}/held` ([`HeldResponse`]), `POST /v1/held/{id}/release`,
+//!   `DELETE /v1/held/{id}`: those with `WorkReports`, for channels they can read. They
+//!   hear `held.changed`.
+//!
+//! A post the word filter blocks answers `filtered` with the workspace's note. One it
+//! holds answers `202 Accepted` with a [`HeldDto`] (never the entry it matched) to apps on `moderation.v1`, and
+//! `filtered` ("Your message is waiting for a moderator") to older ones.
+//!
 //! A post refused by these answers `timed_out` (with `until`), `forbidden` (someone who
 //! joined in the hour before a lockdown), or `rate_limited` with the limit `slow_mode`
 //! and `Retry-After`.
@@ -75,6 +87,110 @@ pub struct TimeoutDto {
     pub until: OffsetDateTime,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
+}
+
+/// The most entries in a workspace's word filter.
+pub const MAX_WORD_FILTER_ENTRIES: usize = 200;
+/// Longest note a blocked sender sees, in characters.
+pub const MAX_FILTER_NOTE_CHARS: usize = 200;
+
+/// What a word-filter entry does to a message that has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterAction {
+    /// Refused, with the workspace's note.
+    Block,
+    /// Kept from everyone until a moderator releases it.
+    Hold,
+    /// Sent by a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+impl FilterAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FilterAction::Block => "block",
+            FilterAction::Hold => "hold",
+            FilterAction::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(s: &str) -> FilterAction {
+        match s {
+            "block" => FilterAction::Block,
+            "hold" => FilterAction::Hold,
+            _ => FilterAction::Unknown,
+        }
+    }
+}
+
+/// Body of `POST /v1/workspaces/{id}/word-filter`: 2–64 characters; a trailing `*`
+/// matches words that start with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddWordFilterRequest {
+    pub pattern: String,
+    pub action: FilterAction,
+}
+
+/// Body of `PUT /v1/workspaces/{id}/word-filter/note`: empty for the default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilterNoteRequest {
+    pub note: String,
+}
+
+/// One entry of a workspace's word filter, as typed (lowercased).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordFilterEntryDto {
+    pub id: yapp_domain::WordFilterEntryId,
+    pub pattern: String,
+    pub action: FilterAction,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// `GET /v1/workspaces/{id}/word-filter`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordFilterResponse {
+    pub entries: Vec<WordFilterEntryDto>,
+    /// What a blocked sender sees; empty for the server's default.
+    #[serde(default)]
+    pub note: String,
+}
+
+/// The author's receipt for a message held for review (`202`): that it waits for a
+/// moderator, never which entry it matched, so no one can probe the filter word by
+/// word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldDto {
+    pub id: yapp_domain::HeldMessageId,
+    pub channel_id: yapp_domain::ChannelId,
+    pub client_message_id: yapp_domain::ClientMessageId,
+    #[serde(with = "time::serde::rfc3339")]
+    pub held_at: OffsetDateTime,
+}
+
+/// A message held for review, in the moderators' list (`WorkReports`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldForReviewDto {
+    pub id: yapp_domain::HeldMessageId,
+    pub channel_id: yapp_domain::ChannelId,
+    pub author: crate::http::UserDto,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root: Option<yapp_domain::MessageId>,
+    /// The entry it matched, as typed.
+    pub matched: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub held_at: OffsetDateTime,
+}
+
+/// `GET /v1/workspaces/{id}/held`: oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldResponse {
+    pub held: Vec<HeldForReviewDto>,
 }
 
 /// `GET /v1/workspaces/{id}/timeouts`: time-outs going on, ending soonest first.
