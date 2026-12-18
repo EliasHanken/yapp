@@ -33,5 +33,26 @@ In code:
 - Clear that state when the surface can vanish without a "pointer left" event: starting
   an edit, or switching channels.
 
+## The keyboard's row (#238)
+
+A message list can be walked by keyboard, and the row it's on is treated like the
+hovered one:
+
+- ⇧Tab in a composer (or "Go to the messages" in ⌘J) puts the keyboard on its list's
+  newest row, or back on the row it was on. ↑ ↓ Home End move; ↑ at the top loads older
+  messages. Escape goes back to the composer; Tab and ⇧Tab move focus as anywhere.
+- That row shows its bar and is lit; while it does, the row under a resting pointer
+  doesn't show its own too (one bar, the one the keys act on). The pointer on a bar
+  still wins. A click on a row hands the keys back to the pointer.
+- The bar's keys act on it (E R T S P, Backspace), and Enter opens its thread, ⌘E edits
+  it, M opens More, ⌘C copies its words when no text is selected.
+- Focus stays on the list; the row is the list's active descendant, so a screen reader
+  reads it as the focused item. The list describes its keys.
+- A row that goes (deleted) leaves the keyboard on its neighbour.
+- ⇧Tab goes to the list only from a composer, and moves focus back where there's no
+  list to go to.
+- Keys act only while the list itself has focus: in a box inside it (an edit) they're
+  handed back and type.
+
 Not yet covered: a short grace period before hiding, for a pointer crossing a gap on its
 way to the surface. Add it if a gap appears between an owner and its surface.

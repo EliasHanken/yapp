@@ -31,7 +31,7 @@ actions!(
 );
 
 /// The message list's own context: the keys work while it has focus.
-const LIST_CONTEXT: &str = "MessageList";
+pub(super) const LIST_CONTEXT: &str = "MessageList";
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(LIST_CONTEXT);
@@ -62,30 +62,44 @@ impl Shell {
         self.row_menu.is_some_and(|m| m.local_id == local_id)
     }
 
-    /// The message keys, on the message list (`.on_action` on its element).
+    /// Open row `local_id`'s More menu in `pane`.
+    pub(crate) fn open_row_menu(
+        &mut self,
+        local_id: i64,
+        pane: ComposeTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.row_menu = Some(RowMenu { local_id, pane });
+        self.row_menu_keys.opened(window, cx);
+        cx.notify();
+    }
+
+    /// The message keys, on `pane`'s message list (`.on_action` on its element).
     pub(crate) fn on_message_keys<E: InteractiveElement>(
         &self,
         el: E,
+        pane: ComposeTarget,
         cx: &mut Context<Self>,
     ) -> E {
-        el.on_action(cx.listener(|this, _: &ReactToMessage, window, cx| {
-            this.press_tool_key(ToolKey::React, window, cx)
+        el.on_action(cx.listener(move |this, _: &ReactToMessage, window, cx| {
+            this.press_tool_key(pane, ToolKey::React, window, cx)
         }))
-        .on_action(cx.listener(|this, _: &ReplyToMessage, window, cx| {
-            this.press_tool_key(ToolKey::Reply, window, cx)
+        .on_action(cx.listener(move |this, _: &ReplyToMessage, window, cx| {
+            this.press_tool_key(pane, ToolKey::Reply, window, cx)
         }))
-        .on_action(cx.listener(|this, _: &ThreadOnMessage, window, cx| {
-            this.press_tool_key(ToolKey::Thread, window, cx)
+        .on_action(cx.listener(move |this, _: &ThreadOnMessage, window, cx| {
+            this.press_tool_key(pane, ToolKey::Thread, window, cx)
         }))
-        .on_action(cx.listener(|this, _: &SaveMessage, window, cx| {
-            this.press_tool_key(ToolKey::Save, window, cx)
+        .on_action(cx.listener(move |this, _: &SaveMessage, window, cx| {
+            this.press_tool_key(pane, ToolKey::Save, window, cx)
         }))
-        .on_action(cx.listener(|this, _: &PinMessage, window, cx| {
-            this.press_tool_key(ToolKey::Pin, window, cx)
+        .on_action(cx.listener(move |this, _: &PinMessage, window, cx| {
+            this.press_tool_key(pane, ToolKey::Pin, window, cx)
         }))
-        .on_action(cx.listener(|this, _: &DeleteMessage, window, cx| {
-            match this.key_target_row(window) {
-                Some(row) if this.row_actions_for(ComposeTarget::Channel, &row).delete => {
+        .on_action(cx.listener(move |this, _: &DeleteMessage, window, cx| {
+            match this.key_target_row(pane, window) {
+                Some(row) if this.row_actions_for(pane, &row).delete => {
                     this.delete_row(&row, window, cx)
                 }
                 _ => cx.propagate(),
@@ -93,23 +107,38 @@ impl Shell {
         }))
     }
 
-    /// The channel row the message keys act on: the one whose bar is shown, while the
-    /// list itself has focus (not a box or a menu inside it, where letters type).
-    fn key_target_row(&self, window: &Window) -> Option<MessageView> {
-        if !self.list_focus.is_focused(window) {
+    /// The row in `pane` the message keys act on: the one whose bar the pointer is on,
+    /// the keyboard's, or the one under the pointer, while the list itself has focus
+    /// (not a box or a menu inside it, where letters type).
+    pub(super) fn key_target_row(
+        &self,
+        pane: ComposeTarget,
+        window: &Window,
+    ) -> Option<MessageView> {
+        if !self.rows_focus(pane)?.is_focused(window) {
             return None;
         }
-        let local_id = model::key_target(self.hovered_row, self.over_toolbar)?;
-        self.list.as_ref()?.loaded_row(local_id)
+        let local_id =
+            model::key_target(self.cursor_in(pane), self.hovered_row, self.over_toolbar)?;
+        match pane {
+            ComposeTarget::Channel => self.list.as_ref()?.loaded_row(local_id),
+            ComposeTarget::Thread => self.thread.as_ref()?.list.loaded_row(local_id),
+        }
     }
 
-    fn press_tool_key(&mut self, key: ToolKey, window: &mut Window, cx: &mut Context<Self>) {
-        let pressed = self.key_target_row(window).and_then(|row| {
-            let tools = self.tools_on(ComposeTarget::Channel, &row);
+    fn press_tool_key(
+        &mut self,
+        pane: ComposeTarget,
+        key: ToolKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pressed = self.key_target_row(pane, window).and_then(|row| {
+            let tools = self.tools_on(pane, &row);
             model::pressed(key, &tools).map(|tool| (tool, row))
         });
         match pressed {
-            Some((tool, row)) => self.run_tool(tool, ComposeTarget::Channel, &row, window, cx),
+            Some((tool, row)) => self.run_tool(tool, pane, &row, window, cx),
             None => cx.propagate(),
         }
     }
@@ -272,12 +301,9 @@ impl Shell {
                     .build(&t)
                     .debug_selector(|| "More".to_owned())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.row_menu = match this.row_menu {
-                            Some(m) if m.local_id == local_id => None,
-                            _ => Some(RowMenu { local_id, pane }),
-                        };
-                        if this.row_menu.is_some() {
-                            this.row_menu_keys.opened(window, cx);
+                        match this.row_menu_open_on(local_id) {
+                            true => this.row_menu = None,
+                            false => this.open_row_menu(local_id, pane, window, cx),
                         }
                         cx.notify();
                     })),
@@ -293,7 +319,11 @@ impl Shell {
                                 MenuEvent::Chose(action) => {
                                     this.run_more(action, pane, &row, window, cx)
                                 }
-                                MenuEvent::Dismissed => window.focus(&this.list_focus, cx),
+                                MenuEvent::Dismissed => {
+                                    if let Some(rows) = this.rows_focus(pane).cloned() {
+                                        window.focus(&rows, cx)
+                                    }
+                                }
                             }
                             cx.notify();
                         },

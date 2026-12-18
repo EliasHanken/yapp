@@ -240,6 +240,9 @@ pub struct TextInput {
     ghost: Option<SharedString>,
     /// ⌫ at the very start goes to the owner ([`BackspaceAtStart`]).
     reports_start: bool,
+    /// A word added to its key context, so bindings can be for this kind of input only
+    /// (`Composer`: a message composer, whose ⇧Tab goes to its message list).
+    kind: Option<&'static str>,
 }
 
 impl TextInput {
@@ -611,7 +614,14 @@ impl TextInput {
             formatting: None,
             ghost: None,
             reports_start: false,
+            kind: None,
         }
+    }
+
+    /// Add `kind` to its key context ([`TextInput::kind`]).
+    pub fn of_kind(mut self, kind: &'static str) -> Self {
+        self.kind = Some(kind);
+        self
     }
 
     /// Multi-line mode: wraps, keeps line breaks, grows up to `max_rows` rows, then scrolls.
@@ -1345,6 +1355,9 @@ impl TextInput {
         }
         if self.reports_start {
             context.add("reports_start");
+        }
+        if let Some(kind) = self.kind {
+            context.add(kind);
         }
         if self.formatting.is_some() {
             context.add("formatting");

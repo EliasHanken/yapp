@@ -19,7 +19,7 @@ use yapp_domain::{ChannelId, MessageId};
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
 use crate::icons::Icon;
-use crate::message_list::{MessageList, time_label};
+use crate::message_list::{MessageList, Refreshed, time_label};
 use crate::search::Reply;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{
@@ -114,6 +114,8 @@ pub(crate) struct ThreadPanel {
     reveal: Option<Reply>,
     /// "Also send to #channel", unchecked each time the thread opens.
     pub(crate) also: AlsoSend,
+    /// The replies list's, for moving through them by keyboard (#238).
+    pub(crate) list_focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -166,9 +168,11 @@ impl Shell {
         let input = cx.new(|cx| {
             TextInput::new("Reply in the thread", input_colors(&theme), cx)
                 .multiline(10)
+                .of_kind(crate::message_row::COMPOSER_KIND)
                 .formatted(crate::shell::rich_colors(&theme))
         });
-        let subs = vec![
+        let list_focus = cx.focus_handle();
+        let mut subs = vec![
             cx.subscribe_in(&input, window, |this, _, _: &Submit, window, cx| {
                 this.submit_in(ComposeTarget::Thread, false, window, cx)
             }),
@@ -211,6 +215,12 @@ impl Shell {
                 }
             }),
         ];
+        subs.extend(Shell::watch_rows_focus(
+            &list_focus,
+            ComposeTarget::Thread,
+            window,
+            cx,
+        ));
         // The files and quote left in it when it was last closed come back.
         let mut composer = ComposerState::new(input);
         let timeline = Timeline::Thread {
@@ -228,6 +238,7 @@ impl Shell {
             error: None,
             reveal: None,
             also: AlsoSend::default(),
+            list_focus,
             _subs: subs,
         });
         // Scrolling down to the newest replies of a followed thread with some unread
@@ -336,8 +347,7 @@ impl Shell {
             let l = self.list.as_mut()?;
             let ix = l.view.position_of(root).ok().flatten()?;
             let row = l.row(ix)?;
-            let on_screen = l.state.item_is_above_viewport(ix) == Some(false)
-                && l.state.item_is_below_viewport(ix) == Some(false);
+            let on_screen = crate::list_scroll::on_screen(&l.state, ix);
             Some((row, SummaryAt { ix, on_screen }))
         };
         let found = self.thread_return.root.and_then(summary_at);
@@ -368,6 +378,16 @@ impl Shell {
             return;
         }
         self.keep_thread_draft(cx);
+        if self
+            .row_cursor
+            .is_some_and(|c| c.pane == ComposeTarget::Thread)
+        {
+            self.row_cursor = None;
+        }
+        // Its list goes without a blur to say so.
+        if self.rows_focused == Some(ComposeTarget::Thread) {
+            self.rows_focused = None;
+        }
         if let Some(panel) = self.thread.take() {
             let timeline = Timeline::Thread {
                 channel: panel.channel,
@@ -440,14 +460,21 @@ impl Shell {
         let Some(panel) = self.thread.as_mut() else {
             return;
         };
-        if let Err(e) = panel.list.refresh() {
-            panel.error = Some(format!("Could not refresh the replies: {e}"));
-        }
+        // Older replies loaded above move the keyboard's row down with them.
+        let prepended = match panel.list.refresh() {
+            Ok(Refreshed::Kept { prepended }) => prepended,
+            Ok(Refreshed::Reset) => 0,
+            Err(e) => {
+                panel.error = Some(format!("Could not refresh the replies: {e}"));
+                0
+            }
+        };
         match client.message(panel.root) {
             Ok(Some(root)) => panel.root_row = Some(root),
             Ok(None) => {}
             Err(e) => log::warn!("reading a thread's root: {e}"),
         }
+        self.settle_cursor(ComposeTarget::Thread, prepended);
     }
 
     pub(crate) fn render_thread_panel(
@@ -467,6 +494,7 @@ impl Shell {
         let root = panel.root_row.clone();
         let collapsed = root.as_ref().is_some_and(|r| self.is_collapsed(r));
         let name = SharedString::from(crate::thread_summary::panel_name(root.as_ref(), collapsed));
+        let list_focus = panel.list_focus.clone();
         let header = div()
             .flex_none()
             .flex()
@@ -540,24 +568,42 @@ impl Shell {
                 .children(root)
                 .child(divider)
                 .child(
-                    div()
-                        .id("thread-replies")
-                        .role(Role::List)
-                        .aria_label("Replies")
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            list(
-                                state,
-                                cx.processor(|this, ix, _window, cx| {
-                                    this.render_row(ComposeTarget::Thread, ix, cx)
-                                }),
-                            )
-                            .flex_1()
-                            .pb(Theme::space(2)),
+                    self.on_row_keys(
+                        self.on_message_keys(
+                            div()
+                                .id("thread-replies")
+                                .key_context("MessageList")
+                                .track_focus(&list_focus)
+                                .on_action(cx.listener(
+                                    |this, _: &crate::shell::CopyMessage, _, cx| {
+                                        if !this.copy_cursor_row(ComposeTarget::Thread, cx) {
+                                            cx.propagate()
+                                        }
+                                    },
+                                )),
+                            ComposeTarget::Thread,
+                            cx,
                         ),
+                        ComposeTarget::Thread,
+                        cx,
+                    )
+                    .role(Role::List)
+                    .aria_label("Replies")
+                    .aria_description(crate::message_row::keys_hint(ComposeTarget::Thread))
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        list(
+                            state,
+                            cx.processor(|this, ix, _window, cx| {
+                                this.render_row(ComposeTarget::Thread, ix, cx)
+                            }),
+                        )
+                        .flex_1()
+                        .pb(Theme::space(2)),
+                    ),
                 )
                 .child(composer)
                 .into_any_element(),

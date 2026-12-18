@@ -67,6 +67,20 @@ impl Layer {
         Layer::Highlight,
         Layer::AnswerCard,
     ];
+
+    /// Whether it's something the composer holds (what's being written, or about to
+    /// be), which Escape from elsewhere mustn't throw away.
+    pub(crate) fn in_composer(self) -> bool {
+        matches!(
+            self,
+            Layer::Suggestions
+                | Layer::CommandForm
+                | Layer::Command
+                | Layer::DraftGif
+                | Layer::Reply
+                | Layer::AnswerCard
+        )
+    }
 }
 
 /// The topmost open layer, by `open`.
@@ -74,12 +88,38 @@ pub(crate) fn topmost(open: impl Fn(Layer) -> bool) -> Option<Layer> {
     Layer::TOP_FIRST.into_iter().find(|l| open(*l))
 }
 
+/// The topmost open layer, by `open`, that isn't the composer's (#270): what Escape on
+/// a message list closes, past a reply or a GIF the composer holds.
+pub(crate) fn topmost_outside_composer(open: impl Fn(Layer) -> bool) -> Option<Layer> {
+    topmost(|l| !l.in_composer() && open(l))
+}
+
 impl Shell {
+    /// Escape away from the composer (on a message list): close the topmost open thing
+    /// that isn't the composer's, which is kept (#270). Returns whether something closed.
+    pub(crate) fn escape_outside_composer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(layer) = topmost_outside_composer(|l| self.is_open(l, cx)) else {
+            return false;
+        };
+        self.close(layer, window, cx);
+        true
+    }
+
     /// Close the topmost open thing. Returns whether there was one.
     pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(layer) = topmost(|l| self.is_open(l, cx)) else {
             return false;
         };
+        self.close(layer, window, cx);
+        true
+    }
+
+    /// Close `layer`.
+    fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         match layer {
             Layer::Panel => self.close_modal(window, cx),
             Layer::ImageViewer => self.close_image_viewer(window, cx),
@@ -114,13 +154,47 @@ impl Shell {
             }
         }
         cx.notify();
-        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #245 review: Escape on a message list goes back to the composer, keeping what's
+    /// in it (a reply, a command, a GIF), so only these are the composer's.
+    /// #270: Escape on a row closes what's open outside the composer, even under a
+    /// reply or a GIF the composer holds, and leaves those be.
+    #[test]
+    fn escape_on_a_row_reaches_past_the_composer_s_layers() {
+        let open = [Layer::Reply, Layer::Selection];
+        assert_eq!(
+            topmost_outside_composer(|l| open.contains(&l)),
+            Some(Layer::Selection)
+        );
+        let open = [Layer::DraftGif, Layer::Thread, Layer::Highlight];
+        assert_eq!(
+            topmost_outside_composer(|l| open.contains(&l)),
+            Some(Layer::Thread)
+        );
+        let open = [Layer::Reply, Layer::Command];
+        assert_eq!(topmost_outside_composer(|l| open.contains(&l)), None);
+    }
+
+    #[test]
+    fn the_composer_s_layers_are_what_it_holds() {
+        let composer = [
+            Layer::Suggestions,
+            Layer::CommandForm,
+            Layer::Command,
+            Layer::DraftGif,
+            Layer::Reply,
+            Layer::AnswerCard,
+        ];
+        for layer in Layer::TOP_FIRST {
+            assert_eq!(layer.in_composer(), composer.contains(&layer), "{layer:?}");
+        }
+    }
 
     #[test]
     fn the_topmost_open_layer_goes_first() {

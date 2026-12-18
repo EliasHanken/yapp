@@ -171,6 +171,11 @@ impl NewDirectDialog {
             .id(("person", ix))
             .role(Role::CheckBox)
             .aria_label(SharedString::from(person.display_name.clone()))
+            .aria_toggled(if chosen {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
             .map(reachable)
             .flex()
             .items_center()

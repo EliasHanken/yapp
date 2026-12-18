@@ -59,6 +59,7 @@ impl Shell {
         action_cx.now = Some(crate::local_time::now());
         action_cx.audience = self.audience_of(action_cx.channel());
         action_cx.only_app = self.composer(target)?.only_app;
+        action_cx.writing_command = self.composer(target)?.command().is_some();
         Some(action_cx)
     }
 

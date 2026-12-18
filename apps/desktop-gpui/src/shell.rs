@@ -176,6 +176,10 @@ pub struct Shell {
     pub(crate) poll_menu_keys: crate::ui::menu::MenuState,
     /// The message whose More menu is open (#166).
     pub(crate) row_menu: Option<crate::message_row::RowMenu>,
+    /// The row the keyboard is on (#238), in the channel's list or the thread's.
+    pub(crate) row_cursor: Option<crate::message_row::RowCursor>,
+    /// Which message list has focus, if one does: its keyboard row shows its bar.
+    pub(crate) rows_focused: Option<ComposeTarget>,
     /// The message menu's highlight and keys.
     pub(crate) row_menu_keys: crate::ui::menu::MenuState,
     /// The polls whose voters are shown ("See who voted").
@@ -346,6 +350,7 @@ impl Shell {
         let composer = cx.new(|cx| {
             TextInput::new("Message", input_colors(&theme), cx)
                 .multiline(10)
+                .of_kind(crate::message_row::COMPOSER_KIND)
                 .accepts_files()
                 .formatted(rich_colors(&theme))
         });
@@ -408,6 +413,13 @@ impl Shell {
                 }
             }),
         ];
+        let list_focus = cx.focus_handle();
+        subs.extend(Shell::watch_rows_focus(
+            &list_focus,
+            ComposeTarget::Channel,
+            window,
+            cx,
+        ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
         // As this device last knew them, until the server's list arrives.
@@ -436,6 +448,8 @@ impl Shell {
             poll_menu: None,
             poll_menu_keys: crate::ui::menu::MenuState::new(cx),
             row_menu: None,
+            row_cursor: None,
+            rows_focused: None,
             row_menu_keys: crate::ui::menu::MenuState::new(cx),
             poll_voters: Default::default(),
             toasts: Default::default(),
@@ -499,7 +513,7 @@ impl Shell {
             modal: None,
             inspector: true,
             focus: cx.focus_handle(),
-            list_focus: cx.focus_handle(),
+            list_focus,
             thread_return: crate::thread_panel::ThreadReturn::new(cx.focus_handle()),
             tz: TimeZone::system(),
             loading_older: false,
@@ -892,6 +906,7 @@ impl Shell {
             self.over_toolbar = None;
             self.row_menu = None;
             self.person_menu = None;
+            self.row_cursor = None;
         }
         let client = &self.client;
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
@@ -946,13 +961,17 @@ impl Shell {
                 if let Some(sel) = &mut self.text_selection {
                     sel.shift_rows(prepended);
                 }
+                self.settle_cursor(ComposeTarget::Channel, prepended);
             }
-            Ok(Refreshed::Reset) => self.text_selection = None,
+            Ok(Refreshed::Reset) => {
+                self.text_selection = None;
+                self.settle_cursor(ComposeTarget::Channel, 0);
+            }
             Err(e) => self.list_error = Some(format!("Could not refresh messages: {e}")),
         }
     }
 
-    fn load_older(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_older(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let Some(channel) = self.channel else {
             return;
@@ -1531,8 +1550,13 @@ impl Shell {
         .detach();
     }
 
-    /// ⌘C: the text selected in the message list.
+    /// ⌘C in the channel's list: the selected text, or with none, the keyboard's row's
+    /// text (#238).
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if self.text_selection.is_none() {
+            self.copy_cursor_row(ComposeTarget::Channel, cx);
+            return;
+        }
         let (Some(sel), Some(list)) = (&self.text_selection, &mut self.list) else {
             return;
         };
@@ -2175,9 +2199,11 @@ impl Shell {
                     .key_context("MessageList")
                     .track_focus(&self.list_focus)
                     .on_action(cx.listener(|this, _: &CopyMessage, _, cx| this.copy_selection(cx)));
-                self.on_message_keys(messages, cx)
+                let messages = self.on_message_keys(messages, ComposeTarget::Channel, cx);
+                self.on_row_keys(messages, ComposeTarget::Channel, cx)
                     .role(Role::List)
                     .aria_label("Messages")
+                    .aria_description(crate::message_row::keys_hint(ComposeTarget::Channel))
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -2219,6 +2245,11 @@ impl Render for Shell {
             )
             .on_action(
                 cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_on_last(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::message_row::FocusRows, window, cx| {
+                    this.focus_rows(window, cx)
+                }),
             )
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
