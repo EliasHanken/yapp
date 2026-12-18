@@ -237,35 +237,48 @@ pub async fn ban(
     target: UserId,
     reason: &str,
 ) -> Result<UserId, AppError> {
+    let mut tx = pool.begin().await?;
+    let changed = ban_in(&mut tx, actor, workspace, target, reason).await?;
+    tx.commit().await?;
+    Ok(changed)
+}
+
+/// [`ban`] in the caller's transaction `tx`, which commits it.
+pub(crate) async fn ban_in(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    target: UserId,
+    reason: &str,
+) -> Result<UserId, AppError> {
     let reason = reason.trim();
     if reason.chars().count() > MAX_REASON_CHARS {
         return Err(AppError::InvalidRequest(format!(
             "a reason is at most {MAX_REASON_CHARS} characters"
         )));
     }
-    let mut tx = pool.begin().await?;
-    lock_bans(&mut tx, workspace, BanLock::Change).await?;
-    let actor_role = role_of(&mut tx, actor, workspace)
+    lock_bans(&mut *tx, workspace, BanLock::Change).await?;
+    let actor_role = role_of(&mut *tx, actor, workspace)
         .await?
         .ok_or(AppError::NotFound)?;
     if target == actor {
         return Err(AppError::InvalidRequest("you can't ban yourself".into()));
     }
-    let target_role = role_of(&mut tx, target, workspace).await?;
+    let target_role = role_of(&mut *tx, target, workspace).await?;
     if !actor_role.may_on(Power::BanMember, target_role) {
         return Err(AppError::Forbidden);
     }
     // Only people the moderator could know exist (a ban mustn't tell whether an id is
     // taken): someone they share a space with, or who has written here before.
-    if !profiles::can_see(&mut tx, actor, target).await?
-        && !wrote_in(&mut tx, workspace, target).await?
+    if !profiles::can_see(&mut *tx, actor, target).await?
+        && !wrote_in(&mut *tx, workspace, target).await?
     {
         return Err(AppError::NotFound);
     }
-    if crate::apps::is_bot(&mut tx, target).await? {
+    if crate::apps::is_bot(&mut *tx, target).await? {
         return Err(AppError::UninstallApp);
     }
-    workspaces::remove_in(&mut tx, actor, workspace, target).await?;
+    workspaces::remove_in(&mut *tx, actor, workspace, target).await?;
     sqlx::query(
         "INSERT INTO workspace_bans (workspace_id, user_id, banned_by, reason) \
          VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, user_id) \
@@ -278,7 +291,7 @@ pub async fn ban(
     .execute(&mut *tx)
     .await?;
     record(
-        &mut tx,
+        &mut *tx,
         workspace,
         actor,
         AuditAction::MemberBanned,
@@ -286,7 +299,6 @@ pub async fn ban(
         reason,
     )
     .await?;
-    tx.commit().await?;
     Ok(target)
 }
 

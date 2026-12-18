@@ -929,3 +929,104 @@ async fn two_moderators_resolving_at_once_act_once(pool: PgPool) {
         .count();
     assert_eq!((banned, resolved), (5, 5), "one ban and one entry each");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn reports_about_two_deleted_accounts_stay_apart(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let (_, dave) = c.member("dave", ws, "moderator").await;
+    let (yan_id, _) = c.member("yan", ws, "member").await;
+    let (zed_id, _) = c.member("zed", ws, "member").await;
+    let bob = c.login("bob").await;
+    for user in [yan_id, zed_id] {
+        let person = json!({ "user": { "user_id": user, "workspace_id": ws }, "reason": "spam" });
+        assert_eq!(
+            c.report(&bob, person).await.status(),
+            StatusCode::NO_CONTENT
+        );
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user.as_uuid())
+            .execute(&c.pool)
+            .await
+            .unwrap();
+    }
+    let groups = c.queue(&dave, ws).await;
+    assert_eq!(
+        groups.len(),
+        2,
+        "two people, two groups, though both are gone"
+    );
+    let r = c
+        .resolve(&dave, &groups[0], json!({ "action": "dismiss" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(c.queue(&dave, ws).await.len(), 1, "the other stays open");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_resolution_the_audit_log_refuses_leaves_the_report_open(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let (_, dave) = c.member("dave", ws, "moderator").await;
+    let (_, nia) = c.member("nia", ws, "member").await;
+    let bob = c.login("bob").await;
+    let m = c.say(&nia, c.s.a_general, "spam").await;
+    assert_eq!(
+        c.report_message(&bob, &m, "spam").await,
+        StatusCode::NO_CONTENT
+    );
+    // The audit log fails to take the entry.
+    for sql in [
+        "CREATE FUNCTION refuse_resolutions() RETURNS trigger AS $$ BEGIN \
+         IF NEW.action = 'report_resolved' THEN RAISE EXCEPTION 'audit down'; END IF; \
+         RETURN NEW; END $$ LANGUAGE plpgsql",
+        "CREATE TRIGGER refuse_resolutions BEFORE INSERT ON audit_log \
+         FOR EACH ROW EXECUTE FUNCTION refuse_resolutions()",
+    ] {
+        sqlx::query(sql).execute(&c.pool).await.unwrap();
+    }
+    let group = c.queue(&dave, ws).await.remove(0);
+    let r = c
+        .resolve(&dave, &group, json!({ "action": "dismiss" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        c.queue(&dave, ws).await.len(),
+        1,
+        "never closed without its entry"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn resolving_needs_only_one_database_connection(pool: PgPool) {
+    // A server with one connection: resolving must not hold it while asking for another.
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let c = Ctx::new(one).await;
+    let ws = c.s.ws_a;
+    let (_, dave) = c.member("dave", ws, "moderator").await;
+    let bob = c.login("bob").await;
+    for (n, action) in ["dismiss", "delete_message", "remove", "ban"]
+        .into_iter()
+        .enumerate()
+    {
+        let (_, spammer) = c.member(&format!("spammer{n}"), ws, "member").await;
+        let m = c.say(&spammer, c.s.a_general, "spam").await;
+        assert_eq!(
+            c.report_message(&bob, &m, "spam").await,
+            StatusCode::NO_CONTENT
+        );
+        let group = c.queue(&dave, ws).await.remove(0);
+        let body = json!({ "action": action, "reason": "spam" });
+        let r = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            c.resolve(&dave, &group, body),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{action} hung"));
+        assert_eq!(r.status(), StatusCode::NO_CONTENT, "{action}");
+    }
+}

@@ -15,6 +15,9 @@ CREATE TABLE reports (
     channel_id      uuid REFERENCES channels (id) ON DELETE SET NULL,
     -- No foreign key: the report and its snapshot outlive the message.
     message_id      uuid,
+    -- What it's about, for grouping: the message, or the person. Set when the report is
+    -- made and never cleared, so reports stay apart after an account is deleted.
+    subject         uuid NOT NULL,
     reason          text NOT NULL CHECK (reason IN ('spam', 'harassment', 'hate',
                         'sexual', 'violence', 'self_harm', 'illegal', 'other')),
     note            text NOT NULL DEFAULT '' CHECK (char_length(note) <= 500),
@@ -36,8 +39,9 @@ CREATE UNIQUE INDEX reports_once_per_message ON reports (reporter_id, message_id
     coalesce(workspace_id, '00000000-0000-0000-0000-000000000000'::uuid))
     WHERE status = 'open' AND message_id IS NOT NULL;
 CREATE UNIQUE INDEX reports_once_per_person ON reports (reporter_id,
-    coalesce(workspace_id, '00000000-0000-0000-0000-000000000000'::uuid), target_user_id)
+    coalesce(workspace_id, '00000000-0000-0000-0000-000000000000'::uuid), subject)
     WHERE status = 'open' AND message_id IS NULL;
+CREATE INDEX reports_by_subject ON reports (workspace_id, subject);
 
 -- What a reported message said when reported, for moderators only. Files by name and
 -- size, never their bytes. Deleted 90 days after its report closes.

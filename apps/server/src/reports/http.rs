@@ -8,7 +8,8 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
-use yapp_domain::{ReportId, WorkspaceId};
+use sqlx::PgConnection;
+use yapp_domain::{ChannelId, ReportId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::reports::{ReportRequest, ReportsResponse, ResolveAction, ResolveReportRequest};
@@ -19,6 +20,7 @@ use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::http::{json_error, parse_id};
 use crate::hub::Audience;
+use crate::messaging::{self, Deleted};
 use crate::{chat, moderation, workspaces};
 
 /// `POST /v1/reports`.
@@ -95,31 +97,44 @@ pub async fn resolve_report(
     let id = parse_id::<ReportId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
     let actor = session.user.id;
-    // Claimed before acting, so two workers resolving at once can't both act.
-    let claimed = store::claim(&state.pool, actor, id, req.action).await?;
-    if let Err(e) = act(&state, actor, &claimed.report, &req).await {
-        if let Err(again) = store::reopen(&state.pool, &claimed).await {
-            tracing::warn!(error = %again, "reopening a report whose action failed");
+    // Claimed before acting, so two workers resolving at once can't both act. The
+    // action runs in the claim's transaction: if it fails, nothing is done and the
+    // report stays open; if it works, it commits with the report closed and audited.
+    let mut claim = store::claim(&state.pool, actor, id).await?;
+    let report = claim.report;
+    let done = act(claim.conn(), actor, &report, &req).await?;
+    store::finish(claim, actor, req.action).await?;
+    match done {
+        Done::Nothing => {}
+        Done::Deleted(channel, deleted) => {
+            chat::publish_delete(&state, channel, *deleted).await;
         }
-        return Err(e);
+        Done::AccessChanged(user) => state.access_changed(&[user]).await,
     }
-    store::record_resolution(&state.pool, actor, &claimed, req.action).await?;
-    tell_workers(&state, claimed.report.queue).await;
+    tell_workers(&state, report.queue).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Do what resolving `report` asks, through the action's own function and checks.
+/// What an action did that others must hear of, once it's committed.
+enum Done {
+    Nothing,
+    Deleted(ChannelId, Box<Deleted>),
+    AccessChanged(UserId),
+}
+
+/// Do what resolving `report` asks in `tx`, through the action's own function and checks.
 async fn act(
-    state: &AppState,
-    actor: yapp_domain::UserId,
+    tx: &mut PgConnection,
+    actor: UserId,
     report: &OpenReport,
     req: &ResolveReportRequest,
-) -> Result<(), AppError> {
+) -> Result<Done, AppError> {
     if report.target == Some(actor) {
         return Err(AppError::Forbidden);
     }
     if req.action == ResolveAction::Dismiss {
-        return store::ensure_outranks(&state.pool, actor, report).await;
+        store::ensure_outranks(tx, actor, report).await?;
+        return Ok(Done::Nothing);
     }
     // The server's admins aren't in the workspace: for now they only dismiss.
     let Queue::Workspace(workspace) = report.queue else {
@@ -128,30 +143,29 @@ async fn act(
         ));
     };
     let gone = || AppError::InvalidRequest("whoever it's about has deleted their account".into());
-    match req.action {
+    Ok(match req.action {
         ResolveAction::DeleteMessage => {
             let (Some(channel), Some(message)) = (report.channel, report.message) else {
                 return Err(AppError::InvalidRequest(
                     "this report isn't about a message".into(),
                 ));
             };
-            chat::delete(state, actor, channel, message).await?;
+            let deleted = messaging::delete_message_in(tx, actor, channel, message).await?;
+            Done::Deleted(channel, Box::new(deleted))
         }
         ResolveAction::Remove => {
             let target = report.target.ok_or_else(gone)?;
-            let changed = workspaces::remove_member(&state.pool, actor, workspace, target).await?;
-            state.access_changed(&[changed]).await;
+            Done::AccessChanged(workspaces::remove_member_in(tx, actor, workspace, target).await?)
         }
         ResolveAction::Ban => {
             let target = report.target.ok_or_else(gone)?;
-            let changed =
-                moderation::ban(&state.pool, actor, workspace, target, &req.reason).await?;
-            state.access_changed(&[changed]).await;
+            Done::AccessChanged(
+                moderation::ban_in(tx, actor, workspace, target, &req.reason).await?,
+            )
         }
         // Refused when decoding; nothing to do.
-        ResolveAction::Dismiss | ResolveAction::Unknown => {}
-    }
-    Ok(())
+        ResolveAction::Dismiss | ResolveAction::Unknown => Done::Nothing,
+    })
 }
 
 /// Tell everyone who works `queue` (on an app with `moderation.v1`) how many groups wait

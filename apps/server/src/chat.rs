@@ -141,6 +141,15 @@ pub async fn delete(
     message: MessageId,
 ) -> Result<MessageDto, AppError> {
     let deleted = messaging::delete_message(&state.pool, actor, channel, message).await?;
+    Ok(publish_delete(state, channel, deleted).await)
+}
+
+/// After a delete committed: forget its files and tell those reading the channel.
+pub(crate) async fn publish_delete(
+    state: &AppState,
+    channel: ChannelId,
+    deleted: messaging::Deleted,
+) -> MessageDto {
     state.events_queued();
     attachments::delete_objects(state, &deleted.files).await;
     if deleted.changed {
@@ -151,7 +160,7 @@ pub async fn delete(
         let summary = ServerFrame::ThreadUpdated { thread };
         state.hub.publish_to(channel, &summary, Audience::Threads);
     }
-    Ok(deleted.tombstone)
+    deleted.tombstone
 }
 
 /// Add (`on`) or remove `actor`'s `emoji` on `message`, and publish the change if there
