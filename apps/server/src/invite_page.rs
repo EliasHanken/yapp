@@ -170,11 +170,11 @@ fn visitor(agent: &str) -> Option<System> {
     }
 }
 
-/// Whether "Open in YAPP" works there: on macOS a link reaches the running app. On
-/// Windows and Linux it starts a second copy until the app hands links over to the one
-/// running; that change turns them on here.
+/// Whether "Open in YAPP" works there: on each of the three a link reaches the running
+/// app (on Windows and Linux, a start for it hands it over and ends) or starts it. A
+/// system the page can't tell gets only the link to copy.
 fn opens_app_links(system: Option<System>) -> bool {
-    system == Some(System::MacOs)
+    system.is_some()
 }
 
 /// The three systems, the visitor's first, guessed from the User-Agent.

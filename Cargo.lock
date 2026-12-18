@@ -9981,6 +9981,7 @@ dependencies = [
  "yapp-marks",
  "yapp-media-livekit",
  "yapp-protocol",
+ "yapp-single-instance",
 ]
 
 [[package]]
@@ -10101,6 +10102,16 @@ dependencies = [
  "yapp-domain",
  "yapp-protocol",
  "yapp-server",
+]
+
+[[package]]
+name = "yapp-single-instance"
+version = "0.0.1"
+dependencies = [
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

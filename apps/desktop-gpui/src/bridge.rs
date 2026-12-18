@@ -91,3 +91,28 @@ pub async fn open(source: Source) -> Result<Opened, String> {
         },
     }
 }
+
+/// The folder one copy of the app has to itself: its server's, within the data folder
+/// (`data_dir/instances/<hash>`). Copies for different servers run side by side; a
+/// second for the same server hands over to the first.
+pub fn instance_folder(config: &ClientConfig) -> PathBuf {
+    yapp_client_core::paths::instance_dir(&config.data_dir, &config.server_origin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(server: &str) -> ClientConfig {
+        ClientConfig::new(Url::parse(server).unwrap(), PathBuf::from("/data/yapp"))
+    }
+
+    #[test]
+    fn each_server_has_its_own_instance_folder() {
+        let a = instance_folder(&config("https://chat.example.org"));
+        let b = instance_folder(&config("http://127.0.0.1:7292"));
+        assert_ne!(a, b);
+        assert!(a.starts_with("/data/yapp/instances"), "{}", a.display());
+        assert_eq!(a, instance_folder(&config("https://chat.example.org/")));
+    }
+}

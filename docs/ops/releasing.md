@@ -224,8 +224,10 @@ something new:
    - Windows: that ISCC is found on the `windows-2025` image (on `PATH` or under
      `Program Files (x86)\Inno Setup 6`), that `ArchitecturesAllowed=x64compatible` is
      accepted by its version, that `{autopf}` lands in `%LocalAppData%\Programs\YAPP`,
-     and that a link reaches the app as its argument. A link while YAPP already runs
-     starts a second copy until the single-instance hand-over lands, so the invite page
-     offers "Open in YAPP" only to macOS visitors until then;
+     and that a link reaches the app as its argument, both when YAPP is closed and,
+     handed over through the pipe, when it runs (no second window; the running one
+     comes forward, restored if minimized, with the invite card);
    - Linux: that a desktop that integrates the AppImage picks up `MimeType`, and the
-     same second-copy caveat.
+     same two cases through the socket in the server's folder. On X11 the window
+     comes forward; on Wayland it may only ask for attention (GPUI can't use an
+     activation token from a later start), which is expected.
