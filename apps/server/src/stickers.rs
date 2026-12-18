@@ -388,14 +388,27 @@ pub async fn attach(
         }
         (stored.name, stored.content_type)
     };
+    let extension = content_type.strip_prefix("image/").unwrap_or("img");
+    let file_name = clean_file_name(&format!("{name}.{extension}"));
+    copy_sticker(state, &id.to_string(), channel, user, file_name).await
+}
+
+/// Copy the sticker image stored as `key` into a new unsent attachment of `user`'s in
+/// `channel`, named `file_name`: one sent from a collection, or a forwarded one.
+pub(crate) async fn copy_sticker(
+    state: &AppState,
+    key: &str,
+    channel: ChannelId,
+    user: UserId,
+    file_name: String,
+) -> Result<AttachmentDto, AppError> {
     let file = state
         .objects
-        .open(&id.to_string())
+        .open(key)
         .await
         .map_err(|e| AppError::Internal(e.into()))?
         .ok_or(AppError::NotFound)?;
     let attachment = AttachmentId::new();
-    let key = attachment.to_string();
     let limits = PutLimits {
         max_bytes: MAX_STICKER_BYTES,
         idle: UPLOAD_IDLE,
@@ -403,11 +416,14 @@ pub async fn attach(
     // Copied through the screen again, so the attachment's type is decided as for any.
     let screened = state
         .objects
-        .put(&key, ReaderStream::new(file), limits, screen)
+        .put(
+            &attachment.to_string(),
+            ReaderStream::new(file),
+            limits,
+            screen,
+        )
         .await
         .map_err(put_error)?;
-    let extension = content_type.strip_prefix("image/").unwrap_or("img");
-    let file_name = clean_file_name(&format!("{name}.{extension}"));
     let state = state.clone();
     tokio::spawn(record_upload(
         state, attachment, channel, user, file_name, screened, true,

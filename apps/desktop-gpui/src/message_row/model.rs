@@ -17,6 +17,8 @@ pub struct RowActions {
     pub delete: bool,
     /// It has words to copy.
     pub copy: bool,
+    /// It can be forwarded (`forward.v1`).
+    pub forward: bool,
 }
 
 impl RowActions {
@@ -130,6 +132,7 @@ pub fn tools(can: &RowActions, saved: bool, pinned: bool) -> Vec<Tool> {
 pub enum MoreAction {
     Edit,
     CopyText,
+    Forward,
     Delete,
 }
 
@@ -138,6 +141,7 @@ pub fn more(can: &RowActions) -> Vec<MoreAction> {
     [
         (can.edit, MoreAction::Edit),
         (can.copy, MoreAction::CopyText),
+        (can.forward, MoreAction::Forward),
         (can.delete, MoreAction::Delete),
     ]
     .into_iter()
@@ -172,6 +176,7 @@ mod tests {
             edit: true,
             delete: true,
             copy: true,
+            forward: true,
         }
     }
 
@@ -241,10 +246,15 @@ mod tests {
     }
 
     #[test]
-    fn more_holds_edit_copy_and_delete_last() {
+    fn more_holds_edit_copy_forward_and_delete_last() {
         assert_eq!(
             more(&all()),
-            [MoreAction::Edit, MoreAction::CopyText, MoreAction::Delete]
+            [
+                MoreAction::Edit,
+                MoreAction::CopyText,
+                MoreAction::Forward,
+                MoreAction::Delete
+            ]
         );
         let theirs = RowActions {
             copy: true,

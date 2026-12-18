@@ -53,6 +53,7 @@ fn body(text: &str) -> MessageBody {
 fn msg(ch: ChannelId, n: i64, author: &UserDto, text: &str) -> MessageDto {
     MessageDto {
         forum_post: None,
+        forwarded: None,
         components: Vec::new(),
         id: MessageId::new(),
         channel_id: ch,
@@ -519,6 +520,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              ALTER TABLE messages DROP COLUMN thread_seq;
              ALTER TABLE outbox DROP COLUMN thread_root;
              ALTER TABLE outbox DROP COLUMN held_until_ms;
+             ALTER TABLE messages DROP COLUMN forwarded;
              ALTER TABLE messages DROP COLUMN components;
              ALTER TABLE messages DROP COLUMN poll;
              ALTER TABLE messages DROP COLUMN poll_rev;
@@ -800,6 +802,7 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              DROP INDEX messages_thread_author;
              ALTER TABLE threads DROP COLUMN contiguous_seq;
              ALTER TABLE outbox DROP COLUMN held_until_ms;
+             ALTER TABLE messages DROP COLUMN forwarded;
              ALTER TABLE messages DROP COLUMN components;
              ALTER TABLE messages DROP COLUMN poll;
              ALTER TABLE messages DROP COLUMN poll_rev;

@@ -38,7 +38,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 26;
+const SCHEMA_VERSION: i64 = 27;
 
 /// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
 /// if it shows in the channel (not a reply only in a thread), and in its thread's queue
@@ -235,6 +235,19 @@ fn gif_json(gif: Option<&yapp_protocol::http::GifDto>) -> Option<String> {
     gif.and_then(|g| serde_json::to_string(g).ok())
 }
 
+/// A forwarded copy's mark as stored in its `forwarded` column.
+fn forwarded_json(forwarded: Option<&yapp_protocol::forward::ForwardedDto>) -> Option<String> {
+    forwarded.and_then(|f| serde_json::to_string(f).ok())
+}
+
+/// A forwarded copy's mark from its `forwarded` column; one this app can't read shows
+/// as forwarded from nowhere named.
+pub(crate) fn forwarded_from(json: Option<String>) -> Option<yapp_protocol::forward::ForwardedDto> {
+    json.map(|j| {
+        serde_json::from_str(&j).unwrap_or(yapp_protocol::forward::ForwardedDto { from: None })
+    })
+}
+
 /// A message's GIF from its `gif` column; one this app can't read shows as none.
 pub(crate) fn gif_from(json: Option<String>) -> Option<yapp_protocol::http::GifDto> {
     json.and_then(|j| serde_json::from_str(&j).ok())
@@ -356,6 +369,16 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        26 => {
+            // v27: forwarding (beta slice 9): a forwarded copy's mark.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN forwarded TEXT;
+                 PRAGMA user_version = 27;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         25 => {
@@ -2192,7 +2215,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
                  reactions = coalesce(?10, reactions), reactions_rev = ?8,
                  reply_to = ?11, reply_to_seq = ?12, gif = ?13, call = ?14,
-                 thread_root = ?15, thread_seq = ?16, components = ?17, silent = ?18
+                 thread_root = ?15, thread_seq = ?16, components = ?17, silent = ?18,
+                 forwarded = ?19
                  WHERE local_id = ?1",
                 params![
                     local_id,
@@ -2212,7 +2236,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     m.thread_root.map(|r| blob(r.as_uuid())),
                     m.thread_seq.map(Seq::get),
                     components_json(&m.components),
-                    m.silent
+                    m.silent,
+                    forwarded_json(m.forwarded.as_ref())
                 ],
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
@@ -2222,9 +2247,10 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 "INSERT OR IGNORE INTO messages
                  (id, channel_id, seq, author_id, client_message_id, body, created_at_ms, state,
                   edited_at_ms, deleted, rev, attachments, reactions, reactions_rev,
-                  reply_to, reply_to_seq, gif, call, thread_root, thread_seq, components, silent)
+                  reply_to, reply_to_seq, gif, call, thread_root, thread_seq, components, silent,
+                  forwarded)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11,
-                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                  coalesce(?12, '[]'), ?10, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
                 params![
                     id,
                     blob(m.channel_id.as_uuid()),
@@ -2245,7 +2271,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     m.thread_root.map(|r| blob(r.as_uuid())),
                     m.thread_seq.map(Seq::get),
                     components_json(&m.components),
-                    m.silent
+                    m.silent,
+                    forwarded_json(m.forwarded.as_ref())
                 ],
             )?;
             if n == 0 {

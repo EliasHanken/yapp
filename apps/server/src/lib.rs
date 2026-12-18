@@ -21,6 +21,7 @@ pub mod direct;
 pub mod error;
 pub mod features;
 pub mod forums;
+pub mod forwards;
 pub mod frames;
 pub mod gateway;
 pub mod gifs;

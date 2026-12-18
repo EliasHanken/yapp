@@ -17,7 +17,7 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    FEATURES, FORUM, PROTOCOL_VERSION, THREADS, THREADS_ALSO, THREADS_FOLLOW,
+    FEATURES, FORUM, FORWARD, PROTOCOL_VERSION, THREADS, THREADS_ALSO, THREADS_FOLLOW,
 };
 
 use crate::api::{Api, ApiError, Page, code_name};
@@ -79,6 +79,8 @@ pub(crate) struct Shared {
     pub(crate) server_threads_also: std::sync::atomic::AtomicBool,
     /// Whether it keeps thread follows and read marks (`threads.follow.v1`).
     pub(crate) server_thread_follows: std::sync::atomic::AtomicBool,
+    /// Whether it forwards messages (`forward.v1`).
+    pub(crate) server_forward: std::sync::atomic::AtomicBool,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -432,6 +434,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let follows = ready.features.iter().any(|f| f == THREADS_FOLLOW);
             sh.server_thread_follows
                 .store(follows, std::sync::atomic::Ordering::Relaxed);
+            sh.server_forward.store(
+                ready.features.iter().any(|f| f == FORWARD),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             if let Some(limit) = ready.max_attachment_bytes {
                 sh.upload_limit
                     .store(limit, std::sync::atomic::Ordering::Relaxed);

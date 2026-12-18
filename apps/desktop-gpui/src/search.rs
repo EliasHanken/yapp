@@ -59,7 +59,7 @@ pub enum EntryKind {
 
 impl ChannelEntry {
     /// The icon beside it: its own for a channel, people for a group conversation.
-    fn icon(&self) -> Icon {
+    pub(crate) fn icon(&self) -> Icon {
         match &self.kind {
             EntryKind::Channel(icon) => *icon,
             EntryKind::Conversation(_) => Icon::Members,

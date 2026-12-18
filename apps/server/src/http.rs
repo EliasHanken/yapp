@@ -1633,6 +1633,28 @@ pub async fn send_gif(
     post(&state, &session, channel, message).await
 }
 
+/// `POST /v1/channels/{id}/forwards` (`forward.v1`): forward a message here.
+pub async fn forward(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+    body: Result<Json<yapp_protocol::forward::ForwardRequest>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let channel = parse_channel(&id)?;
+    let Json(req) = body.map_err(json_error)?;
+    state.limit(RateLimitKind::Messages, session.user.id)?;
+    let sent = crate::forwards::forward(
+        &state,
+        session.user.id,
+        channel,
+        req.client_message_id,
+        req.channel_id,
+        req.message_id,
+    )
+    .await?;
+    Ok((sent.status(), Json(sent.message)).into_response())
+}
+
 async fn gif_page(
     state: &AppState,
     session: &AuthedSession,

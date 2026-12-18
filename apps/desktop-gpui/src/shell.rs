@@ -95,6 +95,7 @@ pub(crate) enum ModalKind {
     Pins,
     ChannelEditor,
     SharePicker,
+    Forward,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.

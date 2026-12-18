@@ -95,6 +95,8 @@ CREATE TABLE messages (
     poll_rev          INTEGER NOT NULL DEFAULT 0,
     -- Sent without notifying (#165): no ping and no mention badge, still unread.
     silent            INTEGER NOT NULL DEFAULT 0,
+    -- A forwarded copy's mark (JSON, the protocol's ForwardedDto), or NULL.
+    forwarded         TEXT,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.

@@ -265,6 +265,7 @@ mod tests {
             thread: None,
             silent: false,
             deleted: false,
+            forwarded: None,
         }
     }
 
