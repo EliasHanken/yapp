@@ -16,6 +16,75 @@ look. Proposed: a per-workspace tone setting, **Focus · Mixed · Play**, that t
 up or down (the [roadmap review](https://claude.ai/artifact/RqmBzE6MCVMNKubS7JY5s8) has the
 reasoning and the comparison with other apps).
 
+## Where we are, and what's next (updated 2026-12-18)
+
+**The big picture.** The foundation is built: chat, threads, expression (GIFs, emoji,
+stickers), voice, screen share and the extension platform (bots, commands, widgets) all
+work and are merged (M0–M3). We're now in the **Community beta**, the step that lets
+people outside the team install YAPP, keep it updated, join from a link and be safe there.
+After the beta, the order is: connect YAPP to other tools, events, encryption, then
+Studio, phones and games.
+
+The beta has **two gates**, so friends can test long before strangers arrive:
+
+| Gate | What it means | Needs | When (estimate) |
+|---|---|---|---|
+| **Friends beta** (closed) | Friends install a signed YAPP, get updates on their own, join from an invite link, and a moderator can act on a report | Slices 0–4 and 5a below, the single-instance hand-over, and the founder's steps | Code about **20–21 December**; then the founder's steps and half a day to deploy and smoke-test |
+| **Community soft launch** (strangers) | A capped wave of strangers for 2–4 weeks | Also slices 5b–10: the peace-keeping tools, templates and welcome page, export and delete, crash reports, What's new / Undo Send / Remind me / Forward, measurements on the box | About **early January**, at today's pace, with three agents in parallel |
+
+### Community beta, slice by slice ([plan](plans/2026-12-17-beta.md), lands with #211)
+
+| | # | Slice | Status |
+|---|---|---|---|
+| ✅ | 0 | Threat-model review for a public server, ADR-0017, Settings › About | Merged (#214) |
+| ✅ | 1 | The Hetzner server as reviewable files (provision, deploy, backups, playbook) | Merged (#215). **Founder:** buy the server, `hcloud context create yapp`, domain |
+| ✅ | 2 | Signed builds: notarized macOS, Windows and Linux releases, size gate | Merged (#222). **Founder:** `notarytool` credentials |
+| 🟡 | 3 | Auto-updater, stable and beta | Manifests, the check, the download merged (#231–#233); swap-in (#234), Settings › About with Restart (#235), signing and publishing (#236) in review. **Founder:** the update signing keys |
+| 🟡 | 4 | Invite links that work for a newcomer | Sign-up links merged (#239, #242); the invite page (#244), recovery codes (#247), `yapp://` links (#250) in review; the single-instance hand-over (a link opens the running app on Windows and Linux) next |
+| 🔨 | 5a | Report and review (moderator role, report queue, audit-log filters) | Server half built, PR today; the app half next |
+| ⬜ | 5b | Keep the peace: word filter, slow mode, time-outs, raid lockdown | After 5a |
+| ⬜ | 6 | Templates and the welcome/rules page | Not started |
+| ⬜ | 7 | Export and delete your account | Not started |
+| ⬜ | 8 | Opt-in crash reports | Not started |
+| ⬜ | 9 | What's new, Undo Send, Remind me, Forward | Not started |
+| ⬜ | 10 | Measure on the box, rehearse a restore, the founder's walk | After 1–9 |
+| ⬜ | 11 | Soft launch (founder: the go, moderators, the first link) | Last |
+
+**Also in flight:** threads slice 8, screen-reader names and focus (#243), and moving
+through messages by keyboard (#245); forum channels' app half (1b, after #245; the server
+half merged in #248); code blocks that render, with one smart Code action (#252); Emoji 16
+and 17 on Windows (#240); Tayo's image zoom (#219) and person menu (#220), to review.
+
+**Left from M3:** slice 10 (the founder and Markus install the demo bot on the shared
+server and someone on another computer runs `/roll` and `/standup`) and the report (#211).
+
+### After the beta, in order
+
+Rough sizes (S = a day or two, M = a slice, L = a milestone); dates follow once the beta's
+real pace is known.
+
+| | What | Why this place | Size |
+|---|---|---|---|
+| 1 | **Soft launch and its fixes** | Two to four weeks with real people; their reports reorder everything below | runs alongside |
+| 2 | **Connect**: incoming webhooks, then a read-only YAPP MCP server | Small, reuses M3's scopes and audit log, and makes YAPP useful for teams | M + M |
+| 3 | **M4 slice 1–2**: events with voice Join, then an iCal feed | Communities run on events; Join opens the voice room at the start time | M + S |
+| 4 | **The Activity inbox** and **voice messages** | The two biggest "calm" and "fun" gaps left from the ideas list | M + M |
+| 5 | **Share, together** stages 1–2: pointers and draw mode on a share | Ours alone, cheap on the data channel we already have | M + M |
+| 6 | **E2EE**: encrypted calls (LiveKit E2EE), then DMs on MLS | Its own threat-modelled milestone; no "encrypted" claim before an outside review | L |
+| 7 | **M5 Studio templates** and the **M3+ Developer page** | Welcome, event and leaderboard pages; anyone can make a bot | L |
+| 8 | **Mobile companion** | After the desktop settles (founder 2026-12-17) | L |
+| 9 | M6 Play, M7 Library, M8 workflows, M9 optional AI, M10 | As before | L each |
+
+### Founder steps before the friends beta
+
+1. Make the two update signing keys on the Mac (about 10 minutes, guided).
+2. `notarytool store-credentials` for notarized macOS builds (the Developer ID
+   certificate is already in the keychain).
+3. Buy the Hetzner server and a domain, then `hcloud context create yapp`.
+4. Set the three repository variables the release workflow names.
+
+## Stages
+
 | Stage | Deliverable and gate | Status |
 |---|---|---|
 | **M0** | UI comparison + Rust server/client proof: two clients exchange persisted messages, cached history scrolling, reconnect without duplicates, basic permission isolation; documented benchmarks and cross-platform evidence; UI choice in ADR. | **Done** — [plan](plans/2026-12-13-m0.md), [report](reports/m0.md). Founder go 2026-12-13; UI: **GPUI** ([ADR-0008](adr/0008-desktop-ui-framework.md)) |
@@ -25,13 +94,13 @@ reasoning and the comparison with other apps).
 | M2a | Voice alpha: WebRTC rooms, push-to-talk, devices, mute/deafen, diagnostics; multi-user and impaired-network tests. Clean audio is part of the basics: noise suppression, echo cancellation, automatic gain. | **Done** ([plan](plans/2026-12-14-m2a.md)): voice channels and DM calls on LiveKit, devices, mute and deafen, diagnostics, sounds, multi-user and bad-network tests, and ML noise suppression (DeepFilterNet3: Off, Standard, Strong). The first call across machines (Mac and Windows over Tailscale) worked on 2026-12-15. Clarity and keyboard-click work continues |
 | M2a+ | Mic cleanup and presets, after voice works (founder 2026-12-13): stronger noise suppression that filters out background noise (keyboard, fans, room), adjustable strength, and presets such as quiet room, noisy room and music, with an EQ inside them. All processed locally; a monitor so you hear the result. Not voice changers. Never blocks M2a. | **Partly done**: adjustable ML noise suppression shipped with M2a; presets with an EQ come later ([design note](design/voice-settings.md)) |
 | M2a+ | Peer-to-peer file transfer (founder idea 2026-12-13): send a file straight from your device to the other person's, encrypted, never stored on the server, so there's no server size limit and nothing lingers. Both must be online; it reuses voice's WebRTC connection setup (STUN, and a TURN relay when a direct path fails, the relay seeing only encrypted bytes). Server-stored attachments (M1 slice 7) stay the default for everything that should still be there later. | Idea |
-| Chat+ | **Threads** (founder 2026-12-15): replies under a message, in a side panel, with their own drafts, unread counts and catch-up after a reconnect. [Plan](plans/2026-12-15-threads.md), [ADR-0015](adr/0015-threads.md). | **Slices 1–3 merged** (#79, #82, #83); slice 4 merged (#210); 5 (also send to the channel), 6a (following and read marks, server), 6b (following in the app: unread, Threads list, sounds) and keyboard access to threads in review. Slices 7–8 next, before M4 (founder 2026-12-17), then **forum channels** (a channel where every post is a thread, with a title and tags) |
+| Chat+ | **Threads** (founder 2026-12-15): replies under a message, in a side panel, with their own drafts, unread counts and catch-up after a reconnect. [Plan](plans/2026-12-15-threads.md), [ADR-0015](adr/0015-threads.md). | **Slices 1–7 merged** (#79, #82, #83, #210, #213, #218, #221, #230, #237): replies in a side panel, also send to the channel, following with unread and a Threads list, keyboard access, deleted roots kept. Slice 8 (#243) and moving through messages by keyboard (#245) in review. **Forum channels**: the server half merged (#248), the app half next |
 | Chat+ | **System notifications** for messages, mentions and calls: one banner per burst, clicking it opens the conversation, quiet while you're looking or in Do Not Disturb. | **Merged** (#77) |
 | Research | Our own SFU in Rust on str0m (founder 2026-12-14): one binary for self-hosters, permissions enforced where the media flows, deterministic impaired-network tests, forwarding tuned to voice and screen share. Runs alongside the milestones; replaces LiveKit only if it wins side by side. [Write-up](research/own-sfu.md). | Idea |
 | M2b | Native screen sharing: window/display selection, receiver, stop controls, adaptive 1080p/60 target, platform capability reporting. Then camera video in voice channels on the same media stack (AGENT.md: camera must not block the share slice). | **Done, founder go 2026-12-17** after testing by hand ([plan](plans/2026-12-15-m2b.md), [report](reports/m2b.md)): share a window or the whole screen (macOS system picker, our own picker on Windows and Linux), the "You're sharing" bar, on-demand watching with Enlarge, Settings → Sharing; tests through a real LiveKit including a bad network; [measurements](benchmarks/share.md) (1080p60 at about 22 ms capture-to-display with generated frames). Shared both ways between macOS and Windows over the dev server on 2026-12-15/16. Your own share as a tile, drawn from what you capture (#113; not on a whole screen on Windows and Linux, which would show itself). Open: a Linux desktop run (#26), system audio and cameras later |
-| M3 | Extensibility foundation: scoped bot installs, versioned events, declarative widget, package manifest, permission and quota tests. [Plan](plans/2026-12-15-m3.md), [ADR-0016](adr/0016-extensions.md). | **Slices 0–9 merged**: manifests and installs, the bot gateway and events, commands, buttons and forms, widgets, the Rust SDK, CLI and demo bot (/roll, /standup) with a TypeScript example (#192), the Apps page and Bot badge (#195), security and load tests (#197); apps in the member panel with an app card for everyone (#201). **Slice 11** (composer for commands): the new composer box with a command helper (#206), then typed command options checked by the server, with pills in the box and the demo bot's `/remind` (#208), then replies that update in place with a quiet note, and "only me" answers as a quiet line. **Slice 10** (the founder and Markus install the demo bot on the shared server) and the report are left |
+| M3 | Extensibility foundation: scoped bot installs, versioned events, declarative widget, package manifest, permission and quota tests. [Plan](plans/2026-12-15-m3.md), [ADR-0016](adr/0016-extensions.md). | **Slices 0–9 and 11 merged**: manifests and installs, the bot gateway and events, commands, buttons and forms, widgets, the Rust SDK, CLI and demo bot (/roll, /standup, /remind) with a TypeScript example, the Apps page and Bot badge, security and load tests, apps in the member panel, and the new composer with typed command options and replies that update in place. **Left:** slice 10 (the demo bot on the shared server, used from another computer) and the report (#211) |
 | M3+ | **Custom bots anyone can code** (founder 2026-12-17): a Developer page in the app (create an app, get its token once, add it to a test server, see deliveries and errors), starter templates in Rust, TypeScript and Python (`yapp app new --template`), a local test mode that replays events. Later: we run small bots in a WASM sandbox (M7) so nobody needs their own server. | Planned |
-| **Beta** | **Community beta** (founder 2026-12-17, before M4): strangers can join and stay. A public server with TLS (#10: threat-model review first) on **one Hetzner Cloud server** (founder 2026-12-17 approved about $5–10 a month; see the decision log), run from the `hcloud` CLI; signed builds (Apple notarization with the founder's existing developer account, Windows signing) and an **auto-updater** with stable and beta channels; invite links that work for someone new (download, sign up, land in the right channel); moderation for strangers (word filter, slow mode, raid lockdown, report queue, audit-log view); server templates and a welcome/rules page; account export and deletion; opt-in crash reports; a "What's new" panel. | Planned, next after M3 and threads |
+| **Beta** | **Community beta** (founder 2026-12-17, before M4): strangers can join and stay. A public server with TLS (#10: threat-model review first) on **one Hetzner Cloud server** (founder 2026-12-17 approved about $5–10 a month; see the decision log), run from the `hcloud` CLI; signed builds (Apple notarization with the founder's existing developer account, Windows signing) and an **auto-updater** with stable and beta channels; invite links that work for someone new (download, sign up, land in the right channel); moderation for strangers (word filter, slow mode, raid lockdown, report queue, audit-log view); server templates and a welcome/rules page; account export and deletion; opt-in crash reports; a "What's new" panel. | **In progress**: slices 0–2 merged, 3–5a in review or being built; see the table at the top |
 | M4 | **Events first, then the full calendar** (reshaped 2026-12-17). Slice 1: events in a channel, one-off and weekly, Interested/Going, a reminder, and Join opening the linked voice channel at the start time. Slice 2: a personal iCal feed so events show in Google and Apple Calendar. Then AGENT.md's calendar: recurrence and exceptions, DST tests, personal calendars, meeting links, workspace templates. Notion Calendar's touches: Join at the right moment, a time-zone overlay, sharing free time. | Not started |
 | **Connect** | Brought forward from M8/M9 (founder 2026-12-17): **incoming webhooks** (a secret URL per channel that GitHub and others post to, rate limited, shown as an app) and a **YAPP MCP server** for AI tools (read-only first: search messages you can read, list channels and events; posting needs approval). Both reuse M3's scopes, audit log and kill switch. AI stays optional. | Planned |
 | **E2EE** | **End-to-end encryption** (founder 2026-12-17: "definitely"), its own threat-modelled milestone as AGENT.md §11 requires. Phase 1: encrypted DM and group calls through LiveKit's E2EE (frame keys never on the server). Phase 2: encrypted DMs and group DMs on MLS (IETF RFC 9420) with a reviewed library such as OpenMLS; no home-made crypto. Device verification, adding devices, key backup and recovery. An ADR states the trade-offs (server search, bots and AI can't read encrypted conversations; moderation through reports). **No "encrypted" claim before an independent review.** | Planned |
@@ -50,6 +119,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 
 | Decision | Chosen | Why | Self-critique: what could be better or go wrong | Revisit when |
 |---|---|---|---|---|
+| Two beta gates (2026-12-18) | A closed **friends beta** after slices 0–4 and 5a; the **community soft launch** after slices 5b–10 | Friends can test updates, invites and reports days earlier, and their findings shape 5b–9 before strangers arrive | Friends forgive what strangers won't, so the friends beta can make the app look readier than it is; moderation without slow mode or lockdown is fine among friends but not in public | When the friends beta has run a week, or before the first link to strangers |
 | Mobile timing | After the desktop app is finished and stable (after M5 at the earliest) | One front end to change while the design still moves; the founder's call | Beta users will want phone notifications, and some may drift away without them. A cheap bridge would be an email digest of mentions. client-core must stay portable or the phone gets expensive later | Beta feedback ranks "phone" as the top ask, or M5 is done |
 | Beta hosting | One **Hetzner Cloud** server (CX23: 2 vCPU, 4 GB, 20 TB traffic, about €6 a month; the ARM CAX11 if the CX23 is sold out), in the EU, run from the `hcloud` CLI. Postgres and LiveKit on the same box, nightly encrypted backups to separate storage, SSH only over Tailscale | Cheapest box with enough memory for the server, Postgres and LiveKit; lots of included traffic for voice and screen share; a complete CLI; plain VMs with UDP, which LiveKit needs (app platforms like Fly.io handle UDP media awkwardly) | One box is one point of failure. Screen share with many viewers will saturate 2 shared vCPUs. Hetzner raised prices in 2026 and its cheapest plans sell out. DigitalOcean (`doctl`) is the fallback, at roughly 2× the price for the same memory | Calls stutter, or more than about 30 people are active at once: move LiveKit to its own box |
 | Beta before M4 | Community beta right after M3 and threads | Real people find real problems; the auto-updater and signed builds make every later release cheaper | It delays features friends would enjoy (events). Opening to strangers early raises the moderation and security load | Beta has run for 2–4 weeks |
