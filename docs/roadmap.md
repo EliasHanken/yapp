@@ -88,7 +88,7 @@ is the stage above it belongs to.
 | Notion | Templates gallery; `/` inserts anything | Server templates; Studio templates; `/` already lists commands | Beta, M5 | M |
 | Notion Calendar | Join at start time; time-zone overlay; share free time | Events: Join opens voice; times in your zone, the host's on hover | M4 | M |
 | Raycast | A reviewed extension store from one public repo | The Library's model: open review, permission diff on updates | M7 | L |
-| Figma | Multiplayer cursors; Follow mode; sandboxed plugins | Follow the sharer in a screen share; Studio co-editing; plugin isolation | M2b+, M5 | M |
+| Figma | Multiplayer cursors; Follow mode; sandboxed plugins | Follow the sharer in a screen share; viewers' pointers on a share (see Share, together); Studio co-editing; plugin isolation | M2b+, M5 | M |
 | Arc | Peek a link without leaving | A link peek popover (through the safe-link check) | Beta | S |
 | Obsidian | Local-first; restricted mode until you trust plugins | Apps off until an admin approves (already so); export everything to Markdown | Beta | S |
 | Loom | Record your screen and send it as a message | "Record a clip" from the share pipeline: consent first, stored like an attachment | After M4 | M |
@@ -103,6 +103,35 @@ is the stage above it belongs to.
 Order of the first ten, by value for cost: auto-updater and signed builds; finishing
 threads; a public server with invites; events with voice Join; moderation for strangers;
 incoming webhooks; the Activity inbox; Undo Send and Remind me; voice messages; What's new.
+
+### Share, together (founder idea, 2026-12-18)
+
+A screen share people can work in together, not only watch: Discord has none of this, and
+Zoom's and Teams' versions are clumsy. Three stages, each useful alone. Nothing is built
+yet; it comes after the beta.
+
+| Stage | What | How | Cost |
+|---|---|---|---|
+| 1. Point | Each viewer's pointer on the share as a small named dot in their colour; a click sends a "ping" ripple that fades. Plus Figma's Follow mode (already in the table above) | Viewers send positions as fractions of the frame over the call's data channel (bytes, not video). Every viewer draws them over the video; the sharer sees them in a transparent, click-through overlay window over the shared screen | M |
+| 2. Draw | The sharer turns on draw mode; viewers draw strokes that fade after a few seconds; the sharer clears everything with one key | The same channel and overlay. The sharer can turn it off at any time, and it's off by default | M |
+| 3. Remote help | The sharer lets one named person use their mouse and keyboard, to help with a problem | Input injected by the OS: CGEvent with the Accessibility permission (macOS), SendInput (Windows), XTest or the RemoteDesktop portal (Linux). 100–200 ms through the SFU is fine for helping, not for games | L |
+
+Remote help is the riskiest feature we could build: "let me control your computer" is the
+most common tech-support scam. If we build it, the guard rails are the feature:
+
+- Only the sharer grants it, to one named person, for this share. Never from a link, never
+  to someone they've only just met, never by default.
+- A banner that can't be missed, "Bob is controlling your computer", with a timer.
+- The sharer's own mouse or keyboard always wins, and Esc ends control at once.
+- Control ends by itself after a few minutes, and every grant is logged.
+- Password fields and the system's security dialogs stay out of reach.
+- Its own ADR and threat-model section before any code.
+
+Open questions: the overlay on Wayland (no global always-on-top windows; maybe only inside
+the viewer there); whether marks show in a recording or only live; how a pointer reads on
+a share scaled down for a slow viewer. Stages 1 and 2 build what stage 3 needs (the data
+channel and the overlay), so remote help waits until pointers show people want to act on
+each other's screens.
 
 ## M0 working decisions (2026-12-13)
 
