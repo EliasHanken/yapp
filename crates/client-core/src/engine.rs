@@ -613,9 +613,14 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             seq,
             exact,
         } => {
-            // Exact: marked unread on another device, so the mark moved back.
+            // Exact: marked unread on another device, so the mark moved back, and a read
+            // of ours still waiting goes no further, or it would read it all again.
             let stored = match exact {
-                true => sh.cache.set_read_exact(channel_id, seq).await,
+                true => {
+                    let _turn = sh.reads_turn.lock().await;
+                    sh.pending_reads.no_further_than(channel_id, seq);
+                    sh.cache.set_read_exact(channel_id, seq).await
+                }
                 false => sh.cache.set_read(channel_id, seq).await,
             };
             match stored {

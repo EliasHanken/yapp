@@ -1069,8 +1069,10 @@ impl ClientHandle {
             return Ok(());
         };
         let _turn = self.shared.reads_turn.lock().await;
-        self.shared.pending_reads.no_further_than(channel, back);
-        self.shared.api.mark_unread(channel, from).await?;
+        self.shared
+            .pending_reads
+            .moved_back(channel, back, self.shared.api.mark_unread(channel, from))
+            .await?;
         if self.shared.cache.set_read_back(channel, back).await? {
             let _ = self.shared.events.send(ClientEvent::ReadChanged {
                 channel_id: channel,

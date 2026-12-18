@@ -34,6 +34,20 @@ impl PendingReads {
         }
     }
 
+    /// Mark unread of `channel` back to `back` by `put` (the server call): a read of it
+    /// still waiting goes no further, once the server took it. Call holding
+    /// `reads_turn`, so no batch goes out between.
+    pub(crate) async fn moved_back<E>(
+        &self,
+        channel: ChannelId,
+        back: Seq,
+        put: impl std::future::Future<Output = Result<(), E>>,
+    ) -> Result<(), E> {
+        put.await?;
+        self.no_further_than(channel, back);
+        Ok(())
+    }
+
     fn take(&self) -> BTreeMap<ChannelId, Seq> {
         std::mem::take(&mut *self.lock())
     }
@@ -86,5 +100,29 @@ mod tests {
         assert_eq!(sent.get(&here), Some(&seq(4)), "after it: no further");
         assert_eq!(sent.get(&there), Some(&seq(9)), "another channel's stays");
         assert_eq!(sent.len(), 2, "nothing waiting gets no read");
+    }
+
+    #[tokio::test]
+    async fn a_failed_mark_unread_leaves_the_read_waiting_as_it_was() {
+        let here = ChannelId::new();
+        let seq = |n| Seq::try_from(n).unwrap();
+        let pending = PendingReads::default();
+        pending.add(here, seq(9));
+        let failed = pending
+            .moved_back(here, seq(4), async { Err::<(), _>("offline") })
+            .await;
+        assert_eq!(failed, Err("offline"));
+        assert_eq!(pending.take().get(&here), Some(&seq(9)), "your read stands");
+
+        pending.add(here, seq(9));
+        let done = pending
+            .moved_back(here, seq(4), async { Ok::<_, ()>(()) })
+            .await;
+        assert_eq!(done, Ok(()));
+        assert_eq!(
+            pending.take().get(&here),
+            Some(&seq(4)),
+            "taken: no further"
+        );
     }
 }

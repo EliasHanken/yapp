@@ -9,8 +9,8 @@ pub(crate) mod menu;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, Context, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, px,
+    Context, InteractiveElement as _, IntoElement, MouseDownEvent, Role, SharedString,
+    StatefulInteractiveElement as _, Window,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
@@ -27,7 +27,7 @@ use crate::message_panel::{PanelKind, PanelRow, server_row};
 use crate::message_row::RowMenu;
 use crate::search::ChannelEntry;
 use crate::shell::{ModalKind, Shell};
-use crate::ui::menu::{self as ui_menu, Menu, MenuEvent, MenuItem};
+use crate::ui::menu::{Menu, MenuEvent, MenuItem};
 use crate::ui::pill;
 use crate::ui::row::Row;
 use crate::ui::toast::OnUndo;
