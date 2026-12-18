@@ -608,7 +608,14 @@ fn access_changed_after_reading_channels_resyncs_on_register() {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn database_error_during_handshake_is_retryable_not_auth_failure(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    // Closing the pool waits for its connections, which on a busy machine outlasts the
+    // usual 300 ms to say hello: the server then closes with HELLO_TIMEOUT (4005) before
+    // it ever reaches authentication (#278). This test isn't about that timeout.
+    let config = Config {
+        hello_timeout: Duration::from_secs(10),
+        ..test_config()
+    };
+    let c = Ctx::with_config(pool, config).await;
     let token = c.token(c.s.bob).await;
     let mut ws = c.connect_raw().await;
     // The database becomes unavailable between connect and hello.
