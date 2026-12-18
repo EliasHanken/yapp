@@ -42,6 +42,33 @@ impl MemberRoles {
     pub fn forget(&mut self) {
         *self = MemberRoles::default();
     }
+
+    /// Start asking for `workspace`'s roles. Returns false if they're here or on their
+    /// way already.
+    fn ask(&mut self, workspace: WorkspaceId) -> bool {
+        if self.workspace == Some(workspace) {
+            return false;
+        }
+        *self = MemberRoles {
+            workspace: Some(workspace),
+            roles: None,
+        };
+        true
+    }
+
+    /// `workspace`'s roles arrived, or `None`: fetching them failed, so the next ask
+    /// tries again. Kept only if no newer ask (another workspace, or after a change)
+    /// owns the cache. Returns whether anything changed.
+    fn arrived(&mut self, workspace: WorkspaceId, roles: Option<HashMap<UserId, Role>>) -> bool {
+        if self.workspace != Some(workspace) {
+            return false;
+        }
+        match roles {
+            Some(roles) => self.roles = Some(roles),
+            None => self.forget(),
+        }
+        true
+    }
 }
 
 impl Shell {
@@ -67,31 +94,29 @@ impl Shell {
             return;
         };
         let (ws, role) = (workspace.id, workspace.role);
-        if self.fixture
-            || !role.may(Power::DeleteOthersMessages)
-            || self.member_roles.workspace == Some(ws)
-        {
+        if self.fixture || !role.may(Power::DeleteOthersMessages) || !self.member_roles.ask(ws) {
             return;
         }
-        self.member_roles = MemberRoles {
-            workspace: Some(ws),
-            roles: None,
-        };
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.members(ws).await });
         cx.spawn(async move |this, cx| {
             let result = job.await;
-            let _ = this.update(cx, |this, cx| match result {
-                // Only if no newer ask (another workspace, or after a change) owns it.
-                Ok(Ok(members)) if this.member_roles.workspace == Some(ws) => {
-                    this.member_roles.roles =
-                        Some(members.into_iter().map(|m| (m.user.id, m.role)).collect());
+            let roles = match result {
+                Ok(Ok(members)) => Some(members.into_iter().map(|m| (m.user.id, m.role)).collect()),
+                // Delete stays hidden on others' messages until the next switch asks again.
+                Ok(Err(e)) => {
+                    log::warn!("loading the workspace's roles: {e}");
+                    None
+                }
+                Err(e) => {
+                    log::warn!("loading the workspace's roles: {e}");
+                    None
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.member_roles.arrived(ws, roles) {
                     cx.notify();
                 }
-                Ok(Ok(_)) => {}
-                // Delete stays hidden on others' messages; the next change asks again.
-                Ok(Err(e)) => log::warn!("loading the workspace's roles: {e}"),
-                Err(e) => log::warn!("loading the workspace's roles: {e}"),
             });
         })
         .detach();
@@ -127,5 +152,28 @@ mod tests {
         assert_eq!(roles.role_here(other, admin), RoleHere::Unknown);
         roles.forget();
         assert_eq!(roles.role_here(ws, admin), RoleHere::Unknown);
+    }
+
+    /// #274 re-review: a failed fetch is forgotten, so the next switch asks again
+    /// rather than leaving Delete hidden until channels change.
+    #[test]
+    fn a_failed_fetch_is_asked_again() {
+        let (ws, other) = (WorkspaceId::new(), WorkspaceId::new());
+        let admin = UserId::new();
+        let mut roles = MemberRoles::default();
+        assert!(roles.ask(ws));
+        assert!(!roles.ask(ws), "on its way");
+        assert!(roles.arrived(ws, None));
+        assert!(roles.ask(ws), "failed: asked again");
+        assert!(
+            !roles.arrived(other, None),
+            "another workspace's answer is dropped"
+        );
+        assert!(roles.arrived(ws, Some(HashMap::from([(admin, Role::Admin)]))));
+        assert_eq!(
+            roles.role_here(ws, admin),
+            RoleHere::Known(Some(Role::Admin))
+        );
+        assert!(!roles.ask(ws), "here");
     }
 }
