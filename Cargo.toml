@@ -24,6 +24,16 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
+# Every integration test is its own binary, and with full debug info for every
+# dependency each one weighs hundreds of MB: build folders reached 80–200 GB each and
+# filled the disk (2026-12-18). Line tables keep file and line in our backtraces;
+# dependencies carry none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # Password hashing (Argon2id) is deliberately expensive; unoptimised it is several times
 # slower still, which makes dev logins and tests sluggish on small machines and CI.
 [profile.dev.package.argon2]

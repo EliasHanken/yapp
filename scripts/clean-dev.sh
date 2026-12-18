@@ -10,10 +10,12 @@
 #   - a worktree with uncommitted or untracked changes, a commit that is not on
 #     GitHub, or a file changed in the last 2 hours
 #
-# YAPP_CLEAN_LIMIT_GB (default 80): --auto cleans the build folder only above it.
+# YAPP_CLEAN_LIMIT_GB (default 80): --auto cleans the build folder only above it, and
+# removes the build folder of a worktree still in use once it passes the limit too
+# (never while that worktree is building; it is rebuilt on its next build).
 # Log: ~/.local/state/yapp/clean-dev.log
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit
 repo=$(pwd)
 
 auto=0
@@ -62,8 +64,30 @@ finished_worktrees() {
   done
 }
 
+# Is a build running in this one folder?
+building_in() {
+  local pids cwd
+  pids=$(pgrep -x cargo; pgrep -x rustc) || true
+  for pid in $pids; do
+    cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+    case "$cwd" in "$1"*) return 0 ;; esac
+  done
+  return 1
+}
+
+# Worktrees still in use, whose build folder has grown past the limit.
+big_worktree_targets() {
+  git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r wt; do
+    [ "$wt" = "$repo" ] && continue
+    [ -d "$wt/target" ] || continue
+    awk "BEGIN{exit !($(gb "$wt/target") > $limit_gb)}" || continue
+    echo "$wt/target"
+  done
+}
+
 target_gb=0; [ -d target ] && target_gb=$(gb target)
 worktrees=$(finished_worktrees)
+big_targets=$(big_worktree_targets)
 clean_target=0
 if building; then
   say "clean-dev: a build is running here, the build folder stays (${target_gb} GB)"
@@ -74,6 +98,7 @@ fi
 echo "clean-dev: what would go"
 [ "$clean_target" = 1 ] && echo "  build folder (target): ${target_gb} GB, rebuilt on the next build"
 for wt in $worktrees; do echo "  finished worktree: $wt ($(gb "$wt") GB)"; done
+for t in $big_targets; do echo "  build folder of a worktree in use: $t ($(gb "$t") GB), unless it is building"; done
 command -v docker >/dev/null && echo "  Docker: dangling images and build cache older than a week"
 
 if [ "$auto" = 0 ]; then
@@ -85,6 +110,15 @@ for wt in $worktrees; do
   git worktree remove --force "$wt" && say "removed worktree $wt"
 done
 git worktree prune
+
+for t in $big_targets; do
+  [ -d "$t" ] || continue
+  if building_in "${t%/target}"; then
+    say "clean-dev: $t is building, it stays"
+  else
+    size=$(gb "$t"); rm -rf "$t" && say "removed build folder $t (${size} GB)"
+  fi
+done
 
 if [ "$clean_target" = 1 ] && [ -d target ]; then
   if building; then
