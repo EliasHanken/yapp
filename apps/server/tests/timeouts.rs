@@ -287,3 +287,80 @@ async fn a_timed_out_member_cant_edit_their_messages(pool: PgPool) {
         StatusCode::OK
     );
 }
+
+/// A moderator who is timed out may read what moderators read, but not act on anyone
+/// until it ends: no lockdowns, time-outs, slow mode, bans or deleting others' messages.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_timed_out_moderator_cannot_moderate(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (ws, ch) = (c.s.ws_a, c.s.a_general);
+    let alice = c.login("alice").await;
+    let (mod_id, moderator) = c.joined("mona", ws, "moderator").await;
+    let (_, dora) = c.joined("dora", ws, "member").await;
+    let dora_said = c.said(&dora, ch, "hi").await;
+    assert_eq!(
+        c.time_out(&alice, ws, mod_id, 60).await,
+        StatusCode::NO_CONTENT
+    );
+
+    let r = c.lock_down(&moderator, ws).await;
+    assert_eq!(error_code(r).await, "timed_out");
+    let r = c
+        .put_json(
+            &moderator,
+            &format!("/v1/workspaces/{ws}/timeouts/{}", c.s.bob),
+            &json!({ "minutes": 60 }),
+        )
+        .await;
+    assert_eq!(error_code(r).await, "timed_out");
+    let r = c
+        .put_json(
+            &moderator,
+            &format!("/v1/channels/{ch}/slow-mode"),
+            &json!({ "seconds": 10 }),
+        )
+        .await;
+    assert_eq!(error_code(r).await, "timed_out");
+    let r = c
+        .put_json(
+            &moderator,
+            &format!("/v1/workspaces/{ws}/bans/{}", c.s.bob),
+            &json!({ "reason": "" }),
+        )
+        .await;
+    assert_eq!(error_code(r).await, "timed_out");
+    let r = c
+        .delete(
+            &moderator,
+            &format!("/v1/channels/{ch}/messages/{dora_said}"),
+        )
+        .await;
+    assert_eq!(error_code(r).await, "timed_out");
+    // Reading is still theirs.
+    let r = c
+        .get(&moderator, &format!("/v1/workspaces/{ws}/timeouts"))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // Lifted, they moderate again; a lockdown they started they may lift.
+    assert_eq!(
+        c.lift_timeout(&alice, ws, mod_id).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        c.lock_down(&moderator, ws).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        c.time_out(&alice, ws, mod_id, 60).await,
+        StatusCode::NO_CONTENT
+    );
+    let r = c.lift_lockdown(&moderator, ws).await;
+    assert_eq!(error_code(r).await, "timed_out");
+    let r = c.lift_timeout(&moderator, ws, c.s.bob).await;
+    assert_eq!(
+        r,
+        StatusCode::FORBIDDEN,
+        "timed out: refused, as `timed_out`"
+    );
+}

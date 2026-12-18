@@ -65,6 +65,7 @@ async fn managed(
     if !role.is_some_and(|r| r.may(power)) {
         return Err(AppError::Forbidden);
     }
+    crate::moderation::ensure_not_timed_out(&mut *conn, actor, workspace).await?;
     Ok(Managed {
         workspace,
         public: kind == "public",

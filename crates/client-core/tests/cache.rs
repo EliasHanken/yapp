@@ -577,6 +577,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
         topic: String::new(),
         muted: true,
         muted_until: until,
+        slow_mode_s: 0,
     };
     let later = now + time::Duration::hours(1);
     let past = now - time::Duration::seconds(1);
@@ -587,6 +588,8 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 name: "W".into(),
                 role: Role::Member,
                 sign_up_allowed: false,
+                lockdown: None,
+                timed_out_until: None,
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
             }],
             vec![],

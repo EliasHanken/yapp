@@ -12,7 +12,7 @@ use yapp_protocol::peace::{
 };
 
 use crate::error::AppError;
-use crate::moderation::{ensure_may, record};
+use crate::moderation::{ensure_may, ensure_may_moderate, record};
 use crate::profiles::user_dto;
 use crate::workspaces::role_of;
 
@@ -37,7 +37,7 @@ pub(super) async fn set(
         )));
     }
     let mut tx = pool.begin().await?;
-    let actor_role = ensure_may(&mut tx, actor, workspace, Power::TimeOut).await?;
+    let actor_role = ensure_may_moderate(&mut tx, actor, workspace, Power::TimeOut).await?;
     if target == actor {
         return Err(AppError::InvalidRequest(
             "you can't time yourself out".into(),
@@ -93,7 +93,7 @@ pub(super) async fn lift(
     target: UserId,
 ) -> Result<bool, AppError> {
     let mut tx = pool.begin().await?;
-    let actor_role = ensure_may(&mut tx, actor, workspace, Power::TimeOut).await?;
+    let actor_role = ensure_may_moderate(&mut tx, actor, workspace, Power::TimeOut).await?;
     let target_role = role_of(&mut tx, target, workspace).await?;
     if !actor_role.may_on(Power::TimeOut, target_role) {
         return Err(AppError::Forbidden);

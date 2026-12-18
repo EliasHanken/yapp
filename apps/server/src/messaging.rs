@@ -1032,6 +1032,10 @@ pub(crate) async fn delete_message_in(
         if !moderates {
             return Err(AppError::Forbidden);
         }
+        // A moderator who is timed out reads, but doesn't act (beta slice 5b).
+        if let Some(ws) = found.workspace {
+            moderation::ensure_not_timed_out(&mut *tx, actor, ws).await?;
+        }
         if let (Some(ws), false) = (found.workspace, found.deleted) {
             let name: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
                 .bind(channel.as_uuid())

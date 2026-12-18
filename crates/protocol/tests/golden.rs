@@ -812,6 +812,7 @@ fn timed_mute_types() {
             topic: String::new(),
             muted: true,
             muted_until: Some(datetime!(2026-12-18 17:00 UTC)),
+            slow_mode_s: 0,
         },
     );
     check(
@@ -2283,6 +2284,7 @@ fn keep_the_peace_types() {
                 last_read_seq: Seq::ZERO,
                 topic: String::new(),
                 muted: false,
+                muted_until: None,
                 slow_mode_s: 30,
             }],
             sign_up_allowed: false,
