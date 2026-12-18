@@ -187,6 +187,10 @@ pub struct Shell {
     pub(crate) row_menu_keys: crate::ui::menu::MenuState,
     /// On its Remind me page: "Only if nobody replies" is on.
     pub(crate) remind_unless_replied: bool,
+    /// Where the row was right-clicked to open its More menu there; `None` from More.
+    pub(crate) row_menu_at: Option<gpui::Point<gpui::Pixels>>,
+    /// The open channel you marked unread: it isn't marked read again while you stay.
+    pub(crate) kept_unread: Option<ChannelId>,
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
     pub(crate) channel_menu:
         crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
@@ -463,6 +467,8 @@ impl Shell {
             rows_focused: None,
             remind_unless_replied: false,
             row_menu_keys: crate::ui::menu::MenuState::new(cx),
+            row_menu_at: None,
+            kept_unread: None,
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             mute_end_watch: None,
             poll_voters: Default::default(),
@@ -941,6 +947,7 @@ impl Shell {
             self.hovered_row = None;
             self.over_toolbar = None;
             self.row_menu = None;
+            self.kept_unread = None;
             self.person_menu.dismiss();
             self.row_cursor = None;
         }

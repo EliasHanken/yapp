@@ -376,16 +376,7 @@ impl Shell {
                 this.row_menu = None;
                 cx.notify();
             }));
-        div()
-            .absolute()
-            .top_full()
-            .right_0()
-            .child(ui_menu::floating(
-                built,
-                Anchor::TopRight,
-                point(px(0.0), px(4.0)),
-                None,
-            ))
+        self.place_row_menu(built)
     }
 
     /// The sidebar's Reminders place, with how many are due.

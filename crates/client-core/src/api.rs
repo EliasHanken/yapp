@@ -1027,6 +1027,14 @@ impl Api {
             .map(drop)
     }
 
+    pub(crate) async fn mark_unread(&self, channel: ChannelId, from: Seq) -> Result<(), ApiError> {
+        let path = format!("/v1/channels/{channel}/unread");
+        let body = yapp_protocol::http::MarkUnreadRequest { from };
+        self.send_json(reqwest::Method::PUT, &path, &body)
+            .await
+            .map(drop)
+    }
+
     pub(crate) async fn edit_message(
         &self,
         channel: ChannelId,

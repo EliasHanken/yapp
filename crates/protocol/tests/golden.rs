@@ -458,6 +458,11 @@ fn negotiation() {
         vec!["mute.timed.v1".to_string()],
         "a server says it mutes for a while"
     );
+    assert_eq!(
+        intersect_features(&["read.unread.v1".into()]),
+        vec!["read.unread.v1".to_string()],
+        "a server says it marks unread"
+    );
 }
 
 #[test]
@@ -1074,6 +1079,28 @@ fn read_state_types() {
         &ServerFrame::ReadUpdated {
             channel_id: ChannelId::from_uuid(uid(3)),
             seq: Seq::try_from(41).unwrap(),
+            exact: false,
+        },
+    );
+}
+
+/// Mark unread (`read.unread.v1`): from a message on, so the mark goes just before it,
+/// and your other devices hear the mark moved back (`exact`). Older apps ignore `exact`
+/// and keep it read; they never move a mark back.
+#[test]
+fn mark_unread_types() {
+    check(
+        "mark_unread_request",
+        &MarkUnreadRequest {
+            from: Seq::try_from(42).unwrap(),
+        },
+    );
+    check(
+        "frame_read_updated_back",
+        &ServerFrame::ReadUpdated {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            seq: Seq::try_from(41).unwrap(),
+            exact: true,
         },
     );
 }

@@ -77,9 +77,16 @@ pub enum ServerFrame {
     #[serde(rename = "channel.revised")]
     ChannelRevised { channel_id: ChannelId, rev: u64 },
     /// You (on any device) have read the channel up to `seq`. Sent only to your own
-    /// connections.
+    /// connections. `exact` (`read.unread.v1`): the mark moved back (Mark unread), so it
+    /// is `seq` even if this device had read further; otherwise a mark only moves
+    /// forward. Older apps ignore it and keep what they read.
     #[serde(rename = "read.updated")]
-    ReadUpdated { channel_id: ChannelId, seq: Seq },
+    ReadUpdated {
+        channel_id: ChannelId,
+        seq: Seq,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        exact: bool,
+    },
     /// Someone you share a workspace or conversation with (or you) changed their name
     /// or picture.
     #[serde(rename = "user.updated")]

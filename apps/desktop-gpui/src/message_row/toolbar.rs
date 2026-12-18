@@ -1,11 +1,12 @@
 //! A message's hover bar (#166): its frequent tools as quiet icons whose tooltips name
-//! their key, then More (⋯) with Edit, Copy text, Forward, Remind me… (a second page of
-//! the menu, `reminders::menu`) and Delete. While the message list has the keys, the
-//! same keys act on the row whose bar is shown. When the bar shows is
+//! their key, then More (⋯) with Mark unread, Forward, Remind me… (a second page of
+//! the menu, `reminders::menu`), Copy text, Copy link, Edit, Report… and Delete, which a
+//! right-click on the row opens too, at the pointer. While the message list has the keys,
+//! the same keys act on the row whose bar is shown. When the bar shows is
 //! docs/design/hover.md.
 
 use gpui::{
-    Anchor, App, ClipboardItem, Context, InteractiveElement, IntoElement, KeyBinding,
+    Anchor, App, ClipboardItem, Context, InteractiveElement, IntoElement, KeyBinding, MouseButton,
     MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, actions, div, point, prelude::FluentBuilder as _, px,
 };
@@ -62,6 +63,21 @@ impl Shell {
     /// Whether row `local_id`'s More menu is open (it holds the bar shown).
     pub(crate) fn row_menu_open_on(&self, local_id: i64) -> bool {
         self.row_menu.is_some_and(|m| m.local_id == local_id)
+    }
+
+    /// Where row menus float (More, and its Remind me page): at the pointer after a
+    /// right-click, else under the More button, right edges lined up.
+    pub(crate) fn place_row_menu(&self, built: impl IntoElement) -> gpui::Div {
+        let (anchor, offset) = match self.row_menu_at {
+            Some(_) => (Anchor::TopLeft, point(px(0.0), px(0.0))),
+            None => (Anchor::TopRight, point(px(0.0), px(4.0))),
+        };
+        div().absolute().top_full().right_0().child(menu::floating(
+            built,
+            anchor,
+            offset,
+            self.row_menu_at,
+        ))
     }
 
     /// Open row `local_id`'s More menu in `pane`.
@@ -194,6 +210,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match action {
+            MoreAction::MarkUnread => self.mark_unread_from(row, cx),
             MoreAction::Edit => self.start_edit(pane, row, window, cx),
             MoreAction::CopyText => {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.body.clone()))
@@ -204,8 +221,29 @@ impl Shell {
                 self.open_remind_page(row.local_id, pane, window, cx);
             }
             MoreAction::Report => self.report_row(row, window, cx),
+            MoreAction::CopyLink => {
+                let link = (self.channel.zip(row.id))
+                    .and_then(|(channel, message)| self.client.message_link(channel, message));
+                if let Some(link) = link {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link));
+                    self.show_toast("Copied the link to the message", None, cx);
+                }
+            }
             MoreAction::Delete => self.delete_row(row, window, cx),
         }
+    }
+
+    /// A right-click on row `local_id` in `pane`: its More menu, at the pointer.
+    pub(crate) fn row_right_clicked(
+        &mut self,
+        local_id: i64,
+        pane: ComposeTarget,
+        press: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_row_menu(local_id, pane, window, cx);
+        self.row_menu_at = Some(press.position);
     }
 
     /// The bar, top right of a row: drawn only while shown.
@@ -285,34 +323,13 @@ impl Shell {
         let local_id = row.local_id;
         let open = self.row_menu_open_on(local_id);
         let reminder = row.id.and_then(|m| self.reminder_said(m));
-        let menu = more.iter().fold(
-            Menu::new(format!("msg-menu-{local_id}"), "Message"),
-            |menu, &action| match action {
-                MoreAction::Edit => menu.item(MenuItem::new(action, "Edit").icon(Icon::Edit)),
-                MoreAction::CopyText => {
-                    menu.item(MenuItem::new(action, "Copy text").icon(Icon::Copy))
-                }
-                MoreAction::Forward => {
-                    menu.item(MenuItem::new(action, "Forward…").icon(Icon::Forward))
-                }
-                MoreAction::RemindMe => {
-                    let item = MenuItem::new(action, "Remind me…").icon(Icon::Bell);
-                    menu.item(match &reminder {
-                        Some(set) => item.detail(set.clone()),
-                        None => item,
-                    })
-                }
-                MoreAction::Report => {
-                    menu.item(MenuItem::new(action, "Report…").icon(Icon::Report))
-                }
-                MoreAction::Delete => menu.separator().item(
-                    MenuItem::new(action, "Delete")
-                        .icon(Icon::Delete)
-                        .shortcut(model::DELETE_KEY)
-                        .danger(),
-                ),
-            },
-        );
+        let mut menu = Menu::new(format!("msg-menu-{local_id}"), "Message");
+        for (i, &action) in more.iter().enumerate() {
+            if i > 0 && more[i - 1].group() != action.group() {
+                menu = menu.separator();
+            }
+            menu = menu.item(more_item(action, reminder.as_deref()));
+        }
         let row = row.clone();
         div()
             .relative()
@@ -323,6 +340,7 @@ impl Shell {
                     .build(&t)
                     .debug_selector(|| "More".to_owned())
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.row_menu_at = None;
                         match this.row_menu_open_on(local_id) {
                             true => this.row_menu = None,
                             false => this.open_row_menu(local_id, pane, window, cx),
@@ -355,16 +373,42 @@ impl Shell {
                         &t,
                         cx,
                     )
+                    // A press on the menu stays in it, as `ContextMenu`'s: a right-click
+                    // on it would otherwise reopen it at the row under it.
+                    .occlude()
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                         this.row_menu = None;
                         cx.notify();
                     }));
-                d.child(div().absolute().top_full().right_0().child(menu::floating(
-                    built,
-                    Anchor::TopRight,
-                    point(px(0.0), px(4.0)),
-                    None,
-                )))
+                // At the pointer from a right-click; under More from More.
+                d.child(self.place_row_menu(built))
             })
+    }
+}
+
+/// More's row for `action`, with its key where it has one.
+/// More's item for `action`; Remind me… says the reminder already set (`reminder`).
+fn more_item(action: MoreAction, reminder: Option<&str>) -> MenuItem<MoreAction> {
+    match action {
+        MoreAction::Forward => MenuItem::new(action, "Forward…").icon(Icon::Forward),
+        MoreAction::RemindMe => {
+            let item = MenuItem::new(action, "Remind me…").icon(Icon::Bell);
+            match reminder {
+                Some(set) => item.detail(set.to_owned()),
+                None => item,
+            }
+        }
+        MoreAction::Report => MenuItem::new(action, "Report…").icon(Icon::Report),
+        MoreAction::MarkUnread => {
+            MenuItem::new(action, "Mark unread from here").icon(Icon::Message)
+        }
+        MoreAction::CopyText => MenuItem::new(action, "Copy text").icon(Icon::Copy),
+        MoreAction::CopyLink => MenuItem::new(action, "Copy link to the message").icon(Icon::Link),
+        MoreAction::Edit => MenuItem::new(action, "Edit").icon(Icon::Edit),
+        MoreAction::Delete => MenuItem::new(action, "Delete")
+            .icon(Icon::Delete)
+            .shortcut(model::DELETE_KEY)
+            .danger(),
     }
 }

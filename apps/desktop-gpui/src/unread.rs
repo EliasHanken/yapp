@@ -1,5 +1,6 @@
 //! Unread state in the desktop app (M1 slice 6): sidebar badges, the "New messages"
-//! line, and marking a channel read while you're looking at its newest messages.
+//! line, and marking a channel read while you're looking at its newest messages, or
+//! unread from a message on (right-click menus, slice 2).
 
 use gpui::Context;
 use yapp_client_core::cache::{ChannelSummary, MessageView};
@@ -125,6 +126,53 @@ impl Shell {
         .detach();
     }
 
+    /// Mark the open channel unread from `row` on (right-click menus, slice 2): it
+    /// stays unread while you stay, the "New messages" line moves to it, and a toast says
+    /// so; your own later message still reads what came before it, which the toast says.
+    pub(crate) fn mark_unread_from(&mut self, row: &MessageView, cx: &mut Context<Self>) {
+        let (Some(channel), Some(from)) = (self.channel, row.seq) else {
+            return;
+        };
+        // Held before the server answers, so watching the newest messages meanwhile
+        // doesn't read it again.
+        self.kept_unread = Some(channel);
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.mark_unread(channel, from).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                const WHAT: &str = "Not marked unread";
+                match result {
+                    Ok(Ok(())) => {
+                        this.refresh_unread(channel);
+                        let text = match this.unread_of(channel) {
+                            0 => "Nothing to mark unread: you wrote after it",
+                            _ => {
+                                if this.channel == Some(channel) {
+                                    this.new_after = this.client.read_up_to(channel).ok();
+                                }
+                                "Marked unread from here"
+                            }
+                        };
+                        this.show_toast(text, None, cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.kept_unread = None;
+                        this.show_failure(Some(WHAT), &e, cx)
+                    }
+                    Err(e) => {
+                        this.kept_unread = None;
+                        this.show_problem(format!("{WHAT}: {e}"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn unread_of(&self, channel: ChannelId) -> u32 {
         let in_workspaces = self.workspaces.iter().flat_map(|w| &w.channels);
         in_workspaces
@@ -176,6 +224,10 @@ impl Shell {
     pub(crate) fn mark_seen_if_watching(&mut self, cx: &mut Context<Self>) {
         self.read_thread_if_watching(cx);
         let Some(channel) = self.channel else { return };
+        if self.kept_unread == Some(channel) {
+            // You marked it unread: it stays so until you leave it.
+            return;
+        }
         let at_newest = self
             .list
             .as_ref()

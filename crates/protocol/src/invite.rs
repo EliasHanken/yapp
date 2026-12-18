@@ -46,6 +46,22 @@ pub fn channel_link(origin: &str, channel: yapp_domain::ChannelId) -> Option<Str
     ))
 }
 
+/// The link to `message` in `channel` on the server at `origin`,
+/// `yapp://message/<host>/<channel id>/<message id>` (right-click menus, slice 2): "Copy
+/// link to the message". `None` for an origin the app can't open.
+pub fn message_link(
+    origin: &str,
+    channel: yapp_domain::ChannelId,
+    message: yapp_domain::MessageId,
+) -> Option<String> {
+    let authority = app_authority(origin)?;
+    Some(format!(
+        "yapp://message/{authority}/{}/{}",
+        channel.as_uuid().hyphenated(),
+        message.as_uuid().hyphenated()
+    ))
+}
+
 /// The host (and port) an app link names for the server at `origin`, in lower case:
 /// https, or http only for a loopback host.
 fn app_authority(origin: &str) -> Option<String> {

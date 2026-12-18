@@ -602,6 +602,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/channels/{id}/read",
             axum::routing::put(http::mark_read),
         )
+        .route(
+            "/v1/channels/{id}/unread",
+            axum::routing::put(http::mark_unread),
+        )
         .route("/v1/attachments/{id}", get(http::download_attachment))
         .route("/v1/channels/{id}/members", get(http::list_channel_members))
         .route("/v1/channels/{id}/typing", post(http::typing))

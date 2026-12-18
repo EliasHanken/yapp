@@ -188,3 +188,69 @@ async fn unread_mentions_of_you_are_counted_apart(pool: PgPool) {
     bob.mark_read(ch).await.unwrap();
     assert_eq!(mentions(&bob, ch), Some(0), "read: no longer new");
 }
+
+/// The place of the message `key` alice sent, once her device has the server's answer.
+async fn sent_seq(alice: &ClientHandle, key: yapp_domain::ClientMessageId) -> yapp_domain::Seq {
+    let seq = || alice.sent_message(key).unwrap().and_then(|m| m.seq);
+    assert!(eventually(T, || async { seq().is_some() }).await);
+    seq().unwrap()
+}
+
+/// Mark unread (`read.unread.v1`) from a message on: unread at once where you chose it,
+/// live on your other devices, and for a device that signs in later.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn marking_unread_on_one_device_moves_the_mark_back_on_all(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let laptop = device(&env, env.origin(), "bob", "laptop").await;
+    let phone = device(&env, env.origin(), "bob", "phone").await;
+    let ch = env.s.a_general;
+    alice.send_message(ch, "one").await.unwrap();
+    let two = alice.send_message(ch, "two").await.unwrap();
+    alice.send_message(ch, "three").await.unwrap();
+    let from = sent_seq(&alice, two).await;
+    assert!(eventually(T, || async { unread(&laptop, ch) == Some(3) }).await);
+    laptop.mark_read(ch).await.unwrap();
+    assert!(eventually(T, || async { unread(&phone, ch) == Some(0) }).await);
+    assert!(laptop.server_has_mark_unread());
+
+    laptop.mark_unread(ch, from).await.unwrap();
+    assert_eq!(unread(&laptop, ch), Some(2), "two and three, at once");
+    assert!(
+        eventually(T, || async { unread(&phone, ch) == Some(2) }).await,
+        "live on your other devices"
+    );
+    let tablet = device(&env, env.origin(), "bob", "tablet").await;
+    assert!(
+        eventually(T, || async { unread(&tablet, ch) == Some(2) }).await,
+        "and on a device that signs in later"
+    );
+    phone.mark_read(ch).await.unwrap();
+    assert!(
+        eventually(T, || async { unread(&laptop, ch) == Some(0) }).await,
+        "reading again reads it everywhere"
+    );
+}
+
+/// A read still waiting to be sent doesn't undo a Mark unread made right after it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn marking_unread_right_after_reading_sticks(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let laptop = device(&env, env.origin(), "bob", "laptop").await;
+    let ch = env.s.a_general;
+    let one = alice.send_message(ch, "one").await.unwrap();
+    alice.send_message(ch, "two").await.unwrap();
+    let from = sent_seq(&alice, one).await;
+    assert!(eventually(T, || async { unread(&laptop, ch) == Some(2) }).await);
+    laptop.mark_read(ch).await.unwrap();
+    laptop.mark_unread(ch, from).await.unwrap();
+    assert_eq!(unread(&laptop, ch), Some(2));
+    // Past the batch the read waited in: the server must still say unread.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let later = device(&env, env.origin(), "bob", "later").await;
+    assert!(eventually(T, || async { unread(&later, ch) == Some(2) }).await);
+    assert_eq!(unread(&laptop, ch), Some(2), "nor here");
+}
