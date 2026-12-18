@@ -12,26 +12,27 @@ use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
-    MessageId, ProfileImageId, ReactionEmoji, Role, Seq, SessionId, StickerId, StickerName, UserId,
-    WorkspaceId,
+    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, StickerId,
+    StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanDto, BanRequest, ChangePasswordRequest,
-    CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
-    CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, ErrorBody, ErrorCode, GifChange, GifPageDto,
-    HistoryResponse, InviteDto, JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest,
-    JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse, ListChannelMembersResponse,
-    ListInvitesResponse, ListMembersResponse, ListPeopleResponse, ListSessionsResponse,
-    ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MemberDto,
-    MessageDto, OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto,
-    RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RegisterRequest,
-    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
-    StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
-    WorkspaceDto,
+    ConfirmRecoveryCodesRequest, CreateChannelRequest, CreateChannelResponse, CreateInviteRequest,
+    CreateInviteResponse, CreateWorkspaceInviteRequest, CreateWorkspaceRequest,
+    CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse, EditMessageRequest,
+    ErrorBody, ErrorCode, GifChange, GifPageDto, HistoryResponse, InviteDto, JoinVoiceRequest,
+    JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
+    ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
+    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    MarkReadRequest, MediaGrantDto, MemberDto, MessageDto, NewRecoveryCodesRequest,
+    OpenDirectRequest, OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
+    RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse,
+    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
+    UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::share::StartShareRequest;
-use yapp_protocol::version::{FEATURES, FEATURES_HEADER};
+use yapp_protocol::version::FEATURES_HEADER;
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
 #[derive(Clone)]
@@ -154,7 +155,8 @@ pub(crate) fn http_client(
     // answer with what older apps can't read (replies only in a thread, ADR-0015).
     let mut headers = reqwest::header::HeaderMap::new();
     // Feature names are ASCII tokens, always a valid header value.
-    if let Ok(features) = reqwest::header::HeaderValue::from_str(&FEATURES.join(", ")) {
+    let claimed: Vec<&str> = crate::engine::claimed_features().collect();
+    if let Ok(features) = reqwest::header::HeaderValue::from_str(&claimed.join(", ")) {
         headers.insert(FEATURES_HEADER, features);
     }
     let client = reqwest::Client::builder()
@@ -229,6 +231,21 @@ pub(crate) async fn register(
 ) -> Result<LoginResponse, ApiError> {
     let resp = http
         .post(join(base, "/v1/accounts"))
+        .json(req)
+        .send()
+        .await
+        .map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
+/// `POST /v1/account/recover`, with no session.
+pub(crate) async fn recover(
+    http: &reqwest::Client,
+    base: &Url,
+    req: &RecoverRequest,
+) -> Result<LoginResponse, ApiError> {
+    let resp = http
+        .post(join(base, "/v1/account/recover"))
         .json(req)
         .send()
         .await
@@ -776,13 +793,15 @@ impl Api {
         self.send(reqwest::Method::DELETE, &path).await
     }
 
-    pub(crate) async fn join_workspace(&self, code: &str) -> Result<WorkspaceId, ApiError> {
+    pub(crate) async fn join_workspace(
+        &self,
+        code: &str,
+    ) -> Result<JoinWorkspaceResponse, ApiError> {
         let req = JoinWorkspaceRequest { code: code.into() };
         let resp = self
             .send_json(reqwest::Method::POST, "/v1/invites/join", &req)
             .await?;
-        let body: JoinWorkspaceResponse = resp.json().await.map_err(transport)?;
-        Ok(body.workspace_id)
+        resp.json().await.map_err(transport)
     }
 
     pub(crate) async fn upload_attachment(
@@ -907,6 +926,45 @@ impl Api {
         .await
     }
 
+    /// Follow (`on`) or unfollow the thread under `root`.
+    pub(crate) async fn follow_thread(
+        &self,
+        channel: ChannelId,
+        root: MessageId,
+        on: bool,
+    ) -> Result<(), ApiError> {
+        let method = if on {
+            reqwest::Method::PUT
+        } else {
+            reqwest::Method::DELETE
+        };
+        self.send(
+            method,
+            &format!("/v1/channels/{channel}/threads/{root}/follow"),
+        )
+        .await
+    }
+
+    pub(crate) async fn mark_thread_read(
+        &self,
+        channel: ChannelId,
+        root: MessageId,
+        seq: Seq,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/channels/{channel}/threads/{root}/read");
+        self.send_json(reqwest::Method::PUT, &path, &MarkReadRequest { seq })
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn followed_threads(
+        &self,
+    ) -> Result<Vec<yapp_protocol::http::FollowedThreadDto>, ApiError> {
+        let r: yapp_protocol::http::FollowedThreadsResponse =
+            self.get_json("/v1/account/threads").await?;
+        Ok(r.threads)
+    }
+
     pub(crate) async fn mark_read(&self, channel: ChannelId, seq: Seq) -> Result<(), ApiError> {
         let path = format!("/v1/channels/{channel}/read");
         self.send_json(reqwest::Method::PUT, &path, &MarkReadRequest { seq })
@@ -971,6 +1029,38 @@ impl Api {
             .http
             .delete(join(&self.base, &format!("/v1/sessions/{id}")))
             .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await.map(drop)
+    }
+
+    pub(crate) async fn new_recovery_codes(
+        &self,
+        password: &str,
+    ) -> Result<RecoveryCodesResponse, ApiError> {
+        let resp = self
+            .http
+            .post(join(&self.base, "/v1/account/recovery-codes"))
+            .bearer_auth(self.token.expose())
+            .json(&NewRecoveryCodesRequest {
+                password: password.to_owned(),
+            })
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn confirm_recovery_codes(
+        &self,
+        batch: RecoveryBatchId,
+    ) -> Result<(), ApiError> {
+        let resp = self
+            .http
+            .post(join(&self.base, "/v1/account/recovery-codes/confirm"))
+            .bearer_auth(self.token.expose())
+            .json(&ConfirmRecoveryCodesRequest { batch })
             .send()
             .await
             .map_err(transport)?;

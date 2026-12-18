@@ -7,6 +7,7 @@ mod support;
 use std::time::Duration;
 
 use sqlx::PgPool;
+use support::proxy::FaultProxy;
 use support::{Env, PW, eventually};
 use yapp_client_core::{ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, MessageId, ReactionEmoji};
@@ -73,8 +74,10 @@ async fn a_reaction_shows_at_once_here_live_elsewhere_and_marked_on_your_other_d
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn reactions_missed_while_offline_arrive_on_reconnecting(pool: PgPool) {
-    let mut env = Env::new(pool).await;
-    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    let env = Env::new(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let alice = env.client_via(&proxy, "alice").await;
+    let bob = env.client("bob").await;
     online(&alice).await;
     online(&bob).await;
     let ch = env.s.a_general;
@@ -89,13 +92,13 @@ async fn reactions_missed_while_offline_arrive_on_reconnecting(pool: PgPool) {
         .unwrap();
     assert!(eventually(T, || async { !reactions(&alice, ch).is_empty() }).await);
 
-    // alice's device goes away; bob adds another meanwhile.
-    env.stop_server().await;
-    env.start_server().await;
-    support::back_online(&[&bob]).await;
+    // alice's device goes away; bob adds another meanwhile, and she comes back.
+    support::cut_off(&proxy, &alice).await;
     bob.react(ch, m, &ReactionEmoji::parse("🍿").unwrap(), true)
         .await
         .unwrap();
+    proxy.set_accepting(true);
+    support::back_online(&[&alice]).await;
     let both = vec![("🎬".to_string(), 1, false), ("🍿".to_string(), 1, false)];
     assert!(
         eventually(T, || async { reactions(&alice, ch) == both }).await,

@@ -1,40 +1,107 @@
 //! The open thread, on the right in place of the details panel (ADR-0015): the message
-//! it's under, its replies (drawn like the channel's rows), and its own composer. It
+//! it's under, its replies (drawn like the channel's rows, with the same actions), and
+//! its own composer: the channel's component, with its own draft, files and GIF. It
 //! shows what the cache holds at once and catches up behind it; client-core keeps it
 //! caught up while it's open. Text sent there is queued like any message, so it goes
 //! out offline too, and what's typed and not sent is kept as the thread's draft.
 
-use std::time::Duration;
-
 use gpui::{
-    AnyElement, AppContext as _, Context, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Role, SharedString,
+    AnyElement, AppContext as _, Context, ExternalPaths, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, list,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::cache::MessageView;
+use yapp_client_core::cache::{MessageView, Timeline};
+use yapp_client_core::composer::Composer;
 use yapp_client_core::error::ClientError;
-use yapp_domain::{ChannelId, MessageBody, MessageId};
+use yapp_domain::{ChannelId, MessageId};
 
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
 use crate::icons::Icon;
 use crate::mention_pills;
-use crate::message_list::{MessageList, PENDING_GRACE_MS, time_label};
+use crate::message_list::{MessageList, time_label};
+use crate::search::Reply;
 use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{
-    BackTabbed, BackspaceAtStart, Cancel, CaretMoved, Changed, MESSAGE_ROW, Navigate, Submit,
-    TextInput,
+    BackTabbed, BackspaceAtStart, Cancel, CaretMoved, Changed, EmptyUp, MESSAGE_ROW, Navigate,
+    PastedFiles, Submit, TextInput,
 };
 use crate::theme::Theme;
+use crate::thread_also::AlsoSend;
 use crate::ui::icon_button::icon_button;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 const PANEL_WIDTH: f32 = 400.0;
 
-/// Under the thread's composer.
-const HINT: &str = "Enter to reply · replies stay in the thread";
+/// Under the thread's composer, while "Also send" isn't offered.
+const HINT: &str = "Replies stay in the thread";
+
+/// Where focus goes back to when a thread closes: the summary button under its root,
+/// in the channel, so a keyboard user carries on from where they opened it.
+pub(crate) struct ThreadReturn {
+    /// The root's row (its local id), set when its thread opens.
+    root: Option<i64>,
+    /// Tracked by that row's summary button.
+    pub(crate) focus: FocusHandle,
+}
+
+impl ThreadReturn {
+    pub(crate) fn new(focus: FocusHandle) -> Self {
+        Self { root: None, focus }
+    }
+
+    pub(crate) fn opened(&mut self, root: i64) {
+        self.root = Some(root);
+    }
+
+    /// Whether the summary under row `local_id` is the one to come back to.
+    pub(crate) fn is(&self, local_id: i64) -> bool {
+        self.root == Some(local_id)
+    }
+
+    /// Where focus goes as the thread closes, given where the channel draws the
+    /// root's summary (`summary_at`), and whether the channel follows its newest
+    /// message. A summary on screen takes focus as it is; one off screen is scrolled to,
+    /// unless the channel is following its newest messages, which it would stop doing
+    /// (and you'd be taken back to an old message): then the composer.
+    pub(crate) fn on_close(
+        &self,
+        summary_at: impl FnOnce(i64) -> Option<SummaryAt>,
+        following_tail: bool,
+    ) -> AfterClose {
+        match self.root.and_then(summary_at) {
+            Some(SummaryAt {
+                on_screen: true, ..
+            }) => AfterClose::Summary { reveal: None },
+            Some(SummaryAt { ix, .. }) if !following_tail => {
+                AfterClose::Summary { reveal: Some(ix) }
+            }
+            _ => AfterClose::Composer,
+        }
+    }
+}
+
+/// Where the root's summary is drawn in the channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SummaryAt {
+    /// Its row's place in the list.
+    pub(crate) ix: usize,
+    /// Known to be on screen (not above or below it, nor not laid out yet).
+    pub(crate) on_screen: bool,
+}
+
+/// Where focus lands when a thread closes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AfterClose {
+    /// The summary under the root, first scrolled to this row if it's off screen.
+    Summary { reveal: Option<usize> },
+    /// The channel's composer: the root's summary isn't drawn in the channel (it's not
+    /// held, has no replies left or is folded, its author blocked), or reaching it would
+    /// stop the channel following its newest messages.
+    Composer,
+}
 
 pub(crate) struct ThreadPanel {
     pub(crate) channel: ChannelId,
@@ -45,10 +112,22 @@ pub(crate) struct ThreadPanel {
     pub(crate) composer: ComposerState,
     /// Why the replies couldn't be fetched or a reply queued, until the next try.
     pub(crate) error: Option<String>,
+    /// A reply to show once the replies are caught up (it wasn't held here yet).
+    reveal: Option<Reply>,
+    /// "Also send to #channel", unchecked each time the thread opens.
+    pub(crate) also: AlsoSend,
     _subs: Vec<Subscription>,
 }
 
 impl ThreadPanel {
+    /// The timeline it shows.
+    pub(crate) fn timeline(&self) -> Timeline {
+        Timeline::Thread {
+            channel: self.channel,
+            root: self.root,
+        }
+    }
+
     /// Whether it shows the thread under `root` in `channel`.
     pub(crate) fn shows(&self, channel: ChannelId, root: MessageId) -> bool {
         self.channel == channel && self.root == root
@@ -76,6 +155,7 @@ impl Shell {
             return;
         }
         self.leave_thread(cx);
+        self.thread_return.opened(root.local_id);
         let view = match self.client.open_thread(channel, root_id) {
             Ok(view) => view,
             Err(e) => {
@@ -92,7 +172,20 @@ impl Shell {
         });
         let subs = vec![
             cx.subscribe_in(&input, window, |this, _, _: &Submit, window, cx| {
-                this.submit_in_thread(window, cx)
+                this.submit_in(ComposeTarget::Thread, false, window, cx)
+            }),
+            cx.subscribe_in(&input, window, |this, _, _: &EmptyUp, window, cx| {
+                // In a command's form or after its chip, ↑ in an empty field isn't "edit
+                // your last".
+                let target = ComposeTarget::Thread;
+                if !this.has_form(target)
+                    && this.composer(target).is_some_and(|c| c.command().is_none())
+                {
+                    this.edit_last(target, window, cx)
+                }
+            }),
+            cx.subscribe(&input, |this, _, pasted: &PastedFiles, cx| {
+                this.add_pasted(ComposeTarget::Thread, pasted.0.clone(), cx)
             }),
             cx.subscribe(&input, |this, _, _: &Changed, cx| {
                 this.composer_typed(ComposeTarget::Thread, cx)
@@ -115,40 +208,196 @@ impl Shell {
             }),
             cx.on_focus(&input.focus_handle(cx), window, |this, _, _| {
                 this.writing_in = ComposeTarget::Thread;
+                if let Some(e) = this.editing.as_mut() {
+                    e.typing_here = false;
+                }
             }),
         ];
+        // The files and quote left in it when it was last closed come back.
+        let mut composer = ComposerState::new(input);
+        let timeline = Timeline::Thread {
+            channel,
+            root: root_id,
+        };
+        let kept = Composer::resumed(&mut self.parked_drafts, timeline);
+        composer.put_model(kept, cx);
         self.thread = Some(ThreadPanel {
             channel,
             root: root_id,
             root_row: Some(root.clone()),
             list: MessageList::new_thread(view),
-            composer: ComposerState::new(input),
+            composer,
             error: None,
+            reveal: None,
+            also: AlsoSend::default(),
             _subs: subs,
         });
+        // Scrolling down to the newest replies of a followed thread with some unread
+        // reads them, as a channel's do.
+        if let Some(panel) = &self.thread {
+            panel
+                .list
+                .state
+                .set_scroll_handler(crate::list_scroll::after_scroll(
+                    cx.entity().downgrade(),
+                    move |s: &mut Self, _, cx| {
+                        if s.followed.of(root_id) > 0 {
+                            s.read_thread_if_watching(cx);
+                        }
+                    },
+                ));
+        }
         self.restore_thread_draft(cx);
         self.client.show_thread(Some((channel, root_id)));
         self.fetch_thread(channel, root_id, cx);
+        // Opening it reads what's held; what the fetch brings is read as it arrives.
+        self.read_thread_if_watching(cx);
         self.focus_composer_of(ComposeTarget::Thread, window, cx);
         cx.notify();
+    }
+
+    /// Open the thread under `root` in `channel` (the channel just opened) at its reply
+    /// `reply`, as a pinned or saved reply does (`reply` being `root`: at its newest,
+    /// as the Threads list does): from the cache if the root is held here, else once
+    /// the thread's newest page has arrived.
+    pub(crate) fn open_thread_at(
+        &mut self,
+        channel: ChannelId,
+        root: MessageId,
+        reply: Reply,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Only over its own channel: opening that one may not have happened.
+        if self.channel != Some(channel) {
+            return;
+        }
+        if let Ok(Some(row)) = self.client.message(root)
+            && row.thread_root.is_none()
+        {
+            self.open_thread(&row, window, cx);
+            self.reveal_reply(reply);
+            return;
+        }
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.refresh_thread(channel, root).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |s, window, cx| {
+                // You moved on meanwhile.
+                if s.channel != Some(channel) {
+                    return;
+                }
+                match (s.client.message(root), result) {
+                    (Ok(Some(row)), _) => {
+                        s.open_thread(&row, window, cx);
+                        s.reveal_reply(reply);
+                    }
+                    (_, Ok(Err(e))) => s.show_failure(Some("Couldn't open the thread"), &e, cx),
+                    _ => s.show_problem("Couldn't open the thread."),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Show the open thread's `reply`: now if it's held here, else once it's fetched.
+    fn reveal_reply(&mut self, reply: Reply) {
+        let row = self.held_row(reply);
+        // The root is above the replies, not one of them (#230).
+        let Some(panel) = self
+            .thread
+            .as_mut()
+            .filter(|t| !matches!(reply, Reply::Server(id) if id == t.root))
+        else {
+            return;
+        };
+        let held = row.filter(|&id| matches!(panel.list.view.position_of(id), Ok(Some(_))));
+        match held {
+            Some(local_id) => self.reveal_row(local_id),
+            None => panel.reveal = Some(reply),
+        }
+    }
+
+    /// The row here holding `reply`, if any.
+    fn held_row(&self, reply: Reply) -> Option<i64> {
+        match reply {
+            Reply::Held(local_id) => Some(local_id),
+            Reply::Server(id) => self.client.message(id).ok().flatten().map(|r| r.local_id),
+        }
     }
 
     /// Close the thread; the caret goes back to the channel's composer.
     pub(crate) fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_thread(cx);
         self.writing_in = ComposeTarget::Channel;
-        self.focus_composer(window, cx);
+        let summary_at = |root| {
+            let l = self.list.as_mut()?;
+            let ix = l.view.position_of(root).ok().flatten()?;
+            let row = l.row(ix)?;
+            let on_screen = l.state.item_is_above_viewport(ix) == Some(false)
+                && l.state.item_is_below_viewport(ix) == Some(false);
+            Some((row, SummaryAt { ix, on_screen }))
+        };
+        let found = self.thread_return.root.and_then(summary_at);
+        // Only where its summary is drawn, as the row draws it.
+        let found = found
+            .filter(|(row, _)| self.summary_drawn(row, ComposeTarget::Channel))
+            .map(|(_, at)| at);
+        let following = self
+            .list
+            .as_ref()
+            .is_some_and(|l| l.state.is_following_tail());
+        match self.thread_return.on_close(|_| found, following) {
+            AfterClose::Summary { reveal } => {
+                if let (Some(ix), Some(list)) = (reveal, self.list.as_ref()) {
+                    crate::list_scroll::reveal(&list.state, ix);
+                }
+                window.focus(&self.thread_return.focus, cx);
+            }
+            AfterClose::Composer => self.focus_composer(window, cx),
+        }
         cx.notify();
     }
 
-    /// Close the thread, if one is open: keep what's typed in it, and stop keeping it
-    /// caught up.
+    /// Close the thread, if one is open: keep its draft (what's typed, its files and
+    /// quote), drop an edit of one of its replies, and stop keeping it caught up.
     pub(crate) fn leave_thread(&mut self, cx: &mut Context<Self>) {
         if self.thread.is_none() {
             return;
         }
         self.keep_thread_draft(cx);
-        self.thread = None;
+        if let Some(panel) = self.thread.take() {
+            let timeline = Timeline::Thread {
+                channel: panel.channel,
+                root: panel.root,
+            };
+            let mut composer = panel.composer;
+            composer
+                .take_model()
+                .park(&mut self.parked_drafts, timeline);
+        }
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.pane == ComposeTarget::Thread)
+        {
+            self.editing = None;
+        }
+        // Its composer's menus and ⌘J palette go with it, or, unseen, they'd still
+        // take clicks and Escape.
+        if self.tools_for == ComposeTarget::Thread {
+            self.add_menu.close();
+            self.format_menu.close();
+            self.tools_for = ComposeTarget::Channel;
+        }
+        if (self.actions.as_ref()).is_some_and(|a| a.target == ComposeTarget::Thread) {
+            self.actions = None;
+        }
+        self.writing_in = ComposeTarget::Channel;
         self.client.show_thread(None);
     }
 
@@ -176,7 +425,11 @@ impl Shell {
                     )),
                     Err(e) => Some(format!("Could not load the replies: {e}")),
                 };
+                let reveal = panel.reveal.take();
                 this.refresh_thread_list();
+                if let Some(local_id) = reveal.and_then(|r| this.held_row(r)) {
+                    this.reveal_row(local_id);
+                }
                 cx.notify();
             });
         })
@@ -199,62 +452,6 @@ impl Shell {
         }
     }
 
-    /// The thread's composer's text goes into the outbox, as a reply in the thread.
-    pub(crate) fn submit_in_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = self.thread.as_mut() else {
-            return;
-        };
-        if panel.composer.model().form().is_some() {
-            return self.submit_form(ComposeTarget::Thread, window, cx);
-        }
-        let draft = panel.composer.draft_text(cx);
-        let Some(text) = self.command_or_message(ComposeTarget::Thread, &draft, window, cx) else {
-            return;
-        };
-        let Some(panel) = self.thread.as_mut() else {
-            return;
-        };
-        if text.trim().is_empty() {
-            return;
-        }
-        // Validate before clearing, so a rejected draft stays editable.
-        if let Err(e) = MessageBody::parse(&text) {
-            panel.error = Some(format!("Can't send: {e}"));
-            cx.notify();
-            return;
-        }
-        panel.error = None;
-        panel.composer.input.update(cx, |c, cx| c.clear(window, cx));
-        let (channel, root) = (panel.channel, panel.root);
-        let replying_to = panel.composer.take_reply();
-        let quote = replying_to.as_ref().map(|r| r.id);
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.send_in_thread(channel, root, &text, quote).await });
-        cx.spawn(async move |this, cx| {
-            let result = job.await;
-            let _ = this.update(cx, |s, cx| {
-                let err = match result {
-                    Ok(Ok(_)) => return,
-                    Ok(Err(e)) => e.to_string(),
-                    Err(e) => e.to_string(),
-                };
-                if let Some(panel) = s.thread.as_mut().filter(|t| t.shows(channel, root)) {
-                    panel.error = Some(format!("Not queued: {err}"));
-                    panel.composer.reply_again(replying_to);
-                }
-                cx.notify();
-            });
-            // Redraw once the grace period is over, so a send still in flight shows
-            // "Sending…".
-            let grace = Duration::from_millis(PENDING_GRACE_MS as u64 + 20);
-            cx.background_executor().timer(grace).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
-    }
-
     pub(crate) fn render_thread_panel(
         &mut self,
         window: &mut Window,
@@ -269,8 +466,9 @@ impl Shell {
             .unwrap_or_default();
         let state = panel.list.state.clone();
         let replies = panel.list.len();
-        let error = panel.error.clone();
         let root = panel.root_row.clone();
+        let collapsed = root.as_ref().is_some_and(|r| self.is_collapsed(r));
+        let name = SharedString::from(crate::thread_summary::panel_name(root.as_ref(), collapsed));
         let header = div()
             .flex_none()
             .flex()
@@ -297,6 +495,7 @@ impl Shell {
                     .text_color(c.muted)
                     .child(place),
             )
+            .children(self.render_follow_button(cx))
             .child(
                 icon_button("thread-close", Icon::Close, "Close the thread", &t)
                     .on_click(cx.listener(|this, _, window, cx| this.close_thread(window, cx))),
@@ -321,12 +520,16 @@ impl Shell {
                     .child(count),
             )
             .child(div().flex_1().h(px(1.0)).bg(c.line));
-        let composer = self.render_thread_composer(error, window, cx);
+        let composer = self.render_composer(ComposeTarget::Thread, window, cx);
         Some(
             div()
                 .id("thread-panel")
-                .role(Role::Complementary)
-                .aria_label("Thread")
+                .role(Role::Region)
+                .aria_label(name)
+                // Files dropped here go with the next reply.
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    this.add_files(ComposeTarget::Thread, paths.paths().iter().cloned(), cx)
+                }))
                 .flex_none()
                 .w(px(PANEL_WIDTH))
                 .h_full()
@@ -368,6 +571,17 @@ impl Shell {
     fn render_thread_root(&mut self, row: &MessageView, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
+        if row.deleted {
+            return div()
+                .id("thread-root")
+                .role(Role::Article)
+                .aria_label(crate::thread_summary::DELETED)
+                .flex_none()
+                .px(Theme::space(4))
+                .py(Theme::space(3))
+                .child(crate::thread_summary::deleted_line(&t))
+                .into_any_element();
+        }
         let picture = self.render_avatar(&row.author, t.layout.avatar_size, cx);
         // A right-click on the author's picture or name opens their menu (#144).
         let picture = div()
@@ -476,95 +690,70 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The thread's composer: text, emoji, `@` names and quotes of replies (files, GIFs
-    /// and stickers come in a later slice of threads).
-    fn render_thread_composer(
-        &self,
-        error: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        let Some(composer) = self.composer(ComposeTarget::Thread) else {
-            return div().into_any_element();
-        };
-        let focused = composer.input.focus_handle(cx).is_focused(window);
-        let hint = match &error {
+    /// The line under the thread's composer: what went wrong, or "Also send to
+    /// #channel", or (while that isn't offered) that replies stay in the thread.
+    pub(crate) fn render_thread_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let c = self.theme.colors;
+        let panel = self.thread.as_ref()?;
+        Some(match &panel.error {
             Some(e) => div()
                 .text_color(c.danger)
                 .font_weight(FontWeight::MEDIUM)
-                .child(e.clone()),
-            None => div().text_color(c.muted).child(HINT),
-        };
-        div()
-            .flex_none()
-            .px(Theme::space(4))
-            .pb(Theme::space(3))
-            .children(self.render_suggestions(ComposeTarget::Thread, cx))
-            .child(
-                div()
-                    .relative()
-                    .children(self.render_actions(ComposeTarget::Thread, cx))
-                    .child(
-                        crate::composer::frame(&t, focused)
-                            .id("thread-composer")
-                            .role(Role::Group)
-                            .aria_label("Thread composer")
-                            .children(self.render_reply_bar(ComposeTarget::Thread, cx))
-                            .children(self.render_form(ComposeTarget::Thread, cx))
-                            .when(!self.has_form(ComposeTarget::Thread), |d| {
-                                d.child(
-                                    div()
-                                        .pl(Theme::space(3))
-                                        .pr(Theme::space(2))
-                                        .py(Theme::space(2))
-                                        .line_height(px(MESSAGE_ROW))
-                                        .flex()
-                                        .items_start()
-                                        .gap(Theme::space(2))
-                                        .child(
-                                            div().flex_1().min_w_0().child(
-                                                self.render_text_row(ComposeTarget::Thread, cx),
-                                            ),
-                                        )
-                                        .child(
-                                            icon_button("thread-emoji", Icon::Emoji, "Emoji", &t)
-                                                .size(px(MESSAGE_ROW))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    let target =
-                                                        crate::emoji_picker::EmojiTarget::Composer(
-                                                            ComposeTarget::Thread,
-                                                        );
-                                                    this.open_emoji_picker(target, window, cx)
-                                                })),
-                                        )
-                                        .child(
-                                            icon_button(
-                                                "thread-send",
-                                                Icon::Send,
-                                                "Reply (Enter)",
-                                                &t,
-                                            )
-                                            .size(px(MESSAGE_ROW))
-                                            .on_click(
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.submit_in_thread(window, cx)
-                                                }),
-                                            ),
-                                        ),
-                                )
-                            })
-                            .children(self.render_typo_line(ComposeTarget::Thread, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .pt(Theme::space(1))
-                    .text_size(px(t.size.caption))
-                    .when(error.is_some(), |d| d.font_weight(FontWeight::MEDIUM))
-                    .child(hint),
-            )
-            .into_any_element()
+                .child(e.clone())
+                .into_any_element(),
+            None => match self.render_also_send(cx) {
+                Some(check) => check,
+                None => div().text_color(c.muted).child(HINT).into_any_element(),
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Slice 8: closing a thread takes focus back to the summary under its root when
+    /// the channel shows that row, else to the channel's composer.
+    #[gpui::test]
+    fn closing_a_thread_returns_to_its_summary(cx: &mut gpui::TestAppContext) {
+        let at = |ix, on_screen| Some(SummaryAt { ix, on_screen });
+        let mut back = cx.update(|cx| ThreadReturn::new(cx.focus_handle()));
+        assert_eq!(
+            back.on_close(|_| at(3, true), false),
+            AfterClose::Composer,
+            "none opened"
+        );
+        back.opened(42);
+        assert!(back.is(42) && !back.is(7));
+        assert_eq!(
+            back.on_close(
+                |id| (id == 42).then_some(SummaryAt {
+                    ix: 5,
+                    on_screen: false
+                }),
+                false
+            ),
+            AfterClose::Summary { reveal: Some(5) },
+            "scrolled to"
+        );
+        assert_eq!(
+            back.on_close(|_| None, false),
+            AfterClose::Composer,
+            "not drawn"
+        );
+        // #243 review: on screen, nothing scrolls, so a channel following its newest
+        // messages keeps following.
+        for following in [true, false] {
+            assert_eq!(
+                back.on_close(|_| at(5, true), following),
+                AfterClose::Summary { reveal: None }
+            );
+        }
+        assert_eq!(
+            back.on_close(|_| at(5, false), true),
+            AfterClose::Composer,
+            "not yanked away from new messages to an old one"
+        );
     }
 }

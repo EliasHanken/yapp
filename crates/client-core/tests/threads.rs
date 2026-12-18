@@ -11,12 +11,14 @@ use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, eventually};
 use time::macros::datetime;
-use yapp_client_core::cache::{Cache, DeliveryState, Timeline};
+use yapp_client_core::cache::{Cache, DeliveryState, MentionScope, Timeline};
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{
     ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, Role, Seq, UserId, WorkspaceId,
 };
-use yapp_protocol::http::{ChannelDto, MessageDto, ThreadDto, UserDto, WorkspaceDto};
+use yapp_protocol::http::{
+    ChannelDto, FollowedThreadDto, MessageDto, ThreadDto, ThreadStateDto, UserDto, WorkspaceDto,
+};
 
 const T: Duration = Duration::from_secs(5);
 
@@ -50,6 +52,7 @@ fn body(text: &str) -> MessageBody {
 /// A channel message at `n`.
 fn msg(ch: ChannelId, n: i64, author: &UserDto, text: &str) -> MessageDto {
     MessageDto {
+        forum_post: None,
         components: Vec::new(),
         id: MessageId::new(),
         channel_id: ch,
@@ -120,6 +123,7 @@ async fn fixture() -> Fx {
                 id: ws,
                 name: "W".into(),
                 role: Role::Member,
+                sign_up_allowed: false,
                 channels: vec![chan(x, "x"), chan(y, "y")],
             }],
             vec![],
@@ -416,7 +420,7 @@ async fn a_root_shows_its_newest_summary() {
 }
 
 #[tokio::test]
-async fn local_reads_leave_thread_replies_out() {
+async fn channel_counts_and_search_leave_thread_replies_out() {
     let f = fixture().await;
     let root = msg(f.y, 1, &f.bob, "root");
     f.cache
@@ -425,15 +429,49 @@ async fn local_reads_leave_thread_replies_out() {
         .unwrap();
     let ws = &f.cache.workspaces(f.me.id, "me").unwrap()[0];
     let y = ws.channels.iter().find(|c| c.id == f.y).unwrap();
-    assert_eq!((y.unread, y.mentions), (1, 0), "the root only");
-    // Mentions and search in threads come with their own slices (6, 7).
-    assert!(
-        f.cache
-            .mentions(f.me.id, "me", 10, |_| false)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        (y.unread, y.mentions),
+        (1, 0),
+        "the root only: a thread's mention is in Your mentions, not the channel's badge"
     );
-    assert!(f.cache.search("zebra", 10).unwrap().is_empty());
+}
+
+/// Slice 7: search finds replies only in a thread too, saying which thread, so the app
+/// opens it there; a reply also sent to the channel is found once, in the channel.
+#[tokio::test]
+async fn local_search_finds_thread_replies_with_their_thread() {
+    let f = fixture().await;
+    let root = msg(f.y, 1, &f.bob, "root");
+    let only = reply(&root, 1, &f.bob, "zebra in the thread");
+    let also = MessageDto {
+        seq: Some(seq(2)),
+        ..reply(&root, 2, &f.bob, "zebra also in the channel")
+    };
+    f.cache
+        .apply_messages(vec![root.clone(), only.clone(), also.clone()])
+        .await
+        .unwrap();
+    // #237 review: your reply not sent yet has no id, but is found with its thread.
+    let pending = f
+        .cache
+        .enqueue_send_in_thread(
+            f.y,
+            root.id,
+            ClientMessageId::new(),
+            body("zebra on its way"),
+            f.me.clone(),
+            1,
+        )
+        .await
+        .unwrap();
+    let mut hits = f.cache.search("zebra", 10).unwrap();
+    hits.sort_by_key(|h| h.local_id);
+    let found: Vec<_> = hits.iter().map(|h| (h.channel_id, h.in_thread)).collect();
+    assert_eq!(
+        found,
+        [(f.y, Some(root.id)), (f.y, None), (f.y, Some(root.id))]
+    );
+    assert_eq!(hits[2].local_id, pending, "opened in its thread at its row");
 }
 
 /// Whether the cache at `path` indexes thread seqs only for replies: a channel message
@@ -470,7 +508,8 @@ async fn migration_17_to_18_keeps_unsent_messages() {
         // Back to the v17 shape.
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(
-            "DROP TABLE thread_drafts;
+            "DROP TABLE thread_follows;
+             DROP TABLE thread_drafts;
              DROP TABLE threads;
              DROP INDEX messages_thread_author;
              DROP INDEX messages_thread;
@@ -483,6 +522,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              ALTER TABLE messages DROP COLUMN poll;
              ALTER TABLE messages DROP COLUMN poll_rev;
              ALTER TABLE messages DROP COLUMN silent;
+             ALTER TABLE messages DROP COLUMN also_in_channel;
              ALTER TABLE users DROP COLUMN bot;
              PRAGMA user_version = 17;",
         )
@@ -753,7 +793,8 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
         // Back to the v18 shape: no thread cursors, no thread drafts.
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(
-            "DROP TABLE thread_drafts;
+            "DROP TABLE thread_follows;
+             DROP TABLE thread_drafts;
              DROP INDEX threads_behind;
              DROP INDEX messages_thread_author;
              ALTER TABLE threads DROP COLUMN contiguous_seq;
@@ -761,6 +802,7 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              ALTER TABLE messages DROP COLUMN poll;
              ALTER TABLE messages DROP COLUMN poll_rev;
              ALTER TABLE messages DROP COLUMN silent;
+             ALTER TABLE messages DROP COLUMN also_in_channel;
              ALTER TABLE users DROP COLUMN bot;
              PRAGMA user_version = 18;",
         )
@@ -825,6 +867,9 @@ async fn two_apps_see_each_others_replies_live(pool: PgPool) {
     online(&alice).await;
     online(&bob).await;
     assert!(alice.server_has_threads());
+    // Review of #213: "Also send to #channel" is offered only by a server that says it
+    // takes the field.
+    assert!(alice.server_takes_also_in_channel());
     let ch = env.s.a_general;
     let root = sent(&alice, alice.send_message(ch, "lunch?").await.unwrap()).await;
     assert!(eventually(T, || async { bob.message(root).unwrap().is_some() }).await);
@@ -916,6 +961,7 @@ async fn a_thread_reply_queues_while_offline(pool: PgPool) {
     let ch = env.s.a_general;
     let root = sent(&alice, alice.send_message(ch, "root").await.unwrap()).await;
     env.stop_server().await;
+    support::gone_offline(&[&alice]).await;
     let key = alice.send_in_thread(ch, root, "later", None).await.unwrap();
     let pending = alice.sent_message(key).unwrap().unwrap();
     assert_eq!(pending.state, DeliveryState::Pending);
@@ -940,13 +986,6 @@ async fn device(env: &Env, via: &FaultProxy, user: &str) -> ClientHandle {
         .unwrap();
     online(&c).await;
     c
-}
-
-/// Cut `proxy`'s connections and refuse new ones until [`reconnect`].
-async fn disconnect(proxy: &FaultProxy, c: &ClientHandle) {
-    proxy.set_accepting(false);
-    proxy.cut_all().await;
-    assert!(eventually(T, || async { c.connection() != ConnectionState::Online }).await);
 }
 
 async fn reconnect(proxy: &FaultProxy, c: &ClientHandle) {
@@ -974,7 +1013,7 @@ async fn a_summary_ahead_of_the_cache_makes_a_hole_that_opening_fills(pool: PgPo
     reply_in(&alice, ch, root, "seen").await;
     assert!(eventually(T, || async { thread_bodies(&bob, ch, root) == ["seen"] }).await);
 
-    disconnect(&proxy, &bob).await;
+    support::cut_off(&proxy, &bob).await;
     reply_in(&alice, ch, root, "missed 1").await;
     reply_in(&alice, ch, root, "missed 2").await;
     reconnect(&proxy, &bob).await;
@@ -1024,7 +1063,7 @@ async fn the_open_thread_and_threads_you_are_in_backfill_on_reconnect(pool: PgPo
     reply_in(&bob, ch, replied, "bob was here").await;
     bob.show_thread(Some((ch, open)));
 
-    disconnect(&proxy, &bob).await;
+    support::cut_off(&proxy, &bob).await;
     for root in [mine, open, other, replied] {
         reply_in(&alice, ch, root, "while bob was away").await;
     }
@@ -1057,7 +1096,7 @@ async fn replies_queued_offline_send_in_order_per_thread(pool: PgPool) {
     let (a, b) = (say(&bob, ch, "a").await, say(&bob, ch, "b").await);
     assert!(eventually(T, || async { alice.message(b).unwrap().is_some() }).await);
 
-    disconnect(&proxy, &alice).await;
+    support::cut_off(&proxy, &alice).await;
     let mut keys = Vec::new();
     for (root, text) in [(a, "a1"), (b, "b1"), (a, "a2"), (b, "b2"), (a, "a3")] {
         keys.push(alice.send_in_thread(ch, root, text, None).await.unwrap());
@@ -1091,7 +1130,7 @@ async fn a_reply_to_a_root_deleted_meanwhile_still_sends(pool: PgPool) {
     let root = say(&bob, ch, "soon gone").await;
     assert!(eventually(T, || async { alice.message(root).unwrap().is_some() }).await);
 
-    disconnect(&proxy, &alice).await;
+    support::cut_off(&proxy, &alice).await;
     let key = alice
         .send_in_thread(ch, root, "still here", None)
         .await
@@ -1147,4 +1186,658 @@ async fn an_opened_thread_reads_from_the_cache_after_a_restart_offline(pool: PgP
     assert!(alice.refresh_thread(ch, root).await.is_err(), "offline");
     assert_eq!(thread_bodies(&alice, ch, root), ["held"], "still there");
     alice.shutdown().await;
+}
+
+/// Reply `n` in the thread under `root`, also sent to the channel at `channel_seq`.
+fn also_in_channel(
+    root: &MessageDto,
+    n: i64,
+    channel_seq: i64,
+    author: &UserDto,
+    text: &str,
+) -> MessageDto {
+    MessageDto {
+        seq: Some(seq(channel_seq)),
+        ..reply(root, n, author, text)
+    }
+}
+
+#[tokio::test]
+async fn one_row_shows_in_both_timelines() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    let delta = f
+        .cache
+        .apply_messages(vec![
+            root.clone(),
+            also_in_channel(&root, 1, 2, &f.bob, "both"),
+            reply(&root, 2, &f.bob, "only in the thread"),
+        ])
+        .await
+        .unwrap();
+    assert!(delta.channels.contains(&f.x));
+    assert!(delta.threads.contains(&(f.x, root.id)));
+
+    assert_eq!(bodies(&f.cache, Timeline::Channel(f.x)), ["root", "both"]);
+    assert_eq!(
+        bodies(&f.cache, thread_of(&root)),
+        ["both", "only in the thread"]
+    );
+    assert_eq!(f.cache.holes(f.x).unwrap(), Vec::new(), "seqs 1 and 2 held");
+}
+
+#[tokio::test]
+async fn a_pending_also_sent_reply_shows_in_both() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    f.cache.apply_messages(vec![root.clone()]).await.unwrap();
+    let key = ClientMessageId::new();
+    f.cache
+        .enqueue_reply_also_in_channel(f.x, root.id, key, body("both"), f.me.clone(), 1)
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_send_in_thread(
+            f.x,
+            root.id,
+            ClientMessageId::new(),
+            body("only in the thread"),
+            f.me.clone(),
+            2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(bodies(&f.cache, Timeline::Channel(f.x)), ["root", "both"]);
+    assert_eq!(
+        bodies(&f.cache, thread_of(&root)),
+        ["both", "only in the thread"]
+    );
+    let queued = f.cache.next_outbox(i64::MAX).unwrap();
+    assert_eq!(queued.len(), 1, "one queue per thread");
+    assert!(queued[0].also_in_channel);
+
+    // Sent: still one row in each, now in its place.
+    let sent = MessageDto {
+        client_message_id: key,
+        ..also_in_channel(&root, 1, 2, &f.me, "both")
+    };
+    f.cache.apply_messages(vec![sent.clone()]).await.unwrap();
+    for timeline in [Timeline::Channel(f.x), thread_of(&root)] {
+        let view = f.cache.open_timeline(timeline).unwrap();
+        let rows = view.rows(0..view.len()).unwrap();
+        let both: Vec<_> = rows.iter().filter(|r| r.body == "both").collect();
+        assert_eq!(both.len(), 1, "one row in {timeline:?}");
+        assert_eq!(
+            (both[0].id, &both[0].state),
+            (Some(sent.id), &DeliveryState::Sent)
+        );
+    }
+    assert_eq!(f.cache.open_channel(f.x).unwrap().len(), 2);
+}
+
+/// Review of #213: a reply also sent to the channel keeps its place in both queues.
+/// Queued offline as A (channel), T (thread only), B (also in the channel), C (channel):
+/// B waits for A and for T, and C waits for B, so both timelines keep their order.
+#[tokio::test]
+async fn an_also_sent_reply_keeps_its_place_in_the_channel_queue() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    f.cache.apply_messages(vec![root.clone()]).await.unwrap();
+    let keys: Vec<ClientMessageId> = (0..4).map(|_| ClientMessageId::new()).collect();
+    let me = || f.me.clone();
+    f.cache
+        .enqueue_send(f.x, keys[0], body("A"), me(), 1)
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_send_in_thread(f.x, root.id, keys[1], body("T"), me(), 2)
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_reply_also_in_channel(f.x, root.id, keys[2], body("B"), me(), 3)
+        .await
+        .unwrap();
+    f.cache
+        .enqueue_send(f.x, keys[3], body("C"), me(), 4)
+        .await
+        .unwrap();
+    let heads = |cache: &Cache| -> Vec<String> {
+        let mut due: Vec<String> = (cache.next_outbox(i64::MAX).unwrap().into_iter())
+            .map(|it| it.body)
+            .collect();
+        due.sort();
+        due
+    };
+    let sent = |dto: MessageDto, key| MessageDto {
+        client_message_id: key,
+        ..dto
+    };
+    assert_eq!(heads(&f.cache), ["A", "T"]);
+    f.cache
+        .apply_messages(vec![sent(msg(f.x, 2, &f.me, "A"), keys[0])])
+        .await
+        .unwrap();
+    assert_eq!(heads(&f.cache), ["T"], "B still waits for T in the thread");
+    f.cache
+        .apply_messages(vec![sent(reply(&root, 1, &f.me, "T"), keys[1])])
+        .await
+        .unwrap();
+    assert_eq!(heads(&f.cache), ["B"], "C waits for B in the channel");
+    f.cache
+        .apply_messages(vec![sent(
+            also_in_channel(&root, 2, 3, &f.me, "B"),
+            keys[2],
+        )])
+        .await
+        .unwrap();
+    assert_eq!(heads(&f.cache), ["C"]);
+    assert!(f.cache.next_outbox_due().unwrap().is_some());
+}
+
+// ---- following and unread (threads slice 6b) ------------------------------------------
+
+fn state(root: &MessageDto, following: bool, read: i64) -> ThreadStateDto {
+    ThreadStateDto {
+        channel_id: root.channel_id,
+        root_id: root.id,
+        following,
+        read_seq: seq(read),
+    }
+}
+
+#[tokio::test]
+async fn unread_in_a_thread_counts_others_replies_after_the_mark() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    let gone = MessageDto {
+        deleted: true,
+        body: String::new(),
+        ..reply(&root, 4, &f.bob, "four")
+    };
+    f.cache
+        .apply_messages(vec![
+            root.clone(),
+            reply(&root, 1, &f.bob, "one"),
+            reply(&root, 2, &f.me, "mine"),
+            reply(&root, 3, &f.bob, "three"),
+            gone,
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cache.thread_unread(root.id, f.me.id).unwrap(),
+        0,
+        "not followed"
+    );
+    assert!(
+        f.cache
+            .apply_thread_state(state(&root, true, 1))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.cache.thread_unread(root.id, f.me.id).unwrap(),
+        1,
+        "Bob's third: not your own, not a deleted one"
+    );
+    // An older state doesn't move the mark back.
+    assert!(
+        !f.cache
+            .apply_thread_state(state(&root, true, 0))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.cache.mark_thread_read_to_newest(root.id).await.unwrap(),
+        Some(seq(4))
+    );
+    assert_eq!(f.cache.thread_unread(root.id, f.me.id).unwrap(), 0);
+    assert_eq!(
+        f.cache.mark_thread_read_to_newest(root.id).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn thread_replies_never_change_channel_unread() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    f.cache.apply_messages(vec![root.clone()]).await.unwrap();
+    let before = f.cache.unread(f.x, f.me.id).unwrap();
+    f.cache
+        .apply_messages(vec![
+            reply(&root, 1, &f.bob, "one"),
+            reply(&root, 2, &f.bob, "two"),
+        ])
+        .await
+        .unwrap();
+    f.cache
+        .apply_thread_state(state(&root, true, 0))
+        .await
+        .unwrap();
+    assert_eq!(f.cache.unread(f.x, f.me.id).unwrap(), before);
+}
+
+#[tokio::test]
+async fn mentions_include_thread_replies_with_their_root() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    f.cache
+        .apply_messages(vec![
+            root.clone(),
+            reply(&root, 1, &f.bob, "@me have a look"),
+        ])
+        .await
+        .unwrap();
+    let found = f.cache.mentions(f.me.id, "me", 10, |_| false).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].message.thread_root, Some(root.id));
+    assert_eq!(found[0].message.body, "@me have a look");
+}
+
+/// Review of #230: the sound checks look for the newest mention in their own place, so
+/// a newer one in a thread doesn't hide an unread one in the channel, nor the reverse.
+#[tokio::test]
+async fn the_newest_mention_can_be_looked_up_by_place() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    let in_channel = msg(f.x, 2, &f.bob, "@me in the channel");
+    let in_thread = MessageDto {
+        created_at: in_channel.created_at + time::Duration::minutes(5),
+        ..reply(&root, 1, &f.bob, "@me in the thread")
+    };
+    let elsewhere = msg(f.y, 1, &f.bob, "@me elsewhere");
+    f.cache
+        .apply_messages(vec![root.clone(), in_channel, in_thread, elsewhere])
+        .await
+        .unwrap();
+    let newest = |scope| {
+        let found = f
+            .cache
+            .mentions_in(f.me.id, "me", 1, scope, |_| false)
+            .unwrap();
+        found.into_iter().next().map(|m| m.message.body)
+    };
+    assert_eq!(
+        newest(MentionScope::Anywhere).as_deref(),
+        Some("@me in the thread")
+    );
+    assert_eq!(
+        newest(MentionScope::Channel(f.x)).as_deref(),
+        Some("@me in the channel"),
+        "not the newer one in its thread"
+    );
+    assert_eq!(
+        newest(MentionScope::Thread(root.id)).as_deref(),
+        Some("@me in the thread")
+    );
+    assert_eq!(newest(MentionScope::Thread(MessageId::new())), None);
+}
+
+#[tokio::test]
+async fn followed_threads_backfill_at_once() {
+    let f = fixture().await;
+    // Followed (a mention, say) though you never wrote in it; and one you wrote in
+    // but unfollowed. Both are behind.
+    let followed = msg(f.x, 1, &f.bob, "followed");
+    let left = msg(f.x, 2, &f.me, "left");
+    let with = |m: &MessageDto, t: ThreadDto| MessageDto {
+        thread: Some(t),
+        ..m.clone()
+    };
+    f.cache
+        .apply_messages(vec![
+            with(&followed, summary(&followed, 3, &[&f.bob], 1)),
+            with(&left, summary(&left, 2, &[&f.bob], 1)),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cache.threads_behind(f.me.id).unwrap(),
+        [(f.x, left.id)],
+        "before any follow state: threads you're in"
+    );
+    f.cache
+        .apply_thread_state(state(&followed, true, 0))
+        .await
+        .unwrap();
+    f.cache
+        .apply_thread_state(state(&left, false, 0))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.cache.threads_behind(f.me.id).unwrap(),
+        [(f.x, followed.id)]
+    );
+}
+
+#[tokio::test]
+async fn the_followed_list_replaces_what_was_held_and_counts_unread() {
+    let f = fixture().await;
+    let (a, b) = (msg(f.x, 1, &f.bob, "a"), msg(f.x, 2, &f.bob, "b"));
+    let with = |m: &MessageDto, t: ThreadDto| MessageDto {
+        thread: Some(t),
+        ..m.clone()
+    };
+    f.cache
+        .apply_messages(vec![
+            with(&a, summary(&a, 1, &[&f.bob], 1)),
+            with(&b, summary(&b, 2, &[&f.bob], 1)),
+            reply(&b, 1, &f.bob, "b1"),
+            reply(&b, 2, &f.bob, "b2"),
+        ])
+        .await
+        .unwrap();
+    f.cache
+        .apply_thread_state(state(&a, true, 0))
+        .await
+        .unwrap();
+    // The server's list says: only b, read to 1.
+    let listed = FollowedThreadDto {
+        root: with(&b, summary(&b, 2, &[&f.bob], 1)),
+        read_seq: seq(1),
+    };
+    f.cache
+        .replace_followed(vec![listed], &Default::default())
+        .await
+        .unwrap();
+    let list = f.cache.followed_threads(f.me.id).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].root_id, list[0].unread), (b.id, 1));
+    assert!(!f.cache.thread_follow(a.id).unwrap().unwrap().following);
+}
+
+/// Review of #230: on a server without follows, reading a thread here mustn't take
+/// you out of a thread you're in (its catch-up), nor badge anything.
+#[tokio::test]
+async fn a_local_read_mark_keeps_you_in_a_thread() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    let with = MessageDto {
+        thread: Some(summary(&root, 3, &[&f.bob], 1)),
+        ..root.clone()
+    };
+    f.cache
+        .apply_messages(vec![with, reply(&root, 1, &f.me, "mine")])
+        .await
+        .unwrap();
+    assert_eq!(f.cache.threads_behind(f.me.id).unwrap(), [(f.x, root.id)]);
+    assert_eq!(
+        f.cache.mark_thread_read_to_newest(root.id).await.unwrap(),
+        Some(seq(1))
+    );
+    assert_eq!(
+        f.cache.threads_behind(f.me.id).unwrap(),
+        [(f.x, root.id)],
+        "still yours to catch up"
+    );
+    let held = f.cache.thread_follow(root.id).unwrap().unwrap();
+    assert!(!held.following, "not followed by reading");
+    assert_eq!(f.cache.thread_unread(root.id, f.me.id).unwrap(), 0);
+}
+
+/// Review of #230: the server lists only the newest threads you follow; a full list
+/// leaves older follows alone, and threads whose state changed during the fetch keep it.
+#[tokio::test]
+async fn a_full_followed_list_or_a_change_meanwhile_keeps_what_it_cant_see() {
+    let f = fixture().await;
+    let old = msg(f.x, 1, &f.bob, "old");
+    let raced = msg(f.x, 2, &f.bob, "raced");
+    f.cache
+        .apply_messages(vec![
+            MessageDto {
+                thread: Some(summary(&old, 1, &[&f.bob], 1)),
+                ..old.clone()
+            },
+            MessageDto {
+                thread: Some(summary(&raced, 1, &[&f.bob], 1)),
+                ..raced.clone()
+            },
+        ])
+        .await
+        .unwrap();
+    for m in [&old, &raced] {
+        f.cache.apply_thread_state(state(m, true, 0)).await.unwrap();
+    }
+    // A full page of newer threads.
+    let listed: Vec<FollowedThreadDto> = (0..yapp_protocol::http::MAX_FOLLOWED_LISTED)
+        .map(|i| {
+            let m = msg(f.y, i as i64 + 1, &f.bob, "newer");
+            let mut t = summary(&m, 1, &[&f.bob], 1);
+            t.last_reply_at = old.created_at + time::Duration::days(1);
+            FollowedThreadDto {
+                root: MessageDto {
+                    thread: Some(t),
+                    ..m
+                },
+                read_seq: seq(0),
+            }
+        })
+        .collect();
+    f.cache
+        .replace_followed(listed, &Default::default())
+        .await
+        .unwrap();
+    assert!(
+        f.cache.thread_follow(old.id).unwrap().unwrap().following,
+        "older than the oldest listed: unknown, kept"
+    );
+    // A short list is the whole truth, except for what changed while it was fetched.
+    let meanwhile = [raced.id].into_iter().collect();
+    f.cache
+        .replace_followed(Vec::new(), &meanwhile)
+        .await
+        .unwrap();
+    assert!(!f.cache.thread_follow(old.id).unwrap().unwrap().following);
+    assert!(f.cache.thread_follow(raced.id).unwrap().unwrap().following);
+}
+
+/// Review of #230: a thread followed before its summary is held is listed too, last.
+#[tokio::test]
+async fn a_followed_thread_without_a_summary_is_listed_last() {
+    let f = fixture().await;
+    let known = msg(f.x, 1, &f.bob, "known");
+    f.cache
+        .apply_messages(vec![MessageDto {
+            thread: Some(summary(&known, 1, &[&f.bob], 1)),
+            ..known.clone()
+        }])
+        .await
+        .unwrap();
+    let unknown = msg(f.x, 2, &f.bob, "unknown");
+    for m in [&unknown, &known] {
+        f.cache.apply_thread_state(state(m, true, 0)).await.unwrap();
+    }
+    let listed: Vec<MessageId> = (f.cache.followed_threads(f.me.id).unwrap())
+        .iter()
+        .map(|t| t.root_id)
+        .collect();
+    assert_eq!(listed, [known.id, unknown.id]);
+}
+
+/// Slice 6b: a thread you follow counts others' replies after your read mark, on every
+/// device; reading it clears that everywhere; unfollowing stops it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_followed_thread_counts_new_replies_until_read_on_every_device(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    assert!(alice.server_has_thread_follows());
+    let ch = env.s.a_general;
+    let root = sent(&alice, alice.send_message(ch, "lunch?").await.unwrap()).await;
+    assert!(eventually(T, || async { bob.message(root).unwrap().is_some() }).await);
+    assert_eq!(alice.thread_follow(root).unwrap(), None);
+
+    let mut events = alice.events();
+    sent(
+        &bob,
+        bob.send_in_thread(ch, root, "noon?", None).await.unwrap(),
+    )
+    .await;
+    // Alice started it, so she follows it now; Bob's reply is unread for her.
+    assert!(
+        eventually(T, || async { alice.thread_unread(root).unwrap() == 1 }).await,
+        "alice: {:?}",
+        alice.thread_follow(root)
+    );
+    assert!(alice.thread_follow(root).unwrap().unwrap().following);
+    assert_eq!(bob.thread_unread(root).unwrap(), 0, "his own reply");
+    let listed = alice.followed_threads().unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|t| (t.root_id, t.unread))
+            .collect::<Vec<_>>(),
+        [(root, 1)]
+    );
+    let mut told = false;
+    while let Ok(ev) = events.try_recv() {
+        told |= ev == ClientEvent::ThreadFollowsChanged;
+    }
+    assert!(told, "alice's app was told");
+
+    // Her other device fetches what she follows on connecting.
+    let phone = ClientHandle::login(
+        env.config(env.origin(), "alice-phone"),
+        "alice",
+        support::PW,
+    )
+    .await
+    .unwrap();
+    online(&phone).await;
+    assert!(
+        eventually(T, || async {
+            phone
+                .followed_threads()
+                .unwrap()
+                .iter()
+                .any(|t| t.root_id == root)
+        })
+        .await
+    );
+    // Review of #230: a thread followed meanwhile is caught up by itself.
+    assert!(
+        eventually(T, || async { phone.thread_unread(root).unwrap() == 1 }).await,
+        "the phone fetched the reply without opening the thread"
+    );
+
+    // Reading it on the desktop clears it on the phone too.
+    alice.read_thread(ch, root).await.unwrap();
+    assert_eq!(alice.thread_unread(root).unwrap(), 0);
+    assert!(eventually(T, || async { phone.thread_unread(root).unwrap() == 0 }).await);
+
+    // Unfollowed, Bob's next reply counts for nobody and her list drops it.
+    alice.set_thread_following(ch, root, false).await.unwrap();
+    assert!(eventually(T, || async { alice.followed_threads().unwrap().is_empty() }).await);
+    sent(
+        &bob,
+        bob.send_in_thread(ch, root, "1pm?", None).await.unwrap(),
+    )
+    .await;
+    assert!(eventually(T, || async { thread_bodies(&alice, ch, root).len() == 2 }).await);
+    assert_eq!(alice.thread_unread(root).unwrap(), 0);
+    assert!(!alice.thread_follow(root).unwrap().unwrap().following);
+    phone.shutdown().await;
+}
+
+/// Threads by keyboard: "Open the latest thread" opens the one replied to last here,
+/// not one in another channel, nor a thread whose replies are all deleted.
+#[tokio::test]
+async fn the_latest_thread_is_the_one_replied_to_last_here() {
+    let f = fixture().await;
+    assert_eq!(f.cache.latest_thread(f.x).unwrap(), None);
+    let (old, new) = (msg(f.x, 1, &f.bob, "old"), msg(f.x, 2, &f.bob, "new"));
+    let elsewhere = msg(f.y, 1, &f.bob, "elsewhere");
+    let emptied = msg(f.x, 3, &f.bob, "emptied");
+    let mut gone = summary(&emptied, 0, &[], 1);
+    gone.last_reply_at = emptied.created_at + time::Duration::hours(2);
+    let mut later = summary(&new, 1, &[&f.bob], 1);
+    later.last_reply_at = new.created_at + time::Duration::hours(1);
+    let mut latest_elsewhere = summary(&elsewhere, 1, &[&f.bob], 1);
+    latest_elsewhere.last_reply_at = elsewhere.created_at + time::Duration::hours(3);
+    let with = |m: &MessageDto, t: ThreadDto| MessageDto {
+        thread: Some(t),
+        ..m.clone()
+    };
+    f.cache
+        .apply_messages(vec![
+            with(&old, summary(&old, 2, &[&f.bob], 1)),
+            with(&new, later),
+            with(&elsewhere, latest_elsewhere),
+            with(&emptied, gone),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(f.cache.latest_thread(f.x).unwrap(), Some(new.id));
+    assert_eq!(f.cache.latest_thread(f.y).unwrap(), Some(elsewhere.id));
+    // Review of #221: a newer thread whose root isn't held here (only its summary came)
+    // isn't the one: the action would find nothing to open.
+    let unheld = msg(f.x, 9, &f.bob, "not held");
+    let mut newest = summary(&unheld, 1, &[&f.bob], 1);
+    newest.last_reply_at = unheld.created_at + time::Duration::hours(5);
+    f.cache.apply_thread(newest).await.unwrap();
+    assert_eq!(f.cache.latest_thread(f.x).unwrap(), Some(new.id));
+}
+
+/// The tombstone of `m`, as the server sends it after a delete at `rev`.
+fn deleted(m: &MessageDto, rev: u64) -> MessageDto {
+    MessageDto {
+        body: String::new(),
+        deleted: true,
+        rev,
+        ..m.clone()
+    }
+}
+
+/// Slice 7: a deleted root with replies stays in the channel, as "Message deleted" with
+/// its summary line, so its thread can still be opened.
+#[tokio::test]
+async fn a_deleted_root_with_replies_stays_in_the_channel_view() {
+    let f = fixture().await;
+    let root = msg(f.x, 1, &f.bob, "root");
+    let next = msg(f.x, 2, &f.bob, "next");
+    f.cache
+        .apply_messages(vec![root.clone(), next, reply(&root, 1, &f.me, "mine")])
+        .await
+        .unwrap();
+    f.cache
+        .apply_thread(summary(&root, 1, &[&f.me], 1))
+        .await
+        .unwrap();
+    f.cache
+        .apply_messages(vec![deleted(&root, 2)])
+        .await
+        .unwrap();
+    let view = f.cache.open_channel(f.x).unwrap();
+    assert_eq!(view.len(), 2);
+    let rows = view.rows(0..2).unwrap();
+    assert!(rows[0].deleted && rows[0].body.is_empty());
+    assert_eq!(rows[0].thread.as_ref().map(|t| t.reply_count), Some(1));
+    assert!(!rows[1].deleted);
+    // Its thread still opens with the root (deleted) and the reply.
+    assert_eq!(bodies(&f.cache, thread_of(&root)), ["mine"]);
+    assert!(f.cache.message(root.id).unwrap().unwrap().deleted);
+}
+
+/// Slice 7: without replies (none ever, or all deleted since) a deleted root goes, as
+/// any deleted message does.
+#[tokio::test]
+async fn a_deleted_root_without_replies_does_not() {
+    let f = fixture().await;
+    let lone = msg(f.x, 1, &f.bob, "lone");
+    let emptied = msg(f.x, 2, &f.bob, "emptied");
+    f.cache
+        .apply_messages(vec![lone.clone(), emptied.clone()])
+        .await
+        .unwrap();
+    f.cache
+        .apply_thread(summary(&emptied, 0, &[], 3))
+        .await
+        .unwrap();
+    f.cache
+        .apply_messages(vec![deleted(&lone, 4), deleted(&emptied, 5)])
+        .await
+        .unwrap();
+    assert_eq!(f.cache.open_channel(f.x).unwrap().len(), 0);
 }

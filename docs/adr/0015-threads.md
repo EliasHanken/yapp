@@ -44,12 +44,15 @@ feature negotiation.
 4. **Writes keep ADR-0004's lock.** A reply locks the channel row as every post does, takes
    its thread's `last_seq + 1`, and its summary takes the channel's next `last_rev`.
    Idempotency stays `(author, client_message_id)`; a key replayed into another channel,
-   another thread, or between a thread and the channel is refused.
+   another thread, or between a thread and the channel is refused. A reply **also sent to
+   the channel** (slice 5) is one row that takes the channel's next seq as well as its
+   thread seq, so it shows in both; replaying its key without the flag is refused too.
 5. **Permissions are the channel's**: replying needs `can_post`, reading needs `can_read`,
    blocks apply as for posts, a thread you can't read is `not_found`.
 6. **Quotes stay in their timeline.** A reply in a thread quotes its root or a reply in that
    thread. A channel message can quote only a channel message, since a quote of a
-   thread-only reply would reach older apps without a seq.
+   thread-only reply would reach older apps without a seq. A reply also sent to the
+   channel is in the channel, so it follows the channel's rule.
 7. **A deleted root keeps its thread**, open to replies.
 
 ### Wire (ADR-0007): a feature, `threads.v1`, no protocol bump
@@ -66,8 +69,11 @@ feature negotiation.
 10. **HTTP learns the feature from a header.** Clients send `Yapp-Features: threads.v1` on
     every request. Search, pins and saved include thread-only replies only for such
     requests. New endpoints (only new apps call them):
-    `POST /v1/channels/{id}/messages` with `thread_root` (an older server refuses the
-    field with `invalid_request`) and
+    `POST /v1/channels/{id}/messages` with `thread_root` and `also_in_channel` (an older
+    server refuses the fields with `invalid_request`, so apps offer "Also send" only when
+    `ready.features` has `threads.also.v1`, and send the field only when it's true; an
+    also-sent reply goes out as `message.created`, so older apps see it, followed by
+    `thread.updated`) and
     `GET /v1/channels/{id}/threads/{root}/messages?before_seq|after_seq&limit`, which
     answers `ThreadPageResponse { root, messages, has_more }`, ascending by `thread_seq`.
     The plan also listed a separate `thread` field there; it is left out because `root`
@@ -95,10 +101,29 @@ feature negotiation.
     `:shortcode` suggestions), named by `ComposeTarget::{Channel, Thread}`; the code that
     drives suggestions, quotes and Escape takes the target. Files, the draft GIF, edits
     and drafts stay the channel composer's until the thread composer gets them (slice 4),
-    so this slice moves only what both composers use.
-16. **Rows render from either list**: `render_row(pane, ix)`. In the thread, rows offer
+    so this slice moves only what both composers use. From slice 4 the thread's composer
+    is the channel's component (`render_composer(target)`, its tool row included), with
+    its own files and GIF (keyed by timeline) and a draft parked when the thread closes;
+    stickers, Send later and silently, and apps' commands stay the channel's.
+16. **"Also send to #channel"** sits under the thread's composer, unchecked each time the
+    thread opens and after each send, and isn't offered while the reply quotes one only
+    in the thread. Such a reply shows "Replied in a thread" in the channel, which opens
+    the thread at it. The cache (v24) marks a pending one `also_in_channel`, so it shows
+    in both timelines before it's sent, and the outbox sends it only when it's first in
+    both its channel's queue and its thread's, so neither timeline's order changes.
+17. **Threads by keyboard** (pulled forward from slice 8): ⌘J offers "Reply in thread to
+    the last message" (also ⇧⌘T, Ctrl+Shift+T elsewhere) and "Open the latest thread"
+    (the one replied to last here); `t` starts one on the message whose bar shows; and
+    the summary line is a button ("3 replies, last from Carol 2 minutes ago, open
+    thread", in words for a screen reader) that Tab reaches and Enter or Space opens.
+    Slice 8: the panel is a region named for its root ("Thread: Bob, lunch?"), "Also
+    send" is a checkbox reporting its state (`ui::check_box::check_row`), and closing a
+    thread returns focus to the summary under its root (scrolled into view), or to the
+    channel's composer when the channel doesn't hold that row. Acting on any message by
+    keyboard (not only the last) is keyboard row navigation, #238.
+18. **Rows render from either list**: `render_row(pane, ix)`. In the thread, rows offer
     quoting only for now; the channel's rows gain "Reply in thread" and the summary line.
-17. **The thread panel takes the details panel's place** while open and closes when you
+19. **The thread panel takes the details panel's place** while open and closes when you
     switch channels or press Escape with nothing else open.
 
 ## Alternatives considered
@@ -131,4 +156,24 @@ feature negotiation.
   following comes with slice 6). Those are queued when their summary arrives and when a
   connection starts, not scanned for; the hole filler takes a few per tick, the shown
   one first, and backs off from failures. Others stay behind until opened.
-- Following, per-thread unread and mentions come in slice 6.
+- Following (slice 6) is one row per person and thread on the server (`thread_follows`:
+  `following`, `read_seq`, `unfollowed`). Replying or being mentioned by someone who can
+  read the channel follows you, and so does a reply under your own message unless you
+  unfollowed (an Unfollow sticks until you reply or are mentioned again). Threads from
+  before this were backfilled (migration 0040): their root's author and repliers follow
+  them, read up to where they stood. Read marks move forward only and never
+  past `last_seq`; reading doesn't follow. Changes go as `thread.state` to your own
+  connections that negotiated `threads.follow.v1`, and `GET /v1/account/threads` lists the threads you follow
+  in channels you can read (the newest 200 by activity), each root with its summary and
+  your read mark. A server with all this says `threads.follow.v1` in `ready.features`;
+  apps call the new endpoints only then. Apps keep a copy (cache v25 `thread_follows`),
+  kept by `thread.state` and the list fetched on connecting, and count a followed
+  thread's unread from the replies they hold: others' replies after the mark. A thread
+  reply never changes its channel's unread. Opening a thread reads it on every device;
+  unfollowed threads never badge or sound, and a followed thread's reply sounds by its
+  channel's rules.
+- A deleted root with replies stays in the channel view (slice 7): the cache shows a
+  deleted row only while its thread has replies, as "Message deleted" with its summary
+  line, and an edit or delete of a root answers and goes out with its summary. Local
+  and server search find thread-only replies, marked "in a thread", and open them in
+  their thread; a moderator's delete of a reply is audited as "#channel, in a thread".

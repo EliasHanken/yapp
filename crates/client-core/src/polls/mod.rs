@@ -53,6 +53,7 @@ impl ClientHandle {
             reply_to: place.reply_to,
             gif: None,
             thread_root: place.thread_root,
+            also_in_channel: false,
             poll: Some(poll),
             silent: false,
         };

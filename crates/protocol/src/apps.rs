@@ -115,6 +115,11 @@ pub struct InstallationDto {
     /// How the last try at sending its bot an event went; none before the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_delivery: Option<DeliveryDto>,
+    /// Its version was stored by a newer server (read after a rollback), which this one
+    /// can't read in full: it offers less or nothing here, and can't be approved again
+    /// until the server is updated. It can still be switched off and removed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_newer_server: bool,
 }
 
 /// One try at sending a bot an event, by webhook or over its gateway.

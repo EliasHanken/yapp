@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Offline checks for deployment/hetzner (beta slice 1): nothing here touches the network
+# or any cloud account. Run by scripts/check.sh; takes about a second.
+#
+# Always: shell syntax, the cloud-init YAML and its placeholders, the firewall rules
+# (only the ports ADR-0017 allows, never SSH), the units (backups apart from the
+# server), the Caddyfile (no credentials or LiveKit passes in logs), that nothing on the
+# server prunes backups, and the tests in tests/. When installed, also: shellcheck, `caddy validate`, and
+# `systemd-analyze verify` (Linux).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+say() { printf '  %s\n' "$*"; }
+
+for f in *.sh box/*.sh tests/*.sh; do bash -n "$f"; done
+say "shell syntax: ok"
+
+if command -v shellcheck >/dev/null; then
+    shellcheck -x -S warning ./*.sh box/*.sh tests/*.sh
+    say "shellcheck: ok"
+else
+    say "shellcheck: not installed, skipped"
+fi
+
+# Render the template as the README does, with made-up values, and check the result.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest ops@example" > "$tmp/ops.pub"
+( umask 077; echo "tskey-auth-kTEST-0000" > "$tmp/authkey" )
+./render-user-data.sh yapp-1 "$tmp/ops.pub" "$tmp/authkey" "$tmp/user-data.yaml" >/dev/null
+umask_mode=$(stat -c %a "$tmp/user-data.yaml" 2>/dev/null || stat -f %Lp "$tmp/user-data.yaml")
+[ "$umask_mode" = 600 ] || { echo "rendered user-data must be 0600 (is $umask_mode)" >&2; exit 1; }
+say "render-user-data: ok"
+
+RENDERED="$tmp/user-data.yaml" python3 - <<'PY'
+import json, os, re, sys
+
+text = open("cloud-init.yaml").read()
+assert text.startswith("#cloud-config\n"), "cloud-init.yaml must start with #cloud-config"
+placeholders = set(re.findall(r"@@[A-Z_]+@@", text))
+assert placeholders == {"@@HOSTNAME@@", "@@OPS_SSH_PUBLIC_KEY@@", "@@TAILSCALE_AUTHKEY@@"}, placeholders
+for word in ("tskey-auth-", "BEGIN OPENSSH PRIVATE KEY", "AGE-SECRET-KEY"):
+    assert word not in text, f"something secret-looking in cloud-init.yaml: {word}"
+try:
+    import yaml
+except ImportError:
+    print("  cloud-init YAML: pyyaml not installed, parse skipped")
+else:
+    doc = yaml.safe_load(open(os.environ["RENDERED"]).read())
+    assert doc["hostname"] == "yapp-1"
+    assert doc["users"][0]["ssh_authorized_keys"] == ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest ops@example"]
+    assert doc["disable_root"] is True and doc["ssh_pwauth"] is False
+    sshd = next(f for f in doc["write_files"] if f["path"].startswith("/etc/ssh/"))
+    assert "PasswordAuthentication no" in sshd["content"]
+    assert "PermitRootLogin no" in sshd["content"]
+    print("  cloud-init YAML: ok")
+
+rules = json.load(open("firewall-rules.json"))
+allowed = {("tcp", "443"), ("tcp", "80"), ("tcp", "7881"), ("udp", "50000-60000"), ("icmp", None)}
+seen = set()
+for r in rules:
+    assert r["direction"] == "in", r
+    key = (r["protocol"], r.get("port"))
+    assert key in allowed, f"a port ADR-0017 doesn't allow: {key}"
+    seen.add(key)
+    port = r.get("port") or ""
+    lo, _, hi = port.partition("-")
+    if lo:
+        assert not (int(lo) <= 22 <= int(hi or lo)), "SSH must never be open to the internet"
+        assert not (int(lo) <= 5432 <= int(hi or lo)), "Postgres must never be open"
+        assert not (int(lo) <= 7880 <= int(hi or lo)), "LiveKit's API goes through Caddy"
+        assert not (int(lo) <= 7171 <= int(hi or lo)), "the YAPP server goes through Caddy"
+assert seen == allowed, f"missing rules: {allowed - seen}"
+print("  firewall rules: ok")
+
+nft = re.search(r"path: /etc/nftables.conf.*?content: \|\n(.*?)\n  - path:", text, re.S).group(1)
+assert "policy drop" in nft and "dport 22" not in nft
+assert 'iifname "tailscale0" accept' in nft
+print("  host firewall: ok")
+
+units = {"yapp-server": "yapp", "livekit": "livekit", "yapp-backup": "yapp-backup"}
+for name, user in units.items():
+    u = open(f"systemd/{name}.service").read()
+    assert f"User={user}\n" in u and "NoNewPrivileges=true" in u and "ProtectSystem=strict" in u, name
+server = open("systemd/yapp-server.service").read()
+assert "--bind 127.0.0.1:7171" in server
+inaccessible = re.search(r"^InaccessiblePaths=(.*)$", server, re.M)
+assert inaccessible and {"/etc/yapp/backup", "/var/lib/yapp-backup", "/var/lib/yapp-predeploy"} \
+    <= set(inaccessible.group(1).split()), "the server must never see the backup's credentials or root's copies (T50)"
+assert "UMask=0027" in server, "uploads must stay readable by the backup's group, by nobody else"
+print("  units: ok")
+
+# Nothing on the server prunes, deletes or compacts backups: only the founder's Mac does
+# (prune-backups.sh), with a key no server holds (T49).
+for f in __import__("glob").glob("box/*.sh"):
+    code = "\n".join(l for l in open(f).read().splitlines() if not l.lstrip().startswith("#"))
+    for word in ("prune", "delete", "compact"):
+        assert not re.search(rf"\bborg\b[^\n]*\b{word}\b", code), f"{f} runs borg {word}"
+print("  no pruning on the server: ok")
+
+def code(path):
+    return "\n".join(l for l in open(path).read().splitlines() if not l.lstrip().startswith("#"))
+
+# `stat -f` on GNU means filesystem status, prints, and fails: GNU's `-c %a` goes first.
+for f in __import__("glob").glob("*.sh") + __import__("glob").glob("box/*.sh") + ["check.sh"]:
+    for line in code(f).splitlines():
+        if re.search(r"\bstat -f ", line):
+            assert "stat -c" in line and line.index("stat -c") < line.index("stat -f"), f"{f}: {line.strip()}"
+
+deploy = code("box/deploy.sh")
+assert "--no-same-owner --no-same-permissions" in deploy and "chown -R root:root" in deploy, \
+    "a release is unpacked as root's, never as the archive's owners"
+assert re.search(r'mktemp -d "\$releases/', deploy) and 'mv "$tmp/tree" "$dest"' in deploy, \
+    "a release is unpacked aside and moved in only when complete"
+assert '"$dest/.sha256"' in deploy and '> "$tmp/tree/.sha256"' in deploy, \
+    "a release already here is used only if it came from the same SHA-256"
+assert "is-active" not in deploy, "the pre-deploy backup must not depend on the server running"
+assert "/RELEASE" in deploy and "/RELEASE" in code("box/rollback.sh"), \
+    "a pre-deploy backup records its release, and rollback checks it"
+restore = code("box/restore-backup.sh")
+assert "[ -L /opt/yapp/current ]" in restore and '"$safe/scripts/restore.sh"' in restore, \
+    "restore runs a copy of restore.sh that `yapp` can read"
+assert "extract --stdout" in restore and "export-tar" in restore and not re.search(r"borg\.sh\" extract \"::", restore) \
+    and "chown yapp-backup" not in restore, \
+    "the archive streams into root's directory; it is never unpacked where root would follow its paths"
+rollback = code("box/rollback.sh")
+for name, text in (("deploy", deploy), ("rollback", rollback)):
+    assert "/var/lib/yapp/pre" not in text and "predeploy_dir_is_roots" in text, \
+        f"{name}: pre-deploy backups only in root's checked directory (T50)"
+assert "predeploy_has_no_links" in deploy and "predeploy_has_no_links" in rollback, \
+    "root never trusts a pre-deploy backup with links in it"
+assert "install -o root -g root -m 0600 /dev/stdin \"$new_backup/RELEASE\"" in deploy, "RELEASE is written by install"
+assert "runuser -u yapp --" not in deploy, "the pre-deploy backup runs as yapp-backup, not the server's user"
+# The old pre-deploy copy goes only once the new one is complete; a re-deploy of the
+# current release keeps it; copies are kept per release, the previous one's included.
+made = deploy.index('"$scripts/backup.sh"')
+assert deploy.index('rm -rf -- "${predeploy:?}/$under"') > made and deploy.index('mv "$new_backup" "$predeploy/$under"') > made, \
+    "the old pre-deploy backup is replaced only after the new one is complete"
+for line in deploy[:made].splitlines():
+    if "rm -rf" in line and not line.lstrip().startswith("trap "):
+        assert "-name '.new.*'" in line, f"before the backup, only unfinished .new.* copies are deleted: {line.strip()}"
+assert '[ "$current" = "$dest" ]' in deploy and '! -name "$keep_previous"' in deploy, \
+    "a re-deploy keeps the backup; the previous release's copy is kept"
+assert 'backup="$predeploy/$(basename "$previous")"' in rollback, "rollback takes the copy made under the release it goes back to"
+# rollback --restore: nobody else connected, and no backup running, before anything stops.
+stop_server = rollback.index("systemctl stop yapp-server")
+assert rollback.index("pg_stat_activity") < stop_server and rollback.index("systemctl stop yapp-backup.timer yapp-backup.service") < stop_server, \
+    "rollback checks sessions and stops backups before stopping the server"
+assert "systemctl start yapp-backup.timer" in rollback, "rollback starts the backup timer again"
+# Uploads still arriving are no backup's business, and a changed file is a warning.
+backup_sh = code("../../scripts/backup.sh")
+assert "--exclude=./objects/incoming" in backup_sh and '--exclude "$data/objects/incoming"' in code("box/backup-nightly.sh"), \
+    "objects/incoming (storage.rs's staging) stays out of backups"
+assert re.search(r'root\.join\("incoming"\)', open("../../apps/server/src/storage.rs").read()) \
+    and 'data_dir.join("objects")' in open("../../apps/server/src/main.rs").read(), \
+    "the server stages uploads in <data>/objects/incoming, as the backups assume"
+release = open("../../.github/workflows/server-release.yml").read()
+assert 'chmod 0755 "$stage"' in release and "--owner=0 --group=0 --numeric-owner" in release, \
+    "the release archive is root's and readable"
+# One asset per architecture setup.sh and deploy.sh support.
+for arch, runner in (("x86_64", "ubuntu-24.04"), ("aarch64", "ubuntu-24.04-arm")):
+    assert re.search(rf"- arch: {arch}\n\s+runner: {runner}\n", release), f"the release builds {arch} on {runner}"
+print("  deploy, rollback, restore, release: ok")
+
+caddy = "\n".join(l for l in open("Caddyfile").read().splitlines() if not l.lstrip().startswith("#"))
+assert "log_credentials" not in caddy, "Caddy must keep redacting credentials in logs"
+glob_opts = re.search(r"\A\{\n(.*?)\n\}$", caddy.lstrip("\n"), re.S | re.M).group(1)
+assert re.search(r"log default \{\s*format filter \{\s*request>uri regexp \[\?\]\.\* \?\s*\}", glob_opts), \
+    "Caddy's default logger (errors) must drop query strings too (T54)"
+snippet = re.search(r"^\(access_log\) \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
+assert re.search(r"format filter \{\s*request>uri regexp \[\?\]\.\* \?\s*\}", snippet), \
+    "no query string may reach a log: LiveKit's access_token, search terms (T54)"
+for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN"):
+    block = re.search(r"^\{\$" + site + r"\} \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
+    assert "import access_log" in block and not re.search(r"^\s*log\b", block, re.M), \
+        f"{site} logs only through the filtered snippet"
+
+assert "log_skip /i/*" in caddy and "max_size" in caddy
+assert "reverse_proxy 127.0.0.1:7171" in caddy and "reverse_proxy 127.0.0.1:7880" in caddy
+print("  Caddyfile: ok")
+PY
+
+if command -v caddy >/dev/null; then
+    # validate opens the log files, so they go to the scratch directory here.
+    mkdir -p "$tmp/caddy-logs"
+    sed "s|/var/log/caddy/|$tmp/caddy-logs/|" Caddyfile > "$tmp/Caddyfile"
+    YAPP_DOMAIN=chat.example.org MEDIA_DOMAIN=media.example.org ACME_EMAIL=ops@example.org \
+        caddy validate --adapter caddyfile --config "$tmp/Caddyfile" >/dev/null 2>&1 \
+        || { caddy validate --adapter caddyfile --config "$tmp/Caddyfile"; exit 1; }
+    caddy fmt Caddyfile >/dev/null 2>&1 || { echo "Caddyfile isn't formatted: caddy fmt --overwrite" >&2; exit 1; }
+    # Every logger Caddy ends up with, the default one included, drops query strings.
+    YAPP_DOMAIN=chat.example.org MEDIA_DOMAIN=media.example.org ACME_EMAIL=ops@example.org \
+        caddy adapt --config Caddyfile 2>/dev/null | python3 -c '
+import json, sys
+logs = json.load(sys.stdin)["logging"]["logs"]
+assert "default" in logs and len(logs) >= 3, sorted(logs)
+for name, log in logs.items():
+    uri = log.get("encoder", {}).get("fields", {}).get("request>uri", {})
+    assert uri.get("filter") == "regexp" and uri.get("regexp") == "[?].*", f"logger {name} keeps query strings"
+' 
+    say "caddy validate and fmt: ok"
+else
+    say "caddy: not installed, validate skipped"
+fi
+
+if command -v systemd-analyze >/dev/null; then
+    systemd-analyze verify --man=no systemd/*.service systemd/*.timer 2>&1 \
+        | grep -v 'Command .* is not executable\|not found' || true
+    say "systemd-analyze: ran"
+fi
+
+for t in tests/*-test.sh; do bash "$t" | sed 's/^/  /'; done

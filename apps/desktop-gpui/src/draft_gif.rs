@@ -1,7 +1,8 @@
 //! A GIF in the composer: picked from the GIFs tab, it waits above the text like a file,
 //! so you can write under it, add files and keep replying, and goes with them as one
-//! message when you send. One per message: another pick replaces it. Each channel keeps
-//! its own while you're elsewhere (this session only, like files picked but not sent).
+//! message when you send. One per message: another pick replaces it. Each composer (a
+//! channel's, a thread's) keeps its own while you're elsewhere (this session only, like
+//! files picked but not sent).
 
 use std::collections::HashMap;
 
@@ -9,11 +10,14 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::SendOptions;
+use yapp_client_core::cache::Timeline;
 use yapp_client_core::gifs::GifMessage;
-use yapp_domain::{ChannelId, ClientMessageId, MessageId};
+use yapp_domain::ClientMessageId;
 use yapp_protocol::http::{AttachmentDto, GifDto};
 
 use crate::attachments::fit_within;
+use crate::composer::ComposeTarget;
 use crate::form;
 use crate::gif_shelf::gif_face;
 use crate::shell::Shell;
@@ -43,76 +47,90 @@ impl DraftGif {
         }
     }
 
-    /// The message to send: this GIF, with `text` under it and `files`, answering
-    /// `reply_to` if given.
+    /// The message to send: this GIF, with `text` under it and `files`, going as
+    /// `options` say (answering a message, in a thread, silently).
     pub fn message(
         &self,
         text: &str,
         files: Vec<AttachmentDto>,
-        reply_to: Option<MessageId>,
+        options: SendOptions,
     ) -> GifMessage {
         GifMessage {
             client_message_id: self.key,
             text: text.to_owned(),
             attachments: files,
-            reply_to,
+            reply_to: options.reply_to,
+            thread_root: options.thread_root,
+            also_in_channel: options.also_in_channel,
+            silent: options.silent,
             ..GifMessage::new(self.gif.clone(), self.query.clone())
         }
     }
 }
 
-/// The GIFs waiting in channels' composers, at most one each.
+/// The GIFs waiting in composers, at most one each: a channel's and each thread's.
 #[derive(Debug, Default)]
-pub struct DraftGifs(HashMap<ChannelId, DraftGif>);
+pub struct DraftGifs(HashMap<Timeline, DraftGif>);
 
 impl DraftGifs {
-    pub fn get(&self, channel: ChannelId) -> Option<&DraftGif> {
-        self.0.get(&channel)
+    pub fn get(&self, timeline: Timeline) -> Option<&DraftGif> {
+        self.0.get(&timeline)
     }
 
-    /// Put `gif` in `channel`'s draft, in place of the one there.
-    pub fn put(&mut self, channel: ChannelId, gif: DraftGif) {
-        self.0.insert(channel, gif);
+    /// Put `gif` in `timeline`'s draft, in place of the one there.
+    pub fn put(&mut self, timeline: Timeline, gif: DraftGif) {
+        self.0.insert(timeline, gif);
     }
 
-    /// Take `channel`'s GIF out of its draft (removed, or sent).
-    pub fn take(&mut self, channel: ChannelId) -> Option<DraftGif> {
-        self.0.remove(&channel)
+    /// Take `timeline`'s GIF out of its draft (removed, or sent).
+    pub fn take(&mut self, timeline: Timeline) -> Option<DraftGif> {
+        self.0.remove(&timeline)
     }
 }
 
 impl Shell {
-    /// A GIF picked from the composer's picker: into the open channel's draft, in place
-    /// of the one there, to send with what's written.
+    /// The GIF waiting in `target`'s draft, if any.
+    pub(crate) fn draft_gif(&self, target: ComposeTarget) -> Option<&DraftGif> {
+        self.draft_gifs.get(self.timeline_of(target)?)
+    }
+
+    /// A GIF picked from `target`'s picker: into its draft, in place of the one there,
+    /// to send with what's written.
     pub(crate) fn put_gif_in_draft(
         &mut self,
+        target: ComposeTarget,
         gif: GifDto,
         query: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(channel) = self.channel else {
+        let Some(timeline) = self.timeline_of(target) else {
             return;
         };
-        self.draft_gifs.put(channel, DraftGif::new(gif, query));
-        self.drop_problem();
+        self.draft_gifs.put(timeline, DraftGif::new(gif, query));
+        self.drop_problem_in(target);
         cx.notify();
     }
 
-    /// Take the GIF out of the open channel's draft, unless it's being sent (if that
-    /// fails, it's still there to try again).
-    pub(crate) fn remove_draft_gif(&mut self, cx: &mut Context<Self>) {
-        if !self.sending
-            && let Some(channel) = self.channel
-            && self.draft_gifs.take(channel).is_some()
+    /// Take the GIF out of `target`'s draft, unless it's being sent (if that fails,
+    /// it's still there to try again).
+    pub(crate) fn remove_draft_gif(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        if !self.is_sending(target)
+            && let Some(timeline) = self.timeline_of(target)
+            && self.draft_gifs.take(timeline).is_some()
         {
             cx.notify();
         }
     }
 
-    /// The draft's GIF above the composer, still, with its title and a way to remove it
-    /// (not while it's being sent).
-    pub(crate) fn render_draft_gif(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let draft = self.draft_gifs.get(self.channel?)?;
+    /// `target`'s draft's GIF above its composer, still, with its title and a way to
+    /// remove it (not while it's being sent).
+    pub(crate) fn render_draft_gif(
+        &self,
+        target: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let draft = self.draft_gif(target)?;
+        let sending = self.is_sending(target);
         let t = self.theme;
         let c = t.colors;
         let still = &draft.gif.still;
@@ -152,13 +170,13 @@ impl Shell {
                         )
                         .child(div().text_color(c.muted).child("GIF"))
                         .child(div().max_w(px(220.0)).truncate().child(title))
-                        .when(!self.sending, |d| {
+                        .when(!sending, |d| {
                             d.child(
                                 form::link("draft-gif-remove", "×", c.muted, &t)
                                     .aria_label("Remove GIF (Esc)")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.remove_draft_gif(cx)),
-                                    ),
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_draft_gif(target, cx)
+                                    })),
                             )
                         }),
                 )
@@ -170,7 +188,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yapp_domain::AttachmentId;
+    use yapp_domain::{AttachmentId, ChannelId, MessageId};
     use yapp_protocol::http::GifFileDto;
 
     fn draft(id: &str, query: Option<&str>) -> DraftGif {
@@ -197,9 +215,13 @@ mod tests {
         d.map(|d| (d.gif.id.as_str(), d.query.as_deref()))
     }
 
+    fn channel() -> Timeline {
+        Timeline::Channel(ChannelId::new())
+    }
+
     #[test]
     fn a_pick_goes_in_the_draft_and_another_replaces_it() {
-        let (here, there) = (ChannelId::new(), ChannelId::new());
+        let (here, there) = (channel(), channel());
         let mut gifs = DraftGifs::default();
         assert_eq!(shown(gifs.get(here)), None);
 
@@ -218,9 +240,37 @@ mod tests {
         );
     }
 
+    /// The channel's composer and its open thread's each keep their own GIF (threads
+    /// slice 4); a file picked in one isn't in the other either, as each has its own
+    /// draft (`Composer`).
+    #[test]
+    fn each_composer_keeps_its_own_draft_gif_and_files() {
+        let id = ChannelId::new();
+        let (channel, thread) = (
+            Timeline::Channel(id),
+            Timeline::Thread {
+                channel: id,
+                root: MessageId::new(),
+            },
+        );
+        let mut gifs = DraftGifs::default();
+        gifs.put(thread, draft("hike", Some("hike")));
+        assert_eq!(shown(gifs.get(channel)), None, "not in the channel's");
+        gifs.put(channel, draft("wave", None));
+        assert_eq!(
+            shown(gifs.take(thread).as_ref()),
+            Some(("hike", Some("hike")))
+        );
+        assert_eq!(
+            shown(gifs.get(channel)),
+            Some(("wave", None)),
+            "sent from the thread, kept here"
+        );
+    }
+
     #[test]
     fn removing_the_gif_leaves_the_rest_of_the_draft() {
-        let (here, there) = (ChannelId::new(), ChannelId::new());
+        let (here, there) = (channel(), channel());
         let mut gifs = DraftGifs::default();
         gifs.put(here, draft("wave", None));
         gifs.put(there, draft("cat", None));
@@ -246,10 +296,14 @@ mod tests {
             sticker: false,
         };
         let to = MessageId::new();
+        let options = SendOptions {
+            reply_to: Some(to),
+            ..SendOptions::default()
+        };
         let sent = draft("party", Some("party")).message(
             "@bob this, all week",
             vec![file.clone()],
-            Some(to),
+            options,
         );
         assert_eq!(
             (
@@ -267,17 +321,42 @@ mod tests {
                 Some(to)
             )
         );
-        let alone = draft("wave", None).message("", Vec::new(), None);
+        let alone = draft("wave", None).message("", Vec::new(), SendOptions::default());
         assert_eq!(
             (alone.gif, alone.text, alone.attachments, alone.reply_to),
             (draft("wave", None).gif, String::new(), Vec::new(), None)
         );
+        assert_eq!(alone.thread_root, None, "in the channel");
+    }
+
+    /// The #66 test, in a thread: one message of the GIF, the text, the files and the
+    /// quote, posted in the thread.
+    #[test]
+    fn sending_in_a_thread_makes_one_message_of_gif_text_files_and_quote() {
+        let (root, quoted) = (MessageId::new(), MessageId::new());
+        let options = SendOptions {
+            reply_to: Some(quoted),
+            thread_root: Some(root),
+            also_in_channel: true,
+            silent: false,
+        };
+        let sent = draft("hike", Some("hike")).message("this", Vec::new(), options);
+        assert_eq!(
+            (sent.text.as_str(), sent.reply_to, sent.thread_root),
+            ("this", Some(quoted), Some(root))
+        );
+        assert!(
+            sent.also_in_channel,
+            "Also send to the channel goes with it"
+        );
+        assert_eq!(sent.gif, draft("hike", None).gif);
     }
 
     #[test]
     fn sending_a_draft_again_is_the_same_message_and_a_new_pick_another() {
         let picked = draft("wave", None);
-        let key = |d: &DraftGif| d.message("hi", Vec::new(), None).client_message_id;
+        let key =
+            |d: &DraftGif| (d.message("hi", Vec::new(), SendOptions::default())).client_message_id;
         assert_eq!(
             key(&picked),
             key(&picked),

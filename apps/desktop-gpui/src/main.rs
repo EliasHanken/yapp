@@ -24,6 +24,7 @@ mod call_controls;
 mod call_details;
 mod calls;
 mod channel_editor;
+mod codes_step;
 mod command_chip;
 mod command_form;
 mod command_options;
@@ -81,6 +82,7 @@ mod profile_card;
 mod profile_editor;
 mod push_to_talk;
 mod reactions;
+mod recovery_sheet;
 mod remote;
 mod replies;
 mod rich_text;
@@ -109,6 +111,8 @@ mod text_input;
 mod text_layout;
 mod text_model;
 mod theme;
+mod thread_also;
+mod thread_follows;
 mod thread_panel;
 mod thread_summary;
 mod toasting;
@@ -127,7 +131,8 @@ use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, si
 use crate::root::Root;
 use crate::shell::{
     AttachFiles, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel,
-    PrevUnread, Quit, SwitchWorkspace, ToggleActions, ToggleInspector, ToggleSearch, UndoToast,
+    PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector, ToggleSearch,
+    UndoToast,
 };
 
 fn main() {
@@ -207,6 +212,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-j", ToggleActions, shell),
         KeyBinding::new("cmd-u", AttachFiles, shell),
         KeyBinding::new("ctrl-u", AttachFiles, shell),
+        KeyBinding::new("cmd-shift-t", ThreadOnLast, shell),
+        KeyBinding::new("ctrl-shift-t", ThreadOnLast, shell),
         KeyBinding::new("alt-up", PrevChannel, shell),
         KeyBinding::new("alt-down", NextChannel, shell),
         KeyBinding::new("alt-shift-up", PrevUnread, shell),

@@ -23,6 +23,11 @@ pub(crate) struct SavedSession {
     pub(crate) user: UserDto,
     #[serde(with = "time::serde::rfc3339")]
     pub(crate) expires_at: OffsetDateTime,
+    /// Signed up, but the recovery codes shown then weren't confirmed as saved: the app
+    /// asks for new ones until they are. Saved with the session, so quitting before
+    /// saving them is remembered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) recovery_codes_unsaved: bool,
 }
 
 /// Where a client keeps its saved session.

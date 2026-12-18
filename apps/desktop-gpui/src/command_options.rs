@@ -106,8 +106,9 @@ impl Shell {
             return false;
         };
         // The row drawn lit (the best match once typed, or where ↑ ↓ went) is what Tab
-        // and Enter take; with none lit, Tab goes on and Enter runs.
-        let chosen = form.lit(candidates.len()).and_then(|at| candidates.get(at));
+        // and Enter take; with none lit, or the lit one already in the pill, Tab goes
+        // on and Enter runs.
+        let chosen = form.to_take(&candidates);
         match key {
             ListKey::Up | ListKey::Down => {
                 let by = if key == ListKey::Up { -1 } else { 1 };
@@ -123,10 +124,7 @@ impl Shell {
                 form.next(local_time::now());
                 self.show_focused_pill(target, cx);
             }
-            ListKey::Enter => match target {
-                ComposeTarget::Channel => self.submit(window, cx),
-                ComposeTarget::Thread => self.submit_in_thread(window, cx),
-            },
+            ListKey::Enter => self.submit_in(target, false, window, cx),
             ListKey::Escape => self.cancel_command(target, window, cx),
             ListKey::Home | ListKey::End => return false,
         }

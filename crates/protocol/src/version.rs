@@ -30,6 +30,29 @@ pub const SHARE: &str = "share.v1";
 /// that ask for this; older apps never see one.
 pub const THREADS: &str = "threads.v1";
 
+/// A reply in a thread also sent to the channel: `also_in_channel` on
+/// `PostMessageRequest` (ADR-0015, threads slice 5). A server without it refuses the
+/// field, so an app offers it only when the server has this.
+pub const THREADS_ALSO: &str = "threads.also.v1";
+
+/// Following threads and per-thread read marks (ADR-0015, threads slice 6): the
+/// `thread.state` frame, `GET /v1/account/threads`, and `PUT`/`DELETE .../follow` and
+/// `PUT .../read` under a thread. A server without it has none of these endpoints.
+pub const THREADS_FOLLOW: &str = "threads.follow.v1";
+
+/// Onboarding (beta slice 4): workspace sign-up links, landing channels. An app that
+/// names it may send `creates_accounts` and `landing_channel_id` when making a workspace
+/// invite, and is sent `landing_channel_id` (in `LoginResponse`, `JoinWorkspaceResponse`
+/// and `InviteDto`) and `sign_up_allowed` in `WorkspaceDto`; when signing up, is made and
+/// sent recovery codes, and `GET /v1/account` says how many are left.
+pub const ONBOARDING: &str = "onboarding.v1";
+
+/// Forum channels (docs/plans/2026-12-17-forum.md): `medium: "forum"`, `forum_post` on
+/// a post's root, `POST`/`GET /v1/channels/{id}/posts`. Needs [`THREADS`] and
+/// [`THREADS_FOLLOW`]: a post is a thread. Without it, search, pins and saved leave out
+/// forum messages, and an app reads a forum's medium as unknown and hides it.
+pub const FORUM: &str = "forum.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -40,6 +63,10 @@ pub const FEATURES: &[&str] = &[
     CALLS,
     SHARE,
     THREADS,
+    THREADS_ALSO,
+    THREADS_FOLLOW,
+    ONBOARDING,
+    FORUM,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

@@ -380,6 +380,7 @@ fn ephemeral(
     body: MessageBody,
 ) -> MessageDto {
     MessageDto {
+        forum_post: None,
         id: MessageId::new(),
         channel_id: channel,
         seq: None,

@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, Role, Seq, UserId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Role, Seq, UserId,
     WorkspaceId,
 };
 use yapp_protocol::http::{
@@ -42,6 +42,8 @@ pub struct Posted {
     /// For a reply in a thread: the thread's summary, read in the same transaction, so a
     /// post that committed never fails for want of it (ADR-0015).
     pub thread: Option<ThreadDto>,
+    /// Who now follows the thread, or has read further, because of this reply.
+    pub follows: Vec<crate::thread_follows::Changed>,
 }
 
 impl PostOutcome {
@@ -87,11 +89,25 @@ pub(crate) struct MessageRow {
     components: Option<sqlx::types::Json<Vec<ComponentDto>>>,
     poll: Option<sqlx::types::Json<crate::polls::StoredPoll>>,
     silent: bool,
+    /// A forum post's title (NULL once deleted) and activity: set only on a post's root.
+    forum_title: Option<String>,
+    forum_activity: Option<OffsetDateTime>,
 }
 
 impl MessageRow {
+    /// Whether it shows in the channel (it has a seq): a reply only in a thread doesn't.
+    fn in_channel(&self) -> bool {
+        self.seq.is_some()
+    }
+
     pub(crate) fn into_dto(self) -> Result<MessageDto, AppError> {
         Ok(MessageDto {
+            forum_post: self.forum_activity.map(|last_activity_at| {
+                yapp_protocol::forum::ForumPostDto {
+                    title: self.forum_title,
+                    last_activity_at,
+                }
+            }),
             id: MessageId::from_uuid(self.id),
             channel_id: ChannelId::from_uuid(self.channel_id),
             seq: self.seq.map(seq_of).transpose()?,
@@ -151,9 +167,11 @@ macro_rules! select_messages {
              'sticker', a.sticker) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
-         m.thread_root, m.thread_seq, m.components, m.silent, ", $crate::polls::poll_column!(), " \
+         m.thread_root, m.thread_seq, m.components, m.silent, \
+         fp.title AS forum_title, fp.last_activity_at AS forum_activity, ", $crate::polls::poll_column!(), " \
          FROM messages m JOIN users u ON u.id = m.author_id \
-         LEFT JOIN messages r ON r.id = m.reply_to ")
+         LEFT JOIN messages r ON r.id = m.reply_to \
+         LEFT JOIN forum_posts fp ON fp.root_id = m.id ")
     };
 }
 pub(crate) use select_messages;
@@ -166,9 +184,12 @@ pub struct Content {
     reply_to: Option<MessageId>,
     gif: Option<GifDto>,
     thread_root: Option<MessageId>,
+    also_in_channel: bool,
     components: Components,
     poll: Option<CheckedPoll>,
     silent: bool,
+    /// A forum post's title: a root in a forum must have one, nothing else may.
+    title: Option<PostTitle>,
 }
 
 impl Content {
@@ -189,9 +210,11 @@ impl Content {
             reply_to: None,
             gif: None,
             thread_root: None,
+            also_in_channel: false,
             components: Components::default(),
             poll: None,
             silent: false,
+            title: None,
         })
     }
 
@@ -220,6 +243,15 @@ impl Content {
         }
     }
 
+    /// In the channel too when `also` (a reply in a thread, ADR-0015): one message with
+    /// both a seq and a thread seq.
+    pub fn also_in_channel(self, also: bool) -> Self {
+        Content {
+            also_in_channel: also,
+            ..self
+        }
+    }
+
     /// A poll (#161): its question as the text, and no files or GIF.
     pub fn poll(poll: CheckedPoll) -> Self {
         Content {
@@ -228,9 +260,11 @@ impl Content {
             reply_to: None,
             gif: None,
             thread_root: None,
+            also_in_channel: false,
             components: Components::default(),
             poll: Some(poll),
             silent: false,
+            title: None,
         }
     }
 
@@ -243,6 +277,19 @@ impl Content {
     /// unread.
     pub fn silently(self, silent: bool) -> Self {
         Content { silent, ..self }
+    }
+
+    /// A new forum post titled `title` (docs/plans/2026-12-17-forum.md).
+    pub fn as_post(self, title: PostTitle) -> Self {
+        Content {
+            title: Some(title),
+            ..self
+        }
+    }
+
+    /// Whether it shows in the channel: not in a thread, or also sent there.
+    fn in_channel(&self) -> bool {
+        self.thread_root.is_none() || self.also_in_channel
     }
 
     fn is_empty(&self) -> bool {
@@ -258,9 +305,11 @@ impl From<MessageBody> for Content {
             reply_to: None,
             gif: None,
             thread_root: None,
+            also_in_channel: false,
             components: Components::default(),
             poll: None,
             silent: false,
+            title: None,
         }
     }
 }
@@ -348,16 +397,23 @@ async fn post_within(
     client_message_id: ClientMessageId,
     content: &Content,
 ) -> Result<PostOutcome, PostError> {
+    if content.also_in_channel && content.thread_root.is_none() {
+        return Err(PostError::App(AppError::InvalidRequest(
+            "only a reply in a thread can also go to the channel".to_owned(),
+        )));
+    }
     if !authz::can_post(&mut *tx, author, channel).await? {
         return Err(PostError::App(AppError::NotFound));
     }
     // Serializes writers per channel (thread replies included); seq order == commit
     // order, and so is thread_seq order.
-    let (last_seq, last_rev): (i64, i64) =
-        sqlx::query_as("SELECT last_seq, last_rev FROM channels WHERE id = $1 FOR UPDATE")
+    let (last_seq, last_rev, medium): (i64, i64, String) =
+        sqlx::query_as("SELECT last_seq, last_rev, medium FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
             .fetch_one(&mut *tx)
             .await?;
+    let forum = medium == ChannelMedium::Forum.as_str();
+    check_forum_rules(forum, content).map_err(PostError::App)?;
 
     let existing: Option<MessageRow> = sqlx::query_as(concat!(
         select_messages!(),
@@ -370,6 +426,8 @@ async fn post_within(
     if let Some(row) = existing {
         if row.channel_id != channel.as_uuid()
             || row.thread_root != content.thread_root.map(|r| r.as_uuid())
+            || row.in_channel() != content.in_channel()
+            || row.forum_activity.is_some() != content.title.is_some()
         {
             return Err(PostError::App(AppError::InvalidRequest(
                 "client_message_id reused".to_owned(),
@@ -379,7 +437,11 @@ async fn post_within(
         let thread = thread_of(&mut *tx, &message)
             .await
             .map_err(PostError::App)?;
-        return Ok(PostOutcome::Replayed(Posted { message, thread }));
+        return Ok(PostOutcome::Replayed(Posted {
+            message,
+            thread,
+            follows: Vec::new(),
+        }));
     }
     if blocks::blocks_direct(&mut *tx, author, channel)
         .await
@@ -388,29 +450,30 @@ async fn post_within(
         return Err(PostError::App(AppError::Forbidden));
     }
 
-    // Deleted ones too: a reply queued offline still sends, and a deleted root keeps
-    // its thread.
-    let (seq, thread_seq) = match content.thread_root {
-        None => {
-            if let Some(original) = content.reply_to {
-                // Only a channel message: one in a thread only has no seq to show older
-                // apps (ADR-0015).
-                let here: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2 \
-                     AND seq IS NOT NULL)",
-                )
-                .bind(original.as_uuid())
-                .bind(channel.as_uuid())
-                .fetch_one(&mut *tx)
-                .await?;
-                if !here {
-                    return Err(PostError::App(AppError::InvalidRequest(
-                        "the message replied to isn't in this channel".to_owned(),
-                    )));
-                }
-            }
-            (Some(last_seq + 1), None)
+    // What's in the channel quotes only a channel message: one in a thread only has no
+    // seq to show older apps (ADR-0015).
+    if content.in_channel()
+        && let Some(original) = content.reply_to
+    {
+        let here: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2 \
+             AND seq IS NOT NULL)",
+        )
+        .bind(original.as_uuid())
+        .bind(channel.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+        if !here {
+            return Err(PostError::App(AppError::InvalidRequest(
+                "the message replied to isn't in this channel".to_owned(),
+            )));
         }
+    }
+    let seq = content.in_channel().then_some(last_seq + 1);
+    // Deleted roots too: a reply queued offline still sends, and a deleted root keeps
+    // its thread.
+    let thread_seq = match content.thread_root {
+        None => None,
         Some(root) => {
             threads::check_root(&mut *tx, channel, root)
                 .await
@@ -429,7 +492,7 @@ async fn post_within(
                 .bind(rev)
                 .execute(&mut *tx)
                 .await?;
-            (None, Some(thread_seq))
+            Some(thread_seq)
         }
     };
 
@@ -454,6 +517,45 @@ async fn post_within(
     .execute(&mut *tx)
     .await?;
     attach(&mut *tx, id, author, channel, &content.attachments).await?;
+    match (&content.title, content.thread_root) {
+        // A post: its title, and its activity starting at its own time.
+        (Some(title), _) => {
+            sqlx::query(
+                "INSERT INTO forum_posts (root_id, channel_id, title, last_activity_at) \
+                 VALUES ($1, $2, $3, now())",
+            )
+            .bind(id.as_uuid())
+            .bind(channel.as_uuid())
+            .bind(title.as_str())
+            .execute(&mut *tx)
+            .await?;
+        }
+        // A reply in a post moves it up the forum's list (edits don't).
+        (None, Some(root)) if forum => {
+            sqlx::query(
+                "UPDATE forum_posts SET last_activity_at = greatest(last_activity_at, now()) \
+                 WHERE root_id = $1",
+            )
+            .bind(root.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        }
+        _ => {}
+    }
+    let follows = match (content.thread_root, thread_seq) {
+        (Some(root), Some(n)) => crate::thread_follows::after_reply(
+            &mut *tx,
+            channel,
+            root,
+            author,
+            n,
+            &content.body,
+            forum,
+        )
+        .await
+        .map_err(PostError::App)?,
+        _ => Vec::new(),
+    };
     if let Some(poll) = &content.poll {
         polls::create(&mut *tx, id, poll)
             .await
@@ -477,7 +579,27 @@ async fn post_within(
     outbox::message_created(&mut *tx, &message)
         .await
         .map_err(PostError::App)?;
-    Ok(PostOutcome::Created(Posted { message, thread }))
+    Ok(PostOutcome::Created(Posted {
+        message,
+        thread,
+        follows,
+    }))
+}
+
+/// What a forum takes, and what only a forum takes: in a forum, a root is a post with a
+/// title, and nothing goes to a running chat it doesn't have (`also_in_channel`);
+/// elsewhere, nothing has a title.
+fn check_forum_rules(forum: bool, content: &Content) -> Result<(), AppError> {
+    let refuse = |why: &str| Err(AppError::InvalidRequest(why.to_owned()));
+    match (forum, content.thread_root, &content.title) {
+        (true, None, None) => refuse("posts in a forum need a title"),
+        (true, Some(_), Some(_)) => refuse("a reply has no title"),
+        (true, Some(_), None) if content.also_in_channel => {
+            refuse("a forum has no running chat to also send a reply to")
+        }
+        (false, _, Some(_)) => refuse("only a forum takes posts"),
+        _ => Ok(()),
+    }
 }
 
 /// The summary of the thread `message` is a reply in, if it is one.
@@ -684,7 +806,9 @@ async fn finish_change(
         .bind(message.as_uuid())
         .fetch_one(&mut *tx)
         .await?;
-    let changed = row.into_dto()?;
+    let mut changed = row.into_dto()?;
+    // A root keeps its thread's summary through an edit or a delete, as history shows it.
+    threads::attach(&mut tx, std::slice::from_mut(&mut changed)).await?;
     match change {
         Change::Edited => outbox::message_updated(&mut tx, &changed).await?,
         Change::DeletedBy(actor) => {
@@ -871,7 +995,7 @@ pub async fn delete_message(
                 actor,
                 AuditAction::MessageDeleted,
                 Some(found.author),
-                &format!("#{name}"),
+                &moderated_where(&name, found.thread_only),
             )
             .await?;
         }
@@ -896,6 +1020,12 @@ pub async fn delete_message(
     .bind(found.rev)
     .execute(&mut *tx)
     .await?;
+    // A deleted post keeps its place for its replies, but not its title: the title can
+    // be the offending part.
+    sqlx::query("UPDATE forum_posts SET title = NULL WHERE root_id = $1")
+        .bind(message.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     // The poll goes with its message: options and votes too (#161).
     sqlx::query("DELETE FROM polls WHERE message_id = $1")
         .bind(message.as_uuid())
@@ -922,6 +1052,15 @@ pub async fn delete_message(
         files: files.into_iter().map(AttachmentId::from_uuid).collect(),
         thread,
     })
+}
+
+/// Where a moderator deleted a message, for the audit log: the channel, and whether it
+/// was a reply only in a thread (never its text).
+fn moderated_where(channel_name: &str, thread_only: bool) -> String {
+    match thread_only {
+        true => format!("#{channel_name}, in a thread"),
+        false => format!("#{channel_name}"),
+    }
 }
 
 /// What [`delete_message`] did.
@@ -992,9 +1131,16 @@ struct ChannelRow {
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read.
-pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<WorkspaceDto>, AppError> {
-    let workspaces: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT w.id, w.name, m.role FROM workspaces w JOIN memberships m ON m.workspace_id = w.id \
+/// `sign_up` is whether to say where `viewer` may make sign-up links (the operator allows
+/// them, and the app knows what they are).
+pub async fn list_workspaces(
+    pool: &PgPool,
+    viewer: UserId,
+    sign_up: bool,
+) -> Result<Vec<WorkspaceDto>, AppError> {
+    let workspaces: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+        "SELECT w.id, w.name, m.role, w.sign_up_allowed FROM workspaces w \
+         JOIN memberships m ON m.workspace_id = w.id \
          WHERE m.user_id = $1 ORDER BY w.name, w.id",
     )
     .bind(viewer.as_uuid())
@@ -1017,7 +1163,7 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
 
     workspaces
         .into_iter()
-        .map(|(id, name, role)| {
+        .map(|(id, name, role, allowed)| {
             let role = Role::parse(&role).ok_or_else(|| {
                 AppError::Internal(anyhow::anyhow!("unknown role {role:?} in database"))
             })?;
@@ -1047,6 +1193,7 @@ pub async fn list_workspaces(pool: &PgPool, viewer: UserId) -> Result<Vec<Worksp
             Ok(WorkspaceDto {
                 id: WorkspaceId::from_uuid(id),
                 name,
+                sign_up_allowed: sign_up && allowed && role == Role::Owner,
                 role,
                 channels: chans,
             })

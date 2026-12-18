@@ -624,3 +624,143 @@ options = [
         )]
     );
 }
+
+/// A manifest stored by a newer server (after a rollback, say) may have fields and kinds
+/// this one doesn't know. Read as stored, it keeps everything it can read and says what
+/// it left out; an upload is still refused for the same.
+#[test]
+fn a_stored_manifest_keeps_what_this_version_can_read() {
+    let json = concat!(
+        r#"{"manifest":1,"id":"com.example.poll","name":"Poll","version":"1.2.0","#,
+        r#""host_api":"^1","newer":true,"#,
+        r#""scopes":["commands","widgets","teleport"],"events":["message.later"],"#,
+        r#""commands":[{"name":"poll","description":"Start a poll"},"#,
+        r#"{"name":"zap","description":"Zap","options":[{"name":"x","kind":"hologram"}]},"#,
+        r#"{"name":"ban","description":"Ban","admins_only":true}],"#,
+        r#""widgets":[{"id":"current-poll","slot":"channel.side","title":"Poll"}]}"#
+    );
+    assert!(Manifest::from_json(json).is_err(), "strict as uploaded");
+
+    let (m, left_out) = Manifest::from_stored_json(json).expect("reads as stored");
+    let names: Vec<&str> = m.commands().iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["poll"], "the command it can't read is left out");
+    assert!(
+        m.widgets().is_empty(),
+        "a widget for a slot it doesn't know too"
+    );
+    let scopes: Vec<&str> = m.scopes().iter().map(|s| s.as_str()).collect();
+    assert_eq!(
+        scopes,
+        ["commands", "widgets"],
+        "an unknown scope grants nothing"
+    );
+    assert!(m.events().is_empty());
+    let fields: Vec<&str> = left_out.iter().map(|e| e.field.as_str()).collect();
+    for field in [
+        "newer",
+        "commands[2].admins_only",
+        "commands[1].options[0].kind",
+        "scopes[2]",
+    ] {
+        assert!(fields.contains(&field), "{field} in {fields:?}");
+    }
+
+    let broken = r#"{"manifest":1,"name":"Poll","version":"1.2.0","host_api":"^1"}"#;
+    assert!(
+        Manifest::from_stored_json(broken).is_err(),
+        "without an id it's not one"
+    );
+}
+
+/// Inside a command, option, widget or config field, a key this version doesn't know
+/// may make it stricter (an `admins_only`), so the whole entry is left out, never kept
+/// looser. What needs a scope the manifest doesn't grant is left out too.
+#[test]
+fn a_stored_entry_with_a_key_it_doesnt_know_is_left_out_whole() {
+    let json = concat!(
+        r#"{"manifest":1,"id":"com.example.poll","name":"Poll","version":"1.2.0","#,
+        r#""host_api":"^1","scopes":["commands","widgets"],"#,
+        r#""events":["message.created"],"#,
+        r#""commands":[{"name":"poll","description":"Start a poll"},"#,
+        r#"{"name":"roll","description":"Roll","options":[{"name":"n","kind":"number","max":6}]}],"#,
+        r#""widgets":[{"id":"a","slot":"channel.details","title":"A"},"#,
+        r#"{"id":"b","slot":"channel.details","title":"B","private":true}],"#,
+        r#""config":[{"key":"k","label":"K","type":"string"},"#,
+        r#"{"key":"s","label":"S","type":"string","secret":true}]}"#
+    );
+    let (m, left_out) = Manifest::from_stored_json(json).expect("reads as stored");
+    let names: Vec<&str> = m.commands().iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["poll"],
+        "an option with an unknown key drops its command"
+    );
+    let ids: Vec<&str> = m.widgets().iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, ["a"]);
+    let keys: Vec<&str> = m.config().iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(keys, ["k"]);
+    assert!(m.events().is_empty(), "message.created needs messages:read");
+    assert!(!m.needs_newer_host());
+    let fields: Vec<&str> = left_out.iter().map(|e| e.field.as_str()).collect();
+    assert!(fields.contains(&"commands[1].options[0].max"), "{fields:?}");
+
+    let unscoped = concat!(
+        r#"{"manifest":1,"id":"com.example.poll","name":"Poll","version":"1.2.0","#,
+        r#""host_api":"^1","commands":[{"name":"poll","description":"Start a poll"}],"#,
+        r#""widgets":[{"id":"a","slot":"channel.details","title":"A"}]}"#
+    );
+    let (m, _) = Manifest::from_stored_json(unscoped).expect("reads as stored");
+    assert!(m.commands().is_empty(), "without the commands scope");
+    assert!(m.widgets().is_empty(), "without the widgets scope");
+}
+
+/// A manifest for a newer host API or format, or with limits this version doesn't
+/// know, still reads as stored (to name it, and let admins switch it off), but offers
+/// and is granted nothing here: it needs a newer server. Its size isn't the upload's
+/// to cap.
+#[test]
+fn a_stored_manifest_for_a_newer_server_reads_as_needing_one() {
+    let base = |host: &str, format: u8, limits: &str| {
+        format!(
+            concat!(
+                r#"{{"manifest":{},"id":"com.example.poll","name":"Poll","version":"1.2.0","#,
+                r#""host_api":"{}","scopes":["commands","messages:read"],"#,
+                r#""events":["message.created"],"#,
+                r#""commands":[{{"name":"poll","description":"Start a poll"}}]{}}}"#
+            ),
+            format, host, limits
+        )
+    };
+    for (json, why) in [
+        (base("^2", 1, ""), "a newer host API"),
+        (base("^1", 2, ""), "a newer format"),
+        (
+            base("^1", 1, r#","limits":{"events_per_minute":5}"#),
+            "a newer limit",
+        ),
+    ] {
+        let (m, left_out) = Manifest::from_stored_json(&json).expect(why);
+        assert!(m.needs_newer_host(), "{why}");
+        assert_eq!(m.name(), "Poll");
+        assert!(m.commands().is_empty(), "{why}: offers nothing");
+        assert!(
+            m.scopes().is_empty() && m.events().is_empty(),
+            "{why}: grants nothing"
+        );
+        assert!(!left_out.is_empty(), "{why}");
+    }
+    let missing = r#"{"manifest":1,"id":"com.example.poll","name":"Poll","version":"1.2.0"}"#;
+    assert!(
+        Manifest::from_stored_json(missing).is_err(),
+        "no host API at all"
+    );
+
+    let big = format!(
+        r#"{{"manifest":1,"id":"com.example.poll","name":"Poll","version":"1.2.0","host_api":"^1","later":"{}"}}"#,
+        "x".repeat(70 * 1024)
+    );
+    assert!(
+        Manifest::from_stored_json(&big).is_ok(),
+        "bigger than an upload may be"
+    );
+}

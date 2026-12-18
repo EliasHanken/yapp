@@ -30,6 +30,10 @@ pub enum PollChoice {
     One,
     /// Any number of options.
     Many,
+    /// A kind a newer server knows: the poll is shown, and voting is left to the
+    /// server's answer. Never stored or accepted.
+    #[serde(other)]
+    Unknown,
 }
 
 impl PollChoice {
@@ -38,6 +42,7 @@ impl PollChoice {
         match self {
             PollChoice::One => "one",
             PollChoice::Many => "many",
+            PollChoice::Unknown => "unknown",
         }
     }
 
@@ -62,9 +67,13 @@ impl PollChoice {
                 now.push(option.clone());
                 now
             }
+            // No guess: the server's answer says what the vote did.
+            (PollChoice::Unknown, true) => mine.to_vec(),
         }
     }
 }
+
+crate::known::known_unless_unknown!(PollChoice);
 
 /// What's wrong with a poll.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -179,6 +188,18 @@ impl PollDuration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vote_in_a_poll_of_a_newer_kind_waits_for_the_server() {
+        let (a, b) = (1, 2);
+        assert_eq!(PollChoice::Unknown.after_vote(&[a], &b, true), vec![a]);
+        assert_eq!(PollChoice::Unknown.after_vote(&[a, b], &b, false), vec![a]);
+        assert_eq!(
+            PollChoice::parse("unknown"),
+            None,
+            "never read from storage"
+        );
+    }
 
     #[test]
     fn a_question_is_one_trimmed_line() {

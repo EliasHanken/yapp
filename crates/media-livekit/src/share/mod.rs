@@ -5,6 +5,8 @@
 //! How a share is encoded, and why: [`encoding`].
 
 mod encoding;
+mod repairs;
+mod stall;
 pub(crate) mod watch;
 
 use std::sync::Arc;

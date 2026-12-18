@@ -2,7 +2,8 @@
 //! new message deserves a sound.
 
 use gpui::Context;
-use yapp_domain::{ChannelId, UserId};
+use yapp_client_core::cache::MentionScope;
+use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::http::UserDto;
 
 use super::cues::{self, Arrival, Moment, Seat};
@@ -62,25 +63,68 @@ impl Shell {
         if !self.sounds.is_audible() || self.window_active || !more_unread {
             return;
         }
-        let direct = self.directs.iter().find(|d| d.id == channel);
-        let muted = match direct {
-            Some(d) => d.muted,
-            None => (self.workspaces.iter().flat_map(|w| &w.channels))
-                .find(|c| c.id == channel)
-                .is_some_and(|c| c.muted),
-        };
+        let (direct, muted) = self.direct_and_muted(channel);
         let arrival = Arrival {
             focused: self.window_active,
             more_unread,
-            direct: direct.is_some(),
+            direct,
             muted,
             // Only looked up when it matters: a conversation you haven't muted sounds
             // anyway.
-            mentions_you: (direct.is_none() || muted) && self.unread_mention_in(channel),
+            mentions_you: (!direct || muted) && self.unread_mention_in(channel),
             silent: self.newest_is_silent(channel),
+            unfollowed_thread: false,
         };
         if cues::message_deserves_sound(arrival) {
             self.sounds.message(&self.client);
+        }
+    }
+
+    /// After the thread under `root` in `channel` changed, which had `unread_before`
+    /// unread replies: a sound if a followed thread has a new reply for you.
+    pub(crate) fn thread_sound(&mut self, channel: ChannelId, root: MessageId, unread_before: u32) {
+        let more_unread = self.followed.of(root) > unread_before;
+        if !self.sounds.is_audible() || self.window_active || !more_unread {
+            return;
+        }
+        let (direct, muted) = self.direct_and_muted(channel);
+        let newest = (self.client.open_thread(channel, root).ok())
+            .and_then(|v| v.rows(v.len().saturating_sub(1)..v.len()).ok())
+            .and_then(|rows| rows.into_iter().next());
+        let arrival = Arrival {
+            focused: self.window_active,
+            more_unread,
+            direct,
+            muted,
+            mentions_you: (!direct || muted) && self.new_mention_in_thread(root),
+            silent: newest.is_some_and(|m| m.silent),
+            unfollowed_thread: !self.followed.follows(root),
+        };
+        if cues::message_deserves_sound(arrival) {
+            self.sounds.message(&self.client);
+        }
+    }
+
+    /// Whether the newest reply mentioning you in the thread under `root` is news: not
+    /// noted before nor seen.
+    fn new_mention_in_thread(&mut self, root: MessageId) -> bool {
+        let newest = self.client.newest_mention_in(MentionScope::Thread(root));
+        let Some(mention) = newest.ok().flatten() else {
+            return false;
+        };
+        self.sounds.note_mention(Some(mention.message.local_id))
+    }
+
+    /// Whether `channel` is a direct or group conversation, and whether you muted it.
+    fn direct_and_muted(&self, channel: ChannelId) -> (bool, bool) {
+        match self.directs.iter().find(|d| d.id == channel) {
+            Some(d) => (true, d.muted),
+            None => {
+                let muted = (self.workspaces.iter().flat_map(|w| &w.channels))
+                    .find(|c| c.id == channel)
+                    .is_some_and(|c| c.muted);
+                (false, muted)
+            }
         }
     }
 
@@ -92,15 +136,19 @@ impl Shell {
             .is_some_and(|m| m.silent)
     }
 
-    /// Whether the newest message mentioning you is in `channel`, unread, and newer
-    /// than the last one noted (see [`Self::note_mentions_seen`]).
+    /// Whether the newest message mentioning you in `channel` (its own messages) is
+    /// unread and news: not noted before nor seen (see [`Self::note_mentions_seen`]).
     fn unread_mention_in(&mut self, channel: ChannelId) -> bool {
-        let Some(mention) = self.newest_mention() else {
+        // The channel's own newest: a newer one in a thread doesn't hide it.
+        let newest = self
+            .client
+            .newest_mention_in(MentionScope::Channel(channel));
+        let Some(mention) = newest.ok().flatten() else {
             return false;
         };
         let read_to = self.client.read_up_to(channel).unwrap_or_default();
-        let unread = mention.channel_id == channel && mention.message.seq > Some(read_to);
-        self.sounds.note_mention(Some(mention.message.local_id)) && unread
+        let unread = mention.message.seq > Some(read_to);
+        unread && self.sounds.note_mention(Some(mention.message.local_id))
     }
 
     /// Leaving the window: mentions so far were seen (or could have been), so only
@@ -110,7 +158,7 @@ impl Shell {
             return;
         }
         let newest = self.newest_mention().map(|m| m.message.local_id);
-        self.sounds.note_mention(newest);
+        self.sounds.mentions_seen_up_to(newest);
     }
 
     fn newest_mention(&self) -> Option<yapp_client_core::cache::Mention> {

@@ -163,9 +163,9 @@ impl Shell {
         }
     }
 
-    /// `channel`'s draft was sent after you left it: forget the text saved for it, so it
-    /// isn't brought back.
-    pub(crate) fn forget_draft(&mut self, channel: ChannelId) {
-        self.drafts.put(Timeline::Channel(channel), String::new());
+    /// `timeline`'s draft was sent after you left it: forget the text saved for it, so
+    /// it isn't brought back.
+    pub(crate) fn forget_draft(&mut self, timeline: Timeline) {
+        self.drafts.put(timeline, String::new());
     }
 }

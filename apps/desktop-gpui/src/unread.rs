@@ -172,8 +172,9 @@ impl Shell {
     }
 
     /// Mark the open channel read if you are looking at its newest messages in the
-    /// active window.
+    /// active window, and the open thread if any.
     pub(crate) fn mark_seen_if_watching(&mut self, cx: &mut Context<Self>) {
+        self.read_thread_if_watching(cx);
         let Some(channel) = self.channel else { return };
         let at_newest = self
             .list
@@ -231,7 +232,22 @@ mod tests {
             thread: None,
             poll: None,
             silent: false,
+            deleted: false,
         }
+    }
+
+    /// #237 review: a deleted root holds its place, so it carries the "New messages"
+    /// line when it's the first new one, and the message after it doesn't repeat it.
+    #[test]
+    fn a_deleted_root_carries_the_new_line() {
+        let (me, them) = (UserId::new(), UserId::new());
+        let after = Seq::try_from(1).unwrap();
+        let gone = MessageView {
+            deleted: true,
+            ..row(them, Some(2))
+        };
+        assert!(starts_new(Some(&row(them, Some(1))), &gone, after, me));
+        assert!(!starts_new(Some(&gone), &row(them, Some(3)), after, me));
     }
 
     #[test]

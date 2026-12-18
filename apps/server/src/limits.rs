@@ -29,6 +29,7 @@ pub fn key_prefix(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Voice => "voice",
         RateLimitKind::Interactions => "interaction",
         RateLimitKind::Votes => "vote",
+        RateLimitKind::ForumPosts => "forum_post",
         RateLimitKind::Unknown => "other",
     }
 }

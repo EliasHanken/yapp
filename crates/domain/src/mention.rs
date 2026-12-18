@@ -32,6 +32,26 @@ pub fn mentions(text: &str, username: &str) -> bool {
     mentioned(text).any(|name| name.eq_ignore_ascii_case(username))
 }
 
+/// The most names [`mentioned_names`] returns: a message naming more people than this
+/// follows only the first ones into a thread.
+pub const MAX_MENTIONED: usize = 50;
+
+/// The usernames `text` mentions, lowercase, each once, in order, at most
+/// [`MAX_MENTIONED`]: who the server follows into a thread (ADR-0015).
+pub fn mentioned_names(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in mentioned(text) {
+        let name = name.to_ascii_lowercase();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+        if names.len() == MAX_MENTIONED {
+            break;
+        }
+    }
+    names
+}
+
 /// The name being typed after an `@` at the end of `before` (the text before the caret),
 /// for suggesting people: `Some("")` right after the `@`.
 pub fn mention_being_typed(before: &str) -> Option<&str> {
@@ -54,6 +74,18 @@ pub fn mention_at(text: &str, cursor: usize) -> Option<(std::ops::Range<usize>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mentioned_names_are_lowercase_once_each_and_capped() {
+        assert_eq!(
+            mentioned_names("@Bob and @bob, @carol. not me@x.org"),
+            ["bob", "carol"]
+        );
+        let many: String = (0..80).map(|i| format!("@u{i} ")).collect();
+        let names = mentioned_names(&many);
+        assert_eq!(names.len(), MAX_MENTIONED);
+        assert_eq!(names[0], "u0");
+    }
 
     #[test]
     fn each_mention_is_found_where_it_stands() {

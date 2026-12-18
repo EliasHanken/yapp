@@ -44,6 +44,61 @@ pub fn public_origin(value: Option<&str>) -> anyhow::Result<Option<String>> {
     Ok(Some(url.origin().ascii_serialization()))
 }
 
+/// Where the invite page sends people to download the app (`--downloads-url`), such as
+/// the releases page: an https address (http only on this computer), with no query or
+/// fragment, since the page adds `#macos`, `#windows` and `#linux`. Empty or missing
+/// means not set: the page then has no download links.
+pub fn downloads_url(value: Option<&str>) -> anyhow::Result<Option<String>> {
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let url = reqwest::Url::parse(value)
+        .map_err(|e| anyhow::anyhow!("{value:?} isn't an address ({e})"))?;
+    let loopback = url
+        .host_str()
+        .is_some_and(|h| yapp_protocol::invite::is_loopback(&format!("http://{h}")));
+    anyhow::ensure!(
+        url.scheme() == "https" || (url.scheme() == "http" && loopback),
+        "{value:?} must start with https://"
+    );
+    anyhow::ensure!(
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "{value:?} must be a plain address: no user, query or #"
+    );
+    Ok(Some(url.as_str().to_owned()))
+}
+
+#[cfg(test)]
+mod downloads_url_tests {
+    use super::*;
+
+    #[test]
+    fn a_downloads_url_is_a_plain_https_address() {
+        let ok = |v: &str| downloads_url(Some(v)).unwrap().unwrap();
+        assert_eq!(
+            ok("https://github.com/o/yapp/releases/latest"),
+            "https://github.com/o/yapp/releases/latest"
+        );
+        assert_eq!(ok("http://127.0.0.1:8000/"), "http://127.0.0.1:8000/");
+        assert_eq!(downloads_url(Some(" ")).unwrap(), None);
+        assert_eq!(downloads_url(None).unwrap(), None);
+        for bad in [
+            "http://example.org/",
+            "ftp://example.org/",
+            "https://example.org/?a=1",
+            "https://example.org/#macos",
+            "https://u:p@example.org/",
+            "javascript:alert(1)",
+            "nope",
+        ] {
+            assert!(downloads_url(Some(bad)).is_err(), "{bad}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod public_origin_tests {
     use super::*;

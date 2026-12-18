@@ -56,7 +56,8 @@ async fn an_admin_invites_someone_who_registers_and_lands_in_the_workspace(pool:
     let config = env.config(env.origin(), "dana");
     let dana = ClientHandle::register(config, dana(&created.link))
         .await
-        .unwrap();
+        .unwrap()
+        .client;
     assert_eq!(dana.user().username, "dana");
     assert!(
         eventually(Duration::from_secs(5), || async {

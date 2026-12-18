@@ -1,0 +1,9 @@
+{
+  "instance_admin": false,
+  "recovery_codes_left": 9,
+  "user": {
+    "display_name": "Alice",
+    "id": "01900000-0000-7000-8000-000000000001",
+    "username": "alice"
+  }
+}

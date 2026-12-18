@@ -87,7 +87,7 @@ impl Command {
             Command::Saved => Icon::Saved,
             Command::Pins => Icon::Pin,
             Command::EditChannel => Icon::Edit,
-            Command::ToggleMuted => Icon::ChannelMuted,
+            Command::ToggleMuted => Icon::BellOff,
             Command::MarkWorkspaceRead => Icon::Check,
             Command::ToggleMute => Icon::Muted,
             Command::ToggleDeafen => Icon::Deafen,

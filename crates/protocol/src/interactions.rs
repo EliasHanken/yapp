@@ -199,6 +199,9 @@ pub enum OptionValue {
         #[serde(with = "time::serde::rfc3339")]
         at: OffsetDateTime,
     },
+    /// A kind a newer server checks: its value is left out. Never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A channel named in an option.
@@ -302,6 +305,9 @@ pub enum InteractionAction {
         widget_id: String,
         custom_id: String,
     },
+    /// Something a newer server lets people do: answered by no handler. Never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 /// `POST /v1/bot/interactions/{id}/answer` (`commands`): answer once. With a `body`, a

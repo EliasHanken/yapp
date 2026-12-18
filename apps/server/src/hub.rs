@@ -96,6 +96,10 @@ struct Conn {
     calls: bool,
     /// Negotiated `threads.v1`.
     threads: bool,
+    /// Negotiated `threads.follow.v1`.
+    thread_follows: bool,
+    /// Negotiated `forum.v1`.
+    forums: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -105,6 +109,12 @@ pub enum Audience {
     /// Only connections that negotiated `threads.v1`: a frame carrying (or about) a reply
     /// that is only in a thread, which older apps must never see (ADR-0015).
     Threads,
+    /// Only connections that negotiated `threads.follow.v1`: a `thread.state`, which an
+    /// app that speaks threads but not follows doesn't know.
+    ThreadFollows,
+    /// Only connections that negotiated `threads.follow.v1` and `forum.v1`: a
+    /// `thread.state` about a forum post, which an app without forums can't open.
+    ForumFollows,
 }
 
 impl Audience {
@@ -120,6 +130,8 @@ impl Audience {
         match self {
             Audience::Everyone => true,
             Audience::Threads => conn.threads,
+            Audience::ThreadFollows => conn.thread_follows,
+            Audience::ForumFollows => conn.thread_follows && conn.forums,
         }
     }
 }
@@ -145,6 +157,8 @@ pub struct Registration {
     pub wants_directory: bool,
     pub wants_calls: bool,
     pub wants_threads: bool,
+    pub wants_thread_follows: bool,
+    pub wants_forums: bool,
 }
 
 struct ConnEntry {
@@ -281,6 +295,8 @@ impl Hub {
             wants_directory,
             wants_calls,
             wants_threads,
+            wants_thread_follows,
+            wants_forums,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -291,6 +307,8 @@ impl Hub {
             directory: wants_directory,
             calls: wants_calls,
             threads: wants_threads,
+            thread_follows: wants_thread_follows,
+            forums: wants_forums,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();
@@ -384,7 +402,27 @@ impl Hub {
 
     /// Encode `frame` once and offer it to every connection of `user` (their devices).
     pub fn send_to_user(&self, user: UserId, frame: &ServerFrame) -> PublishStats {
-        self.offer(frame, |inner| inner.by_user.get(&user))
+        self.send_to_user_as(user, frame, Audience::Everyone)
+    }
+
+    /// [`Hub::send_to_user`] to those of `user`'s connections `audience` admits.
+    pub fn send_to_user_as(
+        &self,
+        user: UserId,
+        frame: &ServerFrame,
+        audience: Audience,
+    ) -> PublishStats {
+        let Some(text) = encode(frame) else {
+            return PublishStats::default();
+        };
+        let (stats, dead) = {
+            let inner = self.read();
+            let Some(conns) = inner.by_user.get(&user) else {
+                return PublishStats::default();
+            };
+            deliver(conns.iter().filter(|(_, c)| audience.admits(c)), &text)
+        };
+        self.finish(stats, dead)
     }
 
     /// `user` chose `presence` (change counter `rev`). Kept while they are connected;
@@ -471,19 +509,14 @@ impl Hub {
             .collect()
     }
 
-    /// Offer `frame` to the connections `targets` picks; a full queue evicts its
-    /// connection (slow consumer).
-    fn offer(
-        &self,
-        frame: &ServerFrame,
-        targets: impl FnOnce(&Inner) -> Option<&HashMap<ConnId, Conn>>,
-    ) -> PublishStats {
-        let Some(text) = encode(frame) else {
-            return PublishStats::default();
-        };
+    /// Offer `text`, as it is, to every connection of `user`: how a test plays a newer
+    /// server sending what this build doesn't know.
+    #[cfg(feature = "testing")]
+    pub fn send_raw_to_user(&self, user: UserId, text: &str) -> PublishStats {
+        let text = EncodedFrame::from(text.to_owned());
         let (stats, dead) = {
             let inner = self.read();
-            let Some(conns) = targets(&inner) else {
+            let Some(conns) = inner.by_user.get(&user) else {
                 return PublishStats::default();
             };
             deliver(conns.iter(), &text)

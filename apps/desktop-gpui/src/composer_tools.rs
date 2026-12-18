@@ -1,8 +1,9 @@
-//! The channel composer's tool row (M3 slice 11, "Composer, ours"): the ⌘J button, then
-//! quiet icon tools (+ to add, @ to mention, emoji, Aa to format) whose tooltips name
-//! them and their key, then one key hint for what you're doing, "Scheduled (n)" and the
-//! labelled Send split. The + menu lists what you can add, apps' commands included;
-//! the Aa menu formats the selection, or starts a format at the caret.
+//! A composer's tool row (M3 slice 11, "Composer, ours"), the channel's and the
+//! thread's alike: the ⌘J button, then quiet icon tools (+ to add, @ to mention, emoji,
+//! Aa to format) whose tooltips name them and their key, then one key hint for what
+//! you're doing and Send (in the channel, "Scheduled (n)" and the Send ▾ split). The +
+//! menu lists what you can add, in the channel apps' commands too; the Aa menu formats
+//! the selection, or starts a format at the caret.
 
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseDownEvent,
@@ -15,7 +16,7 @@ use yapp_client_core::format::{CODE_BLOCK, Format};
 use yapp_domain::InstallationId;
 
 use crate::command_chip::key_hint;
-use crate::composer::{ComposeTarget, actions_button};
+use crate::composer::{ComposeTarget, actions_button, send_button};
 use crate::emoji_picker::EmojiTarget;
 use crate::icons::Icon;
 use crate::shell::Shell;
@@ -88,11 +89,19 @@ pub(crate) fn key_hint_for(replying: bool, has_text: bool) -> Option<KeyHint> {
 }
 
 impl Shell {
-    /// The tool row at the foot of the channel's open composer.
-    pub(crate) fn render_tool_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The tool row at the foot of `target`'s open composer.
+    pub(crate) fn render_tool_row(
+        &self,
+        target: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let composer = &self.composer;
+        let Some(composer) = self.composer(target) else {
+            return div().into_any_element();
+        };
+        let in_channel = target == ComposeTarget::Channel;
+        let menus_here = self.tools_for == target;
         let has_text = !composer.input.read(cx).text().is_empty();
         let hint = key_hint_for(composer.replying_to().is_some(), has_text);
         let tool =
@@ -111,19 +120,19 @@ impl Shell {
             .px(Theme::space(2))
             .pt(px(4.0))
             .pb(Theme::space(2))
-            .child(actions_button(&t, cx))
+            .child(actions_button(&t, target, cx))
             .child(div().w(px(1.0)).h(px(16.0)).mx(Theme::space(1)).bg(c.line))
             .child(
                 div()
                     .relative()
                     .child(
                         tool("composer-add", Icon::Add, "Add a file, poll or GIF", None).on_click(
-                            cx.listener(|this, click, window, cx| {
-                                this.toggle_add_menu(click, window, cx)
+                            cx.listener(move |this, click, window, cx| {
+                                this.toggle_add_menu(target, click, window, cx)
                             }),
                         ),
                     )
-                    .when(self.add_menu.is_open(), |d| {
+                    .when(menus_here && self.add_menu.is_open(), |d| {
                         d.child(self.render_add_menu(cx))
                     }),
             )
@@ -134,16 +143,16 @@ impl Shell {
                     "Mention someone",
                     Some("@"),
                 )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.start_mention(ComposeTarget::Channel, cx);
-                    this.focus_composer(window, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_mention(target, cx);
+                    this.focus_composer_of(target, window, cx);
                 })),
             )
             .child(
                 tool("composer-emoji", Icon::Emoji, "Emoji", Some(":")).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        let into = EmojiTarget::Composer(ComposeTarget::Channel);
-                        this.open_emoji_picker(into, window, cx)
+                    move |this, _, window, cx| {
+                        this.writing_in = target;
+                        this.open_emoji_picker(EmojiTarget::Composer(target), window, cx)
                     },
                 )),
             )
@@ -151,9 +160,11 @@ impl Shell {
                 div()
                     .relative()
                     .child(formatting_button(&t).on_click(cx.listener(
-                        |this, click, window, cx| this.toggle_format_menu(click, window, cx),
+                        move |this, click, window, cx| {
+                            this.toggle_format_menu(target, click, window, cx)
+                        },
                     )))
-                    .when(self.format_menu.is_open(), |d| {
+                    .when(menus_here && self.format_menu.is_open(), |d| {
                         d.child(self.render_format_menu(cx))
                     }),
             )
@@ -167,13 +178,28 @@ impl Shell {
                         KeyHint::CancelReply => key_hint("escape", "cancel reply", &t),
                         KeyHint::NewLine => key_hint("shift-enter", "new line", &t),
                     }))
-                    .children(self.render_scheduled_pill(cx))
-                    .child(self.render_send_split("Send", cx)),
+                    .map(|d| match in_channel {
+                        true => d
+                            .children(self.render_scheduled_pill(cx))
+                            .child(self.render_send_split("Send", cx)),
+                        // A reply in a thread is sent now: no Send ▾.
+                        false => d.child(send_button("Send", &t).on_click(cx.listener(
+                            move |this, _, window, cx| this.submit_in(target, false, window, cx),
+                        ))),
+                    }),
             )
             .into_any_element()
     }
 
-    fn toggle_add_menu(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_add_menu(
+        &mut self,
+        target: ComposeTarget,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tools_for = target;
+        self.writing_in = target;
         self.add_menu.clicked(crate::popover::pressed_at(click));
         if self.add_menu.is_open() {
             self.add_menu_keys.opened(window, cx);
@@ -181,19 +207,22 @@ impl Shell {
         cx.notify();
     }
 
-    /// Close the + menu; the caret goes back to the composer.
+    /// Close the + menu; the caret goes back to its composer.
     pub(crate) fn close_add_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_menu.close();
-        self.focus_composer(window, cx);
+        self.focus_composer_of(self.tools_for, window, cx);
         cx.notify();
     }
 
     fn toggle_format_menu(
         &mut self,
+        target: ComposeTarget,
         click: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.tools_for = target;
+        self.writing_in = target;
         self.format_menu.clicked(crate::popover::pressed_at(click));
         if self.format_menu.is_open() {
             self.format_menu_keys.opened(window, cx);
@@ -201,32 +230,40 @@ impl Shell {
         cx.notify();
     }
 
-    /// Close the Aa menu; the caret goes back to the composer.
+    /// Close the Aa menu; the caret goes back to its composer.
     pub(crate) fn close_format_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.format_menu.close();
-        self.focus_composer(window, cx);
+        self.focus_composer_of(self.tools_for, window, cx);
         cx.notify();
     }
 
     fn add_chose(&mut self, add: Add, window: &mut Window, cx: &mut Context<Self>) {
         self.close_add_menu(window, cx);
-        let target = ComposeTarget::Channel;
+        let target = self.tools_for;
         match add {
-            Add::Upload => self.pick_files(cx),
+            Add::Upload => self.pick_files(target, cx),
             Add::Poll => {
                 // What's typed becomes the question, as /poll does.
-                let typed = args_of(&self.composer.draft_text(cx)).to_owned();
+                let Some(composer) = self.composer(target) else {
+                    return;
+                };
+                let typed = args_of(&composer.draft_text(cx)).to_owned();
                 self.open_command_form(target, POLL, &typed, cx);
             }
-            Add::Gif => self.open_gif_picker(window, cx),
+            Add::Gif => self.open_gif_picker_for(EmojiTarget::Composer(target), window, cx),
             Add::CodeBlock => {
                 let (open, close) = CODE_BLOCK;
-                (self.composer.input).update(cx, |input, cx| input.insert_pair(open, close, cx));
+                if let Some(composer) = self.composer(target) {
+                    (composer.input).update(cx, |input, cx| input.insert_pair(open, close, cx));
+                }
             }
             Add::AppCommands(app) => {
-                self.composer.drop_command(cx);
-                self.composer.only_app = Some(app);
-                (self.composer.input).update(cx, |input, cx| input.set_text("/", cx));
+                let Some(composer) = self.composer_mut(target) else {
+                    return;
+                };
+                composer.drop_command(cx);
+                composer.only_app = Some(app);
+                (composer.input).update(cx, |input, cx| input.set_text("/", cx));
             }
         }
         cx.notify();
@@ -234,7 +271,10 @@ impl Shell {
 
     fn format_chose(&mut self, chosen: Formatting, window: &mut Window, cx: &mut Context<Self>) {
         self.close_format_menu(window, cx);
-        self.composer.input.update(cx, |input, cx| match chosen {
+        let Some(composer) = self.composer(self.tools_for) else {
+            return;
+        };
+        composer.input.update(cx, |input, cx| match chosen {
             Formatting::Format(format) if !input.selection().is_empty() => input.format(format, cx),
             Formatting::Format(format) => {
                 let (open, close) = format.around_caret();
@@ -268,7 +308,11 @@ impl Shell {
                     .icon(Icon::Code)
                     .hint("```"),
             );
-        let apps = apps_of(self.commands_here().unwrap_or_default());
+        // Apps' commands are the channel's (a command isn't a reply in a thread).
+        let apps = match self.tools_for {
+            ComposeTarget::Channel => apps_of(self.commands_here().unwrap_or_default()),
+            ComposeTarget::Thread => Vec::new(),
+        };
         if !apps.is_empty() {
             menu = menu.separator().note("Apps", c.muted);
         }

@@ -17,6 +17,20 @@ pub fn link(origin: &str, code: &str) -> String {
     format!("{}/i/{code}", origin.trim_end_matches('/'))
 }
 
+/// The link that opens `code` in the app (`yapp://invite/<host>/<code>`) for the server
+/// at `origin`, an origin like `https://chat.example.org`. The scheme is left out: the
+/// app takes https, and http only for a loopback host (beta slice 4), so an http origin
+/// elsewhere has no app link. `None` if `origin` isn't such an origin.
+pub fn app_link(origin: &str, code: &str) -> Option<String> {
+    let (scheme, authority) = origin.trim_end_matches('/').split_once("://")?;
+    let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']');
+    let scheme_fits = scheme == "https" || (scheme == "http" && is_loopback(origin));
+    if !scheme_fits || authority.is_empty() || !authority.chars().all(fine) {
+        return None;
+    }
+    Some(format!("yapp://invite/{authority}/{code}"))
+}
+
 /// Read a pasted invite link or bare code; `None` if it is neither.
 pub fn parse(input: &str) -> Option<InviteLink> {
     let input = input.trim();

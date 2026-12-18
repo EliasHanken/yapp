@@ -65,6 +65,13 @@ pub enum ClientError {
     WrongPassword,
     #[error("this invite can't be used: it is unknown, used up, revoked or expired")]
     InvalidInvite,
+    /// The same for an unknown username, a wrong code and a used one.
+    #[error("that username and recovery code don't work")]
+    InvalidRecovery,
+    /// New recovery codes waited too long to be confirmed, or newer ones replaced them;
+    /// the account's earlier codes still work.
+    #[error("those recovery codes weren't saved in time; make new ones")]
+    RecoveryCodesExpired,
     /// What was given isn't an invite link or code at all, so it never reached the server.
     #[error("that isn't an invite link or code")]
     NotAnInvite,
@@ -138,6 +145,14 @@ impl From<crate::api::ApiError> for ClientError {
                 code: ErrorCode::InvalidInvite,
                 ..
             } => ClientError::InvalidInvite,
+            ApiError::Status {
+                code: ErrorCode::InvalidRecovery,
+                ..
+            } => ClientError::InvalidRecovery,
+            ApiError::Status {
+                code: ErrorCode::RecoveryCodesExpired,
+                ..
+            } => ClientError::RecoveryCodesExpired,
             ApiError::Status {
                 code: ErrorCode::PayloadTooLarge,
                 ..

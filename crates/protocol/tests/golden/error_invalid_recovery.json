@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "invalid_recovery",
+    "message": "that username and recovery code don't work"
+  }
+}

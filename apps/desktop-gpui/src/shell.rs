@@ -15,7 +15,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
-use yapp_client_core::cache::{ChannelSummary, DirectView, TimelineView, WorkspaceView};
+use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId};
 
@@ -62,6 +62,8 @@ actions!(
         ToggleActions,
         /// ⌘U: pick files to send with the message.
         AttachFiles,
+        /// ⇧⌘T: reply in a thread under the newest message here.
+        ThreadOnLast,
         NextChannel,
         PrevChannel,
         NextUnread,
@@ -87,6 +89,7 @@ pub(crate) enum ModalKind {
     Members,
     Mentions,
     Saved,
+    Threads,
     Pins,
     ChannelEditor,
     SharePicker,
@@ -160,6 +163,8 @@ pub struct Shell {
     /// keys.
     pub(crate) person_menu: Option<crate::person_menu::OpenPersonMenu>,
     pub(crate) person_menu_keys: crate::ui::menu::MenuState,
+    /// Whose + or Aa menu is open: the channel's composer's, or the thread's.
+    pub(crate) tools_for: ComposeTarget,
     /// A person's profile card, when one is open (#145).
     pub(crate) profile_card: crate::profile_card::ProfileCards,
     /// The poll whose author menu is open (#161).
@@ -218,6 +223,8 @@ pub struct Shell {
     pub(crate) typing_ticker: Option<Task<()>>,
     /// Which messages are saved (to show the Save action's state).
     pub(crate) saved_ids: crate::saved::SavedIds,
+    /// The threads you follow and their unread replies.
+    pub(crate) followed: crate::thread_follows::ThreadUnread,
     /// The open channel's pinned messages, if you may pin there.
     pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
@@ -243,8 +250,9 @@ pub struct Shell {
     pub(crate) parked_drafts: yapp_client_core::composer::Drafts,
     /// GIFs picked to go with the next message, one per channel.
     pub(crate) draft_gifs: crate::draft_gif::DraftGifs,
-    /// A draft with files or a GIF is being sent (another send waits for it).
-    pub(crate) sending: bool,
+    /// Where a draft with files or a GIF is being sent (another send from there waits
+    /// for it): a channel, or a thread.
+    pub(crate) sending: HashSet<Timeline>,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// Local copies of profile pictures and banners, as fetched.
@@ -289,6 +297,9 @@ pub struct Shell {
     inspector: bool,
     focus: FocusHandle,
     pub(crate) list_focus: FocusHandle,
+    /// The summary under the message whose thread was opened last, which takes focus
+    /// back when the thread closes.
+    pub(crate) thread_return: crate::thread_panel::ThreadReturn,
     pub(crate) tz: TimeZone,
     loading_older: bool,
     history_complete: HashSet<ChannelId>,
@@ -362,11 +373,11 @@ impl Shell {
                 // In a command's form or after its chip, ↑ in an empty field isn't "edit
                 // your last".
                 if !this.has_form(ComposeTarget::Channel) && this.composer.command().is_none() {
-                    this.edit_last(window, cx)
+                    this.edit_last(ComposeTarget::Channel, window, cx)
                 }
             }),
             cx.subscribe(&composer, |this, _, pasted: &PastedFiles, cx| {
-                this.add_pasted(pasted.0.clone(), cx)
+                this.add_pasted(ComposeTarget::Channel, pasted.0.clone(), cx)
             }),
             cx.subscribe(&composer, |this, _, _: &Changed, cx| {
                 this.composer_typed(ComposeTarget::Channel, cx)
@@ -396,6 +407,8 @@ impl Shell {
         ];
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        // As this device last knew them, until the server's list arrives.
+        let followed = crate::thread_follows::ThreadUnread::held(&client);
         let mut shell = Shell {
             theme,
             rt,
@@ -415,6 +428,7 @@ impl Shell {
             format_menu_keys: crate::ui::menu::MenuState::new(cx),
             person_menu: None,
             person_menu_keys: crate::ui::menu::MenuState::new(cx),
+            tools_for: ComposeTarget::Channel,
             profile_card: Default::default(),
             poll_menu: None,
             poll_menu_keys: crate::ui::menu::MenuState::new(cx),
@@ -446,6 +460,7 @@ impl Shell {
             notice_ticker: None,
             typing_ticker: None,
             saved_ids: Default::default(),
+            followed,
             pinned: None,
             editing: None,
             selection_bar: false,
@@ -471,7 +486,7 @@ impl Shell {
             pasted: HashMap::new(),
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
-            sending: false,
+            sending: HashSet::new(),
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
@@ -482,6 +497,7 @@ impl Shell {
             inspector: true,
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
+            thread_return: crate::thread_panel::ThreadReturn::new(cx.focus_handle()),
             tz: TimeZone::system(),
             loading_older: false,
             history_complete: HashSet::new(),
@@ -518,6 +534,7 @@ impl Shell {
             shell.ws_ix = ws;
             shell.select_channel(ch, cx);
         }
+        shell.open_landing(cx);
         shell.focus_composer(window, cx);
         let this = cx.weak_entity();
         when_painted(
@@ -613,7 +630,11 @@ impl Shell {
                 {
                     self.refresh_thread_list();
                 }
+                // Its unread, your read mark, and a sound if it's news for you.
+                self.follows_changed(cx);
             }
+            // Summary lines' dots and the Threads count are read while rendering.
+            Some(ClientEvent::ThreadFollowsChanged) => self.follows_changed(cx),
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { .. }) => {
                 self.channel_members.forget();
@@ -701,6 +722,9 @@ impl Shell {
                 self.connection = state;
             }
             Some(ClientEvent::ChannelsChanged) | None => {
+                if ev.is_none() {
+                    self.follows_changed(cx);
+                }
                 // Who can read a channel may have changed with it.
                 self.channel_members.forget();
                 self.workspace_apps.forget();
@@ -721,6 +745,17 @@ impl Shell {
         cx.notify();
     }
 
+    /// Open the channel the sign-up link named, when client-core gives it: once the
+    /// workspace list is held here and only soon after signing up (beta slice 4). If it's
+    /// gone by then, the channel already open stays.
+    fn open_landing(&mut self, cx: &mut Context<Self>) {
+        if let Some(channel) = self.client.take_landing()
+            && self.known_channels().any(|c| c == channel)
+        {
+            self.select_channel(channel, cx);
+        }
+    }
+
     /// Reload the channel lists; leave the open channel if it is gone.
     fn channels_changed(&mut self, cx: &mut Context<Self>) {
         self.reload_workspaces();
@@ -736,6 +771,15 @@ impl Shell {
         } else {
             self.channel = None;
             self.list = None;
+        }
+        self.open_landing(cx);
+        let members = self
+            .modal
+            .as_ref()
+            .filter(|m| m.kind == ModalKind::Members)
+            .and_then(|m| m.view.clone().downcast::<MembersPanel>().ok());
+        if let Some(members) = members {
+            members.update(cx, |p, cx| p.channels_changed(cx));
         }
     }
 
@@ -982,10 +1026,7 @@ impl Shell {
                 .is_some_and(|c| c.command().is_some()),
             // Not while it's being sent: it can't be taken back then.
             Layer::DraftGif => {
-                !self.sending
-                    && self
-                        .channel
-                        .is_some_and(|c| self.draft_gifs.get(c).is_some())
+                !self.is_sending(self.writing_in) && self.draft_gif(self.writing_in).is_some()
             }
             Layer::Reply => self
                 .composer(self.writing_in)
@@ -1009,7 +1050,8 @@ impl Shell {
 
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.modal = None;
-        self.focus_composer(window, cx);
+        // Back to the composer you were writing in.
+        self.focus_composer_of(self.writing_in, window, cx);
         cx.notify();
     }
 
@@ -1057,6 +1099,11 @@ impl Shell {
 
     pub(crate) fn modal_is(&self, kind: ModalKind) -> bool {
         self.modal.as_ref().is_some_and(|m| m.kind == kind)
+    }
+
+    /// Whether a panel (search, settings, a list) is open over the chat.
+    pub(crate) fn has_modal(&self) -> bool {
+        self.modal.is_some()
     }
 
     pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1169,9 +1216,14 @@ impl Shell {
                 match event {
                     NewItemEvent::Dismiss => {}
                     NewItemEvent::CreatedChannel(channel) => this.select_channel(*channel, cx),
-                    NewItemEvent::OpenWorkspace(workspace) => {
+                    NewItemEvent::OpenWorkspace { workspace, landing } => {
                         if let Some(i) = this.workspaces.iter().position(|w| w.id == *workspace) {
                             this.switch_workspace(i, cx);
+                        }
+                        if let Some(channel) = *landing
+                            && this.known_channels().any(|c| c == channel)
+                        {
+                            this.select_channel(channel, cx);
                         }
                     }
                     NewItemEvent::SwitchTo(item) => this.open_new_item(item.clone(), window, cx),
@@ -1262,6 +1314,9 @@ impl Shell {
                         Some(Target::Local(id)) => this.reveal_row(*id),
                         Some(Target::Remote { message, seq }) => {
                             this.reveal_remote(*channel, *message, *seq, cx)
+                        }
+                        Some(Target::InThread { root, reply }) => {
+                            this.open_thread_at(*channel, *root, *reply, window, cx)
                         }
                         None => {}
                     }
@@ -1590,7 +1645,9 @@ impl Shell {
                         lead: Lead::Icon(voice::channel_icon(ch)),
                         aria: match ch.medium {
                             ChannelMedium::Voice => format!("Voice channel {}", ch.name),
-                            ChannelMedium::Text => format!("Channel {}", ch.name),
+                            ChannelMedium::Text | ChannelMedium::Forum | ChannelMedium::Unknown => {
+                                format!("Channel {}", ch.name)
+                            }
                         },
                         label: ch.name.clone(),
                         unread: ch.unread,
@@ -1720,8 +1777,9 @@ impl Shell {
             .child(card)
     }
 
-    /// The top of the sidebar: search (⌘K), your mentions and your saved messages, each
-    /// a row that opens its panel.
+    /// The top of the sidebar: search (⌘K), your mentions, your saved messages and the
+    /// threads you follow (with how many have new replies), each a row that opens its
+    /// panel.
     fn render_places(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -1762,6 +1820,28 @@ impl Shell {
                 .child(
                     place("open-saved", Icon::Save, "Saved messages", "Saved messages")
                         .on_click(cx.listener(|this, _, window, cx| this.open_saved(window, cx))),
+                )
+            })
+            .when(self.offers_follows(), |d| {
+                let unread = self.followed.threads_with_unread();
+                let name = match unread {
+                    0 => "Threads".to_owned(),
+                    1 => "Threads, 1 with new replies".to_owned(),
+                    n => format!("Threads, {n} with new replies"),
+                };
+                let mut row = Row::new("open-threads", "Threads").lead(icon(
+                    Icon::Thread,
+                    t.layout.icon,
+                    c.muted,
+                ));
+                if unread > 0 {
+                    row = row.end(pill::count(unread.to_string(), pill::Count::Unread, &t));
+                }
+                d.child(
+                    row.build(&t)
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(name))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_threads(window, cx))),
                 )
             })
     }
@@ -1837,7 +1917,7 @@ impl Shell {
             row = row.after_label(icon(Icon::Call, 12.0, c.accent));
         }
         if muted {
-            row = row.after_label(icon(Icon::ChannelMuted, 12.0, c.muted));
+            row = row.after_label(icon(Icon::BellOff, 12.0, c.muted));
         }
         if let Some(badge) = badge {
             row = row.end(badge);
@@ -1973,9 +2053,9 @@ impl Shell {
                     .children(self.render_block_toggle(cx))
                     .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
                         let (glyph, label) = if self.is_muted(channel) {
-                            (Icon::ChannelMuted, "Unmute notifications")
+                            (Icon::BellOff, "Unmute notifications")
                         } else {
-                            (Icon::ChannelUnmuted, "Mute notifications")
+                            (Icon::Bell, "Mute notifications")
                         };
                         d.child(
                             icon_button("toggle-muted", glyph, label, &t)
@@ -2079,7 +2159,12 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleActions, window, cx| this.toggle_actions(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(cx)))
+            .on_action(
+                cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(this.writing_in(), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_on_last(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
@@ -2135,7 +2220,7 @@ impl Render for Shell {
                 let body = self.render_body(cx);
                 let composer = match self.render_blocked_note() {
                     Some(note) => note,
-                    None => self.render_composer(window, cx).into_any_element(),
+                    None => self.render_composer(ComposeTarget::Channel, window, cx),
                 };
                 root.child(self.render_rail(cx))
                     .child(self.render_sidebar(cx))
@@ -2144,7 +2229,11 @@ impl Render for Shell {
                             .id("main")
                             .role(Role::Main)
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                                this.add_files(paths.paths().iter().cloned(), cx)
+                                this.add_files(
+                                    ComposeTarget::Channel,
+                                    paths.paths().iter().cloned(),
+                                    cx,
+                                )
                             }))
                             .flex_1()
                             .min_w_0()

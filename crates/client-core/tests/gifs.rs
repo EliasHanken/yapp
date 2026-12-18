@@ -348,3 +348,55 @@ async fn gifs_sent_become_recent_newest_first(pool: PgPool) {
     }
     assert_eq!(alice.recent_gifs(), vec![gif("wave"), gif("cat")]);
 }
+
+/// A GIF picked in a thread's composer goes there with its text, files and quote as one
+/// reply (threads slice 4): in the thread, for both, and not in the channel.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_gif_goes_into_a_thread_with_text_files_and_a_quote(pool: PgPool) {
+    let env = with_gifs(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    let key = bob.send_message(ch, "weekend?").await.unwrap();
+    let id = || bob.sent_message(key).unwrap().and_then(|m| m.id);
+    assert!(eventually(T, || async { id().is_some() }).await);
+    let root = id().unwrap();
+    let path = env.dir.path().join("route.txt");
+    std::fs::write(&path, b"up the hill").unwrap();
+    let file = alice.upload_attachment(ch, &path).await.unwrap();
+
+    let message = GifMessage {
+        text: "this".into(),
+        attachments: vec![file.clone()],
+        reply_to: Some(root),
+        thread_root: Some(root),
+        ..GifMessage::new(gif("hike"), Some("hike".into()))
+    };
+    alice.send_gif(ch, message).await.unwrap();
+
+    let in_thread = |who: &ClientHandle| {
+        let who = who.clone();
+        let file = file.id;
+        async move {
+            let _ = who.refresh_thread(ch, root).await;
+            let Ok(view) = who.open_thread(ch, root) else {
+                return false;
+            };
+            let rows = view.rows(0..view.len()).unwrap();
+            rows.len() == 1
+                && rows[0].body == "this"
+                && rows[0].gif == Some(gif("hike"))
+                && rows[0].attachments.iter().map(|a| a.id).collect::<Vec<_>>() == [file]
+                && rows[0].reply_to.as_ref().map(|q| q.id) == Some(root)
+        }
+    };
+    assert!(eventually(T, || in_thread(&alice)).await, "here");
+    assert!(eventually(T, || in_thread(&bob)).await, "and for others");
+    let channel = alice.open_channel(ch).unwrap();
+    let bodies: Vec<String> = (channel.rows(0..channel.len()).unwrap())
+        .into_iter()
+        .map(|r| r.body)
+        .collect();
+    assert_eq!(bodies, ["weekend?"], "not in the channel");
+}

@@ -12,22 +12,25 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelName, CustomEmojiId, DisplayName, InviteId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, ProfileImageId,
-    ReactionEmoji, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
+    AttachmentId, ChannelId, ChannelName, ClientMessageId, CustomEmojiId, DisplayName, InviteId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, ProfileImageId,
+    ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
 };
+use yapp_protocol::forum::{CreatePostRequest, ForumPageResponse, ForumSort, MAX_FORUM_PAGE};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditLogResponse, BanRequest, ChangePasswordRequest,
-    CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
-    CreateWorkspaceInviteRequest, CreateWorkspaceRequest, CreateWorkspaceResponse, CustomEmojiDto,
-    CustomEmojiListResponse, EditMessageRequest, GifChange, GifChoice, GifPageDto, HistoryResponse,
+    ConfirmRecoveryCodesRequest, CreateChannelRequest, CreateChannelResponse, CreateInviteRequest,
+    CreateInviteResponse, CreateWorkspaceInviteRequest, CreateWorkspaceRequest,
+    CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse, EditMessageRequest,
+    FollowedThreadsResponse, GifChange, GifChoice, GifPageDto, HistoryResponse, InviteDto,
     JoinVoiceRequest, JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse,
     ListBansResponse, ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse,
     ListMembersResponse, ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse,
-    LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MessageDto, OpenDirectRequest,
-    OpenDirectResponse, PinsResponse, PostMessageRequest, ProfileDto, RateLimitHitDto,
-    RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RegisterRequest, SavedResponse,
+    LoginRequest, LoginResponse, MarkReadRequest, MediaGrantDto, MessageDto,
+    NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse, PinsResponse,
+    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind,
+    ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest, SavedResponse,
     SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
     StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
@@ -142,6 +145,8 @@ pub async fn login(
         token,
         expires_at: session.expires_at,
         user,
+        landing_channel_id: None,
+        recovery_codes: None,
     }))
 }
 
@@ -211,11 +216,17 @@ pub async fn change_password(
 pub async fn account(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
 ) -> Result<Json<AccountDto>, AppError> {
     let instance_admin = invites::is_instance_admin(&state.pool, session.user.id).await?;
+    let recovery_codes_left = match features.onboarding {
+        true => Some(crate::recovery::codes_left(&state.pool, session.user.id).await?),
+        false => None,
+    };
     Ok(Json(AccountDto {
         user: session.user,
         instance_admin,
+        recovery_codes_left,
     }))
 }
 
@@ -241,6 +252,8 @@ pub async fn create_invite(
     let new = invites::NewInvite {
         workspace: req.workspace_id,
         creates_accounts: true,
+        issued_as: invites::IssuedAs::Instance,
+        landing: None,
         max_uses: req.max_uses,
         expires_in_hours: req.expires_in_hours,
     };
@@ -248,12 +261,26 @@ pub async fn create_invite(
     Ok(Json(CreateInviteResponse { invite, code }))
 }
 
+/// `invite` as an app with `features` is sent it: the landing channel only to apps with
+/// `onboarding.v1`.
+fn invite_for(features: ClientFeatures, mut invite: InviteDto) -> InviteDto {
+    if !features.onboarding {
+        invite.landing_channel_id = None;
+    }
+    invite
+}
+
 pub async fn list_invites(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
 ) -> Result<Json<ListInvitesResponse>, AppError> {
     require_instance_admin(&state, &session).await?;
     let invites = invites::list_usable(&state.pool).await?;
+    let invites = invites
+        .into_iter()
+        .map(|i| invite_for(features, i))
+        .collect();
     Ok(Json(ListInvitesResponse { invites }))
 }
 
@@ -268,34 +295,64 @@ pub async fn revoke_invite(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A link for existing accounts to join a workspace (owner and admins).
+/// A workspace's link (owner and admins): it lets existing accounts join, or, made by the
+/// owner while the operator allows it, also creates accounts (a sign-up link).
 pub async fn create_workspace_invite(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(workspace): Path<String>,
     body: Result<Json<CreateWorkspaceInviteRequest>, JsonRejection>,
 ) -> Result<Json<CreateInviteResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
     workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    // The new fields are heard only from apps that name them.
+    let (creates_accounts, landing) = match features.onboarding {
+        true => (req.creates_accounts, req.landing_channel_id),
+        false => (false, None),
+    };
+    if creates_accounts {
+        if !state.config.workspace_sign_up {
+            return Err(AppError::SignUpOff);
+        }
+        let mut conn = state.pool.acquire().await?;
+        let role = workspaces::role_of(&mut conn, session.user.id, workspace).await?;
+        if role != Some(Role::Owner) {
+            return Err(AppError::Forbidden);
+        }
+        // Anyone may make a workspace and own it: an instance admin decides which may
+        // make accounts. Checked again whenever a link is used.
+        if !invites::sign_up_allowed(&state.pool, workspace).await? {
+            return Err(AppError::SignUpOff);
+        }
+    }
     let new = invites::NewInvite {
         workspace: Some(workspace),
-        creates_accounts: false,
+        creates_accounts,
+        issued_as: invites::IssuedAs::Workspace,
+        landing,
         max_uses: req.max_uses,
         expires_in_hours: req.expires_in_hours,
     };
     let (code, invite) = invites::create(&state.pool, Some(session.user.id), &new).await?;
+    let invite = invite_for(features, invite);
     Ok(Json(CreateInviteResponse { invite, code }))
 }
 
 pub async fn list_workspace_invites(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(workspace): Path<String>,
 ) -> Result<Json<ListInvitesResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
     let invites = invites::list_for_workspace(&state.pool, workspace).await?;
+    let invites = invites
+        .into_iter()
+        .map(|i| invite_for(features, i))
+        .collect();
     Ok(Json(ListInvitesResponse { invites }))
 }
 
@@ -315,18 +372,29 @@ pub async fn revoke_workspace_invite(
 pub async fn join_workspace(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     body: Result<Json<JoinWorkspaceRequest>, JsonRejection>,
 ) -> Result<Json<JoinWorkspaceResponse>, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    let workspace_id = invites::join(&state.pool, session.user.id, req.code.trim()).await?;
+    let joined = invites::join(
+        &state.pool,
+        session.user.id,
+        req.code.trim(),
+        state.config.workspace_sign_up,
+    )
+    .await?;
     state.access_changed(&[session.user.id]).await;
-    Ok(Json(JoinWorkspaceResponse { workspace_id }))
+    Ok(Json(JoinWorkspaceResponse {
+        workspace_id: joined.workspace,
+        landing_channel_id: joined.landing.filter(|_| features.onboarding),
+    }))
 }
 
 /// Create an account with an invite; the answer signs it in.
 pub async fn register(
     State(state): State<AppState>,
     client: Client,
+    features: ClientFeatures,
     headers: HeaderMap,
     body: Result<Json<RegisterRequest>, JsonRejection>,
 ) -> Result<Json<LoginResponse>, AppError> {
@@ -356,19 +424,131 @@ pub async fn register(
         label: label.as_deref(),
         client: Some(&network),
     };
-    let (token, session, user) = invites::register(&state.pool, registration, meta).await?;
+    let registered = invites::register(
+        &state.pool,
+        registration,
+        meta,
+        state.config.workspace_sign_up,
+        &state.sign_up_ceilings,
+        // Only for apps that show them: no codes exist that nobody saw.
+        features.onboarding,
+    )
+    .await?;
     Ok(Json(LoginResponse {
-        token,
-        expires_at: session.expires_at,
-        user,
+        token: registered.token,
+        expires_at: registered.session.expires_at,
+        user: registered.user,
+        landing_channel_id: registered.landing.filter(|_| features.onboarding),
+        recovery_codes: registered.recovery_codes.map(codes_response),
     }))
+}
+
+/// Set a new password with a recovery code, with no session; signs in.
+pub async fn recover(
+    State(state): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    body: Result<Json<RecoverRequest>, JsonRejection>,
+) -> Result<Json<LoginResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    let limited = |r: auth::RetryAfter| AppError::RateLimited {
+        retry_after_s: r.0,
+        limit: None,
+    };
+    // Per address, and per (address, username) like signing in, with keys of their own.
+    // Not per username alone: anyone could then lock someone out of recovering by
+    // sending wrong codes for their name. Codes are 80 random bits, so the address's
+    // limit is what bounds guessing.
+    let username = req.username.trim().to_lowercase();
+    let keys = login_limit_keys(client.limit_key(), &username);
+    state
+        .login_ip_limiter
+        .check(&format!("recover:{}", keys[0]))
+        .map_err(limited)?;
+    state
+        .login_limiter
+        .check(&format!("recover:{}", keys[1]))
+        .map_err(limited)?;
+    let new = NewPassword::parse(&req.new_password)
+        .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    let label = auth::session_label(user_agent);
+    let network = client.network();
+    let meta = auth::SessionMeta {
+        label: label.as_deref(),
+        client: Some(&network),
+    };
+    let recovered = crate::recovery::recover(
+        &state.pool,
+        &req.username,
+        &req.recovery_code,
+        &new,
+        meta,
+        &network,
+    )
+    .await?;
+    for id in recovered.ended {
+        state.hub.revoke_session(id);
+    }
+    // The account's sign-in delay was for its old password.
+    state
+        .login_backoff
+        .succeeded(auth::LoginSubject::Account(recovered.user.id));
+    Ok(Json(LoginResponse {
+        token: recovered.token,
+        expires_at: recovered.session.expires_at,
+        user: recovered.user,
+        landing_channel_id: None,
+        recovery_codes: None,
+    }))
+}
+
+fn codes_response(codes: crate::recovery::NewCodes) -> RecoveryCodesResponse {
+    RecoveryCodesResponse {
+        batch: codes.batch,
+        recovery_codes: codes.shown,
+    }
+}
+
+/// Ten new recovery codes for the caller, working once confirmed.
+pub async fn new_recovery_codes(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<NewRecoveryCodesRequest>, JsonRejection>,
+) -> Result<Json<RecoveryCodesResponse>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    // A password guess, like changing the password: the same limit.
+    state
+        .login_limiter
+        .check(&password_change_key(&session))
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
+    let codes = crate::recovery::renew(&state.pool, session.user.id, &req.password).await?;
+    Ok(Json(codes_response(codes)))
+}
+
+/// The caller saved their new recovery codes: they work, and the earlier ones end.
+pub async fn confirm_recovery_codes(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<ConfirmRecoveryCodesRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    crate::recovery::confirm(&state.pool, session.user.id, req.batch).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn list_workspaces(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
 ) -> Result<Json<ListWorkspacesResponse>, AppError> {
-    let workspaces = messaging::list_workspaces(&state.pool, session.user.id).await?;
+    let sign_up = state.config.workspace_sign_up && features.onboarding;
+    let workspaces = messaging::list_workspaces(&state.pool, session.user.id, sign_up).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;
     Ok(Json(ListWorkspacesResponse { workspaces, direct }))
 }
@@ -462,7 +642,8 @@ pub async fn create_workspace(
     let me = session.user.id;
     let id = workspaces::create_workspace(&state.pool, me, &name).await?;
     state.access_changed(&[me]).await;
-    let workspace = messaging::list_workspaces(&state.pool, me)
+    // A new workspace may make no sign-up links until an instance admin allows it.
+    let workspace = messaging::list_workspaces(&state.pool, me, false)
         .await?
         .into_iter()
         .find(|w| w.id == id)
@@ -767,8 +948,7 @@ pub async fn list_pins(
     Path(channel): Path<String>,
 ) -> Result<Json<PinsResponse>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
-    let messages =
-        crate::pins::list(&state.pool, session.user.id, channel, features.threads).await?;
+    let messages = crate::pins::list(&state.pool, session.user.id, channel, features).await?;
     Ok(Json(PinsResponse { messages }))
 }
 
@@ -777,7 +957,7 @@ pub async fn list_saved(
     session: AuthedSession,
     features: ClientFeatures,
 ) -> Result<Json<SavedResponse>, AppError> {
-    let messages = crate::saved::list(&state.pool, session.user.id, features.threads).await?;
+    let messages = crate::saved::list(&state.pool, session.user.id, features).await?;
     Ok(Json(SavedResponse { messages }))
 }
 
@@ -1230,6 +1410,69 @@ pub async fn history(
 }
 
 /// `GET /v1/channels/{id}/threads/{root}/messages`: a page of a thread (ADR-0015).
+/// `PUT /v1/channels/{id}/threads/{root}/follow`: follow the thread (ADR-0015).
+pub async fn follow_thread(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, root)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    set_following(&state, &session, &channel, &root, true).await
+}
+
+/// `DELETE /v1/channels/{id}/threads/{root}/follow`: stop following it, until you reply
+/// in it or are mentioned there again.
+pub async fn unfollow_thread(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, root)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    set_following(&state, &session, &channel, &root, false).await
+}
+
+async fn set_following(
+    state: &AppState,
+    session: &AuthedSession,
+    channel: &str,
+    root: &str,
+    on: bool,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(channel)?;
+    let root = parse_id::<MessageId>(root)?;
+    let changed =
+        crate::thread_follows::set_following(&state.pool, session.user.id, channel, root, on)
+            .await?;
+    crate::chat::publish_thread_states(state, changed.as_slice());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/channels/{id}/threads/{root}/read`: you've read the thread up to `seq` (a
+/// thread seq). Forward only, never past its last reply; your other devices hear of it.
+pub async fn mark_thread_read(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, root)): Path<(String, String)>,
+    body: Result<Json<MarkReadRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let root = parse_id::<MessageId>(&root)?;
+    let Json(req) = body.map_err(json_error)?;
+    let changed =
+        crate::thread_follows::mark_read(&state.pool, session.user.id, channel, root, req.seq)
+            .await?;
+    crate::chat::publish_thread_states(&state, changed.as_slice());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/account/threads`: the threads you follow and can read.
+pub async fn followed_threads(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+) -> Result<Json<FollowedThreadsResponse>, AppError> {
+    let threads = crate::thread_follows::list(&state.pool, session.user.id, features.forum).await?;
+    Ok(Json(FollowedThreadsResponse { threads }))
+}
+
 pub async fn thread_page(
     State(state): State<AppState>,
     session: AuthedSession,
@@ -1278,6 +1521,7 @@ pub async fn search(
         channel: q.channel.as_deref().map(parse_id).transpose()?,
         author: q.author.as_deref().map(parse_id).transpose()?,
         thread_replies: features.threads,
+        forums: features.forum,
     };
     let before = q.before.as_deref().map(parse_id).transpose()?;
     state.limit(RateLimitKind::Search, session.user.id)?;
@@ -1343,6 +1587,7 @@ pub async fn send_gif(
             query: req.query,
         }),
         thread_root: None,
+        also_in_channel: false,
         poll: None,
         silent: false,
     };
@@ -1396,9 +1641,31 @@ async fn post(
     }
     .replying_to(req.reply_to)
     .in_thread(req.thread_root)
+    .also_in_channel(req.also_in_channel)
     .silently(req.silent);
+    send(
+        state,
+        session,
+        channel,
+        req.client_message_id,
+        content,
+        req.gif,
+    )
+    .await
+}
+
+/// Post `content` as the session's message in `channel`, with `gif` (if any) looked up
+/// with the server's provider first, then publish it.
+async fn send(
+    state: &AppState,
+    session: &AuthedSession,
+    channel: ChannelId,
+    client_message_id: ClientMessageId,
+    content: messaging::Content,
+    gif: Option<GifChoice>,
+) -> Result<Response, AppError> {
     state.limit(RateLimitKind::Messages, session.user.id)?;
-    let (content, chosen) = match req.gif {
+    let (content, chosen) = match gif {
         None => (content, None),
         Some(choice) => {
             let gifs = state
@@ -1416,14 +1683,8 @@ async fn post(
             (content.with_gif(gif), Some((gifs, choice)))
         }
     };
-    let sent = crate::chat::post(
-        state,
-        session.user.id,
-        channel,
-        req.client_message_id,
-        content,
-    )
-    .await?;
+    let sent =
+        crate::chat::post(state, session.user.id, channel, client_message_id, content).await?;
     if sent.created
         && let Some((gifs, choice)) = chosen
     {
@@ -1435,6 +1696,67 @@ async fn post(
         );
     }
     Ok((sent.status(), Json(sent.message)).into_response())
+}
+
+/// `POST /v1/channels/{id}/posts`: a new post in a forum (`forum.v1`).
+pub async fn create_post(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+    body: Result<Json<CreatePostRequest>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let channel = parse_channel(&id)?;
+    let Json(req) = body.map_err(json_error)?;
+    let title =
+        PostTitle::parse(&req.title).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let content = messaging::Content::new(&req.body, req.attachment_ids)?
+        .replying_to(req.reply_to)
+        .as_post(title);
+    // Checked before the post: a refused one isn't counted against Messages either.
+    state.limit(RateLimitKind::ForumPosts, session.user.id)?;
+    send(
+        &state,
+        &session,
+        channel,
+        req.client_message_id,
+        content,
+        req.gif,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ForumPageQuery {
+    #[serde(default)]
+    sort: ForumSort,
+    before: Option<String>,
+    limit: Option<usize>,
+}
+
+/// `GET /v1/channels/{id}/posts`: a page of a forum's posts.
+pub async fn forum_page(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+    query: Result<Query<ForumPageQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<ForumPageResponse>, AppError> {
+    let channel = parse_channel(&id)?;
+    let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    let before = q
+        .before
+        .as_deref()
+        .map(|c| crate::forums::Cursor::decode(c, q.sort))
+        .transpose()?;
+    let page = crate::forums::page(
+        &state.pool,
+        session.user.id,
+        channel,
+        q.sort,
+        before,
+        q.limit.unwrap_or(MAX_FORUM_PAGE),
+    )
+    .await?;
+    Ok(Json(page))
 }
 
 /// Join a voice channel from this device (M2a), leaving any other.

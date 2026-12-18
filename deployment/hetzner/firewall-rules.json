@@ -1,0 +1,36 @@
+[
+  {
+    "direction": "in",
+    "protocol": "tcp",
+    "port": "443",
+    "source_ips": ["0.0.0.0/0", "::/0"],
+    "description": "HTTPS: the YAPP server and LiveKit signalling, through Caddy"
+  },
+  {
+    "direction": "in",
+    "protocol": "tcp",
+    "port": "80",
+    "source_ips": ["0.0.0.0/0", "::/0"],
+    "description": "ACME challenges and the redirect to HTTPS"
+  },
+  {
+    "direction": "in",
+    "protocol": "tcp",
+    "port": "7881",
+    "source_ips": ["0.0.0.0/0", "::/0"],
+    "description": "LiveKit ICE over TCP, for networks that block UDP"
+  },
+  {
+    "direction": "in",
+    "protocol": "udp",
+    "port": "50000-60000",
+    "source_ips": ["0.0.0.0/0", "::/0"],
+    "description": "LiveKit ICE over UDP: voice and screen share"
+  },
+  {
+    "direction": "in",
+    "protocol": "icmp",
+    "source_ips": ["0.0.0.0/0", "::/0"],
+    "description": "Ping and path MTU discovery"
+  }
+]
