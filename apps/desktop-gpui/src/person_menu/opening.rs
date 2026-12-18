@@ -134,7 +134,10 @@ impl Shell {
                 &self.theme,
                 cx,
             )
-            // A right-click on the menu stays in it rather than reaching what's below.
+            // A press on the menu stays in it: a click on an item would otherwise also
+            // reach the message row under it, which takes the keys back for the list
+            // (and Mention's caret with them).
+            .occlude()
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                 // Give the keys back, unless the press put them elsewhere.
