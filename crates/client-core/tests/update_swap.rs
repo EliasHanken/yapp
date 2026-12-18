@@ -47,11 +47,7 @@ impl Fake {
     }
 
     fn paths(&self) -> Vec<String> {
-        self.files
-            .borrow()
-            .keys()
-            .map(|p| p.display().to_string())
-            .collect()
+        self.files.borrow().keys().map(|p| shown(p)).collect()
     }
 
     fn stuck(mut self, path: &str) -> Fake {
@@ -71,11 +67,17 @@ impl Fake {
     }
 }
 
+/// A path as the log shows it: with `/` on every system, so one expected line serves
+/// Windows too (where `Path::join` puts a `\` before the joined part).
+fn shown(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
 impl System for Fake {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.log
             .borrow_mut()
-            .push(format!("rename {} {}", from.display(), to.display()));
+            .push(format!("rename {} {}", shown(from), shown(to)));
         if self
             .failing_renames
             .iter()
@@ -94,7 +96,7 @@ impl System for Fake {
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.log
             .borrow_mut()
-            .push(format!("remove {}", path.display()));
+            .push(format!("remove {}", shown(path)));
         if self.stuck.iter().any(|s| s == path) {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
@@ -121,8 +123,8 @@ impl System for Fake {
     fn unpack(&self, download: &Path, kind: InstallKind, into: &Path) -> Result<(), String> {
         self.log.borrow_mut().push(format!(
             "unpack {} {kind:?} {}",
-            download.display(),
-            into.display()
+            shown(download),
+            shown(into)
         ));
         if self.unpack_fails {
             return Err("not a disk image".into());
@@ -134,7 +136,7 @@ impl System for Fake {
     fn verify_signature(&self, bundle: &Path, required: &CodeRequirement) -> Result<(), String> {
         self.log.borrow_mut().push(format!(
             "codesign {} {}",
-            bundle.display(),
+            shown(bundle),
             required
                 .designated()
                 .unwrap_or_else(|| "strict-only".into())
@@ -143,9 +145,7 @@ impl System for Fake {
     }
 
     fn make_executable(&self, path: &Path) -> io::Result<()> {
-        self.log
-            .borrow_mut()
-            .push(format!("chmod {}", path.display()));
+        self.log.borrow_mut().push(format!("chmod {}", shown(path)));
         Ok(())
     }
 }
