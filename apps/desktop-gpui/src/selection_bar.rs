@@ -1,6 +1,6 @@
 //! The selection bar (#165 step d): text selected in a message input (the composer,
 //! a thread's, an edit) gets a small bar above it to make it bold, italic, code or a
-//! link, the same as ⌘B ⌘I ⌘E ⌘K. Its buttons never take the focus, so the selection
+//! link, the same as ⌘B ⌘I ⌘⇧C ⌘K (Code makes a block over several lines). Its buttons never take the focus, so the selection
 //! stays where it is and the keys keep working.
 
 use gpui::{
@@ -21,7 +21,7 @@ use crate::ui::menu::floating;
 const BUTTONS: [(Format, Icon, &str, &str); 4] = [
     (Format::Bold, Icon::Bold, "Bold", "mod-b"),
     (Format::Italic, Icon::Italic, "Italic", "mod-i"),
-    (Format::Code, Icon::Code, "Code", "mod-e"),
+    (Format::Code, Icon::Code, "Code", "mod-shift-c"),
     (Format::Link, Icon::Link, "Link", "mod-k"),
 ];
 

@@ -19,10 +19,8 @@ use yapp_domain::{ChannelId, MessageId};
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
 use crate::icons::Icon;
-use crate::mention_pills;
 use crate::message_list::{MessageList, time_label};
 use crate::search::Reply;
-use crate::selectable_text::SelectableText;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{
     BackTabbed, BackspaceAtStart, Cancel, CaretMoved, Changed, EmptyUp, MESSAGE_ROW, Navigate,
@@ -589,7 +587,7 @@ impl Shell {
             row.attachments.len(),
             row.gif.is_some(),
         ) {
-            (false, _, _) => row.body.clone(),
+            (false, _, _) => yapp_client_core::format::rendered(&row.body).text,
             (true, 0, true) => "GIF".to_owned(),
             (true, 0, false) => String::new(),
             (true, 1, _) => "A file".to_owned(),
@@ -610,13 +608,8 @@ impl Shell {
                 .line_height(px(MESSAGE_ROW))
                 .child(rich.unwrap_or_else(|| {
                     let shown = yapp_client_core::format::rendered(&row.body);
-                    let pills = mention_pills::pills(&shown.text, self.client.username());
-                    SelectableText::read_only(shown.text, c.text)
-                        .formatted(shown.segments, crate::rich_text::RichColors::of(&t, c.text))
-                        .mentions(pills, &t)
-                        .on_mention(self.mention_opens_card(cx))
-                        .on_link(self.link_opener(cx))
-                        .into_any_element()
+                    let key = row.local_id as u64 as usize;
+                    self.render_message_text(shown, c.text, key, None, cx)
                 }))
         });
         let files = (!row.attachments.is_empty()).then(|| {

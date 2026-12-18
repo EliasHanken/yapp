@@ -2,9 +2,14 @@
 //! `_italic_`, `` `code` `` and `[links](https://…)`. A message stays plain markdown
 //! on the wire and in the cache; this reads it, the same way for the composer (which
 //! shows the markers, dimmed, so the caret and the text never disagree) and for message
-//! bodies (which hide them). [`toggle`] is what the selection bar and ⌘B ⌘I ⌘E ⌘K do.
+//! bodies (which hide them). [`toggle`] is what the selection bar and ⌘B ⌘I ⌘K do;
+//! [`code`] is its Code, ⌘⇧C.
 //!
-//! The rules are small on purpose. Formatting never crosses a line. Nothing is
+//! A fenced code block (#252) is the one thing over several lines: ```` ``` ```` on a
+//! line of its own, the code, and ```` ``` ```` again ([`code_blocks`]). [`code`] is the
+//! one Code action: inline code on part of a line, a block over lines.
+//!
+//! The rules are small on purpose. Other formatting never crosses a line. Nothing is
 //! formatted inside code. An opening marker is followed by a non-space and a closing
 //! one follows a non-space. `_` only counts at a word's edge, so `snake_case` stays as
 //! typed. A link's address must be `http://`, `https://` or `mailto:`, so nothing else
@@ -19,6 +24,8 @@ pub struct Style {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
+    /// In a code block (`code` too): drawn in the block's box rather than on a fill.
+    pub block: bool,
     /// Where it links to.
     pub link: Option<Arc<str>>,
     /// Markup (`**`, `` ` ``, a link's `](address)`): shown dimmed while writing,
@@ -43,12 +50,150 @@ pub struct Segment {
 /// `text`, cut into runs of one look each, covering all of it in order (byte ranges).
 pub fn segments(text: &str) -> Vec<Segment> {
     let mut styles = vec![Style::default(); text.len()];
+    let blocks = code_blocks(text);
+    for b in &blocks {
+        let bytes = text.as_bytes();
+        for k in b.range.clone() {
+            let style = &mut styles[k];
+            style.code = true;
+            style.block = true;
+            // The fences' lines are markup, and so is a `\r` before a line break.
+            let line_break = bytes[k] == b'\r' && bytes.get(k + 1) == Some(&b'\n');
+            style.marker = !b.body.contains(&k) || line_break;
+        }
+    }
     let mut start = 0;
+    let mut next = blocks.iter().peekable();
     for line in text.split('\n') {
-        mark_line(line, start, &mut styles);
+        while next.next_if(|b| b.range.end < start).is_some() {}
+        if !next.peek().is_some_and(|b| b.range.contains(&start)) {
+            mark_line(line, start, &mut styles);
+        }
         start += line.len() + 1;
     }
     runs(&styles)
+}
+
+/// A fenced code block: ```` ``` ```` (or more backticks) at the start of a line, up to
+/// three spaces before it and a language after it if you like; the code; and as many
+/// backticks again on a line of their own, or the text's end if it never closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeBlock {
+    /// All of it: the opening fence's line to the closing fence's (or the text's end).
+    pub range: Range<usize>,
+    /// The code: the lines between the fences, without the line breaks next to them.
+    pub body: Range<usize>,
+    /// The language named after the opening fence (`rust`), if it's a plain word.
+    pub language: Option<Range<usize>>,
+    /// Whether a closing fence ends it.
+    pub closed: bool,
+}
+
+/// The code blocks in `text`, in order.
+pub fn code_blocks(text: &str) -> Vec<CodeBlock> {
+    struct Open {
+        start: usize,
+        fence: usize,
+        language: Option<Range<usize>>,
+        body: usize,
+    }
+    let mut blocks = Vec::new();
+    let mut open: Option<Open> = None;
+    let mut start = 0;
+    for line in text.split('\n') {
+        let end = start + line.len();
+        let content = line.strip_suffix('\r').unwrap_or(line);
+        match &open {
+            None => {
+                if let Some((fence, info)) = opening_fence(content) {
+                    open = Some(Open {
+                        start,
+                        fence,
+                        language: language(&content[info.clone()])
+                            .map(|r| start + info.start + r.start..start + info.start + r.end),
+                        body: (end + 1).min(text.len()),
+                    });
+                }
+            }
+            Some(o) if closes(content, o.fence) => {
+                // Up to the line break before this line, and its `\r`.
+                let mut body_end = start.saturating_sub(1).max(o.body);
+                if body_end > o.body && text.as_bytes()[body_end - 1] == b'\r' {
+                    body_end -= 1;
+                }
+                blocks.push(CodeBlock {
+                    range: o.start..end,
+                    body: o.body..body_end,
+                    language: o.language.clone(),
+                    closed: true,
+                });
+                open = None;
+            }
+            Some(_) => {}
+        }
+        start = end + 1;
+    }
+    if let Some(o) = open {
+        blocks.push(CodeBlock {
+            range: o.start..text.len(),
+            body: o.body..text.len(),
+            language: o.language,
+            closed: false,
+        });
+    }
+    blocks
+}
+
+/// How far a fence may be indented.
+const FENCE_INDENT: usize = 3;
+/// The longest language name a fence may give.
+const LANGUAGE_MAX: usize = 32;
+
+/// `line` (its `\r` off) without its indent, if it's indented little enough for a fence.
+fn unindented(line: &str) -> Option<(usize, &str)> {
+    let rest = line.trim_start_matches(' ');
+    let indent = line.len() - rest.len();
+    (indent <= FENCE_INDENT).then_some((indent, rest))
+}
+
+/// If `line` opens a block: its fence's length, and where what follows the fence is.
+fn opening_fence(line: &str) -> Option<(usize, Range<usize>)> {
+    let (indent, rest) = unindented(line)?;
+    let fence = rest.len() - rest.trim_start_matches('`').len();
+    // What follows names a language; with a backtick in it, it's inline code instead.
+    let after = &rest[fence..];
+    (fence >= 3 && !after.contains('`')).then(|| (fence, indent + fence..line.len()))
+}
+
+/// Whether `line` closes a block opened with `fence` backticks.
+fn closes(line: &str, fence: usize) -> bool {
+    let Some((_, rest)) = unindented(line) else {
+        return false;
+    };
+    let ticks = rest.len() - rest.trim_start_matches('`').len();
+    ticks >= fence && rest[ticks..].trim().is_empty()
+}
+
+/// The language a fence's `info` names: its first word, if that's a plain one.
+fn language(info: &str) -> Option<Range<usize>> {
+    let lead = info.len() - info.trim_start().len();
+    let word = info.split_whitespace().next()?;
+    let plain = word.len() <= LANGUAGE_MAX
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-#._".contains(c));
+    plain.then(|| lead..lead + word.len())
+}
+
+/// Whether the caret at `at` in `text` is in a code block: from the end of its opening
+/// fence's line to the end of its code's last line. Enter there starts a new line.
+pub fn in_code_block(text: &str, at: usize) -> bool {
+    code_blocks(text).iter().any(|b| {
+        let fence_end = text[b.range.start..]
+            .find('\n')
+            .map_or(text.len(), |i| b.range.start + i);
+        (fence_end..=b.body.end).contains(&at)
+    })
 }
 
 /// A message as it shows: its text without the markup, and the look of each run of it.
@@ -57,13 +202,107 @@ pub struct Rendered {
     pub text: String,
     /// Byte ranges into `text`, covering it in order; none is markup.
     pub segments: Vec<Segment>,
+    /// Its code blocks: their code in `text`, and each one's language.
+    pub blocks: Vec<ShownBlock>,
+}
+
+/// A code block as it shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownBlock {
+    /// Its code, in [`Rendered::text`].
+    pub range: Range<usize>,
+    pub language: Option<String>,
+}
+
+/// A piece of a message as it's laid out: words, or a code block's box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    /// In [`Rendered::text`].
+    pub range: Range<usize>,
+    pub kind: PartKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartKind {
+    Prose,
+    Code { language: Option<String> },
+}
+
+impl Rendered {
+    /// The text cut into words and code blocks, in order. The line break on either side
+    /// of a block is the block's edge, so it's in neither.
+    pub fn parts(&self) -> Vec<Part> {
+        if self.blocks.is_empty() {
+            return vec![Part {
+                range: 0..self.text.len(),
+                kind: PartKind::Prose,
+            }];
+        }
+        let mut parts = Vec::new();
+        let mut at = 0;
+        let prose = |range: Range<usize>, parts: &mut Vec<Part>| {
+            if !range.is_empty() {
+                parts.push(Part {
+                    range,
+                    kind: PartKind::Prose,
+                });
+            }
+        };
+        for b in &self.blocks {
+            let mut end = b.range.start.max(at);
+            if end > at && self.text.as_bytes()[end - 1] == b'\n' {
+                end -= 1;
+            }
+            prose(at..end, &mut parts);
+            parts.push(Part {
+                range: b.range.clone(),
+                kind: PartKind::Code {
+                    language: b.language.clone(),
+                },
+            });
+            at = b.range.end;
+            if self.text[at..].starts_with('\n') {
+                at += 1;
+            }
+        }
+        prose(at..self.text.len(), &mut parts);
+        parts
+    }
+
+    /// The segments over `range` of the text, as ranges into that range.
+    pub fn segments_in(&self, range: Range<usize>) -> Vec<Segment> {
+        self.segments
+            .iter()
+            .filter(|s| s.range.start < range.end && range.start < s.range.end)
+            .map(|s| Segment {
+                range: s.range.start.max(range.start) - range.start
+                    ..s.range.end.min(range.end) - range.start,
+                style: s.style.clone(),
+            })
+            .collect()
+    }
 }
 
 /// `text` with its markup taken out.
 pub fn rendered(text: &str) -> Rendered {
     let mut shown = String::with_capacity(text.len());
     let mut out: Vec<Segment> = Vec::new();
-    for seg in segments(text) {
+    let segs = segments(text);
+    // Where a byte of `text` lands in what shows.
+    let shown_at = |src: usize| -> usize {
+        (segs.iter())
+            .filter(|s| !s.style.marker)
+            .map(|s| s.range.end.min(src).saturating_sub(s.range.start))
+            .sum()
+    };
+    let blocks = code_blocks(text)
+        .into_iter()
+        .map(|b| ShownBlock {
+            range: shown_at(b.body.start)..shown_at(b.body.end),
+            language: b.language.map(|r| text[r].to_owned()),
+        })
+        .collect();
+    for seg in segs.iter().cloned() {
         if seg.style.marker {
             continue;
         }
@@ -82,6 +321,7 @@ pub fn rendered(text: &str) -> Rendered {
     Rendered {
         text: shown,
         segments: out,
+        blocks,
     }
 }
 
@@ -271,6 +511,86 @@ pub fn toggle(text: &str, selection: Range<usize>, format: Format) -> Option<Tog
         text: splice(text, selection, &wrapped),
         selection: start..end,
     })
+}
+
+/// The one Code action on the `selection` (byte offsets) in `text`: on part of a line,
+/// inline code (or off again); over lines or all of a draft, a code block; with
+/// nothing selected, a new block on a line of its own, the caret inside it. Selected
+/// code in a block, or the whole block, takes the block's fences off. `None`: nothing
+/// to do (the caret or the selection is in a block's fence or only partly in a block,
+/// or the selection isn't in the text).
+pub fn code(text: &str, selection: Range<usize>) -> Option<Toggled> {
+    on_boundaries(text, &selection)?;
+    for b in code_blocks(text) {
+        let in_code = b.body.start <= selection.start && selection.end <= b.body.end;
+        if (in_code && !selection.is_empty()) || selection == b.range {
+            return Some(unfence(text, &b));
+        }
+        let touches = selection.start < b.range.end && b.range.start < selection.end;
+        let caret_in = b.range.start < selection.start && selection.start < b.range.end;
+        if in_code || touches || caret_in {
+            return None;
+        }
+    }
+    if selection.is_empty() {
+        return code_block(text, selection);
+    }
+    let chosen = &text[selection.clone()];
+    if chosen.contains('\n') || chosen.trim() == text.trim() {
+        if let Some(off) = unwrap(text, selection.clone(), Format::Code) {
+            return Some(off);
+        }
+        return code_block(text, selection);
+    }
+    toggle(text, selection, Format::Code)
+}
+
+/// The `selection` in `text` made a code block, its fences on lines of their own; the
+/// code then selected, or with nothing selected the caret on the empty line inside.
+pub fn code_block(text: &str, selection: Range<usize>) -> Option<Toggled> {
+    on_boundaries(text, &selection)?;
+    let (before, after) = (&text[..selection.start], &text[selection.end..]);
+    let chosen = &text[selection.clone()];
+    // Whole lines selected: their last line break goes after the fence.
+    let (chosen, ended) = match chosen.strip_suffix('\n') {
+        Some(lines) => (lines, true),
+        None => (chosen, false),
+    };
+    let lead = if before.is_empty() || before.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let trail = if ended || !(after.is_empty() || after.starts_with('\n')) {
+        "\n"
+    } else {
+        ""
+    };
+    let (open, close) = CODE_BLOCK;
+    let fenced = format!("{lead}{open}{chosen}{close}{trail}");
+    let start = selection.start + lead.len() + open.len();
+    Some(Toggled {
+        text: splice(text, selection, &fenced),
+        selection: start..start + chosen.len(),
+    })
+}
+
+/// `text` without `block`'s fences, its code selected.
+fn unfence(text: &str, block: &CodeBlock) -> Toggled {
+    let code = &text[block.body.clone()];
+    Toggled {
+        text: splice(text, block.range.clone(), code),
+        selection: block.range.start..block.range.start + code.len(),
+    }
+}
+
+/// Whether `range` is in `text`, on character boundaries.
+fn on_boundaries(text: &str, range: &Range<usize>) -> Option<()> {
+    let ok = range.start <= range.end
+        && range.end <= text.len()
+        && text.is_char_boundary(range.start)
+        && text.is_char_boundary(range.end);
+    ok.then_some(())
 }
 
 /// `selection` if it's a non-empty range on character boundaries inside `text`.
@@ -1000,5 +1320,214 @@ mod tests {
         assert_eq!(Format::Code.around_caret(), ("`", "`"));
         assert_eq!(Format::Link.around_caret(), ("[", "](https://)"));
         assert!(Format::Link.around_caret().1.contains(LINK_PLACEHOLDER));
+    }
+
+    // ---- code blocks (#252) ------------------------------------------------------
+
+    fn block_texts(text: &str) -> Vec<(&str, Option<&str>, bool)> {
+        code_blocks(text)
+            .into_iter()
+            .map(|b| {
+                let lang = b.language.map(|r| &text[r]);
+                (&text[b.body], lang, b.closed)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_fenced_block_spans_lines_and_keeps_them_as_written() {
+        let text = "before\n```\nlet x = 1;\n\n    let y = 2;\n```\nafter";
+        assert_eq!(
+            block_texts(text),
+            [("let x = 1;\n\n    let y = 2;", None, true)]
+        );
+        let shown = rendered(text);
+        assert_eq!(shown.text, "before\nlet x = 1;\n\n    let y = 2;\nafter");
+        assert_eq!(shown.blocks.len(), 1);
+        assert_eq!(
+            &shown.text[shown.blocks[0].range.clone()],
+            "let x = 1;\n\n    let y = 2;"
+        );
+        let parts: Vec<_> = shown
+            .parts()
+            .into_iter()
+            .map(|p| (&shown.text[p.range.clone()], p.kind))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("before", PartKind::Prose),
+                (
+                    "let x = 1;\n\n    let y = 2;",
+                    PartKind::Code { language: None }
+                ),
+                ("after", PartKind::Prose)
+            ]
+        );
+        // Two blocks, one after the other, stay two.
+        let two = rendered("```\na\n```\n```\nb\n```");
+        assert_eq!(two.text, "a\nb");
+        assert_eq!(two.parts().len(), 2);
+    }
+
+    #[test]
+    fn nothing_inside_a_block_is_formatting() {
+        let text = "```\n**not bold** [x](https://a.example) `y` _z_\n```";
+        let shown = rendered(text);
+        assert_eq!(shown.text, "**not bold** [x](https://a.example) `y` _z_");
+        assert!(
+            shown
+                .segments
+                .iter()
+                .all(|s| s.style.code && s.style.block && !s.style.bold && s.style.link.is_none()),
+            "{:?}",
+            shown.segments
+        );
+        // While writing: the fences are markup, the code is code.
+        assert_eq!(
+            looks("```\nx\n```"),
+            [
+                ("```\n", "cm".into()),
+                ("x", "c".into()),
+                ("\n```", "cm".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fence_never_closed_runs_to_the_end() {
+        assert_eq!(
+            block_texts("text\n```\nstill code\n**x**"),
+            [("still code\n**x**", None, false)]
+        );
+        assert_eq!(rendered("```\nstill **code**").text, "still **code**");
+        assert_eq!(block_texts("```"), [("", None, false)], "just the fence");
+        assert_eq!(rendered("```").text, "");
+    }
+
+    #[test]
+    fn a_language_after_the_fence_is_its_label() {
+        let text = "```rust\nfn main() {}\n```";
+        assert_eq!(block_texts(text), [("fn main() {}", Some("rust"), true)]);
+        let shown = rendered(text);
+        assert_eq!(shown.text, "fn main() {}");
+        assert_eq!(shown.blocks[0].language.as_deref(), Some("rust"));
+        assert_eq!(block_texts("``` c++ \nx\n```")[0].1, Some("c++"));
+        assert_eq!(
+            block_texts("```<script>\nx\n```")[0].1,
+            None,
+            "only a plain word names a language"
+        );
+        assert_eq!(block_texts("```a b\nx\n```")[0].1, Some("a"));
+    }
+
+    #[test]
+    fn backticks_that_dont_start_a_line_make_no_block() {
+        for text in [
+            "use `` ``` `` to start one\nnext",
+            "say ```hi``` there\nok",
+            "```inline```\nand more",
+            "    ```\nfour spaces is too many",
+        ] {
+            assert_eq!(block_texts(text), [], "{text:?}");
+        }
+        // Up to three spaces before a fence are fine, and a longer fence needs as long
+        // a close.
+        assert_eq!(block_texts("   ```\nx\n```")[0].0, "x");
+        assert_eq!(block_texts("````\n```\n````")[0].0, "```");
+    }
+
+    #[test]
+    fn windows_line_breaks_are_read_the_same() {
+        let text = "```\r\na\r\nb\r\n```\r\nafter";
+        assert_eq!(block_texts(text), [("a\r\nb", None, true)]);
+        assert_eq!(rendered(text).text, "a\nb\nafter");
+    }
+
+    #[test]
+    fn the_caret_is_in_a_block_from_its_fence_to_its_last_line() {
+        assert!(in_code_block("```", 3), "just typed the fence");
+        assert!(in_code_block("```rust", 7));
+        assert!(in_code_block("```\nfoo", 7));
+        assert!(in_code_block("```\nfoo\n```", 5));
+        assert!(
+            in_code_block("```\nfoo\n```", 7),
+            "the end of its last line"
+        );
+        assert!(
+            !in_code_block("```\nfoo\n```", 11),
+            "after the closing fence"
+        );
+        assert!(!in_code_block("```\nfoo\n```\nbar", 15));
+        assert!(!in_code_block("plain", 3));
+        assert!(!in_code_block("a\n```", 1));
+    }
+
+    #[test]
+    fn code_on_part_of_a_line_is_inline() {
+        assert_eq!(
+            coded("run ls now", 4..6),
+            Some(("run `ls` now".into(), "ls".into()))
+        );
+        assert_eq!(
+            coded("run `ls` now", 5..7),
+            Some(("run ls now".into(), "ls".into()))
+        );
+    }
+
+    #[test]
+    fn code_over_lines_or_the_whole_draft_is_a_block() {
+        assert_eq!(
+            coded("look:\nfn a()\nfn b()", 6..19),
+            Some((
+                "look:\n```\nfn a()\nfn b()\n```".into(),
+                "fn a()\nfn b()".into()
+            ))
+        );
+        assert_eq!(
+            coded("cargo test", 0..10),
+            Some(("```\ncargo test\n```".into(), "cargo test".into())),
+            "all of a one-line draft"
+        );
+        // Starting mid-line, the fence still gets a line of its own.
+        assert_eq!(
+            coded("see a\nb then", 4..7).map(|(t, _)| t),
+            Some("see \n```\na\nb\n```\n then".into())
+        );
+        // Again on the code: the fences come off.
+        let on = code("x\ny", 0..3).unwrap();
+        let off = code(&on.text, on.selection.clone()).unwrap();
+        assert_eq!(
+            (off.text.as_str(), &off.text[off.selection.clone()]),
+            ("x\ny", "x\ny")
+        );
+    }
+
+    #[test]
+    fn code_with_nothing_selected_starts_a_block_with_the_caret_inside() {
+        let t = code("", 0..0).unwrap();
+        assert_eq!(t.text, "```\n\n```");
+        assert_eq!(t.selection, 4..4);
+        let t = code("hello", 5..5).unwrap();
+        assert_eq!(t.text, "hello\n```\n\n```");
+        assert_eq!(t.selection, 10..10);
+        let t = code("a\nb", 2..2).unwrap();
+        assert_eq!(t.text, "a\n```\n\n```\nb");
+        assert_eq!(t.selection, 6..6);
+        assert_eq!(code("```\nx\n```", 5..5), None, "already in one");
+    }
+
+    #[test]
+    fn a_code_block_can_be_chosen_for_one_line() {
+        let t = code_block("say hi", 4..6).unwrap();
+        assert_eq!(t.text, "say \n```\nhi\n```");
+        assert_eq!(&t.text[t.selection.clone()], "hi");
+    }
+
+    fn coded(text: &str, sel: Range<usize>) -> Option<(String, String)> {
+        code(text, sel).map(|t| {
+            let chosen = t.text[t.selection.clone()].to_owned();
+            (t.text, chosen)
+        })
     }
 }

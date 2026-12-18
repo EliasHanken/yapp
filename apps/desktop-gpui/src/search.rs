@@ -419,7 +419,9 @@ impl SearchOverlay {
                                 let channel = this.channel(m.channel_id)?;
                                 // A reply only in a thread opens there (ADR-0015).
                                 let target = Target::of_server(&m)?;
-                                let (text, highlight) = excerpt(&m.body, &words);
+                                // As it shows: no markup, a code block's fences gone.
+                                let shown = yapp_client_core::format::rendered(&m.body).text;
+                                let (text, highlight) = excerpt(&shown, &words);
                                 Some(Hit::Message {
                                     channel,
                                     target,

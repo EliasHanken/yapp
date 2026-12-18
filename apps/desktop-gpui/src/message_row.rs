@@ -22,13 +22,11 @@ pub(crate) use toolbar::{RowMenu, bind_keys};
 use crate::composer::ComposeTarget;
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::mention_pills;
 use crate::message_actions::{can_delete, can_edit};
+use crate::message_body::{OnSelect, Selecting};
 use crate::message_list::{MessageList, layout_for, now_ms, row_before, shows_pending, time_label};
 use crate::profile_card::Opener;
-use crate::rich_text::RichColors;
-use crate::selectable_text::SelectableText;
-use crate::shell::{Shell, input_colors};
+use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::tooltip::Tooltip;
@@ -173,24 +171,20 @@ impl Shell {
             )
             .children(rich_body)
             .when(!has_rich, |d| {
-                let pills = mention_pills::pills(&shown.text, self.client.username());
-                d.child(
-                    SelectableText::new(shown.text, body_color, {
-                        let shell = cx.entity().downgrade();
-                        move |event, _, cx| {
-                            if !in_channel {
-                                return;
-                            }
-                            let _ = shell.update(cx, |s, cx| s.on_select(ix, event, cx));
-                        }
-                    })
-                    .highlight(highlight, input_colors(&t).selection)
-                    .formatted(shown.segments, RichColors::of(&t, body_color))
-                    .mentions(pills, &t)
-                    .drag_active(drag_active)
-                    .on_mention(self.mention_opens_card(cx))
-                    .on_link(self.link_opener(cx)),
-                )
+                let shell = cx.entity().downgrade();
+                let on_select: OnSelect = std::rc::Rc::new(move |event, _, cx| {
+                    if !in_channel {
+                        return;
+                    }
+                    let _ = shell.update(cx, |s, cx| s.on_select(ix, event, cx));
+                });
+                let selecting = Selecting {
+                    on_select,
+                    highlight,
+                    drag_active,
+                };
+                let key = local_id as u64 as usize;
+                d.child(self.render_message_text(shown, body_color, key, Some(selecting), cx))
             })
             .when(
                 edited_mark(row.edited, row.author.bot) == Some(Edited::Inline),
@@ -519,9 +513,11 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> Stri
         Some(g) => format!(" (GIF: {})", g.title.trim()),
         None => String::new(),
     };
+    // As it shows: a screen reader reads no markup or code block fences.
+    let text = format::rendered(&row.body).text;
     format!(
         "{name}, {time}: {}{files}{gif}",
-        row.body.chars().take(280).collect::<String>()
+        text.chars().take(280).collect::<String>()
     )
 }
 
