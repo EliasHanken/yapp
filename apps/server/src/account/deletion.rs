@@ -159,6 +159,9 @@ pub(crate) async fn username_held(
     conn: &mut PgConnection,
     username: &str,
 ) -> Result<bool, AppError> {
+    if is_tombstone_name(username) {
+        return Ok(true);
+    }
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM held_usernames \
          WHERE username_lower = lower($1) AND held_until > now())",
@@ -351,11 +354,23 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
     Ok(Purged { watchers, objects })
 }
 
-/// `deleted-` and the last 24 hex digits of the account's id: 32 characters, the most a
-/// username has, and unique in practice (the id's random part).
+/// What every deleted account's username starts with, and so what no one else's may:
+/// the rest comes from the account's id, which others can see, so a name taken early
+/// would block that deletion, and one taken later would pose as someone who left.
+pub(crate) const TOMBSTONE_PREFIX: &str = "deleted-";
+
+/// Whether `username` is a deleted account's kind of name, in any case.
+pub(crate) fn is_tombstone_name(username: &str) -> bool {
+    username
+        .get(..TOMBSTONE_PREFIX.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(TOMBSTONE_PREFIX))
+}
+
+/// [`TOMBSTONE_PREFIX`] and the last 24 hex digits of the account's id: 32 characters,
+/// the most a username has, and unique in practice (the id's random part).
 fn tombstone_username(user: UserId) -> String {
     let hex = user.as_uuid().simple().to_string();
-    format!("deleted-{}", &hex[hex.len() - 24..])
+    format!("{TOMBSTONE_PREFIX}{}", &hex[hex.len() - 24..])
 }
 
 /// Delete a round of messages of accounts emptied with "delete my messages"; an account
@@ -416,5 +431,14 @@ mod tests {
         let name = tombstone_username(UserId::new());
         assert_eq!(name.len(), 32);
         yapp_domain::Username::parse(&name).unwrap();
+        assert!(is_tombstone_name(&name), "and is one no one else may take");
+    }
+
+    #[test]
+    fn only_names_starting_deleted_dash_are_kept() {
+        assert!(is_tombstone_name("DELETED-x"));
+        for free in ["deleted", "deletedx", "undeleted-x", "dele", ""] {
+            assert!(!is_tombstone_name(free), "{free}");
+        }
     }
 }

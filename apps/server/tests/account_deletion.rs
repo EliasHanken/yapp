@@ -408,6 +408,47 @@ async fn a_deleted_username_cannot_be_taken_for_a_while(pool: sqlx::PgPool) {
     assert_eq!(r.status(), StatusCode::OK);
 }
 
+/// A tombstone's name is `deleted-` and part of the account's id, which others can see.
+/// Nobody may sign up as one: taken early, it would block that account's deletion; taken
+/// later, it would pose as someone who left.
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_signs_up_as_a_deleted_account(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    sqlx::query("UPDATE users SET instance_admin = true WHERE id = $1")
+        .bind(c.s.alice.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let alice = c.login("alice").await;
+    for username in ["deleted-0123456789abcdef01234567", "Deleted-Someone"] {
+        let r = c
+            .http
+            .post(c.url("/v1/invites"))
+            .bearer_auth(&alice)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        let code = r.json::<Value>().await.unwrap()["code"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let r = c
+            .http
+            .post(c.url("/v1/accounts"))
+            .json(&json!({
+                "invite": code,
+                "username": username,
+                "display_name": "Someone",
+                "password": "pw-new-person-1",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(error_code(r).await, "username_taken", "{username}");
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_deleted_account_signs_in_nowhere(pool: sqlx::PgPool) {
     let c = Ctx::with_config(pool, quick()).await;

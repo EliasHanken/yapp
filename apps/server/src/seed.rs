@@ -170,6 +170,12 @@ pub async fn create_user(
     if password.chars().count() < 8 {
         anyhow::bail!("password must be at least 8 characters");
     }
+    if crate::account::deletion::is_tombstone_name(username.as_str()) {
+        anyhow::bail!(
+            "usernames starting with {} are kept for deleted accounts",
+            crate::account::deletion::TOMBSTONE_PREFIX
+        );
+    }
     let hash = auth::hash_password(password)?;
     Ok(insert_user(pool, username.as_str(), username.as_str(), &hash).await?)
 }
