@@ -7,8 +7,8 @@ use url::Url;
 use yapp_client_core::cache::{Cache, DeliveryState, Timeline};
 use yapp_client_core::paths::cache_path;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ReactionEmoji, Role, Seq,
-    UserId, WorkspaceId,
+    ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ProfileImageId, ReactionEmoji,
+    Role, Seq, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::ReactionChange;
 use yapp_protocol::http::{ChannelDto, MessageDto, ReactionDto, UserDto, WorkspaceDto};
@@ -141,6 +141,57 @@ async fn a_bot_stays_a_bot_in_the_cache() {
     assert!(quoted.author.bot, "quoted, still a bot");
     assert_eq!(f.cache.user(bot.id).unwrap().unwrap(), bot);
     assert!(!f.cache.user(person.id).unwrap().unwrap().bot);
+}
+
+/// Your own pending row shows you as the cache knows you now (your picture, your
+/// name), never the older copy signed in with: sending doesn't flash your initials
+/// until the server's echo puts your picture back.
+#[tokio::test]
+async fn a_pending_row_shows_you_as_you_are_now() {
+    let f = fixture().await;
+    let now = UserDto {
+        avatar: Some(ProfileImageId::new()),
+        display_name: "Me, renamed".into(),
+        ..f.me.clone()
+    };
+    f.cache.store_user(now.clone()).await.unwrap();
+    let signed_in_with = f.me.clone(); // no picture yet back then
+    f.cache
+        .enqueue_send(
+            f.x,
+            ClientMessageId::new(),
+            MessageBody::parse("hi").unwrap(),
+            signed_in_with,
+            1,
+        )
+        .await
+        .unwrap();
+    let row = &f.cache.open_channel(f.x).unwrap().rows(0..1).unwrap()[0];
+    assert_eq!(row.state, DeliveryState::Pending);
+    assert_eq!(row.author, now);
+    assert_eq!(
+        f.cache.user(f.me.id).unwrap(),
+        Some(now),
+        "and the cache keeps it"
+    );
+}
+
+/// Until the cache knows you, the copy you signed in with stands in.
+#[tokio::test]
+async fn a_first_send_stores_you() {
+    let f = fixture().await;
+    f.cache
+        .enqueue_send(
+            f.x,
+            ClientMessageId::new(),
+            MessageBody::parse("hi").unwrap(),
+            f.me.clone(),
+            1,
+        )
+        .await
+        .unwrap();
+    let row = &f.cache.open_channel(f.x).unwrap().rows(0..1).unwrap()[0];
+    assert_eq!(row.author, f.me);
 }
 
 #[tokio::test]
