@@ -1,6 +1,7 @@
 //! Settings → About (beta slice 0): which app this is and which server it talks to, so
-//! a bug report can say both; and updates (beta slice 3): their state, "Check now" or
-//! "Restart to update", and the channel followed.
+//! a bug report can say both, with "What's new" to see this version's notes again (beta
+//! slice 9); and updates (beta slice 3): their state, "Check now" or "Restart to
+//! update", and the channel followed.
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -82,6 +83,13 @@ impl SettingsPanel {
                     .gap(px(4.0))
                     .child(section_label(heading, &t))
                     .child(div().text_color(c.text).child(text))
+                    .when(heading == "YAPP", |d| {
+                        d.child(div().pt(Theme::space(1)).child(
+                            secondary_button("whats-new", "What's new", &t).on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::WhatsNew)),
+                            ),
+                        ))
+                    })
                     .into_any_element()
             })
             .collect();
