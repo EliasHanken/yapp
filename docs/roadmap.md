@@ -66,14 +66,18 @@ real pace is known.
 | | What | Why this place | Size |
 |---|---|---|---|
 | 1 | **Soft launch and its fixes** | Two to four weeks with real people; their reports reorder everything below | runs alongside |
-| 2 | **Connect**: incoming webhooks, then a read-only YAPP MCP server | Small, reuses M3's scopes and audit log, and makes YAPP useful for teams | M + M |
-| 3 | **M4 slice 1–2**: events with voice Join, then an iCal feed | Communities run on events; Join opens the voice room at the start time | M + S |
-| 4 | **The Activity inbox** and **voice messages** | The two biggest "calm" and "fun" gaps left from the ideas list | M + M |
-| 5 | **Share, together** stages 1–2: pointers and draw mode on a share | Ours alone, cheap on the data channel we already have | M + M |
-| 6 | **E2EE**: encrypted calls (LiveKit E2EE), then DMs on MLS | Its own threat-modelled milestone; no "encrypted" claim before an outside review | L |
-| 7 | **M5 Studio templates** and the **M3+ Developer page** | Welcome, event and leaderboard pages; anyone can make a bot | L |
-| 8 | **Mobile companion** | After the desktop settles (founder 2026-12-17) | L |
-| 9 | M6 Play, M7 Library, M8 workflows, M9 optional AI, M10 | As before | L each |
+| 2 | **Connect and the Developer page**: incoming webhooks, the Developer page and bot templates (M3+), then a read-only YAPP MCP server | Custom bots already work (M3's SDKs and CLI); this makes them easy for anyone. Reuses M3's scopes and audit log | M + M + M |
+| 3 | **App panels**: a bot owns a live page in a channel (see Build anything inside YAPP) | Dashboards for a home, a server, a game: the declarative widgets we have, grown into a page. Small, and safe by design | M |
+| 4 | **M4 slice 1–2**: events with voice Join, then an iCal feed | Communities run on events; Join opens the voice room at the start time | M + S |
+| 5 | **YAPP Play, brought forward** (from M6): the sandboxed runtime, a first game, a Rust SDK | The founder's call (2026-12-18): people coding games and apps for YAPP is the fun that makes it ours. Proposed; see below | L |
+| 6 | **The Activity inbox** and **voice messages** | The two biggest "calm" and "fun" gaps left from the ideas list | M + M |
+| 7 | **Share, together** stages 1–2, and **send a file directly** | Both ride on WebRTC data channels | M + M + M |
+| 8 | **E2EE**: encrypted calls (LiveKit E2EE), then DMs on MLS | Its own threat-modelled milestone; no "encrypted" claim before an outside review | L |
+| 9 | **M5 Studio templates**, then **Mobile** | Welcome, event and leaderboard pages; phones after the desktop settles (founder 2026-12-17) | L + L |
+| 10 | M7 Library, M8 workflows, M9 optional AI, M10 | As before | L each |
+
+Items 3, 5 and 7 moved up on 2026-12-18 (proposed, waiting for the founder's yes); E2EE
+moved from 6th to 8th as a result.
 
 ### Founder steps before the friends beta
 
@@ -93,7 +97,7 @@ real pace is known.
 | M1.5 | Expression: reactions, workspace custom emoji, sticker packs, inline animated images (GIF/WebP/APNG), GIF picker. **Nobody should have to find a GIF online and paste a link** (founder 2026-12-13). One picker, one search box across emoji, GIFs and stickers, with tabs to narrow it: <br>• **GIFs:** search, trending and categories from a GIF library, plus favorites and recents. Sending one shares it, not a re-upload. <br>• **Context-aware suggestions:** offer GIFs, emoji and stickers matching what you're typing (and, opt-in, the last few messages). Matching runs on the device where possible. Only a short search query reaches the provider, through our server, never the conversation. <br>• **Emoji:** search by name and keyword, skin tones, recents, `:shortcode:` autocomplete in the composer, workspace custom emoji. <br>• **Stickers:** workspace packs and personal ones, made from an image you upload. <br>• **Reactions** use the same picker. <br>**Provider:** Tenor's API was shut down by Google on 30 June 2026 (no new keys since January 2026), so the candidates are Klipy and GIPHY. Check their terms, keys, ads and attribution rules before choosing. Note: copying a GIF in a web browser puts only a still frame (PNG) on the clipboard, so pasted GIFs don't animate. The picker is the real fix. A GIF search provider is called through our server, never from the client, so users' IPs and queries are not handed to a third party. The provider and its terms are checked before adoption, with a self-hostable fallback (workspace and personal GIF collections) so a server works without any third party. | **Done** ([plan](plans/2026-12-14-m1.5.md)): reactions, emoji picker and `:shortcode:`s, workspace custom emoji, animated GIF and WebP, stickers, suggestions, and GIF search through our server (Klipy) with favorites and recents |
 | M2a | Voice alpha: WebRTC rooms, push-to-talk, devices, mute/deafen, diagnostics; multi-user and impaired-network tests. Clean audio is part of the basics: noise suppression, echo cancellation, automatic gain. | **Done** ([plan](plans/2026-12-14-m2a.md)): voice channels and DM calls on LiveKit, devices, mute and deafen, diagnostics, sounds, multi-user and bad-network tests, and ML noise suppression (DeepFilterNet3: Off, Standard, Strong). The first call across machines (Mac and Windows over Tailscale) worked on 2026-12-15. Clarity and keyboard-click work continues |
 | M2a+ | Mic cleanup and presets, after voice works (founder 2026-12-13): stronger noise suppression that filters out background noise (keyboard, fans, room), adjustable strength, and presets such as quiet room, noisy room and music, with an EQ inside them. All processed locally; a monitor so you hear the result. Not voice changers. Never blocks M2a. | **Partly done**: adjustable ML noise suppression shipped with M2a; presets with an EQ come later ([design note](design/voice-settings.md)) |
-| M2a+ | Peer-to-peer file transfer (founder idea 2026-12-13): send a file straight from your device to the other person's, encrypted, never stored on the server, so there's no server size limit and nothing lingers. Both must be online; it reuses voice's WebRTC connection setup (STUN, and a TURN relay when a direct path fails, the relay seeing only encrypted bytes). Server-stored attachments (M1 slice 7) stay the default for everything that should still be there later. | Idea |
+| M2a+ | Peer-to-peer file transfer (founder idea 2026-12-13): send a file straight from your device to the other person's, encrypted, never stored on the server, so there's no server size limit and nothing lingers. Both must be online; it reuses voice's WebRTC connection setup (STUN, and a TURN relay when a direct path fails, the relay seeing only encrypted bytes). Server-stored attachments (M1 slice 7) stay the default for everything that should still be there later. | Planned: "Send a file directly", after the beta (see below) |
 | Chat+ | **Threads** (founder 2026-12-15): replies under a message, in a side panel, with their own drafts, unread counts and catch-up after a reconnect. [Plan](plans/2026-12-15-threads.md), [ADR-0015](adr/0015-threads.md). | **Slices 1–7 merged** (#79, #82, #83, #210, #213, #218, #221, #230, #237): replies in a side panel, also send to the channel, following with unread and a Threads list, keyboard access, deleted roots kept. Slice 8 (#243) and moving through messages by keyboard (#245) in review. **Forum channels**: the server half merged (#248), the app half next |
 | Chat+ | **System notifications** for messages, mentions and calls: one banner per burst, clicking it opens the conversation, quiet while you're looking or in Do Not Disturb. | **Merged** (#77) |
 | Research | Our own SFU in Rust on str0m (founder 2026-12-14): one binary for self-hosters, permissions enforced where the media flows, deterministic impaired-network tests, forwarding tuned to voice and screen share. Runs alongside the milestones; replaces LiveKit only if it wins side by side. [Write-up](research/own-sfu.md). | Idea |
@@ -173,6 +177,50 @@ is the stage above it belongs to.
 Order of the first ten, by value for cost: auto-updater and signed builds; finishing
 threads; a public server with invites; events with voice Join; moderation for strangers;
 incoming webhooks; the Activity inbox; Undo Send and Remind me; voice messages; What's new.
+
+### Build anything inside YAPP (founder idea, 2026-12-18)
+
+The founder's vision: people code their own things and run them inside YAPP, not only bots
+that post messages. Games friends play in a voice room, a dashboard for a smart home, a bot
+that watches a server and acts on what it sees, even a block-building world written in
+Rust. **The developer runs their own backend and database**; YAPP is the place where people
+meet it. Three layers, cheapest first:
+
+| Layer | What a developer makes | How it runs | Status |
+|---|---|---|---|
+| **Bots** | Commands, buttons, forms, replies, scheduled posts | The developer's server talks to ours over the bot gateway (M3) | **Done**: Rust and TypeScript SDKs, `yapp app` CLI, the demo bot. The Developer page and templates make it easy (M3+) |
+| **App panels** | A live page in a channel: charts, lists, statuses, buttons, forms, images. A home dashboard, a CI monitor, a game server's player list | The bot sends a declarative layout and updates it; the app draws it with our own components. No code from the developer runs on your computer | Next after Connect: M3's widgets grown into a page |
+| **Play** | Games and interactive apps with their own drawing: a party game in voice, a board game, a 2D world; 3D later | Compiled to WebAssembly (Rust first, through Bevy or macroquad; other languages that target WASM later), run by Wasmtime in a separate process with CPU, memory and GPU limits. It reaches only the hosts it declares (its own backend), through us; never the disk, the mic, the clipboard or your session. A crash or a runaway game never touches chat or voice | AGENT.md's M6, proposed to come sooner |
+
+A big game (a full Minecraft-like) would also work as its own app, outside YAPP: **Play
+together** gives it "Sign in with YAPP", invites from a voice room and presence ("Bob is
+playing…"), so YAPP is where friends gather even when the game lives elsewhere.
+
+Why WASM and not web pages (Discord's Activities are web pages in a frame): AGENT.md rules
+out rendering untrusted HTML and loading untrusted native code, a webview would add a
+browser's attack surface and its memory to a lean app, and WASM gives us hard limits we
+can test. The cost: developers learn our SDK instead of using any web framework, so
+adoption is slower; first-party games and good templates have to show what's possible.
+
+Open questions for the spec: embedded in the window or a pop-out window first (AGENT.md
+allows a pop-out for the first slice); how a game's backend is reached (a relay through
+our server, or direct to declared hosts); what a game may store with us (leaderboards
+through scoped APIs, never a database); review and signing before a game is installable
+outside its developer's own workspace (M7 Library); 2D first, 3D when budgets hold.
+
+### Send a file directly (peer to peer)
+
+The idea from 2026-12-13, now placed (item 7 above). Attachments stay the default: they're
+there later, on every device, for everyone in the channel. **Send directly** is for what
+attachments can't do: a file bigger than the server's limit (a video, a game build) goes
+from your computer straight to theirs, encrypted end to end, stored nowhere. Both must be
+online; it resumes after a drop; it's offered when a file is over the limit and the
+person is online, and from a DM's + menu. It uses a WebRTC data channel (STUN, and a TURN
+relay when there's no direct path, which costs our server bandwidth but sees only
+encrypted bytes). It saves self-hosters disk space too. Risks: malware travels as easily
+as anything else (the same warnings as attachments), and it shows each side's IP address
+to the other unless the relay is forced, so it's DMs with people you know, with a "use the
+relay" switch.
 
 ### Share, together (founder idea, 2026-12-18)
 
