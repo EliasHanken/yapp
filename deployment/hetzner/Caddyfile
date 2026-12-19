@@ -14,11 +14,13 @@
 	# No admin API on a TCP port; reloads go through systemd (`caddy reload` uses the
 	# socket below).
 	admin unix//run/caddy/admin.sock
-	# Caddy's own log (to journald): its errors can carry the request too, so the same
-	# filter as the access logs below (T54).
+	# Caddy's own log (to journald): its errors can carry the request too (a 502 while
+	# the server is down logs its URI), so no query string (T54), and no webhook token
+	# either: log_skip keeps hook URLs out of the access logs, not out of this one (T71).
+	# /v1/hooks/<id>/<token>/github becomes /v1/hooks/<id>/…, a query string becomes …
 	log default {
 		format filter {
-			request>uri regexp [?].* ?
+			request>uri regexp ^(/v1/hooks/[^/?]+/)[^?]*|[?].* $1…
 		}
 	}
 }
