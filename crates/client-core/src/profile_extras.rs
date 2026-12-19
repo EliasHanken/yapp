@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use time::{OffsetDateTime, UtcOffset};
 use yapp_domain::{ProfileColour, StatusText, UserId, UtcOffsetMinutes};
-use yapp_protocol::http::{ProfileDto, UpdateProfileRequest};
+use yapp_protocol::http::{ErrorCode, ProfileDto, UpdateProfileRequest};
 use yapp_protocol::profile::StatusTextDto;
 
+use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
@@ -33,6 +34,8 @@ pub(crate) struct Mine {
 struct MineState {
     /// You share your local time, with this offset, as the server last said.
     shared_offset: Option<UtcOffsetMinutes>,
+    /// Your colour, as the server last said.
+    colour: Option<ProfileColour>,
     /// An offset tests pretend this device has.
     pretend: Option<UtcOffsetMinutes>,
 }
@@ -53,7 +56,9 @@ impl Mine {
 
     /// Forget what the server said (it doesn't have the feature).
     fn forget(&self) {
-        self.lock().shared_offset = None;
+        let mut mine = self.lock();
+        mine.shared_offset = None;
+        mine.colour = None;
     }
 }
 
@@ -138,6 +143,11 @@ impl ClientHandle {
         .await
     }
 
+    /// Your colour, as the server last said (`None`: the app picks one from your id).
+    pub fn my_colour(&self) -> Option<ProfileColour> {
+        self.shared.extras.lock().colour
+    }
+
     /// Choose your colour, or `None` for the one the app picks from your id.
     pub async fn set_colour(&self, colour: Option<ProfileColour>) -> Result<ProfileDto> {
         if colour == Some(ProfileColour::Unknown) {
@@ -179,9 +189,13 @@ impl ClientHandle {
 /// Your own profile as the server answered: your sentence, and whether (and with what
 /// offset) you share your local time.
 fn remember_mine(sh: &Shared, profile: &ProfileDto) {
-    sh.extras.lock().shared_offset = profile
-        .utc_offset_minutes
-        .and_then(|m| UtcOffsetMinutes::new(m).ok());
+    {
+        let mut mine = sh.extras.lock();
+        mine.shared_offset = profile
+            .utc_offset_minutes
+            .and_then(|m| UtcOffsetMinutes::new(m).ok());
+        mine.colour = profile.colour;
+    }
     if sh.presence.set_my_sentence(profile.status_text.clone()) {
         let _ = sh.events.send(ClientEvent::PresenceChanged);
     }
@@ -234,6 +248,11 @@ async fn check_local_time(sh: &Shared) {
     };
     match sh.api.update_profile(&req).await {
         Ok(profile) => remember_mine(sh, &profile),
+        // Turned off on another device since this one last heard: stop sending.
+        Err(ApiError::Status {
+            code: ErrorCode::InvalidRequest,
+            ..
+        }) => sh.extras.lock().shared_offset = None,
         Err(e) => tracing::debug!(error = %e, "sending a new UTC offset failed"),
     }
 }

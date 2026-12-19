@@ -192,3 +192,52 @@ async fn a_colour_and_here_since_show_on_your_profile(pool: PgPool) {
     alice.set_colour(None).await.unwrap();
     assert_eq!(bob.profile(a).await.unwrap().colour, None);
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn local_time_turned_off_on_another_device_stops_this_one_sending(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    alice.pretend_utc_offset(Some(60));
+    alice.set_local_time(true).await.unwrap();
+    let phone = ClientHandle::login(env.config(env.origin(), "alice-phone"), "alice", PW)
+        .await
+        .unwrap();
+    online(&phone).await;
+    assert!(
+        eventually(T, || async { phone.local_time_on() }).await,
+        "the phone learns it's on when it connects"
+    );
+
+    alice.set_local_time(false).await.unwrap();
+    // The phone hasn't heard; its clock moves and its minute's check sends the offset,
+    // which the server refuses: local time is off.
+    phone.pretend_utc_offset(Some(120));
+    phone.check_local_time_now().await;
+    assert!(
+        !phone.local_time_on(),
+        "a refusal says it's off: the phone stops sending every minute"
+    );
+    assert_eq!(
+        alice.profile(alice.user_id()).await.unwrap().utc_offset_minutes,
+        None
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn your_colour_is_known_on_this_device(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    assert_eq!(alice.my_colour(), None);
+    alice.set_colour(Some(ProfileColour::Teal)).await.unwrap();
+    assert_eq!(alice.my_colour(), Some(ProfileColour::Teal), "at once");
+    let phone = ClientHandle::login(env.config(env.origin(), "alice-phone"), "alice", PW)
+        .await
+        .unwrap();
+    online(&phone).await;
+    assert!(
+        eventually(T, || async { phone.my_colour() == Some(ProfileColour::Teal) }).await,
+        "a new device learns it on connecting"
+    );
+}
