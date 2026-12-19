@@ -21,7 +21,7 @@ log=$(cat "$calls")
 expect_has "an uncompressed custom dump, without owners" \
     "pg_dump|--format=custom --compress=0 --no-owner --no-privileges --dbname=postgresql:///test|" "$log"
 expect_has "one archive a run, named for the time" \
-    "borg|create --compression zstd,6 --stats --exclude $data/objects/incoming ::yapp-{utcnow:%Y-%m-%dT%H%M} db.dump $data|" "$log"
+    "borg|create --compression zstd,6 --stats --exclude $data/objects/incoming --exclude $data/two-factor.key ::yapp-{utcnow:%Y-%m-%dT%H%M} db.dump $data|" "$log"
 expect_has "through this server's key, checking the host" \
     "rsh=ssh -i $conf/storagebox_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" "$log"
 expect_has "the Storage Box's Borg" "remote=borg-1.2|" "$log"

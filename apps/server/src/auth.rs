@@ -18,6 +18,7 @@ use yapp_protocol::http::{SessionDto, UserDto};
 
 use crate::error::AppError;
 use crate::profiles::user_dto;
+use crate::two_factor::{self, SignInCode};
 
 /// Prefix of every session token, so leaked tokens are recognizable by scanners.
 pub const TOKEN_PREFIX: &str = "yapp_s_";
@@ -89,8 +90,6 @@ pub(crate) fn random_token(prefix: &str) -> anyhow::Result<String> {
     ))
 }
 
-/// Verify credentials and create a session. Unknown users and wrong passwords produce
-/// the same error and comparable timing.
 /// What a new session records about where it came from.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SessionMeta<'a> {
@@ -101,10 +100,15 @@ pub struct SessionMeta<'a> {
     pub client: Option<&'a str>,
 }
 
+/// Verify credentials and create a session. Unknown users and wrong passwords produce
+/// the same error and comparable timing. Only after a right password is an account with
+/// two-step sign-in asked for its code ([`two_factor::check_sign_in`]), so someone without
+/// the password learns nothing of it.
 pub async fn login(
     pool: &PgPool,
     username: &Username,
     password: &str,
+    code: SignInCode<'_>,
     meta: SessionMeta<'_>,
 ) -> Result<(String, SessionRow, UserDto), AppError> {
     let row: Option<(Uuid, String, String, String, Option<Uuid>)> = sqlx::query_as(
@@ -130,7 +134,8 @@ pub async fn login(
     };
 
     let user = user_dto(id, uname, display_name, avatar, false);
-    let session = create_session_if_password_unchanged(pool, user.id, meta, &verified_hash).await?;
+    let session =
+        create_session_if_password_unchanged(pool, user.id, meta, &verified_hash, code).await?;
     Ok((session.0, session.1, user))
 }
 
@@ -148,14 +153,17 @@ pub async fn create_session(
 }
 
 /// Create a login's session only if the user's password hash is still the one the login
-/// verified. The share lock orders this against [`change_password`]'s update lock: a
-/// change that commits first makes the hash differ (no session); a login that locks first
-/// makes the change wait, and then the change revokes this session with the others.
+/// verified, and the two-step code is right if the account uses it. The share lock orders
+/// this against [`change_password`]'s update lock: a change that commits first makes the
+/// hash differ (no session); a login that locks first makes the change wait, and then the
+/// change revokes this session with the others. The code's step is used up in the same
+/// transaction that makes the session.
 pub async fn create_session_if_password_unchanged(
     pool: &PgPool,
     user: UserId,
     meta: SessionMeta<'_>,
     verified_hash: &str,
+    code: SignInCode<'_>,
 ) -> Result<(String, SessionRow), AppError> {
     let mut tx = pool.begin().await?;
     let current: Option<(String,)> =
@@ -166,6 +174,7 @@ pub async fn create_session_if_password_unchanged(
     if current.is_none_or(|(hash,)| hash != verified_hash) {
         return Err(AppError::Unauthorized);
     }
+    two_factor::check_sign_in(&mut tx, user, code).await?;
     let session = insert_session(&mut *tx, user, meta).await?;
     tx.commit().await?;
     Ok(session)
@@ -483,6 +492,14 @@ impl LoginBackoff {
     /// The attempt failed at `now`: the next delay runs from here (verification takes time).
     pub fn failed(&self, subject: LoginSubject<'_>, now: Instant) {
         self.with(subject, now, |a| a.touch(now));
+    }
+
+    /// The attempt turned out not to be a guess (the password was right and the account
+    /// asked for its two-step code): it no longer counts. Its time stays the last
+    /// attempt's, and nothing more is taken back, so a sign-in can't clear the delay
+    /// that wrong codes built up.
+    pub fn take_back(&self, subject: LoginSubject<'_>, now: Instant) {
+        self.with(subject, now, |a| a.count = a.count.saturating_sub(1));
     }
 
     pub fn succeeded(&self, subject: LoginSubject<'_>) {

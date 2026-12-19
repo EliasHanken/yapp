@@ -164,6 +164,12 @@ database. The team's data must go in **before** that, while the database is stil
    sudo rm -rf /tmp/team-backup
    ```
 
+   `backup.sh` leaves out the two-step sign-in key (`two-factor.key` in the old data
+   directory). If anyone there turned two-step sign-in on, copy that file over too and
+   put it where this server reads it, before the first deploy:
+   `sudo install -o yapp -g yapp -m 600 /tmp/two-factor.key /var/lib/yapp/two-factor.key`
+   (then delete `/tmp/two-factor.key`).
+
    `restore.sh` refuses a database that already has tables, which is why this comes
    first. If the server was started by mistake, drop and recreate the database
    (`sudo -u postgres dropdb yapp && sudo -u postgres createdb --owner yapp yapp`),
@@ -182,6 +188,15 @@ database. The team's data must go in **before** that, while the database is stil
 4. From outside: `curl -sI https://chat.example.org/healthz` answers `200` with
    `strict-transport-security`, and `curl -sI http://chat.example.org/` redirects. Sign
    in from YAPP.
+5. **[Founder] The two-step sign-in key**, once. The server made
+   `/var/lib/yapp/two-factor.key` (0600, `yapp`'s) at its first start, if step 1 didn't
+   bring one. It opens the two-step secrets in the database, so it's kept apart from the
+   backups: Borg never sees it (it's outside the data directory, and `yapp-backup` can't
+   read it). Copy it once into the password manager, next to Borg's key:
+   `ssh ops@yapp-1 'sudo base64 /var/lib/yapp/two-factor.key' | pbcopy`, paste, then
+   clear the clipboard. It never changes. Without it, a restored server can't check
+   anyone's two-step codes: those people get in only with a recovery code, or by
+   `yapp-server admin two-factor-off` once you're sure it's them (threat model T70).
 
 ## 7. Backups (Borg, append-only)
 
@@ -299,6 +314,8 @@ database. The team's data must go in **before** that, while the database is stil
    ```sh
    sudo -u yapp-backup /opt/yapp-setup/deployment/hetzner/box/borg.sh list --last 3
    sudo /opt/yapp-setup/deployment/hetzner/box/restore-backup.sh yapp-YYYY-MM-DDTHHMM
+   # The two-step key from the password manager (6.5), pasted, before the server starts:
+   base64 -d | sudo install -o yapp -g yapp -m 600 /dev/stdin /var/lib/yapp/two-factor.key
    sudo /opt/yapp-setup/deployment/hetzner/box/deploy.sh <the tag yapp-1 runs> <its sha256>
    curl -s http://127.0.0.1:7171/healthz
    sudo -u yapp psql -d yapp -tAc 'SELECT count(*) FROM users; SELECT count(*) FROM messages'

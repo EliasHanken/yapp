@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use yapp_domain::{UserId, Username};
+use yapp_protocol::http::UserDto;
 use yapp_server::auth::{
-    LoginLimiter, MAX_LABEL_CHARS, SessionMeta, authenticate, hash_password, login, revoke,
+    LoginLimiter, MAX_LABEL_CHARS, SessionMeta, SessionRow, authenticate, hash_password, revoke,
     session_label, verify_password,
 };
 use yapp_server::config::check_bind;
@@ -21,6 +22,21 @@ async fn seeded(pool: &PgPool) -> yapp_server::testing::Seeded {
 
 fn name(s: &str) -> Username {
     Username::parse(s).unwrap()
+}
+
+/// Sign in with no two-step code (these accounts don't use it).
+async fn login(
+    pool: &PgPool,
+    username: &Username,
+    password: &str,
+    meta: SessionMeta<'_>,
+) -> Result<(String, SessionRow, UserDto), AppError> {
+    let key = yapp_server::two_factor::Key::random().unwrap();
+    let code = yapp_server::two_factor::SignInCode {
+        key: &key,
+        code: None,
+    };
+    yapp_server::auth::login(pool, username, password, code, meta).await
 }
 
 #[test]
@@ -283,9 +299,19 @@ async fn a_login_verified_against_a_since_changed_password_gets_no_session(pool:
     change_password(&pool, s.alice, keep.id, "correct horse", &new)
         .await
         .unwrap();
-    let late =
-        create_session_if_password_unchanged(&pool, s.alice, SessionMeta::default(), &verified)
-            .await;
+    let key = yapp_server::two_factor::Key::random().unwrap();
+    let code = yapp_server::two_factor::SignInCode {
+        key: &key,
+        code: None,
+    };
+    let late = create_session_if_password_unchanged(
+        &pool,
+        s.alice,
+        SessionMeta::default(),
+        &verified,
+        code,
+    )
+    .await;
     assert!(matches!(late, Err(AppError::Unauthorized)), "{late:?}");
 }
 
