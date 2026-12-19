@@ -132,6 +132,10 @@ if [ ! -f /etc/yapp/yapp.env ]; then
 # (the socket form of the URL is to verify against sqlx's docs).
 DATABASE_URL=postgres:///yapp?host=/var/run/postgresql
 YAPP_DATA_DIR=/var/lib/yapp/data
+# Seals two-step sign-in secrets; made 0600 at first start. Outside the data directory,
+# so backups (run as yapp-backup) never hold it with the database: copy it off once
+# (README.md, step 6).
+YAPP_TWO_FACTOR_KEY_FILE=/var/lib/yapp/two-factor.key
 YAPP_PUBLIC_ORIGIN=https://$YAPP_DOMAIN
 YAPP_MEDIA_URL=wss://$MEDIA_DOMAIN
 YAPP_MEDIA_API_URL=http://127.0.0.1:7880

@@ -228,6 +228,7 @@ pub(crate) async fn login(
         .json(&LoginRequest {
             username: username.to_owned(),
             password: password.to_owned(),
+            code: None,
         })
         .send()
         .await

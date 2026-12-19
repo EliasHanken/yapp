@@ -539,6 +539,8 @@ const EMPTIED: &[(&str, &str)] = &[
     ("member_timeouts", "user_id"),
     ("slow_mode_posts", "user_id"),
     ("account_exports", "user_id"),
+    // Two-step sign-in's sealed secret.
+    ("two_factor", "user_id"),
 ];
 
 #[sqlx::test(migrations = "./migrations")]
@@ -571,6 +573,15 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
             .await
             .unwrap();
     }
+    // Two-step sign-in, on.
+    sqlx::query(
+        "INSERT INTO two_factor (user_id, secret_ct, nonce, enabled_at) \
+         VALUES ($1, '\\x00', decode(repeat('00', 24), 'hex'), now())",
+    )
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
     // And an export waiting to be downloaded.
     sqlx::query(
         "INSERT INTO account_exports (id, user_id, state, size, ready_at, expires_at) \

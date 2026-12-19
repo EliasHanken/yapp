@@ -130,6 +130,9 @@ pub struct Config {
     pub exports: crate::account::export::ExportConfig,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
+    /// Seals two-step sign-in secrets (`--two-factor-key-file`). `serve` reads it from its
+    /// file; the default, for tests, is random for each process.
+    pub two_factor_key: crate::two_factor::Key,
 }
 
 impl Default for Config {
@@ -177,8 +180,15 @@ impl Default for Config {
             account_every: crate::account::deletion::EVERY,
             exports: Default::default(),
             call_join_pause: None,
+            two_factor_key: random_two_factor_key(),
         }
     }
+}
+
+fn random_two_factor_key() -> crate::two_factor::Key {
+    // Only when the OS has no random numbers, where nothing else would work either.
+    #[allow(clippy::expect_used)]
+    crate::two_factor::Key::random().expect("os rng")
 }
 
 /// Shared state for handlers.
@@ -450,6 +460,22 @@ pub fn router(state: AppState) -> Router {
             get(crate::account::export::http::download),
         )
         .route("/v1/account/recovery-codes", post(http::new_recovery_codes))
+        .route(
+            "/v1/account/two-factor",
+            get(crate::two_factor::http::status),
+        )
+        .route(
+            "/v1/account/two-factor/setup",
+            post(crate::two_factor::http::setup),
+        )
+        .route(
+            "/v1/account/two-factor/enable",
+            post(crate::two_factor::http::enable),
+        )
+        .route(
+            "/v1/account/two-factor/disable",
+            post(crate::two_factor::http::disable),
+        )
         .route(
             "/v1/account/recovery-codes/confirm",
             post(http::confirm_recovery_codes),
