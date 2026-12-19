@@ -2123,6 +2123,24 @@ fn report_types() {
         },
     );
     check("rate_limit_reports", &RateLimitKind::Reports);
+    check("rate_limit_crash_reports", &RateLimitKind::CrashReports);
+    check(
+        "crash_report_request",
+        &yapp_protocol::crash::CrashReportRequest {
+            app_version: "0.0.3".into(),
+            os: "macos 15.2".into(),
+            arch: "aarch64".into(),
+            kind: yapp_protocol::crash::CrashKind::Panic,
+            fingerprint: "8f3c1e0a9b2d4c17".into(),
+            summary: "called `Option::unwrap()` on a `None` value".into(),
+            location: Some("apps/desktop-gpui/src/message_list.rs:412:31".into()),
+            thread: Some("main".into()),
+            frames: vec![
+                "yapp_gpui::message_list::MessageList::scroll_to".into(),
+                "yapp_gpui::shell::Shell::select_channel".into(),
+            ],
+        },
+    );
     check("role_moderator", &Role::Moderator);
     check("audit_action_report_resolved", &AuditAction::ReportResolved);
     check(

@@ -9912,6 +9912,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-crash"
+version = "0.0.1"
+
+[[package]]
 name = "yapp-demo-bot"
 version = "0.1.0"
 dependencies = [
@@ -10111,6 +10115,7 @@ dependencies = [
  "uuid",
  "yapp-app-manifest",
  "yapp-bot",
+ "yapp-crash",
  "yapp-domain",
  "yapp-protocol",
  "yapp-server",

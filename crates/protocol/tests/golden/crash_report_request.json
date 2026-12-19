@@ -1,0 +1,14 @@
+{
+  "app_version": "0.0.3",
+  "arch": "aarch64",
+  "fingerprint": "8f3c1e0a9b2d4c17",
+  "frames": [
+    "yapp_gpui::message_list::MessageList::scroll_to",
+    "yapp_gpui::shell::Shell::select_channel"
+  ],
+  "kind": "panic",
+  "location": "apps/desktop-gpui/src/message_list.rs:412:31",
+  "os": "macos 15.2",
+  "summary": "called `Option::unwrap()` on a `None` value",
+  "thread": "main"
+}

@@ -16,6 +16,7 @@ pub mod channel_settings;
 pub mod chat;
 pub mod client_addr;
 pub mod config;
+pub mod crash_reports;
 pub mod custom_emoji;
 pub mod db;
 pub mod direct;

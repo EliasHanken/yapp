@@ -102,6 +102,13 @@ pub struct Config {
     pub forum_posts_per_user: (usize, Duration),
     /// Reports a user may make: each lands in moderators' queues.
     pub reports_per_user: (usize, Duration),
+    /// Crash reports an account may send (beta slice 8), and the whole server takes in
+    /// a day, whoever sends them: a bound on the disk they fill.
+    pub crash_reports_per_user: (usize, Duration),
+    /// Crash reports kept from one account in a day: a small share of the server's, so
+    /// a few accounts can't spend it all.
+    pub crash_reports_per_user_per_day: usize,
+    pub crash_reports_per_day: usize,
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
     /// Reverse proxies whose `X-Forwarded-For` names the client (`--trusted-proxy`).
@@ -156,6 +163,9 @@ impl Default for Config {
             voice_changes_per_user: (20, Duration::from_secs(10)),
             forum_posts_per_user: (10, Duration::from_secs(60 * 60)),
             reports_per_user: (10, Duration::from_secs(60 * 60)),
+            crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
+            crash_reports_per_user_per_day: 20,
+            crash_reports_per_day: 500,
             ring_timeout: crate::calls::RING_TIMEOUT,
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
@@ -188,6 +198,12 @@ pub struct AppState {
     pub voice_limiter: Arc<LoginLimiter>,
     pub forum_post_limiter: Arc<LoginLimiter>,
     pub report_limiter: Arc<LoginLimiter>,
+    pub crash_report_limiter: Arc<LoginLimiter>,
+    /// Crash reports kept from each account, and from every account together, over a
+    /// rolling day; and which crashes each account sent today.
+    pub crash_report_daily: Arc<LoginLimiter>,
+    pub crash_report_ceiling: Arc<LoginLimiter>,
+    pub crash_reports_seen: Arc<crate::crash_reports::Seen>,
     /// The bot API's per-installation limits.
     pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
     /// Rung after a change queues events for bots, so webhooks go out at once.
@@ -275,6 +291,19 @@ impl AppState {
                 config.reports_per_user.0,
                 config.reports_per_user.1,
             )),
+            crash_report_limiter: Arc::new(LoginLimiter::new(
+                config.crash_reports_per_user.0,
+                config.crash_reports_per_user.1,
+            )),
+            crash_report_daily: Arc::new(LoginLimiter::new(
+                config.crash_reports_per_user_per_day,
+                Duration::from_secs(24 * 60 * 60),
+            )),
+            crash_report_ceiling: Arc::new(LoginLimiter::new(
+                config.crash_reports_per_day,
+                Duration::from_secs(24 * 60 * 60),
+            )),
+            crash_reports_seen: Arc::default(),
             bot_limiter: Arc::default(),
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
@@ -381,6 +410,7 @@ impl AppState {
             RateLimitKind::Voice => &self.voice_limiter,
             RateLimitKind::ForumPosts => &self.forum_post_limiter,
             RateLimitKind::Reports => &self.report_limiter,
+            RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
         (
@@ -517,6 +547,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/held/{id}",
             axum::routing::delete(crate::word_filter::http::delete),
+        )
+        .route(
+            "/v1/crash-reports",
+            post(crate::crash_reports::file_crash_report),
         )
         .route(
             "/v1/reports/{id}/resolve",
@@ -817,6 +851,7 @@ async fn spawn_inner(
     crate::attachments::spawn_sweeper(state.clone());
     crate::reports::spawn_sweeper(state.clone());
     crate::peace::spawn_sweeper(state.clone());
+    crate::crash_reports::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::scheduled::spawn_sender(state.clone());

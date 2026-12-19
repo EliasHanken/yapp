@@ -1227,6 +1227,8 @@ pub enum RateLimitKind {
     Reports,
     /// A channel's slow mode (beta slice 5b): wait `Retry-After` before posting there.
     SlowMode,
+    /// Sending crash reports (beta slice 8): per account, and for the whole server.
+    CrashReports,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,
