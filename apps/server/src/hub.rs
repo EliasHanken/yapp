@@ -23,10 +23,10 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::Utf8Bytes;
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{ChannelId, Presence, SessionId, Status, UserId};
-use time::OffsetDateTime;
 use yapp_protocol::gateway::{PresenceEntry, ServerFrame};
 use yapp_protocol::profile::StatusTextDto;
 
@@ -556,8 +556,14 @@ impl Hub {
         let (stats, dead) = {
             let inner = self.read();
             let conns = || inner.by_user.get(&user).into_iter().flatten();
-            let with = deliver(conns().filter(|(_, c)| c.presence && c.profile_extras), &full);
-            let without = deliver(conns().filter(|(_, c)| c.presence && !c.profile_extras), &bare);
+            let with = deliver(
+                conns().filter(|(_, c)| c.presence && c.profile_extras),
+                &full,
+            );
+            let without = deliver(
+                conns().filter(|(_, c)| c.presence && !c.profile_extras),
+                &bare,
+            );
             merge(with, without)
         };
         self.finish(stats, dead)

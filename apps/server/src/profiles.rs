@@ -274,7 +274,11 @@ pub async fn download_image(
 }
 
 /// `user`'s profile as `viewer` sees it (they may: checked before).
-async fn load(conn: &mut PgConnection, user: UserId, viewer: Viewer) -> Result<ProfileDto, AppError> {
+async fn load(
+    conn: &mut PgConnection,
+    user: UserId,
+    viewer: Viewer,
+) -> Result<ProfileDto, AppError> {
     let (id, username, display_name, avatar, bio, banner, bot): (
         Uuid,
         String,
@@ -298,7 +302,11 @@ async fn load(conn: &mut PgConnection, user: UserId, viewer: Viewer) -> Result<P
     };
     if viewer.extras {
         let stored = crate::profile_extras::Stored::read(conn, user).await?;
-        stored.fill(&mut profile, viewer.user == user, time::OffsetDateTime::now_utc());
+        stored.fill(
+            &mut profile,
+            viewer.user == user,
+            time::OffsetDateTime::now_utc(),
+        );
     }
     Ok(profile)
 }

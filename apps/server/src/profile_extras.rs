@@ -56,7 +56,9 @@ impl Change {
     pub(crate) fn parse(req: &UpdateProfileRequest, now: OffsetDateTime) -> Result<Self, AppError> {
         let invalid = |why: &str| AppError::InvalidRequest(why.to_owned());
         let end = match req.status_clear_at {
-            Some(Some(at)) if at <= now => return Err(invalid("a status's end must be in the future")),
+            Some(Some(at)) if at <= now => {
+                return Err(invalid("a status's end must be in the future"));
+            }
             end => end,
         };
         let status = match (&req.status_text, end) {
@@ -192,9 +194,7 @@ async fn store_status(
         .bind(now)
         .fetch_optional(&mut *conn)
         .await?
-        .ok_or_else(|| {
-            AppError::InvalidRequest("there's no status to set an end for".into())
-        })?,
+        .ok_or_else(|| AppError::InvalidRequest("there's no status to set an end for".into()))?,
     };
     crate::presence::chosen_from(row)
 }
@@ -249,18 +249,19 @@ impl Stored {
 
 /// Clear sentences that ended by `now`, and tell those who see them. Returns how many.
 pub async fn sweep(state: &AppState, now: OffsetDateTime) -> Result<u64, AppError> {
-    let rows: Vec<(Uuid, String, Option<String>, Option<OffsetDateTime>, i64)> = sqlx::query_as(
+    // Each row's sentence is gone now: what's left to say is its status and counter.
+    let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
         "UPDATE users SET status_text = NULL, status_clear_at = NULL, \
          presence_rev = presence_rev + 1 WHERE status_clear_at <= $1 \
-         RETURNING id, presence, status_text, status_clear_at, presence_rev",
+         RETURNING id, presence, presence_rev",
     )
     .bind(now)
     .fetch_all(&state.pool)
     .await?;
     let swept = rows.len() as u64;
     let mut conn = state.pool.acquire().await?;
-    for (id, presence, text, clear_at, rev) in rows {
-        let (chosen, rev) = crate::presence::chosen_from((presence, text, clear_at, rev))?;
+    for (id, presence, rev) in rows {
+        let (chosen, rev) = crate::presence::chosen_from((presence, None, None, rev))?;
         crate::presence::changed(state, &mut conn, UserId::from_uuid(id), chosen, rev).await?;
     }
     Ok(swept)

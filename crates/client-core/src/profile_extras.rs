@@ -1,0 +1,277 @@
+//! A profile's extras from the client (`profile_extras.v1`): your status sentence,
+//! local time and colour, and others'.
+//!
+//! Someone's sentence comes with their presence, live ([`ClientHandle::status_text_of`]);
+//! their local time, here since and colour come with their profile
+//! ([`ClientHandle::profile`]: `utc_offset_minutes`, `here_since`, `colour`). Sharing your
+//! local time sends this device's offset from UTC, and again whenever it changes (summer
+//! time, travel), checked once a minute while connected.
+
+use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use time::{OffsetDateTime, UtcOffset};
+use yapp_domain::{ProfileColour, StatusText, UserId, UtcOffsetMinutes};
+use yapp_protocol::http::{ProfileDto, UpdateProfileRequest};
+use yapp_protocol::profile::StatusTextDto;
+
+use crate::client::{ClientEvent, ClientHandle, ConnectionState};
+use crate::engine::Shared;
+use crate::error::{ClientError, Result};
+
+/// How often this device's UTC offset is compared with the one sent.
+const LOCAL_TIME_CHECK: Duration = Duration::from_secs(60);
+
+/// What this device knows of your own extras.
+#[derive(Default)]
+pub(crate) struct Mine {
+    inner: Mutex<MineState>,
+}
+
+#[derive(Default)]
+struct MineState {
+    /// You share your local time, with this offset, as the server last said.
+    shared_offset: Option<UtcOffsetMinutes>,
+    /// An offset tests pretend this device has.
+    pretend: Option<UtcOffsetMinutes>,
+}
+
+impl Mine {
+    fn lock(&self) -> std::sync::MutexGuard<'_, MineState> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn shared_offset(&self) -> Option<UtcOffsetMinutes> {
+        self.lock().shared_offset
+    }
+
+    /// This device's offset from UTC now.
+    fn device_offset(&self) -> UtcOffsetMinutes {
+        self.lock().pretend.unwrap_or_else(device_utc_offset)
+    }
+
+    /// Forget what the server said (it doesn't have the feature).
+    fn forget(&self) {
+        self.lock().shared_offset = None;
+    }
+}
+
+/// This device's offset from UTC now, from the OS's time zone, to the nearest valid one.
+pub fn device_utc_offset() -> UtcOffsetMinutes {
+    UtcOffsetMinutes::nearest(jiff::Zoned::now().offset().seconds() / 60)
+}
+
+/// What a clock `utc_offset_minutes` from UTC shows at `now`: someone's local time from
+/// the offset on their profile (format its hour and minute).
+pub fn local_time_for(utc_offset_minutes: i16, now: OffsetDateTime) -> OffsetDateTime {
+    let offset =
+        UtcOffset::from_whole_seconds(i32::from(utc_offset_minutes) * 60).unwrap_or(UtcOffset::UTC);
+    now.to_offset(offset)
+}
+
+impl ClientHandle {
+    /// Whether the server has status sentences, local time, here since and colours
+    /// (`profile_extras.v1`), as of the last connection: offer them only then.
+    pub fn server_has_profile_extras(&self) -> bool {
+        self.shared.server_profile_extras.load(Ordering::Relaxed)
+    }
+
+    /// `user`'s status sentence (yours too), while it shows: they show as connected and
+    /// not invisible, and its end hasn't passed. Changes arrive as
+    /// [`ClientEvent::PresenceChanged`]; an end passing doesn't send one, so a view
+    /// showing a sentence with `clear_at` asks again then.
+    pub fn status_text_of(&self, user: UserId) -> Option<StatusTextDto> {
+        let now = OffsetDateTime::now_utc();
+        if user == self.shared.user.id {
+            return self.shared.presence.my_sentence(now);
+        }
+        self.shared.presence.sentence(user, now)
+    }
+
+    /// Show `text` beside your name until `clear_at` (or until you change it). Checked
+    /// here first. Needs a connection to a server with the feature.
+    pub async fn set_status_text(
+        &self,
+        text: &str,
+        clear_at: Option<OffsetDateTime>,
+    ) -> Result<ProfileDto> {
+        let text =
+            StatusText::parse(text).map_err(|e| ClientError::InvalidProfile(e.to_string()))?;
+        if clear_at.is_some_and(|at| at <= OffsetDateTime::now_utc()) {
+            return Err(ClientError::InvalidProfile(
+                "a status's end must be in the future".into(),
+            ));
+        }
+        self.update_extras(UpdateProfileRequest {
+            status_text: Some(Some(text.as_str().to_owned())),
+            status_clear_at: Some(clear_at),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Stop showing a status sentence.
+    pub async fn clear_status_text(&self) -> Result<ProfileDto> {
+        self.update_extras(UpdateProfileRequest {
+            status_text: Some(None),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Whether you share your local time, as the server last said.
+    pub fn local_time_on(&self) -> bool {
+        self.shared.extras.shared_offset().is_some()
+    }
+
+    /// Share your local time (this device's offset from UTC, kept up to date while
+    /// connected) with the people who see your profile, or stop and have the server
+    /// forget it.
+    pub async fn set_local_time(&self, on: bool) -> Result<ProfileDto> {
+        let offset = on.then(|| self.shared.extras.device_offset().minutes());
+        self.update_extras(UpdateProfileRequest {
+            local_time: Some(on),
+            utc_offset_minutes: offset,
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Choose your colour, or `None` for the one the app picks from your id.
+    pub async fn set_colour(&self, colour: Option<ProfileColour>) -> Result<ProfileDto> {
+        if colour == Some(ProfileColour::Unknown) {
+            return Err(ClientError::InvalidProfile(
+                "that colour isn't one of the eight".into(),
+            ));
+        }
+        self.update_extras(UpdateProfileRequest {
+            colour: Some(colour),
+            ..Default::default()
+        })
+        .await
+    }
+
+    async fn update_extras(&self, req: UpdateProfileRequest) -> Result<ProfileDto> {
+        if !self.server_has_profile_extras() {
+            return Err(ClientError::ServerOutdated);
+        }
+        let profile = self.shared.api.update_profile(&req).await?;
+        remember_mine(&self.shared, &profile);
+        Ok(profile)
+    }
+
+    /// Pretend this device's clock is `minutes` from UTC (`None`: the real one again),
+    /// as travelling or summer time would.
+    #[cfg(feature = "testing")]
+    pub fn pretend_utc_offset(&self, minutes: Option<i16>) {
+        self.shared.extras.lock().pretend = minutes.and_then(|m| UtcOffsetMinutes::new(m).ok());
+    }
+
+    /// What the minute's check does: send this device's offset if it moved while local
+    /// time is shared.
+    #[cfg(feature = "testing")]
+    pub async fn check_local_time_now(&self) {
+        check_local_time(&self.shared).await;
+    }
+}
+
+/// Your own profile as the server answered: your sentence, and whether (and with what
+/// offset) you share your local time.
+fn remember_mine(sh: &Shared, profile: &ProfileDto) {
+    sh.extras.lock().shared_offset = profile
+        .utc_offset_minutes
+        .and_then(|m| UtcOffsetMinutes::new(m).ok());
+    if sh.presence.set_my_sentence(profile.status_text.clone()) {
+        let _ = sh.events.send(ClientEvent::PresenceChanged);
+    }
+    let _ = sh.events.send(ClientEvent::UserChanged {
+        user_id: profile.user.id,
+    });
+}
+
+/// Connected (`ready`): learn your own extras, and send this device's offset if it moved
+/// while away. A sentence changed on another device while this fetch is on its way
+/// arrives as `presence.set` and may be overwritten by the older answer until the next
+/// change; rare, and only on your own screen.
+pub(crate) fn connected(sh: &std::sync::Arc<Shared>, has_feature: bool) {
+    sh.server_profile_extras
+        .store(has_feature, Ordering::Relaxed);
+    if !has_feature {
+        sh.extras.forget();
+        if sh.presence.set_my_sentence(None) {
+            let _ = sh.events.send(ClientEvent::PresenceChanged);
+        }
+        return;
+    }
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        match sh.api.profile(sh.user.id).await {
+            Ok(profile) => {
+                remember_mine(&sh, &profile);
+                check_local_time(&sh).await;
+            }
+            Err(e) => tracing::debug!(error = %e, "fetching your profile after connecting failed"),
+        }
+    });
+}
+
+/// Send this device's offset if it differs from the one shared.
+async fn check_local_time(sh: &Shared) {
+    let Some(shared) = sh.extras.shared_offset() else {
+        return;
+    };
+    let now = sh.extras.device_offset();
+    if now == shared
+        || *sh.state.borrow() != ConnectionState::Online
+        || !sh.server_profile_extras.load(Ordering::Relaxed)
+    {
+        return;
+    }
+    let req = UpdateProfileRequest {
+        utc_offset_minutes: Some(now.minutes()),
+        ..Default::default()
+    };
+    match sh.api.update_profile(&req).await {
+        Ok(profile) => remember_mine(sh, &profile),
+        Err(e) => tracing::debug!(error = %e, "sending a new UTC offset failed"),
+    }
+}
+
+/// Check this device's offset once a minute, until the client shuts down.
+pub(crate) async fn local_time_loop(sh: std::sync::Arc<Shared>) {
+    let mut tick = tokio::time::interval(LOCAL_TIME_CHECK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            () = sh.cancel.cancelled() => return,
+        }
+        check_local_time(&sh).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn local_time_is_the_moment_at_their_offset() {
+        let now = datetime!(2026-12-19 13:32:00 UTC);
+        let theirs = local_time_for(60, now);
+        assert_eq!((theirs.hour(), theirs.minute()), (14, 32));
+        let theirs = local_time_for(-210, now);
+        assert_eq!((theirs.hour(), theirs.minute()), (10, 2));
+        assert_eq!(
+            local_time_for(345, now).unix_timestamp(),
+            now.unix_timestamp()
+        );
+    }
+
+    #[test]
+    fn this_devices_offset_is_a_valid_one() {
+        let offset = device_utc_offset();
+        assert!(UtcOffsetMinutes::new(offset.minutes()).is_ok());
+    }
+}

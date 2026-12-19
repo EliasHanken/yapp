@@ -640,6 +640,7 @@ impl ClientHandle {
             tokio::spawn(engine::outbox_loop(shared.clone())),
             tokio::spawn(engine::hole_filler(shared.clone())),
             tokio::spawn(reads::read_sync_loop(shared.clone())),
+            tokio::spawn(crate::profile_extras::local_time_loop(shared.clone())),
         ];
         shared.recovery_codes_unsaved.store(
             saved.recovery_codes_unsaved,
@@ -712,6 +713,8 @@ impl ClientHandle {
             server_reminders: Default::default(),
             server_forums: Default::default(),
             server_crash_reports: Default::default(),
+            server_profile_extras: Default::default(),
+            extras: Default::default(),
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
             follow_fetch: Default::default(),

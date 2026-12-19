@@ -1118,15 +1118,13 @@ fn a_profile_request_tells_null_from_missing() {
     assert_eq!(req.status_text, Some(None), "null clears");
     assert_eq!(req.colour, Some(None));
     assert_eq!(req.status_clear_at, None, "missing keeps");
-    let req: UpdateProfileRequest =
-        serde_json::from_str(r#"{"status_clear_at": null}"#).unwrap();
+    let req: UpdateProfileRequest = serde_json::from_str(r#"{"status_clear_at": null}"#).unwrap();
     assert_eq!(req.status_clear_at, Some(None));
-    let back: serde_json::Value =
-        serde_json::to_value(UpdateProfileRequest {
-            status_text: Some(None),
-            ..Default::default()
-        })
-        .unwrap();
+    let back: serde_json::Value = serde_json::to_value(UpdateProfileRequest {
+        status_text: Some(None),
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(back, serde_json::json!({"status_text": null}));
 }
 

@@ -157,7 +157,10 @@ mod tests {
             StatusText::parse(&"a".repeat(81)),
             Err(StatusTextError::TooLong)
         );
-        assert!(StatusText::parse(&"é".repeat(80)).is_ok(), "characters, not bytes");
+        assert!(
+            StatusText::parse(&"é".repeat(80)).is_ok(),
+            "characters, not bytes"
+        );
         assert_eq!(
             StatusText::parse("two\nlines"),
             Err(StatusTextError::Control)

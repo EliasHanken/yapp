@@ -35,6 +35,7 @@ pub mod paths;
 mod peace;
 pub mod polls;
 mod presence;
+pub mod profile_extras;
 mod profiles;
 mod reads;
 mod recovery_codes;

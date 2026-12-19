@@ -206,14 +206,8 @@ async fn extras_that_dont_fit_are_refused_with_a_reason(pool: PgPool) {
             json!({ "status_text": "late", "status_clear_at": rfc3339(soon(-60)) }),
             "future",
         ),
-        (
-            json!({ "status_clear_at": rfc3339(soon(60)) }),
-            "no status",
-        ),
-        (
-            json!({ "local_time": true }),
-            "utc_offset_minutes",
-        ),
+        (json!({ "status_clear_at": rfc3339(soon(60)) }), "no status"),
+        (json!({ "local_time": true }), "utc_offset_minutes"),
         (
             json!({ "local_time": true, "utc_offset_minutes": 61 }),
             "quarter hours",
@@ -238,7 +232,11 @@ async fn extras_that_dont_fit_are_refused_with_a_reason(pool: PgPool) {
         );
     }
     let r = c.patch_profile(&alice, json!({ "colour": "mint" })).await;
-    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "a colour it doesn't know");
+    assert_eq!(
+        r.status(),
+        StatusCode::BAD_REQUEST,
+        "a colour it doesn't know"
+    );
     let mine = c.profile_of(&alice, c.s.alice).await;
     assert_eq!(
         (mine.status_text, mine.utc_offset_minutes, mine.colour),
@@ -326,7 +324,11 @@ async fn showing_as_invisible_hides_your_status_from_others(pool: PgPool) {
     );
     c.change(&alice, json!({ "status_text": "Still here" }))
         .await;
-    quiet(&mut watcher, "an invisible person's new sentence isn't shown").await;
+    quiet(
+        &mut watcher,
+        "an invisible person's new sentence isn't shown",
+    )
+    .await;
 
     c.set_presence(&alice, "do_not_disturb").await;
     let entry = update_about(&mut watcher, c.s.alice).await;
@@ -338,9 +340,16 @@ async fn showing_as_invisible_hides_your_status_from_others(pool: PgPool) {
 async fn local_time_is_shared_only_while_on(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
-    assert_eq!(c.profile_of(&bob, c.s.alice).await.utc_offset_minutes, None, "off by default");
-    c.change(&alice, json!({ "local_time": true, "utc_offset_minutes": -210 }))
-        .await;
+    assert_eq!(
+        c.profile_of(&bob, c.s.alice).await.utc_offset_minutes,
+        None,
+        "off by default"
+    );
+    c.change(
+        &alice,
+        json!({ "local_time": true, "utc_offset_minutes": -210 }),
+    )
+    .await;
     assert_eq!(
         c.profile_of(&bob, c.s.alice).await.utc_offset_minutes,
         Some(-210)
@@ -401,7 +410,10 @@ async fn an_app_without_the_feature_gets_none_of_it(pool: PgPool) {
         .await
         .unwrap();
     let raw: Value = r.json().await.unwrap();
-    assert!(raw.get("status_text").is_none(), "nor in answers to changes: {raw}");
+    assert!(
+        raw.get("status_text").is_none(),
+        "nor in answers to changes: {raw}"
+    );
 
     let mut old = c.gateway_with(&bob, WITHOUT_EXTRAS).await;
     snapshot(&mut old).await;
@@ -439,7 +451,11 @@ async fn presence_carries_your_status_live_to_colleagues_and_your_devices(pool: 
         clear_at: Some(until),
     };
     let entry = update_about(&mut watcher, c.s.alice).await;
-    assert_eq!(entry.status_text.as_ref(), Some(&sentence), "without a refetch");
+    assert_eq!(
+        entry.status_text.as_ref(),
+        Some(&sentence),
+        "without a refetch"
+    );
     let told = next_matching(&mut other_device, "presence.set", |f| match f {
         ServerFrame::PresenceSet { status_text, .. } => Some(status_text),
         _ => None,
@@ -450,7 +466,11 @@ async fn presence_carries_your_status_live_to_colleagues_and_your_devices(pool: 
     let mut late = c.gateway_with(&bob, WITH_EXTRAS).await;
     let statuses = snapshot(&mut late).await;
     let seen = statuses.iter().find(|e| e.user_id == c.s.alice).unwrap();
-    assert_eq!(seen.status_text.as_ref(), Some(&sentence), "and in snapshots");
+    assert_eq!(
+        seen.status_text.as_ref(),
+        Some(&sentence),
+        "and in snapshots"
+    );
 
     c.change(&alice, json!({ "colour": "blue" })).await;
     quiet(&mut watcher, "a colour isn't presence").await;

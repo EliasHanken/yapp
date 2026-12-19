@@ -52,9 +52,9 @@ pub(crate) mod nullable {
         T: Deserialize<'de> + Known,
     {
         match Option::<T>::deserialize(d)? {
-            Some(v) if !v.is_known() => Err(serde::de::Error::custom(
-                "a value this server doesn't know",
-            )),
+            Some(v) if !v.is_known() => {
+                Err(serde::de::Error::custom("a value this server doesn't know"))
+            }
             v => Ok(Some(v)),
         }
     }

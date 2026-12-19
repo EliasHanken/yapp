@@ -41,6 +41,9 @@ tracing = "0.1"
 url = "2"
 uuid = "1"
 keyring-core = "1.1.0"
+# This device's offset from UTC, for sharing your local time (profile_extras.v1): the
+# OS's time zone, read safely on every platform (already in the tree for the desktop app).
+jiff = "0.2"
 
 [features]
 # Test-only hooks (e.g. sending a body that skips client-side validation).
