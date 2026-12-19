@@ -900,6 +900,7 @@ async fn spawn_inner(
     crate::reports::spawn_sweeper(state.clone());
     crate::peace::spawn_sweeper(state.clone());
     crate::crash_reports::spawn_sweeper(state.clone());
+    crate::profile_extras::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::scheduled::spawn_sender(state.clone());

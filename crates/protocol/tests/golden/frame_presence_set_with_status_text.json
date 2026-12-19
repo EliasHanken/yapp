@@ -1,0 +1,9 @@
+{
+  "d": {
+    "presence": "online",
+    "status_text": {
+      "text": "Back Monday"
+    }
+  },
+  "t": "presence.set"
+}

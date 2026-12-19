@@ -236,6 +236,20 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
     let c = Ctx::with_config(pool, quick()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let said = c.say(&bob, "see you all").await;
+    let r = c
+        .http
+        .patch(c.url("/v1/account/profile"))
+        .bearer_auth(&bob)
+        .json(&json!({
+            "status_text": "Leaving",
+            "local_time": true,
+            "utc_offset_minutes": 60,
+            "colour": "amber",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(3, || c.deleted(c.s.bob)).await;
@@ -263,6 +277,12 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         (
             "bio",
             "SELECT count(*) FROM users WHERE id = $1 AND bio <> ''",
+        ),
+        (
+            "profile extras",
+            "SELECT count(*) FROM users WHERE id = $1 AND (status_text IS NOT NULL \
+             OR status_clear_at IS NOT NULL OR local_time OR utc_offset_minutes IS NOT NULL \
+             OR colour IS NOT NULL)",
         ),
     ] {
         assert_eq!(c.count(sql, c.s.bob).await, 0, "{what}");

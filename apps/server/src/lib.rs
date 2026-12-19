@@ -41,6 +41,7 @@ pub mod pins;
 pub mod polls;
 pub mod ports;
 pub mod presence;
+pub mod profile_extras;
 pub mod profiles;
 pub mod reactions;
 pub mod reading;

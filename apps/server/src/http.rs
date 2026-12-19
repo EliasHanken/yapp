@@ -1245,15 +1245,23 @@ pub async fn download_attachment(
     attachments::download(&state, session.user.id, id).await
 }
 
+/// Whom a profile answer is for.
+fn profile_viewer(session: &AuthedSession, features: ClientFeatures) -> profiles::Viewer {
+    profiles::Viewer {
+        user: session.user.id,
+        extras: features.profile_extras,
+    }
+}
+
 pub async fn user_profile(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(user): Path<String>,
 ) -> Result<Json<ProfileDto>, AppError> {
     let user = parse_id::<UserId>(&user)?;
-    Ok(Json(
-        profiles::profile(&state.pool, session.user.id, user).await?,
-    ))
+    let viewer = profile_viewer(&session, features);
+    Ok(Json(profiles::profile(&state.pool, viewer, user).await?))
 }
 
 pub async fn set_presence(
@@ -1281,55 +1289,67 @@ pub async fn set_activity(
 pub async fn update_profile(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     body: Result<Json<UpdateProfileRequest>, JsonRejection>,
 ) -> Result<Json<ProfileDto>, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    Ok(Json(profiles::update(&state, session.user.id, req).await?))
+    // A new sentence goes to everyone who sees you, as a change of status does.
+    if req.status_text.is_some() || req.status_clear_at.is_some() {
+        state.limit(RateLimitKind::Presence, session.user.id)?;
+    }
+    let me = profile_viewer(&session, features);
+    Ok(Json(profiles::update(&state, me, req).await?))
 }
 
 pub async fn set_avatar(
     state: State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     body: Body,
 ) -> Result<Json<ProfileDto>, AppError> {
-    set_profile_image(state, session, ProfileImage::Avatar, body).await
+    set_profile_image(state, session, features, ProfileImage::Avatar, body).await
 }
 
 pub async fn set_banner(
     state: State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     body: Body,
 ) -> Result<Json<ProfileDto>, AppError> {
-    set_profile_image(state, session, ProfileImage::Banner, body).await
+    set_profile_image(state, session, features, ProfileImage::Banner, body).await
 }
 
 async fn set_profile_image(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     which: ProfileImage,
     body: Body,
 ) -> Result<Json<ProfileDto>, AppError> {
     state.limit(RateLimitKind::Uploads, session.user.id)?;
-    Ok(Json(
-        profiles::set_image(&state, session.user.id, which, body).await?,
-    ))
+    let me = profile_viewer(&session, features);
+    Ok(Json(profiles::set_image(&state, me, which, body).await?))
 }
 
 pub async fn remove_avatar(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
 ) -> Result<Json<ProfileDto>, AppError> {
+    let me = profile_viewer(&session, features);
     Ok(Json(
-        profiles::remove_image(&state, session.user.id, ProfileImage::Avatar).await?,
+        profiles::remove_image(&state, me, ProfileImage::Avatar).await?,
     ))
 }
 
 pub async fn remove_banner(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
 ) -> Result<Json<ProfileDto>, AppError> {
+    let me = profile_viewer(&session, features);
     Ok(Json(
-        profiles::remove_image(&state, session.user.id, ProfileImage::Banner).await?,
+        profiles::remove_image(&state, me, ProfileImage::Banner).await?,
     ))
 }
 

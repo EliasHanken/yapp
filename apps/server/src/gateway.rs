@@ -131,6 +131,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     let wants_moderation = features.iter().any(|f| f == version::MODERATION);
     let wants_reminders = features.iter().any(|f| f == version::REMINDERS);
     let wants_account = features.iter().any(|f| f == version::ACCOUNT);
+    let wants_profile_extras = features.iter().any(|f| f == version::PROFILE_EXTRAS);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -149,7 +150,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         channels_as_of,
         tx,
         kill: kill.clone(),
-        presence: chosen,
+        chosen,
         presence_rev: chosen_rev,
         wants_presence,
         wants_voice,
@@ -162,6 +163,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         wants_moderation,
         wants_reminders,
         wants_account,
+        wants_profile_extras,
     });
     let result = async {
         // Read the choice again now that a change would reach this connection: one made
@@ -169,7 +171,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
             .await
             .map_err(presence_failed)?;
-        hub.set_presence(user, chosen, chosen_rev);
+        hub.set_presence(user, chosen.clone(), chosen_rev);
         let watchers = presence::watchers_of(&state.pool, user)
             .await
             .map_err(presence_failed)?;
@@ -181,7 +183,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
             features,
             user: session.user.clone(),
             session_expires_at: session.expires_at,
-            presence: chosen,
+            presence: chosen.presence,
             max_attachment_bytes: Some(state.config.max_attachment_bytes),
             public_origin: state.config.public_origin.clone(),
             server_version: Some(crate::version::text()),
@@ -192,7 +194,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         resume(socket, state, &session, &hello, &readable, wants_threads).await?;
         if wants_presence {
             // After resume, so it's fresh; changes since registering are queued behind it.
-            let statuses = hub.statuses(&watchers);
+            let statuses = hub.statuses(&watchers, wants_profile_extras);
             send_frame(
                 socket,
                 &ServerFrame::PresenceSnapshot { statuses },

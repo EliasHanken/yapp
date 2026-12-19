@@ -3,7 +3,9 @@
 //! A profile is visible to its owner and to people who share a workspace or a
 //! conversation with them; anyone else gets 404, as for channels. Pictures and banners
 //! pass the attachment screen and must come out as images. Changing your name or
-//! picture is sent live (`user.updated`) to the people who can see you.
+//! picture is sent live (`user.updated`) to the people who can see you. The extras
+//! (`profile_extras.v1`: status sentence, local time, here since, colour) are in
+//! [`crate::profile_extras`]; a profile carries them only to apps that name the feature.
 
 use std::time::Duration;
 
@@ -68,21 +70,32 @@ pub async fn users_by_id(
         .collect())
 }
 
-/// `user`'s profile as `viewer` sees it, if they may.
-pub async fn profile(pool: &PgPool, viewer: UserId, user: UserId) -> Result<ProfileDto, AppError> {
-    let mut conn = pool.acquire().await?;
-    if !can_see(&mut conn, viewer, user).await? {
-        return Err(AppError::NotFound);
-    }
-    load(&mut conn, user).await
+/// Whom a profile is for: who reads it, and whether their app knows the extras.
+#[derive(Debug, Clone, Copy)]
+pub struct Viewer {
+    pub user: UserId,
+    /// Their app named `profile_extras.v1`.
+    pub extras: bool,
 }
 
-/// Change your display name and/or bio.
+/// `user`'s profile as `viewer` sees it, if they may.
+pub async fn profile(pool: &PgPool, viewer: Viewer, user: UserId) -> Result<ProfileDto, AppError> {
+    let mut conn = pool.acquire().await?;
+    if !can_see(&mut conn, viewer.user, user).await? {
+        return Err(AppError::NotFound);
+    }
+    load(&mut conn, user, viewer).await
+}
+
+/// Change your display name, bio and extras: what's given.
 pub async fn update(
     state: &AppState,
-    user: UserId,
+    me: Viewer,
     req: UpdateProfileRequest,
 ) -> Result<ProfileDto, AppError> {
+    let user = me.user;
+    let now = time::OffsetDateTime::now_utc();
+    let extras = crate::profile_extras::Change::parse(&req, now)?;
     let invalid = |e: String| AppError::InvalidRequest(e);
     let name = req
         .display_name
@@ -96,7 +109,7 @@ pub async fn update(
         .map(Bio::parse)
         .transpose()
         .map_err(|e| invalid(e.to_string()))?;
-    let mut conn = state.pool.acquire().await?;
+    let mut tx = state.pool.begin().await?;
     sqlx::query(
         "UPDATE users SET display_name = coalesce($2, display_name), bio = coalesce($3, bio) \
          WHERE id = $1",
@@ -104,11 +117,17 @@ pub async fn update(
     .bind(user.as_uuid())
     .bind(name.as_ref().map(DisplayName::as_str))
     .bind(bio.as_ref().map(Bio::as_str))
-    .execute(&mut *conn)
+    .execute(&mut *tx)
     .await?;
-    let profile = load(&mut conn, user).await?;
+    let chosen = extras.store(&mut tx, user, now).await?;
+    let profile = load(&mut tx, user, me).await?;
+    tx.commit().await?;
+    let mut conn = state.pool.acquire().await?;
     if name.is_some() {
         announce(state, &mut conn, &profile.user).await?;
+    }
+    if let Some((chosen, rev)) = chosen {
+        crate::presence::changed(state, &mut conn, user, chosen, rev).await?;
     }
     Ok(profile)
 }
@@ -116,7 +135,7 @@ pub async fn update(
 /// Set your picture or banner to the uploaded image; the one it replaces is deleted.
 pub async fn set_image(
     state: &AppState,
-    user: UserId,
+    me: Viewer,
     which: ProfileImage,
     body: Body,
 ) -> Result<ProfileDto, AppError> {
@@ -148,7 +167,7 @@ pub async fn set_image(
     let content_type = screened.content_type;
     let size = i64::try_from(screened.size).map_err(|e| AppError::Internal(e.into()))?;
     tokio::spawn(async move {
-        let recorded = replace_image(&state, user, which, Some((id, content_type, size))).await;
+        let recorded = replace_image(&state, me, which, Some((id, content_type, size))).await;
         if recorded.is_err() {
             let _ = state.objects.delete(&key).await;
         }
@@ -161,20 +180,21 @@ pub async fn set_image(
 /// Remove your picture or banner.
 pub async fn remove_image(
     state: &AppState,
-    user: UserId,
+    me: Viewer,
     which: ProfileImage,
 ) -> Result<ProfileDto, AppError> {
-    replace_image(state, user, which, None).await
+    replace_image(state, me, which, None).await
 }
 
 /// Point `which` at `new` (or nothing), delete the image it pointed at, and announce a
 /// changed picture.
 async fn replace_image(
     state: &AppState,
-    user: UserId,
+    me: Viewer,
     which: ProfileImage,
     new: Option<(ProfileImageId, &'static str, i64)>,
 ) -> Result<ProfileDto, AppError> {
+    let user = me.user;
     let mut tx = state.pool.begin().await?;
     if let Some((id, content_type, size)) = new {
         sqlx::query(
@@ -212,7 +232,7 @@ async fn replace_image(
             .execute(&mut *tx)
             .await?;
     }
-    let profile = load(&mut tx, user).await?;
+    let profile = load(&mut tx, user, me).await?;
     tx.commit().await?;
     if let Some(old) = old
         && let Err(e) = state.objects.delete(&old.to_string()).await
@@ -253,7 +273,8 @@ pub async fn download_image(
     Ok((headers, Body::from_stream(ReaderStream::new(file))))
 }
 
-async fn load(conn: &mut PgConnection, user: UserId) -> Result<ProfileDto, AppError> {
+/// `user`'s profile as `viewer` sees it (they may: checked before).
+async fn load(conn: &mut PgConnection, user: UserId, viewer: Viewer) -> Result<ProfileDto, AppError> {
     let (id, username, display_name, avatar, bio, banner, bot): (
         Uuid,
         String,
@@ -270,15 +291,18 @@ async fn load(conn: &mut PgConnection, user: UserId) -> Result<ProfileDto, AppEr
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(AppError::NotFound)?;
-    Ok(ProfileDto {
-        user: user_dto(id, username, display_name, avatar, bot),
+    let mut profile = ProfileDto {
         bio,
         banner: banner.map(ProfileImageId::from_uuid),
-    })
+        ..ProfileDto::default_for(user_dto(id, username, display_name, avatar, bot))
+    };
+    if viewer.extras {
+        let stored = crate::profile_extras::Stored::read(conn, user).await?;
+        stored.fill(&mut profile, viewer.user == user, time::OffsetDateTime::now_utc());
+    }
+    Ok(profile)
 }
 
-/// Whether `viewer` may see `user`: themselves, or sharing a workspace or a
-/// conversation (channel membership covers private channels and DMs).
 /// May `viewer` know `user` exists? Themselves, or someone they share a workspace or a
 /// conversation with.
 pub(crate) async fn can_see(

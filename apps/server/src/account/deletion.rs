@@ -311,7 +311,8 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
     sqlx::query(
         "UPDATE users SET username = $2, display_name = $3, password_hash = '!', bio = '', \
          avatar_id = NULL, banner_id = NULL, presence = 'invisible', instance_admin = false, \
-         deleted_at = now() WHERE id = $1",
+         status_text = NULL, status_clear_at = NULL, local_time = false, \
+         utc_offset_minutes = NULL, colour = NULL, deleted_at = now() WHERE id = $1",
     )
     .bind(id)
     .bind(tombstone_username(user))

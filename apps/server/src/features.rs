@@ -8,8 +8,8 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, FEATURES_HEADER, FORUM, MODERATION, ONBOARDING, THREADS, TWO_FACTOR, WELCOME,
-    header_names,
+    ACCOUNT, FEATURES_HEADER, FORUM, MODERATION, ONBOARDING, PROFILE_EXTRAS, THREADS, TWO_FACTOR,
+    WELCOME, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,6 +33,9 @@ pub struct ClientFeatures {
     /// `two_factor.v1`: it sends two-step codes, and is told a recovery code turned
     /// two-step sign-in off.
     pub two_factor: bool,
+    /// `profile_extras.v1`: it is sent status sentences, local time, here since and
+    /// colours on profiles.
+    pub profile_extras: bool,
 }
 
 impl ClientFeatures {
@@ -52,6 +55,7 @@ impl ClientFeatures {
             account: named(ACCOUNT),
             welcome: named(WELCOME),
             two_factor: named(TWO_FACTOR),
+            profile_extras: named(PROFILE_EXTRAS),
         }
     }
 }
