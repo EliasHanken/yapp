@@ -592,7 +592,14 @@ impl App {
             if let Some(ms) = run.gpu.pass_ms() {
                 run.frames.gpu_pass_ms.push(ms);
             }
-            if run.gpu.timing.is_none() || run.frames.gpu_pass_ms.len() >= GPU_TIMING_FRAMES {
+            // Each read-back can take long on a busy GPU: three seconds of them at most.
+            let long_enough = run
+                .first_frame
+                .is_some_and(|first| first.elapsed().as_secs_f64() >= settings.seconds + 3.0);
+            if run.gpu.timing.is_none()
+                || run.frames.gpu_pass_ms.len() >= GPU_TIMING_FRAMES
+                || long_enough
+            {
                 let mut line = Json::new("popout")
                     .str("config", &chosen_options().name(engine::ENGINE))
                     .str("adapter", &run.gpu.adapter)

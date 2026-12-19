@@ -8,6 +8,9 @@ the first sample (after --settle seconds) and the last, and the largest memory s
 the command and for each child process by name. On macOS memory is the physical
 footprint (what Activity Monitor shows), read with `footprint`, next to RSS; on Linux it
 is RSS from /proc; on Windows the working set.
+
+`footprint` stops the process while it looks (about 0.1 s for a process with a GPU), so
+it is asked only every five seconds: a frame or two of each run are late because of it.
 """
 import json, os, platform, re, subprocess, sys, time
 
@@ -49,6 +52,9 @@ def sample(pid):
         cpu = 0.0
         for part in parts:
             cpu = cpu * 60 + part
+        # A process that has ended but isn't reaped yet shows no memory and no CPU time.
+        if int(out[1]) == 0:
+            return None
         return cpu, int(out[1]) * 1024, os.path.basename(out[2].strip())
     except (OSError, ValueError, IndexError):
         return None
@@ -76,11 +82,17 @@ def main():
     proc = subprocess.Popen(args)
     seen = {}  # pid -> {name, first (t, cpu), last (t, cpu), memory, footprint}
     begun = time.time()
+    footprint_at = 0.0
     while proc.poll() is None:
         time.sleep(0.5)
+        if proc.poll() is not None:
+            break
         now = time.time()
         if now - begun < settle:
             continue
+        with_footprint = now >= footprint_at
+        if with_footprint:
+            footprint_at = now + 5.0
         for pid in [proc.pid] + children(proc.pid):
             got = sample(pid)
             if got is None:
@@ -89,7 +101,7 @@ def main():
             entry = seen.setdefault(pid, {"name": name, "first": (now, cpu), "memory": 0, "footprint": 0})
             entry["last"] = (now, cpu)
             entry["memory"] = max(entry["memory"], memory)
-            fp = footprint(pid)
+            fp = footprint(pid) if with_footprint else None
             if fp:
                 entry["footprint"] = max(entry["footprint"], fp)
     line = {"kind": "process", "command": " ".join(os.path.basename(a) if i == 0 else a for i, a in enumerate(args))}

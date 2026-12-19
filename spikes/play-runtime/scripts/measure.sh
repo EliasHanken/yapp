@@ -31,7 +31,11 @@ command -v python3 >/dev/null 2>&1 || python=python
 bin() { echo "out/bin/yapp-play-spike-$1$ext"; }
 # Run a measurement; if it fails, say so in the results and go on with the others.
 try() {
-  "$@" || printf '{"kind":"failed","command":"%s","exit":%s}\n' "$(echo "$*" | tr '"\\' "'/")" "$?"
+  local code=0
+  "$@" || code=$?
+  if [ "$code" != 0 ]; then
+    printf '{"kind":"failed","command":"%s","exit":%s}\n' "$(echo "$*" | tr '"\\' "'/")" "$code"
+  fi
 }
 
 describe_machine() {

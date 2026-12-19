@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Turn one machine's results (results/<machine>/*.jsonl) into the Markdown tables of
+"""Turn results (results/<machine>/*.jsonl) into the Markdown tables of
 docs/research/play-runtime.md.
 
-    scripts/table.py results/mac-m5pro
+    scripts/table.py results/mac-m5pro                 every table of one machine
+    scripts/table.py --summary results/mac-m5pro results/ci-windows-x64 results/ci-linux-x64
+                                                       the one-page table, a column each
 """
-import json, os, sys
+import json, os, re, sys
 
 
 def read(folder, name):
@@ -28,6 +30,13 @@ def num(x, digits=1):
     return "–" if x is None else f"{x:.{digits}f}"
 
 
+def cpu_share(usage):
+    """CPU as a share of one core. An early version of sample.py could read a process
+    that had just ended and report less than nothing: such a reading is no reading."""
+    share = usage.get("cpu_percent_of_one_core")
+    return "–" if share is None or share < 0 else num(share)
+
+
 def table(header, rows):
     print("| " + " | ".join(header) + " |")
     print("|" + "|".join("---" for _ in header) + "|")
@@ -36,7 +45,164 @@ def table(header, rows):
     print()
 
 
+def game(process):
+    """Which game a stand-in's run started, from the sampled command line."""
+    command = process.get("command", "")
+    engine = re.search(r"--play \S*yapp-play-spike-([\w+-]+)", command)
+    if not engine:
+        return "–"
+    sprites = re.search(r"--sprites (\d+)", command)
+    return f'{engine.group(1).replace("+window", "")}, {int(sprites.group(1)) if sprites else 2000:,} sprites'
+
+
+def groups_of(windowed):
+    """A `process` or `failed` line follows the result lines of the command it is about."""
+    groups, current = [], []
+    for r in windowed:
+        current.append(r)
+        if r["kind"] in ("process", "failed"):
+            groups.append(current)
+            current = []
+    if current:
+        groups.append(current)
+    return groups
+
+
+def summary(folders):
+    """One column per machine: the numbers the slice-0 questions asked for."""
+    data = []
+    for folder in folders:
+        windowed = read(folder, "windowed.jsonl")
+        data.append({
+            "sizes": {r["variant"]: r for r in read(folder, "sizes.jsonl")},
+            "headless": read(folder, "headless.jsonl"),
+            "windowed": windowed,
+            "groups": groups_of(windowed),
+        })
+
+    def first(rows, **want):
+        return next((r for r in rows if all(r.get(k) == v for k, v in want.items())), None)
+
+    def size(variant):
+        def cell(d):
+            r = d["sizes"].get(variant)
+            return f'{r["stripped_bytes"] / 1e6:.1f} ({r["gzip_bytes"] / 1e6:.1f})' if r else "–"
+        return cell
+
+    def launch(engine, key="total_ms_p50"):
+        return lambda d: num((first(d["headless"], kind="launch", engine=engine) or {}).get(key))
+
+    def window_launch(d):
+        r = first(d["windowed"], kind="launch")
+        return f'{num(r["total_ms_p50"])} ({num(r["first_total_ms"], 0)})' if r else "–"
+
+    def compile_big(config):
+        return lambda d: num((first(d["headless"], kind="load-1mib", config=config) or {}).get("compile_ms_p50"), 0)
+
+    def frame(config, sprites=2000, draw="one list"):
+        return lambda d: num((first(d["headless"], kind="sprites", config=config, sprites=sprites, draw=draw) or {}).get("frame_us_p50"), 0)
+
+    def life(config):
+        return lambda d: num((first(d["headless"], kind="life", config=config) or {}).get("step_ms_p50"), 2)
+
+    def sandbox(d):
+        rows = [r for r in d["headless"] if r["kind"] == "sandbox"]
+        return f'{sum(r["stopped"] for r in rows)} of {len(rows)}' if rows else "–"
+
+    def epoch_stop(d):
+        rows = [r["ms"] for r in d["headless"] if r["kind"] == "sandbox" and "epoch" in r["test"]]
+        return num(max(rows)) if rows else "–"
+
+    def popout(key, digits=1, sprites=2000):
+        def cell(d):
+            for g in d["groups"]:
+                r = first(g, kind="popout", sprites=sprites)
+                if r and r["config"].startswith("wasmtime-native") and not first(g, kind="app-stand-in"):
+                    if key in ("cpu", "memory"):
+                        u = (first(g, kind="process") or {}).get("self") or {}
+                        return cpu_share(u) if key == "cpu" else num(u.get("footprint_mb") or u.get("memory_mb"), digits)
+                    return r[key] if isinstance(r.get(key), str) else num(r.get(key), digits)
+            return "–"
+        return cell
+
+    def stand_in(mode, what, play="wasmtime-native, 2,000 sprites"):
+        def cell(d):
+            for g in d["groups"]:
+                host = first(g, kind="app-stand-in", mode=mode)
+                p = first(g, kind="process") or {}
+                if not host or (mode != "alone" and game(p) != play):
+                    continue
+                if what == "interval":
+                    return f'{num(host["interval_ms_p50"])} / {num(host["interval_ms_p95"])} / {num(host["interval_ms_p99"])}'
+                if what == "latency":
+                    return f'{num(host["latency_ms_p50"])} / {num(host["latency_ms_p95"])}' if host["latency_ms_n"] else "–"
+                if what == "copy":
+                    return num(host["copy_ms_p50"], 2) if host["copy_ms_n"] else "–"
+                if what == "game-side":
+                    off = first(g, kind="offscreen")
+                    return f'{num(off["render_and_read_back_ms_p50"], 2)} + {num(off["hand_over_ms_p50"], 2)}' if off else "–"
+                if what == "missed":
+                    return f'{host["game_frames_missed"]} of {host["game_frames_shown"] + host["game_frames_missed"]}'
+                key = next((k for k in p if k.startswith("yapp-play")), None)
+                u = p.get("self" if what.startswith("app") else key) or {}
+                return cpu_share(u) if what.endswith("cpu") else num(u.get("footprint_mb") or u.get("memory_mb"))
+            return "–"
+        return cell
+
+    rows = [
+        ("**1. Size**, stripped (gzipped), MB", None),
+        ("Wasmtime with Cranelift", size("wasmtime-native")),
+        ("… compiling on all cores", size("wasmtime-parallel")),
+        ("… with Pulley as well", size("wasmtime-pulley")),
+        ("Wasmtime, Pulley only, no compiler", size("wasmtime-precompiled")),
+        ("wasmi", size("wasmi")),
+        ("Wasmtime with Cranelift, window and renderer", size("wasmtime-native+window")),
+        ("wasmi, window and renderer", size("wasmi+window")),
+        ("**2. Start**, process start to first frame, ms", None),
+        ("Wasmtime, no window, p50", launch("wasmtime-native")),
+        ("wasmi, no window, p50", launch("wasmi")),
+        ("Wasmtime, in a window, p50 (first run)", window_launch),
+        ("Compiling a 1 MiB game: Wasmtime, one core", compile_big("wasmtime-native epoch")),
+        ("… on all cores", compile_big("wasmtime-parallel epoch")),
+        ("… wasmi (translating)", compile_big("wasmi fuel")),
+        ("**The game's own work per frame**, with its limits on", None),
+        ("2,000 sprites, µs: Wasmtime native", frame("wasmtime-native epoch")),
+        ("… wasmi", frame("wasmi fuel")),
+        ("… Pulley", frame("wasmtime-pulley+pulley epoch")),
+        ("A heavy step (Life, 256 × 256), ms: Wasmtime native", life("wasmtime-native epoch")),
+        ("… wasmi", life("wasmi fuel")),
+        ("… Pulley", life("wasmtime-pulley+pulley epoch")),
+        ("**3. Pop-out**, 2,000 sprites, Wasmtime native", None),
+        ("Drawn by", popout("adapter")),
+        ("Frames a second", popout("frames_per_second")),
+        ("All CPU work per frame, µs", popout("cpu_us_p50", 0)),
+        ("GPU pass, ms", popout("gpu_pass_ms_p50", 2)),
+        ("CPU, % of one core", popout("cpu")),
+        ("Memory, MB", popout("memory")),
+        ("The app stand-in's frame interval alone, ms p50 / p95 / p99", stand_in("alone", "interval")),
+        ("… beside the pop-out", stand_in("popout", "interval")),
+        ("**4. Embedded by frame copy**, 720p60 over shared memory", None),
+        ("The app stand-in's frame interval, ms p50 / p95 / p99", stand_in("shm", "interval")),
+        ("Game: draw and read back + hand over, ms", stand_in("shm", "game-side")),
+        ("App: copy out of shared memory, ms", stand_in("shm", "copy")),
+        ("Produced to picked up, ms p50 / p95", stand_in("shm", "latency")),
+        ("Game frames never shown", stand_in("shm", "missed")),
+        ("App / game memory, MB", lambda d: f'{stand_in("shm", "app-memory")(d)} / {stand_in("shm", "game-memory")(d)}'),
+        ("**Embedded by draw list**, painted by the app (not in the plan)", None),
+        ("The app stand-in's frame interval, ms p50 / p95 / p99", stand_in("drawlist, quads", "interval")),
+        ("Produced to picked up, ms p50 / p95", stand_in("drawlist, quads", "latency")),
+        ("App / game memory, MB", lambda d: f'{stand_in("drawlist, quads", "app-memory")(d)} / {stand_in("drawlist, quads", "game-memory")(d)}'),
+        ("**6. Sandbox**", None),
+        ("Misbehaving games stopped", sandbox),
+        ("An endless loop stopped after, ms (16 ms budget)", epoch_stop),
+    ]
+    table(["", *[os.path.basename(f.rstrip("/")) for f in folders]],
+          [[label, *([cell(d) for d in data] if cell else ["" for _ in data])] for label, cell in rows])
+
+
 def main():
+    if sys.argv[1] == "--summary":
+        return summary(sys.argv[2:])
     folder = sys.argv[1]
     machine = os.path.join(folder, "machine.txt")
     if os.path.exists(machine):
@@ -86,15 +252,7 @@ def main():
 
     windowed = read(folder, "windowed.jsonl")
     if windowed:
-        # A `process` line follows the result lines of the command it sampled.
-        groups, current = [], []
-        for r in windowed:
-            current.append(r)
-            if r["kind"] in ("process", "failed"):
-                groups.append(current)
-                current = []
-        if current:
-            groups.append(current)
+        groups = groups_of(windowed)
 
         def process(group):
             return next((r for r in group if r["kind"] == "process"), {})
@@ -104,7 +262,7 @@ def main():
             if not u:
                 return "–", "–"
             memory = u.get("footprint_mb") or u.get("memory_mb")
-            return num(u.get("cpu_percent_of_one_core")), num(memory)
+            return cpu_share(u), num(memory)
 
         print("### Start, with a window\n")
         table(["Engine", "Start to first frame shown, p50 (ms)", "p95", "first run"],
@@ -140,20 +298,20 @@ def main():
             game_key = next((k for k in p if k.startswith("yapp-play")), None)
             game_cpu, game_memory = usage(p, game_key) if game_key else ("–", "–")
             off = next((r for r in g if r["kind"] == "offscreen"), None)
-            rows.append([host["mode"], num(host["frames_per_second"]),
+            rows.append([host["mode"], "–" if host["mode"] == "alone" else game(p), num(host["frames_per_second"]),
                          f'{num(host["interval_ms_p50"], 2)} / {num(host["interval_ms_p95"], 2)} / {num(host["interval_ms_p99"], 2)} / {num(host["interval_ms_max"], 2)}',
                          host["game_frames_shown"], host["game_frames_missed"],
                          f'{num(host["latency_ms_p50"], 2)} / {num(host["latency_ms_p95"], 2)}' if host["latency_ms_n"] else "–",
                          num(host["copy_ms_p50"], 2) if host["copy_ms_n"] else "–",
                          f'{num(off["render_and_read_back_ms_p50"], 2)} + {num(off["hand_over_ms_p50"], 2)}' if off else "–",
                          cpu, memory, game_cpu, game_memory])
-        table(["Mode", "App frames/s", "App frame interval (ms p50 / p95 / p99 / max)", "Game frames shown", "missed",
+        table(["Mode", "Game", "App frames/s", "App frame interval (ms p50 / p95 / p99 / max)", "Game frames shown", "missed",
                "Produced to picked up (ms p50 / p95)", "App's copy (ms)", "Game: draw and read back + hand over (ms)",
                "App CPU (%)", "App memory (MB)", "Game CPU (%)", "Game memory (MB)"], rows)
 
-        failed = [r for r in windowed if r["kind"] == "failed"]
-        for r in failed:
-            print(f'- **Failed** (exit {r["exit"]}): `{r["command"]}`')
+        for r in windowed:
+            if r["kind"] == "failed":
+                print(f'- **Failed** ({r.get("reason") or "exit " + str(r.get("exit"))}): `{r["command"]}`')
 
 
 if __name__ == "__main__":

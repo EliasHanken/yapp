@@ -1,6 +1,7 @@
 {"kind":"size","variant":"wasmi","bytes":2343160,"stripped_bytes":1776544,"gzip_bytes":708567}
-{"kind":"size","variant":"wasmtime-native","bytes":15400864,"stripped_bytes":12385472,"gzip_bytes":4365361}
-{"kind":"size","variant":"wasmtime-pulley","bytes":15540328,"stripped_bytes":12495536,"gzip_bytes":4393419}
-{"kind":"size","variant":"wasmtime-precompiled","bytes":2014144,"stripped_bytes":1568688,"gzip_bytes":679524}
+{"kind":"size","variant":"wasmtime-native","bytes":15400864,"stripped_bytes":12385472,"gzip_bytes":4365359}
+{"kind":"size","variant":"wasmtime-parallel","bytes":15620800,"stripped_bytes":12530096,"gzip_bytes":4420638}
+{"kind":"size","variant":"wasmtime-pulley","bytes":15540328,"stripped_bytes":12495536,"gzip_bytes":4393415}
+{"kind":"size","variant":"wasmtime-precompiled","bytes":2014144,"stripped_bytes":1568688,"gzip_bytes":679521}
 {"kind":"size","variant":"wasmi+window","bytes":11921176,"stripped_bytes":9552632,"gzip_bytes":3816511}
-{"kind":"size","variant":"wasmtime-native+window","bytes":24921344,"stripped_bytes":20121128,"gzip_bytes":7460986}
+{"kind":"size","variant":"wasmtime-native+window","bytes":24921344,"stripped_bytes":20121128,"gzip_bytes":7460987}
