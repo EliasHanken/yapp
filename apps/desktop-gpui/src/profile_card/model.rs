@@ -1,9 +1,11 @@
 //! What a profile card offers and says, decided without GPUI: the actions for whose
-//! card it is, the workspaces you share, where the card floats from what opened it,
-//! and the open-or-close rule for the button that opened it.
+//! card it is, the "now" line, the workspaces you share, where the card floats from
+//! what opened it, and the open-or-close rule for the button that opened it.
 
 use gpui::{Anchor, Pixels, Point, point, px};
 use yapp_domain::UserId;
+
+use super::Fetched;
 
 /// What a card's buttons do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,21 +14,57 @@ pub enum CardAction {
     EditProfile,
     /// Open the one-to-one conversation with them, starting it if there is none.
     Message,
+    /// Open the voice room they're in, as its row in the sidebar does.
+    JoinVoice,
     /// Start a call in that conversation (it rings them).
     Call,
+    /// Their menu: the everyday actions the card has no button for.
+    More,
+    /// Show or hide the names of the workspaces you share (the card stays open).
+    ShowInCommon,
 }
 
 /// The buttons on `person`'s card, seen by `viewer`. Calls are offered only when
-/// `can_call` (connected, not the offline fixture).
-pub fn actions(viewer: UserId, person: UserId, can_call: bool) -> Vec<CardAction> {
+/// `can_call` (connected, not the offline fixture); Join voice only when they're in a
+/// voice room you can open and aren't in (`joinable`).
+pub fn actions(viewer: UserId, person: UserId, can_call: bool, joinable: bool) -> Vec<CardAction> {
     if viewer == person {
         return vec![CardAction::EditProfile];
     }
     let mut actions = vec![CardAction::Message];
-    if can_call {
-        actions.push(CardAction::Call);
-    }
+    actions.extend(joinable.then_some(CardAction::JoinVoice));
+    actions.extend(can_call.then_some(CardAction::Call));
+    actions.push(CardAction::More);
     actions
+}
+
+/// The line under the banner saying what they're doing now: "In voice · lounge" while
+/// they're in the voice room named `room`, nothing otherwise.
+pub fn now_line(room: Option<&str>) -> Option<String> {
+    room.map(|room| format!("In voice · {room}"))
+}
+
+/// What the workspaces-in-common chip says.
+pub fn in_common_chip(shared: &Fetched<Vec<String>>) -> String {
+    match shared {
+        Fetched::Loading => "Checking workspaces…".to_owned(),
+        Fetched::Failed(_) => "Couldn't check workspaces".to_owned(),
+        Fetched::Ready(names) => match names.len() {
+            0 => "No workspaces in common".to_owned(),
+            1 => "1 workspace in common".to_owned(),
+            n => format!("{n} workspaces in common"),
+        },
+    }
+}
+
+/// Every shared workspace by name, for a screen reader and the opened chip:
+/// "Dev", "Dev and Games", "Dev, Games and Home".
+pub fn every_name(names: &[String]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((only, [])) => only.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// What the Call button says: starting one moves you out of a call you're in.
@@ -51,7 +89,7 @@ pub fn in_common(workspaces: impl IntoIterator<Item = (String, bool)>) -> Vec<St
 /// How many workspace names are spelled out before "and N more".
 const NAMED: usize = 3;
 
-/// The shared workspaces in a line: "None", "Dev", "Dev and Games",
+/// The shared workspaces in a short line, for the chip's tooltip: "None", "Dev", "Dev and Games",
 /// "Dev, Games and Home", "Dev, Games, Home and 2 more".
 pub fn in_common_line(names: &[String]) -> String {
     match names {
@@ -146,17 +184,69 @@ mod tests {
     #[test]
     fn your_own_card_offers_edit_profile_only() {
         let me = UserId::new();
-        assert_eq!(actions(me, me, true), [CardAction::EditProfile]);
+        assert_eq!(actions(me, me, true, true), [CardAction::EditProfile]);
     }
 
     #[test]
-    fn someone_elses_card_offers_message_and_call_when_calls_work() {
+    fn someone_elses_card_offers_message_call_when_calls_work_and_more() {
         let (me, them) = (UserId::new(), UserId::new());
         assert_eq!(
-            actions(me, them, true),
-            [CardAction::Message, CardAction::Call]
+            actions(me, them, true, false),
+            [CardAction::Message, CardAction::Call, CardAction::More]
         );
-        assert_eq!(actions(me, them, false), [CardAction::Message]);
+        assert_eq!(
+            actions(me, them, false, false),
+            [CardAction::Message, CardAction::More]
+        );
+    }
+
+    #[test]
+    fn join_voice_comes_with_message_while_they_are_in_a_room_you_can_open() {
+        let (me, them) = (UserId::new(), UserId::new());
+        assert_eq!(
+            actions(me, them, true, true),
+            [
+                CardAction::Message,
+                CardAction::JoinVoice,
+                CardAction::Call,
+                CardAction::More
+            ]
+        );
+    }
+
+    #[test]
+    fn the_now_line_shows_only_while_they_are_in_voice() {
+        assert_eq!(
+            now_line(Some("lounge")).as_deref(),
+            Some("In voice · lounge")
+        );
+        assert_eq!(now_line(None), None);
+    }
+
+    #[test]
+    fn the_in_common_chip_counts_the_workspaces() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let chip = |n: &[&str]| in_common_chip(&Fetched::Ready(names(n)));
+        assert_eq!(chip(&[]), "No workspaces in common");
+        assert_eq!(chip(&["Dev"]), "1 workspace in common");
+        assert_eq!(chip(&["Dev", "Games"]), "2 workspaces in common");
+        assert_eq!(in_common_chip(&Fetched::Loading), "Checking workspaces…");
+        assert_eq!(
+            in_common_chip(&Fetched::Failed("offline".into())),
+            "Couldn't check workspaces"
+        );
+    }
+
+    #[test]
+    fn every_shared_workspace_can_be_read_by_name() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(every_name(&names(&["Dev"])), "Dev");
+        assert_eq!(every_name(&names(&["Dev", "Games"])), "Dev and Games");
+        assert_eq!(
+            every_name(&names(&["A", "B", "C", "D", "E"])),
+            "A, B, C, D and E",
+            "no name hidden behind \"and 2 more\""
+        );
     }
 
     #[test]

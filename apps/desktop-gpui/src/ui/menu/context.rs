@@ -118,10 +118,16 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.open_at(target, press.position, window, cx);
+    }
+
+    /// Open `target`'s menu at `at` in the window, as a right-click there would: for a
+    /// button elsewhere that offers it (a profile card's More).
+    pub fn open_at(&mut self, target: T, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
         let restore = self.keys_to_give_back(window, cx);
         self.toggle.close();
         self.toggle.clicked(None);
-        self.open_for(target, Opener::Pointer(press.position), restore, window, cx);
+        self.open_for(target, Opener::Pointer(at), restore, window, cx);
     }
 
     /// `target`'s ⋯ button was pressed: open its menu under the button, or close it if

@@ -2,22 +2,26 @@
 //! color of their own, stable across devices because it comes from their id.
 //! Avatars are softly rounded squares, YAPP's shape, not circles. A picture is drawn
 //! from a copy made at the exact pixels it covers ([`rendition`]), so it stays sharp.
+//! Where presence matters most (a profile card, your own bar) the picture wears it as a
+//! ring in the status colour ([`presence_ring`], [`ringed`]) instead of a dot badge.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement as _,
-    RenderImage, Styled as _, StyledImage as _, div, hsla, img, px, white,
+    AnyElement, Context, Div, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit,
+    ParentElement as _, RenderImage, Styled as _, StyledImage as _, div, hsla, img,
+    prelude::FluentBuilder as _, px, white,
 };
 use tokio::sync::Semaphore;
 use unicode_segmentation::UnicodeSegmentation as _;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{ProfileImageId, UserId};
+use yapp_domain::{ProfileImageId, Status, UserId};
 use yapp_protocol::http::UserDto;
 
 use crate::attachments::LocalFile;
+use crate::theme::Theme;
 
 pub mod rendition;
 
@@ -72,6 +76,65 @@ pub fn initials_size(size: f32) -> f32 {
 /// leaves them a little low.
 pub fn initials_lift(size: f32) -> f32 {
     initials_size(size) * 0.05
+}
+
+/// The colour of the presence ring for `status`: the status colour, a muted ring when
+/// offline, and none for a status a newer server knows (neither online nor offline).
+/// Never the only sign: wherever a ring is drawn, the status is in words beside it or in
+/// the picture's name ([`presence_name`]).
+pub fn presence_ring(status: Status, t: &Theme) -> Option<Hsla> {
+    match status {
+        Status::Unknown => None,
+        known => Some(crate::status::color(known, t)),
+    }
+}
+
+/// What a ringed picture of `name` is called for a screen reader: their name and status.
+pub fn presence_name(name: &str, status: Status) -> String {
+    format!("{name}, {}", crate::status::label(status))
+}
+
+/// The presence ring's measurements around a picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ring {
+    /// The band of background between the picture and the ring.
+    pub gap: f32,
+    /// The ring itself.
+    pub width: f32,
+}
+
+impl Ring {
+    /// The ring for a picture `size` across: 2 px apart and 2 px wide on a small
+    /// picture, 3 and 3 from about 60 px up.
+    pub fn for_size(size: f32) -> Ring {
+        let step = (size * 0.05).round().clamp(2.0, 3.0);
+        Ring {
+            gap: step,
+            width: step,
+        }
+    }
+
+    /// How far the ring reaches past the picture's edge.
+    pub fn reach(self) -> f32 {
+        self.gap + self.width
+    }
+}
+
+/// `picture` (`size` across) inside a presence ring of `ring`'s colour. The band between
+/// them is `behind` (the colour the picture should stand apart from, such as a card over
+/// a banner), or see-through with `None`. With no ring it keeps the same footprint, so
+/// nothing moves when a status becomes known.
+pub fn ringed(picture: AnyElement, size: f32, ring: Option<Hsla>, behind: Option<Hsla>) -> Div {
+    let Ring { gap, width } = Ring::for_size(size);
+    // The ring's corners run parallel to the picture's, keeping YAPP's rounded square.
+    div()
+        .flex_none()
+        .p(px(gap))
+        .border(px(width))
+        .border_color(ring.unwrap_or(gpui::transparent_black()))
+        .rounded(px(corner(size) + gap + width))
+        .when_some(behind.filter(|_| ring.is_some()), |d, behind| d.bg(behind))
+        .child(picture)
 }
 
 /// A profile picture made for one size.
@@ -313,6 +376,52 @@ mod tests {
             assert!(lift < font * 0.1, "{size}: a nudge, not a jump");
         }
         assert!(initials_lift(80.0) > initials_lift(20.0));
+    }
+
+    #[test]
+    fn the_presence_ring_takes_the_status_colour_and_is_named_in_words() {
+        for dark in [false, true] {
+            let t = Theme::load(dark);
+            let c = t.colors;
+            let cases = [
+                (Status::Online, Some(c.success), "Alice, Online"),
+                (Status::Idle, Some(c.warning), "Alice, Idle"),
+                (
+                    Status::DoNotDisturb,
+                    Some(c.danger),
+                    "Alice, Do not disturb",
+                ),
+                (Status::Offline, Some(c.muted), "Alice, Offline"),
+                (Status::Unknown, None, "Alice, Status unknown"),
+            ];
+            for (status, ring, name) in cases {
+                assert_eq!(presence_ring(status, &t), ring, "{status:?}, dark: {dark}");
+                assert_eq!(presence_name("Alice", status), name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_ring_grows_with_the_picture_and_stays_slim() {
+        assert_eq!(
+            Ring::for_size(28.0),
+            Ring {
+                gap: 2.0,
+                width: 2.0
+            }
+        );
+        assert_eq!(
+            Ring::for_size(64.0),
+            Ring {
+                gap: 3.0,
+                width: 3.0
+            }
+        );
+        for size in [18.0, 28.0, 36.0, 64.0, 96.0, 200.0] {
+            let ring = Ring::for_size(size);
+            assert!(ring.reach() <= 6.0, "{size}: {ring:?}");
+            assert!(ring.width >= 2.0, "{size}: a ring you can see");
+        }
     }
 
     #[test]

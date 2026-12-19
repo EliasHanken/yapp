@@ -37,6 +37,7 @@ impl Shell {
             // Everything an app card shows came with the workspace's apps.
             profile: Fetched::Loading,
             in_common: None,
+            in_common_open: false,
             focus,
             return_focus,
             app: Some(Box::new(app)),

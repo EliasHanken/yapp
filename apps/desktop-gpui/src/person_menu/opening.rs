@@ -5,11 +5,11 @@
 //! members panel's and a channel's are. It runs the everyday actions; Block asks first,
 //! as the conversation's Block button does.
 
-use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Window};
+use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window};
 use yapp_domain::ChannelId;
 use yapp_protocol::http::UserDto;
 
-use super::{PersonAction, everyday_actions, mention_text, person_menu};
+use super::{PersonAction, card_more_actions, everyday_actions, mention_text, person_menu};
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::ui::menu::MenuEvent;
@@ -20,6 +20,8 @@ use crate::ui::menu::MenuEvent;
 pub(crate) struct PersonMenuTarget {
     pub user: UserDto,
     pub row: Option<ChannelId>,
+    /// Opened from their profile card's More: it offers what the card has no button for.
+    pub from_card: bool,
 }
 
 impl Shell {
@@ -44,8 +46,29 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = PersonMenuTarget { user, row };
+        let target = PersonMenuTarget {
+            user,
+            row,
+            from_card: false,
+        };
         self.person_menu.right_clicked(target, press, window, cx);
+        cx.notify();
+    }
+
+    /// `user`'s profile card's More button: their menu at `at`, over the window.
+    pub(crate) fn open_card_more(
+        &mut self,
+        user: UserDto,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = PersonMenuTarget {
+            user,
+            row: None,
+            from_card: true,
+        };
+        self.person_menu.open_at(target, at, window, cx);
         cx.notify();
     }
 
@@ -60,6 +83,7 @@ impl Shell {
         let target = PersonMenuTarget {
             user,
             row: Some(row),
+            from_card: false,
         };
         self.person_menu.keyed(target, window, cx);
         cx.notify();
@@ -136,9 +160,14 @@ impl Shell {
         row: Option<ChannelId>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let user = &self.person_menu.target().filter(|t| t.row == row)?.user;
+        let target = self.person_menu.target().filter(|t| t.row == row)?;
+        let user = &target.user;
         let blocked = self.client.is_blocked(user.id);
-        let actions = everyday_actions(self.client.user_id(), user, blocked, self.can_mention());
+        let (me, can_mention) = (self.client.user_id(), self.can_mention());
+        let actions = match target.from_card {
+            true => card_more_actions(me, user, blocked, can_mention),
+            false => everyday_actions(me, user, blocked, can_mention),
+        };
         self.person_menu.render(
             person_menu(user, &actions),
             |this: &mut Self| &mut this.person_menu,

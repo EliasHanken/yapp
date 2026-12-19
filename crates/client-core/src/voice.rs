@@ -69,10 +69,12 @@ impl ClientHandle {
 
     /// The voice channel you're in (from any of your devices), if known.
     pub fn my_voice_channel(&self) -> Option<ChannelId> {
-        self.shared
-            .voice
-            .of(self.shared.user.id)
-            .map(|s| s.channel_id)
+        self.voice_channel_of(self.shared.user.id)
+    }
+
+    /// The voice channel (or conversation call) `user` is in, if known.
+    pub fn voice_channel_of(&self, user: UserId) -> Option<ChannelId> {
+        self.shared.voice.of(user).map(|s| s.channel_id)
     }
 
     /// A person's name and picture, if this device knows them. Someone in voice who
