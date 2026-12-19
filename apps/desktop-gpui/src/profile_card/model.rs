@@ -24,6 +24,14 @@ pub enum CardAction {
     ShowInCommon,
 }
 
+impl CardAction {
+    /// Whether the card closes first: it does when the action takes you somewhere else,
+    /// not for More (its menu opens over the card) or the shared workspaces.
+    pub fn closes_card(self) -> bool {
+        !matches!(self, CardAction::More | CardAction::ShowInCommon)
+    }
+}
+
 /// The buttons on `person`'s card, seen by `viewer`. Calls are offered only when
 /// `can_call` (connected, not the offline fixture); Join voice only when they're in a
 /// voice room you can open and aren't in (`joinable`).
@@ -179,6 +187,23 @@ impl<K: PartialEq> Reopen<K> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn more_and_the_shared_list_keep_the_card_open() {
+        assert!(
+            !CardAction::More.closes_card(),
+            "its menu opens over the card"
+        );
+        assert!(!CardAction::ShowInCommon.closes_card());
+        for action in [
+            CardAction::EditProfile,
+            CardAction::Message,
+            CardAction::JoinVoice,
+            CardAction::Call,
+        ] {
+            assert!(action.closes_card(), "{action:?} goes somewhere else");
+        }
+    }
+
     use super::*;
 
     #[test]

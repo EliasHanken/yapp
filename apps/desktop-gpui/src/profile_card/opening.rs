@@ -363,7 +363,9 @@ impl Shell {
             return;
         }
         let user = card.user.clone();
-        self.close_profile_card(window, cx);
+        if action.closes_card() {
+            self.close_profile_card(window, cx);
+        }
         match action {
             CardAction::EditProfile => self.toggle_settings(window, cx),
             CardAction::Message => self.open_conversation_with(user.id, cx),
