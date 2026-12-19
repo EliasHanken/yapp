@@ -37,6 +37,9 @@ cpal = "0.18"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }
 dirs = "7"
 jiff = "0.2"
+# The two-step sign-in setup QR code, drawn as squares: no image features
+# (approved 2026-12-19).
+qrcode = { version = "=0.15.0", default-features = false }
 # Local dates and times handed to and from yapp-client-core (sending later); already in
 # the tree through it.
 time = "0.3"
