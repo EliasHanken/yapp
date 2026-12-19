@@ -1,0 +1,15 @@
+{
+  "accepted_version": 1,
+  "description": "A place to build things together.",
+  "must_accept": true,
+  "rules": "Be kind.\nNo spam.",
+  "rules_changed_at": "2026-12-18T09:00:00Z",
+  "rules_version": 2,
+  "suggested": [
+    {
+      "channel_id": "01900000-0000-7000-8000-000000000003",
+      "name": "general",
+      "topic": "Talk about the project"
+    }
+  ]
+}

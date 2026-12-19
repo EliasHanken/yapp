@@ -200,6 +200,11 @@ pub enum ClientEvent {
     HeldChanged {
         workspace_id: WorkspaceId,
     },
+    /// The workspace's rules started or stopped waiting for you (beta slice 6): ask
+    /// [`ClientHandle::rules_pending`] again.
+    WelcomeChanged {
+        workspace_id: WorkspaceId,
+    },
     /// Joins to the workspace are spiking: a lockdown may be wise. Only to those who
     /// may start one; only a suggestion.
     LockdownSuggested {
@@ -677,6 +682,7 @@ impl ClientHandle {
             presence: Default::default(),
             blocks: Default::default(),
             peace: Default::default(),
+            welcome: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),
@@ -696,6 +702,7 @@ impl ClientHandle {
             server_reminders: Default::default(),
             server_forums: Default::default(),
             server_crash_reports: Default::default(),
+            server_welcome: Default::default(),
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),

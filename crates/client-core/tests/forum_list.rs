@@ -98,6 +98,7 @@ async fn fixture() -> Fx {
                 sign_up_allowed: false,
                 lockdown: None,
                 timed_out_until: None,
+                rules_pending: false,
                 channels: vec![ChannelDto {
                     id: forum,
                     workspace_id: ws,

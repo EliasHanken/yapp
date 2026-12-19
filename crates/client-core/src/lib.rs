@@ -53,6 +53,7 @@ mod typing;
 mod undo_send;
 pub mod updater;
 mod voice;
+mod welcome;
 mod word_filter;
 
 pub use appearance::Appearance;

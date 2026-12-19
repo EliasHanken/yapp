@@ -791,7 +791,10 @@ impl Api {
     }
 
     pub(crate) async fn create_workspace(&self, name: &str) -> Result<WorkspaceDto, ApiError> {
-        let req = CreateWorkspaceRequest { name: name.into() };
+        let req = CreateWorkspaceRequest {
+            name: name.into(),
+            template: None,
+        };
         let resp = self
             .send_json(reqwest::Method::POST, "/v1/workspaces", &req)
             .await?;

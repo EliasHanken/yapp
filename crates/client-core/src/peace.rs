@@ -308,6 +308,7 @@ mod tests {
                 reason: String::new(),
             }),
             timed_out_until: None,
+            rules_pending: false,
         };
         let list = ListWorkspacesResponse {
             workspaces: vec![workspace],

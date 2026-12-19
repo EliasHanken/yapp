@@ -27,11 +27,13 @@ pub const MAX_OWNED_WORKSPACES: i64 = 50;
 /// Channels one workspace may have.
 pub const MAX_CHANNELS: i64 = 500;
 
-/// Create a workspace owned by `owner`, with a public `#general`.
+/// Create a workspace owned by `owner`, with what `template` brings (a public
+/// `#general` for [`yapp_domain::WorkspaceTemplate::Blank`]).
 pub async fn create_workspace(
     pool: &PgPool,
     owner: UserId,
     name: &WorkspaceName,
+    template: &yapp_domain::Template,
 ) -> Result<WorkspaceId, AppError> {
     let mut tx = pool.begin().await?;
     // Serialize one user's creations so the cap holds under concurrency.
@@ -61,13 +63,7 @@ pub async fn create_workspace(
         .bind(owner.as_uuid())
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        "INSERT INTO channels (id, workspace_id, name, kind) VALUES ($1, $2, 'general', 'public')",
-    )
-    .bind(ChannelId::new().as_uuid())
-    .bind(id.as_uuid())
-    .execute(&mut *tx)
-    .await?;
+    crate::welcome::apply_template(&mut tx, id, owner, template).await?;
     tx.commit().await?;
     Ok(id)
 }

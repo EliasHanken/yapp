@@ -52,6 +52,7 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::WordFilterChanged => "word_filter_changed",
         AuditAction::MessageHeld => "message_held",
         AuditAction::MessageReleased => "message_released",
+        AuditAction::WelcomeChanged => "welcome_changed",
         AuditAction::Unknown => "unknown",
     }
 }

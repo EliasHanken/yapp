@@ -664,3 +664,34 @@ async fn a_scheduled_message_waits_its_turn_under_slow_mode(pool: PgPool) {
         .expect("sent in its turn");
     assert!(c.mine(&bob).await.is_empty());
 }
+
+/// Templates and the welcome page (beta slice 6): a message due while its author hasn't
+/// agreed to the workspace's new rules fails and says why.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_scheduled_message_due_before_agreeing_to_the_rules_fails(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let waiting = c.scheduled(&bob, ch, "after the rules", in_ms(300)).await;
+    let r = c
+        .put_json(
+            &alice,
+            &format!("/v1/workspaces/{}/welcome", c.s.ws_a),
+            &json!({ "rules": "Be kind." }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    eventually(5, || async {
+        c.mine(&bob)
+            .await
+            .iter()
+            .any(|m| m.id == waiting.id && m.failed.as_deref().is_some_and(|f| f.contains("rules")))
+    })
+    .await;
+    assert!(
+        c.history(&alice, ch)
+            .await
+            .iter()
+            .all(|m| m.body != "after the rules")
+    );
+}

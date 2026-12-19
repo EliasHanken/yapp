@@ -155,6 +155,13 @@ impl From<crate::api::ApiError> for ClientError {
                 code: ErrorCode::TimedOut,
                 ..
             } => ClientError::Refused("You're timed out here for now".into()),
+            // The server says what to do: agree to the rules, or read them again
+            // (beta slice 6).
+            ApiError::Status {
+                code: ErrorCode::RulesNotAccepted | ErrorCode::Conflict,
+                message,
+                ..
+            } => ClientError::Refused(message),
             ApiError::Status {
                 code: ErrorCode::InvalidInvite,
                 ..

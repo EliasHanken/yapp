@@ -63,5 +63,6 @@ pub mod tls;
 pub mod typing;
 pub mod version;
 pub mod voice;
+pub mod welcome;
 pub mod word_filter;
 pub mod workspaces;

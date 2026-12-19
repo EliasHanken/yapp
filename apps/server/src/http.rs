@@ -616,10 +616,12 @@ pub async fn list_workspaces(
     session: AuthedSession,
     features: ClientFeatures,
 ) -> Result<Json<ListWorkspacesResponse>, AppError> {
-    let sign_up = state.config.workspace_sign_up && features.onboarding;
-    let workspaces =
-        messaging::list_workspaces(&state.pool, session.user.id, sign_up, features.moderation)
-            .await?;
+    let listing = messaging::Listing {
+        sign_up: state.config.workspace_sign_up && features.onboarding,
+        moderation: features.moderation,
+        welcome: features.welcome,
+    };
+    let workspaces = messaging::list_workspaces(&state.pool, session.user.id, listing).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;
     Ok(Json(ListWorkspacesResponse { workspaces, direct }))
 }
@@ -711,10 +713,11 @@ pub async fn create_workspace(
     let name =
         WorkspaceName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let me = session.user.id;
-    let id = workspaces::create_workspace(&state.pool, me, &name).await?;
+    let template = req.template.unwrap_or_default().template();
+    let id = workspaces::create_workspace(&state.pool, me, &name, template).await?;
     state.access_changed(&[me]).await;
     // A new workspace may make no sign-up links until an instance admin allows it.
-    let workspace = messaging::list_workspaces(&state.pool, me, false, false)
+    let workspace = messaging::list_workspaces(&state.pool, me, messaging::Listing::default())
         .await?
         .into_iter()
         .find(|w| w.id == id)

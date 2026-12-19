@@ -382,6 +382,9 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             "{actor} released {target}'s held message in {}",
             entry.detail
         ),
+        AuditAction::WelcomeChanged => {
+            format!("{actor} changed the welcome page: {}", entry.detail)
+        }
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",

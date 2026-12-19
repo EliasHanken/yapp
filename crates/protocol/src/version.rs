@@ -88,6 +88,12 @@ pub const ACCOUNT: &str = "account.v1";
 /// `POST /v1/crash-reports`. An app sends a report only to a server that lists it.
 pub const CRASH_REPORTS: &str = "crash_reports.v1";
 
+/// Templates and the welcome page (beta slice 6, docs/plans/2026-12-18-beta-slice6.md):
+/// `template` in `CreateWorkspaceRequest`, `GET`/`PUT /v1/workspaces/{id}/welcome`,
+/// `POST …/welcome/accept`, and `rules_pending` in `WorkspaceDto`. A server without it
+/// refuses `template` and has none of these routes.
+pub const WELCOME: &str = "welcome.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -109,6 +115,7 @@ pub const FEATURES: &[&str] = &[
     READ_UNREAD,
     ACCOUNT,
     CRASH_REPORTS,
+    WELCOME,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP
