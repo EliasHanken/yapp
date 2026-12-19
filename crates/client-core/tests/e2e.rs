@@ -412,7 +412,11 @@ async fn invalid_send_is_marked_failed_not_retried(pool: PgPool) {
     );
     match bodies_state(&alice, env.s.a_general) {
         Some(DeliveryState::Failed { reason }) => {
-            assert!(reason.contains("invalid_request"), "{reason}")
+            // The server's words, without its wire code (`invalid_request`).
+            assert!(
+                reason.contains("the limit is 4000") && !reason.contains("invalid_request"),
+                "{reason}"
+            );
         }
         other => panic!("{other:?}"),
     }

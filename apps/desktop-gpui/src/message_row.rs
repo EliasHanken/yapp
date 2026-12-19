@@ -534,7 +534,8 @@ impl Shell {
             DeliveryState::Failed { reason } => Some(
                 line(c.danger)
                     .child(icon(Icon::Failed, 12.0, c.danger))
-                    .child(format!("Not sent: {reason}"))
+                    // `min_w_0` lets a long reason wrap within the column, Retry beside it.
+                    .child(div().min_w_0().child(format!("Not sent: {reason}")))
                     .child(
                         div()
                             .id(("retry", local_id as u64 as usize))

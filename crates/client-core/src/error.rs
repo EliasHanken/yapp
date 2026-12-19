@@ -208,6 +208,18 @@ pub const MAX_RETRY_AFTER_S: u64 = 24 * 60 * 60;
 
 pub type Result<T, E = ClientError> = std::result::Result<T, E>;
 
+/// Why the server refused a send for good, as the failed message says it: the server's
+/// message is written for people, so it is shown without its wire code. Refused for
+/// rules this app can show, it says what to do rather than the older-app hint.
+pub(crate) fn refusal_reason(code: yapp_protocol::http::ErrorCode, message: &str) -> String {
+    match code {
+        yapp_protocol::http::ErrorCode::RulesNotAccepted => {
+            "agree to this workspace's rules first, then retry".to_owned()
+        }
+        _ => message.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +300,21 @@ mod tests {
             max_bytes: Some(512 * 1024),
         };
         assert_eq!(sticker.to_string(), "stickers can be up to 512 KB");
+    }
+
+    #[test]
+    fn a_refused_send_says_why_in_words_not_codes() {
+        // The server's note is for people: no wire code before it.
+        assert_eq!(
+            refusal_reason(ErrorCode::Filtered, "Keep it kind"),
+            "Keep it kind"
+        );
+        // An app that shows welcome pages says what to do, not the older-app hint.
+        let rules = refusal_reason(
+            ErrorCode::RulesNotAccepted,
+            "read and agree to this workspace's rules first (update YAPP if you can't see them)",
+        );
+        assert_eq!(rules, "agree to this workspace's rules first, then retry");
+        assert!(!rules.contains("rules_not_accepted"));
     }
 }
