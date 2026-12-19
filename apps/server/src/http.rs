@@ -153,6 +153,7 @@ pub async fn login(
         landing_channel_id: None,
         recovery_codes: None,
         deletion_cancelled: cancelled && features.account,
+        two_factor_turned_off: false,
     }))
 }
 
@@ -506,6 +507,7 @@ pub async fn register(
         landing_channel_id: registered.landing.filter(|_| features.onboarding),
         recovery_codes: registered.recovery_codes.map(codes_response),
         deletion_cancelled: false,
+        two_factor_turned_off: false,
     }))
 }
 
@@ -571,6 +573,7 @@ pub async fn recover(
         landing_channel_id: None,
         recovery_codes: None,
         deletion_cancelled: cancelled && features.account,
+        two_factor_turned_off: false,
     }))
 }
 

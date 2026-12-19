@@ -87,6 +87,7 @@ fn golden_login() {
         &LoginRequest {
             username: "alice".into(),
             password: "pw".into(),
+            code: None,
         },
     );
     check(
@@ -98,6 +99,7 @@ fn golden_login() {
             landing_channel_id: None,
             recovery_codes: None,
             deletion_cancelled: false,
+            two_factor_turned_off: false,
         },
     );
     check(
@@ -112,6 +114,7 @@ fn golden_login() {
                 recovery_codes: vec!["yapp_r_0000-0000-0000-0001".into()],
             }),
             deletion_cancelled: false,
+            two_factor_turned_off: false,
         },
     );
     check(
@@ -628,6 +631,7 @@ fn secrets_never_appear_in_debug_output() {
     let login = LoginRequest {
         username: "alice".into(),
         password: "hunter2-secret".into(),
+        code: None,
     };
     let change = ChangePasswordRequest {
         current_password: "old-secret".into(),
@@ -643,6 +647,7 @@ fn secrets_never_appear_in_debug_output() {
             recovery_codes: vec!["yapp_r_LOGIN-SECRET".into()],
         }),
         deletion_cancelled: false,
+        two_factor_turned_off: false,
     };
     let recover = RecoverRequest {
         username: "alice".into(),
@@ -2345,6 +2350,7 @@ fn account_deletion() {
             landing_channel_id: None,
             recovery_codes: None,
             deletion_cancelled: true,
+            two_factor_turned_off: false,
         },
     );
     // Off unless asked, and nothing it doesn't know.
@@ -2535,4 +2541,64 @@ fn golden_welcome() {
             },
         },
     );
+}
+
+#[test]
+fn two_factor_types() {
+    use yapp_protocol::http::ErrorCode;
+    use yapp_protocol::two_factor::{
+        TwoFactorDisableRequest, TwoFactorEnableRequest, TwoFactorSetup, TwoFactorSetupRequest,
+        TwoFactorStatus,
+    };
+    let login = LoginRequest {
+        username: "alice".into(),
+        password: "pw-secret".into(),
+        code: Some("123456".into()),
+    };
+    check("login_request_with_code", &login);
+    let shown = format!("{login:?}");
+    assert!(
+        !shown.contains("pw-secret") && !shown.contains("123456"),
+        "{shown}"
+    );
+    check(
+        "two_factor_status_on",
+        &TwoFactorStatus {
+            enabled_at: Some(datetime!(2026-12-19 10:00:00 UTC)),
+        },
+    );
+    check(
+        "two_factor_status_off",
+        &TwoFactorStatus { enabled_at: None },
+    );
+    let setup = TwoFactorSetup {
+        secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP".into(),
+        uri: "otpauth://totp/YAPP:alice?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=YAPP&algorithm=SHA1&digits=6&period=30".into(),
+    };
+    check("two_factor_setup", &setup);
+    assert!(!format!("{setup:?}").contains("JBSWY3DP"));
+    let req = TwoFactorSetupRequest {
+        password: "pw-secret".into(),
+    };
+    check("two_factor_setup_request", &req);
+    assert!(!format!("{req:?}").contains("pw-secret"));
+    let req = TwoFactorEnableRequest {
+        code: "123456".into(),
+    };
+    check("two_factor_enable_request", &req);
+    assert!(!format!("{req:?}").contains("123456"));
+    let req = TwoFactorDisableRequest {
+        password: "pw-secret".into(),
+        code: "123456".into(),
+    };
+    check("two_factor_disable_request", &req);
+    let shown = format!("{req:?}");
+    assert!(!shown.contains("pw-secret") && !shown.contains("123456"));
+    check("error_two_factor_required", &ErrorCode::TwoFactorRequired);
+    check("error_invalid_two_factor", &ErrorCode::InvalidTwoFactor);
+    // Requests stay strict: an unknown field is a mistake, not a feature.
+    assert!(serde_json::from_str::<TwoFactorEnableRequest>(r#"{"code":"1","x":1}"#).is_err());
+    // An older app's sign-in still reads.
+    let old: LoginRequest = serde_json::from_str(r#"{"username":"a","password":"p"}"#).unwrap();
+    assert_eq!(old.code, None);
 }
