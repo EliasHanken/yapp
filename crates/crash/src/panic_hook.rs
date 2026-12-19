@@ -112,16 +112,44 @@ fn frames() -> Vec<String> {
         });
         names.len() < MAX_FRAMES * 2
     });
-    let start = names
-        .iter()
-        .rposition(|n| is_panic_machinery(n))
-        .map_or(0, |at| at + 1);
+    from_panic(names)
+}
+
+/// The names from where the panic began, innermost first, without std's runtime.
+fn from_panic(names: Vec<String>) -> Vec<String> {
+    let start = past_panic_entry(&names).unwrap_or_else(|| {
+        names
+            .iter()
+            .rposition(|n| is_panic_machinery(n))
+            .map_or(0, |at| at + 1)
+    });
     names
         .into_iter()
         .skip(start)
-        .filter(|n| !n.starts_with("std::rt::") && !n.starts_with("std::sys::"))
+        .filter(|n| {
+            !n.starts_with("std::rt::") && !n.starts_with("std::sys::") && !is_panic_machinery(n)
+        })
         .take(MAX_FRAMES)
         .collect()
+}
+
+/// Just past the first run of std's panic entry (`rust_begin_unwind`, `panic_fmt`…),
+/// which sits right above the code that panicked. Not the last machinery frame: a
+/// thread's `catch_unwind` lies below that code, and on Windows it isn't inlined away.
+fn past_panic_entry(names: &[String]) -> Option<usize> {
+    let first = names.iter().position(|n| is_panic_entry(n))?;
+    let run = names[first..]
+        .iter()
+        .take_while(|n| is_panic_entry(n) || is_panic_machinery(n) || n.starts_with("std::sys::"))
+        .count();
+    Some(first + run)
+}
+
+fn is_panic_entry(name: &str) -> bool {
+    name.starts_with("std::panicking::")
+        || name.starts_with("core::panicking::")
+        || name.starts_with("rust_begin_unwind")
+        || name.starts_with("__rustc::rust_begin_unwind")
 }
 
 fn is_panic_machinery(name: &str) -> bool {
@@ -150,6 +178,51 @@ fn without_hash(name: &str) -> String {
 mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn frames_begin_where_the_panic_did_on_windows_too() {
+        // As MSVC names them (CI, 2026-12-19): the thread's `catch_unwind` lies below the
+        // code that panicked, and must not be taken for where the panic began.
+        let windows = names(&[
+            "backtrace::backtrace::win64::trace",
+            "yapp_crash::panic_hook::frames",
+            "std::panicking::panic_with_hook",
+            "std::panicking::begin_panic_handler::closure$0",
+            "std::sys::backtrace::__rust_end_short_backtrace<std::panicking::begin_panic_handler::closure_env$0,never$>",
+            "std::panicking::begin_panic_handler",
+            "core::panicking::panic_fmt",
+            "panic_hook::open_channel",
+            "panic_hook::a_test::closure$0",
+            "std::panicking::catch_unwind::do_call<std::panic::unwind_safe::AssertUnwindSafe<closure_env$1>,tuple$<> >",
+            "std::panic::catch_unwind<std::panic::unwind_safe::AssertUnwindSafe<closure_env$1>,tuple$<> >",
+            "std::thread::lifecycle::spawn_unchecked::closure$1<closure_env$0,tuple$<> >",
+            "BaseThreadInitThunk",
+        ]);
+        let kept = from_panic(windows);
+        assert_eq!(kept[0], "panic_hook::open_channel", "{kept:?}");
+        assert_eq!(kept[1], "panic_hook::a_test::closure$0");
+        // The thread's own unwinding below it is std's, not ours.
+        assert!(
+            kept.iter()
+                .all(|f| !f.starts_with("std::panicking") && !f.starts_with("std::panic::")),
+            "{kept:?}"
+        );
+        // As on Linux and macOS, where std's `catch_unwind` is inlined away.
+        let unix = names(&[
+            "yapp_crash::panic_hook::frames",
+            "std::panicking::begin_panic_handler::{{closure}}",
+            "std::sys::backtrace::__rust_end_short_backtrace",
+            "__rustc::rust_begin_unwind",
+            "core::panicking::panic_fmt",
+            "panic_hook::open_channel",
+            "std::sys::backtrace::__rust_begin_short_backtrace",
+        ]);
+        assert_eq!(from_panic(unix), names(&["panic_hook::open_channel"]));
+    }
 
     #[test]
     fn one_report_per_fingerprint_per_run() {
