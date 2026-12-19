@@ -3,7 +3,14 @@
 //!
 //! LiveKit can only stop subscribing to everything at once (`auto_subscribe`), so the
 //! room subscribes to nothing by itself and this does it instead: everyone's audio as it
-//! is published, as before, and a screen share only while watched.
+//! is published, as before, and a screen share once it is watched.
+//!
+//! Unwatched, a share stays subscribed but paused: the media server sends none of it,
+//! and watching it again resumes it (with a keyframe) instead of subscribing anew.
+//! Unsubscribing and subscribing again is what this avoids: the SDK drops the track as
+//! soon as it unsubscribes, and if the media server gets both requests before it acts on
+//! the first, it stays subscribed and never sends the track again, so the share never
+//! comes back. The subscription ends with the share, or the call.
 //!
 //! Frames reach client-core as they are decoded. On macOS the decoder (VideoToolbox)
 //! hands IOSurface-backed NV12 `CVPixelBuffer`s, the format GPUI's `surface` draws, and
@@ -19,6 +26,7 @@
 //! docs/research/share-loss.md.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
@@ -52,36 +60,57 @@ pub(crate) struct Watchers {
 struct Watch {
     frames: ShareFrames,
     /// Hands the share's frames on while it is received.
-    reader: Option<JoinHandle<()>>,
+    reader: Option<Reader>,
 }
 
-impl Drop for Watch {
+/// A watched share's reader ([`read`]), stopped when dropped.
+struct Reader {
+    task: JoinHandle<()>,
+    /// Cleared once the share is unwatched: a keyframe ask then leaves it paused.
+    watched: Arc<AtomicBool>,
+}
+
+impl Drop for Reader {
     fn drop(&mut self) {
-        if let Some(reader) = self.reader.take() {
-            reader.abort();
-        }
+        self.task.abort();
     }
 }
 
 impl Watchers {
-    /// Receive `identity`'s share, now if they share and whenever they do next.
+    /// Receive `identity`'s share, now if they share and whenever they do next: resumed
+    /// if it was watched before, subscribed to if not.
     pub(crate) fn watch(&self, room: &Room, identity: &str, frames: ShareFrames) {
-        let watch = Watch {
+        let mut watched = self.lock();
+        let mut watch = Watch {
             frames,
             reader: None,
         };
-        self.lock().insert(identity.to_owned(), watch);
         for share in shares_of(room, identity) {
-            share.set_subscribed(true);
+            match share.track() {
+                Some(RemoteTrack::Video(video)) => {
+                    watch.reader = Some(read(&video, &share, watch.frames.clone()));
+                }
+                _ => share.set_subscribed(true),
+            }
+        }
+        watched.insert(identity.to_owned(), watch);
+    }
+
+    /// Stop receiving `identity`'s share: paused, still subscribed (see the top).
+    pub(crate) fn unwatch(&self, room: &Room, identity: &str) {
+        let watch = self.lock().remove(identity);
+        if let Some(reader) = watch.as_ref().and_then(|w| w.reader.as_ref()) {
+            reader.watched.store(false, Ordering::SeqCst);
+        }
+        drop(watch);
+        for share in shares_of(room, identity) {
+            share.set_enabled(false);
         }
     }
 
-    /// Stop receiving `identity`'s share.
-    pub(crate) fn unwatch(&self, room: &Room, identity: &str) {
-        self.lock().remove(identity);
-        for share in shares_of(room, identity) {
-            share.set_subscribed(false);
-        }
+    /// Whether `identity`'s share is watched.
+    pub(crate) fn watches(&self, identity: &str) -> bool {
+        self.lock().contains_key(identity)
     }
 
     /// Someone published a track: audio is always heard, a share only when watched.
@@ -107,14 +136,10 @@ impl Watchers {
         };
         let mut watched = self.lock();
         match watched.get_mut(by.identity().as_str()) {
-            Some(watch) => {
-                let reader = read(video, publication, watch.frames.clone());
-                if let Some(old) = watch.reader.replace(reader) {
-                    old.abort();
-                }
-            }
+            // A track that replaces one being read drops (stops) the old reader.
+            Some(watch) => watch.reader = Some(read(video, publication, watch.frames.clone())),
             // Unwatched while it was on its way.
-            None => publication.set_subscribed(false),
+            None => publication.set_enabled(false),
         }
     }
 
@@ -127,10 +152,8 @@ impl Watchers {
         if publication.source() != TrackSource::Screenshare {
             return;
         }
-        if let Some(watch) = self.lock().get_mut(by.identity().as_str())
-            && let Some(reader) = watch.reader.take()
-        {
-            reader.abort();
+        if let Some(watch) = self.lock().get_mut(by.identity().as_str()) {
+            watch.reader = None;
         }
     }
 
@@ -173,14 +196,16 @@ fn read(
     track: &RemoteVideoTrack,
     publication: &RemoteTrackPublication,
     frames: ShareFrames,
-) -> JoinHandle<()> {
+) -> Reader {
     let mut stream = NativeVideoStream::new(track.rtc_track());
     let (track, publication) = (track.clone(), publication.clone());
-    tokio::spawn(async move {
+    let watched = Arc::new(AtomicBool::new(true));
+    let still_watched = watched.clone();
+    let task = tokio::spawn(async move {
         let mut stall = Stall::default();
         // No repairs to start with (a setting kept from an earlier subscription
-        // included), and received: a pause an earlier reader left may still stand on
-        // the media server.
+        // included), and received: unwatched before, or a pause an earlier reader left,
+        // it is paused on the media server.
         let mut repairs = Repairs::default();
         publication.set_fec_protection(FecProtection::DISABLED);
         receive(&publication);
@@ -208,12 +233,13 @@ fn read(
                     }
                     if stalled {
                         tracing::debug!("a watched share stalled: asking for a keyframe");
-                        ask_keyframe(&publication).await;
+                        ask_keyframe(&publication, &still_watched).await;
                     }
                 }
             }
         }
-    })
+    });
+    Reader { task, watched }
 }
 
 /// `track`'s totals as received, if its stats have them.
@@ -232,9 +258,9 @@ async fn totals(track: &RemoteVideoTrack) -> Option<Totals> {
 
 /// Pause and resume receiving `share`: the media server then asks its sharer for a
 /// keyframe. libwebrtc has no call to ask for one itself, and asks only after a stall of
-/// about 3 s.
-async fn ask_keyframe(share: &RemoteTrackPublication) {
-    let _paused = Paused::new(share);
+/// about 3 s. Not resumed if it is no longer `watched` meanwhile.
+async fn ask_keyframe(share: &RemoteTrackPublication, watched: &AtomicBool) {
+    let _paused = Paused::new(share, watched);
     tokio::time::sleep(PAUSE).await;
 }
 
@@ -249,20 +275,25 @@ fn receive(share: &RemoteTrackPublication) {
 }
 
 /// A share's subscription paused: it resumes when this is dropped, also if the reader is
-/// aborted meanwhile (unwatched, or the track replaced; the new track's reader resumes
-/// it too, see [`receive`]).
-struct Paused<'a>(&'a RemoteTrackPublication);
+/// stopped meanwhile (the track replaced: the new track's reader resumes it too, see
+/// [`receive`]), unless the share is no longer watched: then it stays paused.
+struct Paused<'a> {
+    share: &'a RemoteTrackPublication,
+    watched: &'a AtomicBool,
+}
 
 impl<'a> Paused<'a> {
-    fn new(share: &'a RemoteTrackPublication) -> Self {
+    fn new(share: &'a RemoteTrackPublication, watched: &'a AtomicBool) -> Self {
         share.set_enabled(false);
-        Paused(share)
+        Paused { share, watched }
     }
 }
 
 impl Drop for Paused<'_> {
     fn drop(&mut self) {
-        receive(self.0);
+        if self.watched.load(Ordering::SeqCst) {
+            receive(self.share);
+        }
     }
 }
 

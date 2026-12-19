@@ -4,7 +4,8 @@
 //!
 //! - Bob receives nothing of it, not a byte of video, until he watches; then frames at
 //!   the size sent, decoded on macOS into the `CVPixelBuffer`s GPUI draws, while the
-//!   voice carries on. The share ends cleanly when the "window" closes.
+//!   voice carries on. Unwatched and watched again at once, it comes back every time.
+//!   The share ends cleanly when the "window" closes.
 //! - Frames arrive at about the rate sent, and follow the window as it is resized.
 //! - Starting and stopping ten times in a row leaves nothing behind: no track in the
 //!   room, no capture thread, no task, no watch.
@@ -183,6 +184,23 @@ async fn a_share_reaches_only_those_who_watch_it_and_ends_when_its_window_closes
         0,
         "unwatched: no more"
     );
+
+    // Unwatched and watched again at once: it comes back every time. (Unsubscribed and
+    // subscribed again at once, it sometimes never did: the media server got both
+    // before it acted on the first, so it kept the subscription, while the SDK had
+    // dropped its track. Over a lossy network 50 ms apart was enough.) The call acts on
+    // each in between: given both at once, it would only see that nothing changed.
+    for round in 0..10 {
+        bob.unwatch_share(a.id);
+        tokio::time::sleep(Duration::ZERO).await;
+        bob.watch_share(a.id);
+        let _ = bob.share_frame(a.id);
+        assert!(
+            next_frame(bob, a.id).await.is_some(),
+            "round {round}: watched again at once, it comes back: {:?}",
+            bob.call_stats()
+        );
+    }
 
     // The window closes: alice's share ends by itself, and the server stops showing it.
     pattern.close();
