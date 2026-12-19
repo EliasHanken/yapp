@@ -21,7 +21,7 @@ use yapp_protocol::version::{
     REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW, WELCOME,
 };
 
-use crate::api::{Api, ApiError, Page, code_name};
+use crate::api::{Api, ApiError, Page};
 use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
@@ -1021,7 +1021,7 @@ async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<crate::api:
                 tracing::debug!(error = %e, "refreshing the workspace list failed");
             }
             sh.cache
-                .mark_failed(it.local_id, format!("{}: {message}", code_name(code)))
+                .mark_failed(it.local_id, crate::error::refusal_reason(code, &message))
                 .await
         }
         Err(ApiError::Status { status: 401, .. }) => {
