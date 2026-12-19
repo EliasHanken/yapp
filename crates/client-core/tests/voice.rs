@@ -172,6 +172,7 @@ async fn a_device_knows_when_your_seat_moves_to_another(pool: PgPool) {
         env.config(env.origin(), "alice-desktop"),
         "alice",
         support::PW,
+        None,
     )
     .await
     .unwrap();

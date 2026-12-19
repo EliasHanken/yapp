@@ -31,11 +31,15 @@ pg_dump --format=custom --compress=0 --no-owner --no-privileges --dbname="$db" \
 
 cd "$stage"
 # objects/incoming holds uploads still arriving (the server's storage.rs stages them
-# there): not files yet, so left out. Borg exits 1 for warnings, such as a file that
+# there): not files yet, so left out. So is two-factor.key, should one be in the data
+# directory (this server keeps it in /var/lib/yapp instead): it opens the two-step
+# secrets in the dump, so it's kept apart (README.md, step 6). Borg exits 1 for
+# warnings, such as a file that
 # changed while it was read, and still commits the archive; 2 and up are errors
 # (https://borgbackup.readthedocs.io/en/stable/usage/general.html, "Return codes").
 rc=0
 borg create --compression zstd,6 --stats --exclude "$data/objects/incoming" \
+    --exclude "$data/two-factor.key" \
     "::yapp-{utcnow:%Y-%m-%dT%H%M}" db.dump "$data" || rc=$?
 if [ "$rc" = 1 ]; then
     echo "warning: borg finished with warnings (above); the archive is kept" >&2

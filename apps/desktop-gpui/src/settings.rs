@@ -1,5 +1,5 @@
-//! Account panel (⌘, or click your name): change your password, export your data or
-//! delete your account, see and sign out the devices signed in to your account, see who
+//! Account panel (⌘, or click your name): change your password, turn two-step sign-in
+//! on or off, export your data or delete your account, see and sign out the devices signed in to your account, see who
 //! you blocked (`safety`), this device's voice,
 //! screen sharing, sounds and notifications, and, for instance admins, invite people and
 //! see who hit rate limits.
@@ -22,7 +22,7 @@ use crate::icons::{Icon, icon};
 use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
 use crate::shell::{CloseTopmost, input_colors};
-use crate::text_input::{Cancel, Submit, TextInput};
+use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
@@ -41,8 +41,11 @@ mod recovery;
 mod safety;
 mod sharing;
 mod sounds;
+mod two_factor;
 mod voice;
 mod your_data;
+
+pub(crate) use two_factor::bind_keys;
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +211,8 @@ pub struct SettingsPanel {
     /// Outcome of the last password change: a confirmation or an error.
     password_result: Option<Result<String, String>>,
     changing: bool,
+    /// Two-step sign-in: whether it's on, and turning it on or off.
+    two_factor: two_factor::TwoFactorSection,
     /// Recovery codes: how many are left, and making new ones.
     recovery: recovery::RecoveryCodesState,
     /// Exporting your data.
@@ -339,6 +344,19 @@ impl SettingsPanel {
             window,
             |this, _, _: &Submit, window, cx| this.request_export(window, cx),
         ));
+        let two_factor = two_factor::TwoFactorSection::new(&theme, cx);
+        for input in [&two_factor.password, &two_factor.code] {
+            subs.push(
+                cx.subscribe_in(input, window, |this, _, _: &Submit, window, cx| {
+                    this.two_factor_submit(window, cx)
+                }),
+            );
+        }
+        subs.push(cx.subscribe_in(
+            &two_factor.code,
+            window,
+            |this, _, _: &Changed, window, cx| this.two_factor_code_changed(window, cx),
+        ));
         let delete_account = delete_account::DeleteSection::new(&theme, cx);
         for input in [&delete_account.username, &delete_account.password] {
             subs.push(
@@ -350,6 +368,8 @@ impl SettingsPanel {
             subs.push(cx.observe(input, |_, _, cx| cx.notify()));
         }
         for input in [
+            &two_factor.password,
+            &two_factor.code,
             &your_data.password,
             &delete_account.username,
             &delete_account.password,
@@ -374,6 +394,7 @@ impl SettingsPanel {
             confirm,
             password_result: None,
             changing: false,
+            two_factor,
             recovery,
             your_data,
             delete_account,
@@ -393,6 +414,7 @@ impl SettingsPanel {
         };
         panel.load_sessions(cx);
         panel.load_codes_left(cx);
+        panel.load_two_factor(cx);
         panel.load_invites_if_admin(cx);
         panel.load_blocked(cx);
         panel.load_export(cx);
@@ -409,6 +431,8 @@ impl SettingsPanel {
             input.update(cx, |i, cx| i.set_colors(colors, cx));
         }
         for input in [
+            &self.two_factor.password,
+            &self.two_factor.code,
             &self.recovery.password,
             &self.your_data.password,
             &self.delete_account.username,
@@ -1081,6 +1105,7 @@ impl Render for SettingsPanel {
                 .flex_col()
                 .gap(Theme::space(6))
                 .child(self.render_password(window, cx))
+                .children(self.render_two_factor(window, cx))
                 .child(self.render_recovery(window, cx))
                 .child(self.render_your_data(window, cx))
                 .child(self.render_delete_account(window, cx))

@@ -108,7 +108,7 @@ async fn declining_on_one_device_stops_the_ring_on_the_others(pool: PgPool) {
     let mut env = Env::new(pool).await;
     let alice = env.client("alice").await;
     let laptop = env.client("bob").await;
-    let desktop = ClientHandle::login(env.config(env.origin(), "bob-desktop"), "bob", PW)
+    let desktop = ClientHandle::login(env.config(env.origin(), "bob-desktop"), "bob", PW, None)
         .await
         .unwrap();
     online(&[&alice, &laptop, &desktop]).await;

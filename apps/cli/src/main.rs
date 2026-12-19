@@ -18,7 +18,7 @@ use serde::Serialize;
 use tokio::sync::broadcast::error::RecvError;
 use url::Url;
 use yapp_client_core::cache::{DeliveryState, MessageView};
-use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
+use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::ChannelId;
 
 #[derive(Parser)]
@@ -39,7 +39,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Log in (password from YAPP_PASSWORD or an interactive prompt) and sync.
+    /// Log in (password from YAPP_PASSWORD or an interactive prompt) and sync. An account
+    /// with two-step sign-in takes its code from YAPP_CODE, or asks for it.
     Login { username: String },
     /// List visible workspaces and channels.
     Channels,
@@ -236,6 +237,20 @@ fn print_row(r: &MessageView) {
     );
 }
 
+/// Log in with `password`, and with the two-step code too when the account asks for it:
+/// from `YAPP_CODE`, or asked for.
+async fn login(cli: &Cli, username: &str, password: &str) -> Result<ClientHandle> {
+    let code = std::env::var("YAPP_CODE").ok();
+    match ClientHandle::login(config(cli)?, username, password, code.as_deref()).await {
+        Err(ClientError::TwoFactorRequired) if code.is_none() => {
+            let code = rpassword::prompt_password("two-step code: ")
+                .map_err(|e| anyhow!("this account uses two-step sign-in: set YAPP_CODE ({e})"))?;
+            Ok(ClientHandle::login(config(cli)?, username, password, Some(&code)).await?)
+        }
+        other => Ok(other?),
+    }
+}
+
 async fn run(cli: Cli) -> Result<ExitCode> {
     let wait = Duration::from_secs(cli.wait_s);
     match &cli.cmd {
@@ -244,7 +259,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 Ok(p) => p,
                 Err(_) => rpassword::prompt_password("password: ")?,
             };
-            let c = ClientHandle::login(config(&cli)?, username, &password).await?;
+            let c = login(&cli, username, &password).await?;
             let synced = wait_synced(&c, wait).await?;
             println!("logged in as {}", c.user().username);
             if !synced {

@@ -49,6 +49,7 @@ mod sound_prefs;
 mod stickers;
 mod threads;
 mod tls;
+pub mod two_factor;
 mod typing;
 mod undo_send;
 pub mod updater;

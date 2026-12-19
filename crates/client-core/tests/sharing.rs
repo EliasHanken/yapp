@@ -291,7 +291,7 @@ async fn device(
         call_engine: Some(engine.clone()),
         ..env.config(origin, device)
     };
-    let c = ClientHandle::login(config, user, support::PW)
+    let c = ClientHandle::login(config, user, support::PW, None)
         .await
         .unwrap();
     let up = || async { c.connection() == ConnectionState::Online };
@@ -432,7 +432,7 @@ async fn the_app_learns_what_this_device_can_share_from_its_engine(pool: PgPool)
     );
 
     let config = env.config(env.origin(), "bob");
-    let bob = ClientHandle::login(config, "bob", support::PW)
+    let bob = ClientHandle::login(config, "bob", support::PW, None)
         .await
         .unwrap();
     assert!(

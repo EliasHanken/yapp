@@ -154,6 +154,12 @@ assert "--exclude=./objects/incoming" in backup_sh and '--exclude "$data/objects
 assert re.search(r'root\.join\("incoming"\)', open("../../apps/server/src/storage.rs").read()) \
     and 'data_dir.join("objects")' in open("../../apps/server/src/main.rs").read(), \
     "the server stages uploads in <data>/objects/incoming, as the backups assume"
+# The two-step key opens the secrets in the dump: never in the same backup.
+assert "--exclude=./two-factor.key" in backup_sh and '--exclude "$data/two-factor.key"' in code("box/backup-nightly.sh") \
+    and 'KEY_FILE: &str = "two-factor.key"' in open("../../apps/server/src/two_factor/sealed.rs").read(), \
+    "the two-step key (two_factor/sealed.rs) stays out of backups"
+assert "YAPP_TWO_FACTOR_KEY_FILE=/var/lib/yapp/two-factor.key" in code("box/setup.sh"), \
+    "the server keeps its two-step key outside the data directory the backups read"
 release = open("../../.github/workflows/server-release.yml").read()
 assert 'chmod 0755 "$stage"' in release and "--owner=0 --group=0 --numeric-owner" in release, \
     "the release archive is root's and readable"

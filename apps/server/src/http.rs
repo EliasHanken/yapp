@@ -133,15 +133,30 @@ pub async fn login(
         label: label.as_deref(),
         client: Some(&network),
     };
+    // The code is part of two_factor.v1: an app without it can't sign in to an account
+    // that uses it, and is told to update.
+    let code = crate::two_factor::SignInCode {
+        key: &state.config.two_factor_key,
+        code: req.code.as_deref().filter(|_| features.two_factor),
+    };
     let (token, session, user) =
-        match auth::login(&state.pool, &username, &req.password, meta).await {
+        match auth::login(&state.pool, &username, &req.password, code, meta).await {
             Ok(ok) => {
                 state.login_backoff.succeeded(subject);
                 ok
             }
-            Err(AppError::Unauthorized) => {
+            Err(e @ (AppError::Unauthorized | AppError::InvalidTwoFactor { .. })) => {
                 state.login_backoff.failed(subject, Instant::now());
-                return Err(AppError::Unauthorized);
+                return Err(e);
+            }
+            // The right password, and the code is next: no guess, so not counted.
+            Err(AppError::TwoFactorRequired { .. }) => {
+                if !standing.trusted {
+                    state.login_backoff.take_back(subject, Instant::now());
+                }
+                return Err(AppError::TwoFactorRequired {
+                    update_app: !features.two_factor,
+                });
             }
             Err(e) => return Err(e),
         };
@@ -153,6 +168,7 @@ pub async fn login(
         landing_channel_id: None,
         recovery_codes: None,
         deletion_cancelled: cancelled && features.account,
+        two_factor_turned_off: false,
     }))
 }
 
@@ -506,6 +522,7 @@ pub async fn register(
         landing_channel_id: registered.landing.filter(|_| features.onboarding),
         recovery_codes: registered.recovery_codes.map(codes_response),
         deletion_cancelled: false,
+        two_factor_turned_off: false,
     }))
 }
 
@@ -571,6 +588,7 @@ pub async fn recover(
         landing_channel_id: None,
         recovery_codes: None,
         deletion_cancelled: cancelled && features.account,
+        two_factor_turned_off: recovered.two_factor_turned_off && features.two_factor,
     }))
 }
 

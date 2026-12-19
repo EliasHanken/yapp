@@ -999,7 +999,7 @@ const CATCH_UP: Duration = Duration::from_secs(15);
 /// `user`'s app on its own device, through `via`.
 async fn device(env: &Env, via: &FaultProxy, user: &str) -> ClientHandle {
     let origin = url::Url::parse(&format!("http://{}", via.addr())).unwrap();
-    let c = ClientHandle::login(env.config(origin, user), user, support::PW)
+    let c = ClientHandle::login(env.config(origin, user), user, support::PW, None)
         .await
         .unwrap();
     online(&c).await;
@@ -1720,6 +1720,7 @@ async fn a_followed_thread_counts_new_replies_until_read_on_every_device(pool: P
         env.config(env.origin(), "alice-phone"),
         "alice",
         support::PW,
+        None,
     )
     .await
     .unwrap();

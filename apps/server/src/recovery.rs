@@ -1,6 +1,7 @@
 //! Recovery codes (beta slice 4, decision 16): ten per account, shown once, stored only
 //! as SHA-256 hashes, each usable once to set a new password. Using one signs out every
-//! session of the account and signs in one new session.
+//! session of the account, turns two-step sign-in off (the phone may be what was lost),
+//! and signs in one new session.
 //!
 //! New codes, at sign-up or later, are one batch that waits [`PENDING`] for the app to
 //! confirm the person saved them; only the latest batch waits. Confirming makes them work
@@ -149,10 +150,13 @@ pub struct Recovered {
     pub session: SessionRow,
     pub user: UserDto,
     pub ended: Vec<SessionId>,
+    /// Two-step sign-in was on, and is now off: the authenticator may be what was lost.
+    pub two_factor_turned_off: bool,
 }
 
 /// Use `code` to set `username`'s password to `new`: the code is marked used, every
-/// session ends, and one new session is signed in. Any failure is `InvalidRecovery`.
+/// session ends, two-step sign-in is turned off, and one new session is signed in. Any
+/// failure is `InvalidRecovery`.
 /// `from` is the client's network, kept on the code's row.
 pub async fn recover(
     pool: &PgPool,
@@ -215,9 +219,15 @@ pub async fn recover(
         .execute(&mut *tx)
         .await?;
     let id = UserId::from_uuid(user_id);
+    let two_factor_turned_off = crate::two_factor::turn_off(&mut tx, id).await?;
     let (token, session) = auth::insert_session(&mut *tx, id, meta).await?;
     tx.commit().await?;
-    tracing::info!(user = %id, sessions_ended = ended.len(), "recovery code used");
+    tracing::info!(
+        user = %id,
+        sessions_ended = ended.len(),
+        two_factor_turned_off,
+        "recovery code used"
+    );
     Ok(Recovered {
         token,
         session,
@@ -226,5 +236,6 @@ pub async fn recover(
             .into_iter()
             .map(|(s,)| SessionId::from_uuid(s))
             .collect(),
+        two_factor_turned_off,
     })
 }

@@ -29,7 +29,7 @@ use crate::cache::{
 };
 use crate::call::CallEngine;
 use crate::engine::{self, Shared, now_ms};
-use crate::error::{ClientError, Result, UploadKind};
+use crate::error::{ClientError, Result, UploadKind, login_error};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
 use crate::recovery_codes::RecoveryCodes;
@@ -409,25 +409,29 @@ fn http_client(config: &ClientConfig) -> Result<api::Http> {
     )
 }
 
-fn login_error(e: ApiError) -> ClientError {
-    match e {
-        ApiError::Status { status: 401, .. } => ClientError::InvalidCredentials,
-        other => other.into(),
-    }
-}
-
 impl ClientHandle {
-    /// Log in with a password, save the session, and start syncing.
+    /// Log in with a password, save the session, and start syncing. An account with
+    /// two-step sign-in answers [`ClientError::TwoFactorRequired`] to a right password
+    /// without a `code`: ask for it, and log in again with both. A wrong code is
+    /// [`ClientError::Refused`] with [`crate::two_factor::WRONG_CODE`].
     pub async fn login(
         config: ClientConfig,
         username: &str,
         password: &str,
+        code: Option<&str>,
     ) -> Result<ClientHandle> {
         check_origin(&config.server_origin)?;
+        let code = code.map(crate::two_factor::checked_code).transpose()?;
         let http = http_client(&config)?;
-        let resp = api::login(&http.client, &config.server_origin, username, password)
-            .await
-            .map_err(login_error)?;
+        let resp = api::login(
+            &http.client,
+            &config.server_origin,
+            username,
+            password,
+            code,
+        )
+        .await
+        .map_err(login_error)?;
         Self::signed_in(config, http, resp, false).await
     }
 
@@ -500,8 +504,9 @@ impl ClientHandle {
     }
 
     /// Set a new password with a recovery code, when the old one is forgotten, and sign
-    /// in. Every other session of the account ends. A wrong, used or unknown code and an
-    /// unknown username are all [`ClientError::InvalidRecovery`].
+    /// in. Every other session of the account ends, and two-step sign-in is turned off
+    /// ([`ClientHandle::take_two_factor_turned_off`] says so once). A wrong, used or
+    /// unknown code and an unknown username are all [`ClientError::InvalidRecovery`].
     pub async fn recover(
         config: ClientConfig,
         username: &str,
@@ -542,6 +547,7 @@ impl ClientHandle {
     ) -> Result<ClientHandle> {
         let landing = resp.landing_channel_id;
         let deletion_cancelled = resp.deletion_cancelled;
+        let two_factor_turned_off = resp.two_factor_turned_off;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -560,6 +566,10 @@ impl ClientHandle {
             .shared
             .deletion_cancelled
             .store(deletion_cancelled, std::sync::atomic::Ordering::Release);
+        handle
+            .shared
+            .two_factor_turned_off
+            .store(two_factor_turned_off, std::sync::atomic::Ordering::Release);
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -703,11 +713,13 @@ impl ClientHandle {
             server_forums: Default::default(),
             server_crash_reports: Default::default(),
             server_welcome: Default::default(),
+            server_two_factor: Default::default(),
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
             landing: Default::default(),
             deletion_cancelled: Default::default(),
+            two_factor_turned_off: Default::default(),
             directory_stored: Default::default(),
             recovery_codes_unsaved: Default::default(),
             thread_catch_up: Default::default(),

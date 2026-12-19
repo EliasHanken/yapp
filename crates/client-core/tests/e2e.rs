@@ -138,7 +138,7 @@ async fn retry_after_lost_ack_creates_one_message(pool: PgPool) {
     let env = Env::new(pool).await;
     let proxy = FaultProxy::start(env.addr).await;
     let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
-    let alice = ClientHandle::login(env.config(origin, "alice"), "alice", PW)
+    let alice = ClientHandle::login(env.config(origin, "alice"), "alice", PW, None)
         .await
         .unwrap();
     let bob = env.client("bob").await;
@@ -193,7 +193,7 @@ async fn offline_send_delivers_on_reconnect(pool: PgPool) {
     let env = Env::new(pool).await;
     let proxy = FaultProxy::start(env.addr).await;
     let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
-    let alice = ClientHandle::login(env.config(origin, "alice"), "alice", PW)
+    let alice = ClientHandle::login(env.config(origin, "alice"), "alice", PW, None)
         .await
         .unwrap();
     let bob = env.client("bob").await;
@@ -432,7 +432,7 @@ async fn invalid_send_is_marked_failed_not_retried(pool: PgPool) {
 async fn bad_credentials_and_auth_expiry(pool: PgPool) {
     let env = Env::new(pool).await;
     assert!(
-        ClientHandle::login(env.config(env.origin(), "x"), "alice", "wrong")
+        ClientHandle::login(env.config(env.origin(), "x"), "alice", "wrong", None)
             .await
             .is_err()
     );
@@ -458,7 +458,9 @@ async fn bad_credentials_and_auth_expiry(pool: PgPool) {
 async fn switching_accounts_in_one_data_dir_leaves_nothing_behind(pool: PgPool) {
     let env = Env::new(pool).await;
     let cfg = env.config(env.origin(), "shared");
-    let alice = ClientHandle::login(cfg.clone(), "alice", PW).await.unwrap();
+    let alice = ClientHandle::login(cfg.clone(), "alice", PW, None)
+        .await
+        .unwrap();
     online(&alice).await;
     alice
         .send_message(env.s.a_general, "alice was here")
@@ -468,7 +470,9 @@ async fn switching_accounts_in_one_data_dir_leaves_nothing_behind(pool: PgPool) 
     alice.shutdown().await;
 
     // Bob logs in on the same machine and data dir, then logs out.
-    let bob = ClientHandle::login(cfg.clone(), "bob", PW).await.unwrap();
+    let bob = ClientHandle::login(cfg.clone(), "bob", PW, None)
+        .await
+        .unwrap();
     online(&bob).await;
     bob.logout().await.unwrap();
     assert_eq!(
@@ -499,7 +503,9 @@ async fn a_link_that_goes_silent_is_noticed_and_reconnected(pool: PgPool) {
         link_check: Duration::from_secs(1),
         ..env.config(origin, "alice")
     };
-    let alice = ClientHandle::login(config, "alice", PW).await.unwrap();
+    let alice = ClientHandle::login(config, "alice", PW, None)
+        .await
+        .unwrap();
     online(&alice).await;
 
     // The server still hears alice, but nothing it says reaches her.

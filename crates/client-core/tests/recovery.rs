@@ -210,7 +210,7 @@ async fn the_server_says_whether_codes_are_still_needed(pool: PgPool) {
     drop(recovery_codes);
     // Signed out and in again: nothing saved here says the codes were never saved…
     client.logout().await.unwrap();
-    let again = ClientHandle::login(env.config(env.origin(), "dana"), "dana", PW)
+    let again = ClientHandle::login(env.config(env.origin(), "dana"), "dana", PW, None)
         .await
         .unwrap();
     assert!(!again.recovery_codes_unsaved());
@@ -219,7 +219,7 @@ async fn the_server_says_whether_codes_are_still_needed(pool: PgPool) {
     assert!(again.recovery_codes_unsaved());
 
     // Saved from another device: not needed here any more.
-    let other = ClientHandle::login(env.config(env.origin(), "dana-laptop"), "dana", PW)
+    let other = ClientHandle::login(env.config(env.origin(), "dana-laptop"), "dana", PW, None)
         .await
         .unwrap();
     let fresh = other.new_recovery_codes(PW).await.unwrap();
@@ -300,6 +300,7 @@ async fn an_account_is_asked_about_codes_once_on_each_device(pool: PgPool) {
         env.config(env.origin(), "alice-laptop"),
         "alice",
         support::PW,
+        None,
     )
     .await
     .unwrap();
@@ -316,6 +317,7 @@ async fn an_account_is_asked_about_codes_once_on_each_device(pool: PgPool) {
         env.config(env.origin(), "alice-laptop"),
         "alice",
         support::PW,
+        None,
     )
     .await
     .unwrap();

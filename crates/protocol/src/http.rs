@@ -22,6 +22,11 @@ impl std::fmt::Debug for Redacted {
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+    /// The 6-digit code from an authenticator app, for an account with two-step sign-in
+    /// (`two_factor.v1`). Sent again with the password after the server answered
+    /// [`ErrorCode::TwoFactorRequired`]; older apps never send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 impl std::fmt::Debug for LoginRequest {
@@ -29,6 +34,7 @@ impl std::fmt::Debug for LoginRequest {
         f.debug_struct("LoginRequest")
             .field("username", &self.username)
             .field("password", &Redacted)
+            .field("code", &self.code.as_ref().map(|_| Redacted))
             .finish()
     }
 }
@@ -52,6 +58,11 @@ pub struct LoginResponse {
     /// (beta slice 7). Only to apps with `account.v1`, which say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deletion_cancelled: bool,
+    /// A recovery code was used (`POST /v1/recover`), so two-step sign-in was turned off:
+    /// the authenticator may be what was lost. Only to apps with `two_factor.v1`, which
+    /// say so and offer to turn it on again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub two_factor_turned_off: bool,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -63,6 +74,7 @@ impl std::fmt::Debug for LoginResponse {
             .field("landing_channel_id", &self.landing_channel_id)
             .field("recovery_codes", &Redacted)
             .field("deletion_cancelled", &self.deletion_cancelled)
+            .field("two_factor_turned_off", &self.two_factor_turned_off)
             .finish()
     }
 }
@@ -1086,6 +1098,13 @@ pub enum ErrorCode {
     /// This workspace has rules you haven't agreed to (beta slice 6): read its welcome
     /// page and agree first.
     RulesNotAccepted,
+    /// The password was right, and the account uses two-step sign-in: send it again with
+    /// [`LoginRequest::code`] (`two_factor.v1`). `401`; the message tells an app without
+    /// the feature to update.
+    TwoFactorRequired,
+    /// The two-step code was wrong, expired or already used. `401` at sign-in, `400`
+    /// when turning two-step sign-in on or off.
+    InvalidTwoFactor,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
