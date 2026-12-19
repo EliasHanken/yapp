@@ -32,7 +32,7 @@ fn in_minutes(m: i64) -> OffsetDateTime {
 async fn your_status_sentence_reaches_colleagues_and_your_devices_live(pool: PgPool) {
     let env = Env::new(pool).await;
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
-    let phone = ClientHandle::login(env.config(env.origin(), "alice-phone"), "alice", PW)
+    let phone = ClientHandle::login(env.config(env.origin(), "alice-phone"), "alice", PW, None)
         .await
         .unwrap();
     for c in [&alice, &bob, &phone] {
@@ -103,7 +103,7 @@ async fn a_sentence_set_before_connecting_is_known_after(pool: PgPool) {
     let alice = env.client("alice").await;
     online(&alice).await;
     alice.set_status_text("Back Monday", None).await.unwrap();
-    let phone = ClientHandle::login(env.config(env.origin(), "alice-phone"), "alice", PW)
+    let phone = ClientHandle::login(env.config(env.origin(), "alice-phone"), "alice", PW, None)
         .await
         .unwrap();
     online(&phone).await;
