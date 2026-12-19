@@ -393,8 +393,8 @@ fn a_16_khz_headset_gets_rnnoise_through_resampling() {
 fn a_capture_rate_it_cant_resample_gives_up_and_passes_the_audio() {
     let (mut processor, control, _clock) = processor(false);
     control.want(true);
-    processor.initialize(44_100, 1);
-    let mut frame = vec![100.0; 441];
+    processor.initialize(47_900, 1);
+    let mut frame = vec![100.0; 479];
     processor.process_frame(&mut frame);
     assert_eq!(control.running(), Running::GaveUp);
     assert!(frame.iter().all(|s| *s == 100.0));

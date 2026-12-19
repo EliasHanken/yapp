@@ -83,7 +83,7 @@ pub struct MonitorPlayback {
 
 /// A monitor for a microphone at `mic_rate` played on speakers at `speaker_rate` (both
 /// multiples of 100), starting with `preset`. Refused if it can't turn one rate into the
-/// other (44.1 and 48 kHz: open both at 48 kHz instead).
+/// other (see [`Resampler::new`]).
 pub fn monitor(
     preset: NoiseSuppression,
     mic_rate: u32,
@@ -383,8 +383,8 @@ mod tests {
         let clock = TestClock::still();
         let pair = CaptureNoise::with_clock(true, clock.clone());
         pair.1.offer_dfn3(Ok(offloaded_dfn3(clock)));
-        let (mut monitor, mut feed, _) = build(Strong, 44_100, 44_100, pair).unwrap();
-        feed.hear(&[0.01; 441 * 2], 1);
+        let (mut monitor, mut feed, _) = build(Strong, 47_900, 47_900, pair).unwrap();
+        feed.hear(&[0.01; 479 * 2], 1);
         assert_eq!(monitor.tick(), Standard, "what you hear is Standard");
         assert_eq!(
             feed.stage.load(Ordering::SeqCst),
@@ -578,8 +578,26 @@ mod tests {
     #[test]
     fn a_microphone_and_speakers_at_rates_it_cant_join_are_refused() {
         let pair = CaptureNoise::with_clock(true, TestClock::still());
-        assert!(build(Off, 44_100, 48_000, pair).is_err());
+        assert!(build(Off, 47_900, 48_000, pair).is_err());
         let pair = CaptureNoise::with_clock(true, TestClock::still());
         assert!(build(Off, 16_000, 48_000, pair).is_ok(), "a headset");
+    }
+
+    #[test]
+    fn a_48_khz_microphone_plays_back_on_44_1_khz_headphones() {
+        // A Bluetooth headset listening (not in call mode) often runs at 44.1 kHz only.
+        let pair = CaptureNoise::with_clock(true, TestClock::still());
+        let (_monitor, mut feed, mut playback) = build(Off, 48_000, 44_100, pair).unwrap();
+        let tone: Vec<f32> = (0..4_800)
+            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 48_000.0).sin() * 0.3)
+            .collect();
+        let mut played = vec![0.0; 441];
+        let mut heard = 0.0_f32;
+        for chunk in tone.chunks(480) {
+            feed.hear(chunk, 1);
+            playback.play(&mut played, 1);
+            heard = heard.max(played.iter().fold(0.0, |m, s| m.max(s.abs())));
+        }
+        assert!(heard > 0.1, "you're heard on the headphones: peak {heard}");
     }
 }
