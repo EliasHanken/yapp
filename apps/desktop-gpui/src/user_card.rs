@@ -1,6 +1,7 @@
-//! The profile bar at the bottom of the sidebar: your picture and name (they open your
-//! profile card, #145), the status dot on the picture's corner (it opens the status
-//! menu), and the Settings gear.
+//! The profile bar at the bottom of the sidebar, a pill (docs/plans/2026-12-19-identity-and-settings.md):
+//! your picture in its presence ring (the ring and picture open the status menu), your
+//! name with your status as a word in its colour (they open your profile card, #145),
+//! and the Settings gear.
 
 use gpui::{
     Anchor, AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -16,14 +17,12 @@ use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
-use crate::ui::avatar::{self, AvatarSize};
+use crate::ui::avatar::AvatarSize;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 
 const AVATAR: AvatarSize = AvatarSize::Message;
-/// How far the status dot's button reaches past its ring, to be easy to hit.
-const DOT_SLACK: f32 = 3.0;
 /// The status menu's width: wider than the sidebar can be, so its hints stay on one line.
 const MENU_WIDTH: f32 = 264.0;
 
@@ -41,44 +40,15 @@ impl Shell {
         let me = self.client.user();
         let connected = self.connection == ConnectionState::Online;
         let mine = self.client.my_presence();
-        // Your own face lights while you talk, as it does for others in voice.
-        let picture = crate::voice::speaking_ring(
-            self.render_avatar(&me, AVATAR.px(), cx).into_any_element(),
-            AVATAR.px(),
-            self.speaking_level(me.id),
-            &t,
-        );
+        let picture = self.render_avatar(&me, AVATAR.px(), cx);
         let shown = if self.fixture {
             Status::Offline
         } else {
             self.client.my_status()
         };
-        // Under the name: a connection problem if there is one, else your status unless
-        // it's plain online (the dot says that), else your username.
-        let (caption, caption_color) = match (&self.connection, self.fixture) {
-            (_, true) => ("Offline fixture".to_string(), c.muted),
-            (ConnectionState::Online, _) if shown == Status::Idle && mine == Presence::Online => {
-                ("Idle".to_string(), c.muted)
-            }
-            (ConnectionState::Online, _) if mine == Presence::Online => {
-                (format!("@{}", me.username), c.muted)
-            }
-            (ConnectionState::Online, _) => (status::choice_label(mine).to_owned(), c.muted),
-            (ConnectionState::Connecting, _) => ("Connecting…".to_string(), c.muted),
-            (ConnectionState::Offline { retry_in_ms }, _) => (
-                format!("Offline · retrying in {} s", retry_in_ms.div_ceil(1000)),
-                c.warning,
-            ),
-            (ConnectionState::AuthExpired, _) => ("Session expired".to_string(), c.danger),
-        };
+        let (caption, caption_color) = caption(&self.connection, self.fixture, mine, shown, &t);
         let open = self.status_menu.is_open();
-        // Your picture with the status dot on its corner: the dot is its own button.
-        let face = div()
-            .flex_none()
-            .relative()
-            .size(px(AVATAR.px()))
-            .child(picture)
-            .child(self.render_status_dot(shown, open, cx));
+        let face = self.render_status_ring(picture, shown, cx);
         let profile = div()
             .id("profile-button")
             .role(Role::Button)
@@ -93,7 +63,7 @@ impl Shell {
             .items_center()
             .gap(Theme::space(2))
             .p(px(3.0))
-            .rounded(px(t.radius.sm))
+            .rounded(px(t.radius.lg))
             .border_1()
             .border_color(gpui::transparent_black())
             .when(!self.fixture, |d| {
@@ -117,26 +87,28 @@ impl Shell {
                         div()
                             .truncate()
                             .text_size(px(t.size.body))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(me.display_name.clone()),
                     )
                     .child(
                         div()
                             .truncate()
                             .text_size(px(t.size.caption))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(caption_color)
                             .child(caption),
                     ),
             );
-        div()
-            .relative()
-            .border_t_1()
-            .border_color(c.line)
-            .px(Theme::space(2))
-            .py(Theme::space(2))
+        let pill = div()
             .flex()
             .items_center()
             .gap(Theme::space(1))
+            .p(px(3.0))
+            .rounded(px(t.radius.xl))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .shadow_sm()
             .child(profile)
             .when(!self.fixture, |d| {
                 let dot = crate::updates::dot(cx);
@@ -172,7 +144,11 @@ impl Shell {
                             )
                         }),
                 )
-            })
+            });
+        div()
+            .relative()
+            .p(Theme::space(2))
+            .child(pill)
             // The menu floats above the window from the bar's top-left corner, so the
             // sidebar's width and edge don't box it in; it stays inside the window.
             .when(open, |d| {
@@ -193,13 +169,27 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The status dot on your picture's corner: it opens the status menu. Its ring is a
-    /// little wider than the dot so it's easy to hit, and lights under the pointer.
-    fn render_status_dot(&self, shown: Status, open: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Your picture in its presence ring: it opens the status menu. While you talk the
+    /// ring lights in the accent and glows with your voice, as faces in voice do.
+    fn render_status_ring(
+        &self,
+        picture: AnyElement,
+        shown: Status,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let avatar::Badge { dot, ring } = avatar::badge_for(AVATAR.px());
-        let ring_color = if open { c.hover } else { c.sidebar };
+        let level = self.speaking_level(self.client.user_id());
+        let ring = match level {
+            Some(_) => Some(c.accent),
+            None => crate::avatar::presence_ring(shown, &t),
+        };
+        let size = AVATAR.px();
+        let reach = crate::avatar::Ring::for_size(size).reach();
+        let ringed = crate::avatar::ringed(picture, size, ring, None)
+            .when_some(level, |d, level| {
+                d.shadow(vec![crate::voice::speaking_glow(level, &t)])
+            });
         div()
             .id("status-button")
             .role(Role::Button)
@@ -208,18 +198,16 @@ impl Shell {
                 status::label(shown)
             )))
             .when(!self.fixture, reachable)
-            .absolute()
-            .right(px(-ring - 1.0 - DOT_SLACK))
-            .bottom(px(-ring - 1.0 - DOT_SLACK))
-            .p(px(DOT_SLACK - 1.0))
-            .rounded_full()
+            .flex_none()
+            .rounded(px(crate::avatar::corner(size) + reach + 1.0))
             .border_1()
             .border_color(gpui::transparent_black())
             .when(!self.fixture, |d| {
                 d.cursor_pointer()
+                    .hover(|s| s.opacity(0.85))
                     .focus_visible(|s| s.border_color(c.focus_ring))
                     .on_click(cx.listener(|this, click, window, cx| {
-                        // The picture under it opens your profile; this press is the dot's.
+                        // The pill around it opens your profile; this press is the ring's.
                         cx.stop_propagation();
                         this.status_menu.clicked(popover::pressed_at(click));
                         this.presence_error = None;
@@ -229,15 +217,7 @@ impl Shell {
                         cx.notify();
                     }))
             })
-            .child(
-                div()
-                    .id("status-dot")
-                    .p(px(ring))
-                    .rounded_full()
-                    .bg(ring_color)
-                    .when(!self.fixture, |d| d.hover(|s| s.bg(c.hover)))
-                    .child(status::badge(shown, dot, ring_color, &t)),
-            )
+            .child(ringed)
             .into_any_element()
     }
 
@@ -310,6 +290,33 @@ impl Shell {
             });
         })
         .detach();
+    }
+}
+
+/// What the bar says under your name, and in what colour: a connection problem if there
+/// is one, else your status as a word in its colour ("Do not disturb" in red).
+fn caption(
+    connection: &ConnectionState,
+    fixture: bool,
+    mine: Presence,
+    shown: Status,
+    t: &Theme,
+) -> (String, Hsla) {
+    let c = t.colors;
+    if fixture {
+        return ("Offline fixture".to_owned(), c.muted);
+    }
+    match connection {
+        ConnectionState::Online if mine == Presence::Invisible => {
+            (status::choice_label(mine).to_owned(), c.muted)
+        }
+        ConnectionState::Online => (status::label(shown).to_owned(), status::color(shown, t)),
+        ConnectionState::Connecting => ("Connecting…".to_owned(), c.muted),
+        ConnectionState::Offline { retry_in_ms } => (
+            format!("Offline · retrying in {} s", retry_in_ms.div_ceil(1000)),
+            c.warning,
+        ),
+        ConnectionState::AuthExpired => ("Session expired".to_owned(), c.danger),
     }
 }
 
@@ -392,6 +399,66 @@ mod tests {
         cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
         cx.run_until_parked();
         (cx, heard)
+    }
+
+    #[test]
+    fn the_bar_says_your_status_as_a_word_in_its_colour() {
+        let t = Theme::load(false);
+        let c = t.colors;
+        let online = ConnectionState::Online;
+        let say = |mine, shown| caption(&online, false, mine, shown, &t);
+        assert_eq!(
+            say(Presence::Online, Status::Online),
+            ("Online".into(), c.success)
+        );
+        assert_eq!(
+            say(Presence::Online, Status::Idle),
+            ("Idle".into(), c.warning),
+            "idle on its own"
+        );
+        assert_eq!(
+            say(Presence::Idle, Status::Idle),
+            ("Idle".into(), c.warning)
+        );
+        assert_eq!(
+            say(Presence::DoNotDisturb, Status::DoNotDisturb),
+            ("Do not disturb".into(), c.danger)
+        );
+        assert_eq!(
+            say(Presence::Invisible, Status::Offline),
+            ("Invisible".into(), c.muted)
+        );
+    }
+
+    #[test]
+    fn a_connection_problem_is_said_before_your_status() {
+        let t = Theme::load(true);
+        let c = t.colors;
+        let say = |connection: ConnectionState| {
+            caption(&connection, false, Presence::Online, Status::Online, &t)
+        };
+        assert_eq!(
+            say(ConnectionState::Connecting),
+            ("Connecting…".into(), c.muted)
+        );
+        assert_eq!(
+            say(ConnectionState::Offline { retry_in_ms: 1500 }),
+            ("Offline · retrying in 2 s".into(), c.warning)
+        );
+        assert_eq!(
+            say(ConnectionState::AuthExpired),
+            ("Session expired".into(), c.danger)
+        );
+        assert_eq!(
+            caption(
+                &ConnectionState::Online,
+                true,
+                Presence::Online,
+                Status::Offline,
+                &t
+            ),
+            ("Offline fixture".into(), c.muted)
+        );
     }
 
     #[gpui::test]

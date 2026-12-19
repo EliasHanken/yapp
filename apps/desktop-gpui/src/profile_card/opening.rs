@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FocusHandle, InteractiveElement as _,
     IntoElement as _, MouseDownEvent, Pixels, Point, SharedString, Stateful, Window,
 };
+use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{ProfileDto, UserDto};
 
 use super::model::{self, CardAction, Opener, Reopen};
@@ -39,6 +40,8 @@ pub(crate) struct OpenCard {
     profile: Fetched<ProfileDto>,
     /// None on your own card.
     in_common: Option<Fetched<Vec<String>>>,
+    /// Whether the workspaces-in-common chip is open, naming them.
+    in_common_open: bool,
     focus: FocusHandle,
     /// What had the keys before the card took them.
     return_focus: Option<FocusHandle>,
@@ -53,6 +56,16 @@ fn click_point(click: &ClickEvent) -> (Point<Pixels>, Option<Point<Pixels>>) {
         ClickEvent::Mouse(e) => (e.down.position, Some(e.down.position)),
         ClickEvent::Touch(e) => (e.position, Some(e.position)),
         ClickEvent::Keyboard(e) => (e.bounds.origin, None),
+    }
+}
+
+/// Where a menu a click asks for opens: at the press, or under the pressed button from
+/// the keyboard.
+fn menu_point(click: &ClickEvent) -> Point<Pixels> {
+    match click {
+        ClickEvent::Mouse(e) => e.down.position,
+        ClickEvent::Touch(e) => e.position,
+        ClickEvent::Keyboard(e) => e.bounds.bottom_left(),
     }
 }
 
@@ -138,6 +151,7 @@ impl Shell {
             at,
             profile: Fetched::Loading,
             in_common: (!yours).then_some(Fetched::Loading),
+            in_common_open: false,
             focus,
             return_focus,
             user: user.clone(),
@@ -277,7 +291,7 @@ impl Shell {
             Fetched::Loading => (Fetched::Loading, None, user.clone()),
             Fetched::Failed(why) => (Fetched::Failed(why.clone()), None, user.clone()),
         };
-        let in_common = card.in_common.clone();
+        let (in_common, in_common_open) = (card.in_common.clone(), card.in_common_open);
         let picture = latest.avatar.and_then(|id| {
             self.profile_images
                 .picture(id, PICTURE, &self.client, &self.rt, cx, |s| {
@@ -290,9 +304,15 @@ impl Shell {
         });
         let can_call =
             !self.fixture && self.connection == yapp_client_core::ConnectionState::Online;
+        let room = self.voice_room_of(latest.id);
+        // Their room opens from the card unless you're in it already.
+        let joinable = room
+            .as_ref()
+            .is_some_and(|(id, _)| self.client.my_voice_channel() != Some(*id));
         let content = CardContent {
             status: self.client.status_of(latest.id),
-            actions: model::actions(self.client.user_id(), latest.id, can_call),
+            actions: model::actions(self.client.user_id(), latest.id, can_call, joinable),
+            now: model::now_line(room.as_ref().map(|(_, name)| name.as_str())),
             call_label: model::call_label(
                 self.client.my_voice_channel().is_some(),
                 &super::shown_name(&latest),
@@ -302,23 +322,59 @@ impl Shell {
             banner,
             bio,
             in_common,
+            in_common_open,
         };
         let shell = cx.entity().downgrade();
-        let on = Rc::new(move |action, window: &mut Window, cx: &mut gpui::App| {
-            let _ = shell.update(cx, |this, cx| this.card_action(action, window, cx));
-        });
+        let on = Rc::new(
+            move |action, click: &ClickEvent, window: &mut Window, cx: &mut gpui::App| {
+                let _ = shell.update(cx, |this, cx| this.card_action(action, click, window, cx));
+            },
+        );
         Some(super::card(content, &focus, on, &self.theme))
     }
 
-    fn card_action(&mut self, action: CardAction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(user) = self.profile_card.open.as_ref().map(|c| c.user.id) else {
+    /// The voice room `user` is in, by id and name: one of your workspaces' voice
+    /// channels, while who is in voice is known.
+    fn voice_room_of(&self, user: yapp_domain::UserId) -> Option<(ChannelId, String)> {
+        if !self.client.voice_known() {
+            return None;
+        }
+        let channel = self.client.voice_channel_of(user)?;
+        self.workspaces
+            .iter()
+            .flat_map(|w| w.channels.iter())
+            .find(|ch| ch.id == channel && ch.medium == ChannelMedium::Voice)
+            .map(|ch| (ch.id, ch.name.clone()))
+    }
+
+    fn card_action(
+        &mut self,
+        action: CardAction,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card) = self.profile_card.open.as_mut() else {
             return;
         };
+        if action == CardAction::ShowInCommon {
+            card.in_common_open = !card.in_common_open;
+            cx.notify();
+            return;
+        }
+        let user = card.user.clone();
         self.close_profile_card(window, cx);
         match action {
             CardAction::EditProfile => self.toggle_settings(window, cx),
-            CardAction::Message => self.open_conversation_with(user, cx),
-            CardAction::Call => self.call_person(user, cx),
+            CardAction::Message => self.open_conversation_with(user.id, cx),
+            CardAction::JoinVoice => {
+                if let Some((room, _)) = self.voice_room_of(user.id) {
+                    self.select_channel(room, cx);
+                }
+            }
+            CardAction::Call => self.call_person(user.id, cx),
+            CardAction::More => self.open_card_more(user, menu_point(click), window, cx),
+            CardAction::ShowInCommon => {}
         }
     }
 

@@ -106,6 +106,20 @@ pub fn everyday_actions(
     actions
 }
 
+/// What a profile card's More button offers for `user`: the everyday actions the card has
+/// no button of its own for (it already shows their profile and Message).
+pub fn card_more_actions(
+    viewer: UserId,
+    user: &UserDto,
+    blocked: bool,
+    can_mention: bool,
+) -> Vec<PersonAction> {
+    everyday_actions(viewer, user, blocked, can_mention)
+        .into_iter()
+        .filter(|a| !matches!(a, PersonAction::ViewProfile | PersonAction::Message))
+        .collect()
+}
+
 /// What to type into a composer to mention `username` with the caret after `before`:
 /// `@username` and a space, with a space in front unless the caret is at the start or
 /// after a space already.
@@ -318,6 +332,19 @@ mod tests {
         assert!(!actions.contains(&PersonAction::Mention));
         assert!(actions.contains(&PersonAction::Unblock));
         assert!(!actions.contains(&PersonAction::Block));
+    }
+
+    #[test]
+    fn a_cards_more_button_offers_what_the_card_has_no_button_for() {
+        let markus = member(Role::Member).user;
+        assert_eq!(
+            card_more_actions(UserId::new(), &markus, false, true),
+            [
+                PersonAction::Mention,
+                PersonAction::CopyUsername,
+                PersonAction::Block,
+            ]
+        );
     }
 
     #[test]

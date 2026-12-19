@@ -3,6 +3,8 @@
 //! - [`secondary_button`]: an action beside it (Cancel, Close); framed by a hairline.
 //! - [`ghost_button`]: a quiet action in a row or a panel, with no frame until hovered.
 //! - [`danger_button`]: what can't be undone (Delete, Ban, Sign out), after a confirm.
+//! - [`ink_button`]: the one main action on a card (Message on a profile card): filled
+//!   with the text colour, so it's dark on a light theme and light on a dark one.
 //!
 //! Each returns the button for the caller to add `.on_click`.
 
@@ -21,6 +23,7 @@ enum Kind {
     Secondary,
     Ghost,
     Danger,
+    Ink,
 }
 
 /// The main action. A disabled one is dimmed; its handler should ignore clicks while
@@ -61,6 +64,15 @@ pub fn danger_button(
     button(id, label, Kind::Danger, t)
 }
 
+/// The main action on a card, in ink: the text colour as its fill.
+pub fn ink_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    button(id, label, Kind::Ink, t)
+}
+
 fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -72,6 +84,7 @@ fn button(
     let (fill, words, frame) = match kind {
         Kind::Primary => (Some(c.accent_strong), c.on_strong, c.accent_strong),
         Kind::Danger => (Some(c.danger_strong), c.on_strong, c.danger_strong),
+        Kind::Ink => (Some(c.text), c.bg, c.text),
         Kind::Secondary => (None, c.text, c.line),
         Kind::Ghost => (None, c.soft, gpui::transparent_black()),
     };
@@ -118,6 +131,7 @@ mod tests {
                 .child(secondary_button("cancel", "Cancel", &t))
                 .child(ghost_button("more", "Show more", &t))
                 .child(danger_button("ban", "Ban", &t))
+                .child(ink_button("message", "Message", &t))
         }
     }
 
@@ -132,7 +146,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["Save", "Cancel", "Show more", "Ban"].map(|n| Some(n.to_owned()))
+            ["Save", "Cancel", "Show more", "Ban", "Message"].map(|n| Some(n.to_owned()))
         );
     }
 }

@@ -52,6 +52,18 @@ fn ring_corner(size: f32) -> f32 {
     crate::avatar::corner(size) + RING_GAP
 }
 
+/// The glow around a face while its person speaks, reaching further the louder they are
+/// (`level`, from 0 to 1).
+pub(crate) fn speaking_glow(level: f32, t: &Theme) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color: t.colors.accent.opacity(0.5),
+        offset: gpui::point(px(0.0), px(0.0)),
+        blur_radius: px(glow(level)),
+        spread_radius: px(0.0),
+        inset: false,
+    }
+}
+
 /// `picture` (an avatar `size` across), ringed in the accent colour with a glow that
 /// follows the voice while its person speaks (`level`, from 0 to 1). The ring sits
 /// outside the picture, so nothing moves when it lights: one look wherever a face is
@@ -71,15 +83,7 @@ pub(crate) fn speaking_ring(
             .size(px(size + 2.0 * RING_GAP))
             .rounded(px(ring_corner(size)))
     };
-    let glow = level.map(|level| {
-        outline().shadow(vec![gpui::BoxShadow {
-            color: accent.opacity(0.5),
-            offset: gpui::point(px(0.0), px(0.0)),
-            blur_radius: px(glow(level)),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
-    });
+    let glow = level.map(|level| outline().shadow(vec![speaking_glow(level, t)]));
     let ring = level.map(|_| outline().border_2().border_color(accent));
     div()
         .flex_none()

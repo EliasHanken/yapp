@@ -1,6 +1,8 @@
-//! A person's profile card (#145): their banner, a large picture with their status,
-//! name, @username, bio and the workspaces you share, then Edit profile on your own
-//! card or Message and Call on someone else's. It floats beside what opened it: your
+//! A person's profile card (#145), "A · Scene" (docs/plans/2026-12-19-identity-and-settings.md):
+//! their banner fills the top, with their picture in it wearing a presence ring and
+//! their name on a frosted plate beside it; then what they're doing now (in voice), their
+//! bio, the workspaces you share, and Edit profile on your own card or Message, Join
+//! voice, Call and More on someone else's. It floats beside what opened it: your
 //! profile bar, a person in the Details panel, or a mention in a message.
 //!
 //! [`card`] draws it from a [`CardContent`] and reports its buttons through a callback,
@@ -15,33 +17,34 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement as _,
+    App, ClickEvent, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement as _,
     ObjectFit, ParentElement as _, RenderImage, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, hsla, img,
     prelude::FluentBuilder as _, px,
 };
-use yapp_domain::Status;
+use yapp_domain::{Status, UserId};
 use yapp_protocol::http::UserDto;
 
 pub(crate) use model::{CardAction, Opener};
 pub(crate) use opening::ProfileCards;
 
-use crate::avatar::{self, corner, hue};
+use crate::avatar::{self, hue};
 use crate::form::{self, FocusNextField, FocusPrevField};
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::status;
 use crate::theme::Theme;
-use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::button::{ink_button, secondary_button};
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
-use crate::ui::property_row::{property_list, property_row};
+use crate::ui::tooltip::Tooltip;
 
 /// How wide a card is.
-pub const WIDTH: f32 = 300.0;
+pub const WIDTH: f32 = 340.0;
 /// The picture's size on the card.
 pub const PICTURE: f32 = 64.0;
-const BANNER_HEIGHT: f32 = 72.0;
-/// The ring of card colour around the picture, lifting it off the banner.
-const RING: f32 = 3.0;
+const BANNER_HEIGHT: f32 = 150.0;
+/// How far the picture and plate sit in from the banner's edges.
+const INSET: f32 = 16.0;
 
 /// Something on the card fetched after it opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,12 +67,16 @@ pub struct CardContent {
     pub bio: Fetched<String>,
     /// The workspaces you're both in, by name; none on your own card.
     pub in_common: Option<Fetched<Vec<String>>>,
+    /// Whether the workspaces-in-common chip is open, listing them.
+    pub in_common_open: bool,
+    /// What they're doing now ([`model::now_line`]), under the banner.
+    pub now: Option<String>,
     pub actions: Vec<CardAction>,
     /// What the Call button says ([`model::call_label`]).
     pub call_label: String,
 }
 
-type OnAction = Rc<dyn Fn(CardAction, &mut Window, &mut App)>;
+type OnAction = Rc<dyn Fn(CardAction, &ClickEvent, &mut Window, &mut App)>;
 
 /// The card, its buttons reporting to `on`. It tracks `focus`, and Tab and Shift+Tab
 /// go round its buttons without leaving it.
@@ -90,7 +97,7 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
         .role(Role::Dialog)
         .aria_label(SharedString::from(format!("Profile of {name}")))
         .w(px(WIDTH))
-        .rounded(px(t.radius.md))
+        .rounded(px(t.radius.xl))
         .border_1()
         .border_color(c.line)
         .bg(c.panel)
@@ -100,28 +107,16 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
         .overflow_hidden()
         .flex()
         .flex_col()
-        .child(banner(&content, t))
+        .child(scene(&content, t))
         .child(
             div()
-                .px(Theme::space(4))
-                .pb(Theme::space(4))
+                .p(Theme::space(4))
                 .flex()
                 .flex_col()
                 .gap(Theme::space(3))
-                .child(picture(&content, t))
-                .child(identity(&content, t))
+                .children(content.now.clone().map(|now| now_line(now, t)))
                 .children(bio(&content.bio, t))
-                .children(content.in_common.as_ref().map(|shared| {
-                    div()
-                        .pt(Theme::space(3))
-                        .border_t_1()
-                        .border_color(c.line)
-                        .child(property_list(t).child(property_row(
-                            "Workspaces",
-                            in_common_value(shared, t),
-                            t,
-                        )))
-                }))
+                .children(in_common(&content, on.clone(), t))
                 .child(buttons(&content, on, t)),
         )
 }
@@ -134,48 +129,93 @@ fn shown_name(user: &UserDto) -> String {
     }
 }
 
-/// The banner: their image, or a band of their colour.
-fn banner(content: &CardContent, t: &Theme) -> Div {
-    let top = px(t.radius.md - 1.0);
+/// The banner, with their picture and the plate bearing their name in it.
+fn scene(content: &CardContent, t: &Theme) -> Div {
+    let top = px(t.radius.xl - 1.0);
+    let backdrop = match content.banner.clone() {
+        Some(path) => div().absolute().top_0().left_0().size_full().child(
+            img(path)
+                .size_full()
+                .rounded_t(top)
+                .object_fit(ObjectFit::Cover),
+        ),
+        None => band(content.user.id, BANNER_HEIGHT),
+    };
     div()
+        .relative()
+        .flex_none()
         .h(px(BANNER_HEIGHT))
         .w_full()
         .rounded_t(top)
-        .bg(hsla(hue(content.user.id), 0.45, 0.62, 1.0))
-        .when_some(content.banner.clone(), |d, path| {
-            d.child(
-                img(path)
-                    .size_full()
-                    .rounded_t(top)
-                    .object_fit(ObjectFit::Cover),
-            )
-        })
+        .overflow_hidden()
+        .child(backdrop)
+        .child(
+            div()
+                .absolute()
+                .left(px(INSET))
+                .right(px(INSET))
+                .bottom(px(INSET))
+                .flex()
+                .items_end()
+                .gap(Theme::space(3))
+                .child(picture(content, t))
+                .child(plate(content, t)),
+        )
 }
 
-/// The large picture, pulled up over the banner, with their status on its corner.
-fn picture(content: &CardContent, t: &Theme) -> Div {
-    let c = t.colors;
+/// A band of `user`'s colour for a banner `height` tall, with a quiet drawn scene (a sun
+/// over two hills) so a card without a banner image never looks empty.
+pub fn band(user: UserId, height: f32) -> Div {
+    let h = hue(user);
+    let disc = |size: f32, color| div().absolute().size(px(size)).rounded_full().bg(color);
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .bg(hsla(h, 0.45, 0.62, 1.0))
+        .overflow_hidden()
+        .child(
+            disc(height * 0.3, hsla(h, 0.7, 0.86, 0.9))
+                .top(px(height * 0.14))
+                .right(px(height * 0.36)),
+        )
+        .child(
+            disc(height * 1.9, hsla(h, 0.42, 0.52, 1.0))
+                .top(px(height * 0.5))
+                .left(px(-height * 0.5)),
+        )
+        .child(
+            disc(height * 2.2, hsla(h, 0.42, 0.44, 1.0))
+                .top(px(height * 0.66))
+                .right(px(-height * 0.7)),
+        )
+}
+
+/// Their picture in its presence ring, named with their status for a screen reader.
+fn picture(content: &CardContent, t: &Theme) -> Stateful<Div> {
     let face = avatar::avatar(&content.user, content.picture.clone(), PICTURE);
-    div().mt(px(-PICTURE / 2.0 - RING)).child(
-        div()
-            .p(px(RING))
-            .rounded(px(corner(PICTURE + 2.0 * RING)))
-            .bg(c.panel)
-            .w(px(PICTURE + 2.0 * RING))
-            .child(status::with_status(
-                face,
-                PICTURE,
-                content.status,
-                c.panel,
-                t,
-            )),
-    )
+    let name = avatar::presence_name(&shown_name(&content.user), content.status);
+    let ring = avatar::presence_ring(content.status, t);
+    div()
+        .id("card-picture")
+        .role(Role::Image)
+        .aria_label(SharedString::from(name))
+        .flex_none()
+        .child(avatar::ringed(face, PICTURE, ring, Some(t.colors.panel)))
 }
 
-/// Name (with a Bot badge for an app's bot), then @username and their status in words.
-fn identity(content: &CardContent, t: &Theme) -> Div {
+/// The frosted plate on the banner: their name (with a Bot tag for an app's bot), then
+/// @username and their status as a word in its colour.
+fn plate(content: &CardContent, t: &Theme) -> Div {
     let c = t.colors;
     div()
+        .flex_1()
+        .min_w_0()
+        .px(Theme::space(3))
+        .py(Theme::space(2))
+        .rounded(px(t.radius.lg))
+        .bg(c.panel.opacity(0.9))
         .flex()
         .flex_col()
         .gap(px(2.0))
@@ -200,7 +240,7 @@ fn identity(content: &CardContent, t: &Theme) -> Div {
             div()
                 .flex()
                 .items_center()
-                .gap(Theme::space(2))
+                .gap(px(4.0))
                 .text_size(px(t.size.small))
                 .text_color(c.muted)
                 .child(
@@ -209,16 +249,37 @@ fn identity(content: &CardContent, t: &Theme) -> Div {
                         .truncate()
                         .child(format!("@{}", content.user.username)),
                 )
-                .child(div().child("·"))
+                .child(div().flex_none().child("·"))
                 .child(
                     div()
                         .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(Theme::space(1))
-                        .child(status::badge(content.status, 8.0, c.panel, t))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(status::color(content.status, t))
                         .child(status::label(content.status)),
                 ),
+        )
+}
+
+/// What they're doing now ("In voice · lounge"), on a soft green.
+fn now_line(now: String, t: &Theme) -> Div {
+    let c = t.colors;
+    div()
+        .debug_selector(|| "now-line".to_owned())
+        .flex()
+        .items_center()
+        .gap(Theme::space(2))
+        .px(Theme::space(3))
+        .py(Theme::space(2))
+        .rounded(px(t.radius.lg))
+        .bg(c.success.opacity(0.12))
+        .child(icon(Icon::Voice, t.layout.icon, c.success))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .child(now),
         )
 }
 
@@ -244,55 +305,97 @@ fn bio(bio: &Fetched<String>, t: &Theme) -> Option<Div> {
     }
 }
 
-fn in_common_value(shared: &Fetched<Vec<String>>, t: &Theme) -> AnyElement {
+/// The workspaces-in-common chip: once they're known, a button that opens to name them
+/// all (its tooltip names the first few); its name says them all for a screen reader.
+fn in_common(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
     let c = t.colors;
-    match shared {
-        Fetched::Ready(names) => div()
+    let shared = content.in_common.as_ref()?;
+    let label = model::in_common_chip(shared);
+    let chip = div()
+        .flex_none()
+        .px(px(10.0))
+        .py(px(3.0))
+        .rounded_full()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .bg(c.hover)
+        .text_size(px(t.size.small))
+        .text_color(c.soft)
+        .child(label.clone());
+    let names = match shared {
+        Fetched::Ready(names) if !names.is_empty() => Some(names),
+        _ => None,
+    };
+    let chip = match names {
+        Some(names) => chip
+            .id("card-in-common")
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!(
+                "{label}: {}",
+                model::every_name(names)
+            )))
+            .map(reachable)
+            .cursor_pointer()
+            .hover(|s| s.bg(c.selected).text_color(c.text))
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .tooltip(Tooltip::builder(model::in_common_line(names), *t))
+            .debug_selector(|| format!("{:?}", CardAction::ShowInCommon))
+            .on_click(move |click, window, cx| on(CardAction::ShowInCommon, click, window, cx))
+            .into_any_element(),
+        None => chip.into_any_element(),
+    };
+    let opened = names.filter(|_| content.in_common_open).map(|names| {
+        div()
+            .debug_selector(|| "in-common-names".to_owned())
             .whitespace_normal()
-            .child(model::in_common_line(names))
-            .into_any_element(),
-        Fetched::Loading => div()
-            .text_color(c.muted)
-            .child("Loading…")
-            .into_any_element(),
-        Fetched::Failed(_) => div()
-            .text_color(c.muted)
-            .child("Couldn't check")
-            .into_any_element(),
-    }
+            .text_size(px(t.size.small))
+            .text_color(c.soft)
+            .child(model::every_name(names))
+    });
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .child(div().flex().flex_wrap().gap(px(6.0)).child(chip))
+            .children(opened),
+    )
 }
 
-/// Edit profile across the card, or Message across it with Call beside.
+/// Edit profile across your own card; on someone else's, Message across it, then Join
+/// voice (while they're in a room), Call and More.
 fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
     let name = shown_name(&content.user);
+    let framed = |b: Stateful<Div>| b.border_1().border_color(t.colors.line);
     let row = div().flex().items_center().gap(Theme::space(2));
     content.actions.iter().fold(row, |row, action| {
         let on = on.clone();
         let action = *action;
-        let fire =
-            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| on(action, window, cx);
-        match action {
-            CardAction::EditProfile => row.child(
-                secondary_button("card-edit-profile", "Edit profile", t)
-                    .flex_1()
-                    .debug_selector(move || format!("{action:?}"))
-                    .on_click(fire),
+        let fire = move |click: &ClickEvent, window: &mut Window, cx: &mut App| {
+            on(action, click, window, cx)
+        };
+        let button = match action {
+            CardAction::EditProfile => {
+                secondary_button("card-edit-profile", "Edit profile", t).flex_1()
+            }
+            CardAction::Message => ink_button("card-message", "Message", t)
+                .aria_label(SharedString::from(format!("Message {name}")))
+                .flex_1(),
+            CardAction::JoinVoice => secondary_button("card-join-voice", "Join voice", t),
+            CardAction::Call => framed(
+                IconButton::new("card-call", Icon::Call, content.call_label.clone()).build(t),
             ),
-            CardAction::Message => row.child(
-                primary_button("card-message", format!("Message {name}"), true, t)
-                    .flex_1()
-                    .debug_selector(move || format!("{action:?}"))
-                    .on_click(fire),
+            CardAction::More => framed(
+                IconButton::new("card-more", Icon::More, format!("More for {name}")).build(t),
             ),
-            CardAction::Call => row.child(
-                IconButton::new("card-call", Icon::Call, content.call_label.clone())
-                    .build(t)
-                    .debug_selector(move || format!("{action:?}"))
-                    .border_1()
-                    .border_color(t.colors.line)
-                    .on_click(fire),
-            ),
-        }
+            // The chip's own, not a button in this row.
+            CardAction::ShowInCommon => return row,
+        };
+        row.child(
+            button
+                .debug_selector(move || format!("{action:?}"))
+                .on_click(fire),
+        )
     })
 }
 
@@ -316,32 +419,58 @@ mod tests {
         }
     }
 
-    struct Card {
+    /// What a test card shows.
+    #[derive(Clone)]
+    struct Shown {
         actions: Vec<CardAction>,
         bio: Fetched<String>,
         in_common: Option<Fetched<Vec<String>>>,
+        in_common_open: bool,
+        now: Option<String>,
+        dark: bool,
+    }
+
+    impl Default for Shown {
+        fn default() -> Self {
+            Shown {
+                actions: vec![CardAction::Message, CardAction::Call, CardAction::More],
+                bio: Fetched::Ready("Builds things.".into()),
+                in_common: Some(Fetched::Ready(vec!["Dev".into(), "Games".into()])),
+                in_common_open: false,
+                now: None,
+                dark: false,
+            }
+        }
+    }
+
+    struct Card {
+        shown: Shown,
+        user: UserDto,
         heard: Rc<RefCell<Vec<CardAction>>>,
         focus: FocusHandle,
     }
 
     impl Render for Card {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let t = Theme::load(true);
+            let t = Theme::load(self.shown.dark);
             let heard = self.heard.clone();
+            let shown = self.shown.clone();
             let content = CardContent {
-                user: alice(),
+                user: self.user.clone(),
                 status: Status::Idle,
                 picture: None,
                 banner: None,
-                bio: self.bio.clone(),
-                in_common: self.in_common.clone(),
-                actions: self.actions.clone(),
+                bio: shown.bio,
+                in_common: shown.in_common,
+                in_common_open: shown.in_common_open,
+                now: shown.now,
+                actions: shown.actions,
                 call_label: "Call Alice".into(),
             };
             div().size_full().child(card(
                 content,
                 &self.focus,
-                Rc::new(move |a, _, _| heard.borrow_mut().push(a)),
+                Rc::new(move |a, _, _, _| heard.borrow_mut().push(a)),
                 &t,
             ))
         }
@@ -349,19 +478,13 @@ mod tests {
 
     type Heard = Rc<RefCell<Vec<CardAction>>>;
 
-    fn draw(
-        cx: &mut TestAppContext,
-        actions: Vec<CardAction>,
-        bio: Fetched<String>,
-        in_common: Option<Fetched<Vec<String>>>,
-    ) -> (&mut gpui::VisualTestContext, Heard) {
+    fn draw(cx: &mut TestAppContext, shown: Shown) -> (&mut gpui::VisualTestContext, Heard) {
         cx.update(form::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Card {
-            actions,
-            bio,
-            in_common,
+            shown,
+            user: alice(),
             heard: log,
             focus: cx.focus_handle(),
         });
@@ -373,61 +496,141 @@ mod tests {
         (cx, heard)
     }
 
+    fn button_names(cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        let tree = a11y_tree::tree(cx);
+        tree.with_role("Button")
+            .iter()
+            .map(|b| b.label.clone().unwrap_or_default())
+            .collect()
+    }
+
     #[gpui::test]
-    fn someone_elses_card_is_a_dialog_named_for_them_with_message_and_call(
-        cx: &mut TestAppContext,
-    ) {
-        let (cx, _) = draw(
-            cx,
-            vec![CardAction::Message, CardAction::Call],
-            Fetched::Ready("Builds things.".into()),
-            Some(Fetched::Ready(vec!["Dev".into(), "Games".into()])),
-        );
+    fn someone_elses_card_is_a_dialog_named_for_them_with_its_buttons(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, Shown::default());
         let tree = a11y_tree::tree(cx);
         assert_eq!(
             tree.one("Dialog").label.as_deref(),
             Some("Profile of Alice")
         );
-        let buttons: Vec<_> = tree
-            .with_role("Button")
-            .iter()
-            .map(|b| b.label.clone().unwrap_or_default())
-            .collect();
-        assert_eq!(buttons, ["Message Alice", "Call Alice"]);
         for b in tree.with_role("Button") {
             assert!(b.accepts("Click"), "{b:?}");
         }
+        assert_eq!(
+            button_names(cx),
+            [
+                "2 workspaces in common: Dev and Games",
+                "Message Alice",
+                "Call Alice",
+                "More for Alice"
+            ]
+        );
     }
 
     #[gpui::test]
     fn your_own_card_offers_edit_profile(cx: &mut TestAppContext) {
-        let (cx, _) = draw(
-            cx,
-            vec![CardAction::EditProfile],
-            Fetched::Ready(String::new()),
-            None,
-        );
+        let shown = Shown {
+            actions: vec![CardAction::EditProfile],
+            bio: Fetched::Ready(String::new()),
+            in_common: None,
+            ..Shown::default()
+        };
+        let (cx, _) = draw(cx, shown);
+        assert_eq!(button_names(cx), ["Edit profile"]);
+    }
+
+    #[gpui::test]
+    fn the_picture_wears_their_status_and_says_it(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, Shown::default());
         let tree = a11y_tree::tree(cx);
-        let buttons: Vec<_> = tree
-            .with_role("Button")
-            .iter()
-            .map(|b| b.label.clone().unwrap_or_default())
-            .collect();
-        assert_eq!(buttons, ["Edit profile"]);
+        assert_eq!(tree.labelled("Alice, Idle").role, "Image");
+    }
+
+    #[gpui::test]
+    fn the_now_line_and_join_voice_show_while_they_are_in_voice(cx: &mut TestAppContext) {
+        let shown = Shown {
+            actions: vec![
+                CardAction::Message,
+                CardAction::JoinVoice,
+                CardAction::Call,
+                CardAction::More,
+            ],
+            now: Some("In voice · lounge".into()),
+            ..Shown::default()
+        };
+        let (cx, _) = draw(cx, shown);
+        assert!(cx.debug_bounds("now-line").is_some());
+        assert!(button_names(cx).contains(&"Join voice".to_owned()));
+    }
+
+    #[gpui::test]
+    fn there_is_no_now_line_out_of_voice(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, Shown::default());
+        assert!(cx.debug_bounds("now-line").is_none());
+    }
+
+    #[gpui::test]
+    fn pressing_the_in_common_chip_asks_to_name_the_workspaces(cx: &mut TestAppContext) {
+        let (cx, heard) = draw(cx, Shown::default());
+        assert!(cx.debug_bounds("in-common-names").is_none(), "closed");
+        let chip = cx.debug_bounds("ShowInCommon").expect("drawn");
+        cx.simulate_click(chip.center(), gpui::Modifiers::none());
+        assert_eq!(heard.borrow().last(), Some(&CardAction::ShowInCommon));
+    }
+
+    #[gpui::test]
+    fn the_open_chip_names_every_workspace(cx: &mut TestAppContext) {
+        let open = Shown {
+            in_common_open: true,
+            dark: true,
+            ..Shown::default()
+        };
+        let (cx, _) = draw(cx, open);
+        assert!(cx.debug_bounds("in-common-names").is_some());
     }
 
     #[gpui::test]
     fn pressing_a_button_reports_what_it_does(cx: &mut TestAppContext) {
-        let (cx, heard) = draw(
-            cx,
-            vec![CardAction::Message, CardAction::Call],
-            Fetched::Loading,
-            Some(Fetched::Loading),
-        );
-        for (selector, action) in [("Call", CardAction::Call), ("Message", CardAction::Message)] {
+        let shown = Shown {
+            actions: vec![
+                CardAction::Message,
+                CardAction::JoinVoice,
+                CardAction::Call,
+                CardAction::More,
+            ],
+            bio: Fetched::Loading,
+            in_common: Some(Fetched::Loading),
+            now: Some("In voice · lounge".into()),
+            ..Shown::default()
+        };
+        let (cx, heard) = draw(cx, shown);
+        for (selector, action) in [
+            ("Call", CardAction::Call),
+            ("Message", CardAction::Message),
+            ("JoinVoice", CardAction::JoinVoice),
+            ("More", CardAction::More),
+        ] {
             let bounds = cx.debug_bounds(selector).expect("drawn");
             cx.simulate_click(bounds.center(), gpui::Modifiers::none());
             assert_eq!(heard.borrow().last(), Some(&action));
         }
+    }
+
+    #[gpui::test]
+    fn tab_goes_round_the_cards_buttons_without_leaving_it(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, Shown::default());
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            cx.simulate_keystrokes("tab");
+            let tree = a11y_tree::tree(cx);
+            let focused = tree.focus.clone().expect("something has the keys");
+            let node = tree
+                .nodes
+                .iter()
+                .find(|n| n.key == focused)
+                .expect("in tree");
+            seen.push(node.label.clone().unwrap_or_default());
+        }
+        assert_eq!(seen[0], seen[4], "round again after four: {seen:?}");
+        assert_eq!(seen.len(), 5);
     }
 }
