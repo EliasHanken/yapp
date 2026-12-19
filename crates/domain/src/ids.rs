@@ -141,3 +141,8 @@ id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );
+id_type!(
+    /// An incoming webhook: a secret URL that posts into one channel
+    /// (docs/plans/2026-12-19-webhooks.md).
+    WebhookId
+);

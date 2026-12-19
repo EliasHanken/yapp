@@ -1252,6 +1252,11 @@ pub enum AuditAction {
     /// The welcome page changed (beta slice 6); the detail says whether the rules did,
     /// and their new version.
     WelcomeChanged,
+    /// An incoming webhook was made, given a new URL, or deleted; `target` is its bot,
+    /// `detail` its name and channel. Never its URL or secret.
+    WebhookCreated,
+    WebhookRegenerated,
+    WebhookDeleted,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1347,6 +1352,8 @@ pub enum RateLimitKind {
 
     /// Asking for an export of your data (beta slice 7): one a day.
     Export,
+    /// Posts through an incoming webhook: per webhook, and per workspace across them.
+    Webhooks,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,
