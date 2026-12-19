@@ -9,7 +9,6 @@ use gpui::{Hsla, Pixels, px, rgba};
 mod palette;
 mod scale;
 
-#[cfg(test)]
 pub(crate) mod contrast;
 
 pub use scale::{FontSize, LAYOUT, Layout, RADIUS, Radius, SIZE};

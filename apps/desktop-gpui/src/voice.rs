@@ -54,9 +54,9 @@ fn ring_corner(size: f32) -> f32 {
 
 /// The glow around a face while its person speaks, reaching further the louder they are
 /// (`level`, from 0 to 1).
-pub(crate) fn speaking_glow(level: f32, t: &Theme) -> gpui::BoxShadow {
+pub(crate) fn speaking_glow(level: f32, colour: gpui::Hsla) -> gpui::BoxShadow {
     gpui::BoxShadow {
-        color: t.colors.accent.opacity(0.5),
+        color: colour.opacity(0.5),
         offset: gpui::point(px(0.0), px(0.0)),
         blur_radius: px(glow(level)),
         spread_radius: px(0.0),
@@ -64,17 +64,22 @@ pub(crate) fn speaking_glow(level: f32, t: &Theme) -> gpui::BoxShadow {
     }
 }
 
-/// `picture` (an avatar `size` across), ringed in the accent colour with a glow that
-/// follows the voice while its person speaks (`level`, from 0 to 1). The ring sits
+/// The colour a face's speaking ring and glow light in: their own colour (`paint`), or
+/// the accent when they chose none.
+pub(crate) fn ring_colour(paint: Option<crate::avatar::Paint>, t: &Theme) -> gpui::Hsla {
+    paint.map_or(t.colors.accent, |p| p.ring(t))
+}
+
+/// `picture` (an avatar `size` across), ringed in `colour` ([`ring_colour`]) with a glow
+/// that follows the voice while its person speaks (`level`, from 0 to 1). The ring sits
 /// outside the picture, so nothing moves when it lights: one look wherever a face is
 /// shown in voice. The glow is drawn behind the picture, so the face keeps its colours.
 pub(crate) fn speaking_ring(
     picture: AnyElement,
     size: f32,
     level: Option<f32>,
-    t: &Theme,
+    colour: gpui::Hsla,
 ) -> AnyElement {
-    let accent = t.colors.accent;
     let outline = || {
         div()
             .absolute()
@@ -83,8 +88,8 @@ pub(crate) fn speaking_ring(
             .size(px(size + 2.0 * RING_GAP))
             .rounded(px(ring_corner(size)))
     };
-    let glow = level.map(|level| outline().shadow(vec![speaking_glow(level, t)]));
-    let ring = level.map(|_| outline().border_2().border_color(accent));
+    let glow = level.map(|level| outline().shadow(vec![speaking_glow(level, colour)]));
+    let ring = level.map(|_| outline().border_2().border_color(colour));
     div()
         .flex_none()
         .relative()
@@ -300,7 +305,7 @@ impl Shell {
                 .into_any_element(),
             ROSTER_AVATAR,
             level,
-            &t,
+            self.voice_ring(state.user_id),
         ));
         let label = match speaking {
             true => format!("{}, speaking", describe(&person.display_name, state)),
@@ -331,6 +336,11 @@ impl Shell {
             )
             .children(marker.map(|m| icon(m, 13.0, c.muted)))
             .into_any_element()
+    }
+
+    /// The colour `user`'s face lights in while they speak.
+    pub(crate) fn voice_ring(&self, user: yapp_domain::UserId) -> gpui::Hsla {
+        ring_colour(self.chosen_paint(user), &self.theme)
     }
 
     /// How loud `user` is speaking in your call now, if they are.
@@ -592,10 +602,21 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use yapp_domain::UserId;
+    use yapp_domain::{ProfileColour, UserId};
     use yapp_protocol::share::ShareDto;
 
     use super::*;
+    use crate::avatar::Paint;
+
+    #[test]
+    fn a_speaking_ring_is_the_accent_without_a_colour_and_theirs_with_one() {
+        for dark in [false, true] {
+            let t = Theme::load(dark);
+            assert_eq!(ring_colour(None, &t), t.colors.accent, "as today");
+            let teal = Paint::chosen(Some(ProfileColour::Teal));
+            assert_eq!(ring_colour(teal, &t), teal.expect("teal").ring(&t));
+        }
+    }
 
     #[test]
     fn a_mute_the_server_never_heard_says_what_others_may_see() {

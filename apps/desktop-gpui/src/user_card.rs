@@ -190,17 +190,19 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Your picture in its presence ring. While you talk the ring lights in the accent
-    /// and glows with your voice, as faces in voice do.
+    /// Your picture in its presence ring. While you talk the ring lights in your colour
+    /// (the accent without one) and glows with your voice, as faces in voice do.
     fn render_status_ring(&self, picture: AnyElement, shown: Status) -> Div {
         let t = self.theme;
-        let level = self.speaking_level(self.client.user_id());
+        let me = self.client.user_id();
+        let level = self.speaking_level(me);
+        let voice = self.voice_ring(me);
         let ring = match level {
-            Some(_) => Some(t.colors.accent),
+            Some(_) => Some(voice),
             None => crate::avatar::presence_ring(shown, &t),
         };
         crate::avatar::ringed(picture, AVATAR.px(), ring, None).when_some(level, |d, level| {
-            d.shadow(vec![crate::voice::speaking_glow(level, &t)])
+            d.shadow(vec![crate::voice::speaking_glow(level, voice)])
         })
     }
 
