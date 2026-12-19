@@ -81,6 +81,7 @@ mod new_item;
 mod notifications;
 mod offline_banner;
 mod palette;
+mod peace;
 mod people;
 mod person_menu;
 mod pins;

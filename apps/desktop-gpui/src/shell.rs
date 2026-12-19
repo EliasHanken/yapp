@@ -241,6 +241,11 @@ pub struct Shell {
     pub(crate) composer_notice: Option<crate::composer_notice::ComposerNotice>,
     /// Counts a wait under the composer down, and clears it when it's over.
     pub(crate) notice_ticker: Option<Task<()>>,
+    /// Redraws while slow mode counts down or a time-out is due to end (beta slice 5b).
+    pub(crate) peace_ticker: Option<Task<()>>,
+    /// A workspace whose joins spiked, and how many joined: a lockdown is suggested
+    /// there until it starts or you dismiss it.
+    pub(crate) lockdown_suggested: Option<(WorkspaceId, u32)>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
     pub(crate) typing_ticker: Option<Task<()>>,
     /// Which messages are saved (to show the Save action's state).
@@ -496,6 +501,8 @@ impl Shell {
             drafts,
             composer_notice: None,
             notice_ticker: None,
+            peace_ticker: None,
+            lockdown_suggested: None,
             typing_ticker: None,
             saved_ids: Default::default(),
             followed,
@@ -681,15 +688,31 @@ impl Shell {
         self._tasks.push(task);
     }
 
+    /// The Members panel, if it is open.
+    fn members_panel(&self) -> Option<Entity<MembersPanel>> {
+        self.modal
+            .as_ref()
+            .filter(|m| m.kind == ModalKind::Members)
+            .and_then(|m| m.view.clone().downcast::<MembersPanel>().ok())
+    }
+
     /// `None`: events were dropped; refresh everything.
     fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
-            Some(
-                ClientEvent::PeaceChanged { .. }
-                | ClientEvent::LockdownSuggested { .. }
-                | ClientEvent::HeldChanged { .. },
-            ) => {
+            Some(ClientEvent::PeaceChanged { .. }) => cx.notify(),
+            Some(ClientEvent::LockdownSuggested {
+                workspace_id,
+                joins,
+            }) => {
+                self.lockdown_suggested_in(workspace_id, joins);
+                cx.notify();
+            }
+            // An open Members panel fetches the held messages again.
+            Some(ClientEvent::HeldChanged { workspace_id }) => {
+                if let Some(members) = self.members_panel() {
+                    members.update(cx, |p, cx| p.held_changed(workspace_id, cx));
+                }
                 cx.notify();
             }
             Some(ClientEvent::MessagesChanged { channel_id }) => {
@@ -746,12 +769,7 @@ impl Shell {
             // The Members button's count is read while rendering; an open Members
             // panel fetches its reports again.
             Some(ClientEvent::ReportsChanged { workspace_id }) => {
-                let members = self
-                    .modal
-                    .as_ref()
-                    .filter(|m| m.kind == ModalKind::Members)
-                    .and_then(|m| m.view.clone().downcast::<MembersPanel>().ok());
-                if let Some(members) = members {
+                if let Some(members) = self.members_panel() {
                     members.update(cx, |p, cx| p.reports_changed(workspace_id, cx));
                 }
                 cx.notify();
@@ -1290,8 +1308,22 @@ impl Shell {
 
     /// May you edit the open channel's name and topic? Owners and admins of its workspace.
     fn may_edit_channel(&self) -> bool {
-        self.current_channel().is_some()
-            && self.moderator_role().is_some_and(|r| r.manages_channels())
+        self.channel.is_some_and(|c| self.may_edit(c))
+    }
+
+    /// May you edit `channel`'s name and topic? Owners and admins of its workspace.
+    fn may_edit(&self, channel: ChannelId) -> bool {
+        self.role_in_workspace_of(channel)
+            .is_some_and(|r| r.manages_channels())
+    }
+
+    /// May you set `channel`'s slow mode? Moderators, admins and the owner, on a server
+    /// that has it (beta slice 5b).
+    fn may_slow(&self, channel: ChannelId) -> bool {
+        self.client.server_has_moderation()
+            && self
+                .role_in_workspace_of(channel)
+                .is_some_and(|r| r.may(yapp_domain::Power::SetSlowMode))
     }
 
     /// The "Edit channel" dialog for the open channel, starting in the topic field if
@@ -1302,7 +1334,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(channel) = self.channel.filter(|_| self.may_edit_channel()) {
+        // Who may open it (renaming, or only slow mode) is `open_channel_editor_for`'s call.
+        if let Some(channel) = self.channel {
             self.open_channel_editor_for(channel, focus_topic, window, cx);
         }
     }
@@ -1324,11 +1357,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use crate::channel_editor::{ChannelEditor, ChannelEditorEvent, ChannelTarget};
-        if self.fixture
-            || !self
-                .role_in_workspace_of(channel)
-                .is_some_and(|r| r.manages_channels())
-        {
+        let renames = self.may_edit(channel);
+        let slows = self.may_slow(channel);
+        if self.fixture || (!renames && !slows) {
             return;
         }
         let channels = self.workspaces.iter().flat_map(|w| &w.channels);
@@ -1339,6 +1370,8 @@ impl Shell {
             channel: ch.id,
             name: ch.name.clone(),
             topic: ch.topic.clone(),
+            renames,
+            slow_mode: slows.then(|| self.client.channel_slow_mode(ch.id)),
             focus_topic,
         };
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
@@ -2521,7 +2554,13 @@ impl Render for Shell {
             Some(e) => root.child(centered(&t, e.clone())),
             None => {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
-                let banner = crate::offline_banner::banner(&t, self.fixture, &self.connection);
+                // Offline, then a lockdown (or its suggestion) where you are.
+                let banner: Vec<AnyElement> =
+                    crate::offline_banner::banner(&t, self.fixture, &self.connection)
+                        .into_iter()
+                        .chain(self.render_peace_banner(cx))
+                        .collect();
+                self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
                 self.catch_up_share_videos(cx);
@@ -2531,7 +2570,10 @@ impl Render for Shell {
                     (self.enlarged_share_here()).map(|tile| self.render_enlarged_share(tile, cx));
                 let stage = self.render_stage(window, cx);
                 let body = self.render_body(cx);
-                let composer = match self.render_blocked_note() {
+                let composer = match self
+                    .render_blocked_note()
+                    .or_else(|| self.render_timed_out_note())
+                {
                     Some(note) => note,
                     None => {
                         let composer = self.render_composer(ComposeTarget::Channel, window, cx);

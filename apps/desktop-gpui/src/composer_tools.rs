@@ -108,6 +108,11 @@ impl Shell {
         let input = composer.input.read(cx);
         let (has_text, in_code) = (!input.text().is_empty(), input.in_code_block());
         let hint = key_hint_for(composer.replying_to().is_some(), has_text, in_code);
+        // Under slow mode's countdown, Send rests dimmed (and does nothing).
+        let waiting = self
+            .timeline_of(target)
+            .and_then(|tl| self.slow_wait(tl.channel()))
+            .is_some();
         let tool =
             |id: &'static str, glyph: Icon, label: &'static str, keys: Option<&'static str>| {
                 let button = IconButton::new(id, glyph, label);
@@ -191,7 +196,8 @@ impl Shell {
                         false => d.child(send_button("Send", &t).on_click(cx.listener(
                             move |this, _, window, cx| this.submit_in(target, false, window, cx),
                         ))),
-                    }),
+                    })
+                    .when(waiting, |d| d.opacity(0.5)),
             )
             .into_any_element()
     }

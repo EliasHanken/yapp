@@ -1,6 +1,7 @@
 //! The "Edit channel" dialog: a workspace channel's name and its topic (one line under
-//! the name, '' for none), changed by its owners and admins. Everyone in the channel
-//! sees the change live.
+//! the name, '' for none), changed by its owners and admins, and its slow mode (beta
+//! slice 5b), which moderators may set too. Everyone in the channel sees the change
+//! live.
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -14,6 +15,7 @@ use yapp_domain::{ChannelId, ChannelName};
 use crate::errors;
 use crate::form;
 use crate::icons::Icon;
+use crate::segmented::{segment, segmented};
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
@@ -43,11 +45,53 @@ pub fn name_change(text: &str, current: &str) -> Result<Option<String>, String> 
     Ok((name.as_str() != current).then(|| name.as_str().to_owned()))
 }
 
+/// The slow modes offered, in seconds (0: off), with their labels.
+pub const SLOW_MODES: [(u32, &str); 9] = [
+    (0, "Off"),
+    (5, "5 s"),
+    (10, "10 s"),
+    (30, "30 s"),
+    (60, "1 min"),
+    (300, "5 min"),
+    (900, "15 min"),
+    (3600, "1 h"),
+    (21600, "6 h"),
+];
+
+/// The slow modes to offer when the channel's is `current`: [`SLOW_MODES`], plus
+/// `current` in its place if another app set one not among them.
+pub fn slow_mode_choices(current: u32) -> Vec<(u32, String)> {
+    let mut choices: Vec<(u32, String)> = SLOW_MODES
+        .iter()
+        .map(|(s, label)| (*s, (*label).to_owned()))
+        .collect();
+    if !SLOW_MODES.iter().any(|(s, _)| *s == current) {
+        let at = choices.partition_point(|(s, _)| *s < current);
+        choices.insert(at, (current, slow_mode_label(current)));
+    }
+    choices
+}
+
+/// `seconds` of slow mode as a short label: "Off", "45 s", "2 min", "1 h".
+pub fn slow_mode_label(seconds: u32) -> String {
+    match seconds {
+        0 => "Off".into(),
+        s if s % 3600 == 0 => format!("{} h", s / 3600),
+        s if s % 60 == 0 => format!("{} min", s / 60),
+        s => format!("{s} s"),
+    }
+}
+
 /// The channel being edited.
 pub struct ChannelTarget {
     pub channel: ChannelId,
     pub name: String,
     pub topic: String,
+    /// Whether you may rename it and set its topic (owners and admins); a moderator
+    /// gets only the slow mode.
+    pub renames: bool,
+    /// Its slow mode in seconds, when you may set it (and the server has it).
+    pub slow_mode: Option<u32>,
     /// Start in the topic field (opened from the topic) rather than the name.
     pub focus_topic: bool,
 }
@@ -64,6 +108,9 @@ pub struct ChannelEditor {
     channel: ChannelId,
     current_name: String,
     current_topic: String,
+    renames: bool,
+    /// The slow mode it has, and the one picked, when you may set it.
+    slow_mode: Option<(u32, u32)>,
     name: Entity<TextInput>,
     topic: Entity<TextInput>,
     error: Option<String>,
@@ -88,6 +135,8 @@ impl ChannelEditor {
             channel,
             name: current_name,
             topic: current_topic,
+            renames,
+            slow_mode,
             focus_topic,
         } = target;
         let colors = input_colors(&theme);
@@ -111,8 +160,12 @@ impl ChannelEditor {
                 cx.notify();
             }));
         }
-        let first = if focus_topic { &topic } else { &name };
-        window.focus(&first.focus_handle(cx), cx);
+        let focus = cx.focus_handle();
+        match (renames, focus_topic) {
+            (false, _) => window.focus(&focus, cx),
+            (true, true) => window.focus(&topic.focus_handle(cx), cx),
+            (true, false) => window.focus(&name.focus_handle(cx), cx),
+        }
         ChannelEditor {
             theme,
             rt,
@@ -120,11 +173,13 @@ impl ChannelEditor {
             channel,
             current_name,
             current_topic,
+            renames,
+            slow_mode: slow_mode.map(|s| (s, s)),
             name,
             topic,
             error: None,
             busy: false,
-            focus: cx.focus_handle(),
+            focus,
             _subs: subs,
             _task: None,
         }
@@ -132,15 +187,26 @@ impl ChannelEditor {
 
     /// The new topic, if it changed.
     fn topic_change(&self, cx: &App) -> Option<String> {
+        if !self.renames {
+            return None;
+        }
         let topic = self.topic.read(cx).text().trim();
         (topic != self.current_topic).then(|| topic.to_owned())
+    }
+
+    /// The rename, if you may and it changed.
+    fn name_change(&self, cx: &App) -> Result<Option<String>, String> {
+        match self.renames {
+            true => name_change(self.name.read(cx).text(), &self.current_name),
+            false => Ok(None),
+        }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let rename = match name_change(self.name.read(cx).text(), &self.current_name) {
+        let rename = match self.name_change(cx) {
             Ok(rename) => rename,
             Err(why) => {
                 self.error = Some(why);
@@ -148,7 +214,10 @@ impl ChannelEditor {
             }
         };
         let topic = self.topic_change(cx);
-        if rename.is_none() && topic.is_none() {
+        let slow_mode = self
+            .slow_mode
+            .and_then(|(had, picked)| (had != picked).then_some(picked));
+        if rename.is_none() && topic.is_none() && slow_mode.is_none() {
             return cx.emit(ChannelEditorEvent::Dismiss);
         }
         let (client, channel) = (self.client.clone(), self.channel);
@@ -158,6 +227,9 @@ impl ChannelEditor {
             }
             if let Some(topic) = topic {
                 client.set_topic(channel, &topic).await?;
+            }
+            if let Some(seconds) = slow_mode {
+                client.set_slow_mode(channel, seconds).await?;
             }
             Ok::<_, yapp_client_core::ClientError>(())
         });
@@ -181,9 +253,48 @@ impl ChannelEditor {
     }
 }
 
+impl ChannelEditor {
+    /// The slow-mode picker, for those who may set it.
+    fn render_slow_mode(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (had, picked) = self.slow_mode?;
+        let t = self.theme;
+        let strip = segmented("slow-mode", "Slow mode", &t)
+            .flex_wrap()
+            .children(slow_mode_choices(had).into_iter().enumerate().map(
+                |(i, (seconds, label))| {
+                    segment(("slow-mode", i), label, seconds == picked, &t)
+                        .min_w(px(56.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some((_, picked)) = this.slow_mode.as_mut() {
+                                *picked = seconds;
+                            }
+                            this.error = None;
+                            cx.notify();
+                        }))
+                },
+            ));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(2))
+                .child(div().font_weight(FontWeight::MEDIUM).child("Slow mode"))
+                .child(strip)
+                .child(div().text_color(t.colors.muted).child(
+                    "How long each person waits between messages here. Moderators, admins and \
+                     the owner don't wait.",
+                ))
+                .into_any_element(),
+        )
+    }
+}
+
 impl Focusable for ChannelEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.name.focus_handle(cx)
+        match self.renames {
+            true => self.name.focus_handle(cx),
+            false => self.focus.clone(),
+        }
     }
 }
 
@@ -192,8 +303,11 @@ impl Render for ChannelEditor {
         let t = self.theme;
         let c = t.colors;
         let title: SharedString = format!("Edit #{}", self.current_name).into();
-        let name_problem = name_change(self.name.read(cx).text(), &self.current_name).err();
-        let hint = topic_hint(self.topic.read(cx).text());
+        let name_problem = self.name_change(cx).err();
+        let hint = self
+            .renames
+            .then(|| topic_hint(self.topic.read(cx).text()))
+            .flatten();
         let too_long = hint.as_ref().is_some_and(|(_, over)| *over);
         let button: SharedString = if self.busy { "Saving…" } else { "Save" }.into();
         let can_save = !self.busy && !too_long && name_problem.is_none();
@@ -218,11 +332,15 @@ impl Render for ChannelEditor {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ChannelEditorEvent::Dismiss))),
                 &t,
             ))
-            .child(form::field("Name", &self.name, &t, window, cx))
+            .when(self.renames, |d| {
+                d.child(form::field("Name", &self.name, &t, window, cx))
+            })
             .when_some(name_problem, |d, why| {
                 d.child(div().text_color(c.danger).child(why))
             })
-            .child(form::field("Topic", &self.topic, &t, window, cx))
+            .when(self.renames, |d| {
+                d.child(form::field("Topic", &self.topic, &t, window, cx))
+            })
             .when_some(hint, |d, (text, over)| {
                 d.child(
                     div()
@@ -230,6 +348,7 @@ impl Render for ChannelEditor {
                         .child(text),
                 )
             })
+            .children(self.render_slow_mode(cx))
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()
@@ -277,6 +396,8 @@ mod tests {
             channel: ChannelId::new(),
             name: "general".into(),
             topic: String::new(),
+            renames: true,
+            slow_mode: None,
             focus_topic: false,
         };
         let handle = rt.handle().clone();
@@ -296,6 +417,22 @@ mod tests {
         assert_eq!(stops[0], topic, "Tab goes from the name to the topic");
         assert_eq!(stops[4], name, "and wraps back to the name");
         assert_eq!(distinct(&stops), 5);
+    }
+
+    #[test]
+    fn slow_mode_offers_its_steps_and_keeps_one_set_elsewhere() {
+        let labels = |c: Vec<(u32, String)>| c.into_iter().map(|(_, l)| l).collect::<Vec<_>>();
+        assert_eq!(
+            labels(slow_mode_choices(30)),
+            [
+                "Off", "5 s", "10 s", "30 s", "1 min", "5 min", "15 min", "1 h", "6 h"
+            ]
+        );
+        let odd = slow_mode_choices(45);
+        assert_eq!(odd.len(), 10);
+        assert_eq!(odd[4], (45, "45 s".into()), "in order, after 30 s");
+        assert_eq!(slow_mode_label(7200), "2 h");
+        assert_eq!(slow_mode_label(120), "2 min");
     }
 
     #[test]

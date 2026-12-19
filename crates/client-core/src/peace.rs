@@ -154,6 +154,17 @@ impl ClientHandle {
         self.shared.peace.lock().slow_mode(channel)
     }
 
+    /// `channel`'s own slow mode in seconds, as its settings show it (0: off), whoever
+    /// you are; not raised by a lockdown.
+    pub fn channel_slow_mode(&self, channel: ChannelId) -> u32 {
+        self.shared
+            .peace
+            .lock()
+            .channels
+            .get(&channel)
+            .map_or(0, |&(_, own)| own)
+    }
+
     /// How long until you may post in `channel` again under slow mode; `None` now.
     pub fn slow_mode_wait(&self, channel: ChannelId) -> Option<Duration> {
         self.shared.peace.wait(channel, Instant::now())

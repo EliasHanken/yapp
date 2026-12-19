@@ -328,6 +328,15 @@ impl Shell {
         if composer.model().form().is_some() {
             return self.submit_form(target, window, cx);
         }
+        // Slow mode (beta slice 5b): the draft stays until the countdown under the
+        // composer ends. A thread's composer has no such line, so it says so.
+        if let Some(left) = self.slow_wait(timeline.channel()) {
+            if target == ComposeTarget::Thread {
+                self.show_problem_in(target, crate::peace::slow_wait_text(left));
+            }
+            cx.notify();
+            return;
+        }
         // In a forum, the channel's composer writes a new post (forum slice 1b).
         if target == ComposeTarget::Channel && self.forum.is_some() {
             return self.submit_post(window, cx);
@@ -670,11 +679,14 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The line under the channel's composer: what went wrong, else the command's
-    /// state, else who's typing.
+    /// The line under the channel's composer: what went wrong, else slow mode's
+    /// countdown, else the command's state, else who's typing.
     fn render_channel_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.theme.colors;
-        match (self.render_composer_notice(cx), self.typing_line()) {
+        let notice = self
+            .render_composer_notice(cx)
+            .or_else(|| self.render_slow_wait());
+        match (notice, self.typing_line()) {
             (Some(notice), _) => Some(notice),
             (None, typing) => match (self.render_command_state(), typing) {
                 (Some(command), _) => Some(command),

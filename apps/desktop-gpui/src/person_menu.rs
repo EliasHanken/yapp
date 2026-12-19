@@ -36,6 +36,8 @@ pub enum PersonAction {
     Report,
     /// Give them a workspace role.
     SetRole(Role),
+    /// Stop them posting for a while (beta slice 5b); asks how long first.
+    TimeOut,
     /// Remove them from the workspace.
     Remove,
     /// Remove them and keep them out.
@@ -69,6 +71,10 @@ pub fn person_actions(
     }
     let may = actions_for(viewer, viewer_role, member, moderation);
     actions.extend(may.roles.into_iter().map(PersonAction::SetRole));
+    let times_out = moderation
+        && !member.user.bot
+        && viewer_role.may_on(yapp_domain::Power::TimeOut, Some(member.role));
+    actions.extend(times_out.then_some(PersonAction::TimeOut));
     actions.extend(may.remove.then_some(PersonAction::Remove));
     actions.extend(may.ban.then_some(PersonAction::Ban));
     actions
@@ -120,7 +126,10 @@ pub fn person_menu(user: &UserDto, actions: &[PersonAction]) -> Menu<PersonActio
     for &action in actions {
         let is_moderation = matches!(
             action,
-            PersonAction::SetRole(_) | PersonAction::Remove | PersonAction::Ban
+            PersonAction::SetRole(_)
+                | PersonAction::TimeOut
+                | PersonAction::Remove
+                | PersonAction::Ban
         );
         if is_moderation && !moderating {
             menu = menu.separator();
@@ -143,6 +152,7 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
         PersonAction::SetRole(Role::Admin) => (Icon::MakeAdmin, "Make admin"),
         PersonAction::SetRole(Role::Moderator) => (Icon::MakeAdmin, "Make moderator"),
         PersonAction::SetRole(_) => (Icon::MakeMember, "Make member"),
+        PersonAction::TimeOut => (Icon::Limited, "Time out…"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
     };
@@ -237,6 +247,7 @@ mod tests {
             [
                 PersonAction::SetRole(Role::Admin),
                 PersonAction::SetRole(Role::Moderator),
+                PersonAction::TimeOut,
                 PersonAction::Remove,
                 PersonAction::Ban
             ]
@@ -252,10 +263,31 @@ mod tests {
     }
 
     #[test]
+    fn a_moderator_can_time_out_members_but_not_admins_and_only_on_a_server_that_has_it() {
+        let me = UserId::new();
+        let times_out = |role, on, moderation| {
+            person_actions(me, role, &member(on), false, moderation)
+                .contains(&PersonAction::TimeOut)
+        };
+        assert!(times_out(Role::Moderator, Role::Member, true));
+        assert!(!times_out(Role::Moderator, Role::Admin, true));
+        assert!(!times_out(Role::Moderator, Role::Moderator, true));
+        assert!(!times_out(Role::Member, Role::Member, true));
+        assert!(!times_out(Role::Owner, Role::Member, false));
+    }
+
+    #[test]
     fn an_admin_can_remove_and_ban_members_but_not_other_admins_or_the_owner() {
         let me = UserId::new();
         let on_member = person_actions(me, Role::Admin, &member(Role::Member), false, true);
-        assert_eq!(&on_member[4..], [PersonAction::Remove, PersonAction::Ban]);
+        assert_eq!(
+            &on_member[4..],
+            [
+                PersonAction::TimeOut,
+                PersonAction::Remove,
+                PersonAction::Ban
+            ]
+        );
         for role in [Role::Admin, Role::Owner] {
             assert_eq!(
                 person_actions(me, Role::Admin, &member(role), false, true).len(),
@@ -371,6 +403,7 @@ mod tests {
                 "Report…",
                 "Make admin",
                 "Make moderator",
+                "Time out…",
                 "Remove from the workspace",
                 "Ban"
             ]

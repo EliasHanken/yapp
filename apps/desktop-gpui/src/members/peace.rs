@@ -1,0 +1,644 @@
+//! The members panel's part in keeping the peace (beta slice 5b), each for those whose
+//! role allows it on a server that has it:
+//! - **Time out…** from a person's menu: how long (5 min to a week) and why, here;
+//! - **Keep the peace:** the lockdown (Lock down, asked first; or Lift) and who is timed
+//!   out now, each with Lift;
+//! - **Held for review:** messages the word filter held, with Release or Delete;
+//! - **Word filter** (owners and admins): its words, each blocking or holding, adding
+//!   and removing them, and the note blocked senders see.
+
+use gpui::{
+    AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, px,
+};
+use yapp_client_core::ClientHandle;
+use yapp_domain::{HeldMessageId, Power, UserId, WordFilterEntryId, WorkspaceId};
+use yapp_protocol::http::UserDto;
+use yapp_protocol::peace::{FilterAction, HeldForReviewDto, TimeoutDto, WordFilterResponse};
+
+use super::{After, MembersPanel, section};
+use crate::blocking::shown_name;
+use crate::confirm::asks;
+use crate::form;
+use crate::icons::Icon;
+use crate::message_list::moment_label;
+use crate::remote::Remote;
+use crate::segmented::{segment, segmented};
+use crate::text_input::TextInput;
+use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::danger_icon_button;
+
+/// How long a time-out lasts, in minutes, with its label.
+pub const TIME_OUT_FOR: [(u32, &str); 4] = [
+    (5, "5 minutes"),
+    (60, "1 hour"),
+    (24 * 60, "1 day"),
+    (7 * 24 * 60, "1 week"),
+];
+
+/// A held message, and the name of its channel.
+pub(super) type HeldHere = (HeldForReviewDto, String);
+
+/// What the panel knows and is typing for keeping the peace.
+pub(super) struct PeaceState {
+    /// Who is timed out now, for those who time people out.
+    timeouts: Option<Remote<Vec<TimeoutDto>>>,
+    /// Messages held for review, for those who work reports.
+    held: Option<Remote<Vec<HeldHere>>>,
+    /// The word filter, for the owner and admins.
+    filter: Option<Remote<WordFilterResponse>>,
+    /// The word or prefix to add, and what it does.
+    filter_word: Entity<TextInput>,
+    filter_action: FilterAction,
+    /// The note blocked senders see.
+    filter_note: Entity<TextInput>,
+    /// The time-out being set up: for whom, and for how long.
+    timing_out: Option<(UserDto, u32)>,
+    timeout_reason: Entity<TextInput>,
+}
+
+/// Who may do what here, from your role and whether the server has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PeacePowers {
+    pub time_out: bool,
+    pub lockdown: bool,
+    pub held: bool,
+    pub filter: bool,
+}
+
+impl PeacePowers {
+    pub fn of(role: yapp_domain::Role, moderation: bool) -> PeacePowers {
+        let may = |p| moderation && role.may(p);
+        PeacePowers {
+            time_out: may(Power::TimeOut),
+            lockdown: may(Power::Lockdown),
+            held: may(Power::WorkReports),
+            filter: may(Power::ManageWordFilter),
+        }
+    }
+}
+
+/// The list of words as one line each: "darn* (holds)".
+pub fn filter_line(pattern: &str, action: FilterAction) -> String {
+    match action {
+        FilterAction::Hold => format!("{pattern} (holds for review)"),
+        FilterAction::Block | FilterAction::Unknown => format!("{pattern} (blocks)"),
+    }
+}
+
+impl PeaceState {
+    pub(super) fn new(
+        powers: PeacePowers,
+        colors: crate::text_input::InputColors,
+        cx: &mut Context<MembersPanel>,
+    ) -> PeaceState {
+        let input = |placeholder: &'static str, cx: &mut Context<MembersPanel>| {
+            cx.new(|cx| TextInput::new(placeholder, colors, cx))
+        };
+        PeaceState {
+            timeouts: powers.time_out.then_some(Remote::Loading),
+            held: powers.held.then_some(Remote::Loading),
+            filter: powers.filter.then_some(Remote::Loading),
+            filter_word: input("A word, or a prefix ending in *", cx),
+            filter_action: FilterAction::Block,
+            filter_note: input("This message has words this workspace doesn't allow", cx),
+            timing_out: None,
+            timeout_reason: input("Why (optional; they don't see it)", cx),
+        }
+    }
+}
+
+/// Fetch what's shown of keeping the peace in `ws`.
+async fn fetch(
+    client: ClientHandle,
+    ws: WorkspaceId,
+    asks: (bool, bool, bool),
+) -> (
+    Option<Result<Vec<TimeoutDto>, yapp_client_core::ClientError>>,
+    Option<Result<Vec<HeldHere>, yapp_client_core::ClientError>>,
+    Option<Result<WordFilterResponse, yapp_client_core::ClientError>>,
+) {
+    let (timeouts, held, filter) = asks;
+    let timeouts = match timeouts {
+        true => Some(client.timeouts(ws).await),
+        false => None,
+    };
+    let held = match held {
+        true => Some(client.held(ws).await.map(|list| {
+            let channels: Vec<_> = client
+                .workspaces()
+                .ok()
+                .into_iter()
+                .flatten()
+                .flat_map(|w| w.channels)
+                .collect();
+            list.into_iter()
+                .map(|h| {
+                    let name = channels
+                        .iter()
+                        .find(|c| c.id == h.channel_id)
+                        .map_or_else(|| "a channel".to_owned(), |c| format!("#{}", c.name));
+                    (h, name)
+                })
+                .collect()
+        })),
+        false => None,
+    };
+    let filter = match filter {
+        true => Some(client.word_filter(ws).await),
+        false => None,
+    };
+    (timeouts, held, filter)
+}
+
+impl MembersPanel {
+    /// Fetch what your role lets you see of keeping the peace.
+    pub(super) fn load_peace(&mut self, cx: &mut Context<Self>) {
+        let p = &self.peace;
+        let asks = (p.timeouts.is_some(), p.held.is_some(), p.filter.is_some());
+        if asks == (false, false, false) {
+            return;
+        }
+        let job = self
+            .rt
+            .spawn(fetch(self.client.clone(), self.target.workspace, asks));
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((timeouts, held, filter)) => {
+                        let p = &mut this.peace;
+                        if let Some(r) = timeouts {
+                            p.timeouts = Some(Remote::from_result(Ok(r)));
+                        }
+                        if let Some(r) = held {
+                            p.held = Some(Remote::from_result(Ok(r)));
+                        }
+                        if let Some(r) = filter {
+                            if let Ok(f) = &r {
+                                let note = f.note.clone();
+                                p.filter_note.update(cx, |i, cx| i.set_text(&note, cx));
+                            }
+                            p.filter = Some(Remote::from_result(Ok(r)));
+                        }
+                    }
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// `workspace`'s held messages changed on the server: fetch them again, if shown.
+    pub fn held_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        if self.peace.held.is_some() && workspace == self.target.workspace {
+            self.load_peace(cx);
+        }
+    }
+
+    /// Time out… was chosen for `user`: ask how long and why, at the top of the panel.
+    pub(super) fn start_time_out(&mut self, user: UserDto, cx: &mut Context<Self>) {
+        self.peace.timing_out = Some((user, TIME_OUT_FOR[1].0));
+        self.peace
+            .timeout_reason
+            .update(cx, |i, cx| i.set_text("", cx));
+        cx.notify();
+    }
+
+    fn time_out(&mut self, cx: &mut Context<Self>) {
+        let Some((user, minutes)) = self.peace.timing_out.take() else {
+            return;
+        };
+        let reason = self.peace.timeout_reason.read(cx).text().trim().to_owned();
+        let (client, ws) = (self.client.clone(), self.target.workspace);
+        self.act(
+            async move { client.time_out(ws, user.id, minutes, &reason).await },
+            After::Reload,
+            cx,
+        );
+    }
+
+    fn lift_timeout(&mut self, user: UserId, cx: &mut Context<Self>) {
+        let (client, ws) = (self.client.clone(), self.target.workspace);
+        self.act(
+            async move { client.lift_timeout(ws, user).await },
+            After::Reload,
+            cx,
+        );
+    }
+
+    fn lock_down(&mut self, cx: &mut Context<Self>) {
+        let ask = asks::lock_down(&self.target.workspace_name);
+        self.ask(ask, cx, |this, _, cx| {
+            let (client, ws) = (this.client.clone(), this.target.workspace);
+            this.act(
+                async move { client.start_lockdown(ws, "").await },
+                After::Stay,
+                cx,
+            );
+        });
+    }
+
+    fn lift_lockdown(&mut self, cx: &mut Context<Self>) {
+        let (client, ws) = (self.client.clone(), self.target.workspace);
+        self.act(
+            async move { client.lift_lockdown(ws).await },
+            After::Stay,
+            cx,
+        );
+    }
+
+    fn release(&mut self, id: HeldMessageId, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        self.act(
+            async move { client.release_held(id).await },
+            After::Reload,
+            cx,
+        );
+    }
+
+    fn delete_held(&mut self, id: HeldMessageId, author: &UserDto, cx: &mut Context<Self>) {
+        let ask = asks::delete_held(shown_name(author));
+        self.ask(ask, cx, move |this, _, cx| {
+            let client = this.client.clone();
+            this.act(
+                async move { client.delete_held(id).await },
+                After::Reload,
+                cx,
+            );
+        });
+    }
+
+    fn add_filtered_word(&mut self, cx: &mut Context<Self>) {
+        let pattern = self.peace.filter_word.read(cx).text().trim().to_owned();
+        if pattern.is_empty() {
+            return;
+        }
+        self.peace
+            .filter_word
+            .update(cx, |i, cx| i.set_text("", cx));
+        let (client, ws, action) = (
+            self.client.clone(),
+            self.target.workspace,
+            self.peace.filter_action,
+        );
+        self.act(
+            async move {
+                client
+                    .add_filtered_word(ws, &pattern, action)
+                    .await
+                    .map(drop)
+            },
+            After::Reload,
+            cx,
+        );
+    }
+
+    fn remove_filtered_word(&mut self, entry: WordFilterEntryId, cx: &mut Context<Self>) {
+        let (client, ws) = (self.client.clone(), self.target.workspace);
+        self.act(
+            async move { client.remove_filtered_word(ws, entry).await },
+            After::Reload,
+            cx,
+        );
+    }
+
+    fn save_filter_note(&mut self, cx: &mut Context<Self>) {
+        let note = self.peace.filter_note.read(cx).text().trim().to_owned();
+        let (client, ws) = (self.client.clone(), self.target.workspace);
+        self.act(
+            async move { client.set_filter_note(ws, &note).await },
+            After::Reload,
+            cx,
+        );
+    }
+
+    /// The time-out being set up: how long, why, and Time out or Cancel.
+    pub(super) fn render_time_out(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (user, minutes) = self.peace.timing_out.as_ref()?;
+        let t = self.theme;
+        let c = t.colors;
+        let chosen = *minutes;
+        let lengths = segmented("time-out-for", "How long", &t).children(
+            TIME_OUT_FOR.iter().enumerate().map(|(i, (m, label))| {
+                let m = *m;
+                segment(("time-out-for", i), *label, m == chosen, &t).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some((_, minutes)) = this.peace.timing_out.as_mut() {
+                            *minutes = m;
+                        }
+                        cx.notify();
+                    },
+                ))
+            }),
+        );
+        Some(
+            section(format!("Time out {}", shown_name(user)), &t)
+                .child(div().text_color(c.muted).child(
+                    "They can still read, but can't post, react, vote or start conversations \
+                     until it ends.",
+                ))
+                .child(lengths)
+                .child(
+                    div()
+                        .px(Theme::space(2))
+                        .py(Theme::space(1))
+                        .rounded(px(t.radius.sm))
+                        .border_1()
+                        .border_color(c.line)
+                        .child(self.peace.timeout_reason.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(Theme::space(2))
+                        .child(
+                            button::secondary_button("time-out-cancel", "Cancel", &t).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.peace.timing_out = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            button::primary_button("time-out-confirm", "Time out", !self.busy, &t)
+                                .on_click(cx.listener(|this, _, _, cx| this.time_out(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The lockdown and who is timed out now.
+    pub(super) fn render_keep_the_peace(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let powers = PeacePowers::of(self.target.my_role, self.client.server_has_moderation());
+        if !powers.lockdown && !powers.time_out {
+            return None;
+        }
+        let t = self.theme;
+        let c = t.colors;
+        let lockdown = powers
+            .lockdown
+            .then(|| match self.client.lockdown(self.target.workspace) {
+                Some(l) => div()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(3))
+                    .child(div().flex_1().min_w_0().child(format!(
+                        "Locked down since {}.",
+                        moment_label(l.since.unix_timestamp() * 1000, &self.tz)
+                    )))
+                    .child(
+                        button::secondary_button("members-lift-lockdown", "Lift lockdown", &t)
+                            .on_click(cx.listener(|this, _, _, cx| this.lift_lockdown(cx))),
+                    ),
+                None => div()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(3))
+                    // `min_w_0` lets the sentence wrap beside the button instead of
+                    // pushing it out of the sheet.
+                    .child(div().flex_1().min_w_0().text_color(c.muted).child(
+                        "If a raid starts: pause invites, make newcomers read-only and slow \
+                         every channel, until you lift it.",
+                    ))
+                    .child(
+                        button::danger_button("members-lock-down", "Lock down", &t)
+                            .on_click(cx.listener(|this, _, _, cx| this.lock_down(cx))),
+                    ),
+            });
+        let timeouts =
+            self.peace.timeouts.as_ref().map(|list| match list {
+                Remote::Loading => div().text_color(c.muted).child("Loading…"),
+                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Loaded(list) if list.is_empty() => {
+                    div().text_color(c.muted).child("No one is timed out.")
+                }
+                Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
+                    list.iter().enumerate().map(|(i, to)| {
+                        let id = to.user.id;
+                        let until = moment_label(to.until.unix_timestamp() * 1000, &self.tz);
+                        let why = match to.reason.is_empty() {
+                            true => format!("Timed out until {until}"),
+                            false => format!("Timed out until {until}: {}", to.reason),
+                        };
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(Theme::space(1))
+                            .child(
+                                super::person_row(&to.user, None, None, &self.images, &t).child(
+                                    form::link(("lift-timeout", i), "Lift", c.accent_text, &t)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.lift_timeout(id, cx)
+                                        })),
+                                ),
+                            )
+                            .child(div().pl(Theme::space(8)).text_color(c.muted).child(why))
+                    }),
+                ),
+            });
+        Some(
+            section("Keep the peace".into(), &t)
+                .children(lockdown)
+                .children(timeouts)
+                .into_any_element(),
+        )
+    }
+
+    /// Messages the word filter held, with Release and Delete.
+    pub(super) fn render_held(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let held = self.peace.held.as_ref()?;
+        let t = self.theme;
+        let c = t.colors;
+        let body =
+            match held {
+                Remote::Loading => div().text_color(c.muted).child("Loading…"),
+                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Loaded(list) if list.is_empty() => {
+                    div().text_color(c.muted).child("Nothing is held.")
+                }
+                Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(3)).children(
+                    list.iter().enumerate().map(|(i, (h, channel))| {
+                        let (id, author) = (h.id, h.author.clone());
+                        let when = moment_label(h.held_at.unix_timestamp() * 1000, &self.tz);
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(Theme::space(1))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(format!("{} in {channel}", shown_name(&h.author))),
+                            )
+                            .child(div().child(h.body.clone()))
+                            .child(
+                                div()
+                                    .text_color(c.muted)
+                                    .child(format!("Matched “{}”, {when}", h.matched)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(Theme::space(2))
+                                    .child(
+                                        button::secondary_button(
+                                            ("held-release", i),
+                                            "Release",
+                                            &t,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| this.release(id, cx)),
+                                        ),
+                                    )
+                                    .child(
+                                        button::danger_button(("held-delete", i), "Delete", &t)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.delete_held(id, &author, cx)
+                                            })),
+                                    ),
+                            )
+                    }),
+                ),
+            };
+        Some(
+            section("Held for review".into(), &t)
+                .child(body)
+                .into_any_element(),
+        )
+    }
+
+    /// The word filter: its words, adding one, and the note.
+    pub(super) fn render_word_filter(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let filter = self.peace.filter.as_ref()?;
+        let t = self.theme;
+        let c = t.colors;
+        let field = |input: &Entity<TextInput>| {
+            div()
+                .flex_1()
+                .px(Theme::space(2))
+                .py(Theme::space(1))
+                .rounded(px(t.radius.sm))
+                .border_1()
+                .border_color(c.line)
+                .child(input.clone())
+        };
+        let body = match filter {
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Loaded(f) if f.entries.is_empty() => div().text_color(c.muted).child(
+                "No words yet. Messages with a word here are blocked, or held for a moderator.",
+            ),
+            Remote::Loaded(f) => div().flex().flex_col().gap(Theme::space(1)).children(
+                f.entries.iter().enumerate().map(|(i, e)| {
+                    let id = e.id;
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(3))
+                        .child(div().flex_1().child(filter_line(&e.pattern, e.action)))
+                        .child(
+                            danger_icon_button(("filter-remove", i), Icon::Delete, "Remove", &t)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_filtered_word(id, cx)
+                                })),
+                        )
+                }),
+            ),
+        };
+        let chosen = self.peace.filter_action;
+        let actions = segmented("filter-action", "What it does", &t).children(
+            [
+                (FilterAction::Block, "Block"),
+                (FilterAction::Hold, "Hold for review"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (action, label))| {
+                segment(("filter-action", i), label, action == chosen, &t).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.peace.filter_action = action;
+                        cx.notify();
+                    },
+                ))
+            }),
+        );
+        Some(
+            section("Word filter".into(), &t)
+                .child(body)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(2))
+                        .child(field(&self.peace.filter_word))
+                        .child(
+                            button::secondary_button("filter-add", "Add", &t)
+                                .on_click(cx.listener(|this, _, _, cx| this.add_filtered_word(cx))),
+                        ),
+                )
+                .child(actions)
+                .child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(
+                            "Matches whole words, whatever their case, accents or look-alike \
+                             letters. Moderators, admins and the owner aren't filtered.",
+                        ),
+                )
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("What a blocked sender sees"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(2))
+                        .child(field(&self.peace.filter_note))
+                        .child(
+                            button::secondary_button("filter-note-save", "Save", &t)
+                                .on_click(cx.listener(|this, _, _, cx| this.save_filter_note(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yapp_domain::Role;
+
+    #[test]
+    fn who_keeps_the_peace_follows_their_role_on_a_server_that_has_it() {
+        let owner = PeacePowers::of(Role::Owner, true);
+        assert!(owner.time_out && owner.lockdown && owner.held && owner.filter);
+        let moderator = PeacePowers::of(Role::Moderator, true);
+        assert!(moderator.time_out && moderator.lockdown && moderator.held);
+        assert!(
+            !moderator.filter,
+            "the word filter is the owner's and admins'"
+        );
+        assert_eq!(PeacePowers::of(Role::Member, true), PeacePowers::default());
+        assert_eq!(
+            PeacePowers::of(Role::Owner, false),
+            PeacePowers::default(),
+            "an older server has none of it"
+        );
+    }
+
+    #[test]
+    fn a_filter_word_says_what_it_does() {
+        assert_eq!(
+            filter_line("darn*", FilterAction::Hold),
+            "darn* (holds for review)"
+        );
+        assert_eq!(filter_line("heck", FilterAction::Block), "heck (blocks)");
+    }
+}

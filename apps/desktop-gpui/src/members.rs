@@ -44,6 +44,7 @@ const LANDING_GONE: &str =
 mod emoji;
 mod invite_form;
 mod moderation;
+mod peace;
 mod person;
 mod reports;
 
@@ -106,6 +107,8 @@ pub struct MembersPanel {
     log_kinds: moderation::LogKinds,
     /// The open reports shown to you, for those who work them.
     reports: Option<Remote<Vec<ReportGroupDto>>>,
+    /// Time-outs, the lockdown, held messages and the word filter (beta slice 5b).
+    peace: peace::PeaceState,
     /// The workspace's custom emoji, for the owner and admins.
     emoji: Option<Remote<Vec<emoji::Listed>>>,
     /// The name for the next emoji added.
@@ -169,6 +172,11 @@ impl MembersPanel {
         .detach();
         let works_reports =
             target.my_role.may(Power::WorkReports) && client.server_has_moderation();
+        let peace = peace::PeaceState::new(
+            peace::PeacePowers::of(target.my_role, client.server_has_moderation()),
+            colors,
+            cx,
+        );
         let mut panel = MembersPanel {
             theme,
             rt,
@@ -194,6 +202,7 @@ impl MembersPanel {
                 .then_some(Remote::Loading),
             log_kinds: moderation::LogKinds::default(),
             reports: works_reports.then_some(Remote::Loading),
+            peace,
             emoji: target.my_role.manages_channels().then_some(Remote::Loading),
             emoji_name,
             tz: TimeZone::system(),
@@ -303,6 +312,7 @@ impl MembersPanel {
             });
         }));
         self.load_moderation(cx);
+        self.load_peace(cx);
     }
 
     /// Run a change on the server, then reload or report having left.
@@ -898,13 +908,17 @@ impl MembersPanel {
             (None, reports)
         };
         [
+            self.render_time_out(cx),
             reports_first,
+            self.render_held(cx),
+            self.render_keep_the_peace(cx),
             self.render_channel(cx).map(IntoElement::into_any_element),
             Some(self.render_workspace(cx).into_any_element()),
             self.render_workspace_apps(cx)
                 .map(IntoElement::into_any_element),
             self.render_invites(cx).map(IntoElement::into_any_element),
             self.render_emoji(cx).map(IntoElement::into_any_element),
+            self.render_word_filter(cx),
             reports_later,
             self.render_bans(cx).map(IntoElement::into_any_element),
             self.render_log(cx).map(IntoElement::into_any_element),
