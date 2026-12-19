@@ -1421,6 +1421,15 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_voice_page_explains_bluetooth_headsets_on_macos_only(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Voice);
+        assert_eq!(
+            has_label(cx, voice::BLUETOOTH_NOTE),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    #[gpui::test]
     fn every_kind_of_sound_can_be_played_from_its_row(cx: &mut TestAppContext) {
         let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Sounds);
         let tree = a11y_tree::tree(cx);
