@@ -1229,6 +1229,9 @@ pub enum RateLimitKind {
     SlowMode,
     /// Sending crash reports (beta slice 8): per account, and for the whole server.
     CrashReports,
+
+    /// Asking for an export of your data (beta slice 7): one a day.
+    Export,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

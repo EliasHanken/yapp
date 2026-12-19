@@ -2416,3 +2416,49 @@ fn word_filter_types() {
         },
     );
 }
+
+#[test]
+fn account_export() {
+    use yapp_protocol::account::{AccountExportResponse, ExportDto, ExportRequest};
+    let req = ExportRequest {
+        password: "export-pw-secret".into(),
+    };
+    check("export_request", &req);
+    assert!(!format!("{req:?}").contains("export-pw-secret"));
+    let extra = r#"{"password":"p","include":"everything"}"#;
+    assert!(serde_json::from_str::<ExportRequest>(extra).is_err());
+
+    let requested_at = datetime!(2026-12-18 10:00:00 UTC);
+    check(
+        "export_building",
+        &AccountExportResponse {
+            export: Some(ExportDto::Building { requested_at }),
+        },
+    );
+    let ready = ExportDto::Ready {
+        requested_at,
+        ready_at: datetime!(2026-12-18 10:02:00 UTC),
+        expires_at: datetime!(2026-12-25 10:02:00 UTC),
+        size: 1_234_567,
+    };
+    check(
+        "export_ready",
+        &AccountExportResponse {
+            export: Some(ready.clone()),
+        },
+    );
+    check(
+        "export_failed",
+        &AccountExportResponse {
+            export: Some(ExportDto::Failed { requested_at }),
+        },
+    );
+    check("export_none", &AccountExportResponse { export: None });
+    check("frame_account_export", &ServerFrame::AccountExport(ready));
+    check("rate_limit_export", &RateLimitKind::Export);
+
+    // A state a newer server knows reads as unknown, not as an error.
+    let newer: AccountExportResponse =
+        serde_json::from_str(r#"{"export":{"state":"queued","position":3}}"#).unwrap();
+    assert_eq!(newer.export, Some(ExportDto::Unknown));
+}

@@ -10,7 +10,6 @@
 
 use std::time::Duration;
 
-use anyhow::Context as _;
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -18,7 +17,6 @@ use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 
 use crate::app::AppState;
-use crate::auth;
 use crate::error::AppError;
 use crate::messaging;
 use crate::profiles::user_dto;
@@ -100,11 +98,7 @@ pub async fn request(
     .bind(user.as_uuid())
     .fetch_one(&mut *tx)
     .await?;
-    let password = password.to_owned();
-    let ok = tokio::task::spawn_blocking(move || auth::verify_password(&password, &phc))
-        .await
-        .context("password verification task")?;
-    if !ok {
+    if !super::password_matches(password, phc).await? {
         return Err(AppError::WrongPassword);
     }
     if !typed.trim().eq_ignore_ascii_case(&username) {
@@ -215,6 +209,8 @@ struct Purged {
     watchers: Vec<UserId>,
     /// Stored bytes of its pictures, stickers and unsent uploads.
     objects: Vec<Uuid>,
+    /// Its export waiting to be downloaded, if any.
+    exports: Vec<Uuid>,
 }
 
 async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
@@ -266,6 +262,9 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
         if let Err(e) = state.objects.delete(&key.to_string()).await {
             tracing::warn!(error = %e, object = %key, "deleting a deleted account's file failed");
         }
+    }
+    for export in purged.exports {
+        super::export::remove_file(&state.config.exports.dir, export).await;
     }
     let frame = ServerFrame::UserUpdated {
         user: user_dto(user.as_uuid(), username, display_name, None, false),
@@ -355,7 +354,12 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
     ] {
         sqlx::query(table).bind(id).execute(&mut *tx).await?;
     }
-    Ok(Purged { watchers, objects })
+    let exports = super::export::remove_for(&mut *tx, user).await?;
+    Ok(Purged {
+        watchers,
+        objects,
+        exports,
+    })
 }
 
 /// What every deleted account's username starts with, and so what no one else's may:

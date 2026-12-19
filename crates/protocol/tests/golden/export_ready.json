@@ -1,0 +1,9 @@
+{
+  "export": {
+    "expires_at": "2026-12-25T10:02:00Z",
+    "ready_at": "2026-12-18T10:02:00Z",
+    "requested_at": "2026-12-18T10:00:00Z",
+    "size": 1234567,
+    "state": "ready"
+  }
+}

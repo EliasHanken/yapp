@@ -187,6 +187,8 @@ pub(crate) fn http_client(
 /// Uploads and downloads move up to the server's file limit, so they may take longer
 /// than an ordinary request.
 const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+/// An export can hold gigabytes: downloading it may take a while on a slow line.
+const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
 
 async fn check(resp: Response) -> Result<Response, ApiError> {
     let status = resp.status();
@@ -1235,6 +1237,56 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn request_export(
+        &self,
+        req: &yapp_protocol::account::ExportRequest,
+    ) -> Result<yapp_protocol::account::AccountExportResponse, ApiError> {
+        let resp = self
+            .http
+            .post(join(&self.base, "/v1/account/export"))
+            .bearer_auth(self.token.expose())
+            .json(req)
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn export_state(
+        &self,
+    ) -> Result<yapp_protocol::account::AccountExportResponse, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, "/v1/account/export"))
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    /// The export's zip, streamed into `out` as it comes (it can be large).
+    pub(crate) async fn download_export(
+        &self,
+        out: &mut tokio::fs::File,
+    ) -> Result<(), crate::error::ClientError> {
+        use tokio::io::AsyncWriteExt as _;
+        let resp = self
+            .http
+            .get(join(&self.base, "/v1/account/export/download"))
+            .bearer_auth(self.token.expose())
+            .timeout(EXPORT_TIMEOUT)
+            .send()
+            .await
+            .map_err(transport)?;
+        let mut resp = check(resp).await?;
+        while let Some(chunk) = resp.chunk().await.map_err(transport)? {
+            out.write_all(&chunk).await?;
+        }
+        out.flush().await?;
+        Ok(())
     }
 
     pub(crate) async fn change_password(&self, current: &str, new: &str) -> Result<(), ApiError> {

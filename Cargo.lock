@@ -10348,6 +10348,7 @@ dependencies = [
  "yapp-domain",
  "yapp-protocol",
  "yapp-server",
+ "zip",
 ]
 
 [[package]]

@@ -791,6 +791,8 @@ impl Shell {
             Some(ClientEvent::RemindersChanged { newly_due, cleared }) => {
                 self.reminders_changed(&newly_due, &cleared, cx)
             }
+            // Nothing shows exports yet: Settings › Account will.
+            Some(ClientEvent::ExportChanged(_)) => {}
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {

@@ -130,6 +130,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     let wants_forums = features.iter().any(|f| f == version::FORUM);
     let wants_moderation = features.iter().any(|f| f == version::MODERATION);
     let wants_reminders = features.iter().any(|f| f == version::REMINDERS);
+    let wants_account = features.iter().any(|f| f == version::ACCOUNT);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -160,6 +161,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         wants_forums,
         wants_moderation,
         wants_reminders,
+        wants_account,
     });
     let result = async {
         // Read the choice again now that a change would reach this connection: one made
