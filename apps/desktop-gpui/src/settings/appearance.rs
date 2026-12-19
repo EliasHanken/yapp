@@ -1,15 +1,19 @@
-//! Appearance for this device (#149): light, dark or the system's, applied at once.
+//! Appearance for this device (#149): light, dark or the system's, applied at once. A
+//! preview of a few messages on top shows the look (the page re-themes with the app),
+//! and each theme is a small drawn tile of the app in its colours.
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, hsla,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::Appearance;
 
-use super::SettingsPanel;
+use super::{SettingsPanel, choice_card, preview_frame};
 use crate::appearance;
 use crate::errors;
-use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
 use crate::ui::section_label::section_label;
 
 /// What each choice is called here, and what it does.
@@ -22,6 +26,121 @@ fn choice_text(choice: Appearance) -> (&'static str, &'static str) {
         Appearance::Light => ("Light", "Always light, whatever your computer is set to."),
         Appearance::Dark => ("Dark", "Always dark, whatever your computer is set to."),
     }
+}
+
+/// Which halves of a theme's tile are drawn dark, left then right: the System tile is
+/// half light, half dark.
+fn tile_halves(choice: Appearance) -> [bool; 2] {
+    match choice {
+        Appearance::System => [false, true],
+        Appearance::Light => [false, false],
+        Appearance::Dark => [true, true],
+    }
+}
+
+/// The preview's messages: who, their colour's hue, when, and what they said.
+const SAMPLE: [(&str, f32, &str, &str); 3] = [
+    ("Mira", 0.58, "18:02", "Anyone up for a game tonight?"),
+    (
+        "Jonas",
+        0.08,
+        "18:03",
+        "I'm in after dinner. Voice at eight?",
+    ),
+    ("Mira", 0.58, "18:03", "Perfect, see you in the lounge."),
+];
+
+/// A few messages as the chat draws them, in `t`'s colours.
+fn preview(t: &Theme) -> impl IntoElement + use<> {
+    let c = t.colors;
+    let face = |name: &str, h: f32| {
+        let size = t.layout.avatar_size;
+        div()
+            .flex_none()
+            .size(px(size))
+            .rounded(px(crate::avatar::corner(size)))
+            .bg(hsla(h, 0.5, 0.45, 1.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(crate::avatar::initials_size(size)))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(gpui::white())
+            .child(crate::avatar::initials(name))
+    };
+    preview_frame("appearance-preview", "Preview of messages", t)
+        .bg(c.bg)
+        .children(SAMPLE.map(|(name, h, time, text)| {
+            div()
+                .flex()
+                .gap(Theme::space(3))
+                .child(face(name, h))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(Theme::space(2))
+                                .child(
+                                    div()
+                                        .text_size(px(t.size.body))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(t.size.caption))
+                                        .text_color(c.muted)
+                                        .child(time),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(t.size.body))
+                                .text_color(c.text)
+                                .child(text),
+                        ),
+                )
+        }))
+}
+
+/// A small drawing of the app in a theme's colours, half and half for System.
+fn tile_art(choice: Appearance, t: &Theme) -> Div {
+    let half = |dark: bool| {
+        let c = Theme::load(dark).colors;
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .bg(c.bg)
+            .child(div().w(px(18.0)).h_full().bg(c.sidebar))
+            .child(
+                div()
+                    .flex_1()
+                    .p(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(div().h(px(5.0)).w(px(40.0)).rounded_full().bg(c.text))
+                    .child(div().h(px(5.0)).w(px(28.0)).rounded_full().bg(c.muted))
+                    .child(div().h(px(5.0)).w(px(34.0)).rounded_full().bg(c.accent)),
+            )
+    };
+    let [left, right] = tile_halves(choice);
+    div()
+        .h(px(56.0))
+        .w_full()
+        .rounded(px(t.radius.md))
+        .border_1()
+        .border_color(t.colors.line)
+        .overflow_hidden()
+        .flex()
+        .child(half(left))
+        .when(left != right, |d| d.child(half(right)))
 }
 
 impl SettingsPanel {
@@ -50,34 +169,63 @@ impl SettingsPanel {
         let t = self.theme;
         let c = t.colors;
         let current = appearance::chosen(cx);
-        let choices = Appearance::ALL.map(|choice| {
+        let tiles = Appearance::ALL.map(|choice| {
             let (label, _) = choice_text(choice);
-            segment(
-                gpui::SharedString::from(format!("appearance-{label}")),
-                label,
-                choice == current,
-                &t,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.choose_appearance(choice, cx)))
+            let chosen = choice == current;
+            div()
+                .id(SharedString::from(format!("appearance-{label}")))
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_selected(chosen)
+                .map(reachable)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(2))
+                .p(Theme::space(2))
+                .rounded(px(t.radius.lg))
+                .border_2()
+                .border_color(if chosen { c.accent } else { c.line })
+                .bg(c.panel)
+                .cursor_pointer()
+                .hover(|s| s.bg(c.hover))
+                .focus_visible(|s| s.border_color(c.focus_ring))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_appearance(choice, cx)))
+                .child(tile_art(choice, &t))
+                .child(
+                    div()
+                        .text_size(px(t.size.small))
+                        .when(chosen, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(label),
+                )
         });
         div()
             .flex()
             .flex_col()
-            .gap(Theme::space(3))
-            .child(section_label("Theme", &t))
+            .gap(Theme::space(4))
+            .child(preview(&t))
             .child(
-                div()
-                    .max_w(px(360.0))
-                    .child(segmented("appearance", "Theme", &t).children(choices)),
-            )
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.muted)
-                    .child(format!(
-                        "{} Kept on this device only.",
-                        choice_text(current).1
-                    )),
+                choice_card(&t)
+                    .child(section_label("Theme", &t))
+                    .child(
+                        div()
+                            .id("appearance")
+                            .role(Role::RadioGroup)
+                            .aria_label("Theme")
+                            .flex()
+                            .gap(Theme::space(2))
+                            .children(tiles),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(t.size.small))
+                            .text_color(c.muted)
+                            .child(format!(
+                                "{} Kept on this device only.",
+                                choice_text(current).1
+                            )),
+                    ),
             )
             .children(self.appearance_result.clone().map(|e| {
                 div()
@@ -85,5 +233,17 @@ impl SettingsPanel {
                     .text_color(c.danger)
                     .child(e)
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_tile_is_drawn_in_its_theme() {
+        assert_eq!(tile_halves(Appearance::Light), [false, false]);
+        assert_eq!(tile_halves(Appearance::Dark), [true, true]);
+        assert_eq!(tile_halves(Appearance::System), [false, true]);
     }
 }

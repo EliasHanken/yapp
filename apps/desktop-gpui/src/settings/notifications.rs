@@ -1,12 +1,17 @@
 //! Notification settings for this device: notifications on or off, whether they show
-//! what a message says, and whether calls notify (see `notifications.rs`).
+//! what a message says, and whether calls notify (see `notifications.rs`). A sample on
+//! top shows what one would say, worded as the real ones are.
 
-use gpui::{Context, IntoElement, ParentElement as _, Styled as _, div, px};
+use gpui::{
+    Context, Div, FontWeight, IntoElement, ParentElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
 use yapp_client_core::NotificationPrefs;
 
-use super::SettingsPanel;
 use super::check::Check;
+use super::{SettingsPanel, choice_card, preview_frame};
 use crate::errors;
+use crate::notifications::text;
 use crate::theme::Theme;
 
 /// Where the system keeps its own say over YAPP's notifications.
@@ -18,6 +23,72 @@ fn system_note() -> &'static str {
     } else {
         "Notifications go to your desktop's notification service."
     }
+}
+
+/// The sample message notification with `prefs`: its title and body, as a real one
+/// would say them; none while notifications are off.
+fn sample_alert(prefs: NotificationPrefs) -> Option<(String, String)> {
+    if !prefs.on {
+        return None;
+    }
+    let place = text::Where::Channel {
+        name: "general".into(),
+        workspace: "Friends".into(),
+    };
+    let said = text::Content {
+        text: "Are you around for a quick call?".into(),
+        ..text::Content::default()
+    };
+    Some((
+        text::title("Mira", &place),
+        text::body(&said, false, prefs.previews),
+    ))
+}
+
+/// The sample call notification with `prefs`: none while notifications or calls are off.
+fn sample_call(prefs: NotificationPrefs) -> Option<(String, String)> {
+    (prefs.on && prefs.calls).then(|| text::ring("Mira", None))
+}
+
+/// One sample notification, drawn as a small card like the system's.
+fn alert((title, body): (String, String), t: &Theme) -> Div {
+    let c = t.colors;
+    div()
+        .flex()
+        .items_center()
+        .gap(Theme::space(3))
+        .p(Theme::space(3))
+        .rounded(px(t.radius.lg))
+        .border_1()
+        .border_color(c.line)
+        .bg(c.panel)
+        .shadow_sm()
+        .child(
+            div()
+                .flex_none()
+                .size(px(28.0))
+                .rounded(px(t.radius.md))
+                .bg(c.accent_strong)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(c.on_strong)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Y"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(div().truncate().text_color(c.soft).child(body)),
+        )
 }
 
 impl SettingsPanel {
@@ -94,14 +165,30 @@ impl SettingsPanel {
             |p, on| p.calls = on,
             cx,
         );
+        let message = sample_alert(prefs);
+        let label = match &message {
+            Some((title, body)) => format!("Sample notification: {title}, {body}"),
+            None => "Sample notification: Notifications are off".to_owned(),
+        };
+        let off = message.is_none();
+        let sample = preview_frame("notifications-preview", label, &t)
+            .children(message.map(|m| alert(m, &t)))
+            .children(sample_call(prefs).map(|m| alert(m, &t)))
+            .when(off, |d| {
+                d.child(
+                    div()
+                        .text_size(px(t.size.small))
+                        .text_color(c.muted)
+                        .child("Notifications are off: nothing pops up."),
+                )
+            });
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(4))
+            .child(sample)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                choice_card(&t)
                     .gap(px(2.0))
                     .child(master)
                     .child(previews)
@@ -119,5 +206,43 @@ impl SettingsPanel {
                     .text_color(c.danger)
                     .child(e)
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prefs(on: bool, previews: bool, calls: bool) -> NotificationPrefs {
+        NotificationPrefs {
+            on,
+            previews,
+            calls,
+        }
+    }
+
+    #[test]
+    fn the_sample_alert_follows_the_options() {
+        let title = "Mira in #general (Friends)".to_owned();
+        assert_eq!(
+            sample_alert(prefs(true, true, true)),
+            Some((title.clone(), "Are you around for a quick call?".into()))
+        );
+        assert_eq!(
+            sample_alert(prefs(true, false, true)),
+            Some((title, "New message".into())),
+            "previews off: only who and where"
+        );
+        assert_eq!(sample_alert(prefs(false, true, true)), None);
+    }
+
+    #[test]
+    fn the_sample_call_shows_only_while_calls_notify() {
+        assert_eq!(
+            sample_call(prefs(true, true, true)),
+            Some(("Mira is calling you".into(), "Voice call".into()))
+        );
+        assert_eq!(sample_call(prefs(true, true, false)), None);
+        assert_eq!(sample_call(prefs(false, true, true)), None);
     }
 }

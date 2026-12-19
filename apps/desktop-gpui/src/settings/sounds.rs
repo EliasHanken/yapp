@@ -1,5 +1,5 @@
 //! Sound settings for this device: sounds on or off, how loud, and which kinds play
-//! (docs/design/sounds.md).
+//! (docs/design/sounds.md). Each kind has a play button to hear one of its sounds.
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -8,10 +8,13 @@ use gpui::{
 };
 use yapp_client_core::{SoundGroup, SoundPrefs};
 
-use super::SettingsPanel;
 use super::check::Check;
+use super::{SettingsEvent, SettingsPanel, choice_card};
 use crate::errors;
+use crate::icons::Icon;
+use crate::sounds::Sound;
 use crate::theme::Theme;
+use crate::ui::icon_button::IconButton;
 use crate::ui::section_label::section_label;
 
 /// The volume steps offered, as the setting's 0–100.
@@ -39,6 +42,16 @@ fn group_text(group: SoundGroup) -> (&'static str, &'static str) {
             "Messages",
             "Mentions and direct messages while YAPP isn't in front.",
         ),
+    }
+}
+
+/// The sound a group's play button plays: one it covers.
+fn sample(group: SoundGroup) -> Sound {
+    match group {
+        SoundGroup::Calls => Sound::RingIncoming,
+        SoundGroup::People => Sound::JoinOther,
+        SoundGroup::Yours => Sound::JoinSelf,
+        SoundGroup::Messages => Sound::Message,
     }
 }
 
@@ -159,19 +172,36 @@ impl SettingsPanel {
                     checked: SoundPrefs { on: true, ..prefs }.plays(group),
                     enabled: prefs.on,
                 };
-                self.sound_check(check, move |p, on| p.set(group, on), cx)
+                let play = IconButton::new(
+                    SharedString::from(format!("{id}-play")),
+                    Icon::Voice,
+                    format!("Play the {label} sound"),
+                )
+                .build(&t)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(SettingsEvent::PreviewSound(sample(group)))
+                }));
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(Theme::space(1))
+                    .child(div().flex_1().min_w_0().child(self.sound_check(
+                        check,
+                        move |p, on| p.set(group, on),
+                        cx,
+                    )))
+                    .child(div().pt(px(2.0)).child(play))
+                    .into_any_element()
             })
             .collect();
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .child(master)
-            .child(self.render_volume(prefs, cx))
+            .child(choice_card(&t).child(master))
+            .child(choice_card(&t).child(self.render_volume(prefs, cx)))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                choice_card(&t)
                     .gap(px(2.0))
                     .child(div().pb(px(2.0)).child(section_label("Sounds for", &t)))
                     .children(groups),
@@ -207,6 +237,13 @@ mod tests {
                 .any(|(v, _)| *v == SoundPrefs::default().volume),
             "the default is a step"
         );
+    }
+
+    #[test]
+    fn each_groups_play_button_plays_one_of_its_sounds() {
+        for group in SoundGroup::ALL {
+            assert_eq!(sample(group).group(), group, "{group:?}");
+        }
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! Messages on this device (beta slice 9): how long a message waits before it goes,
-//! so it can be taken back (Undo Send).
+//! so it can be taken back (Undo Send). A sample message on top shows how yours go.
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::UndoSend;
 
-use super::SettingsPanel;
+use super::{SettingsPanel, choice_card, preview_frame};
 use crate::errors;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
@@ -24,6 +25,15 @@ pub(crate) fn choice_text(choice: UndoSend) -> (&'static str, &'static str) {
             "10 seconds",
             "Messages wait 10 seconds before they go, and Undo takes one back.",
         ),
+    }
+}
+
+/// What the sample message says under it with `choice`: how your messages go.
+fn sample_status(choice: UndoSend) -> &'static str {
+    match choice {
+        UndoSend::Off => "Sent at once",
+        UndoSend::Seconds5 => "Sending in 5 s · Undo",
+        UndoSend::Seconds10 => "Sending in 10 s · Undo",
     }
 }
 
@@ -61,24 +71,65 @@ impl SettingsPanel {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.choose_undo_send(choice, cx)))
         });
+        let me = self.client.user();
+        let status = sample_status(current);
+        let waiting = current != UndoSend::Off;
+        let sample = preview_frame("messages-preview", format!("Sample message: {status}"), &t)
+            .bg(c.bg)
+            .child(
+                div()
+                    .flex()
+                    .gap(Theme::space(3))
+                    .child(crate::avatar::avatar(&me, None, t.layout.avatar_size))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(t.size.body))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(me.display_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(t.size.body))
+                                    // A message still waiting is drawn quieter until it goes.
+                                    .text_color(if waiting { c.muted } else { c.text })
+                                    .child("See you in the lounge at eight!"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(t.size.caption))
+                                    .text_color(c.muted)
+                                    .when(waiting, |d| d.text_color(c.accent_text))
+                                    .child(status),
+                            ),
+                    ),
+            );
         div()
             .flex()
             .flex_col()
-            .gap(Theme::space(3))
-            .child(section_label("Undo Send", &t))
+            .gap(Theme::space(4))
+            .child(sample)
             .child(
-                div()
-                    .max_w(px(360.0))
-                    .child(segmented("undo-send", "Undo Send", &t).children(choices)),
-            )
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.muted)
-                    .child(format!(
-                        "{} Files and GIFs go at once. Kept on this device only.",
-                        choice_text(current).1
-                    )),
+                choice_card(&t)
+                    .child(section_label("Undo Send", &t))
+                    .child(
+                        div()
+                            .max_w(px(360.0))
+                            .child(segmented("undo-send", "Undo Send", &t).children(choices)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(t.size.small))
+                            .text_color(c.muted)
+                            .child(format!(
+                                "{} Files and GIFs go at once. Kept on this device only.",
+                                choice_text(current).1
+                            )),
+                    ),
             )
             .children(self.undo_send_result.clone().map(|e| {
                 div()
@@ -86,5 +137,17 @@ impl SettingsPanel {
                     .text_color(c.danger)
                     .child(e)
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sample_message_says_how_it_goes() {
+        assert_eq!(sample_status(UndoSend::Off), "Sent at once");
+        assert_eq!(sample_status(UndoSend::Seconds5), "Sending in 5 s · Undo");
+        assert_eq!(sample_status(UndoSend::Seconds10), "Sending in 10 s · Undo");
     }
 }
