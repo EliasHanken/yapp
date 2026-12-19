@@ -651,6 +651,11 @@ fn gutter_time(time: &str, local_id: i64, edited: Option<Edited>, t: &Theme) -> 
         })
         .flex_none()
         .w(px(t.layout.avatar_size))
+        // "23:30" is a little wider than the avatar column: kept on one line and set
+        // against the text, it spills into the row's padding, never onto the message.
+        .flex()
+        .justify_end()
+        .whitespace_nowrap()
         .pt(px(3.0))
         .text_size(px(t.size.caption))
         .text_color(gpui::transparent_black())
