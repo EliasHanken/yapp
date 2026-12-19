@@ -10,6 +10,9 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
     match e {
         ClientError::InvalidCredentials => "Wrong username or password.".into(),
         ClientError::WrongPassword => "The current password is wrong.".into(),
+        ClientError::TwoFactorRequired => {
+            "Enter the 6-digit code from your authenticator app.".into()
+        }
         ClientError::RateLimited {
             retry_after_s,
             limit,

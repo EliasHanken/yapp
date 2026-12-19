@@ -3,6 +3,10 @@
 //! signed-in client to the root view (`SignedIn`), which opens the chat. A new account's
 //! recovery codes are shown first (`recovery_sheet`), and dropped once saved. If they
 //! weren't (they waited too long), the client says so and the root asks for new ones.
+//! An account with two-step sign-in is asked for its code after the password
+//! (`code_step`).
+
+mod code_step;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -16,11 +20,10 @@ use yapp_protocol::invite::AppInvite;
 
 use crate::invite_offer::FormFill;
 
-use crate::errors;
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::recovery_sheet::{CodesDone, RecoverySheet};
 use crate::shell::input_colors;
-use crate::text_input::{Changed, Submit, TextInput};
+use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
@@ -51,6 +54,18 @@ enum Mode {
     Register,
     /// Set a new password with a recovery code.
     Recover,
+    /// The two-step code, after a right password (held in its field until this ends).
+    Code,
+}
+
+impl Mode {
+    /// Which step of signing in its failures come from.
+    fn step(self) -> code_step::Step {
+        match self {
+            Mode::Code => code_step::Step::Code,
+            Mode::SignIn | Mode::Register | Mode::Recover => code_step::Step::Password,
+        }
+    }
 }
 
 /// What a submit came back with.
@@ -71,6 +86,8 @@ pub struct SignIn {
     password: Entity<TextInput>,
     confirm: Entity<TextInput>,
     recovery_code: Entity<TextInput>,
+    /// The two-step code (`Mode::Code`).
+    code: Entity<TextInput>,
     /// A new account's recovery codes, shown before the chat opens; its client waits.
     codes: Option<(Entity<RecoverySheet>, ClientHandle, Subscription)>,
     /// Why the user is here, e.g. their session was signed out elsewhere.
@@ -112,6 +129,7 @@ impl SignIn {
         let password = cx.new(|cx| TextInput::new("Password", colors, cx).masked());
         let confirm = cx.new(|cx| TextInput::new("Repeat the password", colors, cx).masked());
         let recovery_code = cx.new(|cx| TextInput::new("yapp_r_…", colors, cx));
+        let code = cx.new(|cx| TextInput::new("123456", colors, cx));
         let mut subs = vec![
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.theme = crate::appearance::theme(window, cx);
@@ -132,6 +150,20 @@ impl SignIn {
                     this.server.update(cx, |s, cx| s.set_text(server, cx));
                 }
             }),
+            // Digits only, and it goes by itself at the sixth.
+            cx.subscribe_in(&code, window, |this, code, _: &Changed, window, cx| {
+                let typed = code.read(cx).text().to_owned();
+                let kept = form::code_digits(&typed);
+                if kept != typed {
+                    // Changed again, with only the digits: that one goes on.
+                    code.update(cx, |c, cx| c.set_text(kept, cx));
+                } else if this.mode == Mode::Code && code_step::complete(&kept).is_some() {
+                    this.submit(window, cx);
+                }
+            }),
+            cx.subscribe_in(&code, window, |this, _, _: &Cancel, window, cx| {
+                this.back_to_password(window, cx)
+            }),
         ];
         for input in [
             &server,
@@ -141,6 +173,7 @@ impl SignIn {
             &password,
             &confirm,
             &recovery_code,
+            &code,
         ] {
             subs.push(
                 cx.subscribe_in(input, window, |this, _, _: &Submit, window, cx| {
@@ -162,6 +195,7 @@ impl SignIn {
             password,
             confirm,
             recovery_code,
+            code,
             codes: None,
             notice,
             follow_up: None,
@@ -173,7 +207,7 @@ impl SignIn {
         }
     }
 
-    fn all_inputs(&self) -> [Entity<TextInput>; 7] {
+    fn all_inputs(&self) -> [Entity<TextInput>; 8] {
         [
             self.server.clone(),
             self.invite.clone(),
@@ -182,6 +216,7 @@ impl SignIn {
             self.password.clone(),
             self.confirm.clone(),
             self.recovery_code.clone(),
+            self.code.clone(),
         ]
     }
 
@@ -208,6 +243,7 @@ impl SignIn {
                 self.password.clone(),
                 self.confirm.clone(),
             ],
+            Mode::Code => vec![self.code.clone()],
         }
     }
 
@@ -217,9 +253,12 @@ impl SignIn {
     }
 
     fn switch_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Code {
+            return self.back_to_password(window, cx);
+        }
         let to = match self.mode {
             Mode::SignIn => Mode::Register,
-            Mode::Register | Mode::Recover => Mode::SignIn,
+            Mode::Register | Mode::Recover | Mode::Code => Mode::SignIn,
         };
         self.set_mode(to, window, cx);
     }
@@ -257,6 +296,9 @@ impl SignIn {
     }
 
     fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Code {
+            self.end_code_step(window, cx);
+        }
         self.mode = mode;
         // A typed code or new password isn't kept for another form.
         self.recovery_code.update(cx, |i, cx| i.clear(window, cx));
@@ -265,6 +307,32 @@ impl SignIn {
         let first = self.fields()[0].clone();
         window.focus(&first.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    /// The password was right: ask for the two-step code, holding the password (in its
+    /// field, not shown) until this step ends.
+    fn ask_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = Mode::Code;
+        self.error = None;
+        self.notice = None;
+        self.code.update(cx, |i, cx| i.clear(window, cx));
+        window.focus(&self.code.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The code step is over: the password it held and the code are forgotten.
+    fn end_code_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password.update(cx, |i, cx| i.clear(window, cx));
+        self.code.update(cx, |i, cx| i.clear(window, cx));
+    }
+
+    /// Back from the code step to the username and password.
+    fn back_to_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode != Mode::Code || self.busy {
+            return;
+        }
+        self.set_mode(Mode::SignIn, window, cx);
+        window.focus(&self.password.focus_handle(cx), cx);
     }
 
     fn text(&self, input: &Entity<TextInput>, cx: &App) -> String {
@@ -290,6 +358,16 @@ impl SignIn {
                 }
                 self.rt.spawn(async move {
                     ClientHandle::login(config, &username, &password, None)
+                        .await
+                        .map(Done::SignedIn)
+                })
+            }
+            Mode::Code => {
+                let Some(code) = code_step::complete(&self.text(&self.code, cx)) else {
+                    return self.fail(yapp_client_core::two_factor::NOT_A_CODE.into(), cx);
+                };
+                self.rt.spawn(async move {
+                    ClientHandle::login(config, &username, &password, Some(&code))
                         .await
                         .map(Done::SignedIn)
                 })
@@ -333,10 +411,17 @@ impl SignIn {
         };
         self.busy = true;
         self.error = None;
+        let step = self.mode.step();
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = match job.await {
-                Ok(r) => r.map_err(|e| errors::user_message(&e, &server)),
-                Err(e) => Err(format!("Signing in stopped unexpectedly: {e}")),
+                Ok(r) => r.map_err(|e| code_step::after_failure(step, &e, &server)),
+                Err(e) => {
+                    let why = format!("Signing in stopped unexpectedly: {e}");
+                    Err(match step {
+                        code_step::Step::Code => code_step::Failed::AnotherCode(why),
+                        code_step::Step::Password => code_step::Failed::Password(why),
+                    })
+                }
             };
             let _ = this.update_in(cx, |this, window, cx| this.finished(result, window, cx));
         }));
@@ -350,7 +435,7 @@ impl SignIn {
 
     fn finished(
         &mut self,
-        result: Result<Done, String>,
+        result: Result<Done, code_step::Failed>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -358,6 +443,7 @@ impl SignIn {
         match result {
             Ok(Done::SignedIn(client)) => {
                 self.recovery_code.update(cx, |i, cx| i.clear(window, cx));
+                self.end_code_step(window, cx);
                 cx.emit(SignedIn::new(client))
             }
             Ok(Done::SignedUp(SignedUp {
@@ -388,7 +474,18 @@ impl SignIn {
                     }
                 }
             }
-            Err(e) => {
+            Err(code_step::Failed::AskCode) => self.ask_code(window, cx),
+            Err(code_step::Failed::AnotherCode(e)) => {
+                self.error = Some(e);
+                if self.mode == Mode::Code {
+                    self.code.update(cx, |c, cx| c.clear(window, cx));
+                    window.focus(&self.code.focus_handle(cx), cx);
+                }
+            }
+            Err(code_step::Failed::Password(e)) => {
+                if self.mode == Mode::Code {
+                    self.set_mode(Mode::SignIn, window, cx);
+                }
                 self.error = Some(e);
                 if self.mode == Mode::SignIn {
                     self.password.update(cx, |p, cx| p.clear(window, cx));
@@ -431,7 +528,9 @@ impl Render for SignIn {
                 "Setting…",
                 "Remembered it? Sign in",
             ),
+            Mode::Code => ("Two-step sign-in", "Verify", "Verifying…", "Back"),
         };
+        let code = self.mode == Mode::Code;
         let (password_label, confirm_label) = match recover {
             true => ("New password", "Repeat new password"),
             false => ("Password", "Repeat password"),
@@ -482,11 +581,21 @@ impl Render for SignIn {
                     .when_some(self.notice.clone(), |d, notice| {
                         d.child(div().text_color(c.muted).child(notice))
                     })
+                    .when(code, |d| {
+                        d.child(
+                            div()
+                                .text_color(c.muted)
+                                .child("Enter the 6-digit code from your authenticator app."),
+                        )
+                        .child(form::field("Code", &self.code, &t, window, cx))
+                    })
                     .when(register, |d| {
                         d.child(form::field("Invite link", &self.invite, &t, window, cx))
                     })
-                    .child(form::field("Server", &self.server, &t, window, cx))
-                    .child(form::field("Username", &self.username, &t, window, cx))
+                    .when(!code, |d| {
+                        d.child(form::field("Server", &self.server, &t, window, cx))
+                            .child(form::field("Username", &self.username, &t, window, cx))
+                    })
                     .when(recover, |d| {
                         d.child(form::field(
                             "Recovery code",
@@ -505,7 +614,9 @@ impl Render for SignIn {
                             cx,
                         ))
                     })
-                    .child(form::field(password_label, &self.password, &t, window, cx))
+                    .when(!code, |d| {
+                        d.child(form::field(password_label, &self.password, &t, window, cx))
+                    })
                     .when(register || recover, |d| {
                         d.child(form::field(confirm_label, &self.confirm, &t, window, cx))
                     })
@@ -538,7 +649,11 @@ impl Render for SignIn {
                             )
                             .child(switch),
                     )
-                    .when(self.mode == Mode::SignIn, |d| {
+                    .when(self.mode == Mode::SignIn || code, |d| {
+                        let forgot = match code {
+                            true => "Lost your phone? Use a recovery code",
+                            false => "Forgot password? Use a recovery code",
+                        };
                         d.child(
                             div()
                                 .id("forgot-password")
@@ -552,7 +667,7 @@ impl Render for SignIn {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.set_mode(Mode::Recover, window, cx)
                                 }))
-                                .child("Forgot password? Use a recovery code"),
+                                .child(forgot),
                         )
                     }),
             )

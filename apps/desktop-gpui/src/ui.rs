@@ -19,6 +19,7 @@
 //! - [`shortcut`]: a key combination in words, for hints.
 //! - [`keycap`]: a key in a small frame, beside what it does.
 //! - [`tooltip`]: the hint that appears over a control.
+//! - [`qr_code`]: a QR code drawn as squares on white.
 
 pub mod avatar;
 pub mod button;
@@ -31,6 +32,7 @@ pub mod load_failed;
 pub mod menu;
 pub mod pill;
 pub mod property_row;
+pub mod qr_code;
 pub mod row;
 pub mod section_label;
 pub mod shortcut;

@@ -178,6 +178,29 @@ pub fn check_recovery_code(code: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a two-step code field keeps of what was typed or pasted: its digits, six at
+/// most. Apps show `123 456`; the space, and anything else, is dropped.
+pub fn code_digits(typed: &str) -> String {
+    typed
+        .chars()
+        .filter(char::is_ascii_digit)
+        .take(yapp_client_core::two_factor::CODE_DIGITS)
+        .collect()
+}
+
+#[cfg(test)]
+mod code_digits_tests {
+    use super::code_digits;
+
+    #[test]
+    fn a_code_field_keeps_six_ascii_digits() {
+        assert_eq!(code_digits("123 456"), "123456");
+        assert_eq!(code_digits("12a3"), "123");
+        assert_eq!(code_digits("1234567"), "123456");
+        assert_eq!(code_digits("１２３"), "", "only ASCII digits");
+    }
+}
+
 #[cfg(test)]
 mod recovery_code_tests {
     use super::check_recovery_code;
