@@ -91,7 +91,13 @@ Each vendor fact is either cited or marked *to verify*.
    - Losing the current key is survivable while the next key is safe: sign with the next
      one, and ship a release that names a new next key. Losing both strands every app
      until it's reinstalled by hand.
-5. **The update host** (*to decide*). It's a static HTTPS host the apps fetch from:
+5. **The update host**: the YAPP server itself (decided 2026-12-19). Caddy serves
+   `/srv/yapp-updates` at `https://<chat domain>/desktop/` (`deployment/hetzner/Caddyfile`),
+   and `ops` publishes into it over Tailscale, so:
+   - `YAPP_UPDATE_SOURCE=https://<chat domain>/desktop/`
+   - `YAPP_UPDATE_UPLOAD=ops@yapp-1:/srv/yapp-updates/`
+
+   Either way, it's a static HTTPS host the apps fetch from:
    - `<source>stable/<platform>.json` and `<source>beta/<platform>.json`, each with a
      `.json.sig` beside it;
    - the downloads under `<source>downloads/`.

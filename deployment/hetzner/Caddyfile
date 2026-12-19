@@ -62,7 +62,21 @@
 	request_body {
 		max_size 26MiB
 	}
-	reverse_proxy 127.0.0.1:7171
+	# App updates (beta slice 3, ADR-0018): signed manifests and the downloads, as static
+	# files under /desktop/ (YAPP_UPDATE_SOURCE is https://{$YAPP_DOMAIN}/desktop/).
+	# Published by scripts/publish-update.sh over Tailscale into /srv/yapp-updates. The
+	# apps never follow a redirect and check every signature, so this only has to serve
+	# the files as they are. No directory listings (no `browse`).
+	handle_path /desktop/* {
+		root * /srv/yapp-updates
+		# A manifest must be fetched fresh each time; downloads are named by version.
+		header /stable/* Cache-Control "no-cache"
+		header /beta/* Cache-Control "no-cache"
+		file_server
+	}
+	handle {
+		reverse_proxy 127.0.0.1:7171
+	}
 }
 
 {$MEDIA_DOMAIN} {

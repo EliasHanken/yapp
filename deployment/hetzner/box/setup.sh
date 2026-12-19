@@ -81,6 +81,11 @@ install -d -o root -g root -m 0755 /etc/yapp /opt/yapp /opt/yapp/releases
 install -d -o yapp-backup -g yapp-backup -m 0700 /etc/yapp/backup
 install -d -o root -g livekit -m 0750 /etc/livekit
 install -d -o caddy -g caddy -m 0750 /var/log/caddy
+# App updates, served by Caddy under /desktop/: `ops` publishes them over Tailscale
+# (scripts/publish-update.sh), everyone may read them (they're public downloads,
+# signed). Not backed up: every file is published again from the founder's Mac.
+install -d -o ops -g ops -m 0755 /srv/yapp-updates /srv/yapp-updates/stable \
+    /srv/yapp-updates/beta /srv/yapp-updates/downloads
 
 step "postgres: socket only, peer authentication"
 pg_conf=$(find /etc/postgresql -maxdepth 3 -type d -name conf.d | head -n1)
