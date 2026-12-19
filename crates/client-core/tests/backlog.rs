@@ -34,7 +34,7 @@ async fn the_backlog_is_up_to_the_mark_and_live_messages_are_past_it(pool: PgPoo
     let proxy = FaultProxy::start(env.addr).await;
     let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
     let alice = env.client("alice").await;
-    let bob = ClientHandle::login(env.config(via_proxy, "bob"), "bob", PW)
+    let bob = ClientHandle::login(env.config(via_proxy, "bob"), "bob", PW, None)
         .await
         .unwrap();
     // Both online, so each has its channel list: alice sending before hers has synced

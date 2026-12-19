@@ -54,7 +54,7 @@ async fn told(events: &mut Receiver<ClientEvent>) -> (Vec<MessageId>, Vec<Messag
 async fn a_reminder_fires_once_on_one_device_and_clears_everywhere(pool: PgPool) {
     let mut env = Env::with_config(pool, quick()).await;
     let desk = env.client("alice").await;
-    let laptop = ClientHandle::login(env.config(env.origin(), "alice-laptop"), "alice", PW)
+    let laptop = ClientHandle::login(env.config(env.origin(), "alice-laptop"), "alice", PW, None)
         .await
         .unwrap();
     let bob = env.client("bob").await;
@@ -119,7 +119,7 @@ async fn a_reminder_that_came_due_while_the_app_was_closed_is_told_once(pool: Pg
     tokio::time::sleep(Duration::from_millis(900)).await;
 
     // The laptop opens after it came due: told of it once...
-    let laptop = ClientHandle::login(config.clone(), "bob", PW)
+    let laptop = ClientHandle::login(config.clone(), "bob", PW, None)
         .await
         .unwrap();
     let mut events = laptop.events();
@@ -128,7 +128,7 @@ async fn a_reminder_that_came_due_while_the_app_was_closed_is_told_once(pool: Pg
     assert_eq!(due, [message]);
     // ...and not again when it starts again with the same cache.
     laptop.shutdown().await;
-    let again = ClientHandle::login(config, "bob", PW).await.unwrap();
+    let again = ClientHandle::login(config, "bob", PW, None).await.unwrap();
     let mut events = again.events();
     online(&again).await;
     assert!(eventually(T, || async { again.reminder_on(message).is_some() }).await);

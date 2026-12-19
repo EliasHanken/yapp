@@ -61,6 +61,10 @@ pub enum ClientError {
     Tls(String),
     #[error("wrong username or password")]
     InvalidCredentials,
+    /// The password was right, and the account uses two-step sign-in: sign in again
+    /// with the code from its authenticator app (`two_factor.v1`).
+    #[error("this account uses two-step sign-in: enter the code from your authenticator app")]
+    TwoFactorRequired,
     #[error("the current password is wrong")]
     WrongPassword,
     #[error("this invite can't be used: it is unknown, used up, revoked or expired")]
@@ -167,6 +171,15 @@ impl From<crate::api::ApiError> for ClientError {
                 ..
             } => ClientError::InvalidInvite,
             ApiError::Status {
+                code: ErrorCode::TwoFactorRequired,
+                ..
+            } => ClientError::TwoFactorRequired,
+            // The server's words are for older apps; these say what to do.
+            ApiError::Status {
+                code: ErrorCode::InvalidTwoFactor,
+                ..
+            } => ClientError::Refused(crate::two_factor::WRONG_CODE.into()),
+            ApiError::Status {
                 code: ErrorCode::InvalidRecovery,
                 ..
             } => ClientError::InvalidRecovery,
@@ -202,6 +215,20 @@ impl From<crate::api::ApiError> for ClientError {
     }
 }
 
+/// What signing in came back with: a code needed or a wrong code, as everywhere; any
+/// other `401` is a wrong username or password.
+pub(crate) fn login_error(e: crate::api::ApiError) -> ClientError {
+    use yapp_protocol::http::ErrorCode;
+    match e {
+        crate::api::ApiError::Status {
+            code: ErrorCode::TwoFactorRequired | ErrorCode::InvalidTwoFactor,
+            ..
+        } => e.into(),
+        crate::api::ApiError::Status { status: 401, .. } => ClientError::InvalidCredentials,
+        other => other.into(),
+    }
+}
+
 /// The longest wait a server may ask for: a day. A larger `Retry-After` is a bug or
 /// hostile, and must not overflow a clock.
 pub const MAX_RETRY_AFTER_S: u64 = 24 * 60 * 60;
@@ -234,6 +261,49 @@ mod tests {
             retry_after_s,
             limit,
         }
+    }
+
+    fn unauthorized(code: ErrorCode) -> ApiError {
+        ApiError::Status {
+            status: 401,
+            code,
+            message: "from the server".into(),
+            retry_after_s: None,
+            limit: None,
+        }
+    }
+
+    #[test]
+    fn signing_in_tells_a_code_needed_and_a_wrong_code_from_a_wrong_password() {
+        assert!(matches!(
+            login_error(unauthorized(ErrorCode::TwoFactorRequired)),
+            ClientError::TwoFactorRequired
+        ));
+        let wrong = login_error(unauthorized(ErrorCode::InvalidTwoFactor));
+        assert!(
+            matches!(&wrong, ClientError::Refused(m) if m == crate::two_factor::WRONG_CODE),
+            "{wrong:?}"
+        );
+        assert_eq!(
+            wrong.to_string(),
+            "That code didn't work. Codes change every 30 seconds; try the current one."
+        );
+        assert!(matches!(
+            login_error(unauthorized(ErrorCode::Unauthorized)),
+            ClientError::InvalidCredentials
+        ));
+    }
+
+    #[test]
+    fn a_wrong_code_turning_it_on_or_off_says_so_in_words() {
+        let e = ClientError::from(ApiError::Status {
+            status: 400,
+            code: ErrorCode::InvalidTwoFactor,
+            message: "invalid_two_factor".into(),
+            retry_after_s: None,
+            limit: None,
+        });
+        assert!(matches!(e, ClientError::Refused(m) if m == crate::two_factor::WRONG_CODE));
     }
 
     #[test]

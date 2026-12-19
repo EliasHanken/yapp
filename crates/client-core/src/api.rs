@@ -222,13 +222,14 @@ pub(crate) async fn login(
     base: &Url,
     username: &str,
     password: &str,
+    code: Option<String>,
 ) -> Result<LoginResponse, ApiError> {
     let resp = http
         .post(join(base, "/v1/sessions"))
         .json(&LoginRequest {
             username: username.to_owned(),
             password: password.to_owned(),
-            code: None,
+            code,
         })
         .send()
         .await
@@ -1269,6 +1270,45 @@ impl Api {
             .await
             .map_err(transport)?;
         check(resp).await?.json().await.map_err(transport)
+    }
+
+    /// `GET /v1/account/two-factor`.
+    pub(crate) async fn two_factor_status(
+        &self,
+    ) -> Result<yapp_protocol::two_factor::TwoFactorStatus, ApiError> {
+        self.get_json("/v1/account/two-factor").await
+    }
+
+    /// `POST /v1/account/two-factor/setup`: a new secret, said once.
+    pub(crate) async fn two_factor_setup(
+        &self,
+        req: &yapp_protocol::two_factor::TwoFactorSetupRequest,
+    ) -> Result<yapp_protocol::two_factor::TwoFactorSetup, ApiError> {
+        let path = "/v1/account/two-factor/setup";
+        let resp = self.send_json(reqwest::Method::POST, path, req).await?;
+        resp.json().await.map_err(transport)
+    }
+
+    /// `POST /v1/account/two-factor/enable`; what it answers isn't needed.
+    pub(crate) async fn two_factor_enable(
+        &self,
+        req: &yapp_protocol::two_factor::TwoFactorEnableRequest,
+    ) -> Result<(), ApiError> {
+        let path = "/v1/account/two-factor/enable";
+        self.send_json(reqwest::Method::POST, path, req)
+            .await
+            .map(drop)
+    }
+
+    /// `POST /v1/account/two-factor/disable`; what it answers isn't needed.
+    pub(crate) async fn two_factor_disable(
+        &self,
+        req: &yapp_protocol::two_factor::TwoFactorDisableRequest,
+    ) -> Result<(), ApiError> {
+        let path = "/v1/account/two-factor/disable";
+        self.send_json(reqwest::Method::POST, path, req)
+            .await
+            .map(drop)
     }
 
     /// The export's zip, streamed into `out` as it comes (it can be large).

@@ -75,7 +75,7 @@ impl Env {
     }
 
     pub async fn client(&self, user: &str) -> ClientHandle {
-        ClientHandle::login(self.config(self.origin(), user), user, PW)
+        ClientHandle::login(self.config(self.origin(), user), user, PW, None)
             .await
             .unwrap()
     }
@@ -84,7 +84,7 @@ impl Env {
     /// taken offline ([`cut_off`]).
     pub async fn client_via(&self, proxy: &proxy::FaultProxy, user: &str) -> ClientHandle {
         let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
-        ClientHandle::login(self.config(origin, user), user, PW)
+        ClientHandle::login(self.config(origin, user), user, PW, None)
             .await
             .unwrap()
     }
