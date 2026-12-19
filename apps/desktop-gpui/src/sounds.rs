@@ -218,6 +218,17 @@ impl Sounds {
         }
     }
 
+    /// Play `sound` once, as Settings › Sounds previews it: at the chosen volume, out of
+    /// the call speakers, whichever kinds are on.
+    pub fn preview(&mut self, sound: Sound, client: &ClientHandle) {
+        let Some(output) = self.output.as_mut() else {
+            return;
+        };
+        let output = output.get_or_insert_with(Output::start);
+        output.use_device(speakers(client));
+        output.play(sound, client.sound_prefs().gain());
+    }
+
     fn act(&mut self, cues: Vec<Cue>, client: &ClientHandle) {
         if cues.is_empty() {
             return;

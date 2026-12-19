@@ -138,6 +138,27 @@ impl SettingsTab {
         }
     }
 
+    /// What the tab is for, in a line under its title.
+    pub fn description(self) -> &'static str {
+        match self {
+            SettingsTab::Profile => "How others see you: your picture, banner, name and bio.",
+            SettingsTab::Account => "Your password, recovery codes, your data and your account.",
+            SettingsTab::Devices => "Where you're signed in, and signing a device out.",
+            SettingsTab::Blocked => "People you've blocked, and unblocking them.",
+            SettingsTab::Appearance => "How YAPP looks on this device.",
+            SettingsTab::Messages => "How your messages go from this device.",
+            SettingsTab::Voice => "Your microphone and speakers, and how you talk in calls.",
+            SettingsTab::Sharing => "What sharing your screen can do on this device.",
+            SettingsTab::Sounds => "Which sounds play on this device, and how loud.",
+            SettingsTab::Notifications => "What notifies you on this device, and what it shows.",
+            SettingsTab::Privacy => "Crash reports: whether they're sent, and what they hold.",
+            SettingsTab::Apps => "The apps in this workspace, and adding new ones.",
+            SettingsTab::Invites => "Invite links that let people join this server.",
+            SettingsTab::RateLimits => "Who ran into this server's limits lately.",
+            SettingsTab::About => "This version of YAPP, the server it talks to, and updates.",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             SettingsTab::Profile => "Profile",
@@ -178,6 +199,8 @@ pub enum SettingsEvent {
     },
     /// The server said no (why is shown in Settings): this session goes on.
     AccountDeletionRefused,
+    /// Play this sound once, as Settings › Sounds previews it.
+    PreviewSound(crate::sounds::Sound),
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -809,6 +832,43 @@ impl SettingsPanel {
     }
 }
 
+/// A group of choices on a page, in a quiet card instead of a wall of rows.
+pub(crate) fn choice_card(t: &Theme) -> gpui::Div {
+    let c = t.colors;
+    div()
+        .flex()
+        .flex_col()
+        .gap(Theme::space(2))
+        .p(Theme::space(3))
+        .rounded(px(t.radius.lg))
+        .border_1()
+        .border_color(c.line)
+        .bg(c.panel)
+}
+
+/// The live preview on top of a page that changes how something looks or sounds:
+/// `label` names it for a screen reader.
+pub(crate) fn preview_frame(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    t: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let c = t.colors;
+    div()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(label.into())
+        .flex()
+        .flex_col()
+        .gap(Theme::space(3))
+        .p(Theme::space(4))
+        .rounded(px(t.radius.xl))
+        .border_1()
+        .border_color(c.line)
+        .bg(c.sidebar)
+        .child(section_label("Preview", t))
+}
+
 fn section(t: &Theme, title: &'static str) -> gpui::Div {
     div().flex().flex_col().gap(Theme::space(3)).child(
         div()
@@ -1134,7 +1194,7 @@ impl Render for SettingsPanel {
                     .gap(Theme::space(5))
                     .child(crate::form::dialog_header(
                         self.tab.label(),
-                        None,
+                        Some(self.tab.description().into()),
                         icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
                             .focusable()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),
@@ -1162,7 +1222,159 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::a11y_tree;
+
+    const ALL_TABS: [SettingsTab; 15] = [
+        SettingsTab::Profile,
+        SettingsTab::Account,
+        SettingsTab::Devices,
+        SettingsTab::Blocked,
+        SettingsTab::Appearance,
+        SettingsTab::Messages,
+        SettingsTab::Voice,
+        SettingsTab::Sharing,
+        SettingsTab::Sounds,
+        SettingsTab::Notifications,
+        SettingsTab::Privacy,
+        SettingsTab::Apps,
+        SettingsTab::Invites,
+        SettingsTab::RateLimits,
+        SettingsTab::About,
+    ];
+
+    #[test]
+    fn every_tab_says_what_it_is_for_in_one_line() {
+        for tab in ALL_TABS {
+            let line = tab.description();
+            assert!(line.ends_with('.'), "{tab:?}: {line}");
+            assert!(!line.contains('\n'), "{tab:?}");
+            assert!(
+                line.len() <= 80,
+                "{tab:?}: one short line, not {}",
+                line.len()
+            );
+        }
+    }
+
+    /// Settings open at `tab` in a window, with an offline client, and the runtime
+    /// its jobs run on (never driven: nothing reaches a server).
+    fn panel(
+        cx: &mut TestAppContext,
+        tab: SettingsTab,
+    ) -> (
+        Entity<SettingsPanel>,
+        &mut VisualTestContext,
+        tokio::runtime::Runtime,
+        ClientHandle,
+    ) {
+        cx.update(|cx| {
+            form::bind_keys(cx);
+            crate::text_input::bind_keys(cx);
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let client = rt
+            .block_on(ClientHandle::open_offline(
+                &dir.path().join("c.sqlite3"),
+                yapp_domain::UserId::new(),
+            ))
+            .unwrap();
+        let (handle, panel_client) = (rt.handle().clone(), client.clone());
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            SettingsPanel::new(
+                handle,
+                panel_client,
+                Theme::load(false),
+                None,
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.update(|_, cx| view.update(cx, |p, cx| p.select_tab(tab, cx)));
+        cx.run_until_parked();
+        (view, cx, rt, client)
+    }
+
+    fn has_label(cx: &mut VisualTestContext, label: &str) -> bool {
+        let tree = a11y_tree::tree(cx);
+        tree.nodes.iter().any(|n| n.label.as_deref() == Some(label))
+    }
+
+    fn redraw(view: &Entity<SettingsPanel>, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn appearance_shows_a_preview_and_its_themes_as_tiles(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Appearance);
+        let tree = a11y_tree::tree(cx);
+        tree.labelled("Preview of messages");
+        assert_eq!(tree.labelled("Theme").role, "RadioGroup");
+        for theme in ["System", "Light", "Dark"] {
+            let tile = tree.labelled(theme);
+            assert_eq!(tile.role, "RadioButton", "{theme}");
+            assert!(tile.accepts("Click"), "{theme}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_sample_message_follows_undo_send(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Messages);
+        assert!(
+            has_label(cx, "Sample message: Sending in 5 s · Undo"),
+            "5 seconds by default"
+        );
+        rt.block_on(client.set_undo_send(yapp_client_core::UndoSend::Off))
+            .unwrap();
+        redraw(&view, cx);
+        assert!(has_label(cx, "Sample message: Sent at once"));
+    }
+
+    #[gpui::test]
+    fn the_sample_notification_follows_its_options(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Notifications);
+        let shown =
+            "Sample notification: Mira in #general (Friends), Are you around for a quick call?";
+        assert!(has_label(cx, shown));
+        let prefs = client.notification_prefs();
+        rt.block_on(
+            client.set_notification_prefs(yapp_client_core::NotificationPrefs {
+                previews: false,
+                ..prefs
+            }),
+        )
+        .unwrap();
+        redraw(&view, cx);
+        assert!(has_label(
+            cx,
+            "Sample notification: Mira in #general (Friends), New message"
+        ));
+        rt.block_on(
+            client
+                .set_notification_prefs(yapp_client_core::NotificationPrefs { on: false, ..prefs }),
+        )
+        .unwrap();
+        redraw(&view, cx);
+        assert!(has_label(cx, "Sample notification: Notifications are off"));
+    }
+
+    #[gpui::test]
+    fn every_kind_of_sound_can_be_played_from_its_row(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Sounds);
+        let tree = a11y_tree::tree(cx);
+        for kind in ["Calls", "People in your call", "Your voice", "Messages"] {
+            let play = tree.labelled(&format!("Play the {kind} sound"));
+            assert_eq!(play.role, "Button", "{kind}");
+        }
+    }
 
     #[test]
     fn tabs_come_in_sections_and_admin_tabs_only_for_admins() {

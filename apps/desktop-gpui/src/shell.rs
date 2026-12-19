@@ -1335,6 +1335,7 @@ impl Shell {
                     this.left(notice.clone(), cx);
                 }
                 SettingsEvent::AccountDeletionRefused => this.stayed(cx),
+                SettingsEvent::PreviewSound(sound) => this.sounds.preview(*sound, &this.client),
             },
         );
         self.open_modal(ModalKind::Settings, panel.clone(), sub, window, cx);
