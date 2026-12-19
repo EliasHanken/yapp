@@ -40,7 +40,8 @@ pub struct StatusEditor {
     rt: tokio::runtime::Handle,
     client: ClientHandle,
     input: Entity<TextInput>,
-    end: StatusEnd,
+    /// When it clears, once picked; until then the sentence keeps the end it had.
+    end: Option<StatusEnd>,
     /// The sentence shown now, if one is: Clear status is offered then.
     current: Option<StatusTextDto>,
     busy: bool,
@@ -83,7 +84,7 @@ impl StatusEditor {
             rt,
             client,
             input,
-            end: StatusEnd::Never,
+            end: None,
             current,
             busy: false,
             error: None,
@@ -108,11 +109,19 @@ impl StatusEditor {
             }
             Err(e) => return Err(errors::sentence(&e.to_string())),
         };
-        Ok((text, self.end.at(now)))
+        Ok((
+            text,
+            status_sentence::clear_at(self.end, self.kept_end(), now),
+        ))
+    }
+
+    /// The end your sentence has now, if it has one.
+    fn kept_end(&self) -> Option<OffsetDateTime> {
+        self.current.as_ref().and_then(|s| s.clear_at)
     }
 
     fn choose_end(&mut self, end: StatusEnd, cx: &mut Context<Self>) {
-        self.end = end;
+        self.end = Some(end);
         cx.notify();
     }
 
@@ -190,6 +199,9 @@ impl Render for StatusEditor {
         let typed = self.input.read(cx).text().to_owned();
         let over = status_sentence::too_long(&typed);
         let can_set = !self.busy && !over && !typed.trim().is_empty();
+        let now = OffsetDateTime::now_utc();
+        // Until another is picked, the end it keeps (if still ahead) is said under the strip.
+        let kept = self.kept_end().filter(|at| self.end.is_none() && *at > now);
         let set_label: SharedString = if self.busy { "Saving…" } else { "Set status" }.into();
         form::trap_focus(div().id("status-editor"), &self.focus)
             .role(Role::Dialog)
@@ -232,11 +244,14 @@ impl Render for StatusEditor {
                     .child(div().font_weight(FontWeight::MEDIUM).child("Clear it"))
                     .child(status_sentence::end_strip(
                         "status-editor-end",
-                        Some(self.end),
+                        self.end.or(kept.is_none().then_some(StatusEnd::Never)),
                         &t,
                         cx,
                         Self::choose_end,
-                    )),
+                    ))
+                    .children(kept.map(|at| {
+                        status_sentence::clears_note("status-editor-clears", at, now, &t)
+                    })),
             )
             .when_some(self.error.clone(), |d, why| {
                 d.child(
@@ -433,6 +448,29 @@ mod tests {
             "{alert:?}"
         );
         assert!(o.heard.borrow().is_empty(), "not closed");
+    }
+
+    #[gpui::test]
+    fn editing_the_words_keeps_the_sentences_end_unless_another_is_picked(cx: &mut TestAppContext) {
+        let mut o = open(cx, None);
+        let now = OffsetDateTime::now_utc();
+        let ends = now + time::Duration::hours(3);
+        o.cx.update(|_, cx| {
+            o.view.update(cx, |editor, _| {
+                editor.current = Some(StatusTextDto {
+                    text: "Focusing".into(),
+                    clear_at: Some(ends),
+                });
+            })
+        });
+        type_text(&mut o, "Focusing hard");
+        let end = |o: &mut Opened| {
+            o.cx.update(|_, cx| o.view.read(cx).request(cx, now).map(|r| r.1))
+        };
+        assert_eq!(end(&mut o), Ok(Some(ends)), "a typo fixed keeps its end");
+        a11y_tree::tree(o.cx).labelled(&status_sentence::clears_line(ends, now));
+        click(&mut o, "status-editor-end-0");
+        assert_eq!(end(&mut o), Ok(None), "Never, once picked");
     }
 
     #[gpui::test]

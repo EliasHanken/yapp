@@ -96,12 +96,10 @@ impl ProfileEditor {
                 cx,
                 Self::choose_status_end,
             ))
-            .children(saved_end.map(|at| {
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child(status_sentence::clears_line(at, now))
-            }));
+            .children(
+                saved_end
+                    .map(|at| status_sentence::clears_note("profile-status-clears", at, now, &t)),
+            );
         let chosen = self.shown_colour(profile);
         let swatches = std::iter::once(None)
             .chain(ProfileColour::ALL.into_iter().map(Some))
@@ -145,7 +143,10 @@ impl ProfileEditor {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_local_time(cx)))
             .child(crate::ui::check_box::check_box(&t, on).mt(px(2.0)))
             .child(
+                // `flex_1` and `min_w_0` let the explanation wrap inside the panel.
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .child(div().child("Show my local time"))

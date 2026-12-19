@@ -94,10 +94,7 @@ pub fn clear_at(
     saved: Option<&StatusTextDto>,
     now: OffsetDateTime,
 ) -> Option<OffsetDateTime> {
-    match end {
-        Some(end) => end.at(now),
-        None => saved.and_then(|s| s.clear_at).filter(|at| *at > now),
-    }
+    crate::status_sentence::clear_at(end, saved.and_then(|s| s.clear_at), now)
 }
 
 /// A choice `picked` that differs from the `saved` one, if it does.

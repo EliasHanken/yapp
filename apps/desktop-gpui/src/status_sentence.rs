@@ -48,6 +48,20 @@ impl StatusEnd {
     }
 }
 
+/// When a sentence set at `now` goes: at `end` if one was picked; otherwise when the
+/// sentence already went (`kept`), if that's still ahead; otherwise never. Typing new
+/// words doesn't drop the end you set.
+pub fn clear_at(
+    end: Option<StatusEnd>,
+    kept: Option<OffsetDateTime>,
+    now: OffsetDateTime,
+) -> Option<OffsetDateTime> {
+    match end {
+        Some(end) => end.at(now),
+        None => kept.filter(|at| *at > now),
+    }
+}
+
 /// The midnight that ends the day `wall` (a wall-clock time) is in.
 pub fn end_of_today(wall: PrimitiveDateTime) -> PrimitiveDateTime {
     let tomorrow = wall.date().next_day().unwrap_or(wall.date());
@@ -77,6 +91,24 @@ pub fn counter_label(id: &'static str, text: &str, t: &Theme) -> Stateful<Div> {
         } else {
             t.colors.muted
         })
+        .child(said)
+}
+
+/// "Clears at 17:00" under the "Clear it" choices while none is picked: the end the
+/// sentence keeps, said to a screen reader too.
+pub fn clears_note(
+    id: &'static str,
+    at: OffsetDateTime,
+    now: OffsetDateTime,
+    t: &Theme,
+) -> Stateful<Div> {
+    let said = clears_line(at, now);
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(SharedString::from(said.clone()))
+        .text_size(px(t.size.caption))
+        .text_color(t.colors.muted)
         .child(said)
 }
 

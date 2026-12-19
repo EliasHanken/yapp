@@ -402,6 +402,12 @@ fn chip_base(t: &Theme) -> Div {
 /// A chip that says something about them ("Here since Dec 2026"), read as it says.
 pub fn fact_chip(id: &'static str, text: String, t: &Theme) -> Stateful<Div> {
     chip_base(t)
+        // A long name ("14:32 where …") shortens with an ellipsis rather than running
+        // off the card; its name keeps the whole text.
+        .flex_shrink(1.0)
+        .min_w_0()
+        .max_w_full()
+        .truncate()
         .id(id)
         .role(Role::Label)
         .aria_label(SharedString::from(text.clone()))
