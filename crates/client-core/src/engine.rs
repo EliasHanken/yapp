@@ -112,6 +112,8 @@ pub(crate) struct Shared {
     /// Where to open first after signing up with an invite that names a channel
     /// ([`crate::landing`]); taken once.
     pub(crate) landing: std::sync::Mutex<Option<crate::landing::Landing>>,
+    /// Signing in cancelled the account's deletion (beta slice 7); taken once.
+    pub(crate) deletion_cancelled: std::sync::atomic::AtomicBool,
     /// The workspace list has been stored here since this session started.
     pub(crate) directory_stored: std::sync::atomic::AtomicBool,
     /// The account's sign-up recovery codes weren't confirmed as saved

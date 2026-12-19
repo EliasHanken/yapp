@@ -116,6 +116,9 @@ pub struct Config {
     /// How often scheduled messages that are due go out (#165), and reminders come due
     /// (beta slice 9).
     pub scheduled_every: Duration,
+    /// How often deleted accounts past their grace period are emptied, and their
+    /// messages deleted if they asked (beta slice 7).
+    pub account_every: Duration,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
     pub call_join_pause: Option<Arc<crate::calls::JoinPause>>,
 }
@@ -159,6 +162,7 @@ impl Default for Config {
             bot_limits: Default::default(),
             delivery: Default::default(),
             scheduled_every: crate::scheduled::SEND_EVERY,
+            account_every: crate::account::deletion::EVERY,
             call_join_pause: None,
         }
     }
@@ -400,6 +404,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}", delete(http::revoke_session))
         .route("/v1/account", get(http::account))
         .route("/v1/account/recover", post(http::recover))
+        .route("/v1/account/delete", post(http::delete_account))
         .route("/v1/account/recovery-codes", post(http::new_recovery_codes))
         .route(
             "/v1/account/recovery-codes/confirm",
@@ -815,6 +820,7 @@ async fn spawn_inner(
     crate::media::spawn_revoker(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::scheduled::spawn_sender(state.clone());
+    crate::account::deletion::spawn_job(state.clone());
     let recorder_stop = CancellationToken::new();
     let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };

@@ -110,7 +110,7 @@ pub async fn login(
     let row: Option<(Uuid, String, String, String, Option<Uuid>)> = sqlx::query_as(
         // Bots never sign in (ADR-0016): to a sign-in, a bot is no account at all.
         "SELECT id, username, display_name, password_hash, avatar_id FROM users \
-         WHERE lower(username) = $1 AND kind = 'person'",
+         WHERE lower(username) = $1 AND kind = 'person' AND deleted_at IS NULL",
     )
     .bind(username.as_str())
     .fetch_optional(pool)
@@ -209,7 +209,8 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<AuthedSession, A
     let row: Option<(Uuid, OffsetDateTime, Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
         "SELECT s.id, s.expires_at, u.id, u.username, u.display_name, u.avatar_id \
          FROM sessions s JOIN users u ON u.id = s.user_id \
-         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()",
+         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() \
+         AND u.deleted_at IS NULL",
     )
     .bind(token_hash(token))
     .fetch_optional(pool)

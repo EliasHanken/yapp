@@ -11,6 +11,7 @@
 //! strict: an enum field in a request is decoded with [`strict::known`], so the server
 //! refuses what it doesn't know. `tests/newer_values.rs` holds one test per enum.
 
+pub mod account;
 pub mod apps;
 pub mod bot;
 pub mod bot_gateway;

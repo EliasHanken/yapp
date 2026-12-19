@@ -164,3 +164,41 @@ async fn the_servers_version_is_known_once_connected(pool: PgPool) {
     );
     assert_eq!(alice.server_version(), Some(yapp_server::version::text()));
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn asking_for_deletion_signs_this_device_out(pool: PgPool) {
+    use yapp_client_core::ClientError;
+    let env = Env::new(pool).await;
+    let bob = env.client("bob").await;
+    let phone = ClientHandle::login(env.config(env.origin(), "bob-phone"), "bob", PW)
+        .await
+        .unwrap();
+
+    let wrong = bob
+        .delete_account("not it", "bob", false)
+        .await
+        .unwrap_err();
+    assert!(matches!(wrong, ClientError::WrongPassword), "{wrong:?}");
+    let mistyped = bob.delete_account(PW, "bobby", false).await.unwrap_err();
+    assert!(matches!(mistyped, ClientError::Refused(_)), "{mistyped:?}");
+
+    let when = bob.delete_account(PW, "Bob", false).await.unwrap();
+    let in_7_days = time::OffsetDateTime::now_utc() + time::Duration::days(7);
+    assert!((when - in_7_days).abs() < time::Duration::minutes(1));
+    assert!(signed_out(&bob).await, "this device is signed out");
+    assert!(signed_out(&phone).await, "and every other");
+    bob.logout().await.unwrap();
+    assert!(
+        ClientHandle::restore(env.config(env.origin(), "bob"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Signing in again cancels it, and the app is told once.
+    let back = ClientHandle::login(env.config(env.origin(), "bob"), "bob", PW)
+        .await
+        .unwrap();
+    assert!(back.take_deletion_cancelled());
+    assert!(!back.take_deletion_cancelled());
+}

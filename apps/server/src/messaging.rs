@@ -853,6 +853,15 @@ pub(crate) async fn lock_for_change(
     if !authz::can_post(tx, actor, channel).await? {
         return Err(AppError::NotFound);
     }
+    lock_message(tx, channel, message).await
+}
+
+/// Lock `channel` and read `message` in it for a change, with no check of who's asking.
+async fn lock_message(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<Changing, AppError> {
     let (last_rev, workspace): (i64, Option<Uuid>) =
         sqlx::query_as("SELECT last_rev, workspace_id FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
@@ -1154,6 +1163,34 @@ pub(crate) async fn delete_message_in(
             .await?;
         }
     }
+    erase(tx, actor, channel, message, found).await
+}
+
+/// Delete `message`, which `author` wrote, now that `author`'s account is deleted
+/// (beta slice 7): they're no longer in the channel, so nobody's access is checked.
+/// [`delete_message_in`] otherwise; `tx` is the caller's, which commits it.
+pub(crate) async fn delete_departed_authors_in(
+    tx: &mut PgConnection,
+    author: UserId,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<Deleted, AppError> {
+    let found = lock_message(&mut *tx, channel, message).await?;
+    if found.author != author || found.call_record {
+        return Err(AppError::NotFound);
+    }
+    erase(tx, author, channel, message, found).await
+}
+
+/// Empty `message`, found and locked, as `actor`'s doing: the delete itself, once who
+/// may has been checked.
+async fn erase(
+    tx: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+    message: MessageId,
+    found: Changing,
+) -> Result<Deleted, AppError> {
     if found.deleted {
         let row: MessageRow = sqlx::query_as(concat!(select_messages!(), "WHERE m.id = $1"))
             .bind(message.as_uuid())

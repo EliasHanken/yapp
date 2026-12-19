@@ -1208,6 +1208,21 @@ impl Api {
         check(resp).await.map(drop)
     }
 
+    pub(crate) async fn delete_account(
+        &self,
+        req: &yapp_protocol::account::DeleteAccountRequest,
+    ) -> Result<yapp_protocol::account::DeleteAccountResponse, ApiError> {
+        let resp = self
+            .http
+            .post(join(&self.base, "/v1/account/delete"))
+            .bearer_auth(self.token.expose())
+            .json(req)
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
     pub(crate) async fn change_password(&self, current: &str, new: &str) -> Result<(), ApiError> {
         let resp = self
             .http

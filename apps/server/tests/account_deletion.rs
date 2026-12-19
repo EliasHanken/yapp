@@ -1,0 +1,624 @@
+//! Deleting your account (`account.v1`, beta slice 7). It needs your password and
+//! your username typed; it signs every device out at once and waits 7 days, and signing
+//! in before then cancels it. Then the account is emptied: it signs in nowhere, its
+//! messages stay under "Deleted account" (or go, if asked), and its username is held so
+//! nobody can take it.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::time::Duration;
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{Ctx, PW, error_code};
+use yapp_domain::UserId;
+use yapp_protocol::account::DeleteAccountResponse;
+use yapp_protocol::http::{HistoryResponse, LoginResponse, MessageDto};
+use yapp_server::app::Config;
+
+const ACCOUNT: &str = "account.v1";
+
+fn quick() -> Config {
+    Config {
+        account_every: Duration::from_millis(50),
+        ..Config::default()
+    }
+}
+
+impl Ctx {
+    async fn delete_account(&self, token: &str, body: Value) -> reqwest::Response {
+        self.http
+            .post(self.url("/v1/account/delete"))
+            .bearer_auth(token)
+            .header("yapp-features", ACCOUNT)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn sign_in(&self, username: &str, password: &str) -> reqwest::Response {
+        self.http
+            .post(self.url("/v1/sessions"))
+            .header("yapp-features", ACCOUNT)
+            .json(&json!({"username": username, "password": password}))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn say(&self, token: &str, body: &str) -> MessageDto {
+        let r = self
+            .post(
+                token,
+                self.s.a_general,
+                json!({"body": body, "client_message_id": uuid::Uuid::now_v7()}),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        r.json().await.unwrap()
+    }
+
+    async fn general(&self, token: &str) -> Vec<MessageDto> {
+        let r = self
+            .get(
+                token,
+                &format!("/v1/channels/{}/messages", self.s.a_general),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<HistoryResponse>().await.unwrap().messages
+    }
+
+    /// As if `user` had asked `days` ago.
+    async fn asked_days_ago(&self, user: UserId, days: i32) {
+        sqlx::query(
+            "UPDATE account_deletions SET requested_at = now() - make_interval(days => $2) \
+             WHERE user_id = $1",
+        )
+        .bind(user.as_uuid())
+        .bind(days)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn deleted(&self, user: UserId) -> bool {
+        sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM users WHERE id = $1")
+            .bind(user.as_uuid())
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn count(&self, sql: &'static str, user: UserId) -> i64 {
+        sqlx::query_scalar(sql)
+            .bind(user.as_uuid())
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+fn delete_bob() -> Value {
+    json!({"password": PW, "username": "Bob"})
+}
+
+/// Wait up to `secs` for `check` to hold.
+async fn eventually<F: std::future::Future<Output = bool>>(
+    secs: u64,
+    mut check: impl FnMut() -> F,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while !check().await {
+        assert!(tokio::time::Instant::now() < deadline, "not in time");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_needs_your_password(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let bob = c.login("bob").await;
+    let wrong = json!({"password": "not-it", "username": "bob"});
+    let r = c.delete_account(&bob, wrong).await;
+    assert_eq!(error_code(r).await, "wrong_password");
+    // The username typed must be yours.
+    let r = c
+        .delete_account(&bob, json!({"password": PW, "username": "alice"}))
+        .await;
+    assert_eq!(error_code(r).await, "invalid_request");
+    // An app without the feature isn't answered there.
+    let r = c
+        .http
+        .post(c.url("/v1/account/delete"))
+        .bearer_auth(&bob)
+        .json(&delete_bob())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let asked = c
+        .count(
+            "SELECT count(*) FROM account_deletions WHERE user_id = $1",
+            c.s.bob,
+        )
+        .await;
+    assert_eq!(asked, 0, "nothing asked");
+    // Guessing is limited, like changing the password.
+    let mut limited = false;
+    for _ in 0..20 {
+        let r = c
+            .delete_account(&bob, json!({"password": "guess", "username": "bob"}))
+            .await;
+        if r.status() == StatusCode::TOO_MANY_REQUESTS {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited, "guesses are limited");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deletion_waits_seven_days_and_sign_in_cancels_it(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let bob = c.login("bob").await;
+    let other_device = c.login("bob").await;
+    let r = c.delete_account(&bob, delete_bob()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let answer: DeleteAccountResponse = r.json().await.unwrap();
+    let in_7_days = time::OffsetDateTime::now_utc() + time::Duration::days(7);
+    assert!((answer.delete_at - in_7_days).abs() < time::Duration::minutes(1));
+    // Every device is signed out at once, this one too.
+    for token in [&bob, &other_device] {
+        let r = c.get(token, "/v1/account").await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    // Waiting: not deleted yet.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!c.deleted(c.s.bob).await);
+
+    // Signing in cancels it, and says so.
+    let r = c.sign_in("bob", PW).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let signed_in: LoginResponse = r.json().await.unwrap();
+    assert!(signed_in.deletion_cancelled);
+    c.asked_days_ago(c.s.bob, 8).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!c.deleted(c.s.bob).await, "cancelled for good");
+    let r = c.sign_in("bob", PW).await;
+    let again: LoginResponse = r.json().await.unwrap();
+    assert!(!again.deletion_cancelled, "nothing to cancel");
+
+    // So does signing in with a recovery code.
+    let codes = yapp_server::recovery::renew(&c.pool, c.s.bob, PW)
+        .await
+        .unwrap();
+    yapp_server::recovery::confirm(&c.pool, c.s.bob, codes.batch)
+        .await
+        .unwrap();
+    let r = c.delete_account(&again.token, delete_bob()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = c
+        .http
+        .post(c.url("/v1/account/recover"))
+        .header("yapp-features", ACCOUNT)
+        .json(&json!({
+            "username": "bob",
+            "recovery_code": codes.shown[0],
+            "new_password": "a-new-pw-123",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let recovered: LoginResponse = r.json().await.unwrap();
+    assert!(recovered.deletion_cancelled);
+
+    // Asked and left alone for 7 days: deleted.
+    let r = c
+        .delete_account(
+            &recovered.token,
+            json!({"password": "a-new-pw-123", "username": "bob"}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    c.asked_days_ago(c.s.bob, 6).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!c.deleted(c.s.bob).await, "6 days isn't 7");
+    c.asked_days_ago(c.s.bob, 7).await;
+    eventually(3, || c.deleted(c.s.bob)).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let said = c.say(&bob, "see you all").await;
+    c.delete_account(&bob, delete_bob()).await;
+    c.asked_days_ago(c.s.bob, 7).await;
+    eventually(3, || c.deleted(c.s.bob)).await;
+
+    let kept = c.general(&alice).await;
+    let kept = kept.iter().find(|m| m.id == said.id).unwrap();
+    assert_eq!(kept.body, "see you all", "kept, as decision 19 says");
+    assert_eq!(kept.author.display_name, "Deleted account");
+    assert!(kept.author.username.starts_with("deleted-"));
+    assert!(kept.author.avatar.is_none());
+    // Gone from the workspace, and nothing personal kept.
+    for (what, sql) in [
+        (
+            "memberships",
+            "SELECT count(*) FROM memberships WHERE user_id = $1",
+        ),
+        (
+            "sessions",
+            "SELECT count(*) FROM sessions WHERE user_id = $1",
+        ),
+        (
+            "read states",
+            "SELECT count(*) FROM read_states WHERE user_id = $1",
+        ),
+        (
+            "bio",
+            "SELECT count(*) FROM users WHERE id = $1 AND bio <> ''",
+        ),
+    ] {
+        assert_eq!(c.count(sql, c.s.bob).await, 0, "{what}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_my_messages_removes_them_in_the_background(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let one = c.say(&bob, "first").await;
+    let two = c.say(&bob, "second").await;
+    let hers = c.say(&alice, "and mine stays").await;
+    let r = c
+        .delete_account(
+            &bob,
+            json!({"password": PW, "username": "bob", "delete_messages": true}),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    c.asked_days_ago(c.s.bob, 7).await;
+    eventually(3, || async {
+        let now = c.general(&alice).await;
+        [one.id, two.id].iter().all(|id| {
+            now.iter()
+                .any(|m| m.id == *id && m.deleted && m.body.is_empty())
+        })
+    })
+    .await;
+    let now = c.general(&alice).await;
+    let kept = now.iter().find(|m| m.id == hers.id).unwrap();
+    assert!(!kept.deleted);
+    eventually(3, || async {
+        c.count(
+            "SELECT count(*) FROM account_deletions WHERE user_id = $1",
+            c.s.bob,
+        )
+        .await
+            == 0
+    })
+    .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_cannot_delete_without_handing_over(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    // Alice owns Workspace A.
+    let r = c
+        .delete_account(&alice, json!({"password": PW, "username": "alice"}))
+        .await;
+    assert_eq!(error_code(r).await, "invalid_request");
+    // Bob registered an app.
+    sqlx::query(
+        "INSERT INTO apps (id, manifest_id, developer_id, webhook_secret) \
+         VALUES (gen_random_uuid(), 'com.example.bob', $1, 'x')",
+    )
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let r = c.delete_account(&bob, delete_bob()).await;
+    assert_eq!(error_code(r).await, "invalid_request");
+    sqlx::query("DELETE FROM apps")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    // The server's only admin.
+    let admin = "UPDATE users SET instance_admin = true WHERE id = $1";
+    sqlx::query(admin)
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = c.delete_account(&bob, delete_bob()).await;
+    assert_eq!(error_code(r).await, "invalid_request");
+    // With another admin, he may go. Nothing was asked before.
+    sqlx::query(admin)
+        .bind(c.s.carol.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = c.delete_account(&bob, delete_bob()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_username_cannot_be_taken_for_a_while(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let bob = c.login("bob").await;
+    c.delete_account(&bob, delete_bob()).await;
+    c.asked_days_ago(c.s.bob, 7).await;
+    eventually(3, || c.deleted(c.s.bob)).await;
+
+    sqlx::query("UPDATE users SET instance_admin = true WHERE id = $1")
+        .bind(c.s.alice.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let alice = c.login("alice").await;
+    let invite = |token: String| {
+        let c = &c;
+        async move {
+            let r = c
+                .http
+                .post(c.url("/v1/invites"))
+                .bearer_auth(token)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            r.json::<Value>().await.unwrap()["code"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let register = |code: String| {
+        let c = &c;
+        async move {
+            c.http
+                .post(c.url("/v1/accounts"))
+                .json(&json!({
+                    "invite": code,
+                    "username": "BOB",
+                    "display_name": "Not Bob",
+                    "password": "pw-new-person-1",
+                }))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let r = register(invite(alice.clone()).await).await;
+    assert_eq!(error_code(r).await, "username_taken");
+    // Once the hold is over, it's free.
+    sqlx::query("UPDATE held_usernames SET held_until = now() - interval '1 second'")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = register(invite(alice).await).await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// A tombstone's name is `deleted-` and part of the account's id, which others can see.
+/// Nobody may sign up as one: taken early, it would block that account's deletion; taken
+/// later, it would pose as someone who left.
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_signs_up_as_a_deleted_account(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    sqlx::query("UPDATE users SET instance_admin = true WHERE id = $1")
+        .bind(c.s.alice.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let alice = c.login("alice").await;
+    for username in ["deleted-0123456789abcdef01234567", "Deleted-Someone"] {
+        let r = c
+            .http
+            .post(c.url("/v1/invites"))
+            .bearer_auth(&alice)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        let code = r.json::<Value>().await.unwrap()["code"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let r = c
+            .http
+            .post(c.url("/v1/accounts"))
+            .json(&json!({
+                "invite": code,
+                "username": username,
+                "display_name": "Someone",
+                "password": "pw-new-person-1",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(error_code(r).await, "username_taken", "{username}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_account_signs_in_nowhere(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let bob = c.login("bob").await;
+    let codes = yapp_server::recovery::renew(&c.pool, c.s.bob, PW)
+        .await
+        .unwrap();
+    yapp_server::recovery::confirm(&c.pool, c.s.bob, codes.batch)
+        .await
+        .unwrap();
+    c.delete_account(&bob, delete_bob()).await;
+    c.asked_days_ago(c.s.bob, 7).await;
+    eventually(3, || c.deleted(c.s.bob)).await;
+
+    let r = c.sign_in("bob", PW).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = c
+        .http
+        .post(c.url("/v1/account/recover"))
+        .json(&json!({
+            "username": "bob",
+            "recovery_code": codes.shown[1],
+            "new_password": "a-new-pw-123",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(error_code(r).await, "invalid_recovery");
+    let left = c
+        .count(
+            "SELECT count(*) FROM recovery_codes WHERE user_id = $1",
+            c.s.bob,
+        )
+        .await;
+    assert_eq!(left, 0);
+}
+
+/// Every column that points at `users`, and whether an emptied account's rows there stay
+/// (they record what others see or what moderators need) or must be gone. A new table
+/// that points at `users` is listed here, so a deletion never forgets it.
+const KEPT: &[(&str, &str)] = &[
+    ("messages", "author_id"),
+    ("message_reactions", "user_id"),
+    ("poll_votes", "user_id"),
+    ("pins", "pinned_by"),
+    ("audit_log", "actor_id"),
+    ("audit_log", "target_user_id"),
+    ("reports", "reporter_id"),
+    ("reports", "target_user_id"),
+    ("reports", "handled_by"),
+    ("report_snapshots", "author_id"),
+    ("workspace_bans", "user_id"),
+    ("workspace_bans", "banned_by"),
+    ("custom_emoji", "created_by"),
+    ("stickers", "created_by"),
+    ("invites", "created_by"),
+    ("app_installations", "installed_by"),
+    ("apps", "developer_id"),
+    ("app_installations", "bot_id"),
+    // A direct conversation keeps both its people, so the other keeps it.
+    ("channel_members", "user_id"),
+    ("account_deletions", "user_id"),
+    // Keeping the peace (slice 5b): who acted, as with `workspace_bans.banned_by`.
+    ("member_timeouts", "by_user"),
+    ("word_filters", "created_by"),
+    ("workspace_lockdowns", "started_by"),
+];
+
+const EMPTIED: &[(&str, &str)] = &[
+    ("sessions", "user_id"),
+    ("memberships", "user_id"),
+    ("read_states", "user_id"),
+    ("attachments", "uploader_id"),
+    ("profile_images", "user_id"),
+    ("user_blocks", "blocker_id"),
+    ("user_blocks", "blocked_id"),
+    ("stickers", "owner_id"),
+    ("saved_messages", "user_id"),
+    ("channel_mutes", "user_id"),
+    ("app_interactions", "user_id"),
+    ("scheduled_messages", "author_id"),
+    ("thread_follows", "user_id"),
+    ("recovery_codes", "user_id"),
+    ("message_reminders", "user_id"),
+    // Keeping the peace (slice 5b): their unposted held messages, a time-out on them,
+    // and slow mode's note of when they last posted.
+    ("held_messages", "author_id"),
+    ("member_timeouts", "user_id"),
+    ("slow_mode_posts", "user_id"),
+];
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let bob = c.login("bob").await;
+    let said = c.say(&bob, "remind me later").await;
+    // A reminder of his own, as Remind me keeps them.
+    sqlx::query(
+        "INSERT INTO message_reminders (user_id, message_id, remind_at) \
+         VALUES ($1, $2, now() + interval '1 day')",
+    )
+    .bind(c.s.bob.as_uuid())
+    .bind(said.id.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    for seed in [
+        "INSERT INTO held_messages (id, channel_id, author_id, client_message_id, body, matched) \
+         VALUES (gen_random_uuid(), $2, $1, gen_random_uuid(), 'held words', 'held')",
+        "INSERT INTO member_timeouts (workspace_id, user_id, until) \
+         VALUES ($3, $1, now() + interval '1 day')",
+        "INSERT INTO slow_mode_posts (channel_id, user_id, posted_at) VALUES ($2, $1, now())",
+    ] {
+        sqlx::query(seed)
+            .bind(c.s.bob.as_uuid())
+            .bind(c.s.a_general.as_uuid())
+            .bind(c.s.ws_a.as_uuid())
+            .execute(&c.pool)
+            .await
+            .unwrap();
+    }
+    c.delete_account(&bob, delete_bob()).await;
+    c.asked_days_ago(c.s.bob, 7).await;
+    eventually(3, || c.deleted(c.s.bob)).await;
+
+    let pointing: Vec<(String, String)> = sqlx::query_as(
+        "SELECT cl.relname::text, a.attname::text FROM pg_constraint k \
+         JOIN pg_class cl ON cl.oid = k.conrelid \
+         JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = k.conkey[1] \
+         WHERE k.contype = 'f' AND k.confrelid = 'users'::regclass ORDER BY 1, 2",
+    )
+    .fetch_all(&c.pool)
+    .await
+    .unwrap();
+    let undecided: Vec<String> = pointing
+        .iter()
+        .filter(|(t, c)| {
+            let pair = (t.as_str(), c.as_str());
+            !KEPT.contains(&pair) && !EMPTIED.contains(&pair)
+        })
+        .map(|(t, c)| format!("{t}.{c}"))
+        .collect();
+    let stale: Vec<_> = KEPT
+        .iter()
+        .chain(EMPTIED)
+        .filter(|(t, c)| !pointing.iter().any(|(pt, pc)| pt == t && pc == c))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "listed but not pointing at users: {stale:?}"
+    );
+    assert!(
+        undecided.is_empty(),
+        "these point at users: decide whether deletion empties them: {undecided:?}"
+    );
+    for (table, column) in &pointing {
+        if !EMPTIED.contains(&(table.as_str(), column.as_str())) {
+            continue;
+        }
+        // Safe: both names were just found in EMPTIED, a list of literals.
+        let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table} WHERE {column} = $1"
+        )))
+        .bind(c.s.bob.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            left, 0,
+            "{table}.{column} still holds the deleted account's rows"
+        );
+    }
+}

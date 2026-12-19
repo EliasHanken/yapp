@@ -156,6 +156,9 @@ async fn create_bot(db: &mut PgConnection, manifest: &Manifest) -> Result<UserId
     let id = UserId::new();
     for attempt in 1..=USERNAME_ATTEMPTS {
         let username = rules::bot_username(manifest.id().last_segment(), attempt);
+        if crate::account::deletion::username_held(&mut *db, username.as_str()).await? {
+            continue;
+        }
         // `!` is not a password hash, so nothing verifies against it; sign-in also
         // refuses bots outright.
         let inserted = sqlx::query(
