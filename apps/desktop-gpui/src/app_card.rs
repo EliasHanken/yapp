@@ -176,8 +176,22 @@ fn abilities(scopes: &[String], t: &Theme) -> Div {
             .flex()
             .items_start()
             .gap(Theme::space(2))
-            .child(div().pt(px(3.0)).child(icon(Icon::Check, 12.0, c.muted)))
-            .child(div().whitespace_normal().text_color(c.soft).child(text))
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(3.0))
+                    .child(icon(Icon::Check, 12.0, c.muted)),
+            )
+            // `flex_1` and `min_w_0` let a long line wrap inside the card instead of
+            // keeping its full width and running past the edge.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(c.soft)
+                    .child(text),
+            )
     };
     let lines: Vec<Div> = match scopes.is_empty() {
         true => vec![
