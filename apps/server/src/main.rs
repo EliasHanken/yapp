@@ -39,6 +39,12 @@ enum Command {
         /// Where the server keeps files people upload.
         #[arg(long, env = "YAPP_DATA_DIR", default_value = "yapp-data")]
         data_dir: PathBuf,
+        /// The key that seals two-step sign-in secrets: 32 bytes, readable only by the
+        /// server's user. Made at first start if missing. Back it up apart from the
+        /// database: without it, accounts with two-step sign-in can't sign in. Defaults
+        /// to `two-factor.key` in --data-dir.
+        #[arg(long, env = "YAPP_TWO_FACTOR_KEY_FILE")]
+        two_factor_key_file: Option<PathBuf>,
         /// Serve HTTPS with this certificate chain (PEM); needs --tls-key. Renewed files
         /// are picked up without a restart.
         #[arg(long, env = "YAPP_TLS_CERT", requires = "tls_key")]
@@ -198,6 +204,9 @@ enum AdminCommand {
         #[arg(long)]
         delete: Option<String>,
     },
+    /// Turn two-step sign-in off for someone who lost both their authenticator and
+    /// their recovery codes. Check it's really them first: this is a way into the account.
+    TwoFactorOff { username: String },
     /// Create an invite and print its link.
     Invite {
         /// Workspace that people who use the invite join: its id, or its name if no
@@ -240,6 +249,7 @@ async fn main() -> anyhow::Result<()> {
             migrate,
             insecure_dev_allow_nonlocal,
             data_dir,
+            two_factor_key_file,
             tls_cert,
             tls_key,
             media_url,
@@ -327,6 +337,10 @@ async fn main() -> anyhow::Result<()> {
             if tls.is_none() && !bind.ip().is_loopback() {
                 tracing::warn!(%bind, "SERVING PLAIN HTTP ON A NON-LOOPBACK ADDRESS. Trusted LAN testing only.");
             }
+            let key_file = two_factor_key_file
+                .unwrap_or_else(|| data_dir.join(yapp_server::two_factor::sealed::KEY_FILE));
+            let two_factor_key = yapp_server::two_factor::sealed::load_or_create(&key_file)
+                .context("--two-factor-key-file / YAPP_TWO_FACTOR_KEY_FILE")?;
             let pool = db::connect(&url, 32).await?;
             if migrate {
                 db::MIGRATOR.run(&pool).await?;
@@ -362,6 +376,7 @@ async fn main() -> anyhow::Result<()> {
                     development: dev_webhooks,
                     ..Default::default()
                 },
+                two_factor_key,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await
@@ -506,6 +521,26 @@ async fn main() -> anyhow::Result<()> {
                     print!("{}", crash_reports::show(&group.latest));
                 }
                 None => print!("{}", crash_reports::describe(&groups)),
+            }
+            Ok(())
+        }
+        Command::Admin {
+            command: AdminCommand::TwoFactorOff { username },
+        } => {
+            let username = Username::parse(&username)?;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            match yapp_server::two_factor::turn_off_by_operator(&pool, &username).await? {
+                None => anyhow::bail!("no user {}", username.as_str()),
+                Some((id, true)) => println!(
+                    "two-step sign-in is now off for {} ({id}); they sign in with their \
+                     password alone",
+                    username.as_str()
+                ),
+                Some((id, false)) => println!(
+                    "two-step sign-in was already off for {} ({id}); nothing changed",
+                    username.as_str()
+                ),
             }
             Ok(())
         }

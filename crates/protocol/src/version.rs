@@ -94,13 +94,13 @@ pub const CRASH_REPORTS: &str = "crash_reports.v1";
 /// refuses `template` and has none of these routes.
 pub const WELCOME: &str = "welcome.v1";
 
-/// Optional capabilities this build supports. The effective set is the intersection.
 /// Two-step sign-in (docs/plans/2026-12-19-two-factor.md): `code` in `LoginRequest`,
 /// the `two_factor_required` and `invalid_two_factor` errors, `two_factor_turned_off` in
 /// `LoginResponse`, and the `/v1/account/two-factor` routes. A server without it has no
 /// such routes; an account with it on can't sign in from an app without it.
 pub const TWO_FACTOR: &str = "two_factor.v1";
 
+/// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
     PRESENCE,

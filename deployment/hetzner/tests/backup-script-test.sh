@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck source-path=SCRIPTDIR
 # Offline tests for scripts/backup.sh as the pre-deploy backup uses it: uploads still
-# arriving (objects/incoming, storage.rs) stay out, GNU tar's "file changed" (exit 1)
-# is a warning, and its errors (2) fail the backup.
+# arriving (objects/incoming, storage.rs) and the two-step key stay out, GNU tar's
+# "file changed" (exit 1) is a warning, and its errors (2) fail the backup.
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck source=lib.sh
 . tests/lib.sh
@@ -11,12 +11,14 @@ fake pg_dump
 data="$scratch/data"
 mkdir -p "$data/objects/ab" "$data/objects/incoming"
 echo kept > "$data/objects/ab/cdef"; echo arriving > "$data/objects/incoming/x.part"
+echo key > "$data/two-factor.key"
 run() { DATABASE_URL=postgres:///test YAPP_DATA_DIR="$data" "$backup" "$1"; }
 
 run "$scratch/b1" >/dev/null
 listing=$(tar -tzf "$scratch/b1/files.tar.gz")
 expect_has "uploads are kept" "objects/ab/cdef" "$listing"
 expect_lacks "uploads still arriving are left out" "incoming" "$listing"
+expect_lacks "the two-step key is left out" "two-factor.key" "$listing"
 
 # A tar that says it's GNU's, writes its archive, and exits with $FAKE_TAR_RC.
 cat > "$scratch/bin/tar" <<'FAKE'

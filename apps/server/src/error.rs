@@ -94,6 +94,18 @@ pub enum AppError {
     /// app without `welcome.v1`, which shows the message, points its person somewhere.
     #[error("read and agree to this workspace's rules first (update YAPP if you can't see them)")]
     RulesNotAccepted,
+    /// The password was right, and the account uses two-step sign-in: the code is next.
+    /// `update_app` for an app without `two_factor.v1`, which can't send one and shows
+    /// the message.
+    #[error("{}", match update_app {
+        true => "this account uses two-step sign-in: update YAPP to sign in",
+        false => "enter the 6-digit code from your authenticator app",
+    })]
+    TwoFactorRequired { update_app: bool },
+    /// A two-step code that's wrong, expired or used: `401` when signing in, `400` when
+    /// turning it on or off.
+    #[error("that code didn't work: enter the newest one from your authenticator app")]
+    InvalidTwoFactor { signing_in: bool },
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -141,6 +153,8 @@ impl AppError {
             AppError::TimedOut(_) => ErrorCode::TimedOut,
             AppError::Filtered(_) | AppError::Held(_) => ErrorCode::Filtered,
             AppError::RulesNotAccepted => ErrorCode::RulesNotAccepted,
+            AppError::TwoFactorRequired { .. } => ErrorCode::TwoFactorRequired,
+            AppError::InvalidTwoFactor { .. } => ErrorCode::InvalidTwoFactor,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -159,7 +173,11 @@ impl AppError {
             AppError::InvalidInvite | AppError::Filtered(_) | AppError::Held(_) => {
                 StatusCode::BAD_REQUEST
             }
-            AppError::InvalidRecovery => StatusCode::UNAUTHORIZED,
+            AppError::InvalidRecovery | AppError::TwoFactorRequired { .. } => {
+                StatusCode::UNAUTHORIZED
+            }
+            AppError::InvalidTwoFactor { signing_in: true } => StatusCode::UNAUTHORIZED,
+            AppError::InvalidTwoFactor { signing_in: false } => StatusCode::BAD_REQUEST,
             AppError::SignUpOff => StatusCode::FORBIDDEN,
             AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,

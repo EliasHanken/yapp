@@ -37,7 +37,12 @@ sudo install -d -o yapp -m 0700 /var/lib/yapp/data /etc/yapp /etc/yapp/tls
 ```
 
 `/var/lib/yapp/data` holds uploaded files and profile pictures, so back it up with the
-database. Put the settings in `/etc/yapp/yapp.env` (mode 0600, owned by root):
+database. At first start the server also makes `two-factor.key` there (32 random bytes,
+mode 0600), which seals two-step sign-in secrets; it refuses to start if that file is
+readable by anyone else or the wrong size. To keep it elsewhere, set
+`YAPP_TWO_FACTOR_KEY_FILE` (or `--two-factor-key-file`). It's backed up on its own, never
+with the database: see [Backups](#7-backups). Put the settings in `/etc/yapp/yapp.env`
+(mode 0600, owned by root):
 
 ```sh
 DATABASE_URL=postgres://yapp:<password>@127.0.0.1/yapp
@@ -241,6 +246,15 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --show <fing
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --delete <fingerprint>'
 ```
 
+People can turn on two-step sign-in (a code from an authenticator app after the
+password) in Settings › Account. Someone who lost both their phone and their recovery
+codes can't sign in. Once you're sure it's really them, since this is a way into their
+account, turn it off for them; the server log records it by account id:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin two-factor-off <username>'
+```
+
 ## 7. Backups
 
 `scripts/backup.sh` writes the database (a `pg_dump`) and the data directory, with
@@ -252,6 +266,16 @@ checksums, into a new directory. It's safe to run while the server runs. It need
 ```
 
 Copy the backups off the machine, and delete old ones.
+
+**The two-step sign-in key isn't in these backups, on purpose.** `two-factor.key` opens
+the two-step secrets in the database, so a stolen backup with both would hand them over.
+Copy it once to somewhere else, such as your password manager (`base64
+/var/lib/yapp/data/two-factor.key`); it never changes. When you restore, put it back
+at the same path, owned by the server's user with mode 0600, **before** starting the
+server; otherwise the server makes a new one, and nobody with two-step sign-in on can
+finish signing in. They can still get in with a recovery code, which turns two-step
+sign-in off, or you can turn it off for someone with `yapp-server admin two-factor-off
+<username>` once you're sure it's really them: it's a way into their account.
 
 To restore, stop the server, then restore into an empty database and an empty data
 directory with `scripts/restore.sh BACKUP_DIR` (same environment variables), and start

@@ -56,6 +56,16 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 # Deflate through flate2/zlib-rs only, the same features webrtc-sys-build already
 # locks, so nothing new is downloaded.
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Two-step sign-in (docs/plans/2026-12-19-two-factor.md). TOTP is HMAC-SHA1 (with hmac
+# above), its codes compared in constant time, its secrets shown in base32: all three
+# already in the tree. MIT OR Apache-2.0.
+sha1 = "0.11.0"
+subtle = "2.6.1"
+data-encoding = "2.11.1"
+# The secrets at rest, sealed with XChaCha20-Poly1305 under the server's key file;
+# approved by the founder 2026-12-19. Apache-2.0 OR MIT. Pinned, and without its own
+# randomness: nonces come from getrandom above.
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 
 [dev-dependencies]
 futures-util = "0.3"

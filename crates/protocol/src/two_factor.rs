@@ -8,6 +8,9 @@
 //! - `POST /v1/account/two-factor/enable` takes a code from that secret and turns it on.
 //! - `POST /v1/account/two-factor/disable` takes the password and a current code.
 //!
+//! `enable` and `disable` answer the new [`TwoFactorStatus`]. Setting up, turning on and
+//! turning off share the password-change rate limit.
+//!
 //! Signing in to an account with it on takes [`crate::http::LoginRequest::code`]; a
 //! recovery code turns it off (`two_factor_turned_off` in the login response).
 
