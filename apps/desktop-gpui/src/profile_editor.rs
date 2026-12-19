@@ -145,6 +145,9 @@ pub struct ProfileEditor {
     banner: Option<ImageChange>,
     /// A save in flight (the card and the save bar wait for it).
     busy: bool,
+    /// Settings draws the save bar under its page ([`Self::save_bar`]), so it stays in
+    /// view however far the page scrolls; otherwise it's drawn under the card.
+    save_bar_pinned: bool,
     /// Outcome of the last save: a confirmation or an error.
     result: Option<Result<String, String>>,
     /// The server has status sentences, colours and local time (`profile_extras.v1`).
@@ -323,6 +326,7 @@ impl ProfileEditor {
             picture: None,
             banner: None,
             busy: false,
+            save_bar_pinned: false,
             result: None,
             _subs: subs,
             _tasks: Vec::new(),
@@ -904,6 +908,17 @@ impl ProfileEditor {
     }
 
     /// The bar that appears once something changed: what, with Undo and Save.
+    /// From now on the save bar is drawn by whoever shows this, through [`Self::save_bar`].
+    pub fn pin_save_bar(&mut self) {
+        self.save_bar_pinned = true;
+    }
+
+    /// The save bar while something changed, for Settings to pin under its page.
+    pub fn save_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let summary = self.changed(cx).summary()?;
+        Some(self.render_save_bar(summary, cx).into_any_element())
+    }
+
     fn render_save_bar(&self, summary: String, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -1007,10 +1022,10 @@ impl Render for ProfileEditor {
                 .font_weight(FontWeight::MEDIUM)
                 .child(e),
         });
-        let bar = self
-            .changed(cx)
-            .summary()
-            .map(|summary| self.render_save_bar(summary, cx));
+        let bar = match self.save_bar_pinned {
+            true => None,
+            false => self.save_bar(cx),
+        };
         div()
             .flex()
             .flex_col()
@@ -1255,6 +1270,22 @@ mod tests {
         assert!(has_label(cx, "Undo"));
         type_name(&view, cx, "Ada");
         assert!(!has_label(cx, "Save"), "typed back: nothing to save");
+    }
+
+    #[gpui::test]
+    fn pinned_the_save_bar_is_drawn_by_settings_not_in_the_page(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = editor(cx, false);
+        cx.update(|_, cx| view.update(cx, |e, _| e.pin_save_bar()));
+        type_name(&view, cx, "Ada L.");
+        assert!(
+            !has_label(cx, "Save"),
+            "not in the page, which scrolls away"
+        );
+        let bar = cx.update(|_, cx| view.update(cx, |e, cx| e.save_bar(cx).is_some()));
+        assert!(bar, "handed to Settings to pin under the page");
+        type_name(&view, cx, "Ada");
+        let bar = cx.update(|_, cx| view.update(cx, |e, cx| e.save_bar(cx).is_some()));
+        assert!(!bar, "nothing to save");
     }
 
     #[gpui::test]
