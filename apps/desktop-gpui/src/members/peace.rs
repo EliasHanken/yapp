@@ -386,7 +386,7 @@ impl MembersPanel {
                     .flex()
                     .items_center()
                     .gap(Theme::space(3))
-                    .child(div().flex_1().child(format!(
+                    .child(div().flex_1().min_w_0().child(format!(
                         "Locked down since {}.",
                         moment_label(l.since.unix_timestamp() * 1000, &self.tz)
                     )))
@@ -398,7 +398,9 @@ impl MembersPanel {
                     .flex()
                     .items_center()
                     .gap(Theme::space(3))
-                    .child(div().flex_1().text_color(c.muted).child(
+                    // `min_w_0` lets the sentence wrap beside the button instead of
+                    // pushing it out of the sheet.
+                    .child(div().flex_1().min_w_0().text_color(c.muted).child(
                         "If a raid starts: pause invites, make newcomers read-only and slow \
                          every channel, until you lift it.",
                     ))
