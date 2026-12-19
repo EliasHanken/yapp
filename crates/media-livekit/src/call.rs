@@ -1,6 +1,7 @@
 //! One call: a LiveKit room with our microphone track published, and a screen share
 //! when asked ([`crate::share`]). The room subscribes to nothing by itself: audio is
-//! subscribed as it's published, others' shares only while watched.
+//! subscribed as it's published, others' shares once watched (received only while
+//! watched, see `crate::share::watch`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -313,6 +314,7 @@ impl Call for LiveKitCall {
     /// back), so they're read on the runtime like mute is, not on a blocking thread.
     fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
         let (room, totals) = (self.room.clone(), self.totals.clone());
+        let watchers = self.watchers.clone();
         // Only once the model has run in this call.
         let noise_frames =
             Some(self.noise.frames())
@@ -324,7 +326,7 @@ impl Call for LiveKitCall {
                     stood_in: f.stood_in,
                 });
         Box::pin(async move {
-            let owners = owners(&room);
+            let owners = owners(&room, &watchers);
             let session = room
                 .get_stats()
                 .await
@@ -388,11 +390,17 @@ impl Drop for LiveKitCall {
 }
 
 /// Who sends each remote track, audio or video, by the track's id (what libwebrtc's
-/// stats call its `trackIdentifier`).
-fn owners(room: &Room) -> HashMap<String, String> {
+/// stats call its `trackIdentifier`). Shares only while watched: an unwatched one stays
+/// subscribed, paused (`crate::share::watch`), and isn't one you receive.
+fn owners(room: &Room, watchers: &Watchers) -> HashMap<String, String> {
     let mut owners = HashMap::new();
     for person in room.remote_participants().values() {
         for publication in person.track_publications().values() {
+            if publication.source() == TrackSource::Screenshare
+                && !watchers.watches(person.identity().as_str())
+            {
+                continue;
+            }
             let id = match publication.track() {
                 Some(RemoteTrack::Audio(track)) => track.rtc_track().id(),
                 Some(RemoteTrack::Video(track)) => track.rtc_track().id(),

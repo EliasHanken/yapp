@@ -335,9 +335,10 @@ async fn a_watched_share_keeps_its_size_and_the_voice_over_lossy_and_slow_networ
         );
     }
 
-    // Watching again and again while a lossy share stalls: a reader replaced in the
-    // middle of a keyframe ask (its pause) mustn't leave the new subscription paused on
-    // the media server.
+    // Unwatching and watching again and again while a lossy share stalls: unwatched, it
+    // is paused, and watched again, resumed, also when a keyframe ask (a pause of its
+    // own) was cut short. It must come back every time, never left paused or without
+    // its track.
     let impaired = netem.impair(&["loss", "35%"]);
     for _ in 0..6 {
         tokio::time::sleep(Duration::from_millis(1_300)).await;
