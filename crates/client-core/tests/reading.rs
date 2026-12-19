@@ -40,9 +40,14 @@ async fn online(c: &ClientHandle) {
 
 /// A second device of `user`: its own cache, the same account.
 async fn device(env: &Env, origin: Url, user: &str, device: &str) -> ClientHandle {
-    let c = ClientHandle::login(env.config(origin, &format!("{user}-{device}")), user, PW)
-        .await
-        .unwrap();
+    let c = ClientHandle::login(
+        env.config(origin, &format!("{user}-{device}")),
+        user,
+        PW,
+        None,
+    )
+    .await
+    .unwrap();
     online(&c).await;
     c
 }

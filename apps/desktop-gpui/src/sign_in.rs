@@ -289,7 +289,7 @@ impl SignIn {
                     return self.fail("Enter your username and password.".into(), cx);
                 }
                 self.rt.spawn(async move {
-                    ClientHandle::login(config, &username, &password)
+                    ClientHandle::login(config, &username, &password, None)
                         .await
                         .map(Done::SignedIn)
                 })

@@ -69,7 +69,7 @@ fn at(ch: ChannelId, m: &MessageView) -> (PollAt, PollDto) {
 async fn a_vote_shows_here_at_once_live_elsewhere_and_as_yours_on_your_other_device(pool: PgPool) {
     let env = Env::new(pool).await;
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
-    let bob_laptop = ClientHandle::login(env.config(env.origin(), "bob-laptop"), "bob", PW)
+    let bob_laptop = ClientHandle::login(env.config(env.origin(), "bob-laptop"), "bob", PW, None)
         .await
         .unwrap();
     for c in [&alice, &bob, &bob_laptop] {

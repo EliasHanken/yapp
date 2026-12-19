@@ -139,6 +139,7 @@ SQLite cache that the desktop prototypes use.
 ```sh
 alias yc='cargo run -q -p yapp-cli --'
 YAPP_PASSWORD=password-alice-dev yc login alice   # or omit YAPP_PASSWORD to be prompted
+                                                   # two-step sign-in on: YAPP_CODE=123456, or be asked
 yc channels
 yc send "Dev Collective/general" "hello from the CLI"
 yc tail "Dev Collective/general"                   # live; Ctrl-C to stop

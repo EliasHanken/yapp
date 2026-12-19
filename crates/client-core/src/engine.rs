@@ -18,7 +18,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     CRASH_REPORTS, FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROTOCOL_VERSION, READ_UNREAD,
-    REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW, WELCOME,
+    REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, WELCOME,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -108,6 +108,8 @@ pub(crate) struct Shared {
 
     /// Whether it has templates and welcome pages (`welcome.v1`).
     pub(crate) server_welcome: std::sync::atomic::AtomicBool,
+    /// Whether it has two-step sign-in (`two_factor.v1`).
+    pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -121,6 +123,8 @@ pub(crate) struct Shared {
     pub(crate) landing: std::sync::Mutex<Option<crate::landing::Landing>>,
     /// Signing in cancelled the account's deletion (beta slice 7); taken once.
     pub(crate) deletion_cancelled: std::sync::atomic::AtomicBool,
+    /// Signing in with a recovery code turned two-step sign-in off; taken once.
+    pub(crate) two_factor_turned_off: std::sync::atomic::AtomicBool,
     /// The workspace list has been stored here since this session started.
     pub(crate) directory_stored: std::sync::atomic::AtomicBool,
     /// The account's sign-up recovery codes weren't confirmed as saved
@@ -488,6 +492,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::reports::reconnected(sh);
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_two_factor.store(
+                ready.features.iter().any(|f| f == TWO_FACTOR),
                 std::sync::atomic::Ordering::Relaxed,
             );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);

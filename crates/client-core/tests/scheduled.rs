@@ -87,7 +87,7 @@ async fn scheduled_messages_are_listed_on_every_device_and_go_out_on_time(pool: 
         .unwrap();
     assert_eq!(alice.scheduled(), std::slice::from_ref(&waiting));
     // Another device of Alice's fetches the list on connecting.
-    let laptop = ClientHandle::login(env.config(env.origin(), "alice-laptop"), "alice", PW)
+    let laptop = ClientHandle::login(env.config(env.origin(), "alice-laptop"), "alice", PW, None)
         .await
         .unwrap();
     online(&laptop).await;

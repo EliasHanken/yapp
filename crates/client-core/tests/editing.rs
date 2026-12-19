@@ -90,7 +90,7 @@ async fn a_client_that_was_offline_catches_up_on_edits_and_deletes(pool: PgPool)
     let env = Env::new(pool).await;
     let proxy = FaultProxy::start(env.addr).await;
     let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
-    let bob = ClientHandle::login(env.config(origin, "bob"), "bob", PW)
+    let bob = ClientHandle::login(env.config(origin, "bob"), "bob", PW, None)
         .await
         .unwrap();
     let alice = env.client("alice").await;

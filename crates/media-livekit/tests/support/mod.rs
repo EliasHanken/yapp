@@ -347,7 +347,7 @@ impl Stack {
             call_engine: Some(Arc::new(engine)),
             ..ClientConfig::new(self.origin.clone(), self.device(name))
         };
-        let client = ClientHandle::login(config, name, PW).await.unwrap();
+        let client = ClientHandle::login(config, name, PW, None).await.unwrap();
         client.set_noise_suppression(noise);
         assert!(eventually(|| async { client.connection() == ConnectionState::Online }).await);
         Person {

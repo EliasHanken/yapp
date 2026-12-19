@@ -45,9 +45,10 @@ async fn a_reaction_shows_at_once_here_live_elsewhere_and_marked_on_your_other_d
 ) {
     let env = Env::new(pool).await;
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
-    let alice_laptop = ClientHandle::login(env.config(env.origin(), "alice-laptop"), "alice", PW)
-        .await
-        .unwrap();
+    let alice_laptop =
+        ClientHandle::login(env.config(env.origin(), "alice-laptop"), "alice", PW, None)
+            .await
+            .unwrap();
     for c in [&alice, &bob, &alice_laptop] {
         online(c).await;
     }

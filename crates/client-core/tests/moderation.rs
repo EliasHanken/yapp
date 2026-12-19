@@ -49,6 +49,7 @@ async fn blocks_are_known_at_once_and_after_signing_in_again(pool: PgPool) {
         env.config(env.origin(), "alice-2"),
         "alice",
         support::PW,
+        None,
     )
     .await
     .unwrap();

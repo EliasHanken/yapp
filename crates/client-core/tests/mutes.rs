@@ -30,9 +30,14 @@ fn muted(c: &ClientHandle, ch: ChannelId) -> Option<bool> {
 async fn a_mute_reaches_your_other_devices(pool: PgPool) {
     let env = Env::new(pool).await;
     let laptop = env.client("bob").await;
-    let desktop = ClientHandle::login(env.config(env.origin(), "bob-desktop"), "bob", support::PW)
-        .await
-        .unwrap();
+    let desktop = ClientHandle::login(
+        env.config(env.origin(), "bob-desktop"),
+        "bob",
+        support::PW,
+        None,
+    )
+    .await
+    .unwrap();
     online(&laptop).await;
     online(&desktop).await;
     let ch = env.s.a_general;
