@@ -53,8 +53,8 @@ pub struct NewItemDialog {
     item: NewItem,
     name: Entity<TextInput>,
     private: bool,
-    /// A voice channel (it also has a text chat).
-    voice: bool,
+    /// Text, voice (it also has a text chat) or a forum.
+    medium: ChannelMedium,
     error: Option<String>,
     busy: bool,
     focus: FocusHandle,
@@ -96,7 +96,7 @@ impl NewItemDialog {
             item,
             name,
             private: false,
-            voice: false,
+            medium: ChannelMedium::Text,
             error: None,
             busy: false,
             focus: cx.focus_handle(),
@@ -123,11 +123,7 @@ impl NewItemDialog {
         } else {
             ChannelKind::Public
         };
-        let medium = if self.voice {
-            ChannelMedium::Voice
-        } else {
-            ChannelMedium::Text
-        };
+        let medium = self.medium;
         let job = match self.item.clone() {
             NewItem::Workspace => self.rt.spawn(async move {
                 client
@@ -226,7 +222,8 @@ impl Render for NewItemDialog {
             NewItem::Channel { .. } => "A place to talk about one thing.",
         };
         let private = self.private;
-        let voice = self.voice;
+        let medium = self.medium;
+        let forums = self.client.server_has_forums();
         let preview = self.channel_preview(cx).map(|p| match p {
             Ok(name) => div()
                 .flex()
@@ -234,10 +231,11 @@ impl Render for NewItemDialog {
                 .gap(px(4.0))
                 .text_color(c.muted)
                 .child(icon(
-                    match (voice, private) {
-                        (true, _) => Icon::Voice,
-                        (false, true) => Icon::PrivateChannel,
-                        (false, false) => Icon::Channel,
+                    match (medium, private) {
+                        (ChannelMedium::Voice, _) => Icon::Voice,
+                        (ChannelMedium::Forum, _) => Icon::Thread,
+                        (_, true) => Icon::PrivateChannel,
+                        (_, false) => Icon::Channel,
                     },
                     12.0,
                     c.muted,
@@ -275,9 +273,9 @@ impl Render for NewItemDialog {
                         cx.notify();
                     })
                 };
-                let choose_medium = |voice: bool| {
+                let choose_medium = |medium: ChannelMedium| {
                     cx.listener(move |this: &mut Self, _, _, cx| {
-                        this.voice = voice;
+                        this.medium = medium;
                         cx.notify();
                     })
                 };
@@ -294,10 +292,10 @@ impl Render for NewItemDialog {
                                 Icon::Channel,
                                 "Text",
                                 "Messages and files".into(),
-                                !voice,
+                                medium == ChannelMedium::Text,
                                 &t,
                             )
-                            .on_click(choose_medium(false)),
+                            .on_click(choose_medium(ChannelMedium::Text)),
                         )
                         .child(
                             form::choice_card(
@@ -305,11 +303,25 @@ impl Render for NewItemDialog {
                                 Icon::Voice,
                                 "Voice",
                                 "Talk, with a text chat".into(),
-                                voice,
+                                medium == ChannelMedium::Voice,
                                 &t,
                             )
-                            .on_click(choose_medium(true)),
-                        ),
+                            .on_click(choose_medium(ChannelMedium::Voice)),
+                        )
+                        // Only on a server that has forums.
+                        .when(forums, |d| {
+                            d.child(
+                                form::choice_card(
+                                    "medium-forum",
+                                    Icon::Thread,
+                                    "Forum",
+                                    "Posts with titles, and replies".into(),
+                                    medium == ChannelMedium::Forum,
+                                    &t,
+                                )
+                                .on_click(choose_medium(ChannelMedium::Forum)),
+                            )
+                        }),
                 )
                 .child(
                     div()

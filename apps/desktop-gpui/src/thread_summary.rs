@@ -103,7 +103,7 @@ pub fn summary_shown(in_channel: bool, replies: u32, deleted: bool, collapsed: b
 
 /// [`ago`] in words, for a screen reader: "just now", "1 minute ago", "3 hours ago",
 /// or the date and time after a day.
-fn ago_spoken(ms: i64, now_ms: i64, tz: &TimeZone) -> String {
+pub(crate) fn ago_spoken(ms: i64, now_ms: i64, tz: &TimeZone) -> String {
     let minutes = (now_ms - ms).max(0) / 60_000;
     match minutes {
         0 => "just now".to_owned(),
@@ -124,7 +124,7 @@ fn others(
 }
 
 /// "just now", "5 min ago", "3 h ago", or the date and time after a day.
-fn ago(ms: i64, now_ms: i64, tz: &TimeZone) -> String {
+pub(crate) fn ago(ms: i64, now_ms: i64, tz: &TimeZone) -> String {
     let minutes = (now_ms - ms).max(0) / 60_000;
     match minutes {
         0 => "just now".to_owned(),

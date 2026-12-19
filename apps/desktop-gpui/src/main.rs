@@ -48,6 +48,7 @@ mod errors;
 mod escape;
 mod flags;
 mod form;
+mod forum_view;
 mod forward;
 mod gallery;
 mod gif_images;

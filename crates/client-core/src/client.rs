@@ -290,6 +290,22 @@ pub enum ClientEvent {
     },
 }
 
+/// `text` as a message's body, which may be blank only when it carries `attachments`
+/// (at most [`MAX_ATTACHMENTS_PER_MESSAGE`]).
+pub(crate) fn checked_body(text: &str, attachments: &[AttachmentDto]) -> Result<String> {
+    let invalid = |why: String| ClientError::InvalidMessage(why);
+    let body = MessageBody::parse_optional(text).map_err(|e| invalid(e.to_string()))?;
+    if body.is_none() && attachments.is_empty() {
+        return Err(invalid(BodyError::Empty.to_string()));
+    }
+    if attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+        return Err(invalid(format!(
+            "a message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
+        )));
+    }
+    Ok(body.map(MessageBody::into_string).unwrap_or_default())
+}
+
 /// How a message goes, beyond its channel and contents.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SendOptions {
@@ -665,6 +681,7 @@ impl ClientHandle {
             server_moderation: Default::default(),
             open_reports: Default::default(),
             server_reminders: Default::default(),
+            server_forums: Default::default(),
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
@@ -879,16 +896,7 @@ impl ClientHandle {
         attachments: Vec<AttachmentDto>,
         options: SendOptions,
     ) -> Result<Queued> {
-        let invalid = |why: String| ClientError::InvalidMessage(why);
-        let body = MessageBody::parse_optional(text).map_err(|e| invalid(e.to_string()))?;
-        if body.is_none() && attachments.is_empty() {
-            return Err(invalid(BodyError::Empty.to_string()));
-        }
-        if attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
-            return Err(invalid(format!(
-                "a message carries at most {MAX_ATTACHMENTS_PER_MESSAGE} files"
-            )));
-        }
+        let body = checked_body(text, &attachments)?;
         let hold = options.hold.filter(|_| attachments.is_empty());
         // Read together: the hold ends at the same moment by both clocks.
         let (started, started_ms) = (std::time::Instant::now(), now_ms());
@@ -896,13 +904,14 @@ impl ClientHandle {
             started_ms.saturating_add(i64::try_from(hold.as_millis()).unwrap_or(i64::MAX))
         });
         let draft = crate::cache::Draft {
-            body: body.map(MessageBody::into_string).unwrap_or_default(),
+            body,
             attachments,
             reply_to: options.reply_to,
             thread_root: options.thread_root,
             also_in_channel: options.thread_root.is_some() && options.also_in_channel,
             silent: options.silent,
             held_until_ms,
+            post_title: None,
         };
         let message = self.enqueue(channel, draft).await?;
         Ok(Queued {
@@ -1190,11 +1199,12 @@ impl ClientHandle {
             also_in_channel: false,
             silent: false,
             held_until_ms: None,
+            post_title: None,
         };
         self.enqueue(channel, draft).await
     }
 
-    async fn enqueue(
+    pub(crate) async fn enqueue(
         &self,
         channel: ChannelId,
         draft: crate::cache::Draft,

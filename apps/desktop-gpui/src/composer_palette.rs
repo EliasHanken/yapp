@@ -511,6 +511,9 @@ impl Shell {
     /// conversation.
     pub(crate) fn composer_placeholder(&self) -> String {
         match self.current_channel() {
+            Some(channel) if channel.medium == yapp_domain::ChannelMedium::Forum => {
+                format!("Write a new post in {}", channel.name)
+            }
             Some(channel) => format!("Message #{}", channel.name),
             None => format!("Message {}", self.current_title()),
         }

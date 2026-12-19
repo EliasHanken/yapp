@@ -216,10 +216,10 @@ impl ComposerState {
 }
 
 /// What a send with files took from the draft, to clear once it's sent.
-struct Sent {
-    files: Vec<PathBuf>,
-    gif: Option<DraftGif>,
-    reply_to: Option<MessageId>,
+pub(crate) struct Sent {
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) gif: Option<DraftGif>,
+    pub(crate) reply_to: Option<MessageId>,
 }
 
 /// How the composer's draft goes out.
@@ -327,6 +327,10 @@ impl Shell {
         };
         if composer.model().form().is_some() {
             return self.submit_form(target, window, cx);
+        }
+        // In a forum, the channel's composer writes a new post (forum slice 1b).
+        if target == ComposeTarget::Channel && self.forum.is_some() {
+            return self.submit_post(window, cx);
         }
         let draft = composer.draft_text(cx);
         let Some(text) = self.command_or_message(target, &draft, window, cx) else {
@@ -511,7 +515,7 @@ impl Shell {
     /// The draft just sent from `timeline` goes: its files, its GIF and the reply (each
     /// only if it's still the one sent), and its text. In the composer showing it, or in
     /// the draft kept for it if you moved on meanwhile.
-    fn clear_sent(
+    pub(crate) fn clear_sent(
         &mut self,
         timeline: Timeline,
         sent: Sent,
@@ -833,7 +837,7 @@ fn showing(
 
 /// Where news of a send goes once it's done: the composer showing its timeline, or the
 /// channel's line if none does, never a thread opened since.
-fn notice_line(showing: Option<ComposeTarget>) -> ComposeTarget {
+pub(crate) fn notice_line(showing: Option<ComposeTarget>) -> ComposeTarget {
     showing.unwrap_or(ComposeTarget::Channel)
 }
 

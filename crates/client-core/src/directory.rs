@@ -78,8 +78,7 @@ impl Shared {
 /// The list as this build can show it (the compatibility rule, ADR-0007): a channel
 /// of a kind or medium a newer server added is left out, as one you can't see, so
 /// nothing downstream meets it and its frames find no channel to land in; your role, if
-/// this build doesn't know it, is a member's. Forums are left out too until the app has
-/// their view (forum slice 1b), as an app from before forums would.
+/// this build doesn't know it, is a member's.
 pub(crate) fn as_this_build_sees_it(mut dir: ListWorkspacesResponse) -> ListWorkspacesResponse {
     for ws in &mut dir.workspaces {
         ws.role = ws.role.shown();
@@ -89,11 +88,11 @@ pub(crate) fn as_this_build_sees_it(mut dir: ListWorkspacesResponse) -> ListWork
     dir
 }
 
-/// A medium this build shows: text and voice.
+/// A medium this build shows: text, voice and forums.
 fn shown_medium(medium: ChannelMedium) -> bool {
     match medium {
-        ChannelMedium::Text | ChannelMedium::Voice => true,
-        ChannelMedium::Forum | ChannelMedium::Unknown => false,
+        ChannelMedium::Text | ChannelMedium::Voice | ChannelMedium::Forum => true,
+        ChannelMedium::Unknown => false,
     }
 }
 
@@ -142,7 +141,7 @@ mod tests {
         let seen = as_this_build_sees_it(dir);
         let ws = &seen.workspaces[0];
         let names: Vec<&str> = ws.channels.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["c1", "c4"]);
+        assert_eq!(names, ["c1", "c4", "c5"], "forums shown");
         assert_eq!(ws.role, Role::Member, "a role this build doesn't know");
     }
 

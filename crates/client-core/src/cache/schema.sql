@@ -99,6 +99,9 @@ CREATE TABLE messages (
     silent            INTEGER NOT NULL DEFAULT 0,
     -- A forwarded copy's mark (JSON, the protocol's ForwardedDto), or NULL.
     forwarded         TEXT,
+    -- A forum post not sent yet: its title (forum slice 1b). Once sent, `forum_posts`
+    -- holds it.
+    post_title        TEXT,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.
@@ -149,6 +152,19 @@ CREATE INDEX threads_behind ON threads (last_reply_at_ms) WHERE contiguous_seq <
 -- Who replied in each thread: whether you're in one, without reading its replies.
 CREATE INDEX messages_thread_author ON messages (thread_root, author_id)
     WHERE thread_root IS NOT NULL;
+
+-- Each forum post as the server last sent it (forum slice 1b): its title (NULL once
+-- deleted) and when it last moved. A root's thread summary may say it moved later.
+-- Keyed by the root's server id, which may come before the root itself is held.
+CREATE TABLE forum_posts (
+    root_id             BLOB PRIMARY KEY,
+    channel_id          BLOB NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
+    title               TEXT,
+    last_activity_at_ms INTEGER NOT NULL,
+    -- The root's revision the title is from.
+    rev                 INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX forum_posts_channel ON forum_posts (channel_id);
 
 -- Which threads you follow and how far you've read each (a thread seq), as the server
 -- last said or as read here (ADR-0015, threads slice 6).

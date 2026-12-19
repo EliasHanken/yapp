@@ -513,7 +513,9 @@ async fn migration_17_to_18_keeps_unsent_messages() {
         // Back to the v17 shape.
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(
-            "DROP TABLE reminder_notices;
+            "DROP TABLE forum_posts;
+             ALTER TABLE messages DROP COLUMN post_title;
+             DROP TABLE reminder_notices;
              DROP TABLE thread_follows;
              DROP TABLE thread_drafts;
              DROP TABLE threads;
@@ -802,7 +804,9 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
         // Back to the v18 shape: no thread cursors, no thread drafts.
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(
-            "DROP TABLE reminder_notices;
+            "DROP TABLE forum_posts;
+             ALTER TABLE messages DROP COLUMN post_title;
+             DROP TABLE reminder_notices;
              DROP TABLE thread_follows;
              DROP TABLE thread_drafts;
              DROP INDEX threads_behind;
