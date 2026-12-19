@@ -8,10 +8,12 @@
 #
 #   sizes     build one binary per engine (out/bin/) and record its size
 #   headless  load times, frame times, the sandbox tests and start-up, without a window
-#   windowed  the pop-out window and the embedded view. Opens windows for about two
+#   windowed  the pop-out window and the embedded view. Opens windows for about three
 #             minutes, floating above other windows (macOS doesn't draw covered ones)
 #             but never taking the keyboard; needs an unlocked screen (a virtual one
-#             will do: xvfb-run). Not while someone is using the screen for a game.
+#             will do: xvfb-run). BEHIND=1 keeps them behind every other window
+#             instead, for trying the modes out while someone is using the screen;
+#             its results go to windowed-behind.jsonl and don't count.
 #   hardened  macOS only: which engines run under the hardened runtime the app ships
 #             with, and with which entitlement
 #   pulley-tail  Pulley built with its opt-in tail-call loop (its own target folder)
@@ -55,7 +57,7 @@ for stage in "$@"; do
       describe_machine
       rm -f "$out/sizes.jsonl"
       # shellcheck disable=SC2086
-      scripts/sizes.sh "$out/sizes.jsonl" ${VARIANTS:-wasmi wasmtime-native wasmtime-pulley wasmtime-precompiled wasmtime-defaults wasmi,window wasmtime-native,window wasmtime-pulley,window}
+      scripts/sizes.sh "$out/sizes.jsonl" ${VARIANTS:-wasmi wasmtime-native wasmtime-parallel wasmtime-pulley wasmtime-precompiled wasmtime-defaults wasmi,window wasmtime-native,window wasmtime-pulley,window}
       ;;
     headless)
       export YAPP_PLAY_PRECOMPILED="$PWD/precompiled"
@@ -66,6 +68,10 @@ for stage in "$@"; do
         "$(bin wasmtime-native)" bench
         "$(bin wasmtime-native)" sandbox
         "$(bin wasmtime-native)" launch --runs 21 -- first-frame
+        if [ -x "$(bin wasmtime-parallel)" ]; then
+          "$(bin wasmtime-parallel)" bench
+          "$(bin wasmtime-parallel)" launch --runs 21 -- first-frame
+        fi
         "$(bin wasmtime-pulley)" bench
         "$(bin wasmtime-pulley)" sandbox --pulley
         "$(bin wasmtime-pulley)" launch --runs 21 -- first-frame
@@ -80,29 +86,31 @@ for stage in "$@"; do
       cargo build --release -p play-spike-embed-host
       host="target/release/play-spike-embed-host$ext"
       native="$(bin wasmtime-native+window)"
+      front="--in-front"; results="$out/windowed.jsonl"
+      if [ -n "${BEHIND:-}" ]; then front=""; results="$out/windowed-behind.jsonl"; fi
       {
-        try "$native" launch --runs 11 -- window --in-front --exit-after-first-frame
-        try "$python" scripts/sample.py -- "$native" window --in-front --seconds 10 --sprites 2000
-        try "$python" scripts/sample.py -- "$native" window --in-front --seconds 10 --sprites 20000
+        try "$native" launch --runs 11 -- window $front --exit-after-first-frame
+        try "$python" scripts/sample.py -- "$native" window $front --seconds 10 --sprites 2000
+        try "$python" scripts/sample.py -- "$native" window $front --seconds 10 --sprites 20000
         for other in wasmtime-pulley+window wasmi+window; do
           if [ -x "$(bin "$other")" ]; then
-            try "$python" scripts/sample.py -- "$(bin "$other")" window --in-front --seconds 10 --sprites 2000
+            try "$python" scripts/sample.py -- "$(bin "$other")" window $front --seconds 10 --sprites 2000
           fi
         done
         for mode in alone popout shm pipe; do
-          try "$python" scripts/sample.py -- "$host" --mode "$mode" --play "$native" --seconds 12 --in-front
+          try "$python" scripts/sample.py -- "$host" --mode "$mode" --play "$native" --seconds 12 $front
         done
         # The game with no GPU: its draw list painted by the app. With the JIT, and with
         # the interpreter, whose binary would be the small one.
         for sprites in 2000 20000; do
           for draw in quads images; do
             try "$python" scripts/sample.py -- "$host" --mode drawlist --draw "$draw" --sprites "$sprites" \
-              --play "$native" --seconds 12 --in-front
+              --play "$native" --seconds 12 $front
           done
         done
         try "$python" scripts/sample.py -- "$host" --mode drawlist --draw quads --sprites 2000 \
-          --play "$(bin wasmi)" --seconds 12 --in-front
-      } > "$out/windowed.jsonl"
+          --play "$(bin wasmi)" --seconds 12 $front
+      } > "$results"
       ;;
     hardened)
       work="out/hardened"

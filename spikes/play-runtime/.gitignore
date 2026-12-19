@@ -3,3 +3,4 @@ target-tail/
 out/
 precompiled/
 *.log
+windowed-behind.jsonl

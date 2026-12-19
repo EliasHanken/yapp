@@ -46,7 +46,7 @@ jobs:
     env:
       # Six release builds instead of eight: Wasmtime's defaults and the Pulley pop-out
       # are measured on the Mac only.
-      VARIANTS: wasmi wasmtime-native wasmtime-pulley wasmtime-precompiled wasmi,window wasmtime-native,window
+      VARIANTS: wasmi wasmtime-native wasmtime-parallel wasmtime-pulley wasmtime-precompiled wasmi,window wasmtime-native,window
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -259,6 +259,9 @@ impl Host {
             stats("pipe_read_ms", &pipe_read),
         );
         cx.quit();
+        // The results are out: don't depend on how each platform winds its loop down.
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        std::process::exit(0);
     }
 }
 
@@ -306,6 +309,9 @@ impl Render for Host {
         {
             self.intervals_ms
                 .push(now.duration_since(last).as_secs_f64() * 1000.0);
+        }
+        if self.frame == 0 {
+            eprintln!("embed-host: first frame drawn ({})", self.mode);
         }
         self.frame += 1;
 
@@ -474,6 +480,53 @@ fn disc() -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(image)]))
 }
 
+/// Keep this process's windows below every other app's, for a try-out while someone is
+/// using the screen. GPUI has no window level for it, so on macOS this asks AppKit.
+#[cfg(target_os = "macos")]
+mod behind {
+    use std::ffi::{CStr, c_void};
+
+    type Id = *mut c_void;
+
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const std::ffi::c_char) -> Id;
+        fn sel_registerName(name: *const std::ffi::c_char) -> Id;
+        fn objc_msgSend();
+    }
+
+    /// Call on the main thread, once the window exists.
+    pub fn send() {
+        // `objc_msgSend` takes the signature of the method it reaches.
+        let raw = objc_msgSend as unsafe extern "C" fn();
+        // SAFETY: each cast gives `objc_msgSend` the C signature of the AppKit method
+        // named beside it, and the receivers are live objects AppKit just returned.
+        unsafe {
+            let object: unsafe extern "C" fn(Id, Id) -> Id = std::mem::transmute(raw);
+            let count: unsafe extern "C" fn(Id, Id) -> usize = std::mem::transmute(raw);
+            let at: unsafe extern "C" fn(Id, Id, usize) -> Id = std::mem::transmute(raw);
+            let set_level: unsafe extern "C" fn(Id, Id, isize) = std::mem::transmute(raw);
+            let selector = |name: &CStr| sel_registerName(name.as_ptr());
+
+            let app = object(
+                objc_getClass(c"NSApplication".as_ptr()),
+                selector(c"sharedApplication"),
+            );
+            let windows = object(app, selector(c"windows"));
+            for index in 0..count(windows, selector(c"count")) {
+                let window = at(windows, selector(c"objectAtIndex:"), index);
+                // One below normal windows, as winit's `AlwaysOnBottom`.
+                set_level(window, selector(c"setLevel:"), -1);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod behind {
+    pub fn send() {}
+}
+
 fn arg(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -495,6 +548,18 @@ fn main() {
     // Float above other windows (still without the keyboard), for a run that counts:
     // macOS doesn't draw a covered window.
     let in_front = std::env::args().any(|a| a == "--in-front");
+    // The run is timed by the frames this window draws. A window that is never drawn
+    // (covered on macOS, or no screen at all) would wait for ever: say so and stop.
+    {
+        let mode = mode.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs_f64(seconds + 20.0));
+            println!(
+                "{{\"kind\":\"failed\",\"command\":\"embed-host --mode {mode}\",\"reason\":\"its window was not drawn for the length of the run\"}}"
+            );
+            std::process::exit(3);
+        });
+    }
     // The game runs a little longer than this window measures, so it is there throughout.
     let game_seconds = format!("{}", seconds + 1.0);
 
@@ -606,6 +671,10 @@ fn main() {
         };
         let mut host = Some(host);
         cx.open_window(options, move |_window, cx| {
+            eprintln!("embed-host: window opened");
+            if !in_front {
+                behind::send();
+            }
             cx.new(|_| host.take().expect("opened once"))
         })
         .detach_and_log_err(cx);

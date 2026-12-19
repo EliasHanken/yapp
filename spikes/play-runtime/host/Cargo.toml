@@ -11,7 +11,9 @@ default = []
 # One engine per build, so each binary's size is that engine's.
 # Wasmtime compiling to native code with Cranelift.
 wasmtime-native = ["dep:wasmtime", "wasmtime/cranelift"]
-# The same, plus Cranelift's Pulley backend: bytecode for Wasmtime's own interpreter.
+# The same, compiling a game's functions on all cores (rayon) instead of one.
+wasmtime-parallel = ["wasmtime-native", "wasmtime/parallel-compilation"]
+# Cranelift's Pulley backend as well: bytecode for Wasmtime's own interpreter.
 wasmtime-pulley = ["dep:wasmtime", "wasmtime/cranelift", "wasmtime/pulley"]
 # Wasmtime with no compiler, only the Pulley interpreter: it can only load what another
 # build compiled, and trusts it like native code. Here to show what Cranelift itself

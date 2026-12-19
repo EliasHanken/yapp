@@ -14,7 +14,9 @@ use crate::common::{
     MEMORY_LIMIT, Metering, Options, Sprite, Stop, ms_since, text,
 };
 
-#[cfg(feature = "wasmtime-native")]
+#[cfg(feature = "wasmtime-parallel")]
+pub const ENGINE: &str = "wasmtime-parallel";
+#[cfg(all(feature = "wasmtime-native", not(feature = "wasmtime-parallel")))]
 pub const ENGINE: &str = "wasmtime-native";
 #[cfg(all(feature = "wasmtime-pulley", not(feature = "wasmtime-native")))]
 pub const ENGINE: &str = "wasmtime-pulley";
