@@ -63,7 +63,11 @@ impl SettingsPanel {
             })
             .child(check_box(&t, checked).mt(px(2.0)))
             .child(
+                // `flex_1` and `min_w_0` let a long detail wrap inside its card instead
+                // of running past the edge.
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .child(div().text_size(px(t.size.small)).child(label))
