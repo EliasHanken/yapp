@@ -243,7 +243,8 @@ async fn login(cli: &Cli, username: &str, password: &str) -> Result<ClientHandle
     let code = std::env::var("YAPP_CODE").ok();
     match ClientHandle::login(config(cli)?, username, password, code.as_deref()).await {
         Err(ClientError::TwoFactorRequired) if code.is_none() => {
-            let code = rpassword::prompt_password("two-step code: ")?;
+            let code = rpassword::prompt_password("two-step code: ")
+                .map_err(|e| anyhow!("this account uses two-step sign-in: set YAPP_CODE ({e})"))?;
             Ok(ClientHandle::login(config(cli)?, username, password, Some(&code)).await?)
         }
         other => Ok(other?),
