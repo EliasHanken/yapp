@@ -12,7 +12,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{InviteId, Role as WorkspaceRole, SessionId, WorkspaceId};
+use yapp_domain::{InviteId, Power, Role as WorkspaceRole, SessionId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
 use crate::confirm::{Confirmation, asks};
@@ -43,6 +43,7 @@ mod sharing;
 mod sounds;
 mod two_factor;
 mod voice;
+mod webhooks;
 mod your_data;
 
 pub(crate) use two_factor::bind_keys;
@@ -62,6 +63,7 @@ pub enum SettingsTab {
     Notifications,
     Privacy,
     Apps,
+    Webhooks,
     Invites,
     RateLimits,
     About,
@@ -75,9 +77,9 @@ pub struct TabGroup {
 }
 
 impl SettingsTab {
-    /// The menu's sections for this person, without empty ones: `manages_workspace`
-    /// when they own or administer the open workspace.
-    pub fn groups(instance_admin: bool, manages_workspace: bool) -> Vec<TabGroup> {
+    /// The menu's sections for this person, without empty ones: `workspace` holds the
+    /// open workspace's pages they may manage (none unless they own or administer it).
+    pub fn groups(instance_admin: bool, workspace: Vec<SettingsTab>) -> Vec<TabGroup> {
         let groups = [
             TabGroup {
                 title: "You",
@@ -103,11 +105,7 @@ impl SettingsTab {
             },
             TabGroup {
                 title: "This workspace",
-                tabs: if manages_workspace {
-                    vec![SettingsTab::Apps]
-                } else {
-                    Vec::new()
-                },
+                tabs: workspace,
             },
             TabGroup {
                 title: "This server",
@@ -135,6 +133,7 @@ impl SettingsTab {
             SettingsTab::Notifications => Icon::Bell,
             SettingsTab::Privacy => Icon::PrivateChannel,
             SettingsTab::Apps => Icon::Apps,
+            SettingsTab::Webhooks => Icon::Link,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
             SettingsTab::About => Icon::Info,
@@ -156,6 +155,7 @@ impl SettingsTab {
             SettingsTab::Notifications => "What notifies you on this device, and what it shows.",
             SettingsTab::Privacy => "Crash reports: whether they're sent, and what they hold.",
             SettingsTab::Apps => "The apps in this workspace, and adding new ones.",
+            SettingsTab::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
             SettingsTab::Invites => "Invite links that let people join this server.",
             SettingsTab::RateLimits => "Who ran into this server's limits lately.",
             SettingsTab::About => "This version of YAPP, the server it talks to, and updates.",
@@ -176,6 +176,7 @@ impl SettingsTab {
             SettingsTab::Notifications => "Notifications",
             SettingsTab::Privacy => "Privacy",
             SettingsTab::Apps => "Apps",
+            SettingsTab::Webhooks => "Webhooks",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
             SettingsTab::About => "About",
@@ -257,6 +258,9 @@ pub struct SettingsPanel {
     profile: Entity<ProfileEditor>,
     /// The open workspace's apps; `None` unless you own or administer it.
     apps: Option<Entity<apps::AppsPage>>,
+    /// The open workspace's webhooks; `None` unless you own or administer it and the
+    /// server has them.
+    webhooks: Option<Entity<webhooks::WebhooksPage>>,
     /// The app's updater, for About (none in tests).
     updates: Option<Entity<crate::updates::Updates>>,
     focus: FocusHandle,
@@ -361,6 +365,23 @@ impl SettingsPanel {
                 }),
             );
         }
+        let webhooks = workspace
+            .clone()
+            .filter(|_| role.is_some_and(|r| r.may(Power::ManageWebhooks)))
+            .filter(|_| client.server_has_webhooks())
+            .map(|ws| {
+                cx.new(|cx| webhooks::WebhooksPage::new(rt.clone(), client.clone(), theme, ws, cx))
+            });
+        if let Some(webhooks) = &webhooks {
+            subs.push(cx.subscribe(
+                webhooks,
+                |_, _, event: &webhooks::WebhooksEvent, cx| match event {
+                    webhooks::WebhooksEvent::Confirm(c) => {
+                        cx.emit(SettingsEvent::Confirm(c.clone()))
+                    }
+                },
+            ));
+        }
         let voice = voice::VoicePage::new(theme, cx);
         let recovery = recovery::RecoveryCodesState::new(&theme, cx);
         subs.push(cx.subscribe_in(
@@ -437,6 +458,7 @@ impl SettingsPanel {
             tab: SettingsTab::Profile,
             profile,
             apps,
+            webhooks,
             focus: cx.focus_handle(),
             updates,
             _subs: subs,
@@ -474,6 +496,9 @@ impl SettingsPanel {
         self.voice.set_theme(theme, cx);
         if let Some(apps) = &self.apps {
             apps.update(cx, |a, cx| a.set_theme(theme, cx));
+        }
+        if let Some(webhooks) = &self.webhooks {
+            webhooks.update(cx, |w, cx| w.set_theme(theme, cx));
         }
         cx.notify();
     }
@@ -968,6 +993,18 @@ impl SettingsPanel {
             )
     }
 
+    /// The open workspace's pages this person manages, in the menu's order.
+    fn workspace_tabs(&self) -> Vec<SettingsTab> {
+        let mut tabs = Vec::new();
+        if self.apps.is_some() {
+            tabs.push(SettingsTab::Apps);
+        }
+        if self.webhooks.is_some() {
+            tabs.push(SettingsTab::Webhooks);
+        }
+        tabs
+    }
+
     /// The Apps page, on the app whose bot is `bot` (an app card's Manage in Settings).
     /// Nothing changes for someone who doesn't manage apps here.
     pub(crate) fn show_app(&mut self, bot: yapp_domain::UserId, cx: &mut Context<Self>) {
@@ -994,6 +1031,9 @@ impl SettingsPanel {
         }
         if let (SettingsTab::Apps, Some(apps)) = (tab, &self.apps) {
             apps.update(cx, |a, cx| a.reload(cx));
+        }
+        if let (SettingsTab::Webhooks, Some(webhooks)) = (tab, &self.webhooks) {
+            webhooks.update(cx, |w, cx| w.reload(cx));
         }
         // Coming back to a page that couldn't load tries again: the server may be back.
         self.retry_if_failed(tab, cx);
@@ -1032,6 +1072,7 @@ impl SettingsPanel {
             | SettingsTab::Notifications
             | SettingsTab::Privacy
             | SettingsTab::Apps
+            | SettingsTab::Webhooks
             | SettingsTab::About => {}
         }
         cx.notify();
@@ -1095,7 +1136,7 @@ impl SettingsPanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let groups = SettingsTab::groups(self.invites.is_some(), self.apps.is_some());
+        let groups = SettingsTab::groups(self.invites.is_some(), self.workspace_tabs());
         div()
             .flex_none()
             .w(px(168.0))
@@ -1196,6 +1237,10 @@ impl Render for SettingsPanel {
                 Some(apps) => apps.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            SettingsTab::Webhooks => match &self.webhooks {
+                Some(webhooks) => webhooks.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
                 None => div().into_any_element(),
@@ -1281,7 +1326,7 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
 
-    const ALL_TABS: [SettingsTab; 15] = [
+    const ALL_TABS: [SettingsTab; 16] = [
         SettingsTab::Profile,
         SettingsTab::Account,
         SettingsTab::Devices,
@@ -1294,6 +1339,7 @@ mod tests {
         SettingsTab::Notifications,
         SettingsTab::Privacy,
         SettingsTab::Apps,
+        SettingsTab::Webhooks,
         SettingsTab::Invites,
         SettingsTab::RateLimits,
         SettingsTab::About,
@@ -1452,32 +1498,32 @@ mod tests {
         };
         let workspace = TabGroup {
             title: "This workspace",
-            tabs: vec![Apps],
+            tabs: vec![Apps, Webhooks],
         };
         let server = TabGroup {
             title: "This server",
             tabs: vec![Invites, RateLimits],
         };
         assert_eq!(
-            SettingsTab::groups(false, false),
+            SettingsTab::groups(false, vec![]),
             vec![you.clone(), device.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(false, true),
+            SettingsTab::groups(false, vec![Apps, Webhooks]),
             vec![you.clone(), device.clone(), workspace.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true, false),
+            SettingsTab::groups(true, vec![]),
             vec![you.clone(), device.clone(), server.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true, true),
+            SettingsTab::groups(true, vec![Apps, Webhooks]),
             vec![you, device, workspace, server]
         );
     }
 
     fn server_groups(invites: &Option<Remote<Vec<InviteDto>>>) -> usize {
-        SettingsTab::groups(invites.is_some(), false)
+        SettingsTab::groups(invites.is_some(), vec![])
             .iter()
             .filter(|g| g.title == "This server")
             .count()

@@ -717,6 +717,7 @@ impl ClientHandle {
             extras: Default::default(),
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
+            server_webhooks: Default::default(),
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
