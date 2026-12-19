@@ -15,6 +15,7 @@ use yapp_protocol::http::{ProfileDto, UserDto};
 use super::model::{self, CardAction, Opener, Reopen};
 use super::{CardContent, Fetched, PICTURE};
 use crate::shell::Shell;
+use crate::status_sentence::{EndTimer, next_minute};
 use crate::ui::menu;
 
 mod app;
@@ -24,11 +25,22 @@ mod app;
 pub(crate) struct ProfileCards {
     open: Option<OpenCard>,
     reopen: Reopen<yapp_domain::UserId>,
+    /// Redraws the card when the sentence on it ends.
+    sentence_ends: EndTimer,
+    /// Redraws the card when the minute on its local-time chip turns.
+    minute_turns: EndTimer,
 }
 
 impl ProfileCards {
     pub(crate) fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// Take the open card away, and stop waiting to redraw it.
+    fn take(&mut self) -> Option<OpenCard> {
+        self.sentence_ends = EndTimer::default();
+        self.minute_turns = EndTimer::default();
+        self.open.take()
     }
 }
 
@@ -184,7 +196,7 @@ impl Shell {
     /// Close the card and give the keys back to what had them.
     pub(crate) fn close_profile_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.profile_card.reopen.closed();
-        let Some(card) = self.profile_card.open.take() else {
+        let Some(card) = self.profile_card.take() else {
             return;
         };
         match card.return_focus {
@@ -266,7 +278,7 @@ impl Shell {
         };
         let card = card.occlude().on_mouse_down_out(cx.listener(
             |this, press: &MouseDownEvent, window, cx| {
-                let Some(card) = this.profile_card.open.take() else {
+                let Some(card) = this.profile_card.take() else {
                     return;
                 };
                 (this.profile_card.reopen).closed_by_press(press.position, card.user.id);
@@ -291,6 +303,10 @@ impl Shell {
             Fetched::Loading => (Fetched::Loading, None, user.clone()),
             Fetched::Failed(why) => (Fetched::Failed(why.clone()), None, user.clone()),
         };
+        let fetched = match &card.profile {
+            Fetched::Ready(p) => Some(p.clone()),
+            _ => None,
+        };
         let (in_common, in_common_open) = (card.in_common.clone(), card.in_common_open);
         let picture = latest.avatar.and_then(|id| {
             self.profile_images
@@ -309,7 +325,22 @@ impl Shell {
         let joinable = room
             .as_ref()
             .is_some_and(|(id, _)| self.client.my_voice_channel() != Some(*id));
+        let now = time::OffsetDateTime::now_utc();
+        let sentence = self.client.status_text_of(latest.id);
+        let extras = model::extras(
+            self.client.server_has_profile_extras(),
+            &super::shown_name(&latest),
+            fetched.as_ref(),
+            sentence.as_ref(),
+            now,
+        );
+        // Gone when its end passes, and the clock moves on each minute.
+        let ends = sentence.and_then(|s| s.clear_at).filter(|_| extras.sentence.is_some());
+        self.profile_card.sentence_ends.follow(ends, cx);
+        let turns = extras.local_time.as_ref().map(|_| next_minute(now));
+        self.profile_card.minute_turns.follow(turns, cx);
         let content = CardContent {
+            extras,
             status: self.client.status_of(latest.id),
             actions: model::actions(self.client.user_id(), latest.id, can_call, joinable),
             now: model::now_line(room.as_ref().map(|(_, name)| name.as_str())),

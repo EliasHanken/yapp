@@ -125,7 +125,10 @@ impl Shell {
             Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::Actions => self.close_actions(window, cx),
             Layer::ProfileCard => self.close_profile_card(window, cx),
-            Layer::StatusMenu => self.status_menu.close(),
+            Layer::StatusMenu => {
+                self.status_menu.close();
+                self.close_status_editor(window, cx);
+            }
             Layer::SendMenu => self.close_send_menu(window, cx),
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),

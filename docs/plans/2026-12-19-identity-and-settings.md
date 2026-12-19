@@ -54,3 +54,13 @@ The shell layout, the colours and the chat stay as they are ([[keep-current-look
 3. Live previews (part 4), Appearance first.
 
 Follow-ups: the personal colour (B), custom status sentences, local time and "here since" chips (both need server fields), and the presence ring on every avatar (members list, DMs).
+
+## Profile extras in the app (2026-12-19)
+
+With `profile_extras.v1` on the server (#303), the app shows and sets them; on an older server everything looks as before.
+
+- **Status sentence.** It takes the status word's place in the user bar and on the card's plate (`@user · Focusing until 17:00`), in the status colour. The word is still said: in the picture's and the bar's accessible names, and on hover. Set it from the status menu (Set a status…: a small editor that saves at once, as choosing a status does; Clear status while one is set) or in Settings › Profile beside the card. "Clear it": Never, In 1 hour, End of today (the next midnight on this computer's clock). Views showing a sentence with an end redraw when it passes (`status_sentence::EndTimer`).
+- **Your colour.** Eight swatches and None (the colour the app picks from your id) in Settings › Profile. Each maps to a hue in `avatar::Paint`, a little darker for teal and green so white initials keep 3:1. It paints the card's band when there's no banner image and the picture's fallback, on the card, in Settings and in the user bar.
+- **Local time.** "Show my local time" under On your card, off by default, says it tells people roughly where you live. The card's chip reads "14:32 where Markus is" (no pronoun guessed), redrawn each minute while the card is open.
+- **Here since.** A chip, "Here since Dec 2026".
+- Everything on Settings › Profile, the sentence included, waits for Save, as the name and bio do; the save bar names it ("You changed your status and colour").

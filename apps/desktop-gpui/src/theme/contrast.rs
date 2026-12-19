@@ -103,7 +103,7 @@ fn luminance(c: Rgba) -> f32 {
 }
 
 /// WCAG contrast ratio of two opaque colours, 1 to 21.
-fn ratio(a: Rgba, b: Rgba) -> f32 {
+pub(crate) fn ratio(a: Rgba, b: Rgba) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }

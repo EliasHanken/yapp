@@ -161,6 +161,11 @@ pub struct Shell {
     pub(crate) status_menu: crate::popover::PopoverToggle,
     /// The status menu's highlight and keys.
     pub(crate) status_menu_keys: crate::ui::menu::MenuState,
+    /// The editor for your status sentence, opened from the status menu, and what it
+    /// says.
+    pub(crate) status_editor: Option<(Entity<crate::status_editor::StatusEditor>, Subscription)>,
+    /// Redraws the user bar when your status sentence ends.
+    pub(crate) my_sentence_ends: crate::status_sentence::EndTimer,
     /// The Send ▾ menu (#165), its keys, and the page it shows.
     pub(crate) send_menu: crate::popover::PopoverToggle,
     pub(crate) send_menu_keys: crate::ui::menu::MenuState,
@@ -467,6 +472,8 @@ impl Shell {
             leaving: Default::default(),
             status_menu: Default::default(),
             status_menu_keys: crate::ui::menu::MenuState::new(cx),
+            status_editor: None,
+            my_sentence_ends: Default::default(),
             send_menu: Default::default(),
             send_menu_keys: crate::ui::menu::MenuState::new(cx),
             send_page: Default::default(),
@@ -1173,7 +1180,7 @@ impl Shell {
             Layer::Panel => self.modal.is_some(),
             Layer::ImageViewer => self.image_viewer.is_some(),
             Layer::Actions => self.actions.is_some(),
-            Layer::StatusMenu => self.status_menu.is_open(),
+            Layer::StatusMenu => self.status_menu.is_open() || self.status_editor.is_some(),
             Layer::SendMenu => self.send_menu.is_open(),
             Layer::AddMenu => self.add_menu.is_open(),
             Layer::FormatMenu => self.format_menu.is_open(),

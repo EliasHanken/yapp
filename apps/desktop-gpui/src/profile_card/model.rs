@@ -3,7 +3,10 @@
 //! what opened it, and the open-or-close rule for the button that opened it.
 
 use gpui::{Anchor, Pixels, Point, point, px};
-use yapp_domain::UserId;
+use time::OffsetDateTime;
+use yapp_domain::{ProfileColour, UserId};
+use yapp_protocol::http::ProfileDto;
+use yapp_protocol::profile::StatusTextDto;
 
 use super::Fetched;
 
@@ -50,6 +53,60 @@ pub fn actions(viewer: UserId, person: UserId, can_call: bool, joinable: bool) -
 /// they're in the voice room named `room`, nothing otherwise.
 pub fn now_line(room: Option<&str>) -> Option<String> {
     room.map(|room| format!("In voice · {room}"))
+}
+
+/// What a card shows from a server with profile extras (`profile_extras.v1`): their
+/// status sentence (in place of the status word), their colour, and the local-time and
+/// here-since chips, worded. All empty on a server without them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CardExtras {
+    pub sentence: Option<String>,
+    pub colour: Option<ProfileColour>,
+    pub local_time: Option<String>,
+    pub here_since: Option<String>,
+}
+
+/// The extras for `name`'s card at `now`: from their `profile` once it's here and their
+/// live `sentence`; nothing unless the server `has_feature`.
+pub fn extras(
+    has_feature: bool,
+    name: &str,
+    profile: Option<&ProfileDto>,
+    sentence: Option<&StatusTextDto>,
+    now: OffsetDateTime,
+) -> CardExtras {
+    if !has_feature {
+        return CardExtras::default();
+    }
+    CardExtras {
+        sentence: sentence.map(|s| s.text.clone()),
+        colour: profile.and_then(|p| p.colour),
+        local_time: profile
+            .and_then(|p| p.utc_offset_minutes)
+            .map(|offset| local_time_chip(name, offset, now)),
+        here_since: profile.and_then(|p| p.here_since).map(here_since_chip),
+    }
+}
+
+/// The local-time chip: the time on their clock now, `utc_offset_minutes` from UTC,
+/// and whose it is ("14:32 where Markus is"), in words that don't guess anyone's gender.
+pub fn local_time_chip(name: &str, utc_offset_minutes: i16, now: OffsetDateTime) -> String {
+    let theirs = yapp_client_core::profile_extras::local_time_for(utc_offset_minutes, now);
+    let clock = format!("{:02}:{:02}", theirs.hour(), theirs.minute());
+    match name.trim() {
+        "" => format!("{clock} where they are"),
+        name => format!("{clock} where {name} is"),
+    }
+}
+
+/// The here-since chip: the month and year their account was made ("Here since Dec
+/// 2026").
+pub fn here_since_chip(since: OffsetDateTime) -> String {
+    format!(
+        "Here since {} {}",
+        crate::status_sentence::short_month(since.month()),
+        since.year()
+    )
 }
 
 /// What the workspaces-in-common chip says.
@@ -246,6 +303,86 @@ mod tests {
             Some("In voice · lounge")
         );
         assert_eq!(now_line(None), None);
+    }
+
+    #[test]
+    fn the_local_time_chip_says_their_time_and_whose() {
+        use time::macros::datetime;
+        let now = datetime!(2026-12-19 13:32 UTC);
+        assert_eq!(local_time_chip("Markus", 60, now), "14:32 where Markus is");
+        assert_eq!(local_time_chip("Ana", -210, now), "10:02 where Ana is");
+        assert_eq!(
+            local_time_chip("Kai", 600, now),
+            "23:32 where Kai is",
+            "past midnight would read 00:xx"
+        );
+        assert_eq!(local_time_chip("  ", 0, now), "13:32 where they are");
+    }
+
+    fn profile() -> ProfileDto {
+        let mut p = ProfileDto::default_for(yapp_protocol::http::UserDto {
+            id: UserId::new(),
+            username: "markus".into(),
+            display_name: "Markus".into(),
+            avatar: None,
+            bot: false,
+        });
+        p.utc_offset_minutes = Some(60);
+        p.here_since = Some(time::macros::datetime!(2026-12-01 0:00 UTC));
+        p.colour = Some(ProfileColour::Teal);
+        p
+    }
+
+    #[test]
+    fn a_card_shows_the_extras_only_from_a_server_with_them() {
+        let now = time::macros::datetime!(2026-12-19 13:32 UTC);
+        let p = profile();
+        let sentence = StatusTextDto {
+            text: "On a train".into(),
+            clear_at: None,
+        };
+        assert_eq!(
+            extras(true, "Markus", Some(&p), Some(&sentence), now),
+            CardExtras {
+                sentence: Some("On a train".into()),
+                colour: Some(ProfileColour::Teal),
+                local_time: Some("14:32 where Markus is".into()),
+                here_since: Some("Here since Dec 2026".into()),
+            }
+        );
+        assert_eq!(
+            extras(false, "Markus", Some(&p), Some(&sentence), now),
+            CardExtras::default(),
+            "nothing extra without the feature"
+        );
+        let mut private = p.clone();
+        private.utc_offset_minutes = None;
+        assert_eq!(
+            extras(true, "Markus", Some(&private), None, now).local_time,
+            None,
+            "no chip unless they share their time"
+        );
+        assert_eq!(
+            extras(true, "Markus", None, Some(&sentence), now),
+            CardExtras {
+                sentence: Some("On a train".into()),
+                ..CardExtras::default()
+            },
+            "the sentence shows before the profile arrives"
+        );
+    }
+
+    #[test]
+    fn here_since_says_the_month_and_year() {
+        use time::macros::datetime;
+        assert_eq!(
+            here_since_chip(datetime!(2026-12-01 0:00 UTC)),
+            "Here since Dec 2026"
+        );
+        assert_eq!(
+            here_since_chip(datetime!(2025-03-14 0:00 UTC)),
+            "Here since Mar 2025"
+        );
     }
 
     #[test]
