@@ -29,6 +29,20 @@ Studio, phones and games.
 founder (signing keys, `notarytool` credentials, the server and a domain), then slice 10
 on the box and the go. Friends can test today on the shared server over Tailscale.
 
+**2026-12-19, evening.** Also merged today: two-step sign-in with an authenticator app
+(#297, #298); the identity pass: the profile card as a scene, the user bar as a pill,
+Settings › Profile edited in place, Settings pages that preview what they change (#300–#302);
+fixes for the card's More menu (#305) and for Test my mic on 44.1 kHz headphones (#306).
+Merging now: status sentences, a personal colour and local time on the card (#303, #304),
+the server serving app updates itself under `/desktop/` (#307), and a screen-share bug a
+flaky test found (#309: a share unwatched and watched again at once could stay black).
+In progress: incoming webhooks (Connect's first slice) and the identity follow-ups (the
+rest of Settings in the new style, your colour on your name and voice ring, a Bluetooth
+note on the Voice page, the status ring as its own button for screen readers).
+First beta measurements on the Mac were taken under Low Power Mode, which caps frames at
+30 Hz, so they're not comparable with M0's; they're rerun once it's off. Idle CPU (0.002 %)
+and memory (132 MiB) are within their targets either way.
+
 The beta has **two gates**, so friends can test long before strangers arrive:
 
 | Gate | What it means | Needs | When (estimate) |
@@ -89,8 +103,12 @@ building can start right after it.
 1. Make the two update signing keys on the Mac (about 10 minutes, guided).
 2. `notarytool store-credentials` for notarized macOS builds (the Developer ID
    certificate is already in the keychain).
-3. Buy the Hetzner server and a domain, then `hcloud context create yapp`.
-4. Set the three repository variables the release workflow names.
+3. Install Xcode's Metal Toolchain (precompiled shaders: faster launch, and what a
+   shipped build uses).
+4. Buy the Hetzner server and a domain, then `hcloud context create yapp`.
+5. A Tailscale auth key for the server, in a file only you can read.
+6. Say go: I provision, deploy, publish the first update to the server's `/desktop/` and
+   set the three repository variables the release workflow names.
 
 ## Stages
 
@@ -222,6 +240,9 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Friends has no `#welcome` (6) | The Friends template brings `#general`, `#plans`, `#photos`, `#random` and a voice room, with no `#welcome`, no slow mode and no rules; Gaming, Study and Open source have `#welcome` with slow mode (30, 10, 30 s) and short starter rules. A departure from the beta plan's "each brings slow mode in `#welcome`" (approved by the founder, 2026-12-18) | Friends don't need an arrivals channel, a brake or a gate | A friends' workspace that grows into a community has to add them | Friends' workspaces grow into communities |
 | Where the welcome page is (6) | A sheet like What's new, with headings and "I agree to the rules of …"; it opens by itself once per run when rules wait, and from the members panel and the palette. The editor is in the members panel, for owners and admins | Reuses a sheet with headings and focus handling; the members panel is where workspace management lives | A sheet over a channel is less of a page; the members panel grows | It grows (images, more sections), or a workspace settings view exists |
 | How apps learn rules wait (6) | `WorkspaceDto.rules_pending` (only to `welcome.v1` apps) and the existing `directory.changed`; no new frame and no cache version. Agreeing names the version read; a stale one is `conflict` | Rare changes; the directory already carries per-workspace moderation state | A rules change makes every member's app fetch the workspace list | Workspaces with thousands of members |
+| Where app updates are served (2026-12-19, #307) | The beta server itself: Caddy serves `/srv/yapp-updates` at `https://<chat domain>/desktop/`, published into over Tailscale by `ops` | No second service, account or bill; the files are public and every manifest is signed by the offline key (ADR-0018), so the host only has to serve them | Updates share the box's bandwidth and its single point of failure; an outage stops updates too (apps keep working); a CDN would be faster far from the EU | Many testers far from the EU, or update downloads crowding out calls |
+| Native app or a web stack (2026-12-19) | Keep the native GPUI app; Play stays WebAssembly for 2D; web games in the system webview are a possible 3D path later | Native is what makes YAPP light and fast (idle CPU near zero, one process); a web stack would give 3D for free but cost the memory and startup we compete on | AGENT.md forbids rendering untrusted HTML, so web games need the founder's deliberate rule change and their own threat model; WASM 3D needs our own renderer work | The Play spec's 3D decision, or a game the WASM runtime can't carry |
+| Unwatched shares pause, not unsubscribe (2026-12-19, #309) | An unwatched screen share stays subscribed but paused; watching again resumes it with a keyframe | Unsubscribing and subscribing again at once could leave the share black for good (the media server ignored the pair); a pause has no such race and costs nothing on the wire (measured 0 bit/s) | Each share you watched once keeps an idle subscription until it ends or you leave; many sharers in one call would add signalling state | Calls with many simultaneous shares, or a LiveKit fix for the race |
 | CI time limits (2026-12-19) | Linux 80 min, Windows 100 (were 60 and 75; 45 and 60 the day before) | The suite grew with the beta: a full run took 57 min on Linux and 67 on Windows, and #284 was cancelled at 77 while saving its cache. A limit only stops a hung job | Raising limits hides a slower suite; each PR now waits about an hour. Splitting the test step (nextest, fewer per-test databases) would cut it | A run passes 70 min on Linux or 90 on Windows |
 
 ## Ideas to build, borrowed from the best apps (founder 2026-12-17: "we should have all these")
