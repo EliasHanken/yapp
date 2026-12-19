@@ -1066,6 +1066,9 @@ pub enum ErrorCode {
     /// You are timed out in this workspace (beta slice 5b): you may read, not act. The
     /// workspace's `timed_out_until` says until when.
     TimedOut,
+    /// The workspace's word filter refused the message (beta slice 5b); the message is
+    /// the workspace's note, for the sender. Not worth sending again unchanged.
+    Filtered,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1123,6 +1126,12 @@ pub enum AuditAction {
     SlowModeChanged,
     LockdownStarted,
     LockdownLifted,
+    /// The word filter gained or lost an entry, or its note changed (the detail says).
+    WordFilterChanged,
+    /// The word filter held someone's message for review (the actor is its author), or
+    /// a moderator released one.
+    MessageHeld,
+    MessageReleased,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

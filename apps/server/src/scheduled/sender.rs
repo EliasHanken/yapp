@@ -147,6 +147,13 @@ async fn post(tx: &mut PgConnection, row: &Row) -> Result<Attempt, AppError> {
     .await;
     match posted {
         // A replay: a send that committed before a crash took it off the queue.
+        // A scheduled message is never held (it isn't `holdable`): a hold is a block.
+        Ok(PostOutcome::Held(_)) => {
+            savepoint.rollback().await?;
+            Ok(Attempt::Refused(
+                crate::word_filter::DEFAULT_NOTE.to_owned() + ".",
+            ))
+        }
         Ok(PostOutcome::Created(p) | PostOutcome::Replayed(p)) => {
             savepoint.commit().await?;
             Ok(Attempt::Sent(Box::new(p)))
@@ -175,6 +182,7 @@ fn refusal(e: &AppError) -> Option<String> {
         AppError::Forbidden => Some("You can't send messages to this person now.".into()),
         AppError::InvalidRequest(why) => Some(format!("It couldn't be sent: {why}.")),
         AppError::TimedOut(_) => Some("You were timed out here when it was due.".into()),
+        AppError::Filtered(note) => Some(format!("{note}.")),
         _ => None,
     }
 }

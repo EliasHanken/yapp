@@ -63,6 +63,8 @@ pub fn post_name(post: &PostView, now_ms: i64, tz: &TimeZone) -> String {
         DeliveryState::Sent => "",
         DeliveryState::Pending => ", sending",
         DeliveryState::Failed { .. } => ", not sent",
+        // A titled post is blocked rather than held, so this is only for completeness.
+        DeliveryState::Held => ", held for review",
     };
     let when = ago_spoken(post.last_activity_ms, now_ms, tz);
     format!("{title}{by}, {replies}, active {when}{state}")

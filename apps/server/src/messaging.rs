@@ -34,6 +34,9 @@ use crate::workspaces;
 pub enum PostOutcome {
     Created(Posted),
     Replayed(Posted),
+    /// The word filter held it for review (beta slice 5b), now or when first sent: it
+    /// reached no one.
+    Held(Box<yapp_protocol::peace::HeldDto>),
 }
 
 /// A message as posted, with what else changed with it.
@@ -48,9 +51,11 @@ pub struct Posted {
 }
 
 impl PostOutcome {
-    pub fn message(&self) -> &MessageDto {
+    /// The message posted; none for one held for review.
+    pub fn message(&self) -> Option<&MessageDto> {
         match self {
-            PostOutcome::Created(p) | PostOutcome::Replayed(p) => &p.message,
+            PostOutcome::Created(p) | PostOutcome::Replayed(p) => Some(&p.message),
+            PostOutcome::Held(_) => None,
         }
     }
 }
@@ -195,6 +200,11 @@ pub struct Content {
     title: Option<PostTitle>,
     /// A forwarded copy's mark ([`crate::forwards`]).
     forwarded: Option<ForwardedDto>,
+    /// The word filter may hold it for review rather than block it: someone posting
+    /// text from an app (beta slice 5b).
+    may_hold: bool,
+    /// A held message a moderator released: past the filter and the gate already.
+    released: bool,
 }
 
 impl Content {
@@ -221,6 +231,8 @@ impl Content {
             silent: false,
             title: None,
             forwarded: None,
+            may_hold: false,
+            released: false,
         })
     }
 
@@ -272,6 +284,8 @@ impl Content {
             silent: false,
             title: None,
             forwarded: None,
+            may_hold: false,
+            released: false,
         }
     }
 
@@ -281,6 +295,43 @@ impl Content {
             forwarded: Some(forwarded),
             ..self
         }
+    }
+
+    /// One the word filter may hold for review (beta slice 5b), if it's text alone:
+    /// anything with files, a GIF, a poll, a title or a forwarded mark is blocked
+    /// instead, as the held list keeps text only.
+    pub fn holdable(self) -> Self {
+        Content {
+            may_hold: true,
+            ..self
+        }
+    }
+
+    /// A held message a moderator released: not screened or gated again.
+    pub(crate) fn released(self) -> Self {
+        Content {
+            released: true,
+            ..self
+        }
+    }
+
+    /// What the word filter reads: the text, a post's title, a poll's options.
+    fn screened_text(&self) -> Vec<&str> {
+        let mut texts = vec![self.body.as_str()];
+        texts.extend(self.title.as_ref().map(PostTitle::as_str));
+        if let Some(poll) = &self.poll {
+            texts.extend(poll.options.as_slice().iter().map(String::as_str));
+        }
+        texts
+    }
+
+    fn holds_as_text(&self) -> bool {
+        self.may_hold
+            && self.attachments.is_empty()
+            && self.gif.is_none()
+            && self.poll.is_none()
+            && self.title.is_none()
+            && self.forwarded.is_none()
     }
 
     /// With a bot's buttons and select (M3 slice 5), checked by the caller's rules.
@@ -326,6 +377,8 @@ impl From<MessageBody> for Content {
             silent: false,
             title: None,
             forwarded: None,
+            may_hold: false,
+            released: false,
         }
     }
 }
@@ -460,17 +513,56 @@ async fn post_within(
             follows: Vec::new(),
         }));
     }
+    // Sent again after it was held: held still, not held twice (beta slice 5b).
+    if let Some(held) = crate::word_filter::held::replay(&mut *tx, author, client_message_id)
+        .await
+        .map_err(PostError::App)?
+    {
+        return Ok(PostOutcome::Held(Box::new(held)));
+    }
     if blocks::blocks_direct(&mut *tx, author, channel)
         .await
         .map_err(PostError::App)?
     {
         return Err(PostError::App(AppError::Forbidden));
     }
-    // Time-outs, a lockdown's read-only hour and slow mode (beta slice 5b); a replay
-    // above went through them already.
-    crate::peace::before_post(&mut *tx, author, channel)
+    // Time-outs, a lockdown's read-only hour, slow mode and the word filter (beta slice
+    // 5b); a replay above went through them already, and a released message did when
+    // it was first sent.
+    if !content.released {
+        crate::peace::before_post(&mut *tx, author, channel)
+            .await
+            .map_err(PostError::App)?;
+        let verdict = crate::word_filter::screen(
+            &mut *tx,
+            author,
+            channel,
+            &content.screened_text(),
+            content.holds_as_text(),
+        )
         .await
         .map_err(PostError::App)?;
+        if let crate::word_filter::Verdict::Hold(pattern) = verdict {
+            let holding = crate::word_filter::held::Holding {
+                body: &content.body,
+                thread_root: content.thread_root,
+                reply_to: content.reply_to,
+                also_in_channel: content.also_in_channel,
+                silent: content.silent,
+            };
+            let held = crate::word_filter::held::hold(
+                &mut *tx,
+                author,
+                channel,
+                client_message_id,
+                holding,
+                &pattern,
+            )
+            .await
+            .map_err(PostError::App)?;
+            return Ok(PostOutcome::Held(Box::new(held)));
+        }
+    }
 
     // What's in the channel quotes only a channel message: one in a thread only has no
     // seq to show older apps (ADR-0015).
@@ -909,6 +1001,15 @@ pub async fn edit_message(
         return Err(AppError::Forbidden);
     }
     crate::peace::ensure_may_act(&mut tx, actor, channel).await?;
+    // The word filter reads the new text; a hold is a block here, as an edit can't be
+    // held without hiding the original.
+    let mut texts: Vec<&str> = body.iter().map(MessageBody::as_str).collect();
+    if let Some(options) = &poll {
+        texts.extend(options.as_slice().iter().map(String::as_str));
+    }
+    if !texts.is_empty() {
+        crate::word_filter::screen(&mut tx, actor, channel, &texts, false).await?;
+    }
     polls::revise(
         &mut tx,
         message,

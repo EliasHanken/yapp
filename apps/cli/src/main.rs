@@ -109,6 +109,7 @@ fn state_name(s: &DeliveryState) -> &'static str {
         DeliveryState::Pending => "pending",
         DeliveryState::Sent => "sent",
         DeliveryState::Failed { .. } => "failed",
+        DeliveryState::Held => "held",
     }
 }
 
@@ -225,6 +226,7 @@ fn print_row(r: &MessageView) {
         DeliveryState::Sent => String::new(),
         DeliveryState::Pending => " (pending)".into(),
         DeliveryState::Failed { reason } => format!(" (failed: {reason})"),
+        DeliveryState::Held => " (held for review)".into(),
     };
     println!(
         "{seq} {}: {}{}",
@@ -327,6 +329,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         ClientEvent::ChannelsChanged
                         | ClientEvent::PeaceChanged { .. }
                         | ClientEvent::LockdownSuggested { .. }
+                        | ClientEvent::HeldChanged { .. }
                         | ClientEvent::ReadChanged { .. }
                         | ClientEvent::UserChanged { .. }
                         | ClientEvent::PresenceChanged

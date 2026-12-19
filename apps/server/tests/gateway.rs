@@ -109,7 +109,7 @@ impl Ctx {
         )
         .await
         .unwrap();
-        out.message().seq.expect("a channel message")
+        out.message().unwrap().seq.expect("a channel message")
     }
     /// Post through the HTTP API so the hub publishes.
     async fn post_http(&self, token: &str, ch: ChannelId, text: &str) -> reqwest::StatusCode {

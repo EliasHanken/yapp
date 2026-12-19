@@ -2293,3 +2293,70 @@ fn keep_the_peace_types() {
         },
     );
 }
+
+/// The word filter and messages held for review (beta slice 5b): what owners and admins
+/// manage, the author's receipt (never the entry it matched), the moderators' list, and
+/// the frame they hear.
+#[test]
+fn word_filter_types() {
+    use yapp_domain::{ClientMessageId, HeldMessageId, WordFilterEntryId};
+    use yapp_protocol::peace::{
+        AddWordFilterRequest, FilterAction, FilterNoteRequest, HeldDto, HeldForReviewDto,
+        HeldResponse, WordFilterEntryDto, WordFilterResponse,
+    };
+    let at = datetime!(2026-12-18 14:05 UTC);
+    check(
+        "add_word_filter_request",
+        &AddWordFilterRequest {
+            pattern: "darn*".into(),
+            action: FilterAction::Hold,
+        },
+    );
+    check(
+        "filter_note_request",
+        &FilterNoteRequest {
+            note: "Keep it kind".into(),
+        },
+    );
+    check(
+        "word_filter_response",
+        &WordFilterResponse {
+            entries: vec![WordFilterEntryDto {
+                id: WordFilterEntryId::from_uuid(uid(7)),
+                pattern: "darn*".into(),
+                action: FilterAction::Block,
+                created_at: at,
+            }],
+            note: "Keep it kind".into(),
+        },
+    );
+    check(
+        "held_receipt",
+        &HeldDto {
+            id: HeldMessageId::from_uuid(uid(8)),
+            channel_id: ChannelId::from_uuid(uid(3)),
+            client_message_id: ClientMessageId::from_uuid(uid(9)),
+            held_at: at,
+        },
+    );
+    check(
+        "held_response",
+        &HeldResponse {
+            held: vec![HeldForReviewDto {
+                id: HeldMessageId::from_uuid(uid(8)),
+                channel_id: ChannelId::from_uuid(uid(3)),
+                author: user(),
+                body: "oh heck".into(),
+                thread_root: None,
+                matched: "heck".into(),
+                held_at: at,
+            }],
+        },
+    );
+    check(
+        "frame_held_changed",
+        &ServerFrame::HeldChanged {
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+        },
+    );
+}

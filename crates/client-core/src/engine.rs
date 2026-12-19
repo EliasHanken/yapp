@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use yapp_domain::{ChannelId, Seq};
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, close};
 use yapp_protocol::http::{
-    ListWorkspacesResponse, MessageDto, PostMessageRequest, SetActivityRequest, UserDto,
+    ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
     FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
@@ -693,6 +693,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.peace.set_timed_out(workspace_id, timed_out_until);
             crate::peace::changed(&sh.events, workspace_id);
         }
+        ServerFrame::HeldChanged { workspace_id } => {
+            let _ = sh.events.send(ClientEvent::HeldChanged { workspace_id });
+        }
         ServerFrame::SuggestLockdown {
             workspace_id,
             joins,
@@ -911,30 +914,32 @@ async fn send_one(sh: &Arc<Shared>, it: OutboxItem) {
         }
     }
     let result = match it.title.clone() {
-        Some(title) => {
-            sh.api
-                .create_post(
-                    it.channel_id,
-                    &yapp_protocol::forum::CreatePostRequest {
-                        client_message_id: it.client_message_id,
-                        title,
-                        body: it.body.clone(),
-                        attachment_ids: it.attachments.clone(),
-                        reply_to: it.reply_to,
-                        gif: None,
-                    },
-                )
-                .await
-        }
+        // A post is never held: the word filter blocks anything with a title instead.
+        Some(title) => sh
+            .api
+            .create_post(
+                it.channel_id,
+                &yapp_protocol::forum::CreatePostRequest {
+                    client_message_id: it.client_message_id,
+                    title,
+                    body: it.body.clone(),
+                    attachment_ids: it.attachments.clone(),
+                    reply_to: it.reply_to,
+                    gif: None,
+                },
+            )
+            .await
+            .map(|m| crate::api::Sent::Message(Box::new(m))),
         None => send_message(sh, &it).await,
     };
     store_sent(sh, it, result).await;
 }
 
-/// `it`, a message (not a post), as `POST /v1/channels/{id}/messages`.
-async fn send_message(sh: &Shared, it: &OutboxItem) -> Result<MessageDto, ApiError> {
+/// `it`, a message (not a post), as `POST /v1/channels/{id}/messages`: sent, or held
+/// for a moderator (beta slice 5b).
+async fn send_message(sh: &Shared, it: &OutboxItem) -> Result<crate::api::Sent, ApiError> {
     sh.api
-        .post_message(
+        .send_message(
             it.channel_id,
             &PostMessageRequest {
                 client_message_id: it.client_message_id,
@@ -958,17 +963,24 @@ async fn send_message(sh: &Shared, it: &OutboxItem) -> Result<MessageDto, ApiErr
 }
 
 /// Keep what became of sending `it`: the server's copy, a failure, or a retry.
-async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<MessageDto, ApiError>) {
+async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<crate::api::Sent, ApiError>) {
     let stored = match result {
-        Ok(message) => match sh.cache.apply_messages(vec![message]).await {
-            Ok(delta) => {
-                // Under slow mode, thread replies count too.
-                sh.peace.posted(it.channel_id, Instant::now());
-                sh.applied(&delta);
-                Ok(())
+        // Held for a moderator by the word filter (beta slice 5b): kept here, marked,
+        // not sent again; a release arrives as the message itself.
+        Ok(crate::api::Sent::Held) => sh.cache.mark_held(it.local_id).await,
+        Ok(crate::api::Sent::Message(message)) => {
+            // The server counted it, so slow mode starts now (thread replies count
+            // too): before the cache says Sent, which the gateway's copy may even
+            // have said already.
+            sh.peace.posted(it.channel_id, Instant::now());
+            match sh.cache.apply_messages(vec![*message]).await {
+                Ok(delta) => {
+                    sh.applied(&delta);
+                    Ok(())
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
-        },
+        }
         // Refused for good: a time-out or a lockdown's read-only hour (403) too, which
         // retrying can't change (beta slice 5b).
         Err(ApiError::Status {

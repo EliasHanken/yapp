@@ -488,6 +488,31 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/lockdown",
             axum::routing::put(crate::peace::start_lockdown).delete(crate::peace::lift_lockdown),
         )
+        // The word filter and messages held for review (beta slice 5b).
+        .route(
+            "/v1/workspaces/{id}/word-filter",
+            get(crate::word_filter::http::word_filter).post(crate::word_filter::http::add_word),
+        )
+        .route(
+            "/v1/workspaces/{id}/word-filter/note",
+            axum::routing::put(crate::word_filter::http::set_note),
+        )
+        .route(
+            "/v1/workspaces/{id}/word-filter/{entry}",
+            axum::routing::delete(crate::word_filter::http::remove_word),
+        )
+        .route(
+            "/v1/workspaces/{id}/held",
+            get(crate::word_filter::http::held),
+        )
+        .route(
+            "/v1/held/{id}/release",
+            axum::routing::post(crate::word_filter::http::release),
+        )
+        .route(
+            "/v1/held/{id}",
+            axum::routing::delete(crate::word_filter::http::delete),
+        )
         .route(
             "/v1/reports/{id}/resolve",
             post(crate::reports::resolve_report),

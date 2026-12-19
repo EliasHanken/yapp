@@ -51,6 +51,7 @@ mod typing;
 mod undo_send;
 pub mod updater;
 mod voice;
+mod word_filter;
 
 pub use appearance::Appearance;
 pub use call::NoiseSuppression;

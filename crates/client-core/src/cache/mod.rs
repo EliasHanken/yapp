@@ -1404,6 +1404,17 @@ impl Cache {
             .await
     }
 
+    /// Held for a moderator by the word filter (beta slice 5b): no longer queued. Kept
+    /// as `failed` with [`view::HELD_REASON`], which the view reads as
+    /// [`DeliveryState::Held`]: the cache's states are fixed by a CHECK that only a
+    /// table rebuild could widen, and an older build reads it as "Not sent: Held for a
+    /// moderator to review". Sending it again is harmless: the server answers that it's
+    /// held still.
+    pub async fn mark_held(&self, local_id: i64) -> Result<()> {
+        self.mark_failed(local_id, view::HELD_REASON.to_owned())
+            .await
+    }
+
     /// Queue a failed message again.
     pub async fn requeue(&self, local_id: i64, now_ms: i64) -> Result<()> {
         self.inner

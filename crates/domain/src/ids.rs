@@ -130,6 +130,14 @@ id_type!(
     ReportId
 );
 id_type!(
+    /// One entry of a workspace's word filter (beta slice 5b).
+    WordFilterEntryId
+);
+id_type!(
+    /// A message the word filter held for a moderator (beta slice 5b).
+    HeldMessageId
+);
+id_type!(
     /// Client-generated idempotency key for a message send (ADR-0004).
     ClientMessageId
 );

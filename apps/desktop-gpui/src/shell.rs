@@ -685,7 +685,11 @@ impl Shell {
     fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
-            Some(ClientEvent::PeaceChanged { .. } | ClientEvent::LockdownSuggested { .. }) => {
+            Some(
+                ClientEvent::PeaceChanged { .. }
+                | ClientEvent::LockdownSuggested { .. }
+                | ClientEvent::HeldChanged { .. },
+            ) => {
                 cx.notify();
             }
             Some(ClientEvent::MessagesChanged { channel_id }) => {

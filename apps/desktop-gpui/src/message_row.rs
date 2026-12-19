@@ -153,7 +153,7 @@ impl Shell {
         };
         let body_color = match state {
             DeliveryState::Sent => c.text,
-            DeliveryState::Pending => c.muted,
+            DeliveryState::Pending | DeliveryState::Held => c.muted,
             DeliveryState::Failed { .. } => c.danger,
         };
         // With custom emoji in it, the text shows them as images (and isn't selectable).
@@ -521,6 +521,14 @@ impl Shell {
                 line(c.muted)
                     .child(icon(Icon::Pending, 12.0, c.muted))
                     .child("Sending…")
+                    .into_any_element(),
+            ),
+            // The word filter held it (beta slice 5b): only its author sees it, until a
+            // moderator releases it.
+            DeliveryState::Held => Some(
+                line(c.muted)
+                    .child(icon(Icon::Pending, 12.0, c.muted))
+                    .child("Held for a moderator to review")
                     .into_any_element(),
             ),
             DeliveryState::Failed { reason } => Some(
