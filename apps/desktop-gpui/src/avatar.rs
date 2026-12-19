@@ -576,7 +576,9 @@ mod tests {
         let names: Vec<&str> = ProfileColour::ALL.into_iter().map(colour_name).collect();
         assert_eq!(
             names,
-            ["Amber", "Teal", "Blue", "Violet", "Rose", "Green", "Slate", "Coral"]
+            [
+                "Amber", "Teal", "Blue", "Violet", "Rose", "Green", "Slate", "Coral"
+            ]
         );
     }
 

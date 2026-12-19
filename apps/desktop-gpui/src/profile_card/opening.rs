@@ -335,7 +335,9 @@ impl Shell {
             now,
         );
         // Gone when its end passes, and the clock moves on each minute.
-        let ends = sentence.and_then(|s| s.clear_at).filter(|_| extras.sentence.is_some());
+        let ends = sentence
+            .and_then(|s| s.clear_at)
+            .filter(|_| extras.sentence.is_some());
         self.profile_card.sentence_ends.follow(ends, cx);
         let turns = extras.local_time.as_ref().map(|_| next_minute(now));
         self.profile_card.minute_turns.follow(turns, cx);

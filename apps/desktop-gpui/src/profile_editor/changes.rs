@@ -187,7 +187,14 @@ mod tests {
             extras.summary().as_deref(),
             Some("You changed your banner, status, colour and local time")
         );
-        assert!(Changed { colour: true, ..none }.any(), "a colour alone");
+        assert!(
+            Changed {
+                colour: true,
+                ..none
+            }
+            .any(),
+            "a colour alone"
+        );
     }
 
     fn sentence(text: &str, clear_at: Option<OffsetDateTime>) -> StatusTextDto {
@@ -254,9 +261,19 @@ mod tests {
     #[test]
     fn a_pick_is_a_change_only_when_it_differs() {
         use yapp_domain::ProfileColour;
-        assert_eq!(changed_to(None, Some(Some(ProfileColour::Teal))), Some(Some(ProfileColour::Teal)));
-        assert_eq!(changed_to(Some(ProfileColour::Teal), Some(Some(ProfileColour::Teal))), None);
-        assert_eq!(changed_to(Some(ProfileColour::Teal), Some(None)), Some(None), "back to none");
+        assert_eq!(
+            changed_to(None, Some(Some(ProfileColour::Teal))),
+            Some(Some(ProfileColour::Teal))
+        );
+        assert_eq!(
+            changed_to(Some(ProfileColour::Teal), Some(Some(ProfileColour::Teal))),
+            None
+        );
+        assert_eq!(
+            changed_to(Some(ProfileColour::Teal), Some(None)),
+            Some(None),
+            "back to none"
+        );
         assert_eq!(changed_to(false, None), None);
         assert_eq!(changed_to(false, Some(true)), Some(true));
     }

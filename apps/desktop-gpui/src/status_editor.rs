@@ -212,7 +212,13 @@ impl Render for StatusEditor {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Set a status"),
             )
-            .child(form::field("What you're up to", &self.input, &t, window, cx))
+            .child(form::field(
+                "What you're up to",
+                &self.input,
+                &t,
+                window,
+                cx,
+            ))
             .child(status_sentence::counter_label(
                 "status-editor-counter",
                 &typed,
@@ -261,8 +267,8 @@ impl Render for StatusEditor {
                         button::secondary_button("status-editor-cancel", "Cancel", &t)
                             .debug_selector(|| "status-editor-cancel".to_owned())
                             .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(StatusEditorEvent::Dismiss)),
-                        ),
+                                cx.listener(|_, _, _, cx| cx.emit(StatusEditorEvent::Dismiss)),
+                            ),
                     )
                     .child(
                         button::primary_button("status-editor-set", set_label, can_set, &t)
@@ -307,7 +313,9 @@ mod tests {
         let (view, cx) = cx.add_window_view(move |window, cx| {
             let mut editor = StatusEditor::new(handle, client, Theme::load(false), window, cx);
             if let Some(current) = current {
-                editor.input.update(cx, |i, cx| i.set_text(current.text.clone(), cx));
+                editor
+                    .input
+                    .update(cx, |i, cx| i.set_text(current.text.clone(), cx));
                 editor.current = Some(current);
             }
             editor
@@ -342,10 +350,9 @@ mod tests {
     }
 
     fn click(o: &mut Opened<'_>, selector: &'static str) {
-        let at = o
-            .cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} drawn"));
+        let at =
+            o.cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} drawn"));
         o.cx.simulate_click(at.center(), gpui::Modifiers::none());
         o.cx.run_until_parked();
     }

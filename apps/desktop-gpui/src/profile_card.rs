@@ -269,11 +269,12 @@ pub fn status_line(
     let handle = format!("@{username}");
     let word = status::label(status);
     let color = status::color(status, t);
+    let sentence = shown != word;
     div()
         .id(id)
         .role(Role::Label)
         .aria_label(SharedString::from(format!("{handle} · {shown}")))
-        .when(shown != word, |d| {
+        .when(sentence, |d| {
             d.tooltip(Tooltip::builder(format!("{word} · {shown}"), *t))
         })
         .flex()
@@ -282,17 +283,32 @@ pub fn status_line(
         .min_w_0()
         .text_size(px(t.size.small))
         .text_color(t.colors.muted)
-        .child(div().flex_none().max_w(px(140.0)).truncate().child(handle))
-        .child(div().flex_none().child("·"))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color)
-                .child(shown),
-        )
+        .map(|line| match sentence {
+            // A sentence gives way first; the username keeps a fair share.
+            true => line
+                .child(div().flex_none().max_w(px(140.0)).truncate().child(handle))
+                .child(div().flex_none().child("·"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .child(shown),
+                ),
+            // The short word always shows whole.
+            false => line
+                .child(div().min_w_0().truncate().child(handle))
+                .child(div().flex_none().child("·"))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .child(shown),
+                ),
+        })
 }
 
 /// What they're doing now ("In voice · lounge"), on a soft green.

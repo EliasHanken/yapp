@@ -219,7 +219,11 @@ async fn local_time_turned_off_on_another_device_stops_this_one_sending(pool: Pg
         "a refusal says it's off: the phone stops sending every minute"
     );
     assert_eq!(
-        alice.profile(alice.user_id()).await.unwrap().utc_offset_minutes,
+        alice
+            .profile(alice.user_id())
+            .await
+            .unwrap()
+            .utc_offset_minutes,
         None
     );
 }
@@ -237,7 +241,10 @@ async fn your_colour_is_known_on_this_device(pool: PgPool) {
         .unwrap();
     online(&phone).await;
     assert!(
-        eventually(T, || async { phone.my_colour() == Some(ProfileColour::Teal) }).await,
+        eventually(T, || async {
+            phone.my_colour() == Some(ProfileColour::Teal)
+        })
+        .await,
         "a new device learns it on connecting"
     );
 }

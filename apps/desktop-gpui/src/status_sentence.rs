@@ -43,9 +43,7 @@ impl StatusEnd {
         match self {
             StatusEnd::Never => None,
             StatusEnd::InAnHour => Some(now + time::Duration::hours(1)),
-            StatusEnd::EndOfToday => {
-                local_time::instant(end_of_today(local_time::wall_clock(now)))
-            }
+            StatusEnd::EndOfToday => local_time::instant(end_of_today(local_time::wall_clock(now))),
         }
     }
 }
@@ -74,7 +72,11 @@ pub fn counter_label(id: &'static str, text: &str, t: &Theme) -> Stateful<Div> {
         .role(Role::Label)
         .aria_label(SharedString::from(said.clone()))
         .text_size(px(t.size.caption))
-        .text_color(if over { t.colors.danger } else { t.colors.muted })
+        .text_color(if over {
+            t.colors.danger
+        } else {
+            t.colors.muted
+        })
         .child(said)
 }
 
@@ -120,15 +122,14 @@ pub fn shown(sentence: Option<&str>, status: Status) -> String {
 /// When a sentence that ends at `clear_at` goes, in words on this computer's clock:
 /// "Clears at 17:00" today, "Clears 20 Dec, 09:00" on another day.
 pub fn clears_line(clear_at: OffsetDateTime, now: OffsetDateTime) -> String {
-    let (at, today) = (local_time::wall_clock(clear_at), local_time::wall_clock(now));
+    let (at, today) = (
+        local_time::wall_clock(clear_at),
+        local_time::wall_clock(now),
+    );
     let clock = format!("{:02}:{:02}", at.hour(), at.minute());
     match at.date() == today.date() {
         true => format!("Clears at {clock}"),
-        false => format!(
-            "Clears {} {}, {clock}",
-            at.day(),
-            short_month(at.month())
-        ),
+        false => format!("Clears {} {}, {clock}", at.day(), short_month(at.month())),
     }
 }
 
@@ -241,7 +242,11 @@ mod tests {
     #[test]
     fn the_counter_counts_characters_up_to_80() {
         assert_eq!(counter(""), "0/80");
-        assert_eq!(counter(" On a train "), "10/80", "spaces around aren't counted");
+        assert_eq!(
+            counter(" On a train "),
+            "10/80",
+            "spaces around aren't counted"
+        );
         assert_eq!(counter(&"é".repeat(80)), "80/80", "characters, not bytes");
         assert!(!too_long(&"é".repeat(80)));
         assert!(too_long(&"a".repeat(81)));

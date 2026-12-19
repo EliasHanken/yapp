@@ -6,9 +6,9 @@
 
 use gpui::{
     Anchor, AnyElement, AppContext as _, Context, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement,
-    MouseDownEvent, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
+    IntoElement, MouseDownEvent, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
+    px,
 };
 use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
@@ -16,10 +16,10 @@ use yapp_protocol::profile::StatusTextDto;
 
 use crate::icons::Icon;
 use crate::popover;
-use crate::status_editor::{StatusEditor, StatusEditorEvent};
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::status;
+use crate::status_editor::{StatusEditor, StatusEditorEvent};
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::focus::reachable;
@@ -78,8 +78,10 @@ impl Shell {
         let face = self.render_status_ring(picture, shown, cx);
         // The sentence takes the word's place: the word is still said, and shown on
         // hover, so the status never rests on colour alone.
-        let word = (sentence.is_some() && caption != status::label(shown))
-            .then(|| status::label(shown));
+        let word = sentence
+            .as_ref()
+            .filter(|s| s.text == caption)
+            .map(|_| status::label(shown));
         let said = match word {
             Some(word) => format!("{}, {word}, {caption}. Your profile", me.display_name),
             None => format!("{}, {caption}. Your profile", me.display_name),
@@ -280,39 +282,33 @@ impl Shell {
             items,
             &self.theme,
         )
-            .build(
-                &self.status_menu_keys,
-                |this: &mut Self| &mut this.status_menu_keys,
-                |this, event, window, cx| match event {
-                    MenuEvent::Chose(StatusAction::Choose(p)) => {
-                        this.choose_presence(p, window, cx)
-                    }
-                    MenuEvent::Chose(StatusAction::SetSentence) => {
-                        this.open_status_editor(window, cx)
-                    }
-                    MenuEvent::Chose(StatusAction::ClearSentence) => {
-                        this.clear_sentence(window, cx)
-                    }
-                    MenuEvent::Chose(StatusAction::EditProfile) => {
-                        this.close_status_menu(window, cx);
-                        this.toggle_settings(window, cx)
-                    }
-                    MenuEvent::Dismissed => this.close_status_menu(window, cx),
-                },
-                &self.theme,
-                cx,
-            )
-            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
-                this.status_menu.pressed_outside(press.position);
-                // Give the keys back to the composer, unless the press put them
-                // somewhere else.
-                cx.defer_in(window, |this, window, cx| {
-                    if this.status_menu_keys.has_focus(window) {
-                        this.focus_composer(window, cx);
-                    }
-                });
-                cx.notify();
-            }))
+        .build(
+            &self.status_menu_keys,
+            |this: &mut Self| &mut this.status_menu_keys,
+            |this, event, window, cx| match event {
+                MenuEvent::Chose(StatusAction::Choose(p)) => this.choose_presence(p, window, cx),
+                MenuEvent::Chose(StatusAction::SetSentence) => this.open_status_editor(window, cx),
+                MenuEvent::Chose(StatusAction::ClearSentence) => this.clear_sentence(window, cx),
+                MenuEvent::Chose(StatusAction::EditProfile) => {
+                    this.close_status_menu(window, cx);
+                    this.toggle_settings(window, cx)
+                }
+                MenuEvent::Dismissed => this.close_status_menu(window, cx),
+            },
+            &self.theme,
+            cx,
+        )
+        .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
+            this.status_menu.pressed_outside(press.position);
+            // Give the keys back to the composer, unless the press put them
+            // somewhere else.
+            cx.defer_in(window, |this, window, cx| {
+                if this.status_menu_keys.has_focus(window) {
+                    this.focus_composer(window, cx);
+                }
+            });
+            cx.notify();
+        }))
     }
 
     /// Whether the status menu offers a status sentence: on a server with them.
@@ -644,7 +640,11 @@ mod tests {
             let online = ConnectionState::Online;
             let say = |mine, shown, sentence| caption(&online, false, mine, shown, sentence, &t);
             assert_eq!(
-                say(Presence::DoNotDisturb, Status::DoNotDisturb, Some("Focusing until 17:00")),
+                say(
+                    Presence::DoNotDisturb,
+                    Status::DoNotDisturb,
+                    Some("Focusing until 17:00")
+                ),
                 ("Focusing until 17:00".into(), c.danger)
             );
             assert_eq!(
