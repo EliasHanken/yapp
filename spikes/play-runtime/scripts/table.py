@@ -105,9 +105,12 @@ def summary(folders):
     def life(config):
         return lambda d: num((first(d["headless"], kind="life", config=config) or {}).get("step_ms_p50"), 2)
 
-    def sandbox(d):
-        rows = [r for r in d["headless"] if r["kind"] == "sandbox"]
-        return f'{sum(r["stopped"] for r in rows)} of {len(rows)}' if rows else "–"
+    def sandbox(well_behaved):
+        def cell(d):
+            rows = [r for r in d["headless"] if r["kind"] == "sandbox" and ("well-behaved" in r["test"]) == well_behaved]
+            # A game that failed to load was never tried, whatever the row says.
+            return f'{sum(r["stopped"] and r["stage"] != "load" for r in rows)} of {len(rows)}' if rows else "–"
+        return cell
 
     def epoch_stop(d):
         rows = [r["ms"] for r in d["headless"] if r["kind"] == "sandbox" and "epoch" in r["test"]]
@@ -132,6 +135,8 @@ def summary(folders):
                 p = first(g, kind="process") or {}
                 if not host or (mode != "alone" and game(p) != play):
                     continue
+                if what == "fps":
+                    return num(host["frames_per_second"])
                 if what == "interval":
                     return f'{num(host["interval_ms_p50"])} / {num(host["interval_ms_p95"])} / {num(host["interval_ms_p99"])}'
                 if what == "latency":
@@ -178,22 +183,28 @@ def summary(folders):
         ("All CPU work per frame, µs", popout("cpu_us_p50", 0)),
         ("GPU pass, ms", popout("gpu_pass_ms_p50", 2)),
         ("CPU, % of one core", popout("cpu")),
-        ("Memory, MB", popout("memory")),
-        ("The app stand-in's frame interval alone, ms p50 / p95 / p99", stand_in("alone", "interval")),
+        ("Memory, MB (footprint on macOS, else resident)", popout("memory")),
+        ("The app stand-in's frames a second, alone", stand_in("alone", "fps")),
+        ("… beside the pop-out", stand_in("popout", "fps")),
+        ("Its frame interval alone, ms p50 / p95 / p99", stand_in("alone", "interval")),
         ("… beside the pop-out", stand_in("popout", "interval")),
         ("**4. Embedded by frame copy**, 720p60 over shared memory", None),
-        ("The app stand-in's frame interval, ms p50 / p95 / p99", stand_in("shm", "interval")),
+        ("The app stand-in's frames a second", stand_in("shm", "fps")),
+        ("Its frame interval, ms p50 / p95 / p99", stand_in("shm", "interval")),
         ("Game: draw and read back + hand over, ms", stand_in("shm", "game-side")),
         ("App: copy out of shared memory, ms", stand_in("shm", "copy")),
         ("Produced to picked up, ms p50 / p95", stand_in("shm", "latency")),
         ("Game frames never shown", stand_in("shm", "missed")),
         ("App / game memory, MB", lambda d: f'{stand_in("shm", "app-memory")(d)} / {stand_in("shm", "game-memory")(d)}'),
         ("**Embedded by draw list**, painted by the app (not in the plan)", None),
-        ("The app stand-in's frame interval, ms p50 / p95 / p99", stand_in("drawlist, quads", "interval")),
+        ("The app stand-in's frames a second", stand_in("drawlist, quads", "fps")),
+        ("Its frame interval, ms p50 / p95 / p99", stand_in("drawlist, quads", "interval")),
         ("Produced to picked up, ms p50 / p95", stand_in("drawlist, quads", "latency")),
+        ("Game frames never shown", stand_in("drawlist, quads", "missed")),
         ("App / game memory, MB", lambda d: f'{stand_in("drawlist, quads", "app-memory")(d)} / {stand_in("drawlist, quads", "game-memory")(d)}'),
         ("**6. Sandbox**", None),
-        ("Misbehaving games stopped", sandbox),
+        ("Misbehaving games stopped", sandbox(False)),
+        ("A well-behaved game ran afterwards", sandbox(True)),
         ("An endless loop stopped after, ms (16 ms budget)", epoch_stop),
     ]
     table(["", *[os.path.basename(f.rstrip("/")) for f in folders]],
@@ -268,9 +279,10 @@ def main():
         table(["Engine", "Start to first frame shown, p50 (ms)", "p95", "first run"],
               [[r["engine"], num(r["total_ms_p50"]), num(r["total_ms_p95"]), num(r["first_total_ms"])]
                for r in windowed if r["kind"] == "launch"])
-        starts = [r for r in windowed if r["kind"] == "window-start"]
+        starts = [r for g in groups if not any(x["kind"] == "app-stand-in" for x in g)
+                  for r in g if r["kind"] == "window-start"]
         if starts:
-            s = starts[-1]
+            s = starts[0]
             print(f'Stages of one start ({s["config"]}, {s["adapter"]}): game ready at {num(s["game_ready_ms"])} ms, '
                   f'window at {num(s["window_ms"])} ms, GPU at {num(s["gpu_ms"])} ms.\n')
 

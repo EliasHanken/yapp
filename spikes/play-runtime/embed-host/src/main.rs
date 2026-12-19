@@ -19,6 +19,7 @@
 //! window at all: it sends what to draw, and this window paints it.
 
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -132,21 +133,23 @@ impl Source {
                     }
                     // SAFETY: the file is this spike's own, written only by the game this
                     // process started. A frame being written while we copy is detected by
-                    // its sequence number below and skipped. (Slice 7 would use atomics
-                    // and a ring of frames, not this.)
+                    // its sequence number below and skipped.
                     *map = Some(unsafe { memmap2::Mmap::map(&file) }.ok()?);
                 }
                 let bytes = map.as_ref()?;
-                let word =
-                    |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
-                let sequence = word(0);
+                // The writer's sequence lock (`host/src/window.rs`): the same number, and
+                // an even one, before and after the copy means the copy is whole.
+                // SAFETY: the mapping starts on a page boundary and is longer than eight
+                // bytes; the writer stores this word atomically.
+                let lock = unsafe { &*bytes.as_ptr().cast::<AtomicU64>() };
+                let sequence = lock.load(Ordering::Acquire);
                 if sequence == *seen || sequence % 2 == 1 {
                     return None;
                 }
                 let begun = Instant::now();
-                let produced_ns = word(8);
+                let produced_ns = u64::from_le_bytes(bytes[8..16].try_into().expect("8 bytes"));
                 let pixels = bytes[HEADER..HEADER + FRAME_BYTES].to_vec();
-                if word(0) != sequence {
+                if lock.load(Ordering::Acquire) != sequence {
                     return None;
                 }
                 *seen = sequence;
@@ -239,6 +242,10 @@ impl Host {
             }
             let _ = child.kill();
             let _ = child.wait();
+        }
+        if let Source::Shared { path, map, .. } = &mut self.source {
+            *map = None;
+            let _ = std::fs::remove_file(&*path);
         }
         let pipe_read = self
             .pipe_read_ms

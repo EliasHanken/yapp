@@ -12,6 +12,7 @@
 
 use std::io::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
@@ -703,8 +704,8 @@ fn offscreen() -> Result<(), String> {
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
-                .create(true)
-                .truncate(false)
+                // Never a file that was already there: it is ours alone.
+                .create_new(true)
                 .open(&path)
                 .map_err(text)?;
             file.set_len((HEADER + FRAME_BYTES) as u64).map_err(text)?;
@@ -793,13 +794,18 @@ fn offscreen() -> Result<(), String> {
         sequence += 2;
         match &mut transport {
             Transport::Shared(shared) => {
-                // Odd while the pixels change, so a reader knows to look again.
-                shared[0..8].copy_from_slice(&(sequence - 1).to_le_bytes());
+                // A sequence lock: odd while the pixels change, so a reader knows to look
+                // again, and each store ordered against the bytes around it.
+                let lock = shared.as_ptr().cast::<AtomicU64>();
+                // SAFETY: the mapping starts on a page boundary and is longer than eight
+                // bytes; the reader in another process uses the same word atomically.
+                unsafe { (*lock).store(sequence - 1, Ordering::Release) };
                 shared[8..16].copy_from_slice(&produced_ns.to_le_bytes());
                 shared[16..20].copy_from_slice(&WIDTH.to_le_bytes());
                 shared[20..24].copy_from_slice(&HEIGHT.to_le_bytes());
                 shared[HEADER..HEADER + FRAME_BYTES].copy_from_slice(&pixels);
-                shared[0..8].copy_from_slice(&sequence.to_le_bytes());
+                // SAFETY: as above.
+                unsafe { (*lock).store(sequence, Ordering::Release) };
             }
             Transport::Pipe(out) => {
                 let mut header = [0u8; HEADER];

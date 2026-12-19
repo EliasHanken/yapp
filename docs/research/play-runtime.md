@@ -24,7 +24,7 @@ Five things did not go to plan. Section 4 gives the numbers behind each.
 
 1. **"Pulley only" is not a small build.** Cranelift produces Pulley's bytecode, so a
    build that can load a stranger's game carries the whole compiler. It is then as big
-   as the native build and about 20 times slower. Pulley has no place on the desktop.
+   as the native build and 18 to 27 times slower. Pulley has no place on the desktop.
 2. **Size is not the risk.** `yapp-play` with Wasmtime is 9 to 13.5 MB stripped, not
    tens of MB. Downloading it on first use is still right, because the app is over its
    own size budget today.
@@ -35,9 +35,11 @@ Five things did not go to plan. Section 4 gives the numbers behind each.
    machine for being slow. The stop budget should be several frames.
 5. **The game doesn't need a GPU or a window of its own.** The spike tried a third way
    to draw that the plan didn't list: the game sends its draw list and the app paints
-   it. That costs the app nothing measurable at 2,000 sprites, and the game process
-   shrinks from about 200 MB of memory to under 5 MB. I propose it replaces the pop-out
-   as the first way to draw (section 5, fork 7).
+   it. On the Mac that cost the app nothing measurable at 2,000 sprites, and the game
+   process shrank from 210 MB of memory to 4 MB. On the Windows runner, with no GPU, it
+   cost the app about a quarter of its frames, a little more than the other two ways
+   did. I propose it replaces the pop-out as the first way to draw (section 5, fork 7),
+   with that risk named.
 
 What the spike could not tell: how fast Windows and Linux draw. The runners have no GPU,
 so their drawing numbers show only that each path works there.
@@ -78,22 +80,28 @@ there.
 | All CPU work per frame, µs | 292 | 598 | 4094 |
 | GPU pass, ms | 0.63 | 84.50 | 4.01 |
 | CPU, % of one core | – | 186.1 | 279.5 |
-| Memory, MB | 210.0 | 53.0 | 128.4 |
-| The app stand-in's frame interval alone, ms p50 / p95 / p99 | 16.7 / 24.4 / 33.3 | 15.8 / 30.9 / 31.7 | – |
+| Memory, MB (footprint on macOS, else resident) | 210.0 | 53.0 | 128.4 |
+| The app stand-in's frames a second, alone | 58.5 | 59.9 | – |
+| … beside the pop-out | 59.9 | 53.0 | – |
+| Its frame interval alone, ms p50 / p95 / p99 | 16.7 / 24.4 / 33.3 | 15.8 / 30.9 / 31.7 | – |
 | … beside the pop-out | 16.7 / 16.9 / 24.7 | 16.2 / 32.1 / 33.3 | – |
 | **4. Embedded by frame copy**, 720p60 over shared memory |  |  |  |
-| The app stand-in's frame interval, ms p50 / p95 / p99 | 16.7 / 24.7 / 25.7 | 16.1 / 31.8 / 32.4 | – |
+| The app stand-in's frames a second | 59.7 | 53.3 | – |
+| Its frame interval, ms p50 / p95 / p99 | 16.7 / 24.7 / 25.7 | 16.1 / 31.8 / 32.4 | – |
 | Game: draw and read back + hand over, ms | 1.27 + 0.08 | 95.65 + 0.20 | – |
 | App: copy out of shared memory, ms | 0.11 | 0.19 | – |
 | Produced to picked up, ms p50 / p95 | 10.1 / 13.5 | 108.4 / 128.0 | – |
 | Game frames never shown | 27 of 601 | 0 of 102 | – |
 | App / game memory, MB | 144.0 / 194.0 | 69.7 / 45.4 | – / – |
 | **Embedded by draw list**, painted by the app (not in the plan) |  |  |  |
-| The app stand-in's frame interval, ms p50 / p95 / p99 | 16.7 / 19.9 / 25.2 | 16.4 / 32.0 / 32.4 | – |
+| The app stand-in's frames a second | 59.8 | 45.5 | – |
+| Its frame interval, ms p50 / p95 / p99 | 16.7 / 19.9 / 25.2 | 16.4 / 32.0 / 32.4 | – |
 | Produced to picked up, ms p50 / p95 | 14.4 / 16.3 | 8.5 / 15.9 | – |
+| Game frames never shown | 30 of 601 | 162 of 603 | – |
 | App / game memory, MB | 177.0 / 4.4 | 56.8 / 13.1 | – / – |
 | **6. Sandbox** |  |  |  |
-| Misbehaving games stopped | 26 of 26 | 26 of 26 | 26 of 26 |
+| Misbehaving games stopped | 22 of 22 | 22 of 22 | 22 of 22 |
+| A well-behaved game ran afterwards | 4 of 4 | 4 of 4 | 4 of 4 |
 | An endless loop stopped after, ms (16 ms budget) | 24.1 | 23.9 | 16.9 |
 <!-- summary:end -->
 
@@ -103,6 +111,10 @@ How to read it:
 - **The Mac's on-screen rows were taken while a game was running on the same GPU.** The
   frame-interval tails (p95, p99) include that, and a sampling tool that paused each
   process for about 0.1 s every half second. The medians are sound.
+- **The sampler weighs on the runners too.** On Windows it starts a PowerShell every
+  half second, on four cores already busy drawing in software.
+- **Memory is the physical footprint on macOS and resident memory elsewhere.** Compare
+  it within a column, not across.
 - **Windows binaries can't be stripped further:** the linker keeps symbols in a separate
   file, and the C runtime is linked in statically, as in the app.
 
@@ -173,37 +185,46 @@ How to read it:
 
 - **Without a window, start is 1 to 9 ms** on every engine and system.
 - **With its own window, start is dominated by the GPU.** On the Mac: 363 ms at the
-  median, 475 ms at p95, and 1.3 s for the first launch. The game was ready after 38 ms;
-  the rest was the window and Metal. That meets the plan's 500 ms warm target with
-  little room. The runners, drawing in software, took 84 to 105 ms warm and 0.5 to
+  median of ten warm starts, 475 ms at worst, and 1.3 s for the first launch. In one
+  start the game was ready after 3.5 ms, the window after 67 ms and Metal after 201 ms.
+  That meets the plan's 500 ms warm target with little room. The runners, drawing in software, took 84 to 105 ms warm and 0.5 to
   1.5 s the first time.
 - **Compiling is the cost that grows with the game.** A 1 MiB game takes Cranelift 0.3 s
   on one core of the Mac and 0.7 s on a runner's. On all cores it takes 34 ms on the
   Mac's fifteen and about 0.27 s on a runner's four, for 0.1 MB more binary. wasmi
   translates the same game in 10 to 16 ms.
-- **NaN canonicalisation** (for sims) adds about half again to compile time and 15 % to
-  a float-heavy frame.
+- **NaN canonicalisation** (for sims) adds about half again to compile time. On a
+  float-heavy frame it added 3 to 16 %, with one Windows reading of 55 % that the same
+  code in the other build didn't repeat.
 
 ### Speed
 
-- **Any engine runs a simple game.** 2,000 moving sprites cost the game 12 µs a frame
-  natively, 50 µs in wasmi and 265 µs in Pulley, against a 16,700 µs frame.
+- **Any engine runs a simple game.** On the Mac, 2,000 moving sprites cost the game
+  12 µs a frame natively, 50 µs in wasmi and 265 µs in Pulley, against a 16,700 µs
+  frame. Native code was 2.7 to 4.1 times faster than wasmi across the three machines.
 - **Only native code runs a heavy one.** With limits on, the Life step takes 1.3 to
-  1.5 ms natively, 6 to 13 ms in wasmi and 30 to 39 ms in Pulley.
-- **Pulley is 4 to 5 times slower than wasmi here.** Its opt-in faster loop
-  (`pulley_assume_llvm_makes_tail_calls`) narrowed that to about 3 times.
-- **What limits cost on native code:** nothing measurable on the sprite game. On the
-  tight Life loop, epoch interruption costs 2.4 times and fuel 3.6 times (0.54 ms to
-  1.32 and 1.97 ms). In wasmi, fuel costs 8 %.
-- **One list is cheaper than a call per sprite,** by 3.3 times natively (12 against
-  39 µs for 2,000). Even 20,000 separate calls cost 0.4 ms, so an immediate-mode SDK is
-  affordable; it should still hand the host one list a frame.
+  1.5 ms natively, 6 to 13 ms in wasmi (4.7 to 8.8 times slower) and 30 to 39 ms in
+  Pulley.
+- **Pulley is slower than wasmi everywhere:** 5 to 7 times on the sprite game and 2.4
+  to 4.8 times on Life. Its opt-in faster loop (`pulley_assume_llvm_makes_tail_calls`),
+  tried on the Mac only, made the sprite game about a fifth faster and Life no faster.
+- **What limits cost on native code:**
+  - Drawing as one list: nothing measurable.
+  - The tight Life loop on the Mac: epoch interruption 2.4 times and fuel 3.6 times
+    (0.54 ms to 1.32 and 1.97 ms). On the x86-64 runners: 1.4 and 1.6 times.
+  - A call per sprite: nothing on the runners. On the Mac one build read 71 µs against
+    39 µs with the epoch limit and the other build 48 against 38, so that row is noisy.
+  - In wasmi, fuel costs 1 to 25 % on Life.
+- **One list is cheaper than a call per sprite,** by 3 to 4 times natively (12 against
+  39 µs for 2,000 on the Mac). Even 20,000 separate calls cost 0.4 to 0.9 ms, so an
+  immediate-mode SDK is affordable; it should still hand the host one list a frame.
 
 ### Sandbox
 
-- **Every misbehaving game was stopped** on every engine and system: an endless loop,
-  endless allocation, 1 GiB of starting memory, endless recursion, and an import the
-  host doesn't offer. A well-behaved game ran afterwards each time.
+- **Every misbehaving game was stopped** on every engine and system, 22 runs on each
+  machine: an endless loop (by deadline and by fuel), endless allocation, 1 GiB of
+  starting memory, endless recursion, and an import the host doesn't offer. A
+  well-behaved game ran afterwards each time.
 - **Refused at load, before any code ran:** the unknown import and the oversized
   memory.
 - **Stopped in under 2 ms:** allocation and recursion.
@@ -232,7 +253,8 @@ release build; it is one Apple documents for JIT compilers.
 
 ### Drawing: three ways
 
-All at 2,000 sprites on the Mac, where the display paced everything at 60 fps.
+All at 2,000 sprites on the Mac, where the display paced everything at 60 fps. Memory is
+the macOS physical footprint.
 
 | | Pop-out: own window | Embedded: frames copied | Embedded: draw list |
 |---|---|---|---|
@@ -249,20 +271,26 @@ All at 2,000 sprites on the Mac, where the display paced everything at 60 fps.
 
 - **The frame copy is within the plan's budget** on this Mac: about 1.5 ms a frame
   against 4 ms, and within one frame of delay.
-- **The draw list held 60 fps up to 20,000 quads** on the Mac. On the Windows runner,
-  drawn in software, 2,000 quads were fine and 20,000 fell to 13 fps. A cap on the list
-  is what protects the app.
-- **With no GPU, a renderer of the game's own collapses and the draw list doesn't.** On
-  the Windows runner the game took 96 ms to draw and read back a frame, so the embedded
-  picture ran at 10 fps. The same game sent as a draw list reached the app within one
-  frame. One software renderer was doing the work instead of two.
+- **The draw list held 60 fps up to 20,000 quads** on the Mac.
+- **On the Windows runner, drawn in software, every way cost the app frames.** The
+  stand-in ran at 60 fps alone, 53 beside the pop-out, 53 with copied frames and 46
+  painting 2,000 quads itself (52 in the run with wasmi). At 20,000 quads it fell to
+  13 fps. The first CI run read 57 alone and 47, 49 and 46, so the three ways were
+  level there. On a machine with no GPU the draw list is at best level with the others
+  and at worst twice as dear for the app, and a cap on the list is what protects it.
+- **With no GPU, the game's own renderer suffers more than the app does.** On that
+  runner the game took 96 ms to draw and read back a frame, so the embedded picture ran
+  at 10 fps. Sent as a draw list, the game's frames reached the app within one frame,
+  and the app showed about three in four of them.
+- **Game process memory on the Windows runner:** 53 MB with its own renderer, 13 MB
+  without (4 MB with wasmi). The 200 MB saving is a macOS figure.
 - **Linux has no embedded numbers.** On the runner's virtual screen (Xvfb) GPUI drew the
   stand-in's first frame and was never asked for another, in both runs. The pop-out, in
   winit, ran. Whether that is Xvfb alone is *to verify* on a real Linux desktop.
 - **The frames "never shown"** in both embedded ways are two 60 Hz clocks out of step:
   the app sometimes sees two game frames in one of its own.
-- **A GPU process of its own costs about 200 MB** on macOS before the game allocates
-  anything.
+- **A GPU process of its own costs about 200 MB of footprint on macOS** before the game
+  allocates anything.
 - **GPUI doesn't draw a covered window.** A docked game pauses its drawing when the app
   is hidden, which is what we want. The game's logic keeps running in its own process.
 
@@ -272,7 +300,7 @@ All at 2,000 sprites on the Mac, where the display paced everything at 60 fps.
 
 - **Chosen:** Wasmtime with Cranelift on both sides, as the ADR says.
 - **Why:**
-  - With limits on it is 4 to 5 times faster than wasmi and about 20 times faster than
+  - With limits on it is 3 to 9 times faster than wasmi and about 20 times faster than
     Pulley.
   - It is 9 to 13.5 MB, not tens.
   - It has the component model, so one WIT package serves the client and the sim.
@@ -301,7 +329,7 @@ All at 2,000 sprites on the Mac, where the display paced everything at 60 fps.
   - **For it:** 1.6 MB, no entitlement, loads a 1 MiB game in 10 ms. Its README lists
     two outside audits of earlier versions (0.31, and 0.36 to 0.38).
   - **Against it:** no component model, so we would write our own ABI and bindings. Fuel
-    is its only limit. Heavy games run about 5 times slower.
+    is its only limit. Heavy games run 5 to 9 times slower.
 - **Pulley is dropped.** The ADR's "middle option" is the worst of both.
 - **Revisit when:** Wasmtime maps code with `MAP_JIT` (then `allow-jit` is enough), a
   mobile client is planned (iOS forbids generated code), or a real game's compile time is
@@ -339,8 +367,8 @@ All at 2,000 sprites on the Mac, where the display paced everything at 60 fps.
 - **Why:**
   - The game is docked from the first slice, which the ADR's own self-critique wanted
     sooner than slice 7.
-  - `yapp-play` needs neither winit nor wgpu: 4 to 8 MB smaller, about 200 MB less
-    memory, and a start of 5 ms instead of 363.
+  - `yapp-play` needs neither winit nor wgpu: 4 to 8 MB smaller, a start of 5 ms
+    instead of 363 on the Mac, and 40 MB (Windows runner) to 200 MB (Mac) less memory.
   - Text comes from the app's fonts for free. A renderer of our own would need a text
     stack.
   - Slice 1 loses its renderer and slice 7 mostly disappears.
@@ -356,8 +384,11 @@ All at 2,000 sprites on the Mac, where the display paced everything at 60 fps.
   copy. The spike measured that path within budget on the Mac, so it stays open. The WIT
   draw world is written so either painter can serve it.
 - **Self-critique:**
-  - This is measured on one fast Mac with a real GPU, and in software elsewhere. A slow
-    Windows laptop may show the app's frame suffering sooner than here.
+  - This is measured on one fast Mac with a real GPU, and in software elsewhere. The
+    one machine with no GPU is where it did worst for the app: in one of two runs a
+    quarter of the app's frames at 2,000 quads, against a tenth for the other two ways.
+    A slow Windows laptop may show the same. The real-Windows run in section 7 is there
+    to find out before slice 1 builds its stage element, which comes last in the slice.
   - It moves the "GPU quota" of AGENT.md §15.2 from a process boundary to a cap on a
     list. A list that passes the cap but is still slow to paint is the case to test
     adversarially.

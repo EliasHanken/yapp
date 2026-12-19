@@ -280,7 +280,7 @@ fn misbehave(test: &'static str, name: &str, options: &Options) -> Stop {
         .and_then(|bytes| Module::new(&engine, bytes).map_err(|e| e.to_string()))
     {
         Ok(module) => module,
-        Err(e) => return stop(true, "load", start, e),
+        Err(e) => return stop(false, "load", start, e),
     };
     // The clock starts here: translating is not part of how long a stop takes.
     let start = Instant::now();

@@ -129,9 +129,15 @@ fn engine(options: &Options) -> Result<Engine, String> {
 }
 
 /// Where `precompile` writes and a compiler-less build reads.
-fn precompiled(name: &str) -> std::path::PathBuf {
-    let dir = std::env::var("YAPP_PLAY_PRECOMPILED").unwrap_or_else(|_| "precompiled".into());
-    std::path::Path::new(&dir).join(format!("{name}.cwasm"))
+///
+/// The folder has to be named, and absolutely: what is read from it is trusted like
+/// native code, so it must not depend on where the process happens to be started.
+fn precompiled(name: &str) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::var_os("YAPP_PLAY_PRECOMPILED")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .ok_or("set YAPP_PLAY_PRECOMPILED to an absolute folder")?;
+    Ok(dir.join(format!("{name}.cwasm")))
 }
 
 /// The game `name`, read from disk and compiled.
@@ -145,7 +151,7 @@ fn component(engine: &Engine, name: &str) -> Result<Component, String> {
     // SAFETY: the file is what this spike's own `precompile` wrote a moment ago. Wasmtime
     // does not check a precompiled file: whoever wrote it is trusted like native code,
     // which is why this is no way to load a stranger's game.
-    unsafe { Component::deserialize_file(engine, precompiled(name)) }.map_err(text)
+    unsafe { Component::deserialize_file(engine, precompiled(name)?) }.map_err(text)
 }
 
 /// Compile every test game for the Pulley interpreter, for a build without a compiler.
@@ -166,7 +172,7 @@ pub fn precompile() -> Result<(), String> {
         "big",
     ] {
         let bytes = play_spike_guests::load(name, "component")?;
-        let path = precompiled(name);
+        let path = precompiled(name)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(text)?;
         }
@@ -434,7 +440,7 @@ fn misbehave(test: &'static str, name: &str, options: &Options) -> Stop {
     let _ticker = (options.metering == Metering::Epoch).then(|| Ticker::start(&engine));
     let component = match component(&engine, name) {
         Ok(component) => component,
-        Err(e) => return stop(true, "load", start, first_line(&e)),
+        Err(e) => return stop(false, "load", start, first_line(&e)),
     };
     // The clock starts here: compiling is not part of how long a stop takes.
     let start = Instant::now();
