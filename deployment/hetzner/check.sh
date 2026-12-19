@@ -175,7 +175,7 @@ glob_opts = re.search(r"\A\{\n(.*?)\n\}$", caddy.lstrip("\n"), re.S | re.M).grou
 # path log_skip can't reach: it drops a webhook URL's token as well as query strings.
 DEFAULT_URI = r"^(/v1/hooks/[^/?]+/)[^?]*|[?].*"
 assert re.search(r"log default \{\s*format filter \{\s*request>uri regexp " + re.escape(DEFAULT_URI) + r" \$1…\s*\}", glob_opts), \
-    "Caddy's default logger (errors) must drop query strings and webhook tokens (T54, T71)"
+    "Caddy's default logger (errors) must drop query strings and webhook tokens (T54, T72)"
 snippet = re.search(r"^\(access_log\) \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
 assert re.search(r"format filter \{\s*request>uri regexp \[\?\]\.\* \?\s*\}", snippet), \
     "no query string may reach a log: LiveKit's access_token, search terms (T54)"
@@ -185,7 +185,7 @@ for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN"):
         f"{site} logs only through the filtered snippet"
 
 assert "log_skip /i/*" in caddy and "max_size" in caddy
-assert "log_skip /v1/hooks/*" in caddy, "webhook URLs carry their token (T71)"
+assert "log_skip /v1/hooks/*" in caddy, "webhook URLs carry their token (T72)"
 assert "reverse_proxy 127.0.0.1:7171" in caddy and "reverse_proxy 127.0.0.1:7880" in caddy
 print("  Caddyfile: ok")
 PY
