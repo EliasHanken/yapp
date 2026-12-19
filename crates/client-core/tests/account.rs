@@ -36,7 +36,7 @@ async fn a_credential_store_session_is_saved_restored_and_removed_without_a_file
     let env = Env::new(pool).await;
     let store: Arc<keyring_core::CredentialStore> = keyring_core::mock::Store::new().unwrap();
 
-    let alice = ClientHandle::login(keychain_config(&env, &store), "alice", PW)
+    let alice = ClientHandle::login(keychain_config(&env, &store), "alice", PW, None)
         .await
         .unwrap();
     alice.shutdown().await;
@@ -102,7 +102,9 @@ async fn logged_in(env: &Env, dir: &str, client_name: &str) -> ClientHandle {
         client_name: client_name.into(),
         ..env.config(env.origin(), dir)
     };
-    ClientHandle::login(config, "alice", PW).await.unwrap()
+    ClientHandle::login(config, "alice", PW, None)
+        .await
+        .unwrap()
 }
 
 async fn signed_out(c: &ClientHandle) -> bool {
@@ -170,7 +172,7 @@ async fn asking_for_deletion_signs_this_device_out(pool: PgPool) {
     use yapp_client_core::ClientError;
     let env = Env::new(pool).await;
     let bob = env.client("bob").await;
-    let phone = ClientHandle::login(env.config(env.origin(), "bob-phone"), "bob", PW)
+    let phone = ClientHandle::login(env.config(env.origin(), "bob-phone"), "bob", PW, None)
         .await
         .unwrap();
 
@@ -196,7 +198,7 @@ async fn asking_for_deletion_signs_this_device_out(pool: PgPool) {
     );
 
     // Signing in again cancels it, and the app is told once.
-    let back = ClientHandle::login(env.config(env.origin(), "bob"), "bob", PW)
+    let back = ClientHandle::login(env.config(env.origin(), "bob"), "bob", PW, None)
         .await
         .unwrap();
     assert!(back.take_deletion_cancelled());

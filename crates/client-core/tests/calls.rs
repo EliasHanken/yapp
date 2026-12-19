@@ -421,7 +421,7 @@ async fn device_via(
         call_engine: Some(engine.clone()),
         ..env.config(origin, device)
     };
-    let c = ClientHandle::login(config, user, PW).await.unwrap();
+    let c = ClientHandle::login(config, user, PW, None).await.unwrap();
     let up = || async { c.connection() == ConnectionState::Online };
     assert!(eventually(T, up).await);
     c

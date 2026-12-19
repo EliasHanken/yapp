@@ -74,7 +74,7 @@ fn config(origin: Url, dir: &tempfile::TempDir, extra_root: Option<Vec<u8>>) -> 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn signs_in_and_stays_live_over_tls(pool: PgPool) {
     let (origin, ca, _srv, dir) = tls_server(pool).await;
-    let alice = ClientHandle::login(config(origin, &dir, Some(ca)), "alice", PW)
+    let alice = ClientHandle::login(config(origin, &dir, Some(ca)), "alice", PW, None)
         .await
         .unwrap();
     let online = || async { alice.connection() == ConnectionState::Online };
@@ -86,7 +86,7 @@ async fn signs_in_and_stays_live_over_tls(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn an_untrusted_certificate_is_refused(pool: PgPool) {
     let (origin, _ca, _srv, dir) = tls_server(pool).await;
-    let err = ClientHandle::login(config(origin, &dir, None), "alice", PW)
+    let err = ClientHandle::login(config(origin, &dir, None), "alice", PW, None)
         .await
         .err()
         .expect("refused");
@@ -102,10 +102,15 @@ async fn plain_http_only_to_this_computer() {
         "http://chat.example",
         "ftp://localhost",
     ] {
-        let err = ClientHandle::login(config(Url::parse(origin).unwrap(), &dir, None), "a", "b")
-            .await
-            .err()
-            .unwrap();
+        let err = ClientHandle::login(
+            config(Url::parse(origin).unwrap(), &dir, None),
+            "a",
+            "b",
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
         assert!(
             matches!(err, ClientError::UnsupportedOrigin(_)),
             "{origin}: {err}"
