@@ -182,6 +182,7 @@ for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN"):
         f"{site} logs only through the filtered snippet"
 
 assert "log_skip /i/*" in caddy and "max_size" in caddy
+assert "log_skip /v1/hooks/*" in caddy, "webhook URLs carry their token (T71)"
 assert "reverse_proxy 127.0.0.1:7171" in caddy and "reverse_proxy 127.0.0.1:7880" in caddy
 print("  Caddyfile: ok")
 PY

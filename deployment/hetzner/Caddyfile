@@ -57,6 +57,8 @@
 	import access_log yapp
 	# Invite pages carry their code in the path (beta slice 4): never log them (T52).
 	log_skip /i/*
+	# Incoming webhooks carry their token in the path: never log them (T71).
+	log_skip /v1/hooks/*
 	# The server takes files up to 25 MiB (Config::max_attachment_bytes); a little more
 	# here, so the server itself answers "too large" with its own message.
 	request_body {

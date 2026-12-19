@@ -44,6 +44,8 @@ pub enum Power {
     Lockdown,
     /// The workspace's word filter (beta slice 5b).
     ManageWordFilter,
+    /// Make, renew and delete incoming webhooks (docs/plans/2026-12-19-webhooks.md).
+    ManageWebhooks,
 }
 
 impl Power {
@@ -135,6 +137,7 @@ mod tests {
             ManageApps,
             ManageEmoji,
             ManageWordFilter,
+            ManageWebhooks,
         ] {
             assert!(!Role::Moderator.may(power), "{power:?}");
         }
@@ -155,6 +158,7 @@ mod tests {
             Power::ReadAudit,
             Power::BanMember,
             Power::LiftBan,
+            Power::ManageWebhooks,
         ] {
             assert!(!Role::Member.may(power) && !Role::Unknown.may(power));
             assert!(Role::Admin.may(power));

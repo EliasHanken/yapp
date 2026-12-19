@@ -44,34 +44,46 @@ impl Key {
 
     /// Seal `secret` for `user`'s row, under a new random nonce.
     pub fn seal(&self, user: UserId, secret: &[u8]) -> anyhow::Result<Sealed> {
-        let mut nonce = [0u8; NONCE_BYTES];
-        getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("os rng failed: {e}"))?;
-        let aad = user.as_uuid();
-        let payload = Payload {
-            msg: secret,
-            aad: aad.as_bytes(),
-        };
-        let ciphertext = self
-            .cipher()
-            .encrypt(&XNonce::from(nonce), payload)
-            .map_err(|_| anyhow::anyhow!("sealing a two-step secret failed"))?;
-        Ok(Sealed { ciphertext, nonce })
+        self.seal_for(user.as_uuid().as_bytes(), secret)
     }
 
     /// Open `user`'s sealed secret. Fails if it was sealed for someone else, changed, or
     /// sealed under another key.
     pub fn open(&self, user: UserId, sealed: &Sealed) -> anyhow::Result<Vec<u8>> {
-        let aad = user.as_uuid();
+        self.open_for(user.as_uuid().as_bytes(), sealed)
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "user {user}'s two-step secret doesn't open: is the two-factor key file \
+                 the one it was sealed with?"
+                )
+            })
+    }
+
+    /// Seal another kind of secret, bound to `aad`: what it belongs to, with a prefix
+    /// of its own (`webhook:<id>`), so it never opens as a two-step secret or anything
+    /// else's.
+    pub fn seal_for(&self, aad: &[u8], secret: &[u8]) -> anyhow::Result<Sealed> {
+        let mut nonce = [0u8; NONCE_BYTES];
+        getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("os rng failed: {e}"))?;
+        let payload = Payload { msg: secret, aad };
+        let ciphertext = self
+            .cipher()
+            .encrypt(&XNonce::from(nonce), payload)
+            .map_err(|_| anyhow::anyhow!("sealing a secret failed"))?;
+        Ok(Sealed { ciphertext, nonce })
+    }
+
+    /// Open what [`Self::seal_for`] sealed for `aad`.
+    pub fn open_for(&self, aad: &[u8], sealed: &Sealed) -> anyhow::Result<Vec<u8>> {
         let payload = Payload {
             msg: &sealed.ciphertext,
-            aad: aad.as_bytes(),
+            aad,
         };
         self.cipher()
             .decrypt(&XNonce::from(sealed.nonce), payload)
             .map_err(|_| {
                 anyhow::anyhow!(
-                    "user {user}'s two-step secret doesn't open: is the two-factor key file \
-                     the one it was sealed with?"
+                    "a sealed secret doesn't open: is the key file the one it was sealed with?"
                 )
             })
     }
@@ -174,6 +186,18 @@ mod tests {
         let mut changed = sealed.clone();
         changed.ciphertext[0] ^= 1;
         assert!(key.open(dana, &changed).is_err(), "changed");
+    }
+
+    #[test]
+    fn a_secret_sealed_for_something_else_opens_only_for_it() {
+        let key = Key::random().unwrap();
+        let hook = uuid::Uuid::now_v7();
+        let aad = [b"webhook:".as_slice(), hook.as_bytes()].concat();
+        let sealed = key.seal_for(&aad, b"github secret").unwrap();
+        assert_eq!(key.open_for(&aad, &sealed).unwrap(), b"github secret");
+        assert!(key.open_for(b"webhook:other", &sealed).is_err());
+        // Never as a two-step secret, even for an account with the same id.
+        assert!(key.open(UserId::from_uuid(hook), &sealed).is_err());
     }
 
     #[test]

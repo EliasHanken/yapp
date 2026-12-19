@@ -133,6 +133,13 @@ pub struct Config {
     /// Seals two-step sign-in secrets (`--two-factor-key-file`). `serve` reads it from its
     /// file; the default, for tests, is random for each process.
     pub two_factor_key: crate::two_factor::Key,
+    /// Posts through one incoming webhook, and through all of a workspace's together
+    /// (docs/plans/2026-12-19-webhooks.md).
+    pub webhook_posts: (usize, Duration),
+    pub webhook_posts_per_workspace: (usize, Duration),
+    /// Off (`--no-incoming-webhooks`): every webhook answers `503`; managing them still
+    /// works. The operator's kill switch.
+    pub incoming_webhooks: bool,
 }
 
 impl Default for Config {
@@ -181,6 +188,9 @@ impl Default for Config {
             exports: Default::default(),
             call_join_pause: None,
             two_factor_key: random_two_factor_key(),
+            webhook_posts: (30, Duration::from_secs(60)),
+            webhook_posts_per_workspace: (120, Duration::from_secs(60)),
+            incoming_webhooks: true,
         }
     }
 }
@@ -245,6 +255,9 @@ pub struct AppState {
     pub lockdown_suggested: Arc<crate::peace::Suggested>,
     /// Wakes the export builder when someone asks for one (beta slice 7).
     pub exports_wake: Arc<tokio::sync::Notify>,
+    /// Posts through each incoming webhook, and each workspace's webhooks together.
+    pub webhook_limiter: Arc<LoginLimiter>,
+    pub webhook_workspace_limiter: Arc<LoginLimiter>,
 }
 
 impl AppState {
@@ -320,6 +333,14 @@ impl AppState {
             )),
             crash_reports_seen: Arc::default(),
             bot_limiter: Arc::default(),
+            webhook_limiter: Arc::new(LoginLimiter::new(
+                config.webhook_posts.0,
+                config.webhook_posts.1,
+            )),
+            webhook_workspace_limiter: Arc::new(LoginLimiter::new(
+                config.webhook_posts_per_workspace.0,
+                config.webhook_posts_per_workspace.1,
+            )),
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
             bot_gateways: Arc::default(),
@@ -787,6 +808,15 @@ pub fn router(state: AppState) -> Router {
             "/v1/channels/{id}/members/{user_id}",
             axum::routing::put(http::add_channel_member).delete(http::remove_channel_member),
         )
+        .route(
+            "/v1/workspaces/{id}/webhooks",
+            get(crate::webhooks::http::list).post(crate::webhooks::http::create),
+        )
+        .route(
+            "/v1/webhooks/{id}/regenerate",
+            post(crate::webhooks::http::regenerate),
+        )
+        .route("/v1/webhooks/{id}", delete(crate::webhooks::http::delete))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
@@ -814,9 +844,28 @@ pub fn router(state: AppState) -> Router {
             axum::http::StatusCode::REQUEST_TIMEOUT,
             UPLOAD_TIMEOUT,
         ));
+    // What senders post to incoming webhooks, each route under its own body limit.
+    let hooks = Router::new()
+        .route("/v1/hooks/{id}/{token}", post(crate::webhooks::http::post))
+        .layer(DefaultBodyLimit::max(crate::webhooks::http::MAX_BODY_BYTES))
+        .merge(
+            Router::new()
+                .route(
+                    "/v1/hooks/{id}/{token}/github",
+                    post(crate::webhooks::http::post_github),
+                )
+                .layer(DefaultBodyLimit::max(
+                    crate::webhooks::http::MAX_GITHUB_BODY_BYTES,
+                )),
+        )
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ));
     Router::new()
         .merge(api)
         .merge(uploads)
+        .merge(hooks)
         .route("/healthz", get(|| async { "ok" }))
         // The page an invite link opens in a browser (beta slice 4).
         .route("/i/{code}", get(crate::invite_page::show))
