@@ -16,7 +16,7 @@ look. Proposed: a per-workspace tone setting, **Focus · Mixed · Play**, that t
 up or down (the [roadmap review](https://claude.ai/artifact/RqmBzE6MCVMNKubS7JY5s8) has the
 reasoning and the comparison with other apps).
 
-## Where we are, and what's next (updated 2026-12-18)
+## Where we are, and what's next (updated 2026-12-19)
 
 **The big picture.** The foundation is built: chat, threads, expression (GIFs, emoji,
 stickers), voice, screen share and the extension platform (bots, commands, widgets) all
@@ -24,6 +24,10 @@ work and are merged (M0–M3). We're now in the **Community beta**, the step tha
 people outside the team install YAPP, keep it updated, join from a link and be safe there.
 After the beta, the order is: connect YAPP to other tools, events, encryption, then
 Studio, phones and games.
+
+**2026-12-19: the beta's code is done.** Slices 0–9 are merged; what's left needs the
+founder (signing keys, `notarytool` credentials, the server and a domain), then slice 10
+on the box and the go. Friends can test today on the shared server over Tailscale.
 
 The beta has **two gates**, so friends can test long before strangers arrive:
 
@@ -39,15 +43,15 @@ The beta has **two gates**, so friends can test long before strangers arrive:
 | ✅ | 0 | Threat-model review for a public server, ADR-0017, Settings › About | Merged (#214) |
 | ✅ | 1 | The Hetzner server as reviewable files (provision, deploy, backups, playbook) | Merged (#215). **Founder:** buy the server, `hcloud context create yapp`, domain |
 | ✅ | 2 | Signed builds: notarized macOS, Windows and Linux releases, size gate | Merged (#222). **Founder:** `notarytool` credentials |
-| 🟡 | 3 | Auto-updater, stable and beta | Manifests, the check, the download merged (#231–#233); swap-in (#234), Settings › About with Restart (#235), signing and publishing (#236) in review. **Founder:** the update signing keys |
-| 🟡 | 4 | Invite links that work for a newcomer | Sign-up links merged (#239, #242); the invite page (#244), recovery codes (#247), `yapp://` links (#250) in review; the single-instance hand-over (a link opens the running app on Windows and Linux) next |
-| 🔨 | 5a | Report and review (moderator role, report queue, audit-log filters) | Server half built, PR today; the app half next |
-| ⬜ | 5b | Keep the peace: word filter, slow mode, time-outs, raid lockdown | After 5a |
-| ⬜ | 6 | Templates and the welcome/rules page | Not started |
-| 🔨 | 7 | Export and delete your account | Design (#280); delete, export and Settings › Account in review |
-| 🟡 | 8 | Opt-in crash reports | Server (#284) and app PRs in review |
-| 🔨 | 9 | What's new, Undo Send, Remind me, Forward | Undo Send merged; Forward, Remind me and What's new in review, each its own PR |
-| ⬜ | 10 | Measure on the box, rehearse a restore, the founder's walk | After 1–9 |
+| ✅ | 3 | Auto-updater, stable and beta | Merged (#231–#236). **Founder:** the update signing keys |
+| ✅ | 4 | Invite links that work for a newcomer | Merged (#239, #242, #244, #247, #250); the single-instance hand-over (#259) |
+| ✅ | 5a | Report and review (moderator role, report queue, audit-log filters) | Merged (#265 server, #274 app) |
+| ✅ | 5b | Keep the peace: word filter, slow mode, time-outs, raid lockdown | Merged (#283 server, #286 word filter, #288 app) |
+| ✅ | 6 | Templates and the welcome/rules page | Merged (#289 design, #292 server, #293 app) |
+| ✅ | 7 | Export and delete your account | Merged (#280 design, #282 delete, #290 export, #291 Settings › Account) |
+| ✅ | 8 | Opt-in crash reports | Merged (#281 design, #284 server, #287 app) |
+| ✅ | 9 | What's new, Undo Send, Remind me, Forward | Merged (#262 Undo Send, #266 Forward, #271 Remind me, #273 What's new) |
+| ⬜ | 10 | Measure on the box, rehearse a restore, the founder's walk | Next; needs the server (slice 1's founder steps) |
 | ⬜ | 11 | Soft launch (founder: the go, moderators, the first link) | Last |
 
 **Also in flight:** threads slice 8, screen-reader names and focus (#243), and moving
@@ -218,6 +222,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Friends has no `#welcome` (6) | The Friends template brings `#general`, `#plans`, `#photos`, `#random` and a voice room, with no `#welcome`, no slow mode and no rules; Gaming, Study and Open source have `#welcome` with slow mode (30, 10, 30 s) and short starter rules. A departure from the beta plan's "each brings slow mode in `#welcome`" (approved by the founder, 2026-12-18) | Friends don't need an arrivals channel, a brake or a gate | A friends' workspace that grows into a community has to add them | Friends' workspaces grow into communities |
 | Where the welcome page is (6) | A sheet like What's new, with headings and "I agree to the rules of …"; it opens by itself once per run when rules wait, and from the members panel and the palette. The editor is in the members panel, for owners and admins | Reuses a sheet with headings and focus handling; the members panel is where workspace management lives | A sheet over a channel is less of a page; the members panel grows | It grows (images, more sections), or a workspace settings view exists |
 | How apps learn rules wait (6) | `WorkspaceDto.rules_pending` (only to `welcome.v1` apps) and the existing `directory.changed`; no new frame and no cache version. Agreeing names the version read; a stale one is `conflict` | Rare changes; the directory already carries per-workspace moderation state | A rules change makes every member's app fetch the workspace list | Workspaces with thousands of members |
+| CI time limits (2026-12-19) | Linux 80 min, Windows 100 (were 60 and 75; 45 and 60 the day before) | The suite grew with the beta: a full run took 57 min on Linux and 67 on Windows, and #284 was cancelled at 77 while saving its cache. A limit only stops a hung job | Raising limits hides a slower suite; each PR now waits about an hour. Splitting the test step (nextest, fewer per-test databases) would cut it | A run passes 70 min on Linux or 90 on Windows |
 
 ## Ideas to build, borrowed from the best apps (founder 2026-12-17: "we should have all these")
 
