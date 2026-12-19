@@ -79,6 +79,8 @@ async fn slow_mode_waits_after_a_post_and_spares_who_set_it(pool: PgPool) {
             .is_some_and(|m| m.state == DeliveryState::Sent)
     };
     assert!(eventually(T, || async { sent() }).await);
+    // The gateway's copy can mark it Sent before the send itself returns.
+    assert!(eventually(T, || async { bob.slow_mode_wait(ch).is_some() }).await);
     let wait = bob.slow_mode_wait(ch).expect("waiting");
     assert!(
         wait <= Duration::from_secs(10) && wait > Duration::from_secs(5),

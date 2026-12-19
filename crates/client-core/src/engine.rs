@@ -969,10 +969,12 @@ async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<crate::api:
         // not sent again; a release arrives as the message itself.
         Ok(crate::api::Sent::Held) => sh.cache.mark_held(it.local_id).await,
         Ok(crate::api::Sent::Message(message)) => {
+            // The server counted it, so slow mode starts now (thread replies count
+            // too): before the cache says Sent, which the gateway's copy may even
+            // have said already.
+            sh.peace.posted(it.channel_id, Instant::now());
             match sh.cache.apply_messages(vec![*message]).await {
                 Ok(delta) => {
-                    // Under slow mode, thread replies count too.
-                    sh.peace.posted(it.channel_id, Instant::now());
                     sh.applied(&delta);
                     Ok(())
                 }
