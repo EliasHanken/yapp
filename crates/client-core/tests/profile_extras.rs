@@ -200,7 +200,7 @@ async fn local_time_turned_off_on_another_device_stops_this_one_sending(pool: Pg
     online(&alice).await;
     alice.pretend_utc_offset(Some(60));
     alice.set_local_time(true).await.unwrap();
-    let phone = ClientHandle::login(env.config(env.origin(), "alice-phone"), "alice", PW)
+    let phone = ClientHandle::login(env.config(env.origin(), "alice-phone"), "alice", PW, None)
         .await
         .unwrap();
     online(&phone).await;
@@ -236,7 +236,7 @@ async fn your_colour_is_known_on_this_device(pool: PgPool) {
     assert_eq!(alice.my_colour(), None);
     alice.set_colour(Some(ProfileColour::Teal)).await.unwrap();
     assert_eq!(alice.my_colour(), Some(ProfileColour::Teal), "at once");
-    let phone = ClientHandle::login(env.config(env.origin(), "alice-phone"), "alice", PW)
+    let phone = ClientHandle::login(env.config(env.origin(), "alice-phone"), "alice", PW, None)
         .await
         .unwrap();
     online(&phone).await;
