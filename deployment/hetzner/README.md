@@ -141,6 +141,12 @@ sudo /opt/yapp-setup/deployment/hetzner/box/setup.sh site.conf
 The scripts live in `/opt/yapp-setup` (root's, readable by all), not in a home
 directory, because the `yapp` and `yapp-backup` users run some of them.
 
+`setup.sh` also makes `/srv/yapp-updates` (`stable/`, `beta/`, `downloads/`, owned by
+`ops`), which Caddy serves at `https://<chat domain>/desktop/`: the update host
+(`docs/ops/releasing.md`). Releases are published into it from the founder's Mac over
+Tailscale (`YAPP_UPDATE_UPLOAD=ops@yapp-1:/srv/yapp-updates/`). Everything there is signed
+and public, and published again from the Mac if lost, so it isn't backed up.
+
 `setup.sh` makes LiveKit's key and secret on the server and writes
 `/etc/yapp/yapp.env` (root, 0600). They never leave the server. A GIF provider key, if
 wanted, goes into `yapp.env` by hand through `sudoedit`, never pasted into a command
