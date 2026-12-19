@@ -21,7 +21,7 @@ use gpui::{
     StyledImage as _, Subscription, Task, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, ProfileImage};
-use yapp_domain::UserId;
+use yapp_domain::{ProfileImageId, UserId};
 use yapp_protocol::http::{ProfileDto, UserDto};
 
 use crate::avatar::{self, ProfileImages, Ring, corner};
@@ -70,6 +70,9 @@ struct Draft {
     bio: String,
     picture: Option<ImageChange>,
     banner: Option<ImageChange>,
+    /// The picture and banner saved when the draft was kept, so a change that has
+    /// since been saved (or overtaken) isn't shown again.
+    base: (Option<ProfileImageId>, Option<ProfileImageId>),
 }
 
 impl Draft {
@@ -79,6 +82,7 @@ impl Draft {
             bio: bio.into(),
             picture: None,
             banner: None,
+            base: (None, None),
         }
     }
 }
@@ -275,8 +279,9 @@ impl ProfileEditor {
                 .cloned()
             {
                 Some(draft) => {
-                    self.picture = draft.picture;
-                    self.banner = draft.banner;
+                    let (picture, banner) = draft.base;
+                    self.picture = changes::still_waiting(draft.picture, picture, p.user.avatar);
+                    self.banner = changes::still_waiting(draft.banner, banner, p.banner);
                     self.fill_with(draft.name, draft.bio, cx);
                 }
                 None => self.fill(&p, cx),
@@ -331,6 +336,7 @@ impl ProfileEditor {
         let draft = Draft {
             picture: self.picture.clone(),
             banner: self.banner.clone(),
+            base: (current.user.avatar, current.banner),
             ..Draft::new(self.name.read(cx).text(), self.bio.read(cx).text())
         };
         let drafts = cx.default_global::<Drafts>();
@@ -735,7 +741,11 @@ impl ProfileEditor {
                     .text_color(c.toast_action)
                     .hover(|s| s.bg(c.toast_line))
                     .when(self.busy, |d| d.opacity(0.6).cursor_default())
-                    .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.undo(cx);
+                        // The bar goes away with its buttons: keep the keyboard on the card.
+                        window.focus(&this.name.focus_handle(cx), cx);
+                    })),
             )
             .child(
                 action("save-profile", saving)
@@ -744,7 +754,10 @@ impl ProfileEditor {
                     .font_weight(FontWeight::SEMIBOLD)
                     .hover(|s| s.opacity(0.9))
                     .when(self.busy, |d| d.opacity(0.6).cursor_default())
-                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.save(window, cx);
+                        window.focus(&this.name.focus_handle(cx), cx);
+                    })),
             )
     }
 }

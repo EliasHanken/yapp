@@ -40,6 +40,17 @@ pub fn removal(saved: bool) -> Option<ImageChange> {
     saved.then_some(ImageChange::Remove)
 }
 
+/// A picture or banner change kept in a draft made while `base` was saved: still
+/// waiting if `now` is the same, dropped if what's saved moved on (the save went
+/// through after Settings closed, or another device changed it).
+pub fn still_waiting(
+    change: Option<ImageChange>,
+    base: Option<ProfileImageId>,
+    now: Option<ProfileImageId>,
+) -> Option<ImageChange> {
+    change.filter(|_| base == now)
+}
+
 /// What changed, by part, in the card's order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changed {
@@ -122,5 +133,28 @@ mod tests {
             Shown::Picked(file)
         );
         assert_eq!(shown(Some(id), Some(&ImageChange::Remove)), Shown::Nothing);
+    }
+
+    #[test]
+    fn a_kept_change_is_dropped_once_whats_saved_moved_on() {
+        let (old, new) = (ProfileImageId::new(), ProfileImageId::new());
+        let pick = Some(ImageChange::Set(PathBuf::from("/tmp/me.png")));
+        assert_eq!(
+            still_waiting(pick.clone(), Some(old), Some(old)),
+            pick,
+            "nothing saved since"
+        );
+        assert_eq!(
+            still_waiting(pick, Some(old), Some(new)),
+            None,
+            "the save went through"
+        );
+        let remove = Some(ImageChange::Remove);
+        assert_eq!(
+            still_waiting(remove, Some(old), None),
+            None,
+            "already removed"
+        );
+        assert_eq!(still_waiting(None, Some(old), Some(new)), None);
     }
 }
