@@ -1,12 +1,15 @@
 //! Presence from the client (M1 slice 7b): the statuses the server shows us, and the one
-//! we chose. Held in memory only: presence is ephemeral, and stale once disconnected.
+//! we chose, with status sentences (`profile_extras.v1`). Held in memory only: presence
+//! is ephemeral, and stale once disconnected.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use time::OffsetDateTime;
 use yapp_domain::{Presence, Status, UserId};
 use yapp_protocol::gateway::PresenceEntry;
 use yapp_protocol::http::{SetActivityRequest, SetPresenceRequest};
+use yapp_protocol::profile::StatusTextDto;
 
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::error::ClientError;
@@ -70,7 +73,11 @@ pub(crate) struct Presences {
 #[derive(Default)]
 struct State {
     others: HashMap<UserId, Status>,
+    /// Others' status sentences, for those the server shows as connected.
+    sentences: HashMap<UserId, StatusTextDto>,
     mine: Presence,
+    /// Your own sentence, as the server last said.
+    my_sentence: Option<StatusTextDto>,
     idle: bool,
 }
 
@@ -82,6 +89,26 @@ impl Presences {
 
     pub(crate) fn mine(&self) -> Presence {
         self.lock().mine
+    }
+
+    /// `user`'s status sentence, if it still shows at `now`.
+    pub(crate) fn sentence(&self, user: UserId, now: OffsetDateTime) -> Option<StatusTextDto> {
+        let state = self.lock();
+        state
+            .sentences
+            .get(&user)
+            .filter(|s| s.shows_at(now))
+            .cloned()
+    }
+
+    /// Your own sentence, if it still shows at `now`.
+    pub(crate) fn my_sentence(&self, now: OffsetDateTime) -> Option<StatusTextDto> {
+        self.lock().my_sentence.clone().filter(|s| s.shows_at(now))
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_my_sentence(&self, sentence: Option<StatusTextDto>) -> bool {
+        std::mem::replace(&mut self.lock().my_sentence, sentence.clone()) != sentence
     }
 
     pub(crate) fn set_mine(&self, presence: Presence) {
@@ -107,18 +134,16 @@ impl Presences {
 
     /// A fresh snapshot replaces everything we knew.
     pub(crate) fn replace(&self, statuses: Vec<PresenceEntry>) {
-        self.lock().others = statuses
-            .into_iter()
-            .map(|e| (e.user_id, e.status))
-            .collect();
+        let mut state = self.lock();
+        state.others.clear();
+        state.sentences.clear();
+        for entry in statuses {
+            state.record(entry);
+        }
     }
 
     pub(crate) fn update(&self, entry: PresenceEntry) {
-        let mut state = self.lock();
-        match entry.status {
-            Status::Offline => state.others.remove(&entry.user_id),
-            status => state.others.insert(entry.user_id, status),
-        };
+        self.lock().record(entry);
     }
 
     /// Disconnected: we no longer know anyone's status. Returns whether anything changed.
@@ -126,11 +151,31 @@ impl Presences {
         let mut state = self.lock();
         let had = !state.others.is_empty();
         state.others.clear();
+        state.sentences.clear();
         had
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl State {
+    /// What the server now shows of someone: their status and sentence replace what we
+    /// held (an entry without a sentence means they have none).
+    fn record(&mut self, entry: PresenceEntry) {
+        let user = entry.user_id;
+        match entry.status {
+            Status::Offline => self.others.remove(&user),
+            status => self.others.insert(user, status),
+        };
+        match entry
+            .status_text
+            .filter(|_| entry.status != Status::Offline)
+        {
+            Some(sentence) => self.sentences.insert(user, sentence),
+            None => self.sentences.remove(&user),
+        };
     }
 }
 
@@ -142,7 +187,53 @@ mod tests {
         PresenceEntry {
             user_id: user,
             status,
+            status_text: None,
         }
+    }
+
+    fn saying(user: UserId, text: &str, clear_at: Option<OffsetDateTime>) -> PresenceEntry {
+        PresenceEntry {
+            status_text: Some(StatusTextDto {
+                text: text.into(),
+                clear_at,
+            }),
+            ..entry(user, Status::Online)
+        }
+    }
+
+    #[test]
+    fn sentences_follow_presence_and_stop_at_their_end() {
+        let (a, b) = (UserId::new(), UserId::new());
+        let now = OffsetDateTime::now_utc();
+        let p = Presences::default();
+        let later = now + time::Duration::minutes(5);
+        p.replace(vec![
+            saying(a, "Lunch", Some(later)),
+            saying(b, "Away", None),
+        ]);
+        assert_eq!(p.sentence(a, now).unwrap().text, "Lunch");
+        assert_eq!(p.sentence(a, later), None, "not once it has ended");
+        p.update(entry(b, Status::Idle));
+        assert_eq!(p.sentence(b, now), None, "an entry without one means none");
+        p.update(saying(b, "Back", None));
+        p.update(entry(b, Status::Offline));
+        assert_eq!(p.sentence(b, now), None, "gone with them");
+        assert!(p.forget());
+        assert_eq!(p.sentence(a, now), None, "forgotten offline");
+    }
+
+    #[test]
+    fn your_own_sentence_is_kept_across_disconnecting() {
+        let p = Presences::default();
+        let now = OffsetDateTime::now_utc();
+        let mine = StatusTextDto {
+            text: "Heads down".into(),
+            clear_at: None,
+        };
+        assert!(p.set_my_sentence(Some(mine.clone())));
+        assert!(!p.set_my_sentence(Some(mine.clone())), "unchanged");
+        p.forget();
+        assert_eq!(p.my_sentence(now), Some(mine));
     }
 
     #[test]

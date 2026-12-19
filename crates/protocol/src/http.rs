@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
-    CustomEmojiName, InviteId, MessageId, Presence, ProfileImageId, ReactionEmoji, RecoveryBatchId,
-    Role, Seq, SessionId, StickerId, StickerName, UserId, WorkspaceId,
+    CustomEmojiName, InviteId, MessageId, Presence, ProfileColour, ProfileImageId, ReactionEmoji,
+    RecoveryBatchId, Role, Seq, SessionId, StickerId, StickerName, UserId, WorkspaceId,
 };
+
+use crate::profile::StatusTextDto;
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
 pub(crate) struct Redacted;
@@ -370,6 +372,51 @@ pub struct ProfileDto {
     pub bio: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banner: Option<ProfileImageId>,
+    /// Their status sentence (`profile_extras.v1`, as are the fields below): missing
+    /// when they have none, it has passed its `clear_at`, or they show as invisible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_text: Option<StatusTextDto>,
+    /// How far their clock is from UTC, in minutes, when they share their local time;
+    /// an app shows the time for them from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_offset_minutes: Option<i16>,
+    /// The day (midnight UTC) their account was made.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub here_since: Option<OffsetDateTime>,
+    /// The colour they chose; missing is none (the app picks one from their id), and
+    /// `Unknown` a colour a newer server knows, drawn as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<ProfileColour>,
+}
+
+impl ProfileDto {
+    /// `user`'s profile with nothing else on it: no bio, banner or extras.
+    pub fn default_for(user: UserDto) -> Self {
+        Self {
+            user,
+            bio: String::new(),
+            banner: None,
+            status_text: None,
+            utc_offset_minutes: None,
+            here_since: None,
+            colour: None,
+        }
+    }
+
+    /// Without the `profile_extras.v1` fields, for an app that doesn't know them.
+    pub fn without_extras(self) -> Self {
+        Self {
+            status_text: None,
+            utc_offset_minutes: None,
+            here_since: None,
+            colour: None,
+            ..self
+        }
+    }
 }
 
 /// `PUT /v1/account/presence`: the status you show.
@@ -387,13 +434,46 @@ pub struct SetActivityRequest {
     pub idle: bool,
 }
 
-/// `PATCH /v1/account/profile`: change what is given, keep the rest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `PATCH /v1/account/profile`: change what is given, keep the rest. For the fields
+/// that can be cleared, `null` clears (`Some(None)` here) and missing keeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateProfileRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bio: Option<String>,
+    /// A new status sentence (`profile_extras.v1`, as are the fields below), with
+    /// `status_clear_at` beside it as its end (missing: it stays until changed); `null`
+    /// clears the sentence and its end.
+    #[serde(
+        default,
+        deserialize_with = "crate::profile::nullable::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_text: Option<Option<String>>,
+    /// When the sentence goes, in the future; `null` keeps it until changed. Alone, it
+    /// changes the current sentence's end.
+    #[serde(
+        default,
+        with = "crate::profile::nullable::rfc3339",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_clear_at: Option<Option<OffsetDateTime>>,
+    /// Share your local time (`true` needs `utc_offset_minutes` with it) or stop
+    /// (`false` forgets the offset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_time: Option<bool>,
+    /// Your clock's offset from UTC in minutes, −720 to 840 in quarter hours: with
+    /// `local_time: true`, or alone while it's on, when your clock changes (summer time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_offset_minutes: Option<i16>,
+    /// Your colour; `null` goes back to none.
+    #[serde(
+        default,
+        deserialize_with = "crate::profile::nullable::known",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub colour: Option<Option<ProfileColour>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

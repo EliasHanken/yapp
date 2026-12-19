@@ -553,7 +553,7 @@ fn revoke_during_registration_window_is_honoured() {
         channels_as_of: std::time::Instant::now(),
         tx,
         kill: kill.clone(),
-        presence: Default::default(),
+        chosen: Default::default(),
         presence_rev: 0,
         wants_presence: false,
         wants_voice: false,
@@ -566,6 +566,7 @@ fn revoke_during_registration_window_is_honoured() {
         wants_moderation: false,
         wants_reminders: false,
         wants_account: false,
+        wants_profile_extras: false,
     });
     assert!(kill.is_killed());
 }
@@ -588,7 +589,7 @@ fn access_changed_after_reading_channels_resyncs_on_register() {
             channels_as_of: as_of,
             tx,
             kill: kill.clone(),
-            presence: Default::default(),
+            chosen: Default::default(),
             presence_rev: 0,
             wants_presence: false,
             wants_voice: false,
@@ -601,6 +602,7 @@ fn access_changed_after_reading_channels_resyncs_on_register() {
             wants_moderation: false,
             wants_reminders: false,
             wants_account: false,
+            wants_profile_extras: false,
         });
         kill.is_killed()
     };
@@ -1079,7 +1081,7 @@ fn a_grant_older_than_a_loss_of_access_resyncs_instead_of_subscribing() {
         channels_as_of: std::time::Instant::now(), // reconnected after the removal
         tx,
         kill: kill.clone(),
-        presence: Default::default(),
+        chosen: Default::default(),
         presence_rev: 0,
         wants_presence: false,
         wants_voice: false,
@@ -1092,6 +1094,7 @@ fn a_grant_older_than_a_loss_of_access_resyncs_instead_of_subscribing() {
         wants_moderation: false,
         wants_reminders: false,
         wants_account: false,
+        wants_profile_extras: false,
     });
     assert!(!kill.is_killed());
     hub.access_grew(&[user], &[channel], grant_as_of);

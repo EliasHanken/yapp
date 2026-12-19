@@ -1,4 +1,5 @@
-//! Profiles (M1 slice 7b): your own name, bio, picture and banner, and others'.
+//! Profiles (M1 slice 7b): your own name, bio, picture and banner, and others'. The
+//! extras (status sentence, local time, colour) are in [`crate::profile_extras`].
 
 use std::path::{Path, PathBuf};
 
@@ -58,6 +59,7 @@ impl ClientHandle {
         let req = UpdateProfileRequest {
             display_name: display_name.map(|n| n.as_str().to_owned()),
             bio: bio.map(|b| b.as_str().to_owned()),
+            ..Default::default()
         };
         let profile = self.shared.api.update_profile(&req).await?;
         self.remember(&profile).await?;

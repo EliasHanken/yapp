@@ -11,14 +11,14 @@ use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use yapp_domain::{ChannelKind, ChannelMedium, PollChoice, Presence, Role, Status};
+use yapp_domain::{ChannelKind, ChannelMedium, PollChoice, Presence, ProfileColour, Role, Status};
 use yapp_protocol::bot_gateway::BotServerFrame;
 use yapp_protocol::events::{Event, EventEnvelope};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     ChannelDto, CreateChannelRequest, ErrorBody, ErrorCode, ListMembersResponse,
-    ListWorkspacesResponse, MediaEngine, MediaGrantDto, MessageDto, RateLimitKind,
-    SetPresenceRequest, SetRoleRequest,
+    ListWorkspacesResponse, MediaEngine, MediaGrantDto, MessageDto, ProfileDto, RateLimitKind,
+    SetPresenceRequest, SetRoleRequest, UpdateProfileRequest,
 };
 use yapp_protocol::interactions::{InteractionAction, OptionValue};
 use yapp_protocol::polls::NewPoll;
@@ -111,7 +111,8 @@ fn a_presence_from_a_newer_server_is_unknown_and_never_shows_online() {
     assert_eq!(
         f,
         ServerFrame::PresenceSet {
-            presence: Presence::Unknown
+            presence: Presence::Unknown,
+            status_text: None,
         }
     );
     assert_eq!(
@@ -280,4 +281,12 @@ fn requests_still_take_every_value_they_know() {
     let _: CreateChannelRequest = decode(golden("create_voice_channel_request"));
     let _: CreateChannelRequest = decode(golden("create_channel_request"));
     let _: SetPresenceRequest = decode(golden("set_presence_request"));
+}
+
+#[test]
+fn a_profile_colour_from_a_newer_server_is_unknown_and_a_request_refuses_it() {
+    let profile: ProfileDto = decode(golden_with("profile_extras", "/colour", "mint".into()));
+    assert_eq!(profile.colour, Some(ProfileColour::Unknown));
+    let req = golden_with("update_profile_extras_request", "/colour", "mint".into());
+    assert!(serde_json::from_value::<UpdateProfileRequest>(req).is_err());
 }

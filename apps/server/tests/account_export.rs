@@ -241,10 +241,30 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
         .unwrap();
     assert!(r.status().is_success());
 
+    let r = c
+        .http
+        .patch(c.url("/v1/account/profile"))
+        .bearer_auth(&bob)
+        .json(&json!({
+            "status_text": "Exporting",
+            "local_time": true,
+            "utc_offset_minutes": 60,
+            "colour": "slate",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
     let zip = c.exported(&bob).await;
     let account = json_of(&zip, "account.json");
     assert_eq!(account["format"], "yapp-export-1");
     assert_eq!(account["account"]["username"], "bob");
+    // The profile's extras (profile_extras.v1) are his data too.
+    assert_eq!(account["account"]["status_text"], "Exporting");
+    assert_eq!(account["account"]["local_time"], true);
+    assert_eq!(account["account"]["utc_offset_minutes"], 60);
+    assert_eq!(account["account"]["colour"], "slate");
 
     let messages = json_of(&zip, "messages.json");
     let text = messages.to_string();

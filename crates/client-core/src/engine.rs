@@ -17,8 +17,9 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    CRASH_REPORTS, FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROTOCOL_VERSION, READ_UNREAD,
-    REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, WELCOME,
+    CRASH_REPORTS, FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROFILE_EXTRAS,
+    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR,
+    WELCOME,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -105,6 +106,10 @@ pub(crate) struct Shared {
     pub(crate) server_forums: std::sync::atomic::AtomicBool,
     /// Whether it takes crash reports (`crash_reports.v1`).
     pub(crate) server_crash_reports: std::sync::atomic::AtomicBool,
+    /// Whether it has status sentences, local time and colours (`profile_extras.v1`).
+    pub(crate) server_profile_extras: std::sync::atomic::AtomicBool,
+    /// Your own extras, as the server last said.
+    pub(crate) extras: crate::profile_extras::Mine,
 
     /// Whether it has templates and welcome pages (`welcome.v1`).
     pub(crate) server_welcome: std::sync::atomic::AtomicBool,
@@ -525,6 +530,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 .and_then(crate::server_version::shown);
             sh.presence.set_mine(ready.presence);
             sh.presence_changed();
+            crate::profile_extras::connected(
+                sh,
+                ready.features.iter().any(|f| f == PROFILE_EXTRAS),
+            );
             // The server registered this connection before Ready, so changes from now on
             // arrive as a resync; this fetch catches any made since the one before connecting.
             match sh.refresh_directory().await {
@@ -698,8 +707,18 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.presence.update(entry);
             sh.presence_changed();
         }
-        ServerFrame::PresenceSet { presence } => {
+        ServerFrame::PresenceSet {
+            presence,
+            status_text,
+        } => {
             sh.presence.set_mine(presence);
+            // Only a server with the feature sends sentences; others mean none.
+            if sh
+                .server_profile_extras
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                sh.presence.set_my_sentence(status_text);
+            }
             sh.presence_changed();
         }
         // The server closes with RESYNC_REQUIRED next; reconnecting resumes from cursors.

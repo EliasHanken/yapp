@@ -1,0 +1,11 @@
+{
+  "d": {
+    "status": "do_not_disturb",
+    "status_text": {
+      "clear_at": "2026-12-19T15:00:00Z",
+      "text": "On a train until 3"
+    },
+    "user_id": "01900000-0000-7000-8000-000000000002"
+  },
+  "t": "presence.updated"
+}

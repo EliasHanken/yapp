@@ -25,6 +25,7 @@ pub mod interactions;
 pub mod invite;
 pub mod peace;
 pub mod polls;
+pub mod profile;
 pub mod recovery;
 pub mod reminders;
 pub mod reports;

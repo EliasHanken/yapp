@@ -236,6 +236,19 @@ struct Account {
     presence: String,
     avatar: Option<String>,
     banner: Option<String>,
+    /// The profile's extras (`profile_extras.v1`), as stored.
+    #[serde(flatten)]
+    extras: Extras,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Extras {
+    status_text: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    status_clear_at: Option<OffsetDateTime>,
+    local_time: bool,
+    utc_offset_minutes: Option<i16>,
+    colour: Option<String>,
 }
 
 async fn account(pool: &PgPool, user: UserId, files: &mut Files) -> Result<Account, AppError> {
@@ -255,6 +268,13 @@ async fn account(pool: &PgPool, user: UserId, files: &mut Files) -> Result<Accou
     .fetch_optional(pool)
     .await?
     .ok_or(AppError::NotFound)?;
+    let extras: Extras = sqlx::query_as(
+        "SELECT status_text, status_clear_at, local_time, utc_offset_minutes, colour \
+         FROM users WHERE id = $1",
+    )
+    .bind(user.as_uuid())
+    .fetch_one(pool)
+    .await?;
     let avatar = picture(pool, files, avatar, "avatar").await?;
     let banner = picture(pool, files, banner, "banner").await?;
     Ok(Account {
@@ -266,6 +286,7 @@ async fn account(pool: &PgPool, user: UserId, files: &mut Files) -> Result<Accou
         presence,
         avatar,
         banner,
+        extras,
     })
 }
 

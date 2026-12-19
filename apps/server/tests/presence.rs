@@ -111,7 +111,8 @@ async fn people_who_share_something_see_you_come_and_go(pool: PgPool) {
         statuses,
         vec![PresenceEntry {
             user_id: bob,
-            status: Status::Online
+            status: Status::Online,
+            status_text: None,
         }],
         "alice sees bob, not carol"
     );
@@ -153,7 +154,9 @@ async fn a_chosen_status_is_shown_stored_and_invisible_looks_offline(pool: PgPoo
     );
     expect_status(&mut colleague, alice, Status::DoNotDisturb).await;
     match next_frame(&mut own, WAIT).await {
-        Some(ServerFrame::PresenceSet { presence }) => assert_eq!(presence, Presence::DoNotDisturb),
+        Some(ServerFrame::PresenceSet { presence, .. }) => {
+            assert_eq!(presence, Presence::DoNotDisturb)
+        }
         other => panic!("expected presence.set, got {other:?}"),
     }
 
@@ -191,7 +194,7 @@ fn an_older_status_never_replaces_a_newer_one() {
     use yapp_server::hub::{Hub, KillSwitch, Registration};
     let hub = Hub::new(4);
     let (alice, bob) = (UserId::new(), UserId::new());
-    let register = |user, presence, presence_rev| {
+    let register = |user, presence: Presence, presence_rev| {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         hub.register(Registration {
             conn: hub.next_conn_id(),
@@ -201,7 +204,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             channels_as_of: std::time::Instant::now(),
             tx,
             kill: KillSwitch::new(),
-            presence,
+            chosen: presence.into(),
             presence_rev,
             wants_presence: true,
             wants_voice: false,
@@ -214,6 +217,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_moderation: false,
             wants_reminders: false,
             wants_account: false,
+            wants_profile_extras: false,
         });
         rx
     };
@@ -221,22 +225,23 @@ fn an_older_status_never_replaces_a_newer_one() {
     let _laptop = register(alice, Presence::Invisible, 2);
     let _phone = register(alice, Presence::Online, 1);
     hub.announce_presence(alice, &[bob]);
-    assert!(hub.statuses(&[alice]).is_empty(), "still invisible");
+    assert!(hub.statuses(&[alice], false).is_empty(), "still invisible");
 
-    hub.set_presence(alice, Presence::Online, 1);
+    hub.set_presence(alice, Presence::Online.into(), 1);
     hub.announce_presence(alice, &[bob]);
     assert!(
-        hub.statuses(&[alice]).is_empty(),
+        hub.statuses(&[alice], false).is_empty(),
         "an older choice is ignored"
     );
 
-    hub.set_presence(alice, Presence::Idle, 3);
+    hub.set_presence(alice, Presence::Idle.into(), 3);
     hub.announce_presence(alice, &[bob]);
     assert_eq!(
-        hub.statuses(&[alice]),
+        hub.statuses(&[alice], false),
         vec![PresenceEntry {
             user_id: alice,
-            status: Status::Idle
+            status: Status::Idle,
+            status_text: None,
         }]
     );
 }

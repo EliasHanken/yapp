@@ -1,0 +1,14 @@
+{
+  "colour": "teal",
+  "here_since": "2026-12-14T00:00:00Z",
+  "status_text": {
+    "clear_at": "2026-12-19T15:00:00Z",
+    "text": "On a train until 3"
+  },
+  "user": {
+    "display_name": "Alice",
+    "id": "01900000-0000-7000-8000-000000000001",
+    "username": "alice"
+  },
+  "utc_offset_minutes": 60
+}

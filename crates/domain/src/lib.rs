@@ -13,6 +13,7 @@ mod model;
 mod poll;
 mod power;
 mod presence;
+mod profile;
 mod reaction;
 mod release;
 mod scheduling;
@@ -48,6 +49,10 @@ pub use poll::{
 };
 pub use power::Power;
 pub use presence::{Presence, Status};
+pub use profile::{
+    MAX_STATUS_TEXT_CHARS, MAX_UTC_OFFSET_MINUTES, MIN_UTC_OFFSET_MINUTES, ProfileColour,
+    StatusText, StatusTextError, UtcOffsetError, UtcOffsetMinutes,
+};
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
 pub use release::release_label;
 pub use scheduling::{

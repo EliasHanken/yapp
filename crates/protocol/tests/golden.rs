@@ -12,14 +12,15 @@ use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
-    CustomEmojiName, InviteId, MessageId, PollChoice, PollOptionId, Presence, ProfileImageId,
-    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, Status, StickerId, StickerName, UserId,
-    WorkspaceId,
+    CustomEmojiName, InviteId, MessageId, PollChoice, PollOptionId, Presence, ProfileColour,
+    ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, Status, StickerId,
+    StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::{
     ClientFrame, Hello, PresenceEntry, ReactionChange, Ready, ServerFrame,
 };
 use yapp_protocol::http::*;
+use yapp_protocol::profile::StatusTextDto;
 use yapp_protocol::version::{intersect_features, negotiate};
 
 fn uid(n: u128) -> Uuid {
@@ -986,13 +987,14 @@ fn profile_types() {
             user: pictured.clone(),
             bio: "Builds things.\nLikes trains.".into(),
             banner: Some(ProfileImageId::from_uuid(uid(11))),
+            ..ProfileDto::default_for(pictured.clone())
         },
     );
     check(
         "update_profile_request",
         &UpdateProfileRequest {
             display_name: Some("Alice L.".into()),
-            bio: None,
+            ..Default::default()
         },
     );
     check(
@@ -1029,6 +1031,7 @@ fn presence_types() {
             statuses: vec![PresenceEntry {
                 user_id: UserId::from_uuid(uid(2)),
                 status: Status::Idle,
+                status_text: None,
             }],
         },
     );
@@ -1037,14 +1040,108 @@ fn presence_types() {
         &ServerFrame::PresenceUpdated(PresenceEntry {
             user_id: UserId::from_uuid(uid(2)),
             status: Status::Offline,
+            status_text: None,
         }),
     );
     check(
         "frame_presence_set",
         &ServerFrame::PresenceSet {
             presence: Presence::Idle,
+            status_text: None,
         },
     );
+}
+
+fn on_a_train() -> StatusTextDto {
+    StatusTextDto {
+        text: "On a train until 3".into(),
+        clear_at: Some(datetime!(2026-12-19 15:00:00 UTC)),
+    }
+}
+
+#[test]
+fn profile_extras_types() {
+    check(
+        "profile_extras",
+        &ProfileDto {
+            status_text: Some(on_a_train()),
+            utc_offset_minutes: Some(60),
+            here_since: Some(datetime!(2026-12-14 00:00:00 UTC)),
+            colour: Some(ProfileColour::Teal),
+            ..ProfileDto::default_for(user())
+        },
+    );
+    check(
+        "update_profile_extras_request",
+        &UpdateProfileRequest {
+            status_text: Some(Some("On a train until 3".into())),
+            status_clear_at: Some(Some(datetime!(2026-12-19 15:00:00 UTC))),
+            local_time: Some(true),
+            utc_offset_minutes: Some(60),
+            colour: Some(Some(ProfileColour::Teal)),
+            ..Default::default()
+        },
+    );
+    check(
+        "update_profile_clears_request",
+        &UpdateProfileRequest {
+            status_text: Some(None),
+            local_time: Some(false),
+            colour: Some(None),
+            ..Default::default()
+        },
+    );
+    check(
+        "frame_presence_updated_with_status_text",
+        &ServerFrame::PresenceUpdated(PresenceEntry {
+            user_id: UserId::from_uuid(uid(2)),
+            status: Status::DoNotDisturb,
+            status_text: Some(on_a_train()),
+        }),
+    );
+    check(
+        "frame_presence_set_with_status_text",
+        &ServerFrame::PresenceSet {
+            presence: Presence::Online,
+            status_text: Some(StatusTextDto {
+                text: "Back Monday".into(),
+                clear_at: None,
+            }),
+        },
+    );
+}
+
+#[test]
+fn a_profile_request_tells_null_from_missing() {
+    let req: UpdateProfileRequest =
+        serde_json::from_str(r#"{"status_text": null, "colour": null}"#).unwrap();
+    assert_eq!(req.status_text, Some(None), "null clears");
+    assert_eq!(req.colour, Some(None));
+    assert_eq!(req.status_clear_at, None, "missing keeps");
+    let req: UpdateProfileRequest = serde_json::from_str(r#"{"status_clear_at": null}"#).unwrap();
+    assert_eq!(req.status_clear_at, Some(None));
+    let back: serde_json::Value = serde_json::to_value(UpdateProfileRequest {
+        status_text: Some(None),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(back, serde_json::json!({"status_text": null}));
+}
+
+#[test]
+fn an_older_app_reads_extras_as_nothing_and_older_servers_send_none() {
+    // What an older server sends decodes with none of the extras.
+    let old: ProfileDto = serde_json::from_value(serde_json::json!({
+        "user": serde_json::to_value(user()).unwrap(),
+    }))
+    .unwrap();
+    assert_eq!(old, ProfileDto::default_for(user()));
+    let old: PresenceEntry = serde_json::from_value(serde_json::json!({
+        "user_id": UserId::from_uuid(uid(2)),
+        "status": "online",
+    }))
+    .unwrap();
+    assert_eq!(old.status_text, None);
 }
 
 #[test]

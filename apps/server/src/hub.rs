@@ -6,7 +6,9 @@
 //!
 //! It also knows who is connected, so it decides presence: what others see of a person
 //! changes when their first device connects, their last one leaves, or they choose
-//! another status. Presence frames go only to connections that negotiated `presence.v1`.
+//! another status or status sentence. Presence frames go only to connections that
+//! negotiated `presence.v1`, and the sentence in them only to those that negotiated
+//! `profile_extras.v1`.
 //!
 //! And it knows who is in which voice channel ([`voice`]), and which calls in
 //! conversations ring whom ([`calls`]).
@@ -21,10 +23,12 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::Utf8Bytes;
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{ChannelId, Presence, SessionId, Status, UserId};
 use yapp_protocol::gateway::{PresenceEntry, ServerFrame};
+use yapp_protocol::profile::StatusTextDto;
 
 /// Identifies one gateway connection.
 pub type ConnId = u64;
@@ -106,6 +110,8 @@ struct Conn {
     reminders: bool,
     /// Negotiated `account.v1`.
     account: bool,
+    /// Negotiated `profile_extras.v1`: told status sentences.
+    profile_extras: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -161,8 +167,9 @@ pub struct Registration {
     pub channels_as_of: Instant,
     pub tx: mpsc::Sender<EncodedFrame>,
     pub kill: KillSwitch,
-    /// The status the user chose, as stored, and the change counter it was read at.
-    pub presence: Presence,
+    /// The status and sentence the user chose, as stored, and the change counter it was
+    /// read at.
+    pub chosen: Chosen,
     pub presence_rev: i64,
     /// The client negotiated `presence.v1`.
     pub wants_presence: bool,
@@ -177,6 +184,45 @@ pub struct Registration {
     pub wants_moderation: bool,
     pub wants_reminders: bool,
     pub wants_account: bool,
+    pub wants_profile_extras: bool,
+}
+
+/// What someone chose to show: a status, and maybe a sentence.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chosen {
+    pub presence: Presence,
+    pub status_text: Option<StatusTextDto>,
+}
+
+impl From<Presence> for Chosen {
+    /// A status with no sentence.
+    fn from(presence: Presence) -> Self {
+        Self {
+            presence,
+            status_text: None,
+        }
+    }
+}
+
+/// What others are shown of someone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Shown {
+    status: Status,
+    /// Only while they show as connected, and until its end.
+    status_text: Option<StatusTextDto>,
+}
+
+impl Shown {
+    fn entry(&self, user: UserId, with_text: bool, now: OffsetDateTime) -> PresenceEntry {
+        PresenceEntry {
+            user_id: user,
+            status: self.status,
+            status_text: self
+                .status_text
+                .clone()
+                .filter(|t| with_text && t.shows_at(now)),
+        }
+    }
 }
 
 struct ConnEntry {
@@ -205,9 +251,9 @@ struct Inner {
     access_lost: HashMap<UserId, Instant>,
     /// The status each connected user chose, with its change counter: an older value
     /// (read by a device that was connecting while the choice changed) never wins.
-    chosen: HashMap<UserId, (Presence, i64)>,
+    chosen: HashMap<UserId, (Chosen, i64)>,
     /// What others were last told of each user; missing means offline.
-    shown: HashMap<UserId, Status>,
+    shown: HashMap<UserId, Shown>,
     /// Connected sessions (devices) whose person has left them alone. Someone who
     /// chose Online shows as idle when every device they have connected is idle.
     idle: HashSet<SessionId>,
@@ -218,10 +264,27 @@ struct Inner {
 }
 
 impl Inner {
-    /// What others should see of `user` now.
+    /// What others should see of `user` at `now`.
+    fn shown_of(&self, user: UserId, now: OffsetDateTime) -> Shown {
+        let chosen = self.chosen.get(&user).map(|(c, _)| c);
+        let status = self.status_of(user);
+        let status_text = chosen
+            .and_then(|c| c.status_text.clone())
+            .filter(|t| status != Status::Offline && t.shows_at(now));
+        Shown {
+            status,
+            status_text,
+        }
+    }
+
+    /// The status others should see of `user` now.
     fn status_of(&self, user: UserId) -> Status {
         let conns = self.by_user.get(&user);
-        let chosen = self.chosen.get(&user).map(|(p, _)| *p).unwrap_or_default();
+        let chosen = self
+            .chosen
+            .get(&user)
+            .map(|(c, _)| c.presence)
+            .unwrap_or_default();
         let shown = chosen.shown(conns.is_some());
         let all_idle = conns.is_some_and(|conns| {
             conns.keys().all(|id| {
@@ -246,11 +309,11 @@ impl Inner {
         })
     }
 
-    /// Record `presence` unless what's held is as new or newer.
-    fn choose(&mut self, user: UserId, presence: Presence, rev: i64) {
-        let held = self.chosen.entry(user).or_insert((presence, rev));
+    /// Record `chosen` unless what's held is as new or newer.
+    fn choose(&mut self, user: UserId, chosen: Chosen, rev: i64) {
+        let held = self.chosen.entry(user).or_insert((chosen.clone(), rev));
         if rev > held.1 {
-            *held = (presence, rev);
+            *held = (chosen, rev);
         }
     }
 }
@@ -305,7 +368,7 @@ impl Hub {
             channels_as_of,
             tx,
             kill,
-            presence,
+            chosen,
             presence_rev,
             wants_presence,
             wants_voice,
@@ -318,6 +381,7 @@ impl Hub {
             wants_moderation,
             wants_reminders,
             wants_account,
+            wants_profile_extras,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -333,6 +397,7 @@ impl Hub {
             moderation: wants_moderation,
             reminders: wants_reminders,
             account: wants_account,
+            profile_extras: wants_profile_extras,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();
@@ -358,7 +423,7 @@ impl Hub {
             .entry(user)
             .or_default()
             .insert(conn, handle.clone());
-        inner.choose(user, presence, presence_rev);
+        inner.choose(user, chosen, presence_rev);
         inner.voice_reconnected(user, session, &mut out);
         inner.conns.insert(
             conn,
@@ -449,13 +514,13 @@ impl Hub {
         self.finish(stats, dead)
     }
 
-    /// `user` chose `presence` (change counter `rev`). Kept while they are connected;
+    /// `user` chose `chosen` (change counter `rev`). Kept while they are connected;
     /// ignored if a newer choice is already held. A device that connects later reads
     /// the stored choice itself.
-    pub fn set_presence(&self, user: UserId, presence: Presence, rev: i64) {
+    pub fn set_presence(&self, user: UserId, chosen: Chosen, rev: i64) {
         let mut inner = self.write();
         if inner.by_user.contains_key(&user) {
-            inner.choose(user, presence, rev);
+            inner.choose(user, chosen, rev);
         }
     }
 
@@ -473,15 +538,33 @@ impl Hub {
         }
     }
 
-    /// Tell `user`'s connections that negotiated presence that they chose `presence`.
-    pub fn send_presence_set(&self, user: UserId, presence: Presence) -> PublishStats {
-        let Some(text) = encode(&ServerFrame::PresenceSet { presence }) else {
+    /// Tell `user`'s connections that negotiated presence what they chose (the
+    /// sentence only to those that negotiated `profile_extras.v1`).
+    pub fn send_presence_set(&self, user: UserId, chosen: &Chosen) -> PublishStats {
+        let now = OffsetDateTime::now_utc();
+        let full = ServerFrame::PresenceSet {
+            presence: chosen.presence,
+            status_text: chosen.status_text.clone().filter(|t| t.shows_at(now)),
+        };
+        let bare = ServerFrame::PresenceSet {
+            presence: chosen.presence,
+            status_text: None,
+        };
+        let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
             return PublishStats::default();
         };
         let (stats, dead) = {
             let inner = self.read();
-            let conns = inner.by_user.get(&user).into_iter().flatten();
-            deliver(conns.filter(|(_, c)| c.presence), &text)
+            let conns = || inner.by_user.get(&user).into_iter().flatten();
+            let with = deliver(
+                conns().filter(|(_, c)| c.presence && c.profile_extras),
+                &full,
+            );
+            let without = deliver(
+                conns().filter(|(_, c)| c.presence && !c.profile_extras),
+                &bare,
+            );
+            merge(with, without)
         };
         self.finish(stats, dead)
     }
@@ -489,47 +572,55 @@ impl Hub {
     /// If what others see of `user` changed since they were last told, tell `watchers`
     /// (the people who share something with `user`). Deciding and queueing happen under
     /// one lock, so two changes racing are delivered in the order they were decided.
+    ///
+    /// Connections that negotiated `profile_extras.v1` are told the sentence too; the
+    /// others hear only of a changed status.
     pub fn announce_presence(&self, user: UserId, watchers: &[UserId]) -> PublishStats {
+        let at = OffsetDateTime::now_utc();
         let (stats, dead) = {
             let mut inner = self.write();
-            let now = inner.status_of(user);
-            let before = inner.shown.get(&user).copied().unwrap_or_default();
+            let now = inner.shown_of(user, at);
+            let before = inner.shown.get(&user).cloned().unwrap_or_default();
             if now == before {
                 return PublishStats::default();
             }
-            match now {
+            let status_changed = now.status != before.status;
+            let full = ServerFrame::PresenceUpdated(now.entry(user, true, at));
+            let bare = ServerFrame::PresenceUpdated(now.entry(user, false, at));
+            match now.status {
                 Status::Offline => inner.shown.remove(&user),
-                shown => inner.shown.insert(user, shown),
+                _ => inner.shown.insert(user, now),
             };
-            let frame = ServerFrame::PresenceUpdated(PresenceEntry {
-                user_id: user,
-                status: now,
-            });
-            let Some(text) = encode(&frame) else {
+            let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
                 return PublishStats::default();
             };
-            let conns = watchers
-                .iter()
-                .filter(|w| **w != user)
-                .filter_map(|w| inner.by_user.get(w))
-                .flatten()
-                .filter(|(_, c)| c.presence);
-            deliver(conns, &text)
+            let conns = || {
+                watchers
+                    .iter()
+                    .filter(|w| **w != user)
+                    .filter_map(|w| inner.by_user.get(w))
+                    .flatten()
+                    .filter(|(_, c)| c.presence)
+            };
+            let with = deliver(conns().filter(|(_, c)| c.profile_extras), &full);
+            let without = if status_changed {
+                deliver(conns().filter(|(_, c)| !c.profile_extras), &bare)
+            } else {
+                Default::default()
+            };
+            merge(with, without)
         };
         self.finish(stats, dead)
     }
 
-    /// Who among `users` others currently see as connected, and how.
-    pub fn statuses(&self, users: &[UserId]) -> Vec<PresenceEntry> {
+    /// Who among `users` others currently see as connected, and how; with their
+    /// sentences when `with_text` (a connection that negotiated `profile_extras.v1`).
+    pub fn statuses(&self, users: &[UserId], with_text: bool) -> Vec<PresenceEntry> {
+        let now = OffsetDateTime::now_utc();
         let inner = self.read();
         users
             .iter()
-            .filter_map(|u| {
-                inner.shown.get(u).map(|status| PresenceEntry {
-                    user_id: *u,
-                    status: *status,
-                })
-            })
+            .filter_map(|u| inner.shown.get(u).map(|s| s.entry(*u, with_text, now)))
             .collect()
     }
 
@@ -701,6 +792,19 @@ fn encode(frame: &ServerFrame) -> Option<EncodedFrame> {
             None
         }
     }
+}
+
+/// Two deliveries' counts and dead connections, together.
+fn merge(
+    (a, mut a_dead): (PublishStats, Vec<ConnId>),
+    (b, b_dead): (PublishStats, Vec<ConnId>),
+) -> (PublishStats, Vec<ConnId>) {
+    a_dead.extend(b_dead);
+    let stats = PublishStats {
+        delivered: a.delivered + b.delivered,
+        killed_slow: a.killed_slow + b.killed_slow,
+    };
+    (stats, a_dead)
 }
 
 /// Queue `text` on each of `conns`; a full queue kills its connection (slow consumer).

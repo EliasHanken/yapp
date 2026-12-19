@@ -830,15 +830,14 @@ mod tests {
 
     fn saved() -> ProfileDto {
         ProfileDto {
-            user: UserDto {
+            bio: "Hi".into(),
+            ..ProfileDto::default_for(UserDto {
                 id: UserId::new(),
                 username: "ada".into(),
                 display_name: "Ada".into(),
                 avatar: None,
                 bot: false,
-            },
-            bio: "Hi".into(),
-            banner: None,
+            })
         }
     }
 

@@ -10151,6 +10151,7 @@ dependencies = [
  "emojis",
  "fastrand",
  "futures-util",
+ "jiff",
  "keyring-core",
  "rcgen",
  "reqwest 0.13.5",

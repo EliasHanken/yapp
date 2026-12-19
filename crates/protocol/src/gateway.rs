@@ -11,6 +11,7 @@ use yapp_domain::{
 use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
 use crate::polls::PollChange;
+use crate::profile::StatusTextDto;
 
 /// Maximum size of one gateway frame in bytes.
 pub const MAX_FRAME_BYTES: usize = 65536;
@@ -98,9 +99,15 @@ pub enum ServerFrame {
     /// Someone you share something with is now shown with another status.
     #[serde(rename = "presence.updated")]
     PresenceUpdated(PresenceEntry),
-    /// You (on any device) chose another status. Sent only to your own connections.
+    /// You (on any device) chose another status or status sentence. Sent only to your
+    /// own connections; `status_text` only to those that named `profile_extras.v1`,
+    /// where missing means you have none.
     #[serde(rename = "presence.set")]
-    PresenceSet { presence: Presence },
+    PresenceSet {
+        presence: Presence,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_text: Option<StatusTextDto>,
+    },
     /// Sent once after `ready` (and the presence snapshot) to `voice.v1` connections:
     /// who is in the voice channels you can read.
     #[serde(rename = "voice.snapshot")]
@@ -345,10 +352,14 @@ pub enum RingEnd {
 }
 
 /// One person's status, as others see it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresenceEntry {
     pub user_id: UserId,
     pub status: Status,
+    /// Their status sentence, sent only to connections that named
+    /// `profile_extras.v1`: missing when they have none (or show as offline).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_text: Option<StatusTextDto>,
 }
 
 const KNOWN_SERVER_FRAMES: &[&str] = &[

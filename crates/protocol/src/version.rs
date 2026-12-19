@@ -100,6 +100,12 @@ pub const WELCOME: &str = "welcome.v1";
 /// such routes; an account with it on can't sign in from an app without it.
 pub const TWO_FACTOR: &str = "two_factor.v1";
 
+/// A profile's extras ([`crate::profile`]): a status sentence, local time, here since and a personal colour, on profiles and in
+/// `PATCH /v1/account/profile`; the sentence also in presence entries and `presence.set`.
+/// A server sends none of it to an app without it; an app sends it only to a server
+/// that lists it.
+pub const PROFILE_EXTRAS: &str = "profile_extras.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -123,6 +129,7 @@ pub const FEATURES: &[&str] = &[
     CRASH_REPORTS,
     WELCOME,
     TWO_FACTOR,
+    PROFILE_EXTRAS,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP
