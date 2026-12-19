@@ -1,0 +1,22 @@
+# YAPP Play slice 0, the measurement spike. Findings: docs/research/play-runtime.md.
+#
+# Its own workspace on purpose, like spikes/livekit: the main workspace, scripts/check.sh
+# and the `ci` workflow never build it, and its crates (wasmtime, wasmi, winit, a direct
+# wgpu) stay out of the app's lockfile. The founder approved them for this spike only
+# (2026-12-19); each needs a fresh yes before it enters the app. Build it from this
+# directory; `.github/workflows/play-spike.yml` builds it on Windows and Linux.
+[workspace]
+resolver = "3"
+members = ["guests", "host", "embed-host"]
+
+[workspace.package]
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+# The same release profile as the main workspace, so binary sizes compare.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "debuginfo"

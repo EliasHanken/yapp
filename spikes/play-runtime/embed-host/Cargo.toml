@@ -1,0 +1,15 @@
+[package]
+name = "play-spike-embed-host"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A stand-in for the YAPP app: a GPUI window that redraws every frame, alone, beside the game's pop-out, or showing the game's frames."
+
+[dependencies]
+# What the app uses (apps/desktop-gpui), with shaders compiled at start-up so no Metal
+# toolchain is needed, as in spikes/screen-capture.
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
+image = { version = "0.25", default-features = false }
+memmap2 = "0.9"

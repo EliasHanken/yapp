@@ -1,0 +1,97 @@
+# YAPP Play slice 0 (docs/plans/2026-12-18-play.md): the spike's measurements on Windows
+# and Linux, for docs/research/play-runtime.md. It lives on the spike's branch only and
+# runs when that branch's spike changes; the `ci` workflow never builds the spike.
+#
+# The runners have no GPU. Sizes, load times, interpreter-against-compiler frame times and
+# the sandbox tests are real; anything drawn is drawn by a software rasteriser (WARP on
+# Windows, lavapipe on Linux), which shows that the window and the frame hand-over work
+# there, not how fast a player's machine draws.
+name: play-spike
+
+on:
+  push:
+    branches: [spike/play-runtime]
+    paths:
+      - "spikes/play-runtime/**"
+      - ".github/workflows/play-spike.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  measure:
+    name: Measure (${{ matrix.machine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            machine: ci-linux-x64
+          - os: windows-2025
+            machine: ci-windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/play-runtime
+    env:
+      # Six release builds instead of eight: Wasmtime's defaults and the Pulley pop-out
+      # are measured on the Mac only.
+      VARIANTS: wasmi wasmtime-native wasmtime-pulley wasmtime-precompiled wasmi,window wasmtime-native,window
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Room on disk, GPUI's system libraries and a software Vulkan (lavapipe)
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-desktop-deps
+      - name: A virtual screen
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -yq --no-install-recommends xvfb
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: spikes/play-runtime -> target
+          cache-on-failure: true
+      - name: Sizes (one release build per engine)
+        run: scripts/measure.sh ${{ matrix.machine }} sizes
+      - name: Without a window (load, frames, sandbox, start-up)
+        run: scripts/measure.sh ${{ matrix.machine }} headless
+      - name: With windows, drawn in software
+        continue-on-error: true
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a -s "-screen 0 1920x1080x24" scripts/measure.sh ${{ matrix.machine }} windowed
+          else
+            scripts/measure.sh ${{ matrix.machine }} windowed
+          fi
+      - name: Results
+        if: always()
+        run: |
+          {
+            echo '```'
+            cat results/${{ matrix.machine }}/machine.txt
+            echo '```'
+            for f in sizes headless windowed; do
+              echo "### $f"
+              echo '```json'
+              cat "results/${{ matrix.machine }}/$f.jsonl" 2>/dev/null || echo "(none)"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: play-spike-${{ matrix.machine }}
+          path: spikes/play-runtime/results/${{ matrix.machine }}/
+          if-no-files-found: error

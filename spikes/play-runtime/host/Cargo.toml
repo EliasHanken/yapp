@@ -1,0 +1,37 @@
+[package]
+name = "yapp-play-spike"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A stand-in for yapp-play: runs a game's client in a WebAssembly engine, alone or in a window."
+
+[features]
+default = []
+# One engine per build, so each binary's size is that engine's.
+# Wasmtime compiling to native code with Cranelift.
+wasmtime-native = ["dep:wasmtime", "wasmtime/cranelift"]
+# The same, plus Cranelift's Pulley backend: bytecode for Wasmtime's own interpreter.
+wasmtime-pulley = ["dep:wasmtime", "wasmtime/cranelift", "wasmtime/pulley"]
+# Wasmtime with no compiler, only the Pulley interpreter: it can only load what another
+# build compiled, and trusts it like native code. Here to show what Cranelift itself
+# weighs, not as a way to run a stranger's game.
+wasmtime-precompiled = ["dep:wasmtime", "wasmtime/pulley"]
+# Wasmtime as `cargo add wasmtime` gives it (caches, profiling, GC, async, WAT...), to
+# show what choosing features saves. Not a candidate.
+wasmtime-defaults = ["wasmtime-native", "wasmtime/default"]
+# The wasmi interpreter (core modules only: it has no component model).
+wasmi = ["dep:wasmi"]
+# The pop-out window and the off-screen renderer.
+window = ["dep:winit", "dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:memmap2"]
+
+[dependencies]
+play-spike-guests = { path = "../guests" }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["runtime", "component-model", "std"], optional = true }
+# Its defaults without `wat` (text input) and `memory64`.
+wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"], optional = true }
+winit = { version = "0.30.13", optional = true }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "metal", "dx12", "vulkan", "gles", "wgsl"], optional = true }
+pollster = { version = "0.4", optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }
+memmap2 = { version = "0.9", optional = true }

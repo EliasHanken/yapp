@@ -1,0 +1,5 @@
+{"kind":"hardened-runtime","engine":"wasmi","entitlement":"none","exit":0,"ran":true}
+{"kind":"hardened-runtime","engine":"wasmtime-pulley","entitlement":"none","exit":0,"ran":true}
+{"kind":"hardened-runtime","engine":"wasmtime-native","entitlement":"none","exit":137,"ran":false}
+{"kind":"hardened-runtime","engine":"wasmtime-native","entitlement":"com.apple.security.cs.allow-jit","exit":137,"ran":false}
+{"kind":"hardened-runtime","engine":"wasmtime-native","entitlement":"com.apple.security.cs.allow-unsigned-executable-memory","exit":0,"ran":true}

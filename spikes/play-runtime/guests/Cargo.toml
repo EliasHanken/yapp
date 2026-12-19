@@ -1,0 +1,11 @@
+[package]
+name = "play-spike-guests"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The spike's test games, written as WebAssembly text and assembled at build time."
+
+[build-dependencies]
+# Text to binary, at build time only: nothing of it is in a measured binary.
+wat = "=1.264.0"
