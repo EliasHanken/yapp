@@ -44,7 +44,7 @@ The beta has **two gates**, so friends can test long before strangers arrive:
 | 🔨 | 5a | Report and review (moderator role, report queue, audit-log filters) | Server half built, PR today; the app half next |
 | ⬜ | 5b | Keep the peace: word filter, slow mode, time-outs, raid lockdown | After 5a |
 | ⬜ | 6 | Templates and the welcome/rules page | Not started |
-| 🔨 | 7 | Export and delete your account | Design (#280); delete on the server and client-core in review; export and Settings › Account next |
+| 🔨 | 7 | Export and delete your account | Design (#280); delete, export and Settings › Account in review |
 | 🟡 | 8 | Opt-in crash reports | Server (#284) and app PRs in review |
 | 🔨 | 9 | What's new, Undo Send, Remind me, Forward | Undo Send merged; Forward, Remind me and What's new in review, each its own PR |
 | ⬜ | 10 | Measure on the box, rehearse a restore, the founder's walk | After 1–9 |
