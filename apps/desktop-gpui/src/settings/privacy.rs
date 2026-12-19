@@ -25,6 +25,15 @@ pub(crate) fn switch_on(consent: Consent) -> bool {
     consent == Consent::Always
 }
 
+/// What the switch's line says, for the choice made so far: untouched, off still asks.
+pub(crate) fn switch_detail(consent: Consent) -> &'static str {
+    match consent {
+        Consent::Always => "On: sent without asking.",
+        Consent::Ask => "Off: you're asked after a crash, and nothing is sent unless you say so.",
+        Consent::Never => "Off: none are kept or sent.",
+    }
+}
+
 /// The choice the switch makes.
 pub(crate) fn after_switch(on: bool) -> Consent {
     if on { Consent::Always } else { Consent::Never }
@@ -125,7 +134,7 @@ impl SettingsPanel {
             Check {
                 id: "privacy-crash-reports",
                 label: "Send crash reports",
-                detail: "On: sent without asking. Off: none are kept or sent.",
+                detail: switch_detail(page.consent),
                 checked: switch_on(page.consent),
                 enabled: page.store.is_some(),
             },

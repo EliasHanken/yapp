@@ -2503,6 +2503,7 @@ impl Render for Shell {
         self.profile_images.set_scale(window.scale_factor());
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
+        self.defer_crash_offer(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = div()

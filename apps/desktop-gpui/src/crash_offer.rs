@@ -82,6 +82,18 @@ impl Shell {
         .detach();
     }
 
+    /// Reports read on going online show after this frame, not the next server event:
+    /// a quiet workspace would otherwise keep the sheet waiting.
+    pub(crate) fn defer_crash_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.crash_offer.is_none() || self.crash_asked {
+            return;
+        }
+        let this = cx.entity();
+        window.defer(cx, move |window, cx| {
+            this.update(cx, |s, cx| s.offer_crash_reports_if_due(window, cx));
+        });
+    }
+
     /// Show the sheet if reports wait for it and nothing is in the way: after each
     /// event, so it also comes once a call or a dialog ends.
     pub(crate) fn offer_crash_reports_if_due(
@@ -202,5 +214,15 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(offer(store.consent(), 1, true, false), Offer::Nothing);
         assert!(!crate::settings::privacy::switch_on(store.consent()));
+    }
+
+    #[test]
+    fn the_switch_says_what_off_means_now() {
+        use crate::settings::privacy::switch_detail;
+        // Untouched, off still asks after a crash: it never claims nothing is kept.
+        assert!(switch_detail(Consent::Ask).contains("asked"));
+        assert!(!switch_detail(Consent::Ask).contains("none are kept"));
+        assert!(switch_detail(Consent::Never).contains("none are kept"));
+        assert!(switch_detail(Consent::Always).contains("without asking"));
     }
 }
