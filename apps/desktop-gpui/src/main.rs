@@ -36,6 +36,9 @@ mod composer_palette;
 mod composer_tools;
 mod confirm;
 mod confirming;
+mod crash;
+mod crash_offer;
+mod crash_sheet;
 mod custom_emoji;
 mod details;
 mod draft_gif;
@@ -163,6 +166,8 @@ fn main() {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
         .init();
+    // First, so a crash anywhere after is reported (beta slice 8).
+    let _crash_handler = crash::start();
     yapp_marks::init();
     yapp_marks::mark("process_start");
 

@@ -13,6 +13,7 @@ pub mod call;
 mod client;
 pub mod commands;
 pub mod composer;
+pub mod crash_reports;
 mod custom_emoji;
 mod declines;
 mod directory;

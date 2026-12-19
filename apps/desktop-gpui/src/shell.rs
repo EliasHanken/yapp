@@ -101,6 +101,7 @@ pub(crate) enum ModalKind {
     Report,
     Reminders,
     WhatsNew,
+    CrashReport,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -352,6 +353,10 @@ pub struct Shell {
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// You hid your own share's tile; kept on this device.
     pub(crate) your_share_hidden: bool,
+    /// Crash reports waiting for the person's answer (see `crash_offer.rs`).
+    pub(crate) crash_offer: Option<crate::crash_offer::CrashOffer>,
+    /// The after-crash sheet showed this run: it asks once.
+    pub(crate) crash_asked: bool,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -540,6 +545,8 @@ impl Shell {
             gif_images,
             gif_library,
             modal: None,
+            crash_offer: None,
+            crash_asked: false,
             inspector: true,
             focus: cx.focus_handle(),
             list_focus,
@@ -680,7 +687,11 @@ impl Shell {
                     Err(RecvError::Lagged(_)) => None,
                     Err(RecvError::Closed) => break,
                 };
-                if this.update(cx, |s, cx| s.on_event(ev, cx)).is_err() {
+                let handled = this.update_in(cx, |s, window, cx| {
+                    s.on_event(ev, cx);
+                    s.offer_crash_reports_if_due(window, cx);
+                });
+                if handled.is_err() {
                     break;
                 }
             }
@@ -842,6 +853,7 @@ impl Shell {
             Some(ClientEvent::Connection(state)) => {
                 // Stickers may have changed while we weren't listening.
                 if state == ConnectionState::Online && self.connection != ConnectionState::Online {
+                    self.crash_reports_online(cx);
                     self.stickers_changed(None, cx);
                     self.load_saved_ids(cx);
                     // Widgets may have changed while we weren't listening.
@@ -1192,6 +1204,10 @@ impl Shell {
     }
 
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The after-crash sheet closed by Escape or a click outside it: Don't send.
+        if self.modal_is(ModalKind::CrashReport) {
+            self.crash_answered(crate::crash_sheet::CrashSheetEvent::DontSend, cx);
+        }
         self.modal = None;
         // Back to the composer you were writing in.
         self.focus_composer_of(self.writing_in, window, cx);
@@ -2487,6 +2503,7 @@ impl Render for Shell {
         self.profile_images.set_scale(window.scale_factor());
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
+        self.defer_crash_offer(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = div()

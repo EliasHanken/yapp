@@ -74,6 +74,22 @@ impl Machine {
     pub fn none() -> Machine {
         Machine::default()
     }
+
+    /// This machine, read once at startup. A user or host name under 3 characters is
+    /// left out: as a whole word it would blank ordinary text (the home folder still
+    /// goes).
+    pub fn this() -> Machine {
+        let home = ["HOME", "USERPROFILE"]
+            .iter()
+            .find_map(|var| std::env::var(var).ok())
+            .filter(|h| h.len() > 1);
+        let long = |name: String| (name.chars().count() >= 3).then_some(name);
+        Machine {
+            home,
+            user: whoami::username().ok().and_then(long),
+            host: whoami::hostname().ok().and_then(long),
+        }
+    }
 }
 
 /// `text` with anything personal taken out, on one line (no control characters at all),

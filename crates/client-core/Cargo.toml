@@ -12,6 +12,7 @@ license = "Apache-2.0 OR MIT"
 yapp-domain = { path = "../domain" }
 emojis = "0.9"
 yapp-protocol = { path = "../protocol" }
+yapp-crash = { path = "../crash" }
 yapp-updater = { path = "../updater" }
 # Update downloads and the update serials: unique temporary files beside their
 # targets, removed if dropped (beta slice 3).
