@@ -691,73 +691,76 @@ impl SettingsPanel {
     fn render_sessions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let body =
-            match &self.sessions {
-                Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => {
-                    div().child(load_failed(
-                        e.clone(),
-                        retry_button("devices-retry", &t).on_click(cx.listener(
-                            |this, _, _, cx| this.retry_if_failed(SettingsTab::Devices, cx),
-                        )),
-                        &t,
-                    ))
-                }
-                Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
-                    list.iter().enumerate().map(|(i, s)| {
-                        let session = s.clone();
-                        let signed_in = jiff::Timestamp::from_second(s.created_at.unix_timestamp())
-                            .map(|ts| {
-                                ts.to_zoned(self.tz.clone())
-                                    .strftime("%-d %b %Y, %H:%M")
-                                    .to_string()
-                            })
-                            .unwrap_or_default();
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(Theme::space(3))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(session_title(s)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(t.size.caption))
-                                            .text_color(c.muted)
-                                            .child(format!("Signed in {signed_in}")),
-                                    ),
-                            )
-                            .child(if s.current {
-                                div()
-                                    .id(("session", i))
-                                    .text_size(px(t.size.caption))
-                                    .text_color(c.muted)
-                                    .child("This device")
-                            } else {
-                                div()
-                                    .id(("session", i))
-                                    .role(Role::Button)
-                                    .focusable()
-                                    .tab_stop(true)
-                                    .text_size(px(t.size.small))
-                                    .text_color(c.danger)
-                                    .cursor_pointer()
-                                    .focus_visible(|s| s.underline())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.ask_to_revoke(&session, cx)
-                                    }))
-                                    .child("Sign out")
-                            })
-                    }),
+        let body = match &self.sessions {
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Failed(e) => div().child(load_failed(
+                e.clone(),
+                retry_button("devices-retry", &t).on_click(
+                    cx.listener(|this, _, _, cx| this.retry_if_failed(SettingsTab::Devices, cx)),
                 ),
-            };
+                &t,
+            )),
+            Remote::Loaded(list) => {
+                let rows = list.iter().enumerate().map(|(i, s)| {
+                    let session = s.clone();
+                    let signed_in = jiff::Timestamp::from_second(s.created_at.unix_timestamp())
+                        .map(|ts| {
+                            ts.to_zoned(self.tz.clone())
+                                .strftime("%-d %b %Y, %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(3))
+                        .py(px(2.0))
+                        .child(icon(Icon::Devices, 16.0, c.muted))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(session_title(s)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(t.size.caption))
+                                        .text_color(c.muted)
+                                        .child(format!("Signed in {signed_in}")),
+                                ),
+                        )
+                        .child(if s.current {
+                            crate::ui::pill::tag("This device", &t).id(("session", i))
+                        } else {
+                            div()
+                                .id(("session", i))
+                                .role(Role::Button)
+                                .focusable()
+                                .tab_stop(true)
+                                .text_size(px(t.size.small))
+                                .text_color(c.danger)
+                                .cursor_pointer()
+                                .focus_visible(|s| s.underline())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ask_to_revoke(&session, cx)
+                                }))
+                                .child("Sign out")
+                        })
+                        .into_any_element()
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(2))
+                    .children(form::with_dividers(rows, &t))
+            }
+        };
         section(&t, "Signed-in devices").child(body)
     }
 }
@@ -900,13 +903,23 @@ pub(crate) fn preview_frame(
         .child(section_label("Preview", t))
 }
 
-fn section(t: &Theme, title: &'static str) -> gpui::Div {
-    div().flex().flex_col().gap(Theme::space(3)).child(
-        div()
-            .text_size(px(t.size.body))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(title),
-    )
+/// A titled card of settings ([`choice_card`]): `title` as its small heading, and as its
+/// name for a screen reader.
+fn section(t: &Theme, title: &'static str) -> gpui::Stateful<gpui::Div> {
+    choice_card(t)
+        .id(title)
+        .role(Role::Group)
+        .aria_label(title)
+        .gap(Theme::space(3))
+        .child(section_label(title, t))
+}
+
+/// A quiet line under a control saying what it does or what to know about it.
+pub(crate) fn helper_text(text: impl Into<SharedString>, t: &Theme) -> gpui::Div {
+    div()
+        .text_size(px(t.size.small))
+        .text_color(t.colors.muted)
+        .child(text.into())
 }
 
 fn session_title(s: &SessionDto) -> String {
@@ -1174,7 +1187,7 @@ impl Render for SettingsPanel {
             SettingsTab::Account => div()
                 .flex()
                 .flex_col()
-                .gap(Theme::space(6))
+                .gap(Theme::space(4))
                 .child(self.render_password(window, cx))
                 .children(self.render_two_factor(window, cx))
                 .child(self.render_recovery(window, cx))
@@ -1426,6 +1439,53 @@ mod tests {
         assert_eq!(
             has_label(cx, voice::BLUETOOTH_NOTE),
             cfg!(target_os = "macos")
+        );
+    }
+
+    /// Whether the page has a card named `title`, as a screen reader finds it.
+    fn has_card(cx: &mut VisualTestContext, title: &str) -> bool {
+        let tree = a11y_tree::tree(cx);
+        tree.nodes
+            .iter()
+            .any(|n| n.role == "Group" && n.label.as_deref() == Some(title))
+    }
+
+    #[gpui::test]
+    fn account_comes_in_named_cards(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Account);
+        for card in [
+            "Change password",
+            "Recovery codes",
+            "Your data",
+            "Delete account",
+        ] {
+            assert!(has_card(cx, card), "{card}");
+        }
+        assert!(has_label(
+            cx,
+            "Also delete my messages: Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}."
+        ));
+    }
+
+    #[gpui::test]
+    fn devices_are_listed_in_a_card(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Devices);
+        assert!(has_card(cx, "Signed-in devices"));
+    }
+
+    #[gpui::test]
+    fn privacy_keeps_crash_reports_in_a_card(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Privacy);
+        assert!(has_card(cx, "Crash reports"));
+    }
+
+    #[gpui::test]
+    fn sharing_lists_what_it_can_do_in_a_card_of_named_rows(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Sharing);
+        assert!(has_card(cx, "Screen sharing"));
+        assert!(
+            has_card(cx, "What you can share"),
+            "each row keeps its name"
         );
     }
 

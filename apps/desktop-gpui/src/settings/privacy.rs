@@ -13,12 +13,11 @@ use gpui::{
 use yapp_client_core::crash_reports::Delivery;
 use yapp_crash::store::{Consent, Pending, Store};
 
-use super::SettingsPanel;
 use super::check::Check;
+use super::{SettingsPanel, helper_text, section};
 use crate::crash_sheet::{WHATS_IN_A_REPORT, sent_text};
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::section_label::section_label;
 
 /// Whether the switch shows on: only once the person chose "always".
 pub(crate) fn switch_on(consent: Consent) -> bool {
@@ -152,30 +151,21 @@ impl SettingsPanel {
         } else {
             "This server doesn't take crash reports, so they stay on this device for 30 days."
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(Theme::space(3))
-            .child(section_label("Crash reports", &t))
+        let reports = section(&t, "Crash reports")
             .child(switch)
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.muted)
-                    .child(format!("{WHATS_IN_A_REPORT} {where_to}")),
-            )
+            .child(helper_text(format!("{WHATS_IN_A_REPORT} {where_to}"), &t))
             .when(waiting > 0, |d| {
                 let label = if waiting == 1 {
                     "1 report waiting".to_owned()
                 } else {
                     format!("{waiting} reports waiting")
                 };
-                d.child(
+                d.child(div().h(px(1.0)).bg(c.line)).child(
                     div()
                         .flex()
                         .items_center()
                         .gap(Theme::space(2))
-                        .child(div().text_size(px(t.size.small)).child(label))
+                        .child(div().flex_1().min_w_0().child(label))
                         .child(button::secondary_button("privacy-see", see, &t).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.privacy.showing = !this.privacy.showing;
@@ -219,7 +209,12 @@ impl SettingsPanel {
                         .text_color(c.muted)
                         .child(result),
                 )
-            })
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(4))
+            .child(reports)
             .map(|d| dev_crash_now(d, &t))
     }
 }
@@ -227,18 +222,20 @@ impl SettingsPanel {
 /// "Crash now (dev)": only in development builds, never in a release.
 #[cfg(debug_assertions)]
 fn dev_crash_now(d: gpui::Div, t: &Theme) -> gpui::Div {
-    d.child(section_label("Crash now (dev)", t)).child(
-        div()
-            .flex()
-            .gap(Theme::space(2))
-            .child(
-                button::danger_button("privacy-dev-panic", "Panic", t)
-                    .on_click(|_, _, _| crate::crash::dev::panic_now()),
-            )
-            .child(
-                button::danger_button("privacy-dev-native", "Native fault", t)
-                    .on_click(|_, _, _| crate::crash::dev::native_fault_now()),
-            ),
+    d.child(
+        section(t, "Crash now (dev)").child(
+            div()
+                .flex()
+                .gap(Theme::space(2))
+                .child(
+                    button::danger_button("privacy-dev-panic", "Panic", t)
+                        .on_click(|_, _, _| crate::crash::dev::panic_now()),
+                )
+                .child(
+                    button::danger_button("privacy-dev-native", "Native fault", t)
+                        .on_click(|_, _, _| crate::crash::dev::native_fault_now()),
+                ),
+        ),
     )
 }
 

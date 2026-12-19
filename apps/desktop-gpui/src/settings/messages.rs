@@ -7,7 +7,7 @@ use gpui::{
 };
 use yapp_client_core::UndoSend;
 
-use super::{SettingsPanel, choice_card, preview_frame};
+use super::{SettingsPanel, choice_card, helper_text, preview_frame};
 use crate::errors;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
@@ -121,15 +121,13 @@ impl SettingsPanel {
                             .max_w(px(360.0))
                             .child(segmented("undo-send", "Undo Send", &t).children(choices)),
                     )
-                    .child(
-                        div()
-                            .text_size(px(t.size.small))
-                            .text_color(c.muted)
-                            .child(format!(
-                                "{} Files and GIFs go at once. Kept on this device only.",
-                                choice_text(current).1
-                            )),
-                    ),
+                    .child(helper_text(
+                        format!(
+                            "{} Files and GIFs go at once. Kept on this device only.",
+                            choice_text(current).1
+                        ),
+                        &t,
+                    )),
             )
             .children(self.undo_send_result.clone().map(|e| {
                 div()
