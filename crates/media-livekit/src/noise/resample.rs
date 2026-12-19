@@ -1,6 +1,7 @@
-//! Fixed-ratio resampling between a capture rate below 48 kHz (8, 16 or 32 kHz: a
-//! Bluetooth headset in call mode, or a 32 kHz USB microphone) and the 48 kHz the
-//! suppressors work at, 10 ms at a time.
+//! Fixed-ratio resampling, 10 ms at a time: between a capture rate below 48 kHz (8, 16
+//! or 32 kHz: a Bluetooth headset in call mode, or a 32 kHz USB microphone) and the
+//! 48 kHz the suppressors work at, and between 44.1 and 48 kHz (headphones that only
+//! play at 44.1 kHz, as many Bluetooth ones do while listening).
 //!
 //! A polyphase windowed-sinc filter: up by `up`, low-pass, down by `down`. With 10 ms
 //! frames the ratio divides evenly (16 kHz: 160 in, 480 out), so every frame starts on
@@ -12,6 +13,10 @@ use std::f64::consts::PI;
 /// Filter taps per input sample at the lower rate's side: 24 keeps aliasing under about
 /// -60 dB and adds under 1.5 ms.
 const TAPS: usize = 24;
+
+/// The largest either side of the reduced ratio may be: 44.1 and 48 kHz reduce to
+/// 147/160. The filter then holds about 4,000 coefficients, made once.
+const MAX_RATIO_TERM: usize = 160;
 
 #[derive(Debug)]
 pub(crate) struct Resampler {
@@ -27,15 +32,15 @@ pub(crate) struct Resampler {
 }
 
 impl Resampler {
-    /// From `from` to `to` Hz, both multiples of 100 whose ratio reduces to small
-    /// numbers (as 8, 16, 32 and 48 kHz do). `None` for any other pair.
+    /// From `from` to `to` Hz, both multiples of 100 whose ratio reduces to numbers up to
+    /// [`MAX_RATIO_TERM`] (as 8, 16, 32, 44.1 and 48 kHz do). `None` for any other pair.
     pub(crate) fn new(from: u32, to: u32) -> Option<Resampler> {
         if from == 0 || to == 0 || !from.is_multiple_of(100) || !to.is_multiple_of(100) {
             return None;
         }
         let g = gcd(from, to);
         let (up, down) = ((to / g) as usize, (from / g) as usize);
-        if up > 12 || down > 12 {
+        if up > MAX_RATIO_TERM || down > MAX_RATIO_TERM {
             return None;
         }
         // Low-pass at the lower of the two Nyquist rates, at the upsampled rate, with a
@@ -160,12 +165,38 @@ mod tests {
     }
 
     #[test]
-    fn only_rates_with_a_small_ratio_are_taken() {
+    fn the_usual_device_rates_are_taken_and_odd_ones_refused() {
         assert!(Resampler::new(16_000, 48_000).is_some());
         assert!(Resampler::new(8_000, 48_000).is_some());
         assert!(Resampler::new(32_000, 48_000).is_some());
-        assert!(Resampler::new(44_100, 48_000).is_none(), "147/160");
+        assert!(Resampler::new(44_100, 48_000).is_some(), "147/160");
+        assert!(Resampler::new(48_000, 44_100).is_some());
+        assert!(Resampler::new(47_900, 48_000).is_none(), "479/480");
         assert!(Resampler::new(0, 48_000).is_none());
+    }
+
+    #[test]
+    fn between_44_1_and_48_khz_the_tone_comes_back_clean() {
+        let mut up = Resampler::new(44_100, 48_000).unwrap();
+        let mut down = Resampler::new(48_000, 44_100).unwrap();
+        let tone = sine(1_000.0, 44_100, 50);
+        let high = run(&mut up, &tone, 480);
+        assert_eq!(high.len(), 50 * 480);
+        let settled = &high[4_800..];
+        assert!(
+            (rms(settled) / rms(&tone) - 1.0).abs() < 0.02,
+            "the level is kept going up"
+        );
+        let snr = tone_to_rest(settled, 1_000.0, 48_000);
+        assert!(snr > 50.0, "up: {snr:.1} dB");
+        let back = run(&mut down, &high, 441);
+        let settled = &back[4_410..];
+        assert!(
+            (rms(settled) / rms(&tone) - 1.0).abs() < 0.02,
+            "the level is kept going down"
+        );
+        let snr = tone_to_rest(settled, 1_000.0, 44_100);
+        assert!(snr > 50.0, "down: {snr:.1} dB");
     }
 
     #[test]

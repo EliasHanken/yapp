@@ -192,8 +192,8 @@ mod tests {
         assert_eq!(told(&mut f.events), [NoiseSuppression::Strong]);
 
         // A capture format it can't take: it gives up at the first frame.
-        f.processor.initialize(44_100, 1);
-        f.processor.process_frame(&mut [0.0; 441]);
+        f.processor.initialize(47_900, 1);
+        f.processor.process_frame(&mut [0.0; 479]);
         f.noise.check();
         assert_eq!(
             f.chains.lock().unwrap().last(),
