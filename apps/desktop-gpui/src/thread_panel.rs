@@ -546,7 +546,11 @@ impl Shell {
                     .child(count),
             )
             .child(div().flex_1().h(px(1.0)).bg(c.line));
-        let composer = self.render_composer(ComposeTarget::Thread, window, cx);
+        // Rules waiting for you close the thread's composer too (beta slice 6).
+        let composer = match self.render_rules_note(cx) {
+            Some(note) => note,
+            None => self.render_composer(ComposeTarget::Thread, window, cx),
+        };
         Some(
             div()
                 .id("thread-panel")

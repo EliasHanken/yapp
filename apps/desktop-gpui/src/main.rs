@@ -142,6 +142,7 @@ mod views;
 mod voice;
 mod watching;
 mod welcome;
+mod welcome_page;
 mod whats_new;
 mod workspace_apps;
 
