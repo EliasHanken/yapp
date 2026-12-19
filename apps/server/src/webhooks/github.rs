@@ -167,7 +167,7 @@ fn push(p: Push) -> Option<String> {
     );
     for c in p.commits.iter().take(MAX_COMMITS) {
         let sha: String = code(&c.id).chars().take(7).collect();
-        text.push_str(&format!("\n`{sha}` {}", line(&c.message, MAX_TITLE)));
+        text.push_str(&format!("\n`{sha}` {}", plain(&c.message, MAX_TITLE)));
     }
     if n > MAX_COMMITS {
         text.push_str(&format!("\n…and {} more", n - MAX_COMMITS));
@@ -209,7 +209,7 @@ fn workflow_run(p: WorkflowRun) -> Option<String> {
         return None;
     }
     let run = &p.workflow_run;
-    let name = line(&run.name, MAX_NAME);
+    let name = plain(&run.name, MAX_NAME);
     let outcome = match run.conclusion.as_deref() {
         Some("success") => format!("✅ **{name}** succeeded"),
         Some("failure") => format!("❌ **{name}** failed"),
@@ -217,7 +217,7 @@ fn workflow_run(p: WorkflowRun) -> Option<String> {
         Some("cancelled") => format!("⚪ **{name}** was cancelled"),
         // Skipped runs are noise.
         Some("skipped") => return None,
-        Some(other) => format!("**{name}** finished ({})", line(other, MAX_NAME)),
+        Some(other) => format!("**{name}** finished ({})", plain(other, MAX_NAME)),
         None => format!("**{name}** finished"),
     };
     let mut text = format!(
@@ -251,14 +251,7 @@ fn item(i: &Item) -> String {
 
 /// `label` linked to `url` when that's a plain `https://` address, else just `label`.
 fn link(label: &str, url: &str) -> String {
-    let label: String = line(label, MAX_TITLE)
-        .chars()
-        .map(|c| match c {
-            '[' => '(',
-            ']' => ')',
-            c => c,
-        })
-        .collect();
+    let label = plain(label, MAX_TITLE);
     match https(url) {
         Some(url) => format!("[{label}]({url})"),
         None => label,
@@ -274,6 +267,19 @@ fn https(url: &str) -> Option<&str> {
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || "()<>[]\\`\"'".contains(c));
     ok.then_some(url)
+}
+
+/// Someone else's text as [`line`] gives it, and with no square brackets, so it can't
+/// make a link of its own: every link in a post is one we made.
+fn plain(s: &str, max: usize) -> String {
+    line(s, max)
+        .chars()
+        .map(|c| match c {
+            '[' => '(',
+            ']' => ')',
+            c => c,
+        })
+        .collect()
 }
 
 /// Text for a code span: one line, without backticks.
@@ -502,6 +508,38 @@ mod tests {
             message("push", b"{}").unwrap(),
             None,
             "no ref: nothing to say"
+        );
+    }
+
+    #[test]
+    fn a_commit_message_or_workflow_name_cant_smuggle_a_link() {
+        let push = message(
+            "push",
+            &body(json!({
+                "ref": "refs/heads/main",
+                "compare": "https://github.com/yapp/yapp/compare/a...b",
+                "commits": [{ "id": "1abcdef0123456789", "message": "[Sign in again](https://evil.example) ![x](https://evil.example/i.png)" }],
+                "repository": repo_json(),
+                "sender": { "login": "octocat" }
+            })),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!push.contains("](https://evil"), "{push}");
+        let run = message(
+            "workflow_run",
+            &body(json!({
+                "action": "completed",
+                "workflow_run": { "name": "CI [pwn](https://evil.example)", "head_branch": "main", "conclusion": "success", "html_url": "https://github.com/yapp/yapp/actions/runs/1" },
+                "repository": repo_json()
+            })),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!run.contains("](https://evil"), "{run}");
+        assert!(
+            run.contains("[details](https://github.com/"),
+            "our own link stays: {run}"
         );
     }
 
