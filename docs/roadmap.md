@@ -65,7 +65,7 @@ The beta has **two gates**, so friends can test long before strangers arrive:
 | ✅ | 7 | Export and delete your account | Merged (#280 design, #282 delete, #290 export, #291 Settings › Account) |
 | ✅ | 8 | Opt-in crash reports | Merged (#281 design, #284 server, #287 app) |
 | ✅ | 9 | What's new, Undo Send, Remind me, Forward | Merged (#262 Undo Send, #266 Forward, #271 Remind me, #273 What's new) |
-| ⬜ | 9b | DM safety: a "Who can message me" setting (people in my workspaces, or friends only once friends exist) and message requests (a first DM from someone new waits in Requests: Accept · Ignore · Block) | Next in code; before the soft launch (founder 2026-12-20). Part 1 (server, protocol, client-core) in review |
+| ✅ | 9b | DM safety: a "Who can message me" setting (people in my workspaces, or friends only once friends exist) and message requests (a first DM from someone new waits in Requests: Accept · Ignore · Block) | Done 2026-12-20: server #317, app #318 ([plan](plans/2026-12-20-dm-safety.md)); on the shared server |
 | ⬜ | 10 | Measure on the box, rehearse a restore, the founder's walk | Next; needs the server (slice 1's founder steps) |
 | ⬜ | 11 | Soft launch (founder: the go, moderators, the first link) | Last |
 
