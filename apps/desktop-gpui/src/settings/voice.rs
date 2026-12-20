@@ -15,9 +15,9 @@ mod sensitivity;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, Entity, IntoElement, KeyDownEvent,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::VoiceInput;
 use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind};
@@ -141,6 +141,17 @@ fn talk_key_row(capturing: bool, key: Option<&str>) -> (String, bool) {
 /// system may show it in use.
 const MIC_IN_USE_NOTE: &str = "The meter listens to your microphone while this page is open, \
      so your system may show it in use.";
+
+/// Under Input, on macOS: why a Bluetooth headset sounds worse while its microphone is
+/// on. macOS switches it to its call mode, mono and lower quality, until the microphone
+/// is let go; nothing YAPP can change.
+pub(super) const BLUETOOTH_NOTE: &str = "Bluetooth headsets switch to call quality (mono) \
+     while their microphone is in use. That's macOS; use another microphone to keep stereo.";
+
+/// The Bluetooth note, on `macos` only.
+pub(super) fn bluetooth_note(macos: bool) -> Option<&'static str> {
+    macos.then_some(BLUETOOTH_NOTE)
+}
 
 /// Why changing a voice setting didn't work.
 fn voice_error(e: &yapp_client_core::ClientError) -> String {
@@ -400,6 +411,13 @@ impl SettingsPanel {
                     .clone()
                     .map(|check| div().pl(LABEL_WIDTH + Theme::space(3)).child(check)),
             )
+            .children(bluetooth_note(cfg!(target_os = "macos")).map(|note| {
+                caption(note, &t)
+                    .id("voice-bluetooth-note")
+                    .role(Role::Label)
+                    .aria_label(note)
+                    .when(listed, |d| d.pl(LABEL_WIDTH + Theme::space(3)))
+            }))
             .into_any_element()
     }
 
@@ -530,6 +548,12 @@ mod tests {
     }
 
     #[test]
+    fn the_bluetooth_note_is_for_macos_only() {
+        assert_eq!(bluetooth_note(true), Some(BLUETOOTH_NOTE));
+        assert_eq!(bluetooth_note(false), None);
+    }
+
+    #[test]
     fn a_device_that_went_away_is_named_as_a_device() {
         assert_eq!(
             device_error(&yapp_client_core::ClientError::NotFound),
@@ -537,7 +561,7 @@ mod tests {
         );
     }
 
-    use gpui::{FocusHandle, InteractiveElement as _, KeyBinding, Render, TestAppContext, Window};
+    use gpui::{FocusHandle, KeyBinding, Render, TestAppContext, Window};
 
     use crate::shell::CloseTopmost;
 

@@ -315,6 +315,10 @@ mod tests {
     }
 
     fn open<'a>(cx: &'a mut TestAppContext, current: Option<&str>) -> Opened<'a> {
+        // The editor awaits the client's tokio job, so a job that ends after the task
+        // first polls it wakes the task from tokio's thread. The test scheduler takes
+        // that for non-determinism unless parking is allowed (CI's slower runners hit it).
+        cx.executor().allow_parking();
         cx.update(|cx| {
             form::bind_keys(cx);
             crate::text_input::bind_keys(cx);

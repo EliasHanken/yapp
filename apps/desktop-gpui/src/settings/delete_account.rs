@@ -5,13 +5,13 @@
 
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientError;
 
 use super::check::Check;
-use super::{SettingsEvent, SettingsPanel, section};
+use super::{SettingsEvent, SettingsPanel, helper_text, section};
 use crate::errors;
 use crate::form;
 use crate::shell::input_colors;
@@ -60,6 +60,14 @@ fn problem_text(e: &ClientError) -> String {
         other => errors::user_message(other, "the server"),
     }
 }
+
+/// What deleting your account does, a line each.
+const DELETE_NOTES: [&str; 4] = [
+    "Every device signs out at once, this one too.",
+    "Your account is deleted 7 days later; signing in before then cancels it.",
+    "Your username is kept from others for 90 days.",
+    "If you own a workspace or made apps, hand them over or delete them first.",
+];
 
 impl SettingsPanel {
     fn set_delete_messages(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -156,12 +164,13 @@ impl SettingsPanel {
             cx,
         );
         section(&t, "Delete account")
-            .child(div().text_color(c.muted).child(
-                "Every device signs out at once, this one too. Your account is deleted 7 \
-                 days later; signing in before then cancels it. Your username is kept from \
-                 others for 90 days. If you own a workspace or made apps, hand them over or \
-                 delete them first.",
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children(DELETE_NOTES.map(|line| helper_text(line, &t))),
+            )
             .child(form::field("Username", &state.username, &t, window, cx))
             .child(form::field("Password", &state.password, &t, window, cx))
             .child(messages)
@@ -182,6 +191,14 @@ impl SettingsPanel {
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn what_deleting_does_is_said_in_short_lines() {
+        assert!(DELETE_NOTES.len() > 1, "not one wall of text");
+        for line in DELETE_NOTES {
+            assert!(line.len() <= 80 && line.ends_with('.'), "{line}");
+        }
+    }
 
     #[test]
     fn delete_needs_your_username_typed() {

@@ -9,7 +9,7 @@ use gpui::{
 use yapp_client_core::{SoundGroup, SoundPrefs};
 
 use super::check::Check;
-use super::{SettingsEvent, SettingsPanel, choice_card};
+use super::{SettingsEvent, SettingsPanel, choice_card, helper_text};
 use crate::errors;
 use crate::icons::Icon;
 use crate::sounds::Sound;
@@ -206,12 +206,10 @@ impl SettingsPanel {
                     .child(div().pb(px(2.0)).child(section_label("Sounds for", &t)))
                     .children(groups),
             )
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.muted)
-                    .child("Sounds play through the speakers you chose for calls."),
-            )
+            .child(helper_text(
+                "Sounds play through the speakers you chose for calls.",
+                &t,
+            ))
             .children(self.sounds_result.clone().map(|e| {
                 div()
                     .text_size(px(t.size.small))

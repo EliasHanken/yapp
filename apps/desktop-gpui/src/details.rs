@@ -328,7 +328,7 @@ impl Shell {
                     self.render_avatar(u, size.px(), cx).into_any_element(),
                     size.px(),
                     level,
-                    &t,
+                    self.voice_ring(u.id),
                 );
                 let shown = self.client.status_of(u.id);
                 let person = u.clone();

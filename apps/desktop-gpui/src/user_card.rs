@@ -5,8 +5,8 @@
 //! status menu offers Set a status… (a small editor, `status_editor`) and Clear status.
 
 use gpui::{
-    Anchor, AnyElement, AppContext as _, Context, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, MouseDownEvent, ParentElement as _, Role, SharedString,
+    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
     px,
 };
@@ -28,6 +28,9 @@ use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
 use crate::ui::tooltip::Tooltip;
 
 const AVATAR: AvatarSize = AvatarSize::Message;
+/// How far the profile button's content sits from its edge (padding and border): where
+/// the ring is drawn over it.
+const PILL_INSET: f32 = 4.0;
 /// The status menu's width: wider than the sidebar can be, so its hints stay on one line.
 const MENU_WIDTH: f32 = 264.0;
 
@@ -75,7 +78,7 @@ impl Shell {
             &t,
         );
         let open = self.status_menu.is_open() || self.status_editor.is_some();
-        let face = self.render_status_ring(picture, shown, cx);
+        let ringed = self.render_status_ring(picture, shown);
         // The sentence takes the word's place: the word is still said, and shown on
         // hover, so the status never rests on colour alone.
         let word = sentence
@@ -86,56 +89,33 @@ impl Shell {
             Some(word) => format!("{}, {word}, {caption}. Your profile", me.display_name),
             None => format!("{}, {caption}. Your profile", me.display_name),
         };
-        let profile = div()
-            .id("profile-button")
-            .role(Role::Button)
-            .aria_label(SharedString::from(said))
-            .when_some(word, |d, word| {
-                d.tooltip(Tooltip::builder(format!("{word} · {caption}"), t))
-            })
-            .when(!self.fixture, reachable)
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(Theme::space(2))
-            .p(px(3.0))
-            .rounded(px(t.radius.lg))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .when(!self.fixture, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .on_click(cx.listener(move |this, click, window, cx| {
-                        this.status_menu.close();
-                        let me = this.client.user();
-                        this.toggle_profile_card(me, Opener::ProfileBar, click, window, cx)
-                    }))
-            })
-            .child(face)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(t.size.body))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(me.display_name.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(t.size.caption))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(caption_color)
-                            .child(caption),
-                    ),
-            );
+        let face = PillFace {
+            name: me.display_name.clone(),
+            said,
+            tooltip: word.map(|word| format!("{word} · {caption}")),
+            caption,
+            caption_color,
+            ring_label: format!("{}. Choose a status", status::label(shown)),
+            interactive: !self.fixture,
+        };
+        let profile = pill_face(
+            face,
+            ringed,
+            cx.listener(move |this, click, window, cx| {
+                this.status_menu.close();
+                let me = this.client.user();
+                this.toggle_profile_card(me, Opener::ProfileBar, click, window, cx)
+            }),
+            cx.listener(|this, click, window, cx| {
+                this.status_menu.clicked(popover::pressed_at(click));
+                this.presence_error = None;
+                if this.status_menu.is_open() {
+                    this.status_menu_keys.opened(window, cx);
+                }
+                cx.notify();
+            }),
+            &t,
+        );
         let pill = div()
             .flex()
             .items_center()
@@ -210,56 +190,20 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Your picture in its presence ring: it opens the status menu. While you talk the
-    /// ring lights in the accent and glows with your voice, as faces in voice do.
-    fn render_status_ring(
-        &self,
-        picture: AnyElement,
-        shown: Status,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// Your picture in its presence ring. While you talk the ring lights in your colour
+    /// (the accent without one) and glows with your voice, as faces in voice do.
+    fn render_status_ring(&self, picture: AnyElement, shown: Status) -> Div {
         let t = self.theme;
-        let c = t.colors;
-        let level = self.speaking_level(self.client.user_id());
+        let me = self.client.user_id();
+        let level = self.speaking_level(me);
+        let voice = self.voice_ring(me);
         let ring = match level {
-            Some(_) => Some(c.accent),
+            Some(_) => Some(voice),
             None => crate::avatar::presence_ring(shown, &t),
         };
-        let size = AVATAR.px();
-        let reach = crate::avatar::Ring::for_size(size).reach();
-        let ringed = crate::avatar::ringed(picture, size, ring, None)
-            .when_some(level, |d, level| {
-                d.shadow(vec![crate::voice::speaking_glow(level, &t)])
-            });
-        div()
-            .id("status-button")
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!(
-                "{}. Choose a status",
-                status::label(shown)
-            )))
-            .when(!self.fixture, reachable)
-            .flex_none()
-            .rounded(px(crate::avatar::corner(size) + reach + 1.0))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .when(!self.fixture, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.opacity(0.85))
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .on_click(cx.listener(|this, click, window, cx| {
-                        // The pill around it opens your profile; this press is the ring's.
-                        cx.stop_propagation();
-                        this.status_menu.clicked(popover::pressed_at(click));
-                        this.presence_error = None;
-                        if this.status_menu.is_open() {
-                            this.status_menu_keys.opened(window, cx);
-                        }
-                        cx.notify();
-                    }))
-            })
-            .child(ringed)
-            .into_any_element()
+        crate::avatar::ringed(picture, AVATAR.px(), ring, None).when_some(level, |d, level| {
+            d.shadow(vec![crate::voice::speaking_glow(level, voice)])
+        })
     }
 
     /// Above the bar: the four statuses, the one you chose ticked, and Edit profile.
@@ -446,6 +390,124 @@ fn caption(
     }
 }
 
+/// What the pill's face says: your name and caption, and the names its two buttons
+/// have for a screen reader.
+struct PillFace {
+    name: String,
+    /// The profile button's accessible name.
+    said: String,
+    /// The status word on hover, while a sentence takes its place.
+    tooltip: Option<String>,
+    caption: String,
+    caption_color: Hsla,
+    /// The status ring's accessible name.
+    ring_label: String,
+    /// Off in the offline fixture: nothing to press.
+    interactive: bool,
+}
+
+/// The pill's face: your picture in its ring (`ringed`), which opens the status menu
+/// (`on_status`), and your name and caption, which open your card (`on_profile`).
+///
+/// The two are sibling buttons, the ring drawn over the profile button's start where a
+/// gap is kept for it. Never one inside the other: a screen reader presses a button by
+/// clicking its centre, and a ring inside the profile button got the profile's press.
+fn pill_face(
+    face: PillFace,
+    ringed: Div,
+    on_profile: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_status: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    t: &Theme,
+) -> AnyElement {
+    let c = t.colors;
+    let size = AVATAR.px();
+    let reach = crate::avatar::Ring::for_size(size).reach();
+    let ring = div()
+        .id("status-button")
+        .role(Role::Button)
+        .aria_label(SharedString::from(face.ring_label))
+        .when(face.interactive, reachable)
+        .flex_none()
+        .rounded(px(crate::avatar::corner(size) + reach + 1.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .when(face.interactive, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.opacity(0.85))
+                .focus_visible(|s| s.border_color(c.focus_ring))
+                .on_click(move |click, window, cx| {
+                    // The pill around it opens your profile; this press is the ring's.
+                    cx.stop_propagation();
+                    on_status(click, window, cx)
+                })
+        })
+        .child(ringed);
+    // The ring button's whole footprint: the picture, its ring and the focus border.
+    let ring_side = size + 2.0 * reach + 2.0;
+    let profile = div()
+        .id("profile-button")
+        .role(Role::Button)
+        .aria_label(SharedString::from(face.said))
+        .when_some(face.tooltip, |d, tip| d.tooltip(Tooltip::builder(tip, *t)))
+        .when(face.interactive, reachable)
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(Theme::space(2))
+        .p(px(PILL_INSET - 1.0))
+        .rounded(px(t.radius.lg))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .when(face.interactive, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(c.hover))
+                .focus_visible(|s| s.border_color(c.focus_ring))
+                .on_click(on_profile)
+        })
+        // The ring's room: it's drawn here, over the button, by the container below.
+        .child(div().flex_none().size(px(ring_side)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(t.size.body))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(face.name),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(t.size.caption))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(face.caption_color)
+                        .child(face.caption),
+                ),
+        );
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .child(profile)
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(PILL_INSET))
+                .flex()
+                .items_center()
+                .child(ring),
+        )
+        .into_any_element()
+}
+
 /// The status menu: the four statuses, `mine` ticked, then `note` (a problem or a hint),
 /// what it offers for a status `sentence`, and Edit profile. While not `connected` the
 /// statuses and sentences can't be chosen.
@@ -562,6 +624,67 @@ mod tests {
         cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
         cx.run_until_parked();
         (cx, heard)
+    }
+
+    /// The pill's face alone, as the bar draws it, with its two buttons.
+    struct Face;
+
+    impl Render for Face {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(true);
+            let picture = div().size(px(AVATAR.px())).into_any_element();
+            let face = PillFace {
+                name: "Ada".into(),
+                said: "Ada, Online. Your profile".into(),
+                tooltip: None,
+                caption: "Online".into(),
+                caption_color: t.colors.success,
+                ring_label: "Online. Choose a status".into(),
+                interactive: true,
+            };
+            let ringed = crate::avatar::ringed(picture, AVATAR.px(), Some(t.colors.success), None);
+            div()
+                .w(px(240.0))
+                .child(pill_face(face, ringed, |_, _, _| {}, |_, _, _| {}, &t))
+        }
+    }
+
+    /// Whether `inner` is somewhere under `outer` in the tree.
+    fn is_under(tree: &crate::a11y_tree::A11yTree, outer: &str, inner: &str) -> bool {
+        let mut stack = vec![tree.labelled(outer).clone()];
+        while let Some(node) = stack.pop() {
+            for child in tree.children_of(&node) {
+                if child.label.as_deref() == Some(inner) {
+                    return true;
+                }
+                stack.push(child.clone());
+            }
+        }
+        false
+    }
+
+    #[gpui::test]
+    fn the_status_ring_and_the_profile_are_two_buttons_side_by_side(cx: &mut TestAppContext) {
+        // A screen reader presses a button with a click at its centre: a button inside
+        // another would get the outer one's press.
+        let (_, cx) = cx.add_window_view(|_, _| Face);
+        let tree = crate::a11y_tree::tree(cx);
+        let (profile, ring) = ("Ada, Online. Your profile", "Online. Choose a status");
+        assert!(has_label(&tree, profile) && has_label(&tree, ring));
+        assert_eq!(tree.labelled(profile).role, "Button");
+        assert_eq!(tree.labelled(ring).role, "Button");
+        assert!(
+            !is_under(&tree, profile, ring),
+            "the ring is not inside the profile"
+        );
+        assert!(
+            !is_under(&tree, ring, profile),
+            "nor the profile inside the ring"
+        );
+    }
+
+    fn has_label(tree: &crate::a11y_tree::A11yTree, label: &str) -> bool {
+        tree.nodes.iter().any(|n| n.label.as_deref() == Some(label))
     }
 
     #[test]

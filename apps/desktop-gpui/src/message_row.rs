@@ -430,6 +430,7 @@ impl Shell {
         let c = t.colors;
         let author = row.author.clone();
         let menu_for = row.author.clone();
+        let colour = author_colour(self.chosen_paint(row.author.id), &t);
         div()
             .flex()
             .items_baseline()
@@ -443,6 +444,7 @@ impl Shell {
                     .focus_visible(|s| s.underline())
                     .text_size(px(t.size.body))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .when_some(colour, |d, colour| d.text_color(colour))
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .on_click(cx.listener(move |this, click, window, cx| {
@@ -702,9 +704,28 @@ fn new_divider(t: &Theme) -> Div {
     divider("New messages".to_owned(), c.accent, c.accent_text, t).pt(Theme::space(2))
 }
 
+/// The colour of an author's name at the head of their messages: their own colour
+/// (`paint`), made readable, or `None` to keep the text colour when they chose none.
+fn author_colour(paint: Option<crate::avatar::Paint>, t: &Theme) -> Option<gpui::Hsla> {
+    paint.map(|p| p.name(t))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_author_without_a_colour_keeps_the_text_colour_and_one_with_it_shows_theirs() {
+        use yapp_domain::ProfileColour;
+
+        use crate::avatar::Paint;
+        for dark in [false, true] {
+            let t = Theme::load(dark);
+            assert_eq!(author_colour(None, &t), None, "as today");
+            let rose = Paint::chosen(Some(ProfileColour::Rose));
+            assert_eq!(author_colour(rose, &t), rose.map(|p| p.name(&t)));
+        }
+    }
 
     #[test]
     fn a_forwarded_copy_says_from_where_only_if_it_may() {
