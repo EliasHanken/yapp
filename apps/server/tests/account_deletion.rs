@@ -250,6 +250,16 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+    let r = c
+        .http
+        .put(c.url("/v1/account/dm-settings"))
+        .bearer_auth(&bob)
+        .header("yapp-features", "dm_requests.v1")
+        .json(&json!({ "from": "existing" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(3, || c.deleted(c.s.bob)).await;
@@ -283,6 +293,10 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
             "SELECT count(*) FROM users WHERE id = $1 AND (status_text IS NOT NULL \
              OR status_clear_at IS NOT NULL OR local_time OR utc_offset_minutes IS NOT NULL \
              OR colour IS NOT NULL)",
+        ),
+        (
+            "who can message them",
+            "SELECT count(*) FROM users WHERE id = $1 AND dm_from <> 'workspaces'",
         ),
     ] {
         assert_eq!(c.count(sql, c.s.bob).await, 0, "{what}");

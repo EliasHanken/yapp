@@ -290,3 +290,10 @@ fn a_profile_colour_from_a_newer_server_is_unknown_and_a_request_refuses_it() {
     let req = golden_with("update_profile_extras_request", "/colour", "mint".into());
     assert!(serde_json::from_value::<UpdateProfileRequest>(req).is_err());
 }
+
+#[test]
+fn a_dm_choice_from_a_newer_server_is_unknown() {
+    use yapp_protocol::dm_requests::DmSettingsDto;
+    let settings: DmSettingsDto = decode(golden_with("dm_settings", "/from", "friends".into()));
+    assert_eq!(settings.from, yapp_domain::DmFrom::Unknown);
+}

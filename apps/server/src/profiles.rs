@@ -312,7 +312,9 @@ async fn load(
 }
 
 /// May `viewer` know `user` exists? Themselves, or someone they share a workspace or a
-/// conversation with.
+/// conversation with. A conversation counts once `user` is in it, not while it waits on
+/// them as a request: someone deciding sees who asks, but strangers in a group don't see
+/// them until they accept.
 pub(crate) async fn can_see(
     conn: &mut PgConnection,
     viewer: UserId,
@@ -323,7 +325,7 @@ pub(crate) async fn can_see(
          OR EXISTS (SELECT 1 FROM memberships a JOIN memberships b ON b.workspace_id = a.workspace_id \
                     WHERE a.user_id = $1 AND b.user_id = $2) \
          OR EXISTS (SELECT 1 FROM channel_members a JOIN channel_members b ON b.channel_id = a.channel_id \
-                    WHERE a.user_id = $1 AND b.user_id = $2)",
+                    WHERE a.user_id = $1 AND b.user_id = $2 AND b.request IS NULL)",
     )
     .bind(viewer.as_uuid())
     .bind(user.as_uuid())

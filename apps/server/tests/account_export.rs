@@ -256,10 +256,31 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
 
+    // Who can message him (DM safety), and a request from carol waiting on him.
+    let r = c
+        .http
+        .put(c.url("/v1/account/dm-settings"))
+        .bearer_auth(&bob)
+        .header("yapp-features", "dm_requests.v1")
+        .json(&json!({ "from": "requests" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    yapp_server::testing::add_member(&c.pool, c.s.ws_a, c.s.carol, "member").await;
+    let carol = c.login("carol").await;
+    let request = c.dm(&carol, &[c.s.bob]).await;
+    c.say_in(&carol, request, "hi bob, from carol").await;
+
     let zip = c.exported(&bob).await;
     let account = json_of(&zip, "account.json");
     assert_eq!(account["format"], "yapp-export-1");
     assert_eq!(account["account"]["username"], "bob");
+    assert_eq!(account["account"]["dm_from"], "requests");
+    assert_eq!(
+        account["account"]["message_requests"],
+        json!([{ "conversation_id": request, "state": "pending", "with": ["carol"] }])
+    );
     // The profile's extras (profile_extras.v1) are his data too.
     assert_eq!(account["account"]["status_text"], "Exporting");
     assert_eq!(account["account"]["local_time"], true);

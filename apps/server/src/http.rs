@@ -653,13 +653,16 @@ pub async fn open_direct(
     let may_start = || state.limit(RateLimitKind::NewConversations, session.user.id);
     // Taken before the change: the hub won't let it undo a loss of access after it.
     let as_of = std::time::Instant::now();
-    let (direct, created) =
-        direct::open(&state.pool, session.user.id, &req.user_ids, may_start).await?;
-    if created {
-        let members: Vec<UserId> = direct.members.iter().map(|m| m.id).collect();
-        state.access_grew(&members, &[direct.id], as_of);
+    let opened = direct::open(&state.pool, session.user.id, &req.user_ids, may_start).await?;
+    if !opened.resync.is_empty() {
+        state.access_grew(&opened.resync, &[opened.direct.id], as_of);
     }
-    Ok(Json(OpenDirectResponse { direct }))
+    if opened.accepted_request {
+        crate::dm_requests::requests_changed(&state, &[session.user.id]);
+    }
+    Ok(Json(OpenDirectResponse {
+        direct: opened.direct,
+    }))
 }
 
 pub async fn block_user(
@@ -669,6 +672,10 @@ pub async fn block_user(
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
     blocks::set(&state.pool, session.user.id, target, true).await?;
+    // Their requests to you go with the block (DM safety), for good.
+    if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
+        crate::dm_requests::requests_changed(&state, &[session.user.id]);
+    }
     calls::blocked(&state, session.user.id, target).await?;
     Ok(StatusCode::NO_CONTENT)
 }

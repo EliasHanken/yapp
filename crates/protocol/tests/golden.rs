@@ -475,10 +475,11 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::WEBHOOKS),
+        Some(&yapp_protocol::version::DM_REQUESTS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
+    assert_eq!(yapp_protocol::version::DM_REQUESTS, "dm_requests.v1");
 }
 
 #[test]
@@ -2808,4 +2809,90 @@ fn webhook_types() {
         assert!(name.as_str().unwrap().starts_with("webhook_"), "{name}");
     }
     check("rate_limit_kind_webhooks", &RateLimitKind::Webhooks);
+}
+
+#[test]
+fn dm_safety_types_are_frozen() {
+    use yapp_domain::DmFrom;
+    use yapp_protocol::dm_requests::{
+        DmRequestDto, DmRequestPreviewDto, DmRequestsResponse, DmSettingsDto,
+        UpdateDmSettingsRequest,
+    };
+    check(
+        "dm_settings",
+        &DmSettingsDto {
+            from: DmFrom::Requests,
+        },
+    );
+    check(
+        "update_dm_settings_request",
+        &UpdateDmSettingsRequest {
+            from: DmFrom::Existing,
+        },
+    );
+    let bob = UserDto {
+        id: UserId::from_uuid(uid(2)),
+        username: "bob".into(),
+        display_name: "Bob".into(),
+        avatar: None,
+        bot: false,
+    };
+    check(
+        "dm_requests_response",
+        &DmRequestsResponse {
+            requests: vec![
+                DmRequestDto {
+                    id: ChannelId::from_uuid(uid(3)),
+                    members: vec![user(), bob.clone()],
+                    latest_seq: Seq::try_from(2).unwrap(),
+                    latest: DmRequestPreviewDto {
+                        author_id: bob.id,
+                        text: "hi, we met at the meetup".into(),
+                        attachments: 0,
+                        sent_at: datetime!(2026-12-20 09:30:00 UTC),
+                    },
+                },
+                DmRequestDto {
+                    id: ChannelId::from_uuid(uid(6)),
+                    members: vec![user(), bob.clone()],
+                    latest_seq: Seq::try_from(1).unwrap(),
+                    latest: DmRequestPreviewDto {
+                        author_id: bob.id,
+                        text: String::new(),
+                        attachments: 2,
+                        sent_at: datetime!(2026-12-20 09:00:00 UTC),
+                    },
+                },
+            ],
+        },
+    );
+    check("frame_dm_requests_changed", &ServerFrame::DmRequestsChanged);
+    check(
+        "error_dm_closed",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::DmClosed,
+                message: "Bob only takes messages from people they already talk to".into(),
+                limit: None,
+            },
+        },
+    );
+}
+
+#[test]
+fn a_dm_settings_request_refuses_choices_and_fields_it_doesnt_know() {
+    use yapp_protocol::dm_requests::UpdateDmSettingsRequest;
+    let ok: UpdateDmSettingsRequest = serde_json::from_str(r#"{"from":"requests"}"#).unwrap();
+    assert_eq!(ok.from, yapp_domain::DmFrom::Requests);
+    for bad in [
+        r#"{"from":"friends"}"#,
+        r#"{"from":"unknown"}"#,
+        r#"{"from":"requests","also":true}"#,
+        r#"{}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<UpdateDmSettingsRequest>(bad).is_err(),
+            "{bad}"
+        );
+    }
 }

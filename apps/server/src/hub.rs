@@ -112,6 +112,8 @@ struct Conn {
     account: bool,
     /// Negotiated `profile_extras.v1`: told status sentences.
     profile_extras: bool,
+    /// Negotiated `dm_requests.v1`.
+    dm_requests: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -133,6 +135,8 @@ pub enum Audience {
     Reminders,
     /// Only connections that negotiated `account.v1`: `account.export`.
     Account,
+    /// Only connections that negotiated `dm_requests.v1`: `dm_requests.changed`.
+    DmRequests,
 }
 
 impl Audience {
@@ -153,6 +157,7 @@ impl Audience {
             Audience::Moderation => conn.moderation,
             Audience::Reminders => conn.reminders,
             Audience::Account => conn.account,
+            Audience::DmRequests => conn.dm_requests,
         }
     }
 }
@@ -185,6 +190,7 @@ pub struct Registration {
     pub wants_reminders: bool,
     pub wants_account: bool,
     pub wants_profile_extras: bool,
+    pub wants_dm_requests: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -382,6 +388,7 @@ impl Hub {
             wants_reminders,
             wants_account,
             wants_profile_extras,
+            wants_dm_requests,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -398,6 +405,7 @@ impl Hub {
             reminders: wants_reminders,
             account: wants_account,
             profile_extras: wants_profile_extras,
+            dm_requests: wants_dm_requests,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();

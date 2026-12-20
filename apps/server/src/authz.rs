@@ -2,10 +2,13 @@
 //!
 //! Rule: for a workspace channel, the user is a member of its workspace, and the channel
 //! is public or the user is an explicit member of the (private) channel. A direct-message
-//! conversation has no workspace: the user must be one of its members.
+//! conversation has no workspace: the user must be one of its members, and accepted. A
+//! conversation that waits on someone (a message request, DM safety) isn't theirs to read
+//! yet: it reaches none of their devices, lists or counts, and they can't act in it. They
+//! may read its history to decide ([`can_read_history`]).
 
 use sqlx::{PgConnection, PgPool};
-use yapp_domain::{ChannelId, Seq, UserId};
+use yapp_domain::{ChannelId, DmRequest, Seq, UserId};
 
 use crate::error::AppError;
 
@@ -14,7 +17,7 @@ use crate::error::AppError;
 macro_rules! readable_predicate {
     ($u:literal) => {
         concat!(
-            "((c.kind = 'direct' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, ")) ",
+            "((c.kind = 'direct' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, " AND cm.request IS NULL)) ",
             "OR (c.kind <> 'direct' ",
             "AND EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = c.workspace_id AND m.user_id = ", $u, ") ",
             "AND (c.kind = 'public' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, "))))"
@@ -39,6 +42,47 @@ pub async fn can_read(
         .bind(user.as_uuid())
         .fetch_one(conn)
         .await
+}
+
+/// Where `channel` waits on `user`, if it's a conversation that does (a message request
+/// pending or ignored); `None` for an accepted member and for anyone else.
+pub async fn request_of(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<Option<DmRequest>, sqlx::Error> {
+    let request: Option<String> = sqlx::query_scalar(
+        "SELECT request FROM channel_members WHERE channel_id = $1 AND user_id = $2 \
+         AND request IS NOT NULL",
+    )
+    .bind(channel.as_uuid())
+    .bind(user.as_uuid())
+    .fetch_optional(conn)
+    .await?;
+    // An unknown spelling can't be stored (a CHECK); reading it as ignored fails closed.
+    Ok(request.map(|r| DmRequest::parse(&r).unwrap_or(DmRequest::Ignored)))
+}
+
+/// May `user` read `channel`'s messages? Its readers may, and so may someone it waits on
+/// as a pending request: they read it to decide whether to accept.
+pub async fn can_read_history(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<bool, sqlx::Error> {
+    Ok(can_read(conn, user, channel).await?
+        || request_of(conn, user, channel).await? == Some(DmRequest::Pending))
+}
+
+/// The refusal for `user` acting in `channel`, where they may not: `Forbidden` for
+/// someone it waits on (they know it's there, and must accept first), else `NotFound`,
+/// which says nothing of what exists.
+pub async fn refusal(conn: &mut PgConnection, user: UserId, channel: ChannelId) -> AppError {
+    match request_of(conn, user, channel).await {
+        Ok(Some(_)) => AppError::Forbidden,
+        Ok(None) => AppError::NotFound,
+        Err(e) => e.into(),
+    }
 }
 
 /// May `user` post in `channel`? Identical to read access in M0.

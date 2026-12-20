@@ -1185,6 +1185,10 @@ pub enum ErrorCode {
     /// The two-step code was wrong, expired or already used. `401` at sign-in, `400`
     /// when turning two-step sign-in on or off.
     InvalidTwoFactor,
+    /// The person you named takes messages only from people they already talk to (DM
+    /// safety, `dm_requests.v1`): the conversation wasn't started. `403`; the message
+    /// names them.
+    DmClosed,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

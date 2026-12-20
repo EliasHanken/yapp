@@ -812,6 +812,8 @@ impl Shell {
             }
             // Settings › Account listens for it itself, while it's open.
             Some(ClientEvent::ExportChanged(_)) => {}
+            // Message requests have no view yet (DM safety, part 2).
+            Some(ClientEvent::DmRequestsChanged) => {}
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {

@@ -29,7 +29,10 @@ pub async fn join(
     req: JoinVoiceRequest,
 ) -> Result<JoinVoiceResponse, AppError> {
     let states = match room_if_readable(state, user, channel).await? {
-        None => return Err(AppError::NotFound),
+        None => {
+            let mut conn = state.pool.acquire().await?;
+            return Err(authz::refusal(&mut conn, user, channel).await);
+        }
         Some(Room::Conversation) => calls::join(state, user, session, channel, req).await?,
         Some(Room::None) => {
             return Err(AppError::InvalidRequest(

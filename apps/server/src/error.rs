@@ -109,6 +109,10 @@ pub enum AppError {
     /// turning it on or off.
     #[error("that code didn't work: enter the newest one from your authenticator app")]
     InvalidTwoFactor { signing_in: bool },
+    /// The person named takes messages only from people they already talk to (DM
+    /// safety): the name to show.
+    #[error("{0} only takes messages from people they already talk to")]
+    DmClosed(String),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -159,6 +163,7 @@ impl AppError {
             AppError::RulesNotAccepted => ErrorCode::RulesNotAccepted,
             AppError::TwoFactorRequired { .. } => ErrorCode::TwoFactorRequired,
             AppError::InvalidTwoFactor { .. } => ErrorCode::InvalidTwoFactor,
+            AppError::DmClosed(_) => ErrorCode::DmClosed,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -174,7 +179,8 @@ impl AppError {
             AppError::WrongPassword
             | AppError::Forbidden
             | AppError::TimedOut(_)
-            | AppError::RulesNotAccepted => StatusCode::FORBIDDEN,
+            | AppError::RulesNotAccepted
+            | AppError::DmClosed(_) => StatusCode::FORBIDDEN,
             AppError::InvalidInvite | AppError::Filtered(_) | AppError::Held(_) => {
                 StatusCode::BAD_REQUEST
             }
