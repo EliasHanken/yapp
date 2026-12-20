@@ -257,6 +257,10 @@ impl Shell {
     /// Mark the open channel read if you are looking at its newest messages in the
     /// active window, and the open thread if any.
     pub(crate) fn mark_seen_if_watching(&mut self, cx: &mut Context<Self>) {
+        // Under the requests page nothing is on screen to read.
+        if self.requests_open() {
+            return;
+        }
         self.read_thread_if_watching(cx);
         let Some(channel) = self.channel else { return };
         if self.kept_unread == Some(channel) {

@@ -768,9 +768,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::custom_emoji::changed(sh, workspace_id);
         }
         // What we can read grew: fetch the channel list again. This connection already
-        // gets the new channels' messages, and they come after this frame.
+        // gets the new channels' messages, and they come after this frame; a
+        // conversation that became yours brings what was written before, too.
         ServerFrame::DirectoryChanged => match sh.refresh_directory().await {
-            Ok(()) => {}
+            Ok(()) => {
+                if let Err(e) = sh.catch_up_new_directs().await {
+                    // The next connection's resume brings them instead.
+                    tracing::debug!(error = %e, "fetching a new conversation's messages failed");
+                }
+            }
             Err(DirectoryError::Fetch(e)) => {
                 tracing::debug!(error = %e, "workspace refresh after a change failed");
                 return Some(Outcome::Retry);

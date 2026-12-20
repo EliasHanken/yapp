@@ -1,0 +1,905 @@
+//! The requests page: the list of conversations waiting on you (the people, the newest
+//! message, when, and Accept · Ignore · Block), and one of them read-only, with a bar in
+//! place of the composer saying who wants to message you and the same three answers.
+//! Files and links in a request don't open until it's accepted (the server keeps its
+//! files closed anyway): nothing unsolicited comes to you by a click.
+
+use gpui::{
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    prelude::FluentBuilder as _, px, relative,
+};
+use jiff::tz::TimeZone;
+use yapp_client_core::{ClientHandle, format};
+use yapp_domain::{ChannelId, Seq, UserId};
+use yapp_protocol::dm_requests::DmRequestDto;
+use yapp_protocol::http::{MessageDto, UserDto};
+
+use super::{asking, block_target, names, others, preview_line};
+use crate::avatar::{self, ProfileImages};
+use crate::blocking::shown_name;
+use crate::confirm::{Confirmation, asks};
+use crate::errors;
+use crate::icons::{Icon, icon};
+use crate::message_list::now_ms;
+use crate::remote::Remote;
+use crate::selectable_text::SelectableText;
+use crate::theme::Theme;
+use crate::thread_summary::{ago, ago_spoken};
+use crate::ui::avatar::AvatarSize;
+use crate::ui::button;
+use crate::ui::empty_state::empty_state;
+use crate::ui::focus::reachable;
+use crate::ui::icon_button::icon_button;
+use crate::ui::load_failed::{load_failed, retry_button};
+
+/// A picture beside a message or a request, in points.
+const PICTURE: f32 = AvatarSize::Message.px();
+
+/// What the page tells the shell.
+pub(crate) enum RequestsEvent {
+    /// You accepted this conversation: it's one of yours now.
+    Accepted(ChannelId),
+    /// Ask this before doing it (blocking).
+    Confirm(Confirmation),
+}
+
+impl EventEmitter<RequestsEvent> for RequestsPage {}
+
+/// One of the three answers to a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Accept,
+    Ignore,
+    Block,
+}
+
+impl Answer {
+    const ALL: [Answer; 3] = [Answer::Accept, Answer::Ignore, Answer::Block];
+
+    fn label(self) -> &'static str {
+        match self {
+            Answer::Accept => "Accept",
+            Answer::Ignore => "Ignore",
+            Answer::Block => "Block",
+        }
+    }
+
+    /// What didn't happen, before the reason.
+    fn failed(self) -> &'static str {
+        match self {
+            Answer::Accept => "Couldn't accept it",
+            Answer::Ignore => "Couldn't ignore it",
+            Answer::Block => "Couldn't block them",
+        }
+    }
+}
+
+/// The request being read.
+struct Reading {
+    id: ChannelId,
+    /// Its newest message when its messages were fetched: a newer one fetches again.
+    seq: Seq,
+    messages: Remote<Vec<MessageDto>>,
+}
+
+pub struct RequestsPage {
+    theme: Theme,
+    rt: tokio::runtime::Handle,
+    client: ClientHandle,
+    tz: TimeZone,
+    /// As client-core last held them, newest first.
+    pub(super) requests: Vec<DmRequestDto>,
+    reading: Option<Reading>,
+    /// The request an answer is on its way for, and which: its buttons wait.
+    pub(super) answering: Option<(ChannelId, Answer)>,
+    /// Why the last answer didn't go through.
+    pub(super) error: Option<String>,
+    images: ProfileImages,
+    scroll: ScrollHandle,
+    focus: FocusHandle,
+    load: Option<Task<()>>,
+    answer: Option<Task<()>>,
+}
+
+impl RequestsPage {
+    pub fn new(
+        rt: tokio::runtime::Handle,
+        client: ClientHandle,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut page = RequestsPage {
+            theme,
+            rt,
+            client,
+            tz: TimeZone::system(),
+            requests: Vec::new(),
+            reading: None,
+            answering: None,
+            error: None,
+            images: ProfileImages::default(),
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+            load: None,
+            answer: None,
+        };
+        page.refresh(cx);
+        page
+    }
+
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    /// Read the requests from client-core again. The one being read goes back to the
+    /// list once it's gone (answered on another device, or its sender blocked); a new
+    /// message in it fetches its messages again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.requests = self.client.dm_requests();
+        self.fetch_pictures(cx);
+        if let Some(reading) = &self.reading {
+            let answering_it = self.answering.is_some_and(|(id, _)| id == reading.id);
+            match self.requests.iter().find(|r| r.id == reading.id) {
+                None if !answering_it => self.reading = None,
+                Some(r) if r.latest_seq != reading.seq => self.open(r.id, cx),
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+
+    /// Back to the list.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.reading = None;
+        self.load = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn request(&self, id: ChannelId) -> Option<&DmRequestDto> {
+        self.requests.iter().find(|r| r.id == id)
+    }
+
+    fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
+        let mut ids: std::collections::HashSet<_> = self
+            .requests
+            .iter()
+            .flat_map(|r| r.members.iter().filter_map(|u| u.avatar))
+            .collect();
+        if let Some(Reading {
+            messages: Remote::Loaded(list),
+            ..
+        }) = &self.reading
+        {
+            ids.extend(list.iter().filter_map(|m| m.author.avatar));
+        }
+        for id in ids {
+            self.images
+                .picture(id, PICTURE, &self.client, &self.rt, cx, |p| &mut p.images);
+        }
+    }
+
+    /// Read the request `id`: fetch its newest messages.
+    pub(super) fn open(&mut self, id: ChannelId, cx: &mut Context<Self>) {
+        let Some(seq) = self.request(id).map(|r| r.latest_seq) else {
+            return;
+        };
+        let same = self.reading.as_ref().is_some_and(|r| r.id == id);
+        if !same {
+            self.error = None;
+        }
+        // A refetch keeps what's shown until the newer messages are in.
+        let messages = match self.reading.take() {
+            Some(r) if same => r.messages,
+            _ => Remote::Loading,
+        };
+        self.reading = Some(Reading { id, seq, messages });
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.dm_request_messages(id).await });
+        self.load = Some(cx.spawn(async move |this, cx| {
+            let messages = Remote::from_result(job.await);
+            let _ = this.update(cx, |this, cx| {
+                let Some(reading) = this.reading.as_mut().filter(|r| r.id == id) else {
+                    return;
+                };
+                reading.messages = messages;
+                this.fetch_pictures(cx);
+                this.scroll.scroll_to_bottom();
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Answer the request `id`. Block asks first.
+    pub(super) fn answer(&mut self, id: ChannelId, answer: Answer, cx: &mut Context<Self>) {
+        if self.answering.is_some() {
+            return;
+        }
+        match answer {
+            Answer::Accept | Answer::Ignore => self.send_answer(id, answer, None, cx),
+            Answer::Block => {
+                let me = self.client.user_id();
+                let Some(user) = self.request(id).and_then(|r| block_target(r, me)).cloned() else {
+                    return;
+                };
+                let ask = asks::block(shown_name(&user));
+                let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+                    this.send_answer(id, Answer::Block, Some(user.id), cx)
+                });
+                cx.emit(RequestsEvent::Confirm(confirmation));
+            }
+        }
+    }
+
+    /// Tell the server: accept or ignore `id`, or block `blocking` (which ignores their
+    /// requests on the server).
+    fn send_answer(
+        &mut self,
+        id: ChannelId,
+        answer: Answer,
+        blocking: Option<UserId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.answering.is_some() {
+            return;
+        }
+        self.answering = Some((id, answer));
+        self.error = None;
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move {
+            match (answer, blocking) {
+                (Answer::Accept, _) => client.accept_dm_request(id).await,
+                (Answer::Ignore, _) => client.ignore_dm_request(id).await,
+                (Answer::Block, Some(user)) => client.block(user).await,
+                (Answer::Block, None) => Ok(()),
+            }
+        });
+        self.answer = Some(cx.spawn(async move |this, cx| {
+            let done = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.answering = None;
+                let why = match done {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
+                    Err(e) => Some(e.to_string()),
+                };
+                match why {
+                    Some(why) => this.error = Some(format!("{}: {why}", answer.failed())),
+                    None if answer == Answer::Accept => cx.emit(RequestsEvent::Accepted(id)),
+                    // Ignored or blocked: back to what's left.
+                    None => {
+                        if this.reading.as_ref().is_some_and(|r| r.id == id) {
+                            this.reading = None;
+                        }
+                        this.refresh(cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn picture(&self, user: &UserDto) -> AnyElement {
+        let ready = user
+            .avatar
+            .and_then(|id| self.images.ready_picture(id, PICTURE));
+        avatar::avatar(user, ready, PICTURE)
+    }
+
+    /// Accept · Ignore · Block for `id`; `place` tells the list's buttons from the bar's.
+    fn answers(&self, id: ChannelId, place: &'static str, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        let waiting = self.answering.is_some();
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .children(Answer::ALL.map(|answer| {
+                let key = SharedString::from(format!("{place}-{}", answer.label().to_lowercase()));
+                let button = match answer {
+                    Answer::Accept => button::primary_button(key.clone(), "Accept", !waiting, &t),
+                    Answer::Ignore => button::secondary_button(key.clone(), "Ignore", &t),
+                    Answer::Block => button::danger_button(key.clone(), "Block", &t),
+                };
+                button
+                    .debug_selector(move || key.to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // Not also a click on the request around it.
+                        cx.stop_propagation();
+                        this.answer(id, answer, cx)
+                    }))
+            }))
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let me = self.client.user_id();
+        let reading = self
+            .reading
+            .as_ref()
+            .and_then(|r| self.request(r.id))
+            .map(|r| names(r, me));
+        let title = reading.clone().unwrap_or_else(|| "Message requests".into());
+        div()
+            .flex_none()
+            .h(px(t.layout.header_height))
+            .px(Theme::space(4))
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .border_b_1()
+            .border_color(c.line)
+            .when(reading.is_some(), |d| {
+                d.child(
+                    icon_button("requests-back", Icon::Previous, "Back to requests", &t)
+                        .debug_selector(|| "requests-back".to_owned())
+                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(2))
+                        .text_color(c.muted)
+                        .child("Requests")
+                        .child("/"),
+                )
+            })
+            .child(
+                div()
+                    .id("requests-title")
+                    .role(Role::Heading)
+                    .aria_label(SharedString::from(title.clone()))
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+    }
+
+    fn render_error(&self) -> Option<impl IntoElement + use<>> {
+        let t = self.theme;
+        self.error.clone().map(|e| {
+            div()
+                .id("requests-error")
+                .role(Role::Alert)
+                .aria_label(SharedString::from(e.clone()))
+                .flex_none()
+                .px(Theme::space(4))
+                .py(Theme::space(2))
+                .text_size(px(t.size.small))
+                .text_color(t.colors.danger)
+                .child(e)
+        })
+    }
+
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        if self.requests.is_empty() {
+            return empty_state(
+                Icon::Message,
+                "No message requests",
+                Some(
+                    "While you ask first, someone new who writes to you waits here until \
+                     you accept."
+                        .into(),
+                ),
+                &t,
+            )
+            .id("requests-empty")
+            .role(Role::Status)
+            .aria_label("No message requests")
+            .into_any_element();
+        }
+        let me = self.client.user_id();
+        let now = now_ms();
+        let rows: Vec<AnyElement> = self
+            .requests
+            .iter()
+            .enumerate()
+            .map(|(i, r)| self.render_request(i, r, me, now, cx))
+            .collect();
+        div()
+            .id("requests")
+            .role(Role::List)
+            .aria_label("Message requests")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(Theme::space(3))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_request(
+        &self,
+        ix: usize,
+        r: &DmRequestDto,
+        me: UserId,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let id = r.id;
+        let who = names(r, me);
+        let preview = preview_line(r, me);
+        let sent = (r.latest.sent_at.unix_timestamp_nanos() / 1_000_000) as i64;
+        let label = format!(
+            "Request from {who}: {preview}, {}",
+            ago_spoken(sent, now, &self.tz)
+        );
+        let pictures = others(r, me)
+            .into_iter()
+            .take(3)
+            .map(|u| self.picture(u))
+            .collect::<Vec<_>>();
+        div()
+            .id(("request", ix))
+            .role(Role::ListItem)
+            .aria_label(SharedString::from(label))
+            .debug_selector(move || format!("request-{ix}"))
+            .map(reachable)
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .flex()
+            .items_center()
+            .gap(Theme::space(3))
+            .p(Theme::space(3))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.open(id, cx)))
+            .child(div().flex_none().flex().gap(px(2.0)).children(pictures))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(2))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(who),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(t.size.caption))
+                                    .text_color(c.muted)
+                                    .child(ago(sent, now, &self.tz)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(t.size.small))
+                            .text_color(c.soft)
+                            .child(preview),
+                    ),
+            )
+            .child(self.answers(id, "request-list", cx))
+            .into_any_element()
+    }
+
+    fn render_reading(&self, reading: &Reading, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let messages = match &reading.messages {
+            Remote::Loading => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(c.muted)
+                .child("Loading…")
+                .into_any_element(),
+            Remote::Failed(why) => load_failed(
+                why.clone(),
+                retry_button("request-retry", &t).on_click({
+                    let id = reading.id;
+                    cx.listener(move |this, _, _, cx| this.open(id, cx))
+                }),
+                &t,
+            )
+            .into_any_element(),
+            Remote::Loaded(list) => self.render_messages(list),
+        };
+        let bar = self
+            .request(reading.id)
+            .map(|r| self.render_bar(r, cx).into_any_element());
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(messages)
+            .children(bar)
+            .into_any_element()
+    }
+
+    /// The request's messages, oldest first, read-only: an author's run of messages
+    /// under one name.
+    fn render_messages(&self, list: &[MessageDto]) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        let now = now_ms();
+        let me = self.client.username().to_owned();
+        let shown: Vec<&MessageDto> = list.iter().filter(|m| !m.deleted).collect();
+        let rows = shown.iter().enumerate().map(|(i, m)| {
+            let head = i == 0 || shown[i - 1].author.id != m.author.id;
+            let sent = (m.created_at.unix_timestamp_nanos() / 1_000_000) as i64;
+            let name = shown_name(&m.author).to_owned();
+            let when = ago(sent, now, &self.tz);
+            let files = m.attachments.len();
+            let carries = match (files, m.gif.is_some()) {
+                (0, false) => None,
+                (0, true) => Some("A GIF, shown once you accept".to_owned()),
+                (1, _) => Some("A file, opened once you accept".to_owned()),
+                (n, _) => Some(format!("{n} files, opened once you accept")),
+            };
+            let text = (!m.body.is_empty()).then(|| {
+                let rendered = format::rendered(&m.body);
+                let rich = crate::rich_text::RichColors::of(&t, c.text);
+                let segments = rendered.segments.clone();
+                let pills = crate::mention_pills::pills(&rendered.text, &me);
+                SelectableText::read_only(rendered.text, c.text)
+                    .formatted(segments, rich)
+                    .mentions(pills, &t)
+            });
+            let label = format!(
+                "{name}, {when}: {}",
+                match (&carries, m.body.is_empty()) {
+                    (Some(what), true) => what.clone(),
+                    _ => format::rendered(&m.body).text,
+                }
+            );
+            div()
+                .id(("request-message", i))
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(label))
+                .flex()
+                .gap(Theme::space(3))
+                .px(Theme::space(4))
+                .pt(if head {
+                    px(t.layout.message_group_gap / 2.0)
+                } else {
+                    px(1.0)
+                })
+                .child(match head {
+                    true => self.picture(&m.author),
+                    false => div().flex_none().w(px(PICTURE)).into_any_element(),
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .when(head, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(Theme::space(2))
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                                    .child(
+                                        div()
+                                            .text_size(px(t.size.caption))
+                                            .text_color(c.muted)
+                                            .child(when),
+                                    ),
+                            )
+                        })
+                        .children(text.map(|text| {
+                            div()
+                                .text_size(px(t.size.body))
+                                .line_height(relative(1.45))
+                                .child(text)
+                        }))
+                        .children(carries.map(|what| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(Theme::space(1))
+                                .text_size(px(t.size.small))
+                                .text_color(c.muted)
+                                .child(icon(Icon::File, 12.0, c.muted))
+                                .child(what)
+                        })),
+                )
+        });
+        div()
+            .id("request-messages")
+            .role(Role::List)
+            .aria_label("Messages")
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pb(Theme::space(3))
+            .flex()
+            .flex_col()
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// In place of the composer: who wants to message you, and the three answers.
+    fn render_bar(&self, r: &DmRequestDto, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let sentence = asking(r, self.client.user_id());
+        div()
+            .id("request-bar")
+            .role(Role::Group)
+            .aria_label(SharedString::from(sentence.clone()))
+            .flex_none()
+            .mx(Theme::space(4))
+            .mb(Theme::space(4))
+            .p(Theme::space(3))
+            .rounded(px(t.radius.lg))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .flex()
+            .items_center()
+            .gap(Theme::space(3))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(sentence))
+                    .child(
+                        div()
+                            .text_size(px(t.size.small))
+                            .text_color(c.muted)
+                            .child("Accept to reply. Nobody is told if you ignore it."),
+                    ),
+            )
+            .child(self.answers(r.id, "request-bar", cx))
+    }
+}
+
+impl Focusable for RequestsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for RequestsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.images.set_scale(window.scale_factor());
+        let header = self.render_header(cx);
+        let error = self.render_error();
+        let body = match &self.reading {
+            Some(reading) => self.render_reading(reading, cx),
+            None => self.render_list(cx),
+        };
+        div()
+            .id("requests-page")
+            .track_focus(&self.focus)
+            .flex_1()
+            .min_h_0()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(error)
+            .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::a11y_tree;
+    use crate::dm_requests::tests::{person, request};
+    use crate::form::testing::offline_client;
+
+    type Heard = Rc<RefCell<Vec<String>>>;
+
+    struct Opened<'a> {
+        view: Entity<RequestsPage>,
+        cx: &'a mut VisualTestContext,
+        heard: Heard,
+        asked: Rc<RefCell<Vec<Confirmation>>>,
+        _keep: (tokio::runtime::Runtime, tempfile::TempDir),
+    }
+
+    /// The page with one request from Mira, as an offline client (no server, so it
+    /// has no requests feature: every answer is refused by the client itself).
+    fn open(cx: &mut TestAppContext) -> Opened<'_> {
+        // Answers await the client's tokio job (see status_editor's tests).
+        cx.executor().allow_parking();
+        let (rt, client, dir) = offline_client();
+        let handle = rt.handle().clone();
+        let (mut me, mira) = (person("Me"), person("Mira"));
+        me.id = client.user_id();
+        let req = request(&me, &[&mira], "are you coming tonight?");
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let mut page = RequestsPage::new(handle, client, Theme::load(false), cx);
+            page.requests = vec![req];
+            page
+        });
+        let heard = Heard::default();
+        let asked: Rc<RefCell<Vec<Confirmation>>> = Rc::default();
+        let (log, questions) = (heard.clone(), asked.clone());
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &RequestsEvent, _| {
+                log.borrow_mut().push(match event {
+                    RequestsEvent::Accepted(_) => "accepted".to_owned(),
+                    RequestsEvent::Confirm(c) => {
+                        questions.borrow_mut().push(c.clone());
+                        format!("confirm: {}", c.ask.title)
+                    }
+                });
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        Opened {
+            view,
+            cx,
+            heard,
+            asked,
+            _keep: (rt, dir),
+        }
+    }
+
+    fn click(o: &mut Opened<'_>, selector: &'static str) {
+        let at =
+            o.cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} drawn"));
+        o.cx.simulate_click(at.center(), gpui::Modifiers::none());
+        o.cx.run_until_parked();
+    }
+
+    /// Wait for the offline client's answer to reach the page.
+    fn settle(o: &mut Opened<'_>) {
+        for _ in 0..100 {
+            o.cx.run_until_parked();
+            let busy = o.cx.update(|_, cx| o.view.read(cx).answering.is_some());
+            if !busy {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the answer never came back");
+    }
+
+    fn error(o: &mut Opened<'_>) -> Option<String> {
+        o.cx.update(|_, cx| o.view.read(cx).error.clone())
+    }
+
+    #[gpui::test]
+    fn each_request_shows_who_what_and_its_answers(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let tree = a11y_tree::tree(o.cx);
+        assert!(
+            tree.with_role("List")
+                .iter()
+                .any(|n| n.label.as_deref() == Some("Message requests"))
+        );
+        let item = tree
+            .with_role("ListItem")
+            .into_iter()
+            .find(|n| {
+                n.label
+                    .as_deref()
+                    .is_some_and(|l| l.starts_with("Request from Mira: are you coming"))
+            })
+            .expect("Mira's request");
+        assert!(item.accepts("Click"));
+        for answer in ["Accept", "Ignore", "Block"] {
+            assert_eq!(tree.labelled(answer).role, "Button", "{answer}");
+        }
+    }
+
+    #[gpui::test]
+    fn none_waiting_says_so(cx: &mut TestAppContext) {
+        let o = open(cx);
+        o.cx.update(|_, cx| {
+            o.view.update(cx, |p, cx| {
+                p.requests.clear();
+                cx.notify()
+            })
+        });
+        o.cx.run_until_parked();
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(tree.labelled("No message requests").role, "Status");
+        assert!(tree.with_role("ListItem").is_empty());
+    }
+
+    #[gpui::test]
+    fn opening_a_request_shows_it_read_only_with_the_bar(cx: &mut TestAppContext) {
+        let mut o = open(cx);
+        click(&mut o, "request-0");
+        let tree = a11y_tree::tree(o.cx);
+        let bar = tree.labelled("Mira wants to message you");
+        assert_eq!(bar.role, "Group");
+        assert_eq!(tree.labelled("Mira").role, "Heading");
+        tree.labelled("Back to requests");
+        // No composer: nothing here writes.
+        assert!(tree.with_role("TextInput").is_empty());
+        // Offline, its messages can't be fetched: it says why, with Try again.
+        let failed = tree.one("Alert");
+        assert!(failed.label.is_some());
+        click(&mut o, "requests-back");
+        a11y_tree::tree(o.cx).labelled("Message requests");
+    }
+
+    #[gpui::test]
+    fn accept_asks_the_client_to_accept(cx: &mut TestAppContext) {
+        let mut o = open(cx);
+        click(&mut o, "request-0");
+        click(&mut o, "request-bar-accept");
+        settle(&mut o);
+        let e = error(&mut o).expect("offline, the client says no");
+        assert!(e.starts_with("Couldn't accept it: "), "{e}");
+        assert!(o.heard.borrow().is_empty(), "not accepted");
+    }
+
+    #[gpui::test]
+    fn ignore_asks_the_client_to_ignore(cx: &mut TestAppContext) {
+        let mut o = open(cx);
+        click(&mut o, "request-list-ignore");
+        settle(&mut o);
+        let e = error(&mut o).expect("offline, the client says no");
+        assert!(e.starts_with("Couldn't ignore it: "), "{e}");
+        // The click on the button wasn't also a click on the request.
+        assert!(o.cx.update(|_, cx| o.view.read(cx).reading.is_none()));
+    }
+
+    #[gpui::test]
+    fn block_asks_first_then_blocks_the_one_who_wrote(cx: &mut TestAppContext) {
+        let mut o = open(cx);
+        click(&mut o, "request-0");
+        click(&mut o, "request-bar-block");
+        assert_eq!(*o.heard.borrow(), ["confirm: Block Mira?"]);
+        assert!(
+            o.cx.update(|_, cx| o.view.read(cx).answering.is_none()),
+            "nothing sent before yes"
+        );
+        // Yes: the page blocks Mira (the offline client can't reach the server).
+        let yes = o.asked.borrow_mut().pop().expect("the question");
+        o.cx.update(|window, cx| (yes.on_yes)(window, cx));
+        let blocking =
+            o.cx.update(|_, cx| o.view.read(cx).answering.map(|(_, a)| a));
+        assert_eq!(blocking, Some(Answer::Block));
+        settle(&mut o);
+        let e = error(&mut o).expect("offline, blocking fails");
+        assert!(e.starts_with("Couldn't block them: "), "{e}");
+    }
+}

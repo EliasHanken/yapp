@@ -219,6 +219,10 @@ pub struct Shell {
     pub(crate) workspaces: Vec<WorkspaceView>,
     /// Direct-message conversations, newest first; shown with every workspace.
     pub(crate) directs: Vec<DirectView>,
+    /// The message requests page, while it has the main area (see `dm_requests.rs`).
+    pub(crate) requests: Option<crate::dm_requests::OpenRequests>,
+    /// How many message requests wait, for the sidebar.
+    pub(crate) requests_waiting: usize,
     /// The conversation whose call stage you folded down to a strip of faces: only that
     /// one, so another call (or this one, once you've moved on) starts unfolded.
     pub(crate) stage_folded: Option<ChannelId>,
@@ -502,6 +506,8 @@ impl Shell {
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
+            requests: None,
+            requests_waiting: 0,
             stage_folded: None,
             stage_height: None,
             ring_clock: Default::default(),
@@ -596,6 +602,7 @@ impl Shell {
             shell.watch_idle(cx);
         }
         shell.reload_workspaces();
+        shell.requests_changed(cx);
         // What sounds compare against: opening the app plays nothing, and mentions
         // from before it opened aren't news.
         shell.observe_sounds(cx);
@@ -812,8 +819,8 @@ impl Shell {
             }
             // Settings › Account listens for it itself, while it's open.
             Some(ClientEvent::ExportChanged(_)) => {}
-            // Message requests have no view yet (DM safety, part 2).
-            Some(ClientEvent::DmRequestsChanged) => {}
+            // The sidebar's count and the open requests page.
+            Some(ClientEvent::DmRequestsChanged) => self.requests_changed(cx),
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
@@ -885,6 +892,8 @@ impl Shell {
                 }
                 self.notifications_connection(&state);
                 self.connection = state;
+                // Whether this server has requests is known once connected.
+                self.requests_changed(cx);
             }
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
@@ -990,6 +999,8 @@ impl Shell {
     }
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        // A channel takes the main area back from the requests page.
+        self.close_requests();
         if self.channel != Some(channel) {
             self.swap_drafts(self.channel, channel, cx);
         }
@@ -1275,6 +1286,7 @@ impl Shell {
         if let Some(settings) = settings {
             settings.update(cx, |s, cx| s.set_theme(theme, cx));
         }
+        self.retheme_requests(cx);
         cx.notify();
     }
 
@@ -2096,6 +2108,18 @@ impl Shell {
                                         })),
                                 )
                             }))
+                            .children(
+                                crate::dm_requests::requests_row(
+                                    self.requests_waiting(),
+                                    self.requests_open(),
+                                    &t,
+                                )
+                                .map(|row| {
+                                    row.on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_requests(window, cx)
+                                    }))
+                                }),
+                            )
                             .children(directs),
                     ),
             )
@@ -2210,7 +2234,8 @@ impl Shell {
         } = item;
         let t = self.theme;
         let c = t.colors;
-        let active = self.channel == Some(channel);
+        // Under the requests page, the channel isn't the one on screen.
+        let active = self.channel == Some(channel) && !self.requests_open();
         let aria = match (unread::badge(unread), unread::badge(mentions)) {
             (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
             (Some(n), None) => format!("{aria}, {n} unread"),
@@ -2663,7 +2688,9 @@ impl Render for Shell {
                             .flex_col()
                             .children(sharing_bar)
                             .map(|d| {
-                                if crate::welcome::welcome_shown(
+                                if let Some(open) = &self.requests {
+                                    d.children(banner).child(open.page.clone())
+                                } else if crate::welcome::welcome_shown(
                                     self.workspaces.len(),
                                     self.channel.is_some(),
                                 ) {
@@ -2679,12 +2706,15 @@ impl Render for Shell {
                                 }
                             }),
                     )
-                    .map(|d| match self.render_thread_panel(window, cx) {
-                        // The thread takes the details panel's place while open.
-                        Some(thread) => d.child(thread),
-                        None => {
-                            d.when(self.inspector && wide, |d| d.child(self.render_details(cx)))
-                        }
+                    // The requests page has neither a thread nor details.
+                    .when(!self.requests_open(), |d| {
+                        d.map(|d| match self.render_thread_panel(window, cx) {
+                            // The thread takes the details panel's place while open.
+                            Some(thread) => d.child(thread),
+                            None => {
+                                d.when(self.inspector && wide, |d| d.child(self.render_details(cx)))
+                            }
+                        })
                     })
             }
         };

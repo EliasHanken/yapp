@@ -77,6 +77,58 @@ async fn a_request_waits_until_you_accept_it_then_is_one_of_your_conversations(p
     assert!(eventually(T, bob_got).await);
 }
 
+/// The bodies `c` holds for `channel`, oldest first, read the usual way.
+fn held(c: &ClientHandle, channel: yapp_domain::ChannelId) -> Vec<String> {
+    let v = c.open_channel(channel).unwrap();
+    v.rows(0..v.len())
+        .unwrap()
+        .into_iter()
+        .map(|m| m.body)
+        .collect()
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_accepted_request_comes_with_what_was_written_before(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let desk = env.client("alice").await;
+    let laptop = ClientHandle::login(env.config(env.origin(), "alice-laptop"), "alice", PW, None)
+        .await
+        .unwrap();
+    let bob = env.client("bob").await;
+    for c in [&desk, &laptop, &bob] {
+        online(c).await;
+    }
+    desk.set_dm_from(DmFrom::Requests).await.unwrap();
+    let dm = bob.open_direct(&[env.s.alice]).await.unwrap();
+    bob.send_message(dm, "hi alice").await.unwrap();
+    bob.send_message(dm, "from the meetup").await.unwrap();
+    assert!(
+        eventually(T, || async {
+            desk.dm_requests()
+                .first()
+                .is_some_and(|r| r.latest.text == "from the meetup")
+        })
+        .await
+    );
+
+    desk.accept_dm_request(dm).await.unwrap();
+    assert_eq!(
+        held(&desk, dm),
+        ["hi alice", "from the meetup"],
+        "held when accepting returns"
+    );
+    // The other device hears of it from the server, and catches up too.
+    assert!(
+        eventually(T, || async {
+            laptop.directs().unwrap().iter().any(|d| d.id == dm)
+                && held(&laptop, dm) == ["hi alice", "from the meetup"]
+        })
+        .await,
+        "the laptop holds the earlier messages: {:?}",
+        laptop.open_channel(dm).map(|v| v.len())
+    );
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn ignoring_a_request_drops_it_on_every_device(pool: PgPool) {
     let env = Env::new(pool).await;

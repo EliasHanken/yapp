@@ -153,7 +153,7 @@ impl SettingsTab {
             SettingsTab::Sharing => "What sharing your screen can do on this device.",
             SettingsTab::Sounds => "Which sounds play on this device, and how loud.",
             SettingsTab::Notifications => "What notifies you on this device, and what it shows.",
-            SettingsTab::Privacy => "Crash reports: whether they're sent, and what they hold.",
+            SettingsTab::Privacy => "Who can message you, and this device's crash reports.",
             SettingsTab::Apps => "The apps in this workspace, and adding new ones.",
             SettingsTab::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
             SettingsTab::Invites => "Invite links that let people join this server.",
@@ -469,6 +469,7 @@ impl SettingsPanel {
         panel.load_two_factor(cx);
         panel.load_invites_if_admin(cx);
         panel.load_blocked(cx);
+        panel.load_dm_from(cx);
         panel.load_export(cx);
         panel.listen_for_export(cx);
         panel
@@ -1543,6 +1544,102 @@ mod tests {
     fn privacy_keeps_crash_reports_in_a_card(cx: &mut TestAppContext) {
         let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Privacy);
         assert!(has_card(cx, "Crash reports"));
+    }
+
+    #[gpui::test]
+    fn who_can_message_me_hides_on_a_server_without_requests(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Privacy);
+        assert!(!has_label(cx, "Who can message me"));
+    }
+
+    /// Privacy with "Who can message me" as loaded from a server: `from`.
+    fn privacy_choosing(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        from: yapp_domain::DmFrom,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.privacy.dm_from = Some(Remote::Loaded(from));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn dm_from_shown(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+    ) -> Option<yapp_domain::DmFrom> {
+        cx.update(|_, cx| match view.read(cx).privacy.dm_from {
+            Some(Remote::Loaded(from)) => Some(from),
+            _ => None,
+        })
+    }
+
+    fn click_at(cx: &mut VisualTestContext, selector: &'static str) {
+        let at = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} drawn"));
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn who_can_message_me_offers_three_choices_and_picks_one(cx: &mut TestAppContext) {
+        use yapp_domain::DmFrom;
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Privacy);
+        privacy_choosing(&view, cx, DmFrom::Workspaces);
+        let tree = a11y_tree::tree(cx);
+        assert!(has_card(cx, "Who can message me"));
+        let group = tree
+            .with_role("RadioGroup")
+            .into_iter()
+            .find(|n| n.label.as_deref() == Some("Who can message me"))
+            .expect("the choice");
+        let options: Vec<_> = tree
+            .children_of(group)
+            .iter()
+            .filter_map(|n| n.label.clone())
+            .collect();
+        assert_eq!(
+            options,
+            [
+                "Anyone in my workspaces",
+                "Ask me first",
+                "Only people I already talk to"
+            ]
+        );
+        // The runtime isn't driven: the pick shows at once while it's being saved.
+        click_at(cx, "dm-from-requests");
+        assert_eq!(dm_from_shown(&view, cx), Some(DmFrom::Requests));
+    }
+
+    #[gpui::test]
+    fn a_choice_that_doesnt_save_goes_back_and_says_why(cx: &mut TestAppContext) {
+        use yapp_domain::DmFrom;
+        cx.executor().allow_parking();
+        let (view, cx, rt, _client) = panel(cx, SettingsTab::Privacy);
+        privacy_choosing(&view, cx, DmFrom::Workspaces);
+        click_at(cx, "dm-from-existing");
+        // Offline, the client refuses it (this server has no requests).
+        for _ in 0..50 {
+            rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(5)).await });
+            cx.run_until_parked();
+            if cx.update(|_, cx| view.read(cx).privacy.dm_from_error.is_some()) {
+                break;
+            }
+        }
+        assert_eq!(dm_from_shown(&view, cx), Some(DmFrom::Workspaces));
+        let tree = a11y_tree::tree(cx);
+        let alert = tree.one("Alert");
+        assert!(
+            alert
+                .label
+                .as_deref()
+                .is_some_and(|l| l.starts_with("Couldn't save that: ")),
+            "{alert:?}"
+        );
     }
 
     #[gpui::test]

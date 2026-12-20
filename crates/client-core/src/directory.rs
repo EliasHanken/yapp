@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use yapp_domain::{ChannelMedium, Known};
 use yapp_protocol::http::ListWorkspacesResponse;
 
-use crate::api::ApiError;
+use crate::api::{ApiError, Page};
+use crate::cache::Timeline;
 use crate::engine::Shared;
 use crate::error::ClientError;
 
@@ -71,6 +72,30 @@ impl Shared {
             .store_if_newest(ticket, async || self.store_directory(dir).await)
             .await
             .map_err(DirectoryError::Store)?;
+        Ok(())
+    }
+
+    /// Fetch the newest page of each conversation that has messages but none held here.
+    ///
+    /// A conversation that becomes yours while connected (a message request you
+    /// accepted, on this device or another) brings only what's written from then on:
+    /// the connection's resume, which would bring the rest, ran before it was yours.
+    /// Call after storing a list that may have gained one; holding something already
+    /// (or nothing being there) costs no request.
+    pub(crate) async fn catch_up_new_directs(&self) -> Result<(), ClientError> {
+        let held = self.cache.resume_map()?;
+        for direct in self.cache.directs(self.user.id)? {
+            let empty_here = held.get(&direct.id).is_none_or(|s| s.get() == 0)
+                && !self.cache.has_sent_messages(direct.id)?;
+            if direct.latest_seq.get() == 0 || !empty_here {
+                continue;
+            }
+            let page = self.api.history(direct.id, Page::Latest).await?;
+            self.cache
+                .adopt_latest_page(Timeline::Channel(direct.id), page.messages)
+                .await?;
+            self.messages_changed(direct.id);
+        }
         Ok(())
     }
 }

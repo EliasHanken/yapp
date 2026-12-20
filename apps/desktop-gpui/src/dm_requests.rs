@@ -1,0 +1,314 @@
+//! Message requests (DM safety, part 2; docs/plans/2026-12-20-dm-safety.md): a
+//! conversation from someone you don't talk to yet waits here while you ask first. The
+//! sidebar shows **Requests** under Direct messages while any wait; it opens the
+//! requests page ([`page`]) in the main area, where each one can be read before you
+//! accept, ignore or block. Nothing here shows on a server without them.
+//!
+//! The channel you were in stays chosen underneath while the page is open (its draft
+//! and place are kept), but isn't read, marked read or counted as on screen.
+
+mod page;
+
+pub(crate) use page::{RequestsEvent, RequestsPage};
+
+use gpui::{
+    AppContext as _, Context, Div, Entity, InteractiveElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Subscription, Window,
+};
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::dm_requests::DmRequestDto;
+use yapp_protocol::http::UserDto;
+
+use crate::blocking::shown_name;
+use crate::icons::{Icon, icon};
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::ui::pill;
+use crate::ui::row::Row;
+
+/// The people in `request` besides you.
+pub(crate) fn others(request: &DmRequestDto, me: UserId) -> Vec<&UserDto> {
+    request.members.iter().filter(|u| u.id != me).collect()
+}
+
+/// The request's people as one name ("Mira", "Mira, Tom and Ida").
+pub(crate) fn names(request: &DmRequestDto, me: UserId) -> String {
+    and_list(others(request, me).into_iter().map(shown_name).collect())
+}
+
+/// `names` joined for a sentence: "A", "A and B", "A, B and C".
+fn and_list(names: Vec<&str>) -> String {
+    match names.as_slice() {
+        [] => "Nobody".to_owned(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Who wrote the request's newest message, if they're in it.
+fn latest_author(request: &DmRequestDto) -> Option<&UserDto> {
+    request
+        .members
+        .iter()
+        .find(|u| u.id == request.latest.author_id)
+}
+
+/// What the newest message says, as the list shows it: "are you coming?", or what it
+/// carries when it has no words ("Sent 2 files"). In a group, who wrote it goes first
+/// ("Mira: are you coming?"); with one other person their name is already above it.
+pub(crate) fn preview_line(request: &DmRequestDto, me: UserId) -> String {
+    let latest = &request.latest;
+    let what = match (latest.text.as_str(), latest.attachments) {
+        ("", 0) => "Sent a message".to_owned(),
+        ("", 1) => "Sent a file".to_owned(),
+        ("", n) => format!("Sent {n} files"),
+        (text, _) => text.to_owned(),
+    };
+    match latest_author(request) {
+        Some(author) if others(request, me).len() > 1 => {
+            format!("{}: {what}", shown_name(author))
+        }
+        _ => what,
+    }
+}
+
+/// The sentence over a request's answers: "Mira wants to message you", or in a group
+/// "Mira wants to message you, with Tom and Ida".
+pub(crate) fn asking(request: &DmRequestDto, me: UserId) -> String {
+    let others = others(request, me);
+    let writer = latest_author(request)
+        .filter(|u| u.id != me)
+        .or_else(|| others.first().copied());
+    let Some(writer) = writer else {
+        return "Someone wants to message you".to_owned();
+    };
+    let with: Vec<&str> = others
+        .iter()
+        .filter(|u| u.id != writer.id)
+        .map(|u| shown_name(u))
+        .collect();
+    match with.is_empty() {
+        true => format!("{} wants to message you", shown_name(writer)),
+        false => format!(
+            "{} wants to message you, with {}",
+            shown_name(writer),
+            and_list(with)
+        ),
+    }
+}
+
+/// Who Block blocks for `request`: the one who wrote to you (the newest message's
+/// author), or in a conversation with only their earlier messages, the first other.
+pub(crate) fn block_target(request: &DmRequestDto, me: UserId) -> Option<&UserDto> {
+    latest_author(request)
+        .filter(|u| u.id != me)
+        .or_else(|| others(request, me).into_iter().next())
+}
+
+/// What a screen reader says for the sidebar's Requests row.
+pub(crate) fn requests_label(waiting: usize) -> String {
+    match waiting {
+        1 => "Message requests, 1 waiting".to_owned(),
+        n => format!("Message requests, {n} waiting"),
+    }
+}
+
+/// The sidebar's Requests row with how many wait, or nothing while none do. `open`:
+/// the requests page is showing.
+pub(crate) fn requests_row(waiting: usize, open: bool, t: &Theme) -> Option<Stateful<Div>> {
+    if waiting == 0 {
+        return None;
+    }
+    let c = t.colors;
+    let count = crate::unread::badge(u32::try_from(waiting).unwrap_or(u32::MAX))?;
+    Some(
+        Row::new("open-requests", "Requests")
+            .lead(icon(
+                Icon::Message,
+                t.layout.icon,
+                if open { c.text } else { c.muted },
+            ))
+            .selected(open)
+            .strong(true)
+            .end(pill::count(count, pill::Count::Unread, t))
+            .build(t)
+            .role(Role::Button)
+            .aria_label(SharedString::from(requests_label(waiting)))
+            .debug_selector(|| "open-requests".to_owned()),
+    )
+}
+
+/// The requests page while it's open, and the shell's ear on it.
+pub(crate) struct OpenRequests {
+    pub(crate) page: Entity<RequestsPage>,
+    _sub: Subscription,
+}
+
+impl Shell {
+    /// Whether the requests page has the main area.
+    pub(crate) fn requests_open(&self) -> bool {
+        self.requests.is_some()
+    }
+
+    /// How many requests wait, for the sidebar (none on a server without them).
+    pub(crate) fn requests_waiting(&self) -> usize {
+        self.requests_waiting
+    }
+
+    /// The requests changed (or may have): count them again, and tell the open page.
+    pub(crate) fn requests_changed(&mut self, cx: &mut Context<Self>) {
+        self.requests_waiting = match self.client.server_has_dm_requests() {
+            true => self.client.dm_requests().len(),
+            false => 0,
+        };
+        if let Some(open) = &self.requests {
+            open.page.update(cx, |p, cx| p.refresh(cx));
+        }
+    }
+
+    /// Show the requests page in the main area, or bring it back to its list.
+    pub(crate) fn open_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = &self.requests {
+            open.page.update(cx, |p, cx| p.back(cx));
+            return;
+        }
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let page = cx.new(|cx| RequestsPage::new(rt, client, theme, cx));
+        let sub = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
+            RequestsEvent::Accepted(channel) => this.request_accepted(*channel, cx),
+            RequestsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
+        });
+        // Menus belong to the channel being covered; its thread waits hidden.
+        self.person_menu.dismiss();
+        self.row_menu = None;
+        self.requests = Some(OpenRequests { page, _sub: sub });
+        cx.notify();
+    }
+
+    /// Put the requests page away (choosing a channel does).
+    pub(crate) fn close_requests(&mut self) {
+        self.requests = None;
+    }
+
+    /// You accepted `channel`: it's one of your conversations now; open it.
+    fn request_accepted(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        self.close_requests();
+        self.reload_workspaces();
+        self.select_channel(channel, cx);
+    }
+
+    /// Redraw the open page in `theme`.
+    pub(crate) fn retheme_requests(&self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.requests {
+            let theme = self.theme;
+            open.page.update(cx, |p, cx| p.set_theme(theme, cx));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{IntoElement, ParentElement as _, Render, TestAppContext, VisualTestContext};
+    use time::OffsetDateTime;
+    use yapp_domain::Seq;
+    use yapp_protocol::dm_requests::DmRequestPreviewDto;
+
+    use super::*;
+    use crate::a11y_tree;
+
+    pub(crate) fn person(name: &str) -> UserDto {
+        UserDto {
+            id: UserId::new(),
+            username: name.to_lowercase(),
+            display_name: name.into(),
+            avatar: None,
+            bot: false,
+        }
+    }
+
+    /// A request to `me` from `from` (the first wrote last), saying `text`.
+    pub(crate) fn request(me: &UserDto, from: &[&UserDto], text: &str) -> DmRequestDto {
+        let mut members: Vec<UserDto> = from.iter().map(|u| (*u).clone()).collect();
+        members.push(me.clone());
+        DmRequestDto {
+            id: ChannelId::new(),
+            members,
+            latest_seq: Seq::try_from(3).unwrap(),
+            latest: DmRequestPreviewDto {
+                author_id: from[0].id,
+                text: text.into(),
+                attachments: 0,
+                sent_at: OffsetDateTime::now_utc(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_preview_says_what_or_what_they_sent_and_in_a_group_who() {
+        let (me, mira) = (person("Me"), person("Mira"));
+        let mut r = request(&me, &[&mira], "are you coming tonight?");
+        assert_eq!(preview_line(&r, me.id), "are you coming tonight?");
+        r.latest.text.clear();
+        r.latest.attachments = 1;
+        assert_eq!(preview_line(&r, me.id), "Sent a file");
+        r.latest.attachments = 3;
+        assert_eq!(preview_line(&r, me.id), "Sent 3 files");
+        r.latest.attachments = 0;
+        assert_eq!(preview_line(&r, me.id), "Sent a message");
+        // In a group, who wrote it.
+        let tom = person("Tom");
+        let group = request(&me, &[&mira, &tom], "are you coming tonight?");
+        assert_eq!(preview_line(&group, me.id), "Mira: are you coming tonight?");
+    }
+
+    #[test]
+    fn the_bar_says_who_wants_to_message_you_and_who_else_is_there() {
+        let (me, mira, tom, ida) = (person("Me"), person("Mira"), person("Tom"), person("Ida"));
+        let one = request(&me, &[&mira], "hi");
+        assert_eq!(asking(&one, me.id), "Mira wants to message you");
+        assert_eq!(names(&one, me.id), "Mira");
+        let group = request(&me, &[&mira, &tom, &ida], "hi all");
+        assert_eq!(
+            asking(&group, me.id),
+            "Mira wants to message you, with Tom and Ida"
+        );
+        assert_eq!(names(&group, me.id), "Mira, Tom and Ida");
+        assert_eq!(block_target(&group, me.id).map(|u| u.id), Some(mira.id));
+    }
+
+    struct Sidebar(usize);
+
+    impl Render for Sidebar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            gpui::div().children(requests_row(self.0, false, &t).map(|r| r.on_click(|_, _, _| {})))
+        }
+    }
+
+    fn sidebar(cx: &mut TestAppContext, waiting: usize) -> &mut VisualTestContext {
+        let (_, cx) = cx.add_window_view(move |_, _| Sidebar(waiting));
+        cx
+    }
+
+    #[gpui::test]
+    fn the_requests_row_shows_how_many_wait(cx: &mut TestAppContext) {
+        let cx = sidebar(cx, 2);
+        let tree = a11y_tree::tree(cx);
+        let row = tree.labelled("Message requests, 2 waiting");
+        assert_eq!(row.role, "Button");
+        assert!(row.accepts("Click"));
+    }
+
+    #[gpui::test]
+    fn the_requests_row_hides_while_none_wait(cx: &mut TestAppContext) {
+        let cx = sidebar(cx, 0);
+        let tree = a11y_tree::tree(cx);
+        assert!(
+            !tree.nodes.iter().any(|n| n
+                .label
+                .as_deref()
+                .is_some_and(|l| l.starts_with("Message requests"))),
+            "no row"
+        );
+    }
+}

@@ -142,6 +142,9 @@ impl ClientHandle {
         let path = format!("/v1/dms/{channel}/accept");
         self.shared.api.send(reqwest::Method::POST, &path).await?;
         self.refresh_workspaces().await?;
+        // What was written while it waited isn't held yet (other devices catch up on
+        // `directory.changed`).
+        self.shared.catch_up_new_directs().await?;
         self.shared.refresh_dm_requests().await
     }
 

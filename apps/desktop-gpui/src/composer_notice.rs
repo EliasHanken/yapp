@@ -231,6 +231,19 @@ impl Shell {
 mod tests {
     use super::*;
 
+    /// Messaging someone who takes messages only from people they already talk to (DM
+    /// safety): the person menu's Message and a profile card's say so under the
+    /// composer, as the server put it.
+    #[test]
+    fn a_closed_conversation_says_who_takes_messages_from_whom() {
+        let why = "Mira only takes messages from people they already talk to.";
+        let e = ClientError::Refused(why.into());
+        let notice = ComposerNotice::failed(None, &e, Instant::now());
+        assert_eq!(notice, ComposerNotice::Problem(why.into()));
+        // The New message dialog shows the same sentence.
+        assert_eq!(errors::user_message(&e, "the server"), why);
+    }
+
     fn s(secs: u64) -> Duration {
         Duration::from_secs(secs)
     }

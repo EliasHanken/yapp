@@ -1,5 +1,7 @@
-//! Privacy on this device (beta slice 8): whether crash reports are sent, the reports
-//! waiting and exactly what they hold, with Send and Delete. The switch is the same
+//! Privacy: who can message you (DM safety, for your account on every device; only on a
+//! server with message requests), and on this device (beta slice 8) whether crash
+//! reports are sent, the reports waiting and exactly what they hold, with Send and
+//! Delete. The switch is the same
 //! setting as the after-crash sheet's "Always send crash reports": on is "always", off
 //! is "never" (and the sheet stops asking). Development builds also get "Crash now
 //! (dev)" to try it out.
@@ -12,12 +14,50 @@ use gpui::{
 };
 use yapp_client_core::crash_reports::Delivery;
 use yapp_crash::store::{Consent, Pending, Store};
+use yapp_domain::DmFrom;
 
 use super::check::Check;
 use super::{SettingsPanel, helper_text, section};
 use crate::crash_sheet::{WHATS_IN_A_REPORT, sent_text};
+use crate::errors;
+use crate::form;
+use crate::icons::Icon;
+use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::load_failed::{load_failed, retry_button};
+
+/// What each "Who can message me" choice is called, what it means, its icon, and its
+/// element id.
+pub(crate) fn dm_from_text(from: DmFrom) -> (&'static str, &'static str, Icon, &'static str) {
+    match from {
+        DmFrom::Workspaces => (
+            "Anyone in my workspaces",
+            "Everyone who shares a workspace with you can start a conversation.",
+            Icon::Members,
+            "dm-from-workspaces",
+        ),
+        DmFrom::Requests => (
+            "Ask me first",
+            "People you don't already talk to send a request; you choose to accept it.",
+            Icon::Message,
+            "dm-from-requests",
+        ),
+        DmFrom::Existing => (
+            "Only people I already talk to",
+            "Nobody new can start a conversation with you.",
+            Icon::PrivateChannel,
+            "dm-from-existing",
+        ),
+        // A newer server's choice: none of these is picked, and it isn't sent back.
+        DmFrom::Unknown => (
+            "Set by a newer version",
+            "Your choice was made in a newer version of YAPP.",
+            Icon::Info,
+            "dm-from-unknown",
+        ),
+    }
+}
 
 /// Whether the switch shows on: only once the person chose "always".
 pub(crate) fn switch_on(consent: Consent) -> bool {
@@ -47,6 +87,10 @@ pub(super) struct PrivacyPage {
     showing: bool,
     /// What the last action came to.
     result: Option<String>,
+    /// Who can message you; `None` on a server without message requests.
+    pub(super) dm_from: Option<Remote<DmFrom>>,
+    /// Why the last choice didn't save.
+    pub(super) dm_from_error: Option<String>,
 }
 
 impl PrivacyPage {
@@ -72,6 +116,110 @@ impl PrivacyPage {
 }
 
 impl SettingsPanel {
+    /// Fetch who can message you, if the server has message requests.
+    pub(super) fn load_dm_from(&mut self, cx: &mut Context<Self>) {
+        if !self.client.server_has_dm_requests() {
+            self.privacy.dm_from = None;
+            return;
+        }
+        self.privacy.dm_from = Some(Remote::Loading);
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move { client.dm_from().await });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let from = Remote::from_result(job.await);
+            let _ = this.update(cx, |this, cx| {
+                this.privacy.dm_from = Some(from);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Pick `from`: shown at once, saved to the server, and put back if that fails.
+    pub(super) fn choose_dm_from(&mut self, from: DmFrom, cx: &mut Context<Self>) {
+        let Some(Remote::Loaded(before)) = self.privacy.dm_from else {
+            return;
+        };
+        if before == from {
+            return;
+        }
+        self.privacy.dm_from = Some(Remote::Loaded(from));
+        self.privacy.dm_from_error = None;
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move { client.set_dm_from(from).await });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let done = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let why = match done {
+                    Ok(Ok(())) => return,
+                    Ok(Err(e)) => errors::user_message(&e, "the server"),
+                    Err(e) => e.to_string(),
+                };
+                // Unless another choice came since, the one that saved stays shown.
+                if matches!(this.privacy.dm_from, Some(Remote::Loaded(now)) if now == from) {
+                    this.privacy.dm_from = Some(Remote::Loaded(before));
+                }
+                this.privacy.dm_from_error = Some(format!("Couldn't save that: {why}"));
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The "Who can message me" card, on a server with message requests.
+    fn render_dm_from(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let t = self.theme;
+        let c = t.colors;
+        let card = section(&t, "Who can message me");
+        let card = match self.privacy.dm_from.as_ref()? {
+            Remote::Loading => card.child(div().text_color(c.muted).child("Loading…")),
+            Remote::Failed(why) => card.child(load_failed(
+                why.clone(),
+                retry_button("dm-from-retry", &t)
+                    .on_click(cx.listener(|this, _, _, cx| this.load_dm_from(cx))),
+                &t,
+            )),
+            Remote::Loaded(current) => {
+                let current = *current;
+                let options = DmFrom::ALL.map(|from| {
+                    let (title, hint, glyph, id) = dm_from_text(from);
+                    form::choice_card(id, glyph, title, hint.into(), from == current, &t)
+                        .debug_selector(move || id.to_owned())
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose_dm_from(from, cx)))
+                });
+                card.child(
+                    div()
+                        .id("dm-from")
+                        .role(Role::RadioGroup)
+                        .aria_label("Who can message me")
+                        .flex()
+                        .flex_col()
+                        .gap(Theme::space(2))
+                        .children(options),
+                )
+                .when(current == DmFrom::Unknown, |d| {
+                    d.child(helper_text(dm_from_text(DmFrom::Unknown).1, &t))
+                })
+                .child(helper_text(
+                    "For your account, on every device. Conversations you already have stay \
+                     as they are.",
+                    &t,
+                ))
+            }
+        };
+        Some(
+            card.children(self.privacy.dm_from_error.clone().map(|e| {
+                div()
+                    .id("dm-from-error")
+                    .role(Role::Alert)
+                    .aria_label(gpui::SharedString::from(e.clone()))
+                    .text_size(px(t.size.small))
+                    .text_color(c.danger)
+                    .child(e)
+            }))
+            .into_any_element(),
+        )
+    }
+
     fn switch_crash_reports(&mut self, on: bool, cx: &mut Context<Self>) {
         let page = &mut self.privacy;
         if let Some(store) = &page.store {
@@ -214,6 +362,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(4))
+            .children(self.render_dm_from(cx))
             .child(reports)
             .map(|d| dev_crash_now(d, &t))
     }
