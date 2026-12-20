@@ -19,19 +19,20 @@ use std::sync::Arc;
 use gpui::{
     App, ClickEvent, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement as _,
     ObjectFit, ParentElement as _, RenderImage, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, hsla, img,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{Status, UserId};
+use yapp_domain::Status;
 use yapp_protocol::http::UserDto;
 
-pub(crate) use model::{CardAction, Opener};
+pub(crate) use model::{CardAction, CardExtras, Opener, here_since_chip, local_time_chip};
 pub(crate) use opening::ProfileCards;
 
-use crate::avatar::{self, hue};
+use crate::avatar::{self, Paint};
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::icons::{Icon, icon};
 use crate::status;
+use crate::status_sentence;
 use crate::theme::Theme;
 use crate::ui::button::{ink_button, secondary_button};
 use crate::ui::focus::reachable;
@@ -74,6 +75,8 @@ pub struct CardContent {
     pub actions: Vec<CardAction>,
     /// What the Call button says ([`model::call_label`]).
     pub call_label: String,
+    /// Their sentence, colour, local time and here since, on a server with them.
+    pub extras: CardExtras,
 }
 
 type OnAction = Rc<dyn Fn(CardAction, &ClickEvent, &mut Window, &mut App)>;
@@ -116,7 +119,7 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                 .gap(Theme::space(3))
                 .children(content.now.clone().map(|now| now_line(now, t)))
                 .children(bio(&content.bio, t))
-                .children(in_common(&content, on.clone(), t))
+                .children(chips(&content, on.clone(), t))
                 .child(buttons(&content, on, t)),
         )
 }
@@ -139,7 +142,10 @@ fn scene(content: &CardContent, t: &Theme) -> Div {
                 .rounded_t(top)
                 .object_fit(ObjectFit::Cover),
         ),
-        None => band(content.user.id, BANNER_HEIGHT),
+        None => band(
+            Paint::of(content.user.id, content.extras.colour),
+            BANNER_HEIGHT,
+        ),
     };
     div()
         .relative()
@@ -163,30 +169,29 @@ fn scene(content: &CardContent, t: &Theme) -> Div {
         )
 }
 
-/// A band of `user`'s colour for a banner `height` tall, with a quiet drawn scene (a sun
-/// over two hills) so a card without a banner image never looks empty.
-pub fn band(user: UserId, height: f32) -> Div {
-    let h = hue(user);
+/// A band of someone's colour (`paint`) for a banner `height` tall, with a quiet drawn
+/// scene (a sun over two hills) so a card without a banner image never looks empty.
+pub fn band(paint: Paint, height: f32) -> Div {
     let disc = |size: f32, color| div().absolute().size(px(size)).rounded_full().bg(color);
     div()
         .absolute()
         .top_0()
         .left_0()
         .size_full()
-        .bg(hsla(h, 0.45, 0.62, 1.0))
+        .bg(paint.shade(0.45, 0.62, 1.0))
         .overflow_hidden()
         .child(
-            disc(height * 0.3, hsla(h, 0.7, 0.86, 0.9))
+            disc(height * 0.3, paint.shade(0.7, 0.86, 0.9))
                 .top(px(height * 0.14))
                 .right(px(height * 0.36)),
         )
         .child(
-            disc(height * 1.9, hsla(h, 0.42, 0.52, 1.0))
+            disc(height * 1.9, paint.shade(0.42, 0.52, 1.0))
                 .top(px(height * 0.5))
                 .left(px(-height * 0.5)),
         )
         .child(
-            disc(height * 2.2, hsla(h, 0.42, 0.44, 1.0))
+            disc(height * 2.2, paint.shade(0.42, 0.44, 1.0))
                 .top(px(height * 0.66))
                 .right(px(-height * 0.7)),
         )
@@ -194,7 +199,12 @@ pub fn band(user: UserId, height: f32) -> Div {
 
 /// Their picture in its presence ring, named with their status for a screen reader.
 fn picture(content: &CardContent, t: &Theme) -> Stateful<Div> {
-    let face = avatar::avatar(&content.user, content.picture.clone(), PICTURE);
+    let face = avatar::avatar_in(
+        &content.user,
+        content.picture.clone(),
+        PICTURE,
+        content.extras.colour,
+    );
     let name = avatar::presence_name(&shown_name(&content.user), content.status);
     let ring = avatar::presence_ring(content.status, t);
     div()
@@ -206,9 +216,10 @@ fn picture(content: &CardContent, t: &Theme) -> Stateful<Div> {
 }
 
 /// The frosted plate on the banner: their name (with a Bot tag for an app's bot), then
-/// @username and their status as a word in its colour.
+/// @username and their status sentence, or else their status as a word, in its colour.
 fn plate(content: &CardContent, t: &Theme) -> Div {
     let c = t.colors;
+    let shown = status_sentence::shown(content.extras.sentence.as_deref(), content.status);
     div()
         .flex_1()
         .min_w_0()
@@ -236,28 +247,68 @@ fn plate(content: &CardContent, t: &Theme) -> Div {
                     row.child(crate::ui::pill::bot_tag(t))
                 }),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .text_size(px(t.size.small))
-                .text_color(c.muted)
+        .child(status_line(
+            "card-status-line",
+            &content.user.username,
+            shown,
+            content.status,
+            t,
+        ))
+}
+
+/// Under a name on a card: "@username · <sentence or status word>", the second part in
+/// `status`'s colour. A long sentence gives way before the username does; when it takes
+/// the word's place, hovering it says the word, so the status never rests on colour.
+pub fn status_line(
+    id: &'static str,
+    username: &str,
+    shown: String,
+    status: Status,
+    t: &Theme,
+) -> Stateful<Div> {
+    let handle = format!("@{username}");
+    let word = status::label(status);
+    let color = status::color(status, t);
+    let sentence = shown != word;
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(SharedString::from(format!("{handle} · {shown}")))
+        .when(sentence, |d| {
+            d.tooltip(Tooltip::builder(format!("{word} · {shown}"), *t))
+        })
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .min_w_0()
+        .text_size(px(t.size.small))
+        .text_color(t.colors.muted)
+        .map(|line| match sentence {
+            // A sentence gives way first; the username keeps a fair share.
+            true => line
+                .child(div().flex_none().max_w(px(140.0)).truncate().child(handle))
+                .child(div().flex_none().child("·"))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(format!("@{}", content.user.username)),
-                )
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .child(shown),
+                ),
+            // The short word always shows whole.
+            false => line
+                .child(div().min_w_0().truncate().child(handle))
                 .child(div().flex_none().child("·"))
                 .child(
                     div()
                         .flex_none()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(status::color(content.status, t))
-                        .child(status::label(content.status)),
+                        .text_color(color)
+                        .child(shown),
                 ),
-        )
+        })
 }
 
 /// What they're doing now ("In voice · lounge"), on a soft green.
@@ -305,13 +356,38 @@ fn bio(bio: &Fetched<String>, t: &Theme) -> Option<Div> {
     }
 }
 
-/// The workspaces-in-common chip: once they're known, a button that opens to name them
-/// all (its tooltip names the first few); its name says them all for a screen reader.
-fn in_common(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
+/// The chips under the bio: their local time and here since (from a server with them),
+/// then the workspaces you share, which opens to name them.
+fn chips(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
+    let extras = &content.extras;
+    let about = [
+        ("card-local-time", extras.local_time.clone()),
+        ("card-here-since", extras.here_since.clone()),
+    ]
+    .into_iter()
+    .filter_map(|(id, text)| text.map(|text| fact_chip(id, text, t).into_any_element()));
+    let (common, opened) = match in_common(content, on, t) {
+        Some((chip, opened)) => (Some(chip), opened),
+        None => (None, None),
+    };
+    let row: Vec<_> = about.chain(common).collect();
+    if row.is_empty() {
+        return None;
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .child(div().flex().flex_wrap().gap(px(6.0)).children(row))
+            .children(opened),
+    )
+}
+
+/// A chip's look.
+fn chip_base(t: &Theme) -> Div {
     let c = t.colors;
-    let shared = content.in_common.as_ref()?;
-    let label = model::in_common_chip(shared);
-    let chip = div()
+    div()
         .flex_none()
         .px(px(10.0))
         .py(px(3.0))
@@ -321,7 +397,35 @@ fn in_common(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
         .bg(c.hover)
         .text_size(px(t.size.small))
         .text_color(c.soft)
-        .child(label.clone());
+}
+
+/// A chip that says something about them ("Here since Dec 2026"), read as it says.
+pub fn fact_chip(id: &'static str, text: String, t: &Theme) -> Stateful<Div> {
+    chip_base(t)
+        // A long name ("14:32 where …") shortens with an ellipsis rather than running
+        // off the card; its name keeps the whole text.
+        .flex_shrink(1.0)
+        .min_w_0()
+        .max_w_full()
+        .truncate()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(SharedString::from(text.clone()))
+        .child(text)
+}
+
+/// The workspaces-in-common chip, and the names it opens to: once they're known, a
+/// button that opens to name them all (its tooltip names the first few); its name says
+/// them all for a screen reader.
+fn in_common(
+    content: &CardContent,
+    on: OnAction,
+    t: &Theme,
+) -> Option<(gpui::AnyElement, Option<Div>)> {
+    let c = t.colors;
+    let shared = content.in_common.as_ref()?;
+    let label = model::in_common_chip(shared);
+    let chip = chip_base(t).child(label.clone());
     let names = match shared {
         Fetched::Ready(names) if !names.is_empty() => Some(names),
         _ => None,
@@ -352,14 +456,7 @@ fn in_common(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
             .text_color(c.soft)
             .child(model::every_name(names))
     });
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap(Theme::space(2))
-            .child(div().flex().flex_wrap().gap(px(6.0)).child(chip))
-            .children(opened),
-    )
+    Some((chip, opened))
 }
 
 /// Edit profile across your own card; on someone else's, Message across it, then Join
@@ -427,6 +524,7 @@ mod tests {
         in_common: Option<Fetched<Vec<String>>>,
         in_common_open: bool,
         now: Option<String>,
+        extras: CardExtras,
         dark: bool,
     }
 
@@ -438,6 +536,7 @@ mod tests {
                 in_common: Some(Fetched::Ready(vec!["Dev".into(), "Games".into()])),
                 in_common_open: false,
                 now: None,
+                extras: CardExtras::default(),
                 dark: false,
             }
         }
@@ -466,6 +565,7 @@ mod tests {
                 now: shown.now,
                 actions: shown.actions,
                 call_label: "Call Alice".into(),
+                extras: shown.extras,
             };
             div().size_full().child(card(
                 content,
@@ -566,6 +666,66 @@ mod tests {
     fn there_is_no_now_line_out_of_voice(cx: &mut TestAppContext) {
         let (cx, _) = draw(cx, Shown::default());
         assert!(cx.debug_bounds("now-line").is_none());
+    }
+
+    fn labels(cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        let tree = a11y_tree::tree(cx);
+        tree.nodes.iter().filter_map(|n| n.label.clone()).collect()
+    }
+
+    #[gpui::test]
+    fn the_plate_says_their_status_word_without_a_sentence(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, Shown::default());
+        let tree = a11y_tree::tree(cx);
+        assert_eq!(tree.labelled("@alice · Idle").role, "Label");
+    }
+
+    #[gpui::test]
+    fn the_plate_says_their_sentence_in_place_of_the_word(cx: &mut TestAppContext) {
+        let shown = Shown {
+            extras: CardExtras {
+                sentence: Some("Focusing until 17:00".into()),
+                ..CardExtras::default()
+            },
+            dark: true,
+            ..Shown::default()
+        };
+        let (cx, _) = draw(cx, shown);
+        let tree = a11y_tree::tree(cx);
+        tree.labelled("@alice · Focusing until 17:00");
+        assert_eq!(
+            tree.labelled("Alice, Idle").role,
+            "Image",
+            "the word is still said with the picture"
+        );
+    }
+
+    #[gpui::test]
+    fn local_time_and_here_since_show_as_chips(cx: &mut TestAppContext) {
+        let shown = Shown {
+            extras: CardExtras {
+                local_time: Some("14:32 where Alice is".into()),
+                here_since: Some("Here since Dec 2026".into()),
+                ..CardExtras::default()
+            },
+            ..Shown::default()
+        };
+        let (cx, _) = draw(cx, shown);
+        let tree = a11y_tree::tree(cx);
+        tree.labelled("14:32 where Alice is");
+        tree.labelled("Here since Dec 2026");
+    }
+
+    #[gpui::test]
+    fn without_extras_the_card_shows_no_chips_of_them(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, Shown::default());
+        let labels = labels(cx);
+        assert!(
+            !labels
+                .iter()
+                .any(|l| l.contains(" where ") || l.starts_with("Here since")),
+            "{labels:?}"
+        );
     }
 
     #[gpui::test]

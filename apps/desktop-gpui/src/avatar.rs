@@ -17,7 +17,7 @@ use gpui::{
 use tokio::sync::Semaphore;
 use unicode_segmentation::UnicodeSegmentation as _;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{ProfileImageId, Status, UserId};
+use yapp_domain::{ProfileColour, ProfileImageId, Status, UserId};
 use yapp_protocol::http::UserDto;
 
 use crate::attachments::LocalFile;
@@ -59,6 +59,80 @@ pub fn hue(user: UserId) -> f32 {
             (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
         });
     (hash % 360) as f32 / 360.0
+}
+
+/// What someone's picture fallback and banner band are painted in: a hue (0–1), how much
+/// colour (1 for every hue the app picks; slate is nearly grey), and how much darker
+/// than the app's own shades (for the bright hues, so white initials stay readable).
+/// Each shade is a fixed saturation and lightness on it, so a colour reads the same in
+/// light and dark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paint {
+    pub hue: f32,
+    pub chroma: f32,
+    pub darken: f32,
+}
+
+impl Paint {
+    /// `user`'s paint: the colour they chose, or the one from their id ([`hue`]) when
+    /// they chose none or one this app doesn't know.
+    pub fn of(user: UserId, colour: Option<ProfileColour>) -> Paint {
+        colour.and_then(chosen).unwrap_or(Paint {
+            hue: hue(user),
+            chroma: 1.0,
+            darken: 0.0,
+        })
+    }
+
+    /// A shade of it: `saturation` (scaled by its chroma) and `lightness`, 0–1.
+    pub fn shade(self, saturation: f32, lightness: f32, alpha: f32) -> Hsla {
+        hsla(
+            self.hue,
+            saturation * self.chroma,
+            (lightness - self.darken).max(0.0),
+            alpha,
+        )
+    }
+
+    /// The picture fallback's fill, under white initials.
+    pub fn fill(self) -> Hsla {
+        self.shade(0.5, 0.45, 1.0)
+    }
+}
+
+/// The paint of a chosen colour; `None` for one a newer server knows.
+fn chosen(colour: ProfileColour) -> Option<Paint> {
+    let (degrees, chroma, darken) = match colour {
+        ProfileColour::Amber => (32.0, 1.0, 0.0),
+        ProfileColour::Teal => (166.0, 1.0, 0.04),
+        ProfileColour::Blue => (209.0, 1.0, 0.0),
+        ProfileColour::Violet => (255.0, 1.0, 0.0),
+        ProfileColour::Rose => (335.0, 1.0, 0.0),
+        ProfileColour::Green => (135.0, 1.0, 0.04),
+        ProfileColour::Slate => (230.0, 0.3, 0.0),
+        ProfileColour::Coral => (8.0, 1.0, 0.0),
+        ProfileColour::Unknown => return None,
+    };
+    Some(Paint {
+        hue: degrees / 360.0,
+        chroma,
+        darken,
+    })
+}
+
+/// A colour's name, for its swatch.
+pub fn colour_name(colour: ProfileColour) -> &'static str {
+    match colour {
+        ProfileColour::Amber => "Amber",
+        ProfileColour::Teal => "Teal",
+        ProfileColour::Blue => "Blue",
+        ProfileColour::Violet => "Violet",
+        ProfileColour::Rose => "Rose",
+        ProfileColour::Green => "Green",
+        ProfileColour::Slate => "Slate",
+        ProfileColour::Coral => "Coral",
+        ProfileColour::Unknown => "A newer colour",
+    }
 }
 
 /// The corner radius of an avatar `size` across: YAPP's rounded square.
@@ -297,8 +371,18 @@ fn render_image(mut frames: Vec<image::Frame>) -> RenderImage {
 }
 
 /// `user`'s picture (`picture`, if made, for this `size`) at `size`, or their initials
-/// on their color.
+/// on the colour from their id.
 pub fn avatar(user: &UserDto, picture: Option<Arc<RenderImage>>, size: f32) -> AnyElement {
+    avatar_in(user, picture, size, None)
+}
+
+/// [`avatar`], the initials on `colour` when they chose one.
+pub fn avatar_in(
+    user: &UserDto,
+    picture: Option<Arc<RenderImage>>,
+    size: f32,
+    colour: Option<ProfileColour>,
+) -> AnyElement {
     let frame = div()
         .flex_none()
         .size(px(size))
@@ -319,7 +403,7 @@ pub fn avatar(user: &UserDto, picture: Option<Arc<RenderImage>>, size: f32) -> A
         &user.display_name
     };
     frame
-        .bg(hsla(hue(user.id), 0.5, 0.45, 1.0))
+        .bg(Paint::of(user.id, colour).fill())
         .flex()
         .items_center()
         .justify_center()
@@ -343,13 +427,24 @@ impl Shell {
         size: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.render_avatar_in(user, size, None, cx)
+    }
+
+    /// [`Self::render_avatar`], the initials on `colour` when they chose one.
+    pub(crate) fn render_avatar_in(
+        &mut self,
+        user: &UserDto,
+        size: f32,
+        colour: Option<ProfileColour>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let picture = user.avatar.and_then(|id| {
             self.profile_images
                 .picture(id, size, &self.client, &self.rt, cx, |s| {
                     &mut s.profile_images
                 })
         });
-        avatar(user, picture, size)
+        avatar_in(user, picture, size, colour)
     }
 }
 
@@ -422,6 +517,69 @@ mod tests {
             assert!(ring.reach() <= 6.0, "{size}: {ring:?}");
             assert!(ring.width >= 2.0, "{size}: a ring you can see");
         }
+    }
+
+    #[test]
+    fn a_chosen_colour_replaces_the_one_from_the_id() {
+        let id = UserId::new();
+        let own = Paint::of(id, None);
+        assert_eq!(
+            own,
+            Paint {
+                hue: hue(id),
+                chroma: 1.0,
+                darken: 0.0
+            }
+        );
+        assert_eq!(
+            Paint::of(id, Some(ProfileColour::Unknown)),
+            own,
+            "a colour a newer server knows draws as none"
+        );
+        let paints: Vec<Paint> = ProfileColour::ALL
+            .into_iter()
+            .map(|c| Paint::of(id, Some(c)))
+            .collect();
+        for (i, a) in paints.iter().enumerate() {
+            for b in &paints[i + 1..] {
+                let apart = (a.hue - b.hue).abs().min(1.0 - (a.hue - b.hue).abs());
+                assert!(
+                    apart > 0.04 || (a.chroma - b.chroma).abs() > 0.5,
+                    "{a:?} and {b:?} look alike"
+                );
+            }
+        }
+        assert!(
+            Paint::of(id, Some(ProfileColour::Slate)).chroma < 0.5,
+            "slate is nearly grey"
+        );
+        assert_eq!(
+            Paint::of(UserId::new(), Some(ProfileColour::Teal)),
+            Paint::of(id, Some(ProfileColour::Teal)),
+            "a chosen colour is the same for everyone who picks it"
+        );
+    }
+
+    #[test]
+    fn initials_stay_readable_on_every_colour() {
+        use crate::theme::contrast::ratio;
+        let id = UserId::new();
+        for colour in ProfileColour::ALL {
+            let fill = Paint::of(id, Some(colour)).fill();
+            let contrast = ratio(fill.into(), white().into());
+            assert!(contrast >= 3.0, "{colour:?}: {contrast}");
+        }
+    }
+
+    #[test]
+    fn every_colour_has_a_name() {
+        let names: Vec<&str> = ProfileColour::ALL.into_iter().map(colour_name).collect();
+        assert_eq!(
+            names,
+            [
+                "Amber", "Teal", "Blue", "Violet", "Rose", "Green", "Slate", "Coral"
+            ]
+        );
     }
 
     #[test]

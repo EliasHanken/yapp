@@ -323,12 +323,19 @@ impl SettingsPanel {
         let current = cx.new(|cx| TextInput::new("Current password", colors, cx).masked());
         let new = cx.new(|cx| TextInput::new("At least 8 characters", colors, cx).masked());
         let confirm = cx.new(|cx| TextInput::new("Repeat the new password", colors, cx).masked());
-        let profile =
-            cx.new(|cx| ProfileEditor::new(rt.clone(), client.clone(), theme, window, cx));
+        let profile = cx.new(|cx| {
+            let mut editor = ProfileEditor::new(rt.clone(), client.clone(), theme, window, cx);
+            editor.pin_save_bar();
+            editor
+        });
         let updates = crate::updates::updates(cx);
-        let mut subs = vec![cx.subscribe(&profile, |_, _, _: &Dismiss, cx| {
-            cx.emit(SettingsEvent::Dismiss)
-        })];
+        let mut subs = vec![
+            cx.subscribe(&profile, |_, _, _: &Dismiss, cx| {
+                cx.emit(SettingsEvent::Dismiss)
+            }),
+            // Its save bar is drawn here, under the page: redraw as it changes.
+            cx.observe(&profile, |_, _, cx| cx.notify()),
+        ];
         for input in [&current, &new, &confirm] {
             subs.push(
                 cx.subscribe_in(input, window, |this, _, _: &Submit, window, cx| {
@@ -1158,6 +1165,10 @@ impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
+        let footer = match self.tab {
+            SettingsTab::Profile => self.profile.update(cx, |profile, cx| profile.save_bar(cx)),
+            _ => None,
+        };
         let content: AnyElement = match self.tab {
             SettingsTab::Profile => self.profile.clone().into_any_element(),
             SettingsTab::Account => div()
@@ -1208,24 +1219,42 @@ impl Render for SettingsPanel {
             .child(self.render_tabs(cx))
             .child(
                 div()
-                    .id("settings-content")
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_y_scroll()
-                    .p(Theme::space(5))
                     .flex()
                     .flex_col()
-                    .gap(Theme::space(5))
-                    .child(crate::form::dialog_header(
-                        self.tab.label(),
-                        Some(self.tab.description().into()),
-                        icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
-                            .focusable()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),
-                        &t,
-                    ))
-                    .child(content),
+                    .child(
+                        div()
+                            .id("settings-content")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(Theme::space(5))
+                            .flex()
+                            .flex_col()
+                            .gap(Theme::space(5))
+                            .child(crate::form::dialog_header(
+                                self.tab.label(),
+                                Some(self.tab.description().into()),
+                                icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
+                                    .focusable()
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss)),
+                                    ),
+                                &t,
+                            ))
+                            .child(content),
+                    )
+                    // Under the page, not in it: Profile's save bar stays in view.
+                    .children(footer.map(|bar| {
+                        div()
+                            .flex_none()
+                            .px(Theme::space(5))
+                            .pt(Theme::space(2))
+                            .pb(Theme::space(4))
+                            .child(bar)
+                    })),
             )
     }
 }

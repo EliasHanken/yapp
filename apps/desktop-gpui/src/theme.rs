@@ -10,7 +10,7 @@ mod palette;
 mod scale;
 
 #[cfg(test)]
-mod contrast;
+pub(crate) mod contrast;
 
 pub use scale::{FontSize, LAYOUT, Layout, RADIUS, Radius, SIZE};
 
