@@ -303,7 +303,7 @@ mod tests {
 
     use super::*;
     use crate::a11y_tree;
-    use crate::form::testing::offline_client;
+    use crate::form::testing::{offline_client, run_jobs_until};
 
     type Heard = Rc<RefCell<Vec<&'static str>>>;
 
@@ -311,14 +311,11 @@ mod tests {
         view: Entity<StatusEditor>,
         cx: &'a mut VisualTestContext,
         heard: Heard,
-        _keep: (tokio::runtime::Runtime, tempfile::TempDir),
+        rt: tokio::runtime::Runtime,
+        _dir: tempfile::TempDir,
     }
 
     fn open<'a>(cx: &'a mut TestAppContext, current: Option<&str>) -> Opened<'a> {
-        // The editor awaits the client's tokio job, so a job that ends after the task
-        // first polls it wakes the task from tokio's thread. The test scheduler takes
-        // that for non-determinism unless parking is allowed (CI's slower runners hit it).
-        cx.executor().allow_parking();
         cx.update(|cx| {
             form::bind_keys(cx);
             crate::text_input::bind_keys(cx);
@@ -355,7 +352,8 @@ mod tests {
             view,
             cx,
             heard,
-            _keep: (rt, dir),
+            rt,
+            _dir: dir,
         }
     }
 
@@ -378,14 +376,9 @@ mod tests {
 
     /// Wait for the offline client's answer to reach the editor.
     fn settle(o: &mut Opened<'_>) {
-        for _ in 0..50 {
-            o.cx.run_until_parked();
-            let busy = o.cx.update(|_, cx| o.view.read(cx).busy);
-            if !busy {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        let view = o.view.clone();
+        let answered = run_jobs_until(&o.rt, o.cx, |cx| cx.update(|_, cx| !view.read(cx).busy));
+        assert!(answered, "the answer never came back");
     }
 
     #[gpui::test]

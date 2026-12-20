@@ -1618,18 +1618,14 @@ mod tests {
     #[gpui::test]
     fn a_choice_that_doesnt_save_goes_back_and_says_why(cx: &mut TestAppContext) {
         use yapp_domain::DmFrom;
-        cx.executor().allow_parking();
         let (view, cx, rt, _client) = panel(cx, SettingsTab::Privacy);
         privacy_choosing(&view, cx, DmFrom::Workspaces);
         click_at(cx, "dm-from-existing");
         // Offline, the client refuses it (this server has no requests).
-        for _ in 0..50 {
-            rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(5)).await });
-            cx.run_until_parked();
-            if cx.update(|_, cx| view.read(cx).privacy.dm_from_error.is_some()) {
-                break;
-            }
-        }
+        let refused = crate::form::testing::run_jobs_until(&rt, cx, |cx| {
+            cx.update(|_, cx| view.read(cx).privacy.dm_from_error.is_some())
+        });
+        assert!(refused, "the client answered");
         assert_eq!(dm_from_shown(&view, cx), Some(DmFrom::Workspaces));
         let tree = a11y_tree::tree(cx);
         let alert = tree.one("Alert");
