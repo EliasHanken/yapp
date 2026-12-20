@@ -1468,3 +1468,234 @@ async fn a_bad_request_logs_no_arguments(pool: PgPool) {
         "never the token"
     );
 }
+
+// ---- Review fixes ----------------------------------------------------------------------
+
+impl Mcp {
+    async fn block(&self, session: &str, who: UserId) {
+        let r = self
+            .http
+            .put(self.url(&format!("/v1/account/blocks/{who}")))
+            .bearer_auth(session)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn words_by_someone_blocked_either_way_are_left_out(pool: PgPool) {
+    let c = Mcp::new(pool, roomy()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let (dave_id, dave) = c.person("dave").await;
+    let (_, erin) = c.person("erin").await;
+    // Bob blocked Dave; Erin blocked Bob.
+    c.block(&bob, dave_id).await;
+    c.block(&erin, c.s.bob).await;
+    let ch = c.s.a_general;
+    let alices = c.say(&alice, ch, "wordblock from alice").await.id;
+    let daves = c.say(&dave, ch, "wordblock from dave").await.id;
+    c.say(&erin, ch, "wordblock from erin").await;
+    c.reply(&dave, ch, alices, "wordblock dave replies").await;
+    c.reply(&erin, ch, alices, "wordblock erin replies").await;
+    c.reply(&alice, ch, alices, "wordblock alice replies").await;
+    c.reply(&alice, ch, daves, "wordblock alice answers dave")
+        .await;
+    let token = c.mint(&bob, false, &["messages:read"]).await.0;
+    let id = ch.to_string();
+
+    let read = c
+        .call(&token, "read_channel", json!({ "channel": id }))
+        .await
+        .ok();
+    assert_eq!(texts(&read, "messages"), ["wordblock from alice"]);
+    let thread = c
+        .call(
+            &token,
+            "read_thread",
+            json!({ "channel": id, "message": alices.to_string() }),
+        )
+        .await
+        .ok();
+    assert_eq!(texts(&thread, "replies"), ["wordblock alice replies"]);
+    // A thread a blocked person started: its root left out as a deleted one is.
+    let thread = c
+        .call(
+            &token,
+            "read_thread",
+            json!({ "channel": id, "message": daves.to_string() }),
+        )
+        .await
+        .ok();
+    assert_eq!(thread["root"], Value::Null);
+    assert_eq!(texts(&thread, "replies"), ["wordblock alice answers dave"]);
+    let found = c
+        .call(
+            &token,
+            "search_messages",
+            json!({ "query": "wordblock", "limit": 20 }),
+        )
+        .await
+        .ok();
+    let mut found = texts(&found, "messages");
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "wordblock alice answers dave",
+            "wordblock alice replies",
+            "wordblock from alice"
+        ]
+    );
+    // Unblocking brings Dave's words back; Erin's block is hers.
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/account/blocks/{dave_id}")))
+        .bearer_auth(&bob)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let read = c
+        .call(&token, "read_channel", json!({ "channel": id }))
+        .await
+        .ok();
+    assert_eq!(
+        texts(&read, "messages"),
+        ["wordblock from alice", "wordblock from dave"]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn list_members_says_when_there_are_more(pool: PgPool) {
+    let c = Mcp::new(pool, with_mcp()).await;
+    let hash = yapp_server::auth::hash_password(PW).unwrap();
+    for i in 0..200 {
+        let id = insert_user(&c.pool, &format!("member{i:03}"), &hash).await;
+        add_member(&c.pool, c.s.ws_a, id, "member").await;
+    }
+    let token = c.bobs_token().await;
+    let all = c.call(&token, "list_members", json!({})).await.ok();
+    assert_eq!(all["members"].as_array().unwrap().len(), 200);
+    assert_eq!(all["has_more"], true);
+    let some = c
+        .call(&token, "list_members", json!({ "query": "member00" }))
+        .await
+        .ok();
+    assert_eq!(some["members"].as_array().unwrap().len(), 10);
+    assert_eq!(some["has_more"], false);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_message_from_another_channel_is_not_found_here(pool: PgPool) {
+    let c = Mcp::new(pool, with_mcp()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    add_channel_member(&c.pool, c.s.a_private, c.s.bob).await;
+    let root = c.say(&alice, c.s.a_private, "wordroot in private").await.id;
+    c.reply(&alice, c.s.a_private, root, "a reply").await;
+    c.say(&alice, c.s.a_general, "in general").await;
+    // Both channels are in reach: still, a message of one isn't found in the other.
+    let token = c.mint(&bob, true, &["messages:read"]).await.0;
+    let general = c.s.a_general.to_string();
+    let read = c
+        .call(
+            &token,
+            "read_thread",
+            json!({ "channel": general, "message": root.to_string() }),
+        )
+        .await;
+    assert!(read.not_found(), "{read:?}");
+    let read = c
+        .call(
+            &token,
+            "read_channel",
+            json!({ "channel": general, "before": root.to_string() }),
+        )
+        .await;
+    assert!(read.not_found(), "{read:?}");
+    let read = c
+        .call(
+            &token,
+            "search_messages",
+            json!({ "query": "wordroot", "before": root.to_string() }),
+        )
+        .await;
+    assert!(matches!(read, Called::Ok(_)), "{read:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_person_removed_from_the_workspace_reaches_nothing(pool: PgPool) {
+    let c = Mcp::new(pool, with_mcp()).await;
+    let alice = c.login("alice").await;
+    let token = c.bobs_token().await;
+    assert!(matches!(
+        c.call(&token, "about", json!({})).await,
+        Called::Ok(_)
+    ));
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/workspaces/{}/members/{}", c.s.ws_a, c.s.bob)))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    for tool in ["about", "list_channels"] {
+        assert_eq!(
+            c.call(&token, tool, json!({})).await.status(),
+            StatusCode::UNAUTHORIZED,
+            "{tool}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_forwarded_copy_never_names_its_source(pool: PgPool) {
+    let c = Mcp::new(pool, with_mcp()).await;
+    let alice = c.login("alice").await;
+    let secret = c.places_secret().await;
+    let source = c.say(&alice, secret, "wordforward plans").await.id;
+    let r = c
+        .post_json(
+            &alice,
+            &format!("/v1/channels/{}/forwards", c.s.a_general),
+            &json!({ "client_message_id": ClientMessageId::new(), "channel_id": secret, "message_id": source }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let token = c.bobs_token().await;
+    let read = c
+        .call(
+            &token,
+            "read_channel",
+            json!({ "channel": c.s.a_general.to_string() }),
+        )
+        .await
+        .ok();
+    let copy = &read["messages"][0];
+    assert_eq!(copy["forwarded"], true);
+    let text = copy.to_string();
+    assert!(!text.contains(&secret.to_string()) && !text.contains(&source.to_string()));
+    assert!(!text.contains("secret"), "{text}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reply_in_a_private_channel_isnt_found_with_private_channels_off(pool: PgPool) {
+    let c = Mcp::new(pool, with_mcp()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    add_channel_member(&c.pool, c.s.a_private, c.s.bob).await;
+    let root = c.say(&alice, c.s.a_private, "a plain root").await.id;
+    c.reply(&alice, c.s.a_private, root, "wordreplyonly here")
+        .await;
+    let off = c.mint(&bob, false, &["messages:read"]).await.0;
+    let on = c.mint(&bob, true, &["messages:read"]).await.0;
+    let query = json!({ "query": "wordreplyonly" });
+    let found = c.call(&off, "search_messages", query.clone()).await.ok();
+    assert!(texts(&found, "messages").is_empty());
+    let found = c.call(&on, "search_messages", query).await.ok();
+    assert_eq!(texts(&found, "messages"), ["wordreplyonly here"]);
+}

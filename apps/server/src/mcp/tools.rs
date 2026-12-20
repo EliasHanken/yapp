@@ -319,6 +319,11 @@ fn parse(tool: AiTool, args: &Map<String, Value>) -> Result<Args, String> {
 /// Call `tool` with `args` for `caller`: the daily caps first (writing the call to
 /// Recent use), then the scope, the arguments and the tool. What it did is recorded
 /// whatever happens, unless a cap refused it before it was written.
+///
+/// A call whose client hangs up while it runs is dropped before it settles: its row
+/// keeps the messages it reserved, `ok: false`, and stays charged against the daily
+/// caps. That's conservative on purpose (no drop guard): it can only undercount
+/// what's left, never let a call through past the cap.
 pub(super) async fn call(
     state: &AppState,
     caller: &AiTokenCaller,
@@ -473,11 +478,13 @@ async fn run(
                 .min(THREAD_REPLIES);
             let (root, mut messages, has_more) =
                 reach::thread(pool, caller, &reached, root, replies.max(1)).await?;
-            // Room today for the root alone: its replies are left out, and said to be there.
+            // Room today for the root alone: the one reply fetched is left out, and said
+            // to be there.
             let has_more = match replies {
                 0 => {
+                    let any = has_more || !messages.is_empty();
                     messages.clear();
-                    root.thread.as_ref().is_some_and(|t| t.reply_count > 0)
+                    any
                 }
                 _ => has_more,
             };
@@ -488,14 +495,13 @@ async fn run(
                 .collect();
             let mut extra = more(has_more);
             extra.insert("channel".into(), channel_ref(&reached));
-            // A deleted root keeps its thread; its text is gone.
-            let root_shown = shown(&root);
+            // A deleted root keeps its thread, its text gone; so does one by someone with
+            // a block between them and the token's person.
+            let root = root.filter(shown);
+            let root_shown = root.is_some();
             extra.insert(
                 "root".into(),
-                match root_shown {
-                    true => self::message(&root, Some(reached.name())),
-                    false => Value::Null,
-                },
+                root.map_or(Value::Null, |r| self::message(&r, Some(reached.name()))),
             );
             let mut answer = listed("replies", items, Drop::FromStart, extra);
             answer.count += usize::from(root_shown);
@@ -506,7 +512,7 @@ async fn run(
             let members =
                 crate::workspaces::members(pool, caller.user_id(), caller.workspace).await?;
             let query = query.map(|q| q.to_lowercase());
-            let items: Vec<Value> = members
+            let mut matching: Vec<_> = members
                 .into_iter()
                 .filter(|m| match &query {
                     None => true,
@@ -515,7 +521,11 @@ async fn run(
                             || m.user.display_name.to_lowercase().contains(q)
                     }
                 })
-                .take(MEMBERS_MAX)
+                .collect();
+            let has_more = matching.len() > MEMBERS_MAX;
+            matching.truncate(MEMBERS_MAX);
+            let items: Vec<Value> = matching
+                .into_iter()
                 .map(|m| {
                     json!({
                         "username": m.user.username,
@@ -525,7 +535,7 @@ async fn run(
                     })
                 })
                 .collect();
-            Ok(listed("members", items, Drop::FromEnd, Map::new()))
+            Ok(listed("members", items, Drop::FromEnd, more(has_more)))
         }
     }
 }

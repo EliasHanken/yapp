@@ -9,7 +9,7 @@ use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 
 use crate::ai_tokens::AiTokenCaller;
-use crate::authz::{self, mcp_reach, readable_predicate};
+use crate::authz::{self, mcp_reach, mcp_unblocked, readable_predicate};
 use crate::error::AppError;
 use crate::messaging::{MessageRow, select_messages};
 use crate::workspaces;
@@ -52,8 +52,9 @@ pub struct McpReach {
 impl Scope {
     /// The scope of an MCP search for `caller`, built from the token alone: its
     /// workspace, its private-channel setting, and every kind of message a reader of
-    /// the workspace can see (thread replies, forums). `authz::mcp_reach` is in the
-    /// query, so `limit` and `has_more` count only what the token may read.
+    /// the workspace can see (thread replies, forums). `authz::mcp_reach` and
+    /// `authz::mcp_unblocked` are in the query, so `limit` and `has_more` count only
+    /// what the token may read.
     pub fn for_token(caller: &AiTokenCaller) -> Scope {
         Scope {
             workspace: Some(caller.workspace),
@@ -145,6 +146,8 @@ pub async fn search(
          AND ($9 OR c.medium <> 'forum') \
          AND ($10::boolean IS NULL OR ",
         mcp_reach!("$2", "$4", "NOT $10"),
+        " AND ",
+        mcp_unblocked!("$2", "m.author_id"),
         ") ORDER BY m.id DESC LIMIT $6"
     );
     let mut rows: Vec<MessageRow> = sqlx::query_as(SQL)

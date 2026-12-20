@@ -125,6 +125,12 @@ exist. Tools: `about`, `list_channels`, `search_messages`, `read_channel`,
 links, deleted messages are dropped, and an `author` filter matches only members of the
 workspace.
 
+*Added after slice 7's review (2026-12-20):* the words of anyone the token's person
+blocked, or was blocked by, are left out of every answer (`authz::mcp_unblocked!` in
+search's SQL, `blocks::either_way` in history and threads; a thread they started comes
+back with its root as `null`). The app still shows such messages folded, but a blocker
+shouldn't have a blocked person's words sent to a third-party AI.
+
 ### 5. Limits
 
 Per token, 30 calls a minute and 600 a day; per person, 60 a minute across their tokens.

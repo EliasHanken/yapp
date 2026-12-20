@@ -4,7 +4,8 @@
 //! `messaging::history` and `threads::page` let someone a message request waits on read
 //! it (`can_read_history`). A conversation has no workspace, so it's out of reach, but
 //! only if the reach check runs: so this module alone calls them, and only with a
-//! [`Reached`], which only [`reach`] makes, per call, never cached.
+//! [`Reached`], which only [`reach`] makes, per call, never cached. They also leave out
+//! the words of anyone the token's person blocked or was blocked by (ADR-0020 §4).
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -13,6 +14,7 @@ use yapp_protocol::http::MessageDto;
 
 use crate::ai_tokens::AiTokenCaller;
 use crate::authz::mcp_reach;
+use crate::blocks;
 use crate::error::AppError;
 use crate::messaging::{self, Page};
 use crate::threads;
@@ -85,7 +87,8 @@ pub(super) async fn in_reach(
         .await?)
 }
 
-/// A page of `channel`'s history, as its person reads it.
+/// A page of `channel`'s history, as its person reads it, without the words of anyone
+/// with a block between them (`authz::mcp_unblocked`): the page may come back shorter.
 pub(super) async fn history(
     pool: &PgPool,
     caller: &AiTokenCaller,
@@ -93,7 +96,11 @@ pub(super) async fn history(
     page: Page,
     limit: u16,
 ) -> Result<(Vec<MessageDto>, bool), AppError> {
-    messaging::history(pool, caller.user_id(), channel.id, page, limit).await
+    let (mut messages, has_more) =
+        messaging::history(pool, caller.user_id(), channel.id, page, limit).await?;
+    let blocked = blocks::either_way(pool, caller.user_id()).await?;
+    messages.retain(|m| !blocked.contains(&m.author.id));
+    Ok((messages, has_more))
 }
 
 /// The seq of `message` in `channel`, for reading before it; `NotFound` if it isn't
@@ -114,15 +121,16 @@ pub(super) async fn seq_of(
     yapp_domain::Seq::try_from(seq).map_err(|e| AppError::Internal(e.into()))
 }
 
-/// `root`'s thread in `channel`: the root and its latest `limit` replies.
+/// `root`'s thread in `channel`: the root and its latest `limit` replies, without the
+/// words of anyone with a block between them; the root is `None` if it's theirs.
 pub(super) async fn thread(
     pool: &PgPool,
     caller: &AiTokenCaller,
     channel: &Reached,
     root: MessageId,
     limit: u16,
-) -> Result<(MessageDto, Vec<MessageDto>, bool), AppError> {
-    threads::page(
+) -> Result<(Option<MessageDto>, Vec<MessageDto>, bool), AppError> {
+    let (root, mut replies, has_more) = threads::page(
         pool,
         caller.user_id(),
         channel.id,
@@ -130,5 +138,9 @@ pub(super) async fn thread(
         Page::Latest,
         limit,
     )
-    .await
+    .await?;
+    let blocked = blocks::either_way(pool, caller.user_id()).await?;
+    replies.retain(|m| !blocked.contains(&m.author.id));
+    let root = (!blocked.contains(&root.author.id)).then_some(root);
+    Ok((root, replies, has_more))
 }

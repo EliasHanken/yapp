@@ -155,6 +155,10 @@ pub enum Message {
     Notification,
 }
 
+/// The longest string id we answer to: an id is echoed in every answer, so it mustn't
+/// carry a second body.
+pub const MAX_ID_BYTES: usize = 256;
+
 /// Read one JSON-RPC message. On failure, the id to answer with (null if unreadable).
 pub fn parse(body: &[u8]) -> Result<Message, (Value, RpcError)> {
     let value: Value =
@@ -165,9 +169,10 @@ pub fn parse(body: &[u8]) -> Result<Message, (Value, RpcError)> {
     };
     let id = match object.remove("id") {
         None => None,
-        Some(id @ Value::String(_)) => Some(id),
+        Some(Value::String(id)) if id.len() <= MAX_ID_BYTES => Some(Value::String(id)),
         Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(Value::Number(n)),
-        // Null, a fraction, or anything else: MCP's ids are strings or integers.
+        // Null, a fraction, a string past MAX_ID_BYTES, or anything else: MCP's ids are
+        // strings or integers, and a long one isn't echoed back.
         Some(_) => return Err((Value::Null, RpcError::invalid_request())),
     };
     let answer_to = id.clone().unwrap_or(Value::Null);
@@ -328,6 +333,17 @@ mod tests {
             assert_eq!(e.status, StatusCode::BAD_REQUEST);
             assert!(!format!("{e:?}").contains(secret));
         }
+    }
+
+    #[test]
+    fn a_long_string_id_is_refused_and_not_echoed() {
+        let fits = "i".repeat(MAX_ID_BYTES);
+        let body = format!("{{\"jsonrpc\":\"2.0\",\"id\":\"{fits}\",\"method\":\"x\"}}");
+        assert!(matches!(parse(body.as_bytes()), Ok(Message::Request(_))));
+        let long = "i".repeat(MAX_ID_BYTES + 1);
+        let body = format!("{{\"jsonrpc\":\"2.0\",\"id\":\"{long}\",\"method\":\"x\"}}");
+        let (id, e) = err(&body);
+        assert_eq!((id, e.code), (Value::Null, code::INVALID_REQUEST));
     }
 
     #[test]
