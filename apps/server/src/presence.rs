@@ -79,7 +79,8 @@ macro_rules! unblocked {
 
 /// Everyone who sees `user`'s presence, not `user`: who shares something with them, but
 /// no one with a block between them either way. Symmetric, so it's also whose presence
-/// `user` sees.
+/// `user` sees. The first line only: the hub checks blocks again as it sends, since a
+/// list read just before a block is stale (hub/blocks.rs).
 pub async fn watchers(conn: &mut PgConnection, user: UserId) -> Result<Vec<UserId>, AppError> {
     users(
         conn,
@@ -107,14 +108,12 @@ async fn users(
     Ok(ids.into_iter().map(UserId::from_uuid).collect())
 }
 
-/// Do `a` and `b` see each other's presence? [`watchers`] for one pair.
-pub async fn sees(conn: &mut PgConnection, a: UserId, b: UserId) -> Result<bool, AppError> {
+/// Do `a` and `b` share something, block or not? [`sharers`] for one pair.
+pub async fn shares(conn: &mut PgConnection, a: UserId, b: UserId) -> Result<bool, AppError> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT 1 FROM ",
         sharers!(),
-        "WHERE s.user_id = $2 AND ",
-        unblocked!(),
-        ")"
+        "WHERE s.user_id = $2)"
     ))
     .bind(a.as_uuid())
     .bind(b.as_uuid())

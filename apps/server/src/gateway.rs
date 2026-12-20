@@ -137,6 +137,10 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
         .map_err(presence_failed)?;
+    // After `channels_as_of`: a block or unblock since then is applied on top by the hub.
+    let blocks = crate::blocks::both_ways(&state.pool, user)
+        .await
+        .map_err(presence_failed)?;
 
     // Register before replay so nothing published meanwhile is missed; clients dedupe.
     let hub = &state.hub;
@@ -153,6 +157,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         kill: kill.clone(),
         chosen,
         presence_rev: chosen_rev,
+        blocks,
         wants_presence,
         wants_voice,
         wants_typing,
@@ -196,7 +201,8 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         resume(socket, state, &session, &hello, &readable, wants_threads).await?;
         if wants_presence {
             // After resume, so it's fresh; changes since registering are queued behind it.
-            let statuses = hub.statuses(&watchers, wants_profile_extras);
+            // The hub leaves out anyone blocked since `watchers` was read.
+            let statuses = hub.statuses(user, &watchers, wants_profile_extras);
             send_frame(
                 socket,
                 &ServerFrame::PresenceSnapshot { statuses },

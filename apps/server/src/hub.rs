@@ -13,6 +13,7 @@
 //! And it knows who is in which voice channel ([`voice`]), and which calls in
 //! conversations ring whom ([`calls`]).
 
+mod blocks;
 mod calls;
 mod typing;
 mod voice;
@@ -36,6 +37,7 @@ pub type ConnId = u64;
 /// A frame serialized once and shared by every recipient.
 pub type EncodedFrame = Utf8Bytes;
 
+pub use blocks::Blocks;
 pub use calls::CallEnded;
 pub use voice::JoinRefused;
 
@@ -169,6 +171,7 @@ pub struct Registration {
     pub session: SessionId,
     /// The user's readable channels, as read at `channels_as_of`.
     pub channels: Vec<ChannelId>,
+    /// When the channels and the blocks were read (taken before reading either).
     pub channels_as_of: Instant,
     pub tx: mpsc::Sender<EncodedFrame>,
     pub kill: KillSwitch,
@@ -176,6 +179,9 @@ pub struct Registration {
     /// read at.
     pub chosen: Chosen,
     pub presence_rev: i64,
+    /// The blocks the user is party to, either way; kept from their first connection
+    /// until their last goes, and changed by [`Hub::block_changed`] meanwhile.
+    pub blocks: Blocks,
     /// The client negotiated `presence.v1`.
     pub wants_presence: bool,
     /// The client negotiated `voice.v1`.
@@ -260,6 +266,8 @@ struct Inner {
     chosen: HashMap<UserId, (Chosen, i64)>,
     /// What others were last told of each user; missing means offline.
     shown: HashMap<UserId, Shown>,
+    /// The blocks of everyone connected: no presence passes between a blocked pair.
+    blocks: blocks::Held,
     /// Connected sessions (devices) whose person has left them alone. Someone who
     /// chose Online shows as idle when every device they have connected is idle.
     idle: HashSet<SessionId>,
@@ -376,6 +384,7 @@ impl Hub {
             kill,
             chosen,
             presence_rev,
+            blocks,
             wants_presence,
             wants_voice,
             wants_typing,
@@ -426,6 +435,9 @@ impl Hub {
                 .or_default()
                 .insert(conn, handle.clone());
         }
+        if !inner.by_user.contains_key(&user) {
+            inner.blocks.connected(user, blocks, channels_as_of);
+        }
         inner
             .by_user
             .entry(user)
@@ -455,6 +467,7 @@ impl Hub {
                 if conns.is_empty() {
                     inner.by_user.remove(&entry.user);
                     inner.chosen.remove(&entry.user);
+                    inner.blocks.disconnected(entry.user);
                 }
             }
             // A device that reconnects starts out active; it says again if it's idle.
@@ -578,8 +591,10 @@ impl Hub {
     }
 
     /// If what others see of `user` changed since they were last told, tell `watchers`
-    /// (the people who share something with `user`). Deciding and queueing happen under
-    /// one lock, so two changes racing are delivered in the order they were decided.
+    /// (the people who share something with `user`), less anyone with a block between
+    /// them as the hub holds it now: the list may have been read before a block.
+    /// Deciding and queueing happen under one lock, so two changes racing are delivered
+    /// in the order they were decided.
     ///
     /// Connections that negotiated `profile_extras.v1` are told the sentence too; the
     /// others hear only of a changed status.
@@ -605,7 +620,7 @@ impl Hub {
             let conns = || {
                 watchers
                     .iter()
-                    .filter(|w| **w != user)
+                    .filter(|w| **w != user && !inner.blocks.hidden(user, **w))
                     .filter_map(|w| inner.by_user.get(w))
                     .flatten()
                     .filter(|(_, c)| c.presence)
@@ -621,70 +636,20 @@ impl Hub {
         self.finish(stats, dead)
     }
 
-    /// `a` and `b` stopped seeing each other's presence (a block): each one's devices
-    /// are told the other went offline. Not of someone already shown offline, so
-    /// blocking while invisible tells them nothing.
-    pub fn hide_from_each_other(&self, a: UserId, b: UserId) -> PublishStats {
-        self.tell_each_other(a, b, |user, _, _| PresenceEntry {
-            user_id: user,
-            status: Status::Offline,
-            status_text: None,
-        })
-    }
-
-    /// `a` and `b` see each other's presence again (a block lifted): each one's devices
-    /// are told how the other shows now, if not offline. [`Self::announce_presence`]
-    /// tells only of changes, and nothing changed for the person unblocked.
-    pub fn show_to_each_other(&self, a: UserId, b: UserId) -> PublishStats {
-        self.tell_each_other(a, b, |user, shown, with_text| {
-            shown.entry(user, with_text, OffsetDateTime::now_utc())
-        })
-    }
-
-    /// Send each of `a` and `b`, if shown as connected, to the other's presence
-    /// connections as `entry` makes it (with or without the sentence).
-    fn tell_each_other(
+    /// Who among `users` `viewer` currently sees as connected, and how (no one with a
+    /// block between them); with their sentences when `with_text` (a connection that
+    /// negotiated `profile_extras.v1`).
+    pub fn statuses(
         &self,
-        a: UserId,
-        b: UserId,
-        entry: impl Fn(UserId, &Shown, bool) -> PresenceEntry,
-    ) -> PublishStats {
-        let (stats, dead) = {
-            let inner = self.read();
-            let mut all = (PublishStats::default(), Vec::new());
-            for (user, to) in [(a, b), (b, a)] {
-                let Some(shown) = inner.shown.get(&user) else {
-                    continue;
-                };
-                let full = ServerFrame::PresenceUpdated(entry(user, shown, true));
-                let bare = ServerFrame::PresenceUpdated(entry(user, shown, false));
-                let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
-                    continue;
-                };
-                let conns = || {
-                    inner
-                        .by_user
-                        .get(&to)
-                        .into_iter()
-                        .flatten()
-                        .filter(|(_, c)| c.presence)
-                };
-                let with = deliver(conns().filter(|(_, c)| c.profile_extras), &full);
-                let without = deliver(conns().filter(|(_, c)| !c.profile_extras), &bare);
-                all = merge(all, merge(with, without));
-            }
-            all
-        };
-        self.finish(stats, dead)
-    }
-
-    /// Who among `users` others currently see as connected, and how; with their
-    /// sentences when `with_text` (a connection that negotiated `profile_extras.v1`).
-    pub fn statuses(&self, users: &[UserId], with_text: bool) -> Vec<PresenceEntry> {
+        viewer: UserId,
+        users: &[UserId],
+        with_text: bool,
+    ) -> Vec<PresenceEntry> {
         let now = OffsetDateTime::now_utc();
         let inner = self.read();
         users
             .iter()
+            .filter(|u| !inner.blocks.hidden(viewer, **u))
             .filter_map(|u| inner.shown.get(u).map(|s| s.entry(*u, with_text, now)))
             .collect()
     }

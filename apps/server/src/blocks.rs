@@ -13,47 +13,59 @@ use yapp_protocol::http::UserDto;
 
 use crate::app::AppState;
 use crate::error::AppError;
+use crate::hub::Blocks;
 use crate::presence;
 use crate::profiles::{self, user_dto};
 
 /// Block (`on`) or unblock `target`. Both are idempotent. A block hides each one's
-/// presence from the other, at once; lifting the last one between them shows it again.
+/// presence from the other, at once; lifting the last one between them shows it again
+/// ([`crate::hub::Hub::block_changed`], which decides under the hub's lock).
 pub async fn set(state: &AppState, me: UserId, target: UserId, on: bool) -> Result<(), AppError> {
     if target == me {
         return Err(AppError::InvalidRequest("you can't block yourself".into()));
     }
     let mut conn = state.pool.acquire().await?;
-    if !on {
-        let lifted =
-            sqlx::query("DELETE FROM user_blocks WHERE blocker_id = $1 AND blocked_id = $2")
-                .bind(me.as_uuid())
-                .bind(target.as_uuid())
-                .execute(&mut *conn)
-                .await?
-                .rows_affected()
-                > 0;
-        // Not while they still block you, or if you no longer share anything.
-        if lifted && presence::sees(&mut conn, me, target).await? {
-            state.hub.show_to_each_other(me, target);
+    let sql = if on {
+        // Only people you could know exist: blocking mustn't tell you whether an id is taken.
+        if !profiles::can_see(&mut conn, me, target).await? {
+            return Err(AppError::NotFound);
         }
-        return Ok(());
-    }
-    // Only people you could know exist: blocking mustn't tell you whether an id is taken.
-    if !profiles::can_see(&mut conn, me, target).await? {
-        return Err(AppError::NotFound);
-    }
-    let saw = presence::sees(&mut conn, me, target).await?;
-    sqlx::query(
-        "INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    )
-    .bind(me.as_uuid())
-    .bind(target.as_uuid())
-    .execute(&mut *conn)
-    .await?;
-    if saw {
-        state.hub.hide_from_each_other(me, target);
+        "INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM user_blocks WHERE blocker_id = $1 AND blocked_id = $2"
+    };
+    let changed = sqlx::query(sql)
+        .bind(me.as_uuid())
+        .bind(target.as_uuid())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected()
+        > 0;
+    // Only a real change reaches the hub: an id you never blocked stays untouched.
+    if changed {
+        let share = presence::shares(&mut conn, me, target).await?;
+        state.hub.block_changed(me, target, on, share);
     }
     Ok(())
+}
+
+/// The blocks `user` is party to, either way.
+pub async fn both_ways(pool: &PgPool, user: UserId) -> Result<Blocks, AppError> {
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT blocker_id, blocked_id FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1",
+    )
+    .bind(user.as_uuid())
+    .fetch_all(pool)
+    .await?;
+    let mut blocks = Blocks::default();
+    for (blocker, blocked) in rows {
+        if blocker == user.as_uuid() {
+            blocks.made.insert(UserId::from_uuid(blocked));
+        } else {
+            blocks.against.insert(UserId::from_uuid(blocker));
+        }
+    }
+    Ok(blocks)
 }
 
 /// The people `me` blocked, most recent first.

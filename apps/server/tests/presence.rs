@@ -206,6 +206,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             kill: KillSwitch::new(),
             chosen: presence.into(),
             presence_rev,
+            blocks: Default::default(),
             wants_presence: true,
             wants_voice: false,
             wants_typing: false,
@@ -226,19 +227,22 @@ fn an_older_status_never_replaces_a_newer_one() {
     let _laptop = register(alice, Presence::Invisible, 2);
     let _phone = register(alice, Presence::Online, 1);
     hub.announce_presence(alice, &[bob]);
-    assert!(hub.statuses(&[alice], false).is_empty(), "still invisible");
+    assert!(
+        hub.statuses(bob, &[alice], false).is_empty(),
+        "still invisible"
+    );
 
     hub.set_presence(alice, Presence::Online.into(), 1);
     hub.announce_presence(alice, &[bob]);
     assert!(
-        hub.statuses(&[alice], false).is_empty(),
+        hub.statuses(bob, &[alice], false).is_empty(),
         "an older choice is ignored"
     );
 
     hub.set_presence(alice, Presence::Idle.into(), 3);
     hub.announce_presence(alice, &[bob]);
     assert_eq!(
-        hub.statuses(&[alice], false),
+        hub.statuses(bob, &[alice], false),
         vec![PresenceEntry {
             user_id: alice,
             status: Status::Idle,

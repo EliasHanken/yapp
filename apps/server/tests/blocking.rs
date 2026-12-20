@@ -493,3 +493,187 @@ async fn blocking_while_invisible_tells_them_nothing(pool: PgPool) {
     assert_eq!(c.block(&at, bob, false).await, StatusCode::NO_CONTENT);
     nothing_about(&mut bob_ws, alice, "and still does").await;
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn invisible_with_a_sentence_stays_hidden_under_a_block(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.s.alice, c.s.bob);
+    let (at, bt) = (c.login("alice").await, c.login("bob").await);
+    let (_, dt) = c.colleague("dave").await;
+    c.sentence(&at, "Heads down").await;
+    c.choose(&at, "invisible").await;
+    let (_alice_ws, _) = c.presence(&at).await;
+    let (mut bob_ws, _) = c.presence(&bt).await;
+    let (mut dave_ws, _) = c.presence(&dt).await;
+    assert_eq!(c.block(&at, bob, true).await, StatusCode::NO_CONTENT);
+    nothing_about(&mut bob_ws, alice, "alice looked offline, sentence and all").await;
+
+    c.choose(&at, "online").await;
+    let back = update_about(&mut dave_ws, alice).await;
+    assert_eq!(
+        (back.status, text(&back)),
+        (Status::Online, Some("Heads down"))
+    );
+    nothing_about(&mut bob_ws, alice, "showing again doesn't reach bob").await;
+    assert_eq!(c.profile_of(&bt, alice).await.status_text, None);
+
+    c.choose(&at, "invisible").await;
+    assert_eq!(c.block(&at, bob, false).await, StatusCode::NO_CONTENT);
+    nothing_about(
+        &mut bob_ws,
+        alice,
+        "unblocked while invisible: still offline",
+    )
+    .await;
+    assert_eq!(
+        c.profile_of(&bt, alice).await.status_text,
+        None,
+        "and no sentence while invisible"
+    );
+}
+
+/// The hub's side: it holds the blocks of everyone connected and checks every presence
+/// frame against them under its lock, so a watcher list read before a block can't leak.
+mod hub {
+    use std::collections::HashSet;
+    use std::time::Instant;
+
+    use tokio::sync::mpsc::Receiver;
+    use yapp_domain::{Presence, Status, UserId};
+    use yapp_protocol::gateway::{PresenceEntry, ServerFrame};
+    use yapp_server::hub::{Blocks, EncodedFrame, Hub, KillSwitch, Registration};
+
+    fn connect(hub: &Hub, user: UserId, blocks: Blocks, as_of: Instant) -> Receiver<EncodedFrame> {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        hub.register(Registration {
+            conn: hub.next_conn_id(),
+            user,
+            session: yapp_domain::SessionId::new(),
+            channels: vec![],
+            channels_as_of: as_of,
+            tx,
+            kill: KillSwitch::new(),
+            chosen: Presence::Online.into(),
+            presence_rev: 0,
+            blocks,
+            wants_presence: true,
+            wants_voice: false,
+            wants_typing: false,
+            wants_directory: false,
+            wants_calls: false,
+            wants_threads: false,
+            wants_thread_follows: false,
+            wants_forums: false,
+            wants_moderation: false,
+            wants_reminders: false,
+            wants_account: false,
+            wants_profile_extras: true,
+            wants_dm_requests: false,
+        });
+        rx
+    }
+
+    fn made(by: UserId) -> Blocks {
+        Blocks {
+            made: HashSet::from([by]),
+            against: HashSet::new(),
+        }
+    }
+
+    fn against(by: UserId) -> Blocks {
+        Blocks {
+            made: HashSet::new(),
+            against: HashSet::from([by]),
+        }
+    }
+
+    /// The presence entries queued on `rx`, in order.
+    fn told(rx: &mut Receiver<EncodedFrame>) -> Vec<PresenceEntry> {
+        let mut out = Vec::new();
+        while let Ok(text) = rx.try_recv() {
+            if let Ok(Some(ServerFrame::PresenceUpdated(e))) = ServerFrame::decode(&text) {
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    fn who(statuses: Vec<PresenceEntry>) -> Vec<UserId> {
+        statuses.into_iter().map(|e| e.user_id).collect()
+    }
+
+    #[test]
+    fn a_stale_watcher_list_doesnt_reach_someone_blocked() {
+        let hub = Hub::new(8);
+        let (alice, bob, carol) = (UserId::new(), UserId::new(), UserId::new());
+        let now = Instant::now();
+        let mut bob_rx = connect(&hub, bob, against(alice), now);
+        let mut carol_rx = connect(&hub, carol, Blocks::default(), now);
+        let mut alice_rx = connect(&hub, alice, made(bob), now);
+        // As if read from the database before the block: bob is still on it.
+        hub.announce_presence(alice, &[bob, carol]);
+        hub.announce_presence(bob, &[alice, carol]);
+        assert!(told(&mut bob_rx).is_empty(), "bob hears nothing of alice");
+        assert!(told(&mut alice_rx).is_empty(), "nor alice of bob");
+        assert_eq!(who(told(&mut carol_rx)), vec![alice, bob]);
+        assert!(who(hub.statuses(bob, &[alice, carol], true)).is_empty());
+        assert!(!who(hub.statuses(alice, &[bob], true)).contains(&bob));
+        assert_eq!(
+            who(hub.statuses(carol, &[alice, bob], true)),
+            vec![alice, bob]
+        );
+    }
+
+    #[test]
+    fn a_block_made_while_connecting_still_counts() {
+        let hub = Hub::new(8);
+        let (alice, bob) = (UserId::new(), UserId::new());
+        let read_at = Instant::now();
+        // Both read "no blocks"; the block lands before either registers.
+        hub.block_changed(alice, bob, true, true);
+        let mut bob_rx = connect(&hub, bob, Blocks::default(), read_at);
+        let _alice_rx = connect(&hub, alice, Blocks::default(), read_at);
+        hub.announce_presence(alice, &[bob]);
+        assert!(told(&mut bob_rx).is_empty());
+        assert!(hub.statuses(bob, &[alice], true).is_empty());
+
+        // And an unblock that lands while connecting shows them again: carol read
+        // "alice blocked me" before it.
+        let carol = UserId::new();
+        let read_at = Instant::now();
+        hub.block_changed(alice, carol, false, true);
+        let mut carol_rx = connect(&hub, carol, against(alice), read_at);
+        assert_eq!(who(hub.statuses(carol, &[alice], true)), vec![alice]);
+        hub.set_presence(alice, Presence::DoNotDisturb.into(), 1);
+        hub.announce_presence(alice, &[bob, carol]);
+        assert_eq!(who(told(&mut carol_rx)), vec![alice]);
+        assert!(told(&mut bob_rx).is_empty(), "bob is still blocked");
+    }
+
+    #[test]
+    fn an_unblock_racing_a_block_back_shows_nothing() {
+        let hub = Hub::new(8);
+        let (alice, bob) = (UserId::new(), UserId::new());
+        let now = Instant::now();
+        let mut bob_rx = connect(&hub, bob, against(alice), now);
+        let mut alice_rx = connect(&hub, alice, made(bob), now);
+        hub.announce_presence(alice, &[]);
+        hub.announce_presence(bob, &[]);
+        // Bob blocks back, then alice's unblock lands: one block is left.
+        hub.block_changed(bob, alice, true, true);
+        hub.block_changed(alice, bob, false, true);
+        assert!(told(&mut bob_rx).is_empty(), "still blocked by bob");
+        assert!(told(&mut alice_rx).is_empty());
+        assert!(hub.statuses(bob, &[alice], true).is_empty());
+
+        // The other order: shown, then hidden again, so offline is the last word.
+        hub.block_changed(bob, alice, false, true);
+        let shown = told(&mut bob_rx);
+        assert_eq!((shown.len(), shown[0].status), (1, Status::Online));
+        hub.block_changed(alice, bob, true, true);
+        hub.block_changed(alice, bob, false, true);
+        hub.block_changed(alice, bob, true, true);
+        let last = told(&mut bob_rx).pop().unwrap();
+        assert_eq!((last.user_id, last.status), (alice, Status::Offline));
+    }
+}
