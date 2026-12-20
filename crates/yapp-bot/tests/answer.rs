@@ -77,9 +77,8 @@ async fn a_rate_limited_answer_gives_up_when_the_wait_would_be_too_late() {
     assert!(
         matches!(r, Err(Error::Api { retry_after: Some(d), .. }) if d == Duration::from_secs(1))
     );
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "didn't wait"
-    );
+    // Waiting out the 1 s retry would take at least 1 s; anything under it means it
+    // gave up at once, however slow the machine (a 500 ms bound flaked on CI).
+    assert!(started.elapsed() < Duration::from_secs(1), "didn't wait");
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
