@@ -384,8 +384,9 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let picture = self.render_avatar(&tile.person, face, cx);
+        let ring = self.voice_ring(tile.person.id);
         let frame = match tile.level.is_some() {
-            true => c.accent,
+            true => ring,
             false => c.line,
         };
         let menu_for = tile.person.clone();
@@ -412,7 +413,7 @@ impl Shell {
             .border_1()
             .border_color(frame)
             .when(tile.ghost, |d| d.opacity(0.55))
-            .child(speaking_ring(picture, face, tile.level, &t))
+            .child(speaking_ring(picture, face, tile.level, ring))
             .child(
                 div()
                     .max_w_full()
@@ -445,6 +446,7 @@ impl Shell {
             .map(|state| {
                 let person = self.stage_person(state);
                 let level = self.speaking_level(state.user_id);
+                let ring = self.voice_ring(state.user_id);
                 let picture = self.render_avatar(&person, 28.0, cx);
                 div()
                     .id(SharedString::from(format!("strip-{}", person.id)))
@@ -456,7 +458,7 @@ impl Shell {
                         }),
                     )
                     .m(px(3.0))
-                    .child(speaking_ring(picture, 28.0, level, &t))
+                    .child(speaking_ring(picture, 28.0, level, ring))
                     .into_any_element()
             })
             .collect();

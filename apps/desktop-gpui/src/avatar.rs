@@ -22,6 +22,7 @@ use yapp_protocol::http::UserDto;
 
 use crate::attachments::LocalFile;
 use crate::theme::Theme;
+use crate::theme::contrast::{Need, legible_on};
 
 pub mod rendition;
 
@@ -77,7 +78,7 @@ impl Paint {
     /// `user`'s paint: the colour they chose, or the one from their id ([`hue`]) when
     /// they chose none or one this app doesn't know.
     pub fn of(user: UserId, colour: Option<ProfileColour>) -> Paint {
-        colour.and_then(chosen).unwrap_or(Paint {
+        colour.and_then(paint_of).unwrap_or(Paint {
             hue: hue(user),
             chroma: 1.0,
             darken: 0.0,
@@ -94,6 +95,25 @@ impl Paint {
         )
     }
 
+    /// The paint of a colour someone chose; `None` when they chose none or one this app
+    /// doesn't know, where names and rings keep the app's own look.
+    pub fn chosen(colour: Option<ProfileColour>) -> Option<Paint> {
+        colour.and_then(paint_of)
+    }
+
+    /// Their name in this colour, readable as words wherever a message is drawn.
+    pub fn name(self, t: &Theme) -> Hsla {
+        let c = t.colors;
+        let surfaces = [c.bg, c.hover, c.mention_me, c.panel];
+        legible_on(t, self.fill(), &surfaces, Need::Words)
+    }
+
+    /// A ring in this colour, standing out as a mark wherever faces in voice are drawn.
+    pub fn ring(self, t: &Theme) -> Hsla {
+        let c = t.colors;
+        legible_on(t, self.fill(), &[c.bg, c.sidebar, c.panel], Need::Mark)
+    }
+
     /// The picture fallback's fill, under white initials.
     pub fn fill(self) -> Hsla {
         self.shade(0.5, 0.45, 1.0)
@@ -101,7 +121,7 @@ impl Paint {
 }
 
 /// The paint of a chosen colour; `None` for one a newer server knows.
-fn chosen(colour: ProfileColour) -> Option<Paint> {
+fn paint_of(colour: ProfileColour) -> Option<Paint> {
     let (degrees, chroma, darken) = match colour {
         ProfileColour::Amber => (32.0, 1.0, 0.0),
         ProfileColour::Teal => (166.0, 1.0, 0.04),
@@ -430,6 +450,15 @@ impl Shell {
         self.render_avatar_in(user, size, None, cx)
     }
 
+    /// The colour `user` chose, as this app knows it: only yours. Others' colours come
+    /// with their profile (on their card), not with the people a message or a list
+    /// shows, so their names and rings keep the app's own look until the server sends
+    /// colours with them.
+    pub(crate) fn chosen_paint(&self, user: UserId) -> Option<Paint> {
+        let mine = user == self.client.user_id();
+        Paint::chosen(mine.then(|| self.client.my_colour()).flatten())
+    }
+
     /// [`Self::render_avatar`], the initials on `colour` when they chose one.
     pub(crate) fn render_avatar_in(
         &mut self,
@@ -569,6 +598,78 @@ mod tests {
             let contrast = ratio(fill.into(), white().into());
             assert!(contrast >= 3.0, "{colour:?}: {contrast}");
         }
+    }
+
+    #[test]
+    fn no_colour_or_an_unknown_one_keeps_the_apps_own_look() {
+        assert_eq!(Paint::chosen(None), None);
+        assert_eq!(Paint::chosen(Some(ProfileColour::Unknown)), None);
+        assert_eq!(
+            Paint::chosen(Some(ProfileColour::Teal)),
+            Some(Paint::of(UserId::new(), Some(ProfileColour::Teal)))
+        );
+    }
+
+    #[test]
+    fn a_name_in_its_colour_reads_wherever_a_message_is_drawn_in_both_themes() {
+        use crate::theme::Token;
+        use crate::theme::contrast::ratio;
+        for dark in [false, true] {
+            let t = Theme::load(dark);
+            let c = t.colors;
+            for colour in ProfileColour::ALL {
+                let paint = Paint::chosen(Some(colour)).expect("one of the eight");
+                let name = paint.name(&t);
+                assert!(
+                    (name.h - paint.hue).abs() < 0.01,
+                    "{colour:?} stays its hue"
+                );
+                for surface in [Token::Bg, Token::Hover, Token::MentionMe, Token::Panel] {
+                    let bg = laid_over(c.get(surface), c.bg);
+                    let got = ratio(laid_over(name, bg).into(), bg.into());
+                    assert!(
+                        got >= 4.5,
+                        "dark {dark}, {colour:?} on {surface:?}: {got:.2}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_voice_ring_in_its_colour_stands_out_in_both_themes() {
+        use crate::theme::Token;
+        use crate::theme::contrast::ratio;
+        for dark in [false, true] {
+            let t = Theme::load(dark);
+            let c = t.colors;
+            for colour in ProfileColour::ALL {
+                let ring = Paint::chosen(Some(colour))
+                    .expect("one of the eight")
+                    .ring(&t);
+                for surface in [Token::Bg, Token::Sidebar, Token::Panel] {
+                    let bg = c.get(surface);
+                    let got = ratio(ring.into(), bg.into());
+                    assert!(
+                        got >= 3.0,
+                        "dark {dark}, {colour:?} on {surface:?}: {got:.2}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `color` painted over the opaque `under`.
+    fn laid_over(color: Hsla, under: Hsla) -> Hsla {
+        let (c, u) = (gpui::Rgba::from(color), gpui::Rgba::from(under));
+        let mix = |a: f32, b: f32| a * c.a + b * (1.0 - c.a);
+        gpui::Rgba {
+            r: mix(c.r, u.r),
+            g: mix(c.g, u.g),
+            b: mix(c.b, u.b),
+            a: 1.0,
+        }
+        .into()
     }
 
     #[test]
