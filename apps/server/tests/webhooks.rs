@@ -228,6 +228,38 @@ async fn a_webhook_needs_a_channel_its_maker_can_read_and_a_proper_name(pool: Pg
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn an_admin_outside_a_private_channel_cant_see_renew_or_delete_its_webhooks(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let (_, admin) = c.joined("adam", ws, "admin").await;
+    let private = c.webhook(&alice, ws, c.s.a_private, "Private").await;
+    let public = c.webhook(&alice, ws, c.s.a_general, "Public").await;
+    let id = private.webhook.id;
+
+    // Adam isn't in the private channel: renewing would hand him a URL that posts there.
+    assert_eq!(
+        c.regenerate(&admin, id).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let r = c.delete(&admin, &format!("/v1/webhooks/{id}")).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // The list doesn't name a channel he can't read.
+    let listed = c.webhooks(&admin, ws).await;
+    assert_eq!(
+        listed.iter().map(|w| w.id).collect::<Vec<_>>(),
+        vec![public.webhook.id]
+    );
+    // The old URL still works: nothing changed.
+    let r = c
+        .hook(&private.secrets.path, &json!({ "text": "still here" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    // Alice, who reads it, sees both.
+    assert_eq!(c.webhooks(&alice, ws).await.len(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_webhook_posts_as_its_bot(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let ws = c.s.ws_a;

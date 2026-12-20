@@ -253,7 +253,7 @@ struct Row {
 
 /// The query for [`Row`]s, ending in `$where`.
 macro_rules! select_rows {
-    ($where:literal) => {
+    ($where:expr) => {
         concat!(
             "SELECT w.id, w.workspace_id, w.channel_id, c.name AS channel_name, ",
             "b.id AS bot_id, b.username AS bot_username, b.display_name AS bot_name, ",
@@ -310,7 +310,8 @@ async fn row(db: &mut PgConnection, id: WebhookId) -> Result<Option<Row>, AppErr
         .await?)
 }
 
-/// `workspace`'s webhooks, oldest first, for `actor`, who manages them.
+/// `workspace`'s webhooks in channels `actor` can read, oldest first, for `actor`, who
+/// manages them. One in a private channel they aren't in isn't theirs to see (T72).
 pub async fn list(
     pool: &PgPool,
     actor: UserId,
@@ -318,16 +319,20 @@ pub async fn list(
 ) -> Result<Vec<WebhookDto>, AppError> {
     let mut conn = pool.acquire().await?;
     ensure_may_manage(&mut conn, actor, workspace).await?;
-    let rows: Vec<Row> = sqlx::query_as(select_rows!(
-        "WHERE w.workspace_id = $1 ORDER BY w.created_at, w.id"
-    ))
+    let rows: Vec<Row> = sqlx::query_as(select_rows!(concat!(
+        "WHERE w.workspace_id = $1 AND ",
+        authz::readable_predicate!("$2"),
+        " ORDER BY w.created_at, w.id"
+    )))
     .bind(workspace.as_uuid())
+    .bind(actor.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows.into_iter().map(Row::into_dto).collect())
 }
 
-/// Lock webhook `id` for a change by `actor`, who must manage its workspace's webhooks.
+/// Lock webhook `id` for a change by `actor`, who must manage its workspace's webhooks
+/// and read its channel: renewing hands out a URL that posts there (T72).
 async fn managed(db: &mut PgConnection, actor: UserId, id: WebhookId) -> Result<Row, AppError> {
     let workspace: Option<Uuid> =
         sqlx::query_scalar("SELECT workspace_id FROM webhooks WHERE id = $1 FOR UPDATE")
@@ -336,7 +341,11 @@ async fn managed(db: &mut PgConnection, actor: UserId, id: WebhookId) -> Result<
             .await?;
     let workspace = WorkspaceId::from_uuid(workspace.ok_or(AppError::NotFound)?);
     ensure_may_manage(db, actor, workspace).await?;
-    row(db, id).await?.ok_or(AppError::NotFound)
+    let row = row(db, id).await?.ok_or(AppError::NotFound)?;
+    if !authz::can_read(db, actor, ChannelId::from_uuid(row.channel_id)).await? {
+        return Err(AppError::NotFound);
+    }
+    Ok(row)
 }
 
 /// Give webhook `id` a new URL and GitHub secret; the old ones stop at once.
