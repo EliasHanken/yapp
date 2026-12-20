@@ -148,6 +148,7 @@ fn golden_events() {
             "event_app_uninstalled",
             Event::AppUninstalled(AppUninstalledData {}),
         ),
+        ("event_app_ping", Event::AppPing(AppPingData {})),
         (
             "event_interaction_command",
             Event::Interaction(InteractionData {

@@ -529,7 +529,21 @@ lane. Pausing and resuming are recorded without an
 actor, as upgrades are: the developer needn't be a member of the workspaces that have
 the app.
 
-**Consequences.** The "Webhook secrets sit unencrypted" consequence above ends with
+**As built in Connect slice 2 (2026-12-21).** The columns are `webhook_secret_ct`,
+`webhook_secret_nonce` and `webhook_previous_ct`, `webhook_previous_nonce`,
+`webhook_previous_until` (migration 0061); the old `webhook_secret` column holds a
+secret only until the server's next start seals it, and nothing writes it. The key is
+the same key file as two-step secrets and incoming webhooks (`--two-factor-key-file`),
+told apart by the associated data, not a key of its own: the plan names "the server key"
+and one file is one thing to back up. Rotating again during an overlap drops the oldest
+secret. A secret that doesn't open signs nothing: the attempt fails as `no_secret`. The
+log's network words are `unreachable` (no connection, however it failed, timed out
+included), `tls` and `timeout` (connected, no answer in time); its table checks every
+text column against the few words the server writes. Bot API refusals are logged by
+method and route template, at most 30 rows a minute an installation. `app.ping` is not
+a manifest event: every installation may be sent one, and no subscription is checked.
+
+**Consequences.** The "Webhook secrets sit unencrypted" consequence above ended with
 Connect slice 2. More accounts can point webhooks at public hosts, so T33's guard
 carries more traffic. The registration gate is no longer what keeps a hostile app out
 of a workspace: that is the private default, the install check and each admin's scope

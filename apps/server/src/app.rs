@@ -161,6 +161,11 @@ pub struct Config {
     pub mcp_calls_per_person: (usize, Duration),
     /// The daily caps, counted from the activity table so a restart doesn't reset them.
     pub mcp_daily: crate::mcp::DailyCaps,
+    /// Test events (`app.ping`) one person may send one app (Connect slice 2).
+    pub test_events_per_caller: (usize, Duration),
+    /// Rows the bot API's refusals of one installation's requests may add to its app's
+    /// log: a bot hammering a refusal writes one now and then, not one a request.
+    pub app_log_api_errors: (usize, Duration),
 }
 
 impl Default for Config {
@@ -221,6 +226,8 @@ impl Default for Config {
             mcp_calls_per_token: (30, Duration::from_secs(60)),
             mcp_calls_per_person: (60, Duration::from_secs(60)),
             mcp_daily: crate::mcp::DailyCaps::default(),
+            test_events_per_caller: (10, Duration::from_secs(60)),
+            app_log_api_errors: (30, Duration::from_secs(60)),
         }
     }
 }
@@ -294,6 +301,10 @@ pub struct AppState {
     /// Requests to `/v1/mcp`, per token and per person.
     pub mcp_token_limiter: Arc<LoginLimiter>,
     pub mcp_person_limiter: Arc<LoginLimiter>,
+    /// Test events per app and caller ([`Config::test_events_per_caller`]).
+    pub test_event_limiter: Arc<LoginLimiter>,
+    /// Bot API refusals logged per installation ([`Config::app_log_api_errors`]).
+    pub app_log_limiter: Arc<LoginLimiter>,
 }
 
 impl AppState {
@@ -392,6 +403,13 @@ impl AppState {
             mcp_person_limiter: Arc::new(LoginLimiter::new(
                 config.mcp_calls_per_person.0,
                 config.mcp_calls_per_person.1,
+            test_event_limiter: Arc::new(LoginLimiter::new(
+                config.test_events_per_caller.0,
+                config.test_events_per_caller.1,
+            )),
+            app_log_limiter: Arc::new(LoginLimiter::new(
+                config.app_log_api_errors.0,
+                config.app_log_api_errors.1,
             )),
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
@@ -714,6 +732,19 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(apps::set_webhook),
         )
         .route("/v1/apps/{id}/killed", axum::routing::put(apps::set_killed))
+        .route("/v1/apps/{id}/log", get(apps::app_log))
+        .route(
+            "/v1/apps/{id}/installations",
+            get(apps::developer_installations),
+        )
+        .route(
+            "/v1/apps/{id}/webhook-secret",
+            post(apps::rotate_webhook_secret),
+        )
+        .route(
+            "/v1/apps/{id}/webhook-secret/previous",
+            delete(apps::end_webhook_secret_overlap),
+        )
         .route(
             "/v1/workspaces/{id}/apps",
             get(apps::list_installations).post(apps::install),
@@ -727,26 +758,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/installations/{id}/disable", post(apps::disable))
         .route("/v1/installations/{id}/enable", post(apps::enable))
         .route("/v1/installations/{id}/token", post(apps::rotate_token))
-        .route("/v1/bot/me", get(apps::bot_me))
-        .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
-        .route("/v1/bot/members", get(apps::bot_members))
-        .route(
-            "/v1/bot/channels/{id}/messages",
-            get(apps::bot_history).post(apps::bot_post),
-        )
-        .route(
-            "/v1/bot/channels/{id}/messages/{message_id}",
-            axum::routing::patch(apps::bot_edit).delete(apps::bot_delete),
-        )
-        .route(
-            "/v1/bot/channels/{id}/messages/{message_id}/reactions/{emoji}",
-            axum::routing::put(apps::bot_react).delete(apps::bot_unreact),
-        )
-        .route("/v1/bot/interactions/{id}/answer", post(apps::bot_answer))
-        .route(
-            "/v1/bot/channels/{id}/widgets/{widget_id}",
-            put(apps::bot_set_widget).delete(apps::bot_clear_widget),
-        )
+        .route("/v1/installations/{id}/test-event", post(apps::test_event))
         .route("/v1/channels/{id}/widgets", get(apps::channel_widgets))
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
@@ -920,6 +932,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/ai-tools/tokens/{token}",
             delete(crate::ai_tokens::http::revoke_member_token),
         )
+        .merge(bot_api(&state))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
@@ -976,6 +989,36 @@ pub fn router(state: AppState) -> Router {
         .fallback(|| async { AppError::UnknownEndpoint })
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .with_state(state)
+}
+
+/// The bot API, by bot token: each request it refuses goes in its app's log, for the
+/// developer ([`apps::log_refusals`]).
+fn bot_api(state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route("/v1/bot/me", get(apps::bot_me))
+        .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
+        .route("/v1/bot/members", get(apps::bot_members))
+        .route(
+            "/v1/bot/channels/{id}/messages",
+            get(apps::bot_history).post(apps::bot_post),
+        )
+        .route(
+            "/v1/bot/channels/{id}/messages/{message_id}",
+            axum::routing::patch(apps::bot_edit).delete(apps::bot_delete),
+        )
+        .route(
+            "/v1/bot/channels/{id}/messages/{message_id}/reactions/{emoji}",
+            axum::routing::put(apps::bot_react).delete(apps::bot_unreact),
+        )
+        .route("/v1/bot/interactions/{id}/answer", post(apps::bot_answer))
+        .route(
+            "/v1/bot/channels/{id}/widgets/{widget_id}",
+            put(apps::bot_set_widget).delete(apps::bot_clear_widget),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            apps::log_refusals,
+        ))
 }
 
 /// A server running on a background task.
@@ -1042,6 +1085,11 @@ async fn spawn_inner(
     tls: Option<crate::tls::ServerTls>,
 ) -> anyhow::Result<RunningServer> {
     use axum::serve::ListenerExt as _;
+    // Before anything can send an event: apps' webhook secrets from before sealing are
+    // sealed now (Connect slice 2).
+    crate::apps::secrets::seal_plaintext(&state.pool, &state.config.two_factor_key)
+        .await
+        .context("sealing apps' webhook secrets")?;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("bind {addr}"))?;
@@ -1055,6 +1103,7 @@ async fn spawn_inner(
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
     crate::apps::delivery::spawn(state.clone());
+    crate::apps::app_log::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());

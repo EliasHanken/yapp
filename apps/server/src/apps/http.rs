@@ -2,16 +2,22 @@
 //! [`super::registry`], [`super::installs`] and [`super::api`]; handlers authenticate and
 //! translate.
 
+use std::sync::{Arc, OnceLock};
+
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::extract::{FromRequestParts, MatchedPath, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::middleware::Next;
+use axum::response::Response;
+use serde::Deserialize;
 use yapp_domain::{AppId, ChannelId, InstallationId, InteractionId, MessageId, WorkspaceId};
 use yapp_protocol::apps::{
-    AppDto, Approval, BotSelfDto, BotTokenResponse, InstallAppRequest, InstallAppResponse,
-    InstallationDto, ListAppsResponse, ListInstallationsResponse, ManifestUpload,
-    RegisterAppResponse, SetKilledRequest, UpdateAppRequest, WebhookDto, WorkspaceAppsResponse,
+    AppDto, AppLogResponse, Approval, BotSelfDto, BotTokenResponse, DeveloperInstallationsResponse,
+    InstallAppRequest, InstallAppResponse, InstallationDto, ListAppsResponse,
+    ListInstallationsResponse, ManifestUpload, RegisterAppResponse, SetKilledRequest,
+    UpdateAppRequest, WebhookDto, WebhookSecretResponse, WorkspaceAppsResponse,
 };
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
@@ -23,10 +29,11 @@ use yapp_protocol::interactions::{
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
 
 use crate::app::AppState;
+use crate::apps::app_log::{self, Caller, Refusal};
 use crate::apps::bot::{self, BotPrincipal};
-use crate::apps::{api, directory, installs, interactions, registry, widgets};
+use crate::apps::{api, directory, installs, interactions, registry, secrets, widgets};
 use crate::auth::AuthedSession;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorFacts};
 use crate::http::{HistoryQuery, json_error, parse_id, require_instance_admin};
 
 impl FromRequestParts<AppState> for BotPrincipal {
@@ -34,8 +41,56 @@ impl FromRequestParts<AppState> for BotPrincipal {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
         let token = bot::bearer(&parts.headers).ok_or(AppError::Unauthorized)?;
-        bot::authenticate(&state.pool, token).await
+        let bot = bot::authenticate(&state.pool, token).await?;
+        // Who it is, for [`log_refusals`] around the handler.
+        if let Some(slot) = parts.extensions.get::<CallerSlot>() {
+            let _ = slot.0.set(Caller {
+                installation: bot.installation,
+                app: bot.app,
+                workspace: bot.workspace,
+            });
+        }
+        Ok(bot)
     }
+}
+
+/// Where [`BotPrincipal`]'s extractor leaves who the bot is, for [`log_refusals`]: a
+/// request's extensions don't come back with its response.
+#[derive(Clone, Default)]
+struct CallerSlot(Arc<OnceLock<Caller>>);
+
+/// Around the bot API: a request refused (`4xx` or `5xx`) after its bot's token checked
+/// out goes in its app's log, by its method, route template and error code; never its
+/// ids, query, body or the answer's message. A request whose token didn't check out
+/// belongs to no app, so it goes nowhere.
+pub async fn log_refusals(
+    State(state): State<AppState>,
+    matched: Option<MatchedPath>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let slot = CallerSlot::default();
+    request.extensions_mut().insert(slot.clone());
+    let route = matched.map(|m| format!("{} {}", request.method(), m.as_str()));
+    let response = next.run(request).await;
+    let status = response.status();
+    if (status.is_client_error() || status.is_server_error())
+        && let (Some(caller), Some(route)) = (slot.0.get(), route)
+    {
+        let facts = response.extensions().get::<ErrorFacts>().copied();
+        let code = facts.and_then(|f| match serde_json::to_value(f.code) {
+            Ok(serde_json::Value::String(code)) => Some(code),
+            _ => None,
+        });
+        let refusal = Refusal {
+            route: &route,
+            status: status.as_u16(),
+            code: code.as_deref(),
+            detail: facts.and_then(|f| f.detail),
+        };
+        app_log::refused(&state, *caller, &refusal).await;
+    }
+    response
 }
 
 pub async fn register(
@@ -48,6 +103,7 @@ pub async fn register(
     let Json(req) = body.map_err(json_error)?;
     let (app, webhook_secret) = registry::register(
         &state.pool,
+        &state.config.two_factor_key,
         session.user.id,
         state.config.app_registration,
         &req.manifest,
@@ -234,6 +290,83 @@ pub async fn uninstall(
     // Like removing a member: anything the bot had open loses what it could read.
     state.access_changed(&[bot]).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `?before=&errors=` on `GET /v1/apps/{id}/log`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogQuery {
+    pub before: Option<i64>,
+    #[serde(default)]
+    pub errors: bool,
+}
+
+/// `GET /v1/apps/{id}/log`: its developer reads its log, newest first; `404` to anyone
+/// else.
+pub async fn app_log(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+    query: Result<Query<LogQuery>, QueryRejection>,
+) -> Result<Json<AppLogResponse>, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    app_log::page(&state.pool, session.user.id, app, q.before, q.errors)
+        .await
+        .map(Json)
+}
+
+/// `GET /v1/apps/{id}/installations`: where its developer's app is installed; `404` to
+/// anyone else.
+pub async fn developer_installations(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+) -> Result<Json<DeveloperInstallationsResponse>, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    let installations = installs::for_developer(&state.pool, session.user.id, app).await?;
+    Ok(Json(DeveloperInstallationsResponse { installations }))
+}
+
+/// `POST /v1/apps/{id}/webhook-secret`: its developer gets a new webhook secret, shown
+/// this once; the old one signs beside it for a day.
+pub async fn rotate_webhook_secret(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+) -> Result<Json<WebhookSecretResponse>, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    secrets::rotate(
+        &state.pool,
+        &state.config.two_factor_key,
+        session.user.id,
+        app,
+    )
+    .await
+    .map(Json)
+}
+
+/// `DELETE /v1/apps/{id}/webhook-secret/previous`: its developer ends the overlap now.
+pub async fn end_webhook_secret_overlap(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    secrets::end_overlap(&state.pool, session.user.id, app).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /v1/installations/{id}/test-event`: its app's developer, or its workspace's
+/// managers, send it an `app.ping`.
+pub async fn test_event(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    installs::test_event(&state, session.user.id, installation).await?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 /// `PUT /v1/apps/{id}/webhook`: the developer sets or clears where events go.

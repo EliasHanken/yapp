@@ -15,7 +15,7 @@ use yapp_domain::{
 };
 use yapp_protocol::bot::{BotAuthorDto, BotMemberDto, BotMessageDto};
 use yapp_protocol::events::{
-    AppInstalledData, AppUninstalledData, Event, MemberJoinedData, MessageDeletedData,
+    AppInstalledData, AppPingData, AppUninstalledData, Event, MemberJoinedData, MessageDeletedData,
     MessageEventData, ReactionAddedData,
 };
 use yapp_protocol::http::MessageDto;
@@ -387,4 +387,25 @@ pub struct Interacted {
     pub installation: InstallationId,
     pub app: yapp_domain::AppId,
     pub workspace: WorkspaceId,
+}
+
+/// An `app.ping`, a test event, to `installation`, if it may act now (enabled, its app
+/// neither killed nor paused); whether it was queued. It has no data, no author and no
+/// channel, needs no subscription or scope, and is sent like any other event: checked
+/// again when it goes out, signed, through the guard or over the gateway.
+pub async fn ping(pool: &sqlx::PgPool, installation: InstallationId) -> Result<bool, AppError> {
+    let event = Event::AppPing(AppPingData {});
+    let queued = sqlx::query(concat!(
+        "INSERT INTO app_events (id, installation_id, app_id, workspace_id, type, data) \
+         SELECT $2, i.id, i.app_id, i.workspace_id, $3, '{}'::jsonb \
+         FROM app_installations i JOIN apps a ON a.id = i.app_id WHERE i.id = $1 AND ",
+        crate::apps::live::installation_live!()
+    ))
+    .bind(installation.as_uuid())
+    .bind(DeliveryId::new().as_uuid())
+    .bind(event.type_name())
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(queued > 0)
 }

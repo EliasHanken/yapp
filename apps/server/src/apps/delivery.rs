@@ -28,6 +28,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::app::AppState;
+use crate::apps::app_log::Problem;
 use crate::apps::queue::{self, Queued, Via};
 use crate::apps::{guard, signing};
 
@@ -326,18 +327,7 @@ impl Sender {
     /// each lane that's due and free, within the in-flight bounds.
     async fn round(self: &Arc<Self>) -> anyhow::Result<()> {
         let config = &self.state.config.delivery;
-        // However it was to go (a webhook failing, or a gateway nobody connects to), an
-        // event not delivered a day after it was first tried, or queued, is a dead letter,
-        // and keeps no data.
-        sqlx::query(
-            "UPDATE app_events SET dead_at = now(), data = '{}'::jsonb, \
-             last_error = coalesce(last_error, 'expired') \
-             WHERE dead_at IS NULL \
-             AND coalesce(first_attempt_at, occurred_at) <= now() - make_interval(secs => $1)",
-        )
-        .bind(config.dead_after.as_secs_f64())
-        .execute(&self.state.pool)
-        .await?;
+        queue::expire(&self.state.pool, config.dead_after).await?;
         sqlx::query("DELETE FROM app_events WHERE dead_at < now() - make_interval(secs => $1)")
             .bind(config.keep_dead.as_secs_f64())
             .execute(&self.state.pool)
@@ -386,7 +376,8 @@ impl Sender {
         let started = Instant::now();
         let outcome = self.send(&event).await;
         let never_answered = matches!(&outcome, Err(f) if f.slow);
-        let struck = strikes(never_answered, started.elapsed(), config);
+        let took = started.elapsed();
+        let struck = strikes(never_answered, took, config);
         self.breakers
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -394,8 +385,15 @@ impl Sender {
             .or_default()
             .record(struck, Instant::now(), config);
         match outcome {
-            Ok(()) => queue::delivered(pool, id).await,
-            Err(f) => queue::failed(pool, &event, &f.why, config).await,
+            Ok(()) => queue::delivered(pool, &event, took).await,
+            Err(f) => {
+                let how = queue::Failed {
+                    why: &f.why,
+                    problem: f.problem,
+                    took: Some(took),
+                };
+                queue::failed(pool, &event, &how, config).await
+            }
         }
     }
 
@@ -405,18 +403,26 @@ impl Sender {
         let address = event
             .webhook_url
             .as_deref()
-            .ok_or_else(|| Failure::quick("no webhook address".to_owned()))?;
-        let refused = |r: guard::Refused| Failure::quick(format!("refused: {r}"));
+            .ok_or_else(|| Failure::quick("no webhook address".to_owned(), Problem::Failed))?;
+        let refused = |r: guard::Refused| Failure::quick(format!("refused: {r}"), Problem::Blocked);
         let url = guard::check_address(address, development).map_err(refused)?;
         // As when the address was set: it may have been set while the developer was an
         // admin, or behind the API's back.
         if !event.developer_admin && !development {
             guard::check_port(&url).map_err(refused)?;
         }
-        let body = serde_json::to_vec(&event.envelope().map_err(Failure::quick)?)
-            .map_err(|_| Failure::quick("unreadable event".to_owned()))?;
+        let unreadable = |_| Failure::quick("unreadable event".to_owned(), Problem::Unreadable);
+        let body = serde_json::to_vec(&event.envelope().map_err(unreadable)?)
+            .map_err(|_| Failure::quick("unreadable event".to_owned(), Problem::Unreadable))?;
+        let secrets = event
+            .secrets(&self.state.config.two_factor_key)
+            .map_err(|e| {
+                tracing::warn!(error = %e, app = %event.app_id, "a webhook secret doesn't open");
+                Failure::quick("no webhook secret".to_owned(), Problem::NoSecret)
+            })?;
+        let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
         let timestamp = OffsetDateTime::now_utc().unix_timestamp();
-        let signature = signing::header(&[&event.webhook_secret], timestamp, &body);
+        let signature = signing::header(&secrets, timestamp, &body);
         let sent = self
             .client
             .post(url)
@@ -431,7 +437,13 @@ impl Sender {
         // The answer's body is never read.
         match sent {
             Ok(r) if r.status().is_success() => Ok(()),
-            Ok(r) => Err(Failure::quick(format!("HTTP {}", r.status().as_u16()))),
+            Ok(r) => {
+                let status = r.status().as_u16();
+                Err(Failure::quick(
+                    format!("HTTP {status}"),
+                    Problem::Http(status),
+                ))
+            }
             Err(e) => Err(Failure::of(&e)),
         }
     }
@@ -451,35 +463,66 @@ fn refused_by_guard(e: &reqwest::Error) -> Option<&guard::Refused> {
     None
 }
 
-/// Why an attempt failed, in a few words, and whether the webhook never answered (a
-/// timeout or a refused connection), which counts against its app's [`Breaker`].
+/// Whether `e` was the TLS handshake failing: rustls's error somewhere among its causes.
+/// An `io::Error` wrapping another error skips it in `source()`, so it's looked into
+/// instead (the TLS connector wraps rustls's error in two of them).
+fn tls_failed(e: &reqwest::Error) -> bool {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(c) = cause {
+        if c.is::<rustls::Error>() {
+            return true;
+        }
+        cause = match c.downcast_ref::<std::io::Error>() {
+            Some(io) => io
+                .get_ref()
+                .map(|inner| inner as &(dyn std::error::Error + 'static)),
+            None => c.source(),
+        };
+    }
+    false
+}
+
+/// Why an attempt failed: in a few words for the workspace's admins, as a coarse
+/// [`Problem`] for the developer's log, and whether the webhook never answered (a
+/// timeout or no connection), which counts against its app's [`Breaker`].
 struct Failure {
     why: String,
+    problem: Problem,
     slow: bool,
 }
 
 impl Failure {
-    /// Why sending failed, in a few words: the guard's refusal, a timeout, a connection
-    /// that failed, or none of those.
+    /// Why sending failed: the guard's refusal, the TLS handshake, no connection (refused,
+    /// filtered or no route, told alike, whether it took the timeout or not), connected
+    /// but no answer in time, or none of those. Connecting is checked before the time:
+    /// a connection that timed out reads as no connection, so a closed port and a
+    /// filtered one look the same (T74).
     fn of(e: &reqwest::Error) -> Self {
         if let Some(refused) = refused_by_guard(e) {
-            Failure::quick(format!("refused: {refused}"))
-        } else if e.is_timeout() {
-            Failure::slow("timed out")
+            Failure::quick(format!("refused: {refused}"), Problem::Blocked)
+        } else if tls_failed(e) {
+            Failure::quick("TLS failed".to_owned(), Problem::Tls)
         } else if e.is_connect() {
-            Failure::slow("couldn't connect")
+            Failure::slow("couldn't connect", Problem::Unreachable)
+        } else if e.is_timeout() {
+            Failure::slow("timed out", Problem::Timeout)
         } else {
-            Failure::quick("failed".to_owned())
+            Failure::quick("failed".to_owned(), Problem::Failed)
         }
     }
 
-    fn quick(why: String) -> Self {
-        Failure { why, slow: false }
+    fn quick(why: String, problem: Problem) -> Self {
+        Failure {
+            why,
+            problem,
+            slow: false,
+        }
     }
 
-    fn slow(why: &str) -> Self {
+    fn slow(why: &str, problem: Problem) -> Self {
         Failure {
             why: why.to_owned(),
+            problem,
             slow: true,
         }
     }

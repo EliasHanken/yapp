@@ -249,3 +249,133 @@ pub struct BotSelfDto {
     pub version: String,
     pub scopes: Vec<String>,
 }
+
+/// `POST /v1/apps/{id}/webhook-secret` (its developer, `apps.dev.v1`): a new webhook
+/// secret, shown this once. The one before keeps signing beside it, newest first, until
+/// `previous_until` (a day), or until `DELETE /v1/apps/{id}/webhook-secret/previous`
+/// ends the overlap.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookSecretResponse {
+    pub webhook_secret: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub previous_until: OffsetDateTime,
+}
+
+impl std::fmt::Debug for WebhookSecretResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookSecretResponse")
+            .field("webhook_secret", &Redacted)
+            .field("previous_until", &self.previous_until)
+            .finish()
+    }
+}
+
+/// Where an app is installed, as its developer sees it
+/// (`GET /v1/apps/{id}/installations`, `apps.dev.v1`): how it's doing there, never who
+/// is in it. A workspace's name only when the developer is a member of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeveloperInstallationDto {
+    pub id: InstallationId,
+    pub workspace_id: WorkspaceId,
+    /// The workspace's name, if the developer is a member; otherwise "Another workspace".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    /// The version it runs.
+    pub version: String,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub killed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// A newer version waits for that workspace's admins to approve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_version: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub installed_at: OffsetDateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivery: Option<DeliveryDto>,
+}
+
+/// `GET /v1/apps/{id}/installations`, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeveloperInstallationsResponse {
+    pub installations: Vec<DeveloperInstallationDto>,
+}
+
+/// What a log row is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppLogKind {
+    /// An attempt at sending the bot an event, or what became of one.
+    Delivery,
+    /// The bot API refused the bot a request.
+    Api,
+    /// A kind a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How it went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppLogOutcome {
+    /// The bot got the event.
+    Delivered,
+    /// An attempt failed; it's tried again later.
+    Failed,
+    /// It went unsent: the installation may no longer receive it.
+    Dropped,
+    /// It stopped being tried: a day of failures, too large, or a full queue.
+    DeadLetter,
+    /// The bot API refused a request.
+    Refused,
+    /// An outcome a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One row of an app's log (`apps.dev.v1`): metadata only. Never a body, a message, a
+/// header, a URL, a channel or message id, or a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppLogEntryDto {
+    /// Rows are paged by it: pass the last one's as `before`.
+    pub id: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    pub kind: AppLogKind,
+    pub installation_id: InstallationId,
+    pub workspace_id: WorkspaceId,
+    /// The workspace's name, if the developer is a member of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    /// For a delivery, the event's type (`message.created`); for the API, the method
+    /// and route (`POST /v1/bot/channels/{id}/messages`), never the ids in it.
+    pub what: String,
+    pub outcome: AppLogOutcome,
+    /// The HTTP status the webhook answered, or the API answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// Why, in a word: for a delivery `timeout`, `unreachable`, `tls`, `blocked`,
+    /// `http_4xx`, `http_5xx`, `not_acked`, `not_allowed`, `expired`, …; for the API its
+    /// error code (`missing_scope`, `rate_limited`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// A little more, where it helps: the scope that was missing, the limit that was hit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// How long the attempt took, for a delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u32>,
+    /// Which try at the event it was, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+}
+
+/// `GET /v1/apps/{id}/log?before=&errors=` (its developer): newest first, 50 a page.
+/// `next_before` is set when there's more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppLogResponse {
+    pub entries: Vec<AppLogEntryDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before: Option<i64>,
+}

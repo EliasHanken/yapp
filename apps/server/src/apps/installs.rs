@@ -10,7 +10,8 @@ use uuid::Uuid;
 use yapp_app_manifest::Manifest;
 use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::{
-    Approval, DeliveryDto, InstallAppRequest, InstallationDto, PendingUpgradeDto,
+    Approval, DeliveryDto, DeveloperInstallationDto, InstallAppRequest, InstallationDto,
+    PendingUpgradeDto,
 };
 use yapp_protocol::http::AuditAction;
 
@@ -546,4 +547,123 @@ impl InstallationRow {
             needs_newer_server: needs_newer_server(&self.manifest),
         })
     }
+}
+
+/// Where `developer`'s `app` is installed, oldest first: how it's doing in each, never
+/// who is there. A workspace's name only where the developer is a member. To anyone but
+/// its developer the app doesn't exist.
+pub async fn for_developer(
+    pool: &PgPool,
+    developer: UserId,
+    app: AppId,
+) -> Result<Vec<DeveloperInstallationDto>, AppError> {
+    crate::apps::registry::ensure_developer(pool, developer, app).await?;
+    let rows: Vec<DeveloperRow> = sqlx::query_as(
+        "SELECT i.id, i.workspace_id, \
+         CASE WHEN m.user_id IS NOT NULL THEN w.name END AS workspace_name, \
+         v.version, i.enabled, a.killed_at IS NOT NULL AS killed, \
+         a.paused_at IS NOT NULL AS paused, \
+         CASE WHEN l.id <> v.id THEN l.version END AS pending_version, \
+         i.created_at, i.last_delivery_at, i.last_delivery_error \
+         FROM app_installations i JOIN apps a ON a.id = i.app_id \
+         JOIN app_versions v ON v.id = i.version_id \
+         JOIN workspaces w ON w.id = i.workspace_id \
+         LEFT JOIN memberships m ON m.workspace_id = i.workspace_id AND m.user_id = $2 \
+         CROSS JOIN LATERAL (SELECT lv.id, lv.version FROM app_versions lv \
+             WHERE lv.app_id = i.app_id ORDER BY lv.ordinal DESC LIMIT 1) l \
+         WHERE i.app_id = $1 AND a.developer_id = $2 ORDER BY i.created_at, i.id",
+    )
+    .bind(app.as_uuid())
+    .bind(developer.as_uuid())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(DeveloperRow::into_dto).collect())
+}
+
+#[derive(FromRow)]
+struct DeveloperRow {
+    id: Uuid,
+    workspace_id: Uuid,
+    workspace_name: Option<String>,
+    version: String,
+    enabled: bool,
+    killed: bool,
+    paused: bool,
+    pending_version: Option<String>,
+    created_at: OffsetDateTime,
+    last_delivery_at: Option<OffsetDateTime>,
+    last_delivery_error: Option<String>,
+}
+
+impl DeveloperRow {
+    fn into_dto(self) -> DeveloperInstallationDto {
+        DeveloperInstallationDto {
+            id: InstallationId::from_uuid(self.id),
+            workspace_id: WorkspaceId::from_uuid(self.workspace_id),
+            workspace_name: self.workspace_name,
+            version: self.version,
+            enabled: self.enabled,
+            killed: self.killed,
+            paused: self.paused,
+            pending_version: self.pending_version,
+            installed_at: self.created_at,
+            last_delivery: self.last_delivery_at.map(|at| DeliveryDto {
+                at,
+                error: self.last_delivery_error,
+            }),
+        }
+    }
+}
+
+/// Queue an `app.ping` for `installation`, as `actor`: its app's developer, or one of
+/// its workspace's managers (a member is `Forbidden`; anyone else finds nothing).
+/// Refused while the installation is disabled, or its app paused or killed, and past
+/// [`crate::app::Config::test_events_per_caller`] for this app and caller. It goes the
+/// way every event goes ([`super::queue`]).
+pub async fn test_event(
+    state: &crate::app::AppState,
+    actor: UserId,
+    installation: InstallationId,
+) -> Result<(), AppError> {
+    let pool = &state.pool;
+    let row: Option<(Uuid, Uuid, Uuid, bool, bool, bool)> = sqlx::query_as(
+        "SELECT i.app_id, i.workspace_id, a.developer_id, i.enabled, \
+         a.killed_at IS NOT NULL, a.paused_at IS NOT NULL \
+         FROM app_installations i JOIN apps a ON a.id = i.app_id WHERE i.id = $1",
+    )
+    .bind(installation.as_uuid())
+    .fetch_optional(pool)
+    .await?;
+    let (app, workspace, developer, enabled, killed, paused) = row.ok_or(AppError::NotFound)?;
+    if developer != actor.as_uuid() {
+        let mut conn = pool.acquire().await?;
+        workspaces::ensure_manager_in(&mut conn, actor, WorkspaceId::from_uuid(workspace)).await?;
+    }
+    if killed {
+        return Err(AppError::AppKilled);
+    }
+    if paused {
+        return Err(AppError::AppPaused);
+    }
+    if !enabled {
+        return Err(AppError::AppDisabled);
+    }
+    let key = format!("test_event:{app}:{actor}");
+    state.test_event_limiter.check(&key).map_err(|r| {
+        let kind = yapp_protocol::http::RateLimitKind::Apps;
+        state
+            .rate_limit_hits
+            .record(actor, kind, OffsetDateTime::now_utc());
+        AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: Some(kind),
+        }
+    })?;
+    if !outbox::ping(pool, installation).await? {
+        // Switched off between the look and the queuing.
+        return Err(AppError::AppDisabled);
+    }
+    state.events_queued();
+    tracing::info!(%installation, "test event queued");
+    Ok(())
 }

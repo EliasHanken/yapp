@@ -128,6 +128,13 @@ pub const MCP: &str = "mcp.v1";
 /// the devices holding seats in that call, and only connections that name this. A server
 /// without it has no such route; an app reports only to a server that lists it.
 pub const VOICE_PING: &str = "voice.ping.v1";
+/// The Developer page's server side (docs/plans/2026-12-20-connect.md, slice 2): an
+/// app's delivery log (`GET /v1/apps/{id}/log`), where it's installed
+/// (`GET /v1/apps/{id}/installations`), test events
+/// (`POST /v1/installations/{id}/test-event`, the `app.ping` event) and webhook-secret
+/// rotation (`POST /v1/apps/{id}/webhook-secret`,
+/// `DELETE /v1/apps/{id}/webhook-secret/previous`). A server without it has none of these.
+pub const APPS_DEV: &str = "apps.dev.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -157,6 +164,7 @@ pub const FEATURES: &[&str] = &[
     DM_REQUESTS,
     MCP,
     VOICE_PING,
+    APPS_DEV,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

@@ -3,14 +3,18 @@
 //! ([`super::delivery`]) and the bot gateway ([`super::gateway`]) differ only in how they
 //! send.
 
+use std::time::Duration;
+
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{AppId, DeliveryId, InstallationId, WorkspaceId};
 use yapp_protocol::events::{EVENT_VERSION, Event, EventEnvelope};
 
+use crate::apps::app_log::{self, Attempted, Outcome, Problem};
 use crate::apps::delivery::{DeliveryConfig, retry_delay};
 use crate::apps::live::{app_live, installation_live};
+use crate::apps::secrets::{self, secret_columns};
 use crate::authz::readable_predicate;
 
 /// How an installation gets its events: by webhook when its app has an address,
@@ -35,13 +39,32 @@ pub struct Queued {
     attempts: i32,
     /// Its app's webhook address; `None` for the gateway.
     pub webhook_url: Option<String>,
-    pub webhook_secret: String,
+    /// Its app's webhook secrets, sealed ([`Self::secrets`]).
+    #[sqlx(flatten)]
+    sealed: secrets::Stored,
     /// Its app's developer is an instance admin: any webhook port
     /// ([`super::guard::check_port`]).
     pub developer_admin: bool,
 }
 
 impl Queued {
+    /// What signs it, newest first ([`secrets::Stored::open`]).
+    pub fn secrets(&self, key: &crate::two_factor::Key) -> anyhow::Result<Vec<String>> {
+        self.sealed.open(key, AppId::from_uuid(self.app_id))
+    }
+
+    /// It, for the log: this attempt (`took` so long), the one after those before.
+    pub fn attempted(&self, took: Option<Duration>) -> Attempted<'_> {
+        Attempted {
+            app: self.app_id,
+            installation: self.installation_id,
+            workspace: self.workspace_id,
+            event: &self.kind,
+            attempt: Some(self.attempts.saturating_add(1)),
+            took,
+        }
+    }
+
     pub fn envelope(&self) -> Result<EventEnvelope, String> {
         let event: Event =
             serde_json::from_value(serde_json::json!({ "type": self.kind, "data": self.data }))
@@ -63,8 +86,9 @@ impl Queued {
 /// bot may still read.
 const SENDABLE: &str = concat!(
     "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
-     e.attempts, a.webhook_url, a.webhook_secret, \
-     coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
+     e.attempts, a.webhook_url, ",
+    secret_columns!(),
+    ", coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
      AS developer_admin \
      FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
@@ -81,8 +105,9 @@ const SENDABLE: &str = concat!(
 /// webhook only, since the bot's token went with the installation.
 const SENDABLE_UNINSTALLED: &str = concat!(
     "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, \
-     e.type, e.data, e.occurred_at, e.attempts, a.webhook_url, a.webhook_secret, \
-     coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
+     e.type, e.data, e.occurred_at, e.attempts, a.webhook_url, ",
+    secret_columns!(),
+    ", coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
      AS developer_admin \
      FROM app_events e JOIN apps a ON a.id = e.app_id \
      WHERE e.id = $1 AND e.dead_at IS NULL AND a.webhook_url IS NOT NULL AND ",
@@ -96,8 +121,9 @@ const SENDABLE_UNINSTALLED: &str = concat!(
 /// and its bot still able to read the channel.
 const SENDABLE_INTERACTION: &str = concat!(
     "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
-     e.attempts, a.webhook_url, a.webhook_secret, \
-     coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
+     e.attempts, a.webhook_url, ",
+    secret_columns!(),
+    ", coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
      AS developer_admin \
      FROM app_events e JOIN app_interactions x ON x.id = e.id \
      JOIN app_installations i ON i.id = e.installation_id \
@@ -111,9 +137,26 @@ const SENDABLE_INTERACTION: &str = concat!(
     ")"
 );
 
+/// A test event (`app.ping`), if its installation may still act: enabled, its app
+/// neither killed nor paused. No subscription or scope: it says nothing happened.
+const SENDABLE_PING: &str = concat!(
+    "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
+     e.attempts, a.webhook_url, ",
+    secret_columns!(),
+    ", coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
+     AS developer_admin \
+     FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
+     JOIN apps a ON a.id = i.app_id WHERE e.id = $1 AND e.dead_at IS NULL AND ",
+    installation_live!()
+);
+
 /// The event type of interactions: not one a manifest subscribes to, since the
 /// `commands` and `widgets` scopes bring it.
 pub const INTERACTION: &str = "interaction";
+
+/// The event type of test events: not one a manifest subscribes to either; every
+/// installation may be sent one.
+pub const PING: &str = "app.ping";
 
 /// Which lane an event waits in, as SQL over `app_events e`: an interaction has its own
 /// (its id), so it never waits behind the channel's events; anything else its
@@ -158,6 +201,12 @@ pub async fn take(pool: &PgPool, id: Uuid, via: Via) -> anyhow::Result<Taken> {
                 .fetch_optional(pool)
                 .await?
         }
+        None if kind == PING => {
+            sqlx::query_as(SENDABLE_PING)
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+        }
         None => None,
         Some(yapp_app_manifest::EventType::AppUninstalled) if via == Via::Webhook => {
             sqlx::query_as(SENDABLE_UNINSTALLED)
@@ -182,17 +231,28 @@ pub async fn take(pool: &PgPool, id: Uuid, via: Via) -> anyhow::Result<Taken> {
 
 /// Event `id`, which its installation may no longer receive, goes unsent; unless it
 /// became a dead letter since [`take`] looked (the sender's expiry can run between its
-/// two queries): a dead letter is final, and kept for its time.
+/// two queries): a dead letter is final, and kept for its time. Its app's log says so.
 pub async fn drop_unsendable(pool: &PgPool, id: Uuid) -> anyhow::Result<Taken> {
-    let gone = sqlx::query("DELETE FROM app_events WHERE id = $1 AND dead_at IS NULL")
-        .bind(id)
-        .execute(pool)
-        .await?
-        .rows_affected();
-    if gone == 0 {
+    let gone: Option<(Uuid, Uuid, Uuid, String)> = sqlx::query_as(
+        "DELETE FROM app_events WHERE id = $1 AND dead_at IS NULL \
+         RETURNING app_id, installation_id, workspace_id, type",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((app, installation, workspace, kind)) = gone else {
         return Ok(Taken::Nothing);
-    }
+    };
     tracing::debug!(%id, "event dropped: no longer for this bot");
+    let dropped = Attempted {
+        app,
+        installation,
+        workspace,
+        event: &kind,
+        attempt: None,
+        took: None,
+    };
+    app_log::delivery(pool, &dropped, Outcome::Dropped, Some(Problem::NotAllowed)).await;
     Ok(Taken::Dropped)
 }
 
@@ -211,18 +271,20 @@ pub async fn expire_interactions(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Event `id` reached its bot: it goes, and its installation's last delivery is now. A
-/// dead letter stays one (it expired while the attempt was out): it's final.
-pub async fn delivered(pool: &PgPool, id: Uuid) -> anyhow::Result<()> {
+/// `event` reached its bot, `took` after it was sent: it goes, its installation's last
+/// delivery is now, and its app's log says so. A dead letter stays one (it expired
+/// while the attempt was out): it's final.
+pub async fn delivered(pool: &PgPool, event: &Queued, took: Duration) -> anyhow::Result<()> {
     sqlx::query(
         "WITH gone AS (DELETE FROM app_events WHERE id = $1 AND dead_at IS NULL \
          RETURNING installation_id) \
          UPDATE app_installations SET last_delivery_at = now(), last_delivery_error = NULL \
          WHERE id IN (SELECT installation_id FROM gone)",
     )
-    .bind(id)
+    .bind(event.id)
     .execute(pool)
     .await?;
+    app_log::delivery(pool, &event.attempted(Some(took)), Outcome::Delivered, None).await;
     Ok(())
 }
 
@@ -239,23 +301,34 @@ async fn record_failure(pool: &PgPool, installation: Uuid, why: &str) -> anyhow:
     Ok(())
 }
 
-/// An attempt at `event` failed (`why`, in a few words): try again after a backoff, or,
-/// a day after its first attempt, make it a dead letter without its data. One that
-/// expired while the attempt was out stays a dead letter: it's final. An interaction
-/// is never tried again, nor kept: it's useless after its few seconds.
+/// How an attempt failed: in a few words for the workspace's admins (`why`: `HTTP 500`,
+/// `refused: …`), as a coarse [`Problem`] for the developer's log, and after how long.
+pub struct Failed<'a> {
+    pub why: &'a str,
+    pub problem: Problem,
+    pub took: Option<Duration>,
+}
+
+/// An attempt at `event` failed: try again after a backoff, or, a day after its first
+/// attempt, make it a dead letter without its data. One that expired while the attempt
+/// was out stays a dead letter: it's final. An interaction is never tried again, nor
+/// kept: it's useless after its few seconds. Its app's log gets the attempt.
 pub async fn failed(
     pool: &PgPool,
     event: &Queued,
-    why: &str,
+    how: &Failed<'_>,
     config: &DeliveryConfig,
 ) -> anyhow::Result<()> {
+    let why = how.why;
     record_failure(pool, event.installation_id, why).await?;
+    let attempted = event.attempted(how.took);
     if event.kind == INTERACTION {
         tracing::debug!(id = %event.id, why, "interaction not delivered");
         sqlx::query("DELETE FROM app_events WHERE id = $1")
             .bind(event.id)
             .execute(pool)
             .await?;
+        app_log::delivery(pool, &attempted, Outcome::Failed, Some(how.problem)).await;
         return Ok(());
     }
     let failures = u32::try_from(event.attempts).unwrap_or(0).saturating_add(1);
@@ -276,9 +349,36 @@ pub async fn failed(
     .bind(config.dead_after.as_secs_f64())
     .fetch_optional(pool)
     .await?;
-    if dead == Some(true) {
-        tracing::warn!(id = %event.id, installation = %event.installation_id, why, "event dead-lettered");
-    }
+    let outcome = match dead {
+        // Already a dead letter, or gone: this attempt still happened.
+        None | Some(false) => Outcome::Failed,
+        Some(true) => {
+            tracing::warn!(id = %event.id, installation = %event.installation_id, why, "event dead-lettered");
+            Outcome::DeadLetter
+        }
+    };
+    app_log::delivery(pool, &attempted, outcome, Some(how.problem)).await;
+    Ok(())
+}
+
+/// Make every event not delivered `dead_after` its first attempt, or its queuing, a dead
+/// letter without its data, however it was to go (a webhook failing, or a gateway nobody
+/// connects to); each app's log says so.
+pub async fn expire(pool: &PgPool, dead_after: Duration) -> anyhow::Result<()> {
+    sqlx::query(
+        "WITH dead AS (UPDATE app_events SET dead_at = now(), data = '{}'::jsonb, \
+             last_error = coalesce(last_error, 'expired') \
+             WHERE dead_at IS NULL \
+             AND coalesce(first_attempt_at, occurred_at) <= now() - make_interval(secs => $1) \
+             RETURNING app_id, installation_id, workspace_id, type) \
+         INSERT INTO app_log (app_id, installation_id, workspace_id, kind, what, outcome, error) \
+         SELECT app_id, installation_id, workspace_id, 'delivery', type, 'dead_letter', $2 \
+         FROM dead",
+    )
+    .bind(dead_after.as_secs_f64())
+    .bind(Problem::Expired.word())
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

@@ -475,13 +475,14 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_PING),
+        Some(&yapp_protocol::version::APPS_DEV),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
     assert_eq!(yapp_protocol::version::DM_REQUESTS, "dm_requests.v1");
     assert_eq!(yapp_protocol::version::MCP, "mcp.v1");
     assert_eq!(yapp_protocol::version::VOICE_PING, "voice.ping.v1");
+    assert_eq!(yapp_protocol::version::APPS_DEV, "apps.dev.v1");
 }
 
 #[test]
