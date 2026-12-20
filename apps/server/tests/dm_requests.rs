@@ -656,3 +656,59 @@ async fn your_choice_is_yours_and_must_be_one_the_server_knows(pool: PgPool) {
     }
     assert_eq!(c.dm_from(&alice).await, DmFrom::Existing);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_group_request_shows_you_to_its_strangers_only_once_you_accept(pool: PgPool) {
+    // Bob shares a workspace with each of alice and carol; they share nothing.
+    let c = Ctx::new(pool).await;
+    add_member(&c.pool, c.s.ws_b, c.s.bob, "member").await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    c.set_dm_from(&alice, "requests").await;
+    let group = c.dm(&bob, &[c.s.alice, c.s.carol]).await;
+    c.said(&bob, group, "meet carol").await;
+
+    assert_eq!(
+        c.get(&carol, &format!("/v1/users/{}/profile", c.s.alice))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "a stranger doesn't see alice while she decides"
+    );
+    assert_eq!(
+        c.get(&alice, &format!("/v1/users/{}/profile", c.s.carol))
+            .await
+            .status(),
+        StatusCode::OK,
+        "alice sees who is in it, to decide"
+    );
+    assert_eq!(
+        c.answer(&alice, group, "accept").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        c.get(&carol, &format!("/v1/users/{}/profile", c.s.alice))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_message_sent_again_tells_whoever_it_waits_on_again(pool: PgPool) {
+    // A replay is published again in case the first attempt never was (chat::send), so
+    // the request list must hear of it again too.
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    c.set_dm_from(&alice, "requests").await;
+    let mut device = c.gateway_with(&alice, DEVICE).await;
+    let dm = c.dm(&bob, &[c.s.alice]).await;
+    let body = json!({ "client_message_id": ClientMessageId::new(), "body": "hi" });
+    c.post(&bob, dm, body.clone()).await;
+    requests_changed(&mut device).await;
+    c.post(&bob, dm, body).await;
+    requests_changed(&mut device).await;
+}

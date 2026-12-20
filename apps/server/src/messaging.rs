@@ -512,11 +512,16 @@ async fn post_within(
         let thread = thread_of(&mut *tx, &message)
             .await
             .map_err(PostError::App)?;
+        // Published again, so whoever it waits on hears of it again (as `follows` don't:
+        // a thread's state is only ever news once).
+        let waiting_on = crate::dm_requests::waiting_on(&mut *tx, channel)
+            .await
+            .map_err(|e| PostError::App(e.into()))?;
         return Ok(PostOutcome::Replayed(Posted {
             message,
             thread,
             follows: Vec::new(),
-            waiting_on: Vec::new(),
+            waiting_on,
         }));
     }
     // Sent again after it was held: held still, not held twice (beta slice 5b).
