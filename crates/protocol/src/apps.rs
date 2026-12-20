@@ -36,9 +36,8 @@ pub struct AppDto {
     /// and by instance admins (Connect slice 1).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
-    /// Who made it, for the admin deciding whether to install it. Only where the app is
-    /// looked at to install it (`GET /v1/apps/{id}` and by manifest id), not in its
-    /// developer's own lists.
+    /// Who made it, for the admin deciding whether to install it. Every route returning
+    /// an app names it; `None` only from a server older than Connect slice 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub developer: Option<UserDto>,
 }

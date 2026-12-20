@@ -772,3 +772,48 @@ async fn registrations_at_once_never_pass_the_app_limit(pool: PgPool) {
         .unwrap();
     assert_eq!(count, 5);
 }
+
+/// Every route returning an app returns the same shape, the maker included: what
+/// registering answers is what the lookup finds.
+#[sqlx::test(migrations = "./migrations")]
+async fn every_route_returns_an_app_the_same_way(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    let registered = c.made(&bob, &app("bob.poll", "1.0.0")).await.app;
+    assert_eq!(
+        registered.developer.as_ref().map(|d| d.id),
+        Some(c.s.bob),
+        "registering names the maker"
+    );
+    let got: AppDto = c.app_as(&bob, registered.id).await.json().await.unwrap();
+    let found: AppDto = c
+        .get(&bob, "/v1/apps/lookup/bob.poll")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let mine: Value = c.get(&bob, "/v1/apps").await.json().await.unwrap();
+    let mine: Vec<AppDto> = serde_json::from_value(mine["apps"].clone()).unwrap();
+    assert_eq!(got, registered);
+    assert_eq!(found, registered);
+    assert_eq!(mine, std::slice::from_ref(&registered));
+
+    let r = c
+        .patch_app(&bob, registered.id, json!({ "shared": true }))
+        .await;
+    let patched: AppDto = r.json().await.unwrap();
+    assert_eq!(
+        patched,
+        AppDto {
+            shared: true,
+            ..registered.clone()
+        }
+    );
+    let r = c
+        .upload(&bob, registered.id, &app("bob.poll", "1.1.0"))
+        .await;
+    let uploaded: AppDto = r.json().await.unwrap();
+    let got: AppDto = c.app_as(&bob, registered.id).await.json().await.unwrap();
+    assert_eq!(uploaded, got);
+    assert_eq!(uploaded.developer, registered.developer);
+}

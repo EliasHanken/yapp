@@ -144,17 +144,10 @@ pub async fn register(
     }
     insert_version(&mut tx, id, 1, &manifest).await?;
     developers::record(&mut tx, developer.id, Action::Register, Some(id)).await?;
+    let app = own(&mut tx, developer.id, id).await?;
     tx.commit().await?;
     // Instance-level, so the server log rather than a workspace's audit log (ADR-0016).
     tracing::info!(app = %id, manifest_id = %manifest.id(), developer = %developer.id, "app registered");
-    let app = AppDto {
-        id,
-        manifest: manifest_value(&manifest.to_canonical_json())?,
-        killed: false,
-        paused: false,
-        shared: false,
-        developer: None,
-    };
     Ok((app, secret))
 }
 
@@ -246,15 +239,15 @@ pub async fn upload(
     // The developer first, then the app: the order registering and pausing take them in.
     let developer = Developer::lock(&mut tx, developer).await?;
     // Exclusive: installs and approvals hold it shared, so they see one latest version.
-    let row: Option<(String, bool, bool, bool)> = sqlx::query_as(
-        "SELECT manifest_id, killed_at IS NOT NULL, paused_at IS NOT NULL, shared FROM apps \
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT manifest_id, killed_at IS NOT NULL FROM apps \
          WHERE id = $1 AND developer_id = $2 FOR UPDATE",
     )
     .bind(app.as_uuid())
     .bind(developer.id.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let (manifest_id, killed, paused, shared) = row.ok_or(AppError::NotFound)?;
+    let (manifest_id, killed) = row.ok_or(AppError::NotFound)?;
     // So lifting a kill never brings back a version nobody reviewed.
     if killed {
         return Err(AppError::AppKilled);
@@ -294,16 +287,10 @@ pub async fn upload(
     let version = insert_version(&mut tx, app, ordinal + 1, &manifest).await?;
     installs::offer_version(&mut tx, app, version, &manifest).await?;
     developers::record(&mut tx, developer.id, Action::Upload, Some(app)).await?;
+    let dto = own(&mut tx, developer.id, app).await?;
     tx.commit().await?;
     tracing::info!(app = %app, version = %manifest.version(), "app version uploaded");
-    Ok(AppDto {
-        id: app,
-        manifest: manifest_value(&manifest.to_canonical_json())?,
-        killed,
-        paused,
-        shared,
-        developer: None,
-    })
+    Ok(dto)
 }
 
 /// Who may see app `a`'s manifest, and install it (`$2` is the viewer): its developer
@@ -323,6 +310,8 @@ macro_rules! may_see {
 pub(crate) use may_see;
 
 /// What an app's row says about it, for [`AppDto`]; `a` is the app, `d` its developer.
+/// Every route returning an app reads it through these and [`AppRow::into_dto`], so all
+/// return the same shape.
 macro_rules! app_columns {
     () => {
         concat!(
@@ -347,7 +336,7 @@ pub async fn get(pool: &PgPool, app: AppId, viewer: UserId) -> Result<AppDto, Ap
     .bind(viewer.as_uuid())
     .fetch_optional(pool)
     .await?;
-    row.ok_or(AppError::NotFound)?.into_dto(true)
+    row.ok_or(AppError::NotFound)?.into_dto()
 }
 
 /// The app registered under the manifest id `manifest_id` (`com.example.poll`), as
@@ -367,7 +356,7 @@ pub async fn by_manifest_id(
     .bind(viewer.as_uuid())
     .fetch_optional(pool)
     .await?;
-    row.ok_or(AppError::NotFound)?.into_dto(true)
+    row.ok_or(AppError::NotFound)?.into_dto()
 }
 
 /// The apps `developer` registered, oldest first.
@@ -380,10 +369,11 @@ pub async fn mine(pool: &PgPool, developer: UserId) -> Result<Vec<AppDto>, AppEr
     .bind(developer.as_uuid())
     .fetch_all(pool)
     .await?;
-    rows.into_iter().map(|row| row.into_dto(false)).collect()
+    rows.into_iter().map(|row| row.into_dto()).collect()
 }
 
-/// `developer`'s `app`, as they see it.
+/// `developer`'s `app`, as they see it: what registering, uploading and `PATCH` return,
+/// read back in their transaction.
 async fn own(db: &mut PgConnection, developer: UserId, app: AppId) -> Result<AppDto, AppError> {
     let row: AppRow = sqlx::query_as(concat!(
         "SELECT ",
@@ -395,7 +385,7 @@ async fn own(db: &mut PgConnection, developer: UserId, app: AppId) -> Result<App
     .fetch_optional(db)
     .await?
     .ok_or(AppError::NotFound)?;
-    row.into_dto(false)
+    row.into_dto()
 }
 
 #[derive(sqlx::FromRow)]
@@ -412,23 +402,21 @@ struct AppRow {
 }
 
 impl AppRow {
-    /// With `maker`, who made it: for someone deciding whether to install it.
-    fn into_dto(self, maker: bool) -> Result<AppDto, AppError> {
+    /// The app as every route returns it, with who made it.
+    fn into_dto(self) -> Result<AppDto, AppError> {
         Ok(AppDto {
             id: AppId::from_uuid(self.id),
             manifest: manifest_value(&self.manifest)?,
             killed: self.killed,
             paused: self.paused,
             shared: self.shared,
-            developer: maker.then(|| {
-                crate::profiles::user_dto(
-                    self.developer_id,
-                    self.developer_username,
-                    self.developer_display_name,
-                    self.developer_avatar,
-                    false,
-                )
-            }),
+            developer: Some(crate::profiles::user_dto(
+                self.developer_id,
+                self.developer_username,
+                self.developer_display_name,
+                self.developer_avatar,
+                false,
+            )),
         })
     }
 }

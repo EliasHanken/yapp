@@ -153,14 +153,7 @@ async fn only_those_who_may_install_find_an_app_by_its_manifest_id(pool: PgPool)
         Some(c.s.carol),
         "who made it, for the review"
     );
-    assert_eq!(
-        AppDto {
-            developer: None,
-            ..found
-        },
-        registered,
-        "its latest manifest, never its secret"
-    );
+    assert_eq!(found, registered, "its latest manifest, never its secret");
 
     let r = c.get(&alice, "/v1/apps/lookup/com.example.nothing").await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
