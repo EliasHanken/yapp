@@ -41,6 +41,7 @@ mod crash_offer;
 mod crash_sheet;
 mod custom_emoji;
 mod details;
+mod dm_requests;
 mod draft_gif;
 mod drafts;
 mod dropdown;
