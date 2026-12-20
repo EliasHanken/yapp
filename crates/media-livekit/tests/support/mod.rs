@@ -5,6 +5,7 @@
 #![allow(dead_code)] // Each test binary uses part of it.
 
 pub mod netem;
+pub mod onset;
 pub mod tone;
 
 use std::collections::HashMap;
@@ -19,7 +20,7 @@ use yapp_client_core::call::{CallState, NoiseSuppression};
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelKind, ChannelMedium, UserId};
 use yapp_media_livekit::capture::ScreenSource;
-use yapp_media_livekit::{Headless, LiveKitEngine, SAMPLE_RATE, Say};
+use yapp_media_livekit::{Headless, LiveKitEngine, Pace, SAMPLE_RATE, Say};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
@@ -339,6 +340,7 @@ impl Stack {
         let mut engine = LiveKitEngine::headless(Headless {
             say,
             hear: Some(ear.hear()),
+            pace: Pace::Queued,
         });
         if let Some(screens) = screens {
             engine = engine.with_screens(screens);

@@ -3,6 +3,7 @@
 
 use std::f64::consts::TAU;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use livekit::prelude::RemoteAudioTrack;
@@ -10,6 +11,7 @@ use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
 use tokio::task::JoinHandle;
+use tokio::time::interval;
 
 use crate::noise::CaptureNoise;
 
@@ -26,6 +28,30 @@ pub type Hear = Arc<dyn Fn(&str, &[i16]) + Send + Sync>;
 pub struct Headless {
     pub say: Say,
     pub hear: Option<Hear>,
+    pub pace: Pace,
+}
+
+/// How a headless call hands what it says to libwebrtc.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Pace {
+    /// Up to 100 ms queued ahead, as fast as libwebrtc takes it: steady for bots and
+    /// tests on a busy machine, but the queue is that much more delay.
+    #[default]
+    Queued,
+    /// One frame each 10 ms, straight in with no queue, as a microphone hands them
+    /// over: for measuring delay (tests/mouth_to_ear.rs). A late tick sends its frames
+    /// back to back, as a microphone's buffer would.
+    Live,
+}
+
+impl Pace {
+    /// How much the call's audio source queues, in ms.
+    pub(crate) fn queue_ms(self) -> u32 {
+        match self {
+            Pace::Queued => 100,
+            Pace::Live => 0,
+        }
+    }
 }
 
 impl Headless {
@@ -42,18 +68,24 @@ impl Headless {
     }
 }
 
-/// Sends `say`'s frames into `source` at real time (`capture_frame` waits while its
-/// queue is full), through `noise` as a microphone's would go, until the source goes
-/// away.
+/// Sends `say`'s frames into `source` at real time, through `noise` as a microphone's
+/// would go, until the source goes away. [`Pace::Queued`]: `capture_frame` waits while
+/// the source's queue is full. [`Pace::Live`]: a frame each 10 ms, into a source
+/// without a queue.
 pub(crate) fn speak(
     source: NativeAudioSource,
     say: Say,
+    pace: Pace,
     mut noise: CaptureNoise,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut samples = vec![0i16; SAMPLES_PER_FRAME];
         let mut scaled = vec![0f32; SAMPLES_PER_FRAME];
+        let mut tick = (pace == Pace::Live).then(|| interval(Duration::from_millis(10)));
         for n in 0u64.. {
+            if let Some(tick) = tick.as_mut() {
+                tick.tick().await;
+            }
             say(n, &mut samples);
             for (f, s) in scaled.iter_mut().zip(&samples) {
                 *f = f32::from(*s);
