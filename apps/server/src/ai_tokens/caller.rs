@@ -75,14 +75,6 @@ impl FromRequestParts<AppState> for AiTokenCaller {
         if parts.headers.contains_key(header::ORIGIN) {
             return Err(AppError::Forbidden);
         }
-        let client = Client::from_request_parts(parts, state).await?;
-        let key = format!("ai-token:{}", client.limit_key());
-        let limited = |r: RetryAfter| AppError::RateLimited {
-            retry_after_s: r.0,
-            limit: None,
-        };
-        // Only failures count, so a busy tool's good token never fills the window.
-        state.ai_token_failures.full(&key).map_err(limited)?;
         let token = parts
             .headers
             .get(header::AUTHORIZATION)
@@ -100,14 +92,29 @@ impl FromRequestParts<AppState> for AiTokenCaller {
         };
         let Some((id, workspace, scopes, private_channels, uid, username, name, avatar)) = found
         else {
-            // Recorded even when full by now: the next one waits either way.
-            let _ = state.ai_token_failures.check(&key);
+            // Only failed lookups are limited, and counted, per address: a token that
+            // works always passes, so others' mistakes behind a shared address (a NAT, a
+            // tailnet) never lock it out. With 256-bit tokens guessing is hopeless; this
+            // keeps the noise down.
+            let client = Client::from_request_parts(parts, state).await?;
+            let key = format!("ai-token:{}", client.limit_key());
+            state
+                .ai_token_failures
+                .check(&key)
+                .map_err(|r: RetryAfter| AppError::RateLimited {
+                    retry_after_s: r.0,
+                    limit: None,
+                })?;
             return Err(AppError::Unauthorized);
         };
-        sqlx::query("UPDATE access_tokens SET last_used_at = now() WHERE id = $1")
-            .bind(id)
-            .execute(&state.pool)
-            .await?;
+        // Last use to the minute: one write a minute per token, not one per call.
+        sqlx::query(
+            "UPDATE access_tokens SET last_used_at = now() WHERE id = $1 \
+             AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')",
+        )
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
         Ok(AiTokenCaller {
             token: AccessTokenId::from_uuid(id),
             user: user_dto(uid, username, name, avatar, false),

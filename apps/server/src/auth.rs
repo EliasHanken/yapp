@@ -618,23 +618,6 @@ impl LoginLimiter {
         Ok(now)
     }
 
-    /// Whether `key`'s window is full, without counting anything: for limits that count
-    /// only failures ([`Self::check`] once one is known to have failed).
-    pub fn full(&self, key: &str) -> Result<(), RetryAfter> {
-        let now = Instant::now();
-        let mut keys = self.lock();
-        let Some(w) = keys.get_mut(key) else {
-            return Ok(());
-        };
-        w.trim(now, self.window);
-        if w.hits.len() >= self.max {
-            let oldest = w.hits.front().copied().unwrap_or(now);
-            let wait = self.window.saturating_sub(now.duration_since(oldest));
-            return Err(RetryAfter(wait.as_secs().max(1)));
-        }
-        Ok(())
-    }
-
     /// How many attempts `key` has in the window.
     pub fn counted(&self, key: &str) -> usize {
         let now = Instant::now();
@@ -691,18 +674,6 @@ mod limiter_tests {
         );
         limiter.forgive("k", second);
         assert_eq!(limiter.counted("k"), 0);
-    }
-
-    #[test]
-    fn asking_whether_a_window_is_full_counts_nothing() {
-        let limiter = LoginLimiter::new(2, MINUTE);
-        assert!(limiter.full("k").is_ok());
-        limiter.check("k").unwrap();
-        assert!(limiter.full("k").is_ok());
-        assert_eq!(limiter.counted("k"), 1);
-        limiter.check("k").unwrap();
-        assert!(limiter.full("k").is_err());
-        assert!(limiter.full("other").is_ok());
     }
 
     #[test]

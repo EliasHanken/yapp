@@ -779,11 +779,123 @@ async fn failed_lookups_are_limited_per_address(pool: PgPool) {
         .unwrap();
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(r.headers().contains_key("retry-after"));
+    // A shared address (a NAT, a tailnet) full of someone else's mistakes doesn't lock
+    // out a token that works: only lookups that fail are held to the limit.
+    assert!(c.works(&made.secret).await, "a valid token still works");
     assert_eq!(
-        c.use_token(&made.secret).await.0,
-        StatusCode::TOO_MANY_REQUESTS,
-        "this address waits, whatever it brings"
+        c.use_token("yapp_mcp_made-up").await.0,
+        StatusCode::TOO_MANY_REQUESTS
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn last_use_is_written_at_most_once_a_minute(pool: PgPool) {
+    let c = Ai::new(pool).await;
+    let (_bob, made) = c.token_for("bob").await;
+    let last_used = || async {
+        sqlx::query_scalar::<_, Option<time::OffsetDateTime>>(
+            "SELECT last_used_at FROM access_tokens WHERE id = $1",
+        )
+        .bind(made.token.id.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap()
+    };
+    assert!(c.works(&made.secret).await);
+    let first = last_used().await.expect("written on first use");
+    assert!(c.works(&made.secret).await);
+    assert_eq!(last_used().await, Some(first), "not again within a minute");
+    sqlx::query(
+        "UPDATE access_tokens SET last_used_at = now() - interval '2 minutes' WHERE id = $1",
+    )
+    .bind(made.token.id.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    assert!(c.works(&made.secret).await);
+    assert!(
+        last_used().await.unwrap() > first,
+        "written again after a minute"
+    );
+}
+
+// ---- Races: making a token while something that ends it happens ------------------------
+
+/// How many of `user`'s tokens are live.
+async fn live_tokens(c: &Ctx, user: UserId) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM access_tokens \
+         WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()",
+    )
+    .bind(user.as_uuid())
+    .fetch_one(&c.pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_token_made_during_a_password_change_doesnt_survive_it(pool: PgPool) {
+    let c = Ai::new(pool).await;
+    let alice = c.login("alice").await;
+    c.switch_on(&alice, c.s.ws_a).await;
+    let bob = c.login("bob").await;
+    // Each round tries two passwords under the password-change limit: four fit.
+    let passwords = [
+        PW,
+        "second long password",
+        "third long password",
+        "fourth long pw!",
+        "fifth long pw!!",
+    ];
+    for round in passwords.windows(2) {
+        let (old, new) = (round[0], round[1]);
+        let mint = json!({ "workspace_id": c.s.ws_a, "name": "Race", "password": old });
+        let change = json!({ "current_password": old, "new_password": new });
+        let (minted, changed) = tokio::join!(
+            c.mint(&bob, mint),
+            c.post_json(&bob, "/v1/account/password", &change),
+        );
+        assert_eq!(changed.status(), StatusCode::NO_CONTENT);
+        // Either the change went first and the old password no longer mints, or the
+        // token went first and the change revoked it.
+        assert!(
+            matches!(minted.status(), StatusCode::CREATED | StatusCode::FORBIDDEN),
+            "{}",
+            minted.status()
+        );
+        assert_eq!(
+            live_tokens(&c, c.s.bob).await,
+            0,
+            "no token outlives the change"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_token_made_while_leaving_doesnt_survive_it(pool: PgPool) {
+    let c = Ai::new(pool).await;
+    let alice = c.login("alice").await;
+    c.switch_on(&alice, c.s.ws_a).await;
+    let bob = c.login("bob").await;
+    for _ in 0..5 {
+        let mint = json!({ "workspace_id": c.s.ws_a, "name": "Race", "password": PW });
+        let leave = format!("/v1/workspaces/{}/members/{}", c.s.ws_a, c.s.bob);
+        let (minted, left) = tokio::join!(c.mint(&bob, mint), c.delete(&bob, &leave));
+        assert_eq!(left.status(), StatusCode::NO_CONTENT);
+        // Either leaving went first and the workspace is no longer his, or the token
+        // went first and leaving revoked it.
+        assert!(
+            matches!(minted.status(), StatusCode::CREATED | StatusCode::NOT_FOUND),
+            "{}",
+            minted.status()
+        );
+        assert_eq!(
+            live_tokens(&c, c.s.bob).await,
+            0,
+            "no token outlives leaving"
+        );
+        rejoin(&c, c.s.ws_a, c.s.bob).await;
+    }
 }
 
 // ---- Every way a token ends ----------------------------------------------------------
