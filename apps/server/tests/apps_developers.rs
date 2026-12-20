@@ -817,3 +817,23 @@ async fn every_route_returns_an_app_the_same_way(pool: PgPool) {
     assert_eq!(uploaded, got);
     assert_eq!(uploaded.developer, registered.developer);
 }
+
+/// Greek and Cyrillic lookalikes of a reserved word are refused, named by the fold or
+/// not; an ordinary Cyrillic name is fine.
+#[sqlx::test(migrations = "./migrations")]
+async fn greek_and_cyrillic_lookalikes_of_a_reserved_word_are_refused(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    let named = |name: &str| {
+        app("bob.poll", "1.0.0").replace("name = \"Poll\"", &format!("name = \"{name}\""))
+    };
+    // U+04AF for y; U+03F2 and U+04CF for c and l; U+04D3, which the fold doesn't name.
+    for name in ["үapp Helper", "Offiϲiaӏ Poll", "үӓрр"] {
+        refused_manifest(
+            c.register_as_is(&bob, &named(name)).await,
+            "can't hold the word",
+        )
+        .await;
+    }
+    c.made(&bob, &named("Кубик")).await;
+}

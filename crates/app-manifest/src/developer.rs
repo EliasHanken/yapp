@@ -55,19 +55,34 @@ pub fn after_prefix<'a>(id: &'a str, prefix: &str) -> Option<&'a str> {
         .filter(|rest| !rest.is_empty())
 }
 
-/// The first of [`RESERVED_WORDS`] that `text` holds, compared by [`skeleton`].
+/// The first of [`RESERVED_WORDS`] that `text` holds, compared by [`skeleton`]. A
+/// letter the fold doesn't name ([`UNNAMED`]) may be any letter, so a lookalike it
+/// doesn't know can't hide a word; but a match may stand on such letters for at most
+/// half of the word's, so ordinary Greek and Cyrillic words (`Шлюз`, all unnamed)
+/// don't read as every word.
 pub fn reserved_word_in(text: &str) -> Option<&'static str> {
-    let folded = skeleton(text);
-    RESERVED_WORDS
-        .into_iter()
-        .find(|word| folded.contains(&skeleton(word)))
+    let folded: Vec<char> = skeleton(text).chars().collect();
+    RESERVED_WORDS.into_iter().find(|word| {
+        let word: Vec<char> = skeleton(word).chars().collect();
+        folded.windows(word.len()).any(|window| {
+            let unnamed = window.iter().filter(|&&c| c == UNNAMED).count();
+            unnamed * 2 <= word.len()
+                && window
+                    .iter()
+                    .zip(&word)
+                    .all(|(&c, &w)| c == w || c == UNNAMED)
+        })
+    })
 }
 
+/// In a [`skeleton`], a letter the fold doesn't name: it may stand for any letter.
+pub const UNNAMED: char = '?';
+
 /// A letter in `text` that [`skeleton`] can't judge: one that it neither folds to Latin
-/// nor knows as plain Greek or Cyrillic (U+0370 to U+04FF). Such a letter would vanish
-/// from the skeleton, so a lookalike from another script (Armenian `օ` for `o`) could
-/// hide a reserved word; a name holding one is refused for developers who aren't
-/// instance admins, until the fold knows more scripts. Digits, spaces, punctuation,
+/// nor knows as plain Greek or Cyrillic (U+0370 to U+04FF). Greek and Cyrillic letters
+/// it doesn't name match any letter ([`reserved_word_in`]); a lookalike from another
+/// script (Armenian `օ` for `o`) could be any of many, so a name holding one is refused
+/// for developers who aren't instance admins, until the fold knows more scripts. Digits, spaces, punctuation,
 /// symbols and emoji aren't letters, and are dropped as before.
 pub fn unsupported_letter(text: &str) -> Option<char> {
     text.chars().find(|&c| {
@@ -81,12 +96,13 @@ pub fn unsupported_letter(text: &str) -> Option<char> {
 /// dropped, Cyrillic and Greek letters that look Latin made Latin, digits and symbols
 /// that stand in for letters made those letters (`0` is `o`; `1`, `l`, `i` and `|` are
 /// one letter), `rn` read as `m`, and everything but letters and digits left out (so
-/// `y.a.p.p` is `yapp`).
+/// `y.a.p.p` is `yapp`). Any other letter becomes [`UNNAMED`], never dropped: it may be
+/// a lookalike the fold doesn't know.
 pub fn skeleton(text: &str) -> String {
     let letters: String = text
         .chars()
         .flat_map(char::to_lowercase)
-        .filter_map(fold_char)
+        .filter_map(|c| fold_char(c).or_else(|| c.is_alphabetic().then_some(UNNAMED)))
         .collect();
     letters.replace("rn", "m").replace("vv", "w")
 }
@@ -123,7 +139,7 @@ fn fold_char(c: char) -> Option<char> {
         'ԁ' => 'd',
         'е' | 'ё' => 'e',
         'н' | 'һ' => 'h',
-        'і' | 'ї' => 'i',
+        'і' | 'ї' | 'ӏ' => 'i',
         'ј' => 'j',
         'к' => 'k',
         'м' => 'm',
@@ -132,7 +148,8 @@ fn fold_char(c: char) -> Option<char> {
         'ԛ' => 'q',
         'ѕ' => 's',
         'т' => 't',
-        'у' => 'y',
+        'у' | 'ү' => 'y',
+        'ѵ' => 'v',
         'ԝ' => 'w',
         'х' => 'x',
         // Greek.
@@ -142,6 +159,8 @@ fn fold_char(c: char) -> Option<char> {
         'η' => 'n',
         'ι' => 'i',
         'κ' => 'k',
+        'ϲ' => 'c',
+        'ϳ' => 'j',
         'ν' => 'v',
         'ο' => 'o',
         'ρ' => 'p',
@@ -194,16 +213,13 @@ mod tests {
         assert_eq!(after_prefix("com.alice.dice", "alice"), None);
     }
 
-    /// The fold can't know every script's lookalikes, and a letter it doesn't know would
-    /// vanish from the skeleton: so a name with one is refused outright (fail closed).
+    /// The fold can't know every script's lookalikes: a name with a letter from a script
+    /// it doesn't cover is refused outright (fail closed).
     #[test]
     fn letters_the_fold_doesnt_know_are_named() {
-        // Armenian `օ` (U+0585) looks like `o`: unknown, it would hide `official`.
-        assert_eq!(
-            reserved_word_in("\u{585}fficial"),
-            None,
-            "the gap this closes"
-        );
+        // Armenian `օ` (U+0585) looks like `o`. Unnamed, it may be any letter, so it
+        // can't hide `official`; and its script is refused anyway.
+        assert_eq!(reserved_word_in("\u{585}fficial"), Some("official"));
         assert_eq!(unsupported_letter("\u{585}fficial"), Some('\u{585}'));
         for text in ["日本語", "サイコロ", "𝐘𝐀𝐏𝐏", "ł", "Ꭺdmin"] {
             assert!(unsupported_letter(text).is_some(), "{text}");
@@ -244,7 +260,38 @@ mod tests {
             assert!(reserved_word_in(text).is_some(), "{text}");
         }
         assert_eq!(reserved_word_in("adm1n"), Some("admin"));
-        for text in ["dice", "Poll", "alice.poll", "happy", "weather-bot", "Mod"] {
+        // Greek and Cyrillic lookalikes: named in the fold...
+        assert_eq!(reserved_word_in("үapp"), Some("yapp"), "U+04AF for y");
+        assert_eq!(
+            reserved_word_in("offiϲiaӏ"),
+            Some("official"),
+            "U+03F2, U+04CF"
+        );
+        assert_eq!(
+            skeleton("ϳѵ"),
+            "jv",
+            "U+03F3, U+0475: no reserved word has j or v"
+        );
+        // ...or not: a letter the fold doesn't name may be any letter, so it can't hide
+        // one; a match stands on such letters for at most half its own.
+        assert_eq!(reserved_word_in("үӓрр"), Some("yapp"), "U+04D3 unnamed");
+        assert_eq!(reserved_word_in("staфf"), Some("staff"));
+        assert_eq!(reserved_word_in("ӓdmіn"), Some("admin"));
+
+        for text in [
+            "dice",
+            "Poll",
+            "alice.poll",
+            "happy",
+            "weather-bot",
+            "Mod",
+            "Шлюз",
+            "Жук",
+            "Привет",
+            "Москва",
+            "Ζεύς",
+            "Кубик",
+        ] {
             assert_eq!(reserved_word_in(text), None, "{text}");
         }
     }
