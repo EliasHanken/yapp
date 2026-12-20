@@ -1160,57 +1160,77 @@ impl SettingsPanel {
             .bg(c.sidebar)
             .border_r_1()
             .border_color(c.line)
-            .p(Theme::space(3))
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .children(groups.into_iter().enumerate().map(|(g, group)| {
+            // The tabs scroll when they outgrow the panel; who you are and Sign out stay
+            // at the foot, in view.
+            .child(
                 div()
+                    .id("settings-tabs")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(Theme::space(3))
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .when(g > 0, |d| {
-                        d.mt(Theme::space(2))
-                            .pt(Theme::space(3))
-                            .border_t_1()
-                            .border_color(c.line)
-                    })
-                    .child(
-                        section_label(group.title, &t)
-                            .px(Theme::space(2))
-                            .pb(px(4.0)),
-                    )
-                    .children(group.tabs.into_iter().map(|tab| self.render_tab(tab, cx)))
-            }))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .px(Theme::space(2))
-                    .pb(Theme::space(2))
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .truncate()
-                    .child(format!("@{}", self.client.user().username)),
+                    .children(groups.into_iter().enumerate().map(|(g, group)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .when(g > 0, |d| {
+                                d.mt(Theme::space(2))
+                                    .pt(Theme::space(3))
+                                    .border_t_1()
+                                    .border_color(c.line)
+                            })
+                            .child(
+                                section_label(group.title, &t)
+                                    .px(Theme::space(2))
+                                    .pb(px(4.0)),
+                            )
+                            .children(group.tabs.into_iter().map(|tab| self.render_tab(tab, cx)))
+                    })),
             )
             .child(
                 div()
-                    .id("settings-sign-out")
-                    .role(Role::Button)
-                    .focusable()
-                    .tab_stop(true)
-                    .px(Theme::space(2))
-                    .py(px(5.0))
-                    .rounded(px(t.radius.sm))
+                    .flex_none()
+                    .p(Theme::space(3))
+                    .border_t_1()
+                    .border_color(c.line)
                     .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .text_color(c.danger)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .focus_visible(|s| s.bg(c.hover))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SignOut)))
-                    .child(icon(Icon::SignOut, 15.0, c.danger))
-                    .child("Sign out"),
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .px(Theme::space(2))
+                            .pb(Theme::space(1))
+                            .text_size(px(t.size.caption))
+                            .text_color(c.muted)
+                            .truncate()
+                            .child(format!("@{}", self.client.user().username)),
+                    )
+                    .child(
+                        div()
+                            .id("settings-sign-out")
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .px(Theme::space(2))
+                            .py(px(5.0))
+                            .rounded(px(t.radius.sm))
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(2))
+                            .text_color(c.danger)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c.hover))
+                            .focus_visible(|s| s.bg(c.hover))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SignOut)))
+                            .child(icon(Icon::SignOut, 15.0, c.danger))
+                            .child("Sign out"),
+                    ),
             )
     }
 }
