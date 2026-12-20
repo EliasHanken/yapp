@@ -3,8 +3,8 @@
 //! apps (`apps`). Pressing a person opens their profile card, an app its app card.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
@@ -332,6 +332,7 @@ impl Shell {
                 );
                 let shown = self.client.status_of(u.id);
                 let person = u.clone();
+                let menu_for = u.clone();
                 div()
                     .id(("details-person", ix))
                     .role(Role::Button)
@@ -358,6 +359,15 @@ impl Shell {
                         let opener = Opener::DetailsPanel;
                         this.toggle_profile_card(person.clone(), opener, click, window, cx)
                     }))
+                    // Their menu, as on a message's author or a sidebar conversation; the
+                    // keys reach the same actions through the card's More.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, press, window, cx| {
+                            cx.stop_propagation();
+                            this.open_person_menu(menu_for.clone(), press, window, cx)
+                        }),
+                    )
                     .when(shown == Status::Offline, |d| d.opacity(0.6))
                     .child(avatar::with_status(picture, size, shown, c.bg, &t))
                     .child(div().min_w_0().truncate().child(u.display_name.clone()))
