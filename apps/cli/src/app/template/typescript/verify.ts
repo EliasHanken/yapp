@@ -1,5 +1,5 @@
 // Checking that a webhook came from the YAPP server (ADR-0016 section 5), as the Rust
-// SDK does (crates/yapp-bot/src/webhook.rs).
+// SDK does (crates/yapp-bot/src/webhook.rs in the YAPP repository).
 //
 // `YAPP-Signature` is `v1=<hex>`, or `v1=<hex>,v1=<hex>` while the app's secret is being
 // rotated: lowercase hex HMAC-SHA256, keyed with the secret's UTF-8 bytes, over

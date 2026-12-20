@@ -1,13 +1,16 @@
 # Your first bot in 10 minutes
 
 You'll make a bot that answers `/hello` in a channel, with a button under its answer,
-and run it on your own computer against a YAPP server. No public address needed: the
-bot opens a connection to the server itself (the bot gateway).
+and run it on your own computer against a YAPP server. Steps 1 to 7 make it in Rust,
+where no public address is needed: the bot opens a connection to the server itself (the
+bot gateway). The same bot in TypeScript or Python is [further down](#in-typescript-or-python):
+those take their events as signed webhooks.
 
 `scripts/check-first-bot.sh` runs steps 2 to 6 as written here against a throwaway
 server (its own database and port in place of step 1), has bob use `/hello` and press
-the button, and checks the bot's answers; it runs the TypeScript webhook example too. If
-this guide goes stale, that script fails.
+the button, and checks the bot's answers; then it does the same for the TypeScript and
+Python templates, when Node and Python are on the machine. If this guide goes stale,
+that script fails.
 
 How bots work, in one breath: an **app** is described by a manifest (`yapp-app.toml`).
 A workspace admin **installs** it, approving the **scopes** it asks for, and gets a
@@ -24,6 +27,9 @@ docker compose -f deployment/compose.dev.yaml up -d --wait
 export DATABASE_URL=postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp
 cargo run -p yapp-server -- serve --migrate     # leave it running: http://127.0.0.1:7171
 ```
+
+(For a TypeScript or Python bot, add `--dev-webhooks` after `--migrate`: a development
+server sends webhooks to `http://` and local addresses only then.)
 
 In a second terminal, add the demo people and workspace, and put `yapp-cli` on your
 `PATH`:
@@ -54,6 +60,14 @@ YAPP_PASSWORD=password-alice-dev yapp-cli login alice
 yapp-cli app new hello-bot
 cd hello-bot
 ```
+
+That's the Rust template; `--template typescript` or `--template python` makes the
+same bot in those ([below](#in-typescript-or-python)). The templates are inside
+`yapp-cli`, so this works offline.
+
+The bot's id is `alice.hello-bot`: your username, then the bot's name. An id is unique
+on its server, and a server that lets everyone register apps lets people who aren't its
+admins register only ids that start with their own username. `--id` picks another.
 
 You get:
 
@@ -86,7 +100,7 @@ yapp-cli app install "Dev Collective"
 ```
 
 ```
-registered local.hello-bot 0.1.0; its webhook secret is in .yapp/webhook-secret
+registered alice.hello-bot 0.1.0; its webhook secret is in .yapp/webhook-secret
 approving the scopes it asks for: commands, messages:write
 installed Hello bot 0.1.0 in Dev Collective; its token is in .yapp/bot-token (only you can read it)
 next: yapp-cli app dev
@@ -179,6 +193,55 @@ didn't answer.
   (`members:read`). Events other than interactions (a message posted, someone joining)
   arrive at `Bot::on_event` once the manifest lists them in `events`.
 
+## In TypeScript or Python
+
+The same `/hello` bot, as a webhook handler with no dependencies: TypeScript for Node
+22.18 or newer (which runs `.ts` files as they are), or Python 3.9 or newer with its
+standard library alone. After steps 1 (with `--dev-webhooks`) and 2:
+
+```sh
+yapp-cli app new hello-ts --template typescript     # or: hello-py --template python
+cd hello-ts
+node --test verify.test.ts                          # Python: python3 -m unittest
+yapp-cli app install "Dev Collective"
+```
+
+You get the manifest, a README, a `.gitignore` for `.yapp/`, and:
+
+| | TypeScript | Python |
+|---|---|---|
+| The bot: an HTTP handler that checks each webhook and answers `/hello` | `bot.ts` | `bot.py` (`http.server`) |
+| The signature check, the five-minute window and repeated deliveries | `verify.ts` | `verify.py` |
+| Its tests, against the server's own vectors | `verify.test.ts` | `test_verify.py` |
+
+The server sends this bot its events as webhooks, so tell it where the bot listens.
+Until `yapp-cli` can, that's one call to the API as the app's developer:
+
+```sh
+server=${YAPP_SERVER:-http://127.0.0.1:7171}
+session="$(curl -fsS "$server/v1/sessions" -H 'content-type: application/json' \
+  -d '{"username":"alice","password":"password-alice-dev"}' | jq -r .token)"
+app="$(curl -fsS "$server/v1/apps" -H "authorization: Bearer $session" |
+  jq -r '.apps[] | select(.manifest.id == "alice.hello-ts") | .id')"
+curl -fsS -X PUT "$server/v1/apps/$app/webhook" -H "authorization: Bearer $session" \
+  -H 'content-type: application/json' -d '{"url":"http://127.0.0.1:8787/"}'
+```
+
+Then run it, and use `/hello` as in step 6:
+
+```sh
+YAPP_SERVER=$server node bot.ts      # Python: YAPP_SERVER=$server python3 bot.py
+```
+
+It says `hello-ts is listening on 127.0.0.1:8787`. It reads the token and the webhook
+secret from `.yapp/` (or `YAPP_BOT_TOKEN_FILE` and `YAPP_WEBHOOK_SECRET_FILE`, or the
+variables themselves), refuses a file others can read, and never prints either. Every
+setting is listed at the top of `bot.ts` and `bot.py`.
+
+`yapp-cli app dev` runs Rust bots only, for now. A webhook bot on a real server needs an
+HTTPS address the server can reach; `http.server` is fine for a hobby bot, and anything
+bigger belongs behind a real web server.
+
 ## Webhooks instead of the gateway
 
 A bot on a server with a public address can take its events as signed webhooks
@@ -188,9 +251,9 @@ webhook secret (`.yapp/webhook-secret`); check it before trusting the body:
 
 - in Rust, `Bot::handle_webhook(&WebhookVerifier::new(secret), &request)` behind any
   HTTP server; it verifies, drops replays and dispatches to the same handlers;
-- in TypeScript, [examples/typescript-webhook](../../examples/typescript-webhook):
-  `verify.ts` checks the signature (constant time, both secrets during a rotation, five
-  minutes either way) and `bot.ts` answers `/roll`, with Node and nothing else.
+- in TypeScript and Python, the templates above (`app new --template typescript` or
+  `python`): `verify.ts` and `verify.py` check the signature (constant time, both
+  secrets during a rotation, five minutes either way) and drop repeated deliveries.
 
 A development server only sends webhooks to `http://` or local addresses when started
 with `--dev-webhooks`.
@@ -213,6 +276,10 @@ with `--dev-webhooks`.
 | What you see | Why, and what to do |
 |---|---|
 | `not logged in` | Run step 2 (`yapp-cli login`) against the same server. |
+| `a bot's id starts with your username` from `app new` | Log in first (step 2), or pass `--id`. |
+| `… can't start one` from `app new` | Your username holds `.` or `_`, which an id can't: pass `--id` with an id of your own. |
+| `app dev runs Rust bots for now` | A TypeScript or Python bot runs with `node bot.ts` or `python3 bot.py`. |
+| `refused a webhook` from a TypeScript or Python bot | Its webhook secret isn't the app's (`.yapp/webhook-secret` from `app install`), or its clock is more than five minutes off. |
 | `forbidden` on `app install` | Registering apps is for instance admins; installing for the workspace's owner and admins. Use alice on the demo seed. |
 | `no bot token` from `app dev` | Run `yapp-cli app install` in the project first. |
 | `… can be read by others` | `chmod 600 .yapp/bot-token`. |

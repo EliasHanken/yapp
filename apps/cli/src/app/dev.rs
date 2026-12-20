@@ -71,6 +71,12 @@ pub fn command(project: &Path, server: &Url, token: &TokenSource) -> tokio::proc
 
 /// Run the bot in `project` until it stops or Ctrl-C.
 pub async fn run(project: &Path, server: &Url) -> Result<ExitCode> {
+    if let Some(start) = webhook_bot_start(project) {
+        bail!(
+            "`app dev` runs Rust bots for now; start this one with `{start}`, with its \
+             webhook pointed at it (see README.md)"
+        );
+    }
     if !project.join(MANIFEST).is_file() || !project.join("Cargo.toml").is_file() {
         bail!(
             "{} isn't a bot project (no {MANIFEST} and Cargo.toml); make one with \
@@ -97,6 +103,19 @@ pub async fn run(project: &Path, server: &Url) -> Result<ExitCode> {
     })
 }
 
+/// How to start the TypeScript or Python template's bot in `project`, if it's one.
+fn webhook_bot_start(project: &Path) -> Option<&'static str> {
+    if project.join("Cargo.toml").is_file() {
+        None
+    } else if project.join("bot.ts").is_file() {
+        Some("node bot.ts")
+    } else if project.join("bot.py").is_file() {
+        Some("python3 bot.py")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +124,19 @@ mod tests {
         let p = std::env::temp_dir().join(format!("yapp-cli-dev-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn a_webhook_bot_is_told_how_to_start() {
+        let p = project("start");
+        assert_eq!(webhook_bot_start(&p), None);
+        std::fs::write(p.join("bot.py"), "").unwrap();
+        assert_eq!(webhook_bot_start(&p), Some("python3 bot.py"));
+        std::fs::write(p.join("bot.ts"), "").unwrap();
+        assert_eq!(webhook_bot_start(&p), Some("node bot.ts"));
+        std::fs::write(p.join("Cargo.toml"), "").unwrap();
+        assert_eq!(webhook_bot_start(&p), None, "a Rust project runs as before");
+        std::fs::remove_dir_all(p).unwrap();
     }
 
     #[test]

@@ -1,5 +1,5 @@
-// The TypeScript verifier against the same vectors as the server and the Rust SDK
-// (apps/server/src/apps/signing.rs, computed there with Python). Run: npm test.
+// The verifier against the same vectors as the server and the Rust SDK
+// (apps/server/src/apps/signing.rs in the YAPP repository). Run: node --test.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
