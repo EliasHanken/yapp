@@ -9,7 +9,7 @@ use gpui::{
 };
 use yapp_client_core::Appearance;
 
-use super::{SettingsPanel, choice_card, preview_frame};
+use super::{SettingsPanel, choice_card, helper_text, preview_frame};
 use crate::appearance;
 use crate::errors;
 use crate::theme::Theme;
@@ -217,15 +217,10 @@ impl SettingsPanel {
                             .gap(Theme::space(2))
                             .children(tiles),
                     )
-                    .child(
-                        div()
-                            .text_size(px(t.size.small))
-                            .text_color(c.muted)
-                            .child(format!(
-                                "{} Kept on this device only.",
-                                choice_text(current).1
-                            )),
-                    ),
+                    .child(helper_text(
+                        format!("{} Kept on this device only.", choice_text(current).1),
+                        &t,
+                    )),
             )
             .children(self.appearance_result.clone().map(|e| {
                 div()

@@ -1,14 +1,17 @@
-//! WCAG contrast for the palettes: which tokens are drawn on which, and the ratio each
-//! pairing must reach (4.5:1 for text, 3:1 for marks without words). A see-through
-//! token is measured as it's painted: over the surface it sits on.
+//! WCAG contrast: the ratio a pairing must reach (4.5:1 for text, 3:1 for marks without
+//! words), the palettes' pairings held to it (in tests), and moving a colour that isn't
+//! a token (someone's own colour) until it reads. A see-through colour is measured as
+//! it's painted: over the surface it sits on.
 
 use gpui::{Hsla, Rgba};
 
-use super::{Theme, Token};
+use super::Theme;
+#[cfg(test)]
+use super::Token;
 
 /// How much contrast a pairing needs.
 #[derive(Clone, Copy, Debug)]
-enum Need {
+pub(crate) enum Need {
     /// Words at body size: 4.5:1.
     Words,
     /// Marks without words (dots, rings, badges' shapes): 3:1.
@@ -25,6 +28,7 @@ impl Need {
 }
 
 /// Every surface that holds text.
+#[cfg(test)]
 const SURFACES: [Token; 6] = [
     Token::Bg,
     Token::Sidebar,
@@ -35,6 +39,7 @@ const SURFACES: [Token; 6] = [
 ];
 
 /// Every pairing the views draw: (foreground, background, need).
+#[cfg(test)]
 fn pairings() -> Vec<(Token, Token, Need)> {
     use Token::*;
     let mut pairs = Vec::new();
@@ -109,12 +114,39 @@ pub(crate) fn ratio(a: Rgba, b: Rgba) -> f32 {
 }
 
 /// The contrast of `fg` on `bg` in `theme`, see-through ones laid over the page.
+#[cfg(test)]
 fn contrast(theme: &Theme, fg: Token, bg: Token) -> f32 {
     let c = theme.colors;
     let page = c.bg;
     let bg = over(c.get(bg), page);
     let fg = over(c.get(fg), bg.into());
     ratio(fg, bg)
+}
+
+/// `color` with its lightness moved away from the page until it reaches `need` on every
+/// one of `surfaces` in `theme`. Hue and saturation stay, so it's still recognisably the
+/// colour: someone's own colour on their name, readable in both themes.
+pub(crate) fn legible_on(theme: &Theme, color: Hsla, surfaces: &[Hsla], need: Need) -> Hsla {
+    let page = theme.colors.bg;
+    let surfaces: Vec<Rgba> = surfaces.iter().map(|s| over(*s, page)).collect();
+    let reads = |c: Hsla| {
+        surfaces
+            .iter()
+            .all(|s| ratio(over(c, (*s).into()), *s) >= need.ratio())
+    };
+    // Lighter on a dark page, darker on a light one, a step at a time.
+    let toward = if luminance(page.into()) < 0.2 {
+        1.0
+    } else {
+        0.0
+    };
+    (0..=100)
+        .map(|step| Hsla {
+            l: color.l + (toward - color.l) * step as f32 / 100.0,
+            ..color
+        })
+        .find(|c| reads(*c))
+        .unwrap_or(Hsla { l: toward, ..color })
 }
 
 #[cfg(test)]
@@ -166,6 +198,53 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// The contrast of the opaque `fg` on `bg` in `theme`, laid over the page as drawn.
+    fn on(theme: &Theme, fg: Hsla, bg: Token) -> f32 {
+        let bg = over(theme.colors.get(bg), theme.colors.bg);
+        ratio(over(fg, bg.into()), bg)
+    }
+
+    #[test]
+    fn a_faint_colour_is_moved_until_it_reads_on_every_surface_in_both_themes() {
+        let surfaces = [Token::Bg, Token::Hover, Token::Panel];
+        // A pale yellow on light, a deep blue on dark: neither reads as it is.
+        for (dark, color) in [
+            (false, gpui::hsla(0.15, 0.9, 0.6, 1.0)),
+            (true, gpui::hsla(0.62, 0.8, 0.3, 1.0)),
+        ] {
+            let theme = Theme::load(dark);
+            assert!(
+                on(&theme, color, Token::Bg) < 4.5,
+                "the test needs a faint colour"
+            );
+            let painted = surfaces.map(|s| theme.colors.get(s));
+            let moved = legible_on(&theme, color, &painted, Need::Words);
+            for surface in surfaces {
+                let got = on(&theme, moved, surface);
+                assert!(got >= 4.5, "dark {dark}: {surface:?} is {got:.2}");
+            }
+            assert_eq!(
+                (moved.h, moved.s),
+                (color.h, color.s),
+                "still the same colour"
+            );
+            match dark {
+                true => assert!(moved.l > color.l, "lighter on dark"),
+                false => assert!(moved.l < color.l, "darker on light"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_colour_that_already_reads_is_left_as_it_is() {
+        let theme = Theme::load(false);
+        let ink = gpui::hsla(0.6, 0.5, 0.2, 1.0);
+        assert_eq!(
+            legible_on(&theme, ink, &[theme.colors.bg], Need::Words),
+            ink
+        );
     }
 
     #[test]

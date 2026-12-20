@@ -3,15 +3,13 @@
 //! set: it reports the platform's abilities as the call engine gives them.
 
 use gpui::{
-    AnyElement, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    AnyElement, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use yapp_client_core::call::{SharePicking, ShareSupport};
 
-use super::SettingsPanel;
+use super::{SettingsPanel, helper_text, section};
 use crate::form;
-use crate::theme::Theme;
-use crate::ui::section_label::section_label;
 
 /// The page's lines: a heading and what it says, for `support` on `os`
 /// (`std::env::consts::OS`).
@@ -70,17 +68,18 @@ impl SettingsPanel {
                     .aria_label(heading)
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
-                    .child(section_label(heading, &t))
-                    .child(div().text_color(c.text).child(text))
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_color(c.text)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(heading),
+                    )
+                    .child(helper_text(text, &t))
                     .into_any_element()
             })
             .collect();
-        div()
-            .flex()
-            .flex_col()
-            .gap(Theme::space(4))
-            .children(form::with_dividers(sections, &t))
+        section(&t, "Screen sharing").children(form::with_dividers(sections, &t))
     }
 }
 
