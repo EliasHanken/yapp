@@ -11,7 +11,7 @@ use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::*;
-use yapp_protocol::http::{ErrorCode, UserDto};
+use yapp_protocol::http::{AuditAction, ErrorCode, RateLimitKind, UserDto};
 
 fn uid(n: u128) -> Uuid {
     Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
@@ -59,6 +59,7 @@ fn installation() -> InstallationDto {
         scopes: vec!["messages:read".into()],
         enabled: true,
         killed: false,
+        paused: false,
         pending_upgrade: Some(PendingUpgradeDto {
             version: "2.0.0".into(),
             scopes: vec!["members:read".into(), "messages:read".into()],
@@ -84,6 +85,9 @@ fn golden_apps() {
         id: AppId::from_uuid(uid(22)),
         manifest: manifest(),
         killed: false,
+        paused: false,
+        shared: false,
+        developer: None,
     };
     check(
         "app_register_response",
@@ -197,6 +201,7 @@ fn the_new_error_codes_have_their_names() {
         (ErrorCode::AppIdTaken, "app_id_taken"),
         (ErrorCode::ManifestChanged, "manifest_changed"),
         (ErrorCode::AppKilled, "app_killed"),
+        (ErrorCode::AppPaused, "app_paused"),
         (ErrorCode::AppDisabled, "app_disabled"),
         (ErrorCode::UninstallApp, "uninstall_app"),
         (ErrorCode::AppInstalled, "app_installed"),
@@ -221,6 +226,9 @@ fn tokens_and_secrets_never_appear_in_debug_output() {
             id: AppId::from_uuid(uid(22)),
             manifest: manifest(),
             killed: false,
+            paused: false,
+            shared: false,
+            developer: None,
         },
         webhook_secret: "yapp_whsec_hidden".into(),
     };
@@ -236,4 +244,55 @@ fn tokens_and_secrets_never_appear_in_debug_output() {
         assert!(!all.contains(secret), "{secret} leaked: {all}");
     }
     assert!(all.contains("poll-bot"));
+}
+
+/// Connect slice 1: a shared, paused app as an admin reviewing it sees it (with who made
+/// it), the developer's change, and the new audit actions and limit kind.
+#[test]
+fn open_registration_types_are_frozen() {
+    check(
+        "app_review",
+        &AppDto {
+            id: AppId::from_uuid(uid(22)),
+            manifest: manifest(),
+            killed: false,
+            paused: true,
+            shared: true,
+            developer: Some(UserDto {
+                id: UserId::from_uuid(uid(3)),
+                username: "bob".into(),
+                display_name: "Bob".into(),
+                avatar: None,
+                bot: false,
+            }),
+        },
+    );
+    check(
+        "app_update_request",
+        &UpdateAppRequest {
+            paused: Some(true),
+            shared: Some(false),
+        },
+    );
+    let only_shared: UpdateAppRequest = serde_json::from_value(json!({"shared": true})).unwrap();
+    assert_eq!(only_shared.paused, None);
+    assert!(
+        serde_json::from_value::<UpdateAppRequest>(json!({"killed": false})).is_err(),
+        "the kill isn't the developer's"
+    );
+    // An older server's app: neither paused nor shared, nobody named.
+    let older: AppDto =
+        serde_json::from_value(json!({"id": AppId::from_uuid(uid(22)), "manifest": manifest()}))
+            .unwrap();
+    assert!(!older.paused && !older.shared && older.developer.is_none());
+    for (action, name) in [
+        (AuditAction::AppPaused, "app_paused"),
+        (AuditAction::AppResumed, "app_resumed"),
+    ] {
+        assert_eq!(serde_json::to_value(action).unwrap(), json!(name));
+    }
+    assert_eq!(
+        serde_json::to_value(RateLimitKind::Apps).unwrap(),
+        json!("apps")
+    );
 }

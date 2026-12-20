@@ -386,8 +386,10 @@ impl Endpoint {
 
 /// Every endpoint, against every way a bot may be refused: a scope missing, a private
 /// channel it hasn't joined, another workspace's channel, a channel that doesn't exist,
-/// its installation disabled, its app switched off, its app uninstalled. A channel it
-/// can't read answers exactly as one that doesn't exist.
+/// its installation disabled, its app switched off, paused by its developer, paused and
+/// switched off, its app uninstalled. A channel it can't read answers exactly as one that
+/// doesn't exist. The allowed column is a private app (Connect slice 1): private limits
+/// who may install it, never what its bot may do once installed.
 #[sqlx::test(migrations = "./migrations")]
 async fn the_permission_matrix(pool: PgPool) {
     let c = Ctx::with_config(pool, roomy()).await;
@@ -408,6 +410,29 @@ async fn the_permission_matrix(pool: PgPool) {
     let killed = c.bot_app(&alice, "com.example.killed", &FOUR, "").await;
     let r = c.set_killed(&carol, killed.installation.app_id, true).await;
     assert!(r.status().is_success());
+    let paused = c.bot_app(&alice, "com.example.paused", &FOUR, "").await;
+    let r = c
+        .patch_app(
+            &alice,
+            paused.installation.app_id,
+            json!({ "paused": true }),
+        )
+        .await;
+    assert!(r.status().is_success());
+    let both = c.bot_app(&alice, "com.example.both", &FOUR, "").await;
+    let r = c
+        .patch_app(&alice, both.installation.app_id, json!({ "paused": true }))
+        .await;
+    assert!(r.status().is_success());
+    let r = c.set_killed(&carol, both.installation.app_id, true).await;
+    assert!(r.status().is_success());
+    let shown: yapp_protocol::apps::AppDto = c
+        .get(&alice, &format!("/v1/apps/{}", full.installation.app_id))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(!shown.shared, "the allowed column is a private app");
     let uninstalled = c.bot_app(&alice, "com.example.gone", &FOUR, "").await;
     let r = c
         .http
@@ -459,6 +484,18 @@ async fn the_permission_matrix(pool: PgPool) {
             (
                 "killed",
                 &killed.token,
+                StatusCode::FORBIDDEN,
+                "app_disabled",
+            ),
+            (
+                "paused",
+                &paused.token,
+                StatusCode::FORBIDDEN,
+                "app_disabled",
+            ),
+            (
+                "paused and killed",
+                &both.token,
                 StatusCode::FORBIDDEN,
                 "app_disabled",
             ),

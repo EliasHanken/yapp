@@ -44,13 +44,16 @@ struct Recipient {
     queued: i64,
 }
 
-/// The parts every recipient query shares: enabled, not switched off, subscribed, scoped,
-/// not the actor's own bot. `$2` is the event type, `$3` its scope (or null), `$4` the
-/// actor (or null).
+/// The parts every recipient query shares: enabled, its app neither killed nor paused,
+/// subscribed, scoped, not the actor's own bot. `$2` is the event type, `$3` its scope
+/// (or null), `$4` the actor (or null).
 macro_rules! may_receive {
     () => {
-        "i.enabled AND a.killed_at IS NULL AND $2 = ANY(v.events) \
-         AND ($3::text IS NULL OR $3 = ANY(v.scopes)) AND i.bot_id IS DISTINCT FROM $4"
+        concat!(
+            crate::apps::live::installation_live!(),
+            " AND $2 = ANY(v.events) \
+             AND ($3::text IS NULL OR $3 = ANY(v.scopes)) AND i.bot_id IS DISTINCT FROM $4"
+        )
     };
 }
 

@@ -12,9 +12,10 @@
 //!   failure, retried with backoff until a day after the first attempt, then a dead
 //!   letter, kept a week without its data. An event waiting for the gateway expires the
 //!   same way, a day after it was queued. The response body is never read.
-//! - **Bounds.** At most so many lanes in flight per installation, per app and on the
-//!   instance, and an app whose webhooks keep timing out is paused, with backoff, so one
-//!   slow app can't starve the others.
+//! - **Bounds.** At most so many lanes in flight per installation, per app, per
+//!   developer (across all their apps) and on the instance, and an app whose webhooks
+//!   keep timing out, refusing connections or answering slowly is held back, with
+//!   backoff, so one slow app, or one account's apps, can't starve the others.
 //!
 //! Apps without a webhook address get their events from the bot gateway instead.
 
@@ -49,12 +50,19 @@ pub struct DeliveryConfig {
     /// Lanes one app may have in flight, across all its installations: one app installed
     /// in many workspaces can't take every slot.
     pub lanes_per_app: usize,
-    /// Webhooks timing out or refusing connections this many times in a row pause the
-    /// app's lanes...
+    /// Lanes one developer's apps may have in flight together: anyone may register apps,
+    /// so one account's apps can't take every slot either (Connect slice 1).
+    pub lanes_per_developer: usize,
+    /// A webhook answering slower than this counts against its app's breaker as if it
+    /// hadn't answered: answers just under the timeout would otherwise hold lanes for
+    /// free.
+    pub slow_answer: Duration,
+    /// Webhooks timing out, refusing connections or answering slowly this many times in
+    /// a row hold back the app's lanes...
     pub breaker_after: u32,
     /// ...for this long, doubling each time it trips again...
     pub breaker_pause: Duration,
-    /// ...up to this. Any answer from the webhook closes it again.
+    /// ...up to this. Any answer within [`Self::slow_answer`] closes it again.
     pub breaker_max_pause: Duration,
     /// Webhooks in flight on the instance.
     pub in_flight: usize,
@@ -87,6 +95,10 @@ impl Default for DeliveryConfig {
             lanes_per_installation: 4,
             // The smaller of 16 and a quarter of the instance's 64.
             lanes_per_app: 16,
+            // As for one app: an account's five apps together take a quarter at most.
+            lanes_per_developer: 16,
+            // Half the timeout.
+            slow_answer: Duration::from_secs(5),
             breaker_after: 5,
             breaker_pause: Duration::from_secs(30),
             breaker_max_pause: min(10),
@@ -145,31 +157,52 @@ fn webhook_client(config: &DeliveryConfig) -> anyhow::Result<reqwest::Client> {
 /// interaction.
 type Lane = (Uuid, Option<Uuid>);
 
-/// The lanes with an attempt under way, and whose app each is.
+/// Whose a lane is: its app, and the app's developer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Owner {
+    app: Uuid,
+    developer: Uuid,
+}
+
+/// The lanes with an attempt under way, and whose each is.
 #[derive(Debug, Default)]
 struct InFlight {
-    lanes: HashMap<Lane, Uuid>,
+    lanes: HashMap<Lane, Owner>,
 }
 
 impl InFlight {
-    /// May `lane`, of `app`, start an attempt now? Not if it has one, nor past the
-    /// instance's, its app's or its installation's bound.
-    fn may_start(&self, lane: Lane, app: Uuid, config: &DeliveryConfig) -> bool {
-        let of_app = self.lanes.values().filter(|a| **a == app).count();
+    /// May `lane`, of `owner`, start an attempt now? Not if it has one, nor past the
+    /// instance's, its developer's, its app's or its installation's bound.
+    fn may_start(&self, lane: Lane, owner: Owner, config: &DeliveryConfig) -> bool {
+        let of_app = self.lanes.values().filter(|o| o.app == owner.app).count();
+        let of_developer = self
+            .lanes
+            .values()
+            .filter(|o| o.developer == owner.developer)
+            .count();
         let of_installation = self.lanes.keys().filter(|(i, _)| *i == lane.0).count();
         !self.lanes.contains_key(&lane)
             && self.lanes.len() < config.in_flight
+            && of_developer < config.lanes_per_developer
             && of_app < config.lanes_per_app
             && of_installation < config.lanes_per_installation
     }
 }
 
-/// Pauses an app whose webhooks keep timing out or refusing connections, so its retries
-/// stop holding slots other apps need. Any answer from its webhook, even an error,
-/// closes it again: an app that answers quickly costs no one anything.
+/// Does an attempt that took `took` count against its app's [`Breaker`]? Yes if the
+/// webhook `never_answered` (a timeout or a refused connection), or answered, however,
+/// slower than [`DeliveryConfig::slow_answer`].
+fn strikes(never_answered: bool, took: Duration, config: &DeliveryConfig) -> bool {
+    never_answered || took > config.slow_answer
+}
+
+/// Holds back an app whose webhooks keep timing out, refusing connections or answering
+/// slowly ([`strikes`]), so its retries stop holding slots other apps need. Any quick
+/// answer from its webhook, even an error, closes it again: an app that answers quickly
+/// costs no one anything.
 #[derive(Debug, Default, Clone, Copy)]
 struct Breaker {
-    /// Timeouts and refused connections in a row.
+    /// Strikes ([`strikes`]) in a row.
     strikes: u32,
     /// Times it tripped since the webhook last answered.
     trips: u32,
@@ -181,9 +214,9 @@ impl Breaker {
         self.open_until.is_some_and(|until| now < until)
     }
 
-    /// After an attempt: `answered` if the webhook answered at all.
-    fn record(&mut self, answered: bool, now: Instant, config: &DeliveryConfig) {
-        if answered {
+    /// After an attempt: `struck` if it counts against the app ([`strikes`]).
+    fn record(&mut self, struck: bool, now: Instant, config: &DeliveryConfig) {
+        if !struck {
             *self = Breaker::default();
             return;
         }
@@ -214,6 +247,7 @@ struct Head {
     id: Uuid,
     installation_id: Uuid,
     app_id: Uuid,
+    developer_id: Uuid,
     /// Its lane: its channel, none, or an interaction's own.
     lane: Option<Uuid>,
     due: bool,
@@ -225,7 +259,7 @@ struct Head {
 const HEADS: &str = concat!(
     "SELECT DISTINCT ON (e.installation_id, ",
     queue::lane!(),
-    ") e.id, e.installation_id, e.app_id, ",
+    ") e.id, e.installation_id, e.app_id, a.developer_id, ",
     queue::lane!(),
     " AS lane, e.next_attempt_at <= now() AS due, e.type = 'interaction' AS urgent \
      FROM app_events e JOIN apps a ON a.id = e.app_id \
@@ -285,10 +319,14 @@ impl Sender {
         let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
         for head in heads.into_iter().filter(|h| h.due) {
             let lane = (head.installation_id, head.lane);
-            if paused.contains(&head.app_id) || !in_flight.may_start(lane, head.app_id, config) {
+            let owner = Owner {
+                app: head.app_id,
+                developer: head.developer_id,
+            };
+            if paused.contains(&head.app_id) || !in_flight.may_start(lane, owner, config) {
                 continue;
             }
-            in_flight.lanes.insert(lane, head.app_id);
+            in_flight.lanes.insert(lane, owner);
             let sender = Arc::clone(self);
             tokio::spawn(async move {
                 let _free = Freed {
@@ -309,17 +347,20 @@ impl Sender {
         let queue::Taken::Send(event) = queue::take(pool, id, Via::Webhook).await? else {
             return Ok(());
         };
+        let config = &self.state.config.delivery;
+        let started = Instant::now();
         let outcome = self.send(&event).await;
-        let answered = !matches!(&outcome, Err(f) if f.slow);
+        let never_answered = matches!(&outcome, Err(f) if f.slow);
+        let struck = strikes(never_answered, started.elapsed(), config);
         self.breakers
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .entry(event.app_id)
             .or_default()
-            .record(answered, Instant::now(), &self.state.config.delivery);
+            .record(struck, Instant::now(), config);
         match outcome {
             Ok(()) => queue::delivered(pool, id).await,
-            Err(f) => queue::failed(pool, &event, &f.why, &self.state.config.delivery).await,
+            Err(f) => queue::failed(pool, &event, &f.why, config).await,
         }
     }
 
@@ -443,6 +484,14 @@ mod tests {
         (Uuid::from_u128(installation), channel.map(Uuid::from_u128))
     }
 
+    /// `app`, by a developer of its own.
+    fn of(app: u128) -> Owner {
+        Owner {
+            app: Uuid::from_u128(app),
+            developer: Uuid::from_u128(app + 1_000_000),
+        }
+    }
+
     #[test]
     fn one_app_cant_take_every_slot() {
         let config = DeliveryConfig {
@@ -451,7 +500,7 @@ mod tests {
             lanes_per_installation: 4,
             ..DeliveryConfig::default()
         };
-        let (slow, other) = (Uuid::from_u128(100), Uuid::from_u128(200));
+        let (slow, other) = (of(100), of(200));
         let mut f = InFlight::default();
         // The slow app, installed in many workspaces: two lanes, then no more.
         for ws in 1..=2 {
@@ -475,7 +524,7 @@ mod tests {
             lanes_per_installation: 2,
             ..DeliveryConfig::default()
         };
-        let app = Uuid::from_u128(100);
+        let app = of(100);
         let mut f = InFlight::default();
         f.lanes.insert(lane(1, Some(1)), app);
         f.lanes.insert(lane(1, Some(2)), app);
@@ -491,6 +540,64 @@ mod tests {
     }
 
     #[test]
+    fn one_developers_apps_cant_hold_every_lane() {
+        let config = DeliveryConfig {
+            in_flight: 8,
+            lanes_per_developer: 4,
+            lanes_per_app: 2,
+            lanes_per_installation: 2,
+            ..DeliveryConfig::default()
+        };
+        let developer = Uuid::from_u128(7);
+        let app = |n: u128| Owner {
+            app: Uuid::from_u128(n),
+            developer,
+        };
+        let mut f = InFlight::default();
+        // Two apps, each at its own bound: the developer's four.
+        for (installation, n) in [(1, 1), (2, 1), (3, 2), (4, 2)] {
+            assert!(f.may_start(lane(installation, None), app(n), &config));
+            f.lanes.insert(lane(installation, None), app(n));
+        }
+        // A third app of theirs, with room of its own, gets none.
+        assert!(!f.may_start(lane(5, None), app(3), &config));
+        // Someone else's does.
+        assert!(
+            f.may_start(lane(6, None), of(9), &config),
+            "room for others"
+        );
+    }
+
+    #[test]
+    fn slow_answers_trip_the_breaker() {
+        let config = DeliveryConfig {
+            breaker_after: 2,
+            slow_answer: Duration::from_secs(5),
+            ..DeliveryConfig::default()
+        };
+        let quick = Duration::from_millis(200);
+        let slow = Duration::from_millis(5_001);
+        assert!(
+            !strikes(false, quick, &config),
+            "a quick answer, even an error"
+        );
+        assert!(!strikes(false, config.slow_answer, &config), "at the bound");
+        assert!(
+            strikes(false, slow, &config),
+            "a 2xx just under the timeout"
+        );
+        assert!(strikes(true, quick, &config), "refused at once");
+
+        let t = Instant::now();
+        let mut b = Breaker::default();
+        b.record(strikes(false, slow, &config), t, &config);
+        b.record(strikes(false, slow, &config), t, &config);
+        assert!(b.is_open(t), "answering slowly holds the app back");
+        b.record(strikes(false, quick, &config), t, &config);
+        assert!(!b.is_open(t), "and a quick answer lets it go");
+    }
+
+    #[test]
     fn a_webhook_that_never_answers_pauses_its_app_with_backoff() {
         let config = DeliveryConfig {
             breaker_after: 2,
@@ -500,24 +607,24 @@ mod tests {
         };
         let t = Instant::now();
         let mut b = Breaker::default();
-        b.record(false, t, &config);
+        b.record(true, t, &config);
         assert!(!b.is_open(t), "one timeout isn't a pattern");
-        b.record(false, t, &config);
+        b.record(true, t, &config);
         assert!(b.is_open(t));
         assert!(!b.is_open(t + Duration::from_secs(30)));
         // Again: twice as long, then capped.
-        b.record(false, t, &config);
-        b.record(false, t, &config);
+        b.record(true, t, &config);
+        b.record(true, t, &config);
         assert!(b.is_open(t + Duration::from_secs(59)));
         assert!(!b.is_open(t + Duration::from_secs(60)));
-        b.record(false, t, &config);
-        b.record(false, t, &config);
+        b.record(true, t, &config);
+        b.record(true, t, &config);
         assert!(b.is_open(t + Duration::from_secs(99)));
         assert!(!b.is_open(t + Duration::from_secs(100)), "at most the cap");
-        // Any answer closes it.
-        b.record(true, t, &config);
-        assert!(!b.is_open(t));
+        // A quick answer closes it.
         b.record(false, t, &config);
+        assert!(!b.is_open(t));
+        b.record(true, t, &config);
         assert!(!b.is_open(t), "and the count starts again");
     }
 

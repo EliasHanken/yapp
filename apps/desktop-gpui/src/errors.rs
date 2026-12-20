@@ -71,6 +71,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::SlowMode) => "This channel is in slow mode",
         Some(RateLimitKind::CrashReports) => "Too many crash reports for now",
         Some(RateLimitKind::Webhooks) => "Too many webhook posts",
+        Some(RateLimitKind::Apps) => "Too many app changes for now",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }
 }

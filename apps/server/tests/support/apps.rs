@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use reqwest::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
 use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::{
     InstallAppResponse, InstallationDto, ListInstallationsResponse, RegisterAppResponse,
@@ -53,26 +53,50 @@ impl Ctx {
         r.json().await.unwrap()
     }
 
-    /// Register an app from `toml` as `token`'s person, made an instance admin first:
-    /// only instance admins may register apps.
+    /// Register an app from `toml` as `token`'s person, made an instance admin first, so
+    /// the rules for other developers (ids under their username, reserved words, lower
+    /// limits) don't apply. [`Self::register_as_is`] registers as they are.
     pub async fn register(&self, token: &str, toml: &str) -> reqwest::Response {
         self.make_developer(token).await;
+        self.register_as_is(token, toml).await
+    }
+
+    /// Register an app from `toml` as `token`'s person, as they are.
+    pub async fn register_as_is(&self, token: &str, toml: &str) -> reqwest::Response {
         self.post_json(token, "/v1/apps", &json!({ "manifest": toml }))
             .await
     }
 
-    /// Make `token`'s person an instance admin, who may register apps.
+    /// Change `app` as `token`'s person (`PATCH /v1/apps/{id}`: `paused`, `shared`).
+    pub async fn patch_app(&self, token: &str, app: AppId, body: Value) -> reqwest::Response {
+        self.http
+            .patch(self.url(&format!("/v1/apps/{app}")))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// Make `token`'s person an instance admin, who may register apps under any id.
     pub async fn make_developer(&self, token: &str) {
         let account: AccountDto = self.get(token, "/v1/account").await.json().await.unwrap();
         self.make_instance_admin(account.user.username.as_str())
             .await;
     }
 
-    /// Register the poll app as `token`'s person, at 1.0.0 with [`SCOPES`].
+    /// Register the poll app as `token`'s person, at 1.0.0 with [`SCOPES`], and share it,
+    /// so other workspaces' admins may install it.
     pub async fn registered(&self, token: &str) -> RegisterAppResponse {
         let r = self.register(token, &manifest("1.0.0", &SCOPES)).await;
         assert_eq!(r.status(), StatusCode::OK);
-        r.json().await.unwrap()
+        let mut registered: RegisterAppResponse = r.json().await.unwrap();
+        let r = self
+            .patch_app(token, registered.app.id, json!({ "shared": true }))
+            .await;
+        assert_eq!(r.status(), StatusCode::OK, "share");
+        registered.app.shared = true;
+        registered
     }
 
     pub async fn upload(&self, token: &str, app: AppId, toml: &str) -> reqwest::Response {

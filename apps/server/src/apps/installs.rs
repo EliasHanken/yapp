@@ -14,8 +14,9 @@ use yapp_protocol::apps::{
 };
 use yapp_protocol::http::AuditAction;
 
+use crate::apps::live::app_live;
 use crate::apps::outbox;
-use crate::apps::registry::{manifest_value, needs_newer_server, shown, stored};
+use crate::apps::registry::{manifest_value, may_see, needs_newer_server, shown, stored};
 use crate::apps::rules::{self, Upgrade};
 use crate::auth::{random_token, token_hash};
 use crate::error::AppError;
@@ -29,7 +30,8 @@ macro_rules! installations_where {
     ($where:literal) => {
         concat!(
             "SELECT i.id, i.app_id, i.workspace_id, i.enabled, i.created_at, ",
-            "a.killed_at IS NOT NULL AS killed, v.version, v.manifest, v.scopes, ",
+            "a.killed_at IS NOT NULL AS killed, a.paused_at IS NOT NULL AS paused, ",
+            "v.version, v.manifest, v.scopes, ",
             "l.version AS latest_version, l.scopes AS latest_scopes, l.id <> v.id AS pending, ",
             "u.id AS bot_id, u.username AS bot_username, u.display_name AS bot_display_name, ",
             "u.avatar_id AS bot_avatar, i.last_delivery_at, i.last_delivery_error ",
@@ -76,8 +78,10 @@ async fn latest_version(db: &mut PgConnection, app: AppId) -> Result<VersionRow,
 }
 
 /// Install `request`'s app into `workspace` as `actor`, an owner or admin, approving
-/// exactly the version and scopes they were shown. Returns the installation and its
-/// bot's token, which is never shown again.
+/// exactly the version and scopes they were shown. The app must be one `actor` may see
+/// (its developer, an instance admin, or anyone managing a workspace once it's shared):
+/// knowing its id isn't enough, since ids show in every installation list. Returns the
+/// installation and its bot's token, which is never shown again.
 pub async fn install(
     pool: &PgPool,
     actor: UserId,
@@ -86,15 +90,23 @@ pub async fn install(
 ) -> Result<(InstallationDto, String), AppError> {
     let mut tx = pool.begin().await?;
     workspaces::ensure_manager_in(&mut tx, actor, workspace).await?;
-    // Shared with other installs, exclusive with uploads and the kill switch: the
-    // version approved below stays the latest until this commits.
-    let killed: Option<bool> =
-        sqlx::query_scalar("SELECT killed_at IS NOT NULL FROM apps WHERE id = $1 FOR SHARE")
-            .bind(request.app_id.as_uuid())
-            .fetch_optional(&mut *tx)
-            .await?;
-    if killed.ok_or(AppError::NotFound)? {
-        return Err(AppError::AppKilled);
+    // Shared with other installs, exclusive with uploads, the kill switch and pausing:
+    // the version approved below stays the latest until this commits.
+    let app: Option<(bool, bool)> = sqlx::query_as(concat!(
+        "SELECT ",
+        app_live!(),
+        ", a.killed_at IS NOT NULL FROM apps a WHERE a.id = $1 AND ",
+        may_see!(),
+        " FOR SHARE OF a"
+    ))
+    .bind(request.app_id.as_uuid())
+    .bind(actor.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+    match app.ok_or(AppError::NotFound)? {
+        (true, _) => {}
+        (false, true) => return Err(AppError::AppKilled),
+        (false, false) => return Err(AppError::AppPaused),
     }
     let latest = latest_version(&mut tx, request.app_id).await?;
     let manifest = stored(&latest.manifest)?;
@@ -488,6 +500,7 @@ struct InstallationRow {
     enabled: bool,
     created_at: OffsetDateTime,
     killed: bool,
+    paused: bool,
     version: String,
     manifest: String,
     scopes: Vec<String>,
@@ -520,6 +533,7 @@ impl InstallationRow {
             scopes: self.scopes,
             enabled: self.enabled,
             killed: self.killed,
+            paused: self.paused,
             pending_upgrade: self.pending.then_some(PendingUpgradeDto {
                 version: self.latest_version,
                 scopes: self.latest_scopes,

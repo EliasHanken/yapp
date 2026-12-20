@@ -175,6 +175,7 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Interactions => "app use",
         RateLimitKind::SlowMode => "slow mode",
         RateLimitKind::Webhooks => "webhook",
+        RateLimitKind::Apps => "app change",
         RateLimitKind::Unknown => "other",
     }
 }

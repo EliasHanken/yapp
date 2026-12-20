@@ -170,6 +170,9 @@ mod tests {
             manifest: json!({"manifest": 1, "id": "com.example.poll", "name": "Poll",
                 "version": version, "host_api": "^1", "scopes": ["commands", "messages:write"]}),
             killed,
+            paused: false,
+            shared: false,
+            developer: None,
         }
     }
 
@@ -249,6 +252,7 @@ mod tests {
             scopes: vec!["commands".into(), "messages:write".into()],
             enabled: true,
             killed: false,
+            paused: false,
             pending_upgrade: pending,
             installed_at: datetime!(2026-12-16 10:00:00 UTC),
             last_delivery: None,

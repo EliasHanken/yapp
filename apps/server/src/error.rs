@@ -51,6 +51,8 @@ pub enum AppError {
     ManifestChanged,
     #[error("this app is switched off on this server")]
     AppKilled,
+    #[error("this app's developer paused it")]
+    AppPaused,
     #[error("this app is disabled")]
     AppDisabled,
     #[error("that's an app's bot: uninstall the app instead")]
@@ -149,6 +151,7 @@ impl AppError {
             AppError::AppIdTaken => ErrorCode::AppIdTaken,
             AppError::ManifestChanged => ErrorCode::ManifestChanged,
             AppError::AppKilled => ErrorCode::AppKilled,
+            AppError::AppPaused => ErrorCode::AppPaused,
             AppError::AppDisabled => ErrorCode::AppDisabled,
             AppError::UninstallApp => ErrorCode::UninstallApp,
             AppError::AppInstalled(_) => ErrorCode::AppInstalled,
@@ -197,6 +200,7 @@ impl AppError {
             AppError::AppIdTaken
             | AppError::ManifestChanged
             | AppError::UninstallApp
+            | AppError::AppPaused
             | AppError::AppInstalled(_) => StatusCode::CONFLICT,
             AppError::AppKilled | AppError::AppDisabled | AppError::MissingScope(_) => {
                 StatusCode::FORBIDDEN

@@ -27,6 +27,32 @@ pub struct AppDto {
     /// An instance admin switched it off everywhere.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub killed: bool,
+    /// Its developer paused it: every installation behaves as disabled until they
+    /// resume it (Connect slice 1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// Admins of other workspaces may find and install it. A private app (the default)
+    /// is seen and installed only by its developer, into workspaces they own or run,
+    /// and by instance admins (Connect slice 1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    /// Who made it, for the admin deciding whether to install it. Only where the app is
+    /// looked at to install it (`GET /v1/apps/{id}` and by manifest id), not in its
+    /// developer's own lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub developer: Option<UserDto>,
+}
+
+/// `PATCH /v1/apps/{id}`: its developer pauses or resumes it, or shares it or makes it
+/// private again. A field left out stays as it is. Un-sharing stops new installs and
+/// leaves existing ones alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateAppRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<bool>,
 }
 
 /// `POST /v1/apps`: the app, and its webhook secret. The secret is shown this once.
@@ -108,6 +134,9 @@ pub struct InstallationDto {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub killed: bool,
+    /// Its developer paused the app: the bot behaves as disabled until they resume it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_upgrade: Option<PendingUpgradeDto>,
     #[serde(with = "time::serde::rfc3339")]

@@ -47,7 +47,9 @@ macro_rules! reachable {
              FROM channels c JOIN app_installations i ON i.workspace_id = c.workspace_id \
              JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
              JOIN users u ON u.id = i.bot_id \
-             WHERE c.id = $1 AND i.enabled AND a.killed_at IS NULL AND $2 = ANY(v.scopes) AND ",
+             WHERE c.id = $1 AND ",
+            crate::apps::live::installation_live!(),
+            " AND $2 = ANY(v.scopes) AND ",
             readable_predicate!("i.bot_id")
         )
     };

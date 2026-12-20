@@ -588,6 +588,16 @@ fn golden_invites_and_registration() {
             user: user(),
             instance_admin: true,
             recovery_codes_left: None,
+            may_register_apps: None,
+        },
+    );
+    check(
+        "account_response_developer",
+        &AccountDto {
+            user: user(),
+            instance_admin: false,
+            recovery_codes_left: None,
+            may_register_apps: Some(true),
         },
     );
     check(
@@ -596,6 +606,7 @@ fn golden_invites_and_registration() {
             user: user(),
             instance_admin: false,
             recovery_codes_left: Some(9),
+            may_register_apps: None,
         },
     );
     for (name, code, message) in [

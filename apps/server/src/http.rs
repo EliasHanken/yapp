@@ -279,10 +279,17 @@ pub async fn account(
         true => Some(crate::recovery::codes_left(&state.pool, session.user.id).await?),
         false => None,
     };
+    let may_register_apps = crate::apps::developers::may_register(
+        &state.pool,
+        session.user.id,
+        state.config.app_registration,
+    )
+    .await?;
     Ok(Json(AccountDto {
         user: session.user,
         instance_admin,
         recovery_codes_left,
+        may_register_apps: Some(may_register_apps),
     }))
 }
 

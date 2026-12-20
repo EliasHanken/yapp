@@ -140,6 +140,8 @@ pub struct Config {
     /// Off (`--no-incoming-webhooks`): every webhook answers `503`; managing them still
     /// works. The operator's kill switch.
     pub incoming_webhooks: bool,
+    /// Who may register apps (`--app-registration`): everyone by default.
+    pub app_registration: crate::apps::developers::AppRegistration,
 }
 
 impl Default for Config {
@@ -191,6 +193,7 @@ impl Default for Config {
             webhook_posts: (30, Duration::from_secs(60)),
             webhook_posts_per_workspace: (120, Duration::from_secs(60)),
             incoming_webhooks: true,
+            app_registration: Default::default(),
         }
     }
 }
@@ -648,7 +651,12 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/people", get(http::list_people))
         .route("/v1/workspaces/{id}/members", get(http::list_members))
         .route("/v1/apps", get(apps::mine).post(apps::register))
-        .route("/v1/apps/{id}", get(apps::get_app).delete(apps::delete_app))
+        .route(
+            "/v1/apps/{id}",
+            get(apps::get_app)
+                .patch(apps::update_app)
+                .delete(apps::delete_app),
+        )
         .route("/v1/apps/lookup/{manifest_id}", get(apps::lookup_app))
         .route("/v1/apps/{id}/versions", post(apps::upload))
         .route(

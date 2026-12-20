@@ -4,9 +4,10 @@
 //!
 //! Run again after changing the manifest: a higher version is uploaded, and an upgrade
 //! asking for new scopes is approved (the scopes are listed first, so the person
-//! running it sees what they approve). Registering apps is for instance admins, and
-//! installing for the workspace's owner and admins (ADR-0016): on a local server, that's
-//! you.
+//! running it sees what they approve). Anyone may register apps unless the server says
+//! admins only (a developer who isn't an instance admin needs an id starting with their
+//! username), and installing is for the workspace's owner and admins (ADR-0016): on a
+//! local server, that's you.
 
 use std::path::Path;
 
