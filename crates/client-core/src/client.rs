@@ -298,6 +298,10 @@ pub enum ClientEvent {
         newly_due: Vec<yapp_protocol::reminders::ReminderDto>,
         cleared: Vec<yapp_domain::MessageId>,
     },
+    /// Your message requests changed (`dm_requests.v1`): one came, got a new message,
+    /// or was accepted or ignored (here or on another device), or the list was fetched
+    /// on connecting. Read them with [`ClientHandle::dm_requests`].
+    DmRequestsChanged,
     /// Your export (`account.v1`) is ready, or failed: read it with
     /// [`ClientHandle::export`], save it with [`ClientHandle::download_export`].
     ExportChanged(yapp_protocol::account::ExportDto),
@@ -718,6 +722,8 @@ impl ClientHandle {
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
             server_webhooks: Default::default(),
+            server_dm_requests: Default::default(),
+            dm_requests: Default::default(),
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),

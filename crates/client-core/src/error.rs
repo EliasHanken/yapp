@@ -166,6 +166,12 @@ impl From<crate::api::ApiError> for ClientError {
                 message,
                 ..
             } => ClientError::Refused(message),
+            // Names who takes messages only from people they already talk to (DM safety).
+            ApiError::Status {
+                code: ErrorCode::DmClosed,
+                message,
+                ..
+            } => ClientError::Refused(message),
             ApiError::Status {
                 code: ErrorCode::InvalidInvite,
                 ..

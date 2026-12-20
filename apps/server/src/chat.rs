@@ -71,8 +71,11 @@ pub(crate) fn publish_post(state: &AppState, channel: ChannelId, posted: &messag
         message,
         thread,
         follows,
+        waiting_on,
     } = posted;
     publish_thread_states(state, follows);
+    // Those it waits on aren't subscribed to it: only their requests list hears of it.
+    crate::dm_requests::requests_changed(state, waiting_on);
     match message.thread_root {
         // A reply only in a thread: never as `message.created`, and only to apps that
         // speak threads, with the thread's new summary (ADR-0015).

@@ -555,6 +555,19 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/workspaces/{id}/channels", post(http::create_channel))
         .route("/v1/dms", post(http::open_direct))
+        .route("/v1/dms/requests", get(crate::dm_requests::http::list))
+        .route(
+            "/v1/dms/{id}/accept",
+            post(crate::dm_requests::http::accept),
+        )
+        .route(
+            "/v1/dms/{id}/ignore",
+            post(crate::dm_requests::http::ignore),
+        )
+        .route(
+            "/v1/account/dm-settings",
+            get(crate::dm_requests::http::settings).put(crate::dm_requests::http::set_settings),
+        )
         .route("/v1/search", get(http::search))
         .route("/v1/gifs/search", get(http::search_gifs))
         .route("/v1/gifs/trending", get(http::trending_gifs))

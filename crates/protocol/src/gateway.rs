@@ -170,6 +170,11 @@ pub enum ServerFrame {
     /// Sent only to your own devices that speak reminders.
     #[serde(rename = "reminders.changed")]
     RemindersChanged,
+    /// Your message requests changed (`dm_requests.v1`, DM safety): one came, got a new
+    /// message, or was accepted or ignored, here or on another device. Read the list
+    /// again (`GET /v1/dms/requests`). Sent only to your own devices that speak it.
+    #[serde(rename = "dm_requests.changed")]
+    DmRequestsChanged,
     /// A lockdown of a workspace you're in started (`lockdown`) or was lifted (none)
     /// (beta slice 5b). To everyone in it, on `moderation.v1` connections.
     #[serde(rename = "workspace.lockdown")]
@@ -382,6 +387,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "poll.changed",
     "scheduled.changed",
     "reminders.changed",
+    "dm_requests.changed",
     "account.export",
     "emoji.changed",
     "stickers.changed",

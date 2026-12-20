@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "dm_closed",
+    "message": "Bob only takes messages from people they already talk to"
+  }
+}

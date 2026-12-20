@@ -120,8 +120,9 @@ fn readme(made_at: OffsetDateTime, files: &[FileListing]) -> String {
     out.push_str(
         "## What each file is\n\n\
          - `account.json`: your account: username, display name, bio, when you joined, \
-         your status choice and sentence, your local time setting and colour, and where \
-         your picture and banner are.\n\
+         your status choice and sentence, your local time setting and colour, who can \
+         message you and the message requests waiting on you (pending or ignored), and \
+         where your picture and banner are.\n\
          - `profile/`: your picture and banner.\n\
          - `messages.json`: every message you wrote in channels you can read now, and \
          both sides of your direct conversations, with reactions and replies' context.\n\

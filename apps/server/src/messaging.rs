@@ -48,6 +48,9 @@ pub struct Posted {
     pub thread: Option<ThreadDto>,
     /// Who now follows the thread, or has read further, because of this reply.
     pub follows: Vec<crate::thread_follows::Changed>,
+    /// Whom the conversation waits on (pending message requests): their requests now
+    /// show this message.
+    pub waiting_on: Vec<UserId>,
 }
 
 impl PostOutcome {
@@ -472,7 +475,9 @@ async fn post_within(
         )));
     }
     if !authz::can_post(&mut *tx, author, channel).await? {
-        return Err(PostError::App(AppError::NotFound));
+        return Err(PostError::App(
+            authz::refusal(&mut *tx, author, channel).await,
+        ));
     }
     // Serializes writers per channel (thread replies included); seq order == commit
     // order, and so is thread_seq order.
@@ -511,6 +516,7 @@ async fn post_within(
             message,
             thread,
             follows: Vec::new(),
+            waiting_on: Vec::new(),
         }));
     }
     // Sent again after it was held: held still, not held twice (beta slice 5b).
@@ -694,10 +700,12 @@ async fn post_within(
     outbox::message_created(&mut *tx, &message)
         .await
         .map_err(PostError::App)?;
+    let waiting_on = crate::dm_requests::waiting_on(&mut *tx, channel).await?;
     Ok(PostOutcome::Created(Posted {
         message,
         thread,
         follows,
+        waiting_on,
     }))
 }
 
@@ -775,7 +783,8 @@ pub async fn history(
 ) -> Result<(Vec<MessageDto>, bool), AppError> {
     let limit = i64::from(limit.clamp(1, MAX_PAGE));
     let mut conn = pool.acquire().await?;
-    if !authz::can_read(&mut conn, viewer, channel).await? {
+    // Someone a conversation waits on may read it to decide (DM safety).
+    if !authz::can_read_history(&mut conn, viewer, channel).await? {
         return Err(AppError::NotFound);
     }
     let (sql, bound): (&'static str, _) = match page {
@@ -851,7 +860,7 @@ pub(crate) async fn lock_for_change(
     message: MessageId,
 ) -> Result<Changing, AppError> {
     if !authz::can_post(tx, actor, channel).await? {
-        return Err(AppError::NotFound);
+        return Err(authz::refusal(tx, actor, channel).await);
     }
     lock_message(tx, channel, message).await
 }

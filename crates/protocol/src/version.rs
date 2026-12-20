@@ -110,6 +110,13 @@ pub const PROFILE_EXTRAS: &str = "profile_extras.v1";
 /// /v1/webhooks/{id}` ([`crate::webhooks`]). A server without it has none of these.
 pub const WEBHOOKS: &str = "webhooks.v1";
 
+/// DM safety (docs/plans/2026-12-20-dm-safety.md): who can message you and message
+/// requests ([`crate::dm_requests`]): `GET`/`PUT /v1/account/dm-settings`, `GET
+/// /v1/dms/requests`, `POST /v1/dms/{id}/accept` and `/ignore`, and the
+/// `dm_requests.changed` frame. A server without it has none of these; an app without it
+/// is answered as on an unknown route, and never sees a conversation that waits on you.
+pub const DM_REQUESTS: &str = "dm_requests.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -135,6 +142,7 @@ pub const FEATURES: &[&str] = &[
     TWO_FACTOR,
     PROFILE_EXTRAS,
     WEBHOOKS,
+    DM_REQUESTS,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

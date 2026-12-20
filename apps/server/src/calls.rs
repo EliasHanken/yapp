@@ -128,7 +128,8 @@ async fn recheck_blocks(
 }
 
 /// Whom `caller` starting a call in `channel` rings: the conversation's others, less
-/// anyone with a block between them and the caller, either way.
+/// anyone with a block between them and the caller, either way, and anyone it waits on
+/// (a message request: nothing of it reaches them until they accept).
 async fn ring_targets(
     db: &mut PgConnection,
     caller: UserId,
@@ -137,7 +138,7 @@ async fn ring_targets(
     let users: Vec<Uuid> = sqlx::query_scalar(
         "SELECT cm.user_id FROM channel_members cm \
          JOIN channels c ON c.id = cm.channel_id AND c.kind = 'direct' \
-         WHERE cm.channel_id = $1 AND cm.user_id <> $2 AND NOT EXISTS ( \
+         WHERE cm.channel_id = $1 AND cm.user_id <> $2 AND cm.request IS NULL AND NOT EXISTS ( \
              SELECT 1 FROM user_blocks b WHERE \
              (b.blocker_id = $2 AND b.blocked_id = cm.user_id) \
              OR (b.blocker_id = cm.user_id AND b.blocked_id = $2))",

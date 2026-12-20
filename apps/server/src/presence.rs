@@ -57,13 +57,14 @@ pub async fn changed(
     Ok(())
 }
 
-/// Everyone who shares a workspace or conversation with `user`, not `user`.
+/// Everyone who shares a workspace or conversation with `user`, not `user`. A conversation
+/// counts only between its accepted members: a request (DM safety) shares nothing yet.
 pub async fn watchers(conn: &mut PgConnection, user: UserId) -> Result<Vec<UserId>, AppError> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT b.user_id FROM memberships a JOIN memberships b ON b.workspace_id = a.workspace_id \
          WHERE a.user_id = $1 AND b.user_id <> $1 \
          UNION SELECT b.user_id FROM channel_members a JOIN channel_members b ON b.channel_id = a.channel_id \
-         WHERE a.user_id = $1 AND b.user_id <> $1",
+         WHERE a.user_id = $1 AND b.user_id <> $1 AND a.request IS NULL AND b.request IS NULL",
     )
     .bind(user.as_uuid())
     .fetch_all(&mut *conn)

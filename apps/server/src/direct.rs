@@ -1,9 +1,11 @@
 //! Direct messages (M1 slice 4b): conversations between 2 to
 //! [`MAX_DIRECT_MEMBERS`] people, outside any workspace. You can message people you share
 //! a workspace with; to you, anyone else does not exist (`NotFound`). One set of people has
-//! one conversation: opening it again returns the same one.
+//! one conversation: opening it again returns the same one. Someone who asks first, or
+//! takes messages only from people they already talk to, decides how a new one reaches
+//! them ([`crate::dm_requests`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -14,16 +16,30 @@ use crate::blocks;
 use crate::error::AppError;
 use crate::profiles::user_dto;
 
-/// The conversation between `me` and `others`, created if needed. Also returns whether it
-/// was created (its members' devices then need to resync). Nobody with a block between
-/// them and `me` can be in it. `may_start` is asked before creating one (a limit on new
-/// conversations); opening an existing one never counts.
+/// What opening a conversation did.
+pub struct Opened {
+    pub direct: DirectDto,
+    /// Whose devices need to resync to see it: its accepted members when it was just
+    /// made, or `me` when it was a request waiting on me.
+    pub resync: Vec<UserId>,
+    /// It was a request waiting on `me`: opening it yourself accepts it, so your requests
+    /// changed.
+    pub accepted_request: bool,
+}
+
+/// The conversation between `me` and `others`, created if needed. Nobody with a block
+/// between them and `me` can be in it. `may_start` is asked before creating one (a limit
+/// on new conversations); opening an existing one never counts. A new one waits on
+/// those of `others` who ask first and don't already talk with `me`, and isn't made at
+/// all if one of them takes messages only from people they already talk to
+/// ([`AppError::DmClosed`]). Opening one that waits on `me` accepts it: I'm writing to
+/// them.
 pub async fn open(
     pool: &PgPool,
     me: UserId,
     others: &[UserId],
     may_start: impl FnOnce() -> Result<(), AppError>,
-) -> Result<(DirectDto, bool), AppError> {
+) -> Result<Opened, AppError> {
     let others: BTreeSet<Uuid> = others
         .iter()
         .map(|u| u.as_uuid())
@@ -75,6 +91,9 @@ pub async fn open(
             .bind(&key)
             .fetch_one(&mut *tx)
             .await?;
+    // Asked after the limit and the peace checks, so trying many people's doors costs
+    // as much as starting conversations.
+    let mut waiting: Vec<Uuid> = Vec::new();
     if !exists {
         may_start()?;
         let others: Vec<Uuid> = members
@@ -83,6 +102,7 @@ pub async fn open(
             .filter(|m| *m != me.as_uuid())
             .collect();
         crate::peace::may_start_direct(&mut tx, me, &others).await?;
+        waiting = crate::dm_requests::waits_on(&mut tx, me, &others).await?;
     }
     let new_id = ChannelId::new();
     let created = sqlx::query(
@@ -97,10 +117,12 @@ pub async fn open(
         == 1;
     if created {
         sqlx::query(
-            "INSERT INTO channel_members (channel_id, user_id) SELECT $1, unnest($2::uuid[])",
+            "INSERT INTO channel_members (channel_id, user_id, request) \
+             SELECT $1, m, CASE WHEN m = ANY($3) THEN 'pending' END FROM unnest($2::uuid[]) m",
         )
         .bind(new_id.as_uuid())
         .bind(&members)
+        .bind(&waiting)
         .execute(&mut *tx)
         .await?;
     }
@@ -108,15 +130,40 @@ pub async fn open(
         .bind(&key)
         .fetch_one(&mut *tx)
         .await?;
+    let accepted_request = !created
+        && sqlx::query(
+            "UPDATE channel_members SET request = NULL \
+             WHERE channel_id = $1 AND user_id = $2 AND request IS NOT NULL",
+        )
+        .bind(id)
+        .bind(me.as_uuid())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            == 1;
     tx.commit().await?;
     let direct = list_where(pool, me, Some(ChannelId::from_uuid(id)))
         .await?
         .pop()
         .ok_or_else(|| AppError::Internal(anyhow::anyhow!("opened conversation not listed")))?;
-    Ok((direct, created))
+    let resync = if created {
+        (members.iter())
+            .filter(|m| !waiting.contains(m))
+            .map(|m| UserId::from_uuid(*m))
+            .collect()
+    } else if accepted_request {
+        vec![me]
+    } else {
+        Vec::new()
+    };
+    Ok(Opened {
+        direct,
+        resync,
+        accepted_request,
+    })
 }
 
-/// `me`'s conversations, newest first.
+/// `me`'s conversations, newest first. Those waiting on `me` (requests) aren't mine yet.
 pub async fn list(pool: &PgPool, me: UserId) -> Result<Vec<DirectDto>, AppError> {
     list_where(pool, me, None).await
 }
@@ -131,6 +178,7 @@ async fn list_where(
         "SELECT c.id, c.last_seq, coalesce(rs.seq, 0), m.user_id IS NOT NULL, m.until \
          FROM channels c \
          JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1 \
+             AND cm.request IS NULL \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          LEFT JOIN channel_mutes m ON m.channel_id = c.id AND m.user_id = $1 \
              AND (m.until IS NULL OR m.until > now()) \
@@ -142,27 +190,13 @@ async fn list_where(
     .fetch_all(pool)
     .await?;
     let ids: Vec<Uuid> = chans.iter().map(|(id, ..)| *id).collect();
-    let members: Vec<(Uuid, Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
-        "SELECT cm.channel_id, u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
-         FROM channel_members cm \
-         JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ANY($1) \
-         ORDER BY lower(u.username)",
-    )
-    .bind(&ids)
-    .fetch_all(pool)
-    .await?;
+    let mut members = members_of(pool, &ids).await?;
     chans
         .into_iter()
         .map(|(id, last_seq, last_read, muted, muted_until)| {
             Ok(DirectDto {
                 id: ChannelId::from_uuid(id),
-                members: members
-                    .iter()
-                    .filter(|(c, ..)| *c == id)
-                    .map(|(_, uid, username, display_name, avatar, bot)| {
-                        user_dto(*uid, username.clone(), display_name.clone(), *avatar, *bot)
-                    })
-                    .collect(),
+                members: members.remove(&id).unwrap_or_default(),
                 latest_seq: Seq::try_from(last_seq).map_err(|e| AppError::Internal(e.into()))?,
                 last_read_seq: Seq::try_from(last_read)
                     .map_err(|e| AppError::Internal(e.into()))?,
@@ -171,6 +205,31 @@ async fn list_where(
             })
         })
         .collect()
+}
+
+/// Everyone in each of the conversations `ids`, by username: those they wait on too, as
+/// the others see them.
+pub(crate) async fn members_of(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<UserDto>>, AppError> {
+    let rows: Vec<(Uuid, Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT cm.channel_id, u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
+         FROM channel_members cm \
+         JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ANY($1) \
+         ORDER BY lower(u.username)",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    let mut members: HashMap<Uuid, Vec<UserDto>> = HashMap::new();
+    for (channel, id, username, display_name, avatar, bot) in rows {
+        members
+            .entry(channel)
+            .or_default()
+            .push(user_dto(id, username, display_name, avatar, bot));
+    }
+    Ok(members)
 }
 
 /// Everyone `me` shares a workspace with, by username.

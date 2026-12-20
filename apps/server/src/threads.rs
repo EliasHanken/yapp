@@ -259,7 +259,8 @@ pub async fn page(
 ) -> Result<(MessageDto, Vec<MessageDto>, bool), AppError> {
     let limit = i64::from(limit.clamp(1, MAX_PAGE));
     let mut conn = pool.acquire().await?;
-    if !authz::can_read(&mut conn, viewer, channel).await? {
+    // As for the channel's history: someone it waits on may read it to decide.
+    if !authz::can_read_history(&mut conn, viewer, channel).await? {
         return Err(AppError::NotFound);
     }
     let root_row: Option<MessageRow> = sqlx::query_as(concat!(

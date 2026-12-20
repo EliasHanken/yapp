@@ -5,6 +5,7 @@
 mod code_block;
 pub mod command_option;
 mod custom_emoji;
+mod dm_safety;
 mod forum;
 mod ids;
 mod known;
@@ -27,6 +28,7 @@ pub use code_block::{CodeBlock, code_blocks};
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };
+pub use dm_safety::{DmFrom, DmRequest};
 pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use ids::{
     AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId, HeldMessageId,

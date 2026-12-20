@@ -239,6 +239,10 @@ struct Account {
     /// The profile's extras (`profile_extras.v1`), as stored.
     #[serde(flatten)]
     extras: Extras,
+    /// Who can message them (DM safety).
+    dm_from: &'static str,
+    /// The conversations waiting on them: pending requests and those they ignored.
+    message_requests: Vec<crate::dm_requests::ExportedRequest>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -275,6 +279,8 @@ async fn account(pool: &PgPool, user: UserId, files: &mut Files) -> Result<Accou
     .bind(user.as_uuid())
     .fetch_one(pool)
     .await?;
+    let dm_from = crate::dm_requests::dm_from(pool, user).await?.as_str();
+    let message_requests = crate::dm_requests::exported(pool, user).await?;
     let avatar = picture(pool, files, avatar, "avatar").await?;
     let banner = picture(pool, files, banner, "banner").await?;
     Ok(Account {
@@ -287,6 +293,8 @@ async fn account(pool: &PgPool, user: UserId, files: &mut Files) -> Result<Accou
         avatar,
         banner,
         extras,
+        dm_from,
+        message_requests,
     })
 }
 

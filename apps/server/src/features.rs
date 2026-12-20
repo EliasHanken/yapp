@@ -8,8 +8,8 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, FEATURES_HEADER, FORUM, MODERATION, ONBOARDING, PROFILE_EXTRAS, THREADS, TWO_FACTOR,
-    WELCOME, header_names,
+    ACCOUNT, DM_REQUESTS, FEATURES_HEADER, FORUM, MODERATION, ONBOARDING, PROFILE_EXTRAS, THREADS,
+    TWO_FACTOR, WELCOME, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -36,6 +36,8 @@ pub struct ClientFeatures {
     /// `profile_extras.v1`: it is sent status sentences, local time, here since and
     /// colours on profiles.
     pub profile_extras: bool,
+    /// `dm_requests.v1`: it shows message requests and who can message you.
+    pub dm_requests: bool,
 }
 
 impl ClientFeatures {
@@ -56,6 +58,7 @@ impl ClientFeatures {
             welcome: named(WELCOME),
             two_factor: named(TWO_FACTOR),
             profile_extras: named(PROFILE_EXTRAS),
+            dm_requests: named(DM_REQUESTS),
         }
     }
 }

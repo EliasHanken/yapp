@@ -155,7 +155,8 @@ async fn reported_message(
     channel: ChannelId,
     message: MessageId,
 ) -> Result<Reported, AppError> {
-    if !authz::can_read(db, reporter, channel).await? {
+    // Someone a conversation waits on reads it to decide, and may report what they read.
+    if !authz::can_read_history(db, reporter, channel).await? {
         return Err(AppError::NotFound);
     }
     sqlx::query_as(
