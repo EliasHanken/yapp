@@ -36,6 +36,9 @@ pub struct Queued {
     /// Its app's webhook address; `None` for the gateway.
     pub webhook_url: Option<String>,
     pub webhook_secret: String,
+    /// Its app's developer is an instance admin: any webhook port
+    /// ([`super::guard::check_port`]).
+    pub developer_admin: bool,
 }
 
 impl Queued {
@@ -60,7 +63,9 @@ impl Queued {
 /// bot may still read.
 const SENDABLE: &str = concat!(
     "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
-     e.attempts, a.webhook_url, a.webhook_secret \
+     e.attempts, a.webhook_url, a.webhook_secret, \
+     coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
+     AS developer_admin \
      FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
      WHERE e.id = $1 AND e.dead_at IS NULL AND ",
@@ -76,7 +81,9 @@ const SENDABLE: &str = concat!(
 /// webhook only, since the bot's token went with the installation.
 const SENDABLE_UNINSTALLED: &str = concat!(
     "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, \
-     e.type, e.data, e.occurred_at, e.attempts, a.webhook_url, a.webhook_secret \
+     e.type, e.data, e.occurred_at, e.attempts, a.webhook_url, a.webhook_secret, \
+     coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
+     AS developer_admin \
      FROM app_events e JOIN apps a ON a.id = e.app_id \
      WHERE e.id = $1 AND e.dead_at IS NULL AND a.webhook_url IS NOT NULL AND ",
     app_live!(),
@@ -89,7 +96,9 @@ const SENDABLE_UNINSTALLED: &str = concat!(
 /// and its bot still able to read the channel.
 const SENDABLE_INTERACTION: &str = concat!(
     "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
-     e.attempts, a.webhook_url, a.webhook_secret \
+     e.attempts, a.webhook_url, a.webhook_secret, \
+     coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
+     AS developer_admin \
      FROM app_events e JOIN app_interactions x ON x.id = e.id \
      JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \

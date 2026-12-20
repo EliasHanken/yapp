@@ -175,17 +175,21 @@ impl InFlight {
     /// instance's, its developer's, its app's or its installation's bound.
     fn may_start(&self, lane: Lane, owner: Owner, config: &DeliveryConfig) -> bool {
         let of_app = self.lanes.values().filter(|o| o.app == owner.app).count();
-        let of_developer = self
-            .lanes
-            .values()
-            .filter(|o| o.developer == owner.developer)
-            .count();
+        let of_developer = self.held_by(owner.developer);
         let of_installation = self.lanes.keys().filter(|(i, _)| *i == lane.0).count();
         !self.lanes.contains_key(&lane)
             && self.lanes.len() < config.in_flight
             && of_developer < config.lanes_per_developer
             && of_app < config.lanes_per_app
             && of_installation < config.lanes_per_installation
+    }
+
+    /// Lanes `developer`'s apps have in flight.
+    fn held_by(&self, developer: Uuid) -> usize {
+        self.lanes
+            .values()
+            .filter(|o| o.developer == developer)
+            .count()
     }
 }
 
@@ -251,8 +255,41 @@ struct Head {
     /// Its lane: its channel, none, or an interaction's own.
     lane: Option<Uuid>,
     due: bool,
-    /// An interaction: started before anything else.
+    /// When it's due: among waiting heads, the oldest goes first ([`next_to_start`]).
+    due_at: OffsetDateTime,
+    /// An interaction: started before other events of developers holding as many lanes.
     urgent: bool,
+}
+
+impl Head {
+    fn lane(&self) -> Lane {
+        (self.installation_id, self.lane)
+    }
+
+    fn owner(&self) -> Owner {
+        Owner {
+            app: self.app_id,
+            developer: self.developer_id,
+        }
+    }
+}
+
+/// Which of the `waiting` heads starts next, if any may ([`InFlight::may_start`]): the
+/// one whose developer holds the fewest lanes, then an interaction, then the one due
+/// longest, then the oldest event. Fair across developers: anyone may register apps,
+/// so a few accounts answering just under [`DeliveryConfig::slow_answer`] could
+/// otherwise keep every lane as each frees; this way a developer with nothing in flight
+/// gets the next lane that frees, waiting one slow answer at most.
+fn next_to_start(waiting: &[Head], in_flight: &InFlight, config: &DeliveryConfig) -> Option<usize> {
+    waiting
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| in_flight.may_start(h.lane(), h.owner(), config))
+        .min_by_key(|(_, h)| {
+            let held = in_flight.held_by(h.developer_id);
+            (held, !h.urgent, h.due_at, h.id)
+        })
+        .map(|(i, _)| i)
 }
 
 /// Each lane's first waiting event, for apps with a webhook address.
@@ -261,7 +298,8 @@ const HEADS: &str = concat!(
     queue::lane!(),
     ") e.id, e.installation_id, e.app_id, a.developer_id, ",
     queue::lane!(),
-    " AS lane, e.next_attempt_at <= now() AS due, e.type = 'interaction' AS urgent \
+    " AS lane, e.next_attempt_at <= now() AS due, e.next_attempt_at AS due_at, \
+     e.type = 'interaction' AS urgent \
      FROM app_events e JOIN apps a ON a.id = e.app_id \
      WHERE e.dead_at IS NULL AND a.webhook_url IS NOT NULL \
      ORDER BY e.installation_id, ",
@@ -305,8 +343,7 @@ impl Sender {
             .execute(&self.state.pool)
             .await?;
         queue::expire_interactions(&self.state.pool).await?;
-        let mut heads: Vec<Head> = sqlx::query_as(HEADS).fetch_all(&self.state.pool).await?;
-        heads.sort_by_key(|h| !h.urgent);
+        let heads: Vec<Head> = sqlx::query_as(HEADS).fetch_all(&self.state.pool).await?;
         let now = Instant::now();
         let paused: HashSet<Uuid> = self
             .breakers
@@ -316,16 +353,14 @@ impl Sender {
             .filter(|(_, b)| b.is_open(now))
             .map(|(app, _)| *app)
             .collect();
+        let mut waiting: Vec<Head> = heads
+            .into_iter()
+            .filter(|h| h.due && !paused.contains(&h.app_id))
+            .collect();
         let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
-        for head in heads.into_iter().filter(|h| h.due) {
-            let lane = (head.installation_id, head.lane);
-            let owner = Owner {
-                app: head.app_id,
-                developer: head.developer_id,
-            };
-            if paused.contains(&head.app_id) || !in_flight.may_start(lane, owner, config) {
-                continue;
-            }
+        while let Some(next) = next_to_start(&waiting, &in_flight, config) {
+            let head = waiting.swap_remove(next);
+            let (lane, owner) = (head.lane(), head.owner());
             in_flight.lanes.insert(lane, owner);
             let sender = Arc::clone(self);
             tokio::spawn(async move {
@@ -371,8 +406,13 @@ impl Sender {
             .webhook_url
             .as_deref()
             .ok_or_else(|| Failure::quick("no webhook address".to_owned()))?;
-        let url = guard::check_address(address, development)
-            .map_err(|r| Failure::quick(format!("refused: {r}")))?;
+        let refused = |r: guard::Refused| Failure::quick(format!("refused: {r}"));
+        let url = guard::check_address(address, development).map_err(refused)?;
+        // As when the address was set: it may have been set while the developer was an
+        // admin, or behind the API's back.
+        if !event.developer_admin && !development {
+            guard::check_port(&url).map_err(refused)?;
+        }
         let body = serde_json::to_vec(&event.envelope().map_err(Failure::quick)?)
             .map_err(|_| Failure::quick("unreadable event".to_owned()))?;
         let timestamp = OffsetDateTime::now_utc().unix_timestamp();
@@ -566,6 +606,78 @@ mod tests {
             f.may_start(lane(6, None), of(9), &config),
             "room for others"
         );
+    }
+
+    /// A due head of `owner`'s, in the lane of installation `installation`, due `due`
+    /// seconds after an arbitrary start.
+    fn head(event: u128, installation: u128, owner: Owner, due: i64, urgent: bool) -> Head {
+        Head {
+            id: Uuid::from_u128(event),
+            installation_id: Uuid::from_u128(installation),
+            app_id: owner.app,
+            developer_id: owner.developer,
+            lane: None,
+            due: true,
+            due_at: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(due),
+            urgent,
+        }
+    }
+
+    #[test]
+    fn a_newcomer_goes_before_a_developer_holding_lanes() {
+        let config = DeliveryConfig::default();
+        let (busy, newcomer) = (of(1), of(2));
+        let mut f = InFlight::default();
+        for installation in 10..13 {
+            f.lanes.insert(lane(installation, None), busy);
+        }
+        // The busy developer's head is older and urgent; the newcomer still goes first.
+        let waiting = [head(1, 20, busy, 0, true), head(2, 30, newcomer, 60, false)];
+        assert_eq!(next_to_start(&waiting, &f, &config), Some(1));
+    }
+
+    #[test]
+    fn ties_go_to_the_oldest_due_time_not_the_installation() {
+        let config = DeliveryConfig::default();
+        let f = InFlight::default();
+        // The lower installation id is due later: it waits.
+        let waiting = [head(1, 1, of(1), 30, false), head(2, 9, of(2), 10, false)];
+        assert_eq!(next_to_start(&waiting, &f, &config), Some(1));
+        // Within one developer and due time, an interaction goes first.
+        let waiting = [head(1, 1, of(1), 10, false), head(2, 9, of(1), 10, true)];
+        assert_eq!(next_to_start(&waiting, &f, &config), Some(1));
+    }
+
+    /// Four accounts each holding their share of a full instance, answering just under
+    /// the slow mark (never a strike): when a lane frees, an honest developer's waiting
+    /// event takes it, not an attacker's next.
+    #[test]
+    fn a_freed_lane_goes_to_whoever_holds_the_fewest() {
+        let config = DeliveryConfig {
+            in_flight: 8,
+            lanes_per_developer: 2,
+            ..DeliveryConfig::default()
+        };
+        let attackers: Vec<Owner> = (1..=4).map(of).collect();
+        let honest = of(9);
+        let mut f = InFlight::default();
+        let mut waiting = Vec::new();
+        for (n, attacker) in (0u128..).zip(&attackers) {
+            for k in 0..2 {
+                f.lanes.insert(lane(100 + n * 10 + k, None), *attacker);
+            }
+            // Each has more waiting, all due before the honest event.
+            waiting.push(head(n, 200 + n, *attacker, 0, false));
+        }
+        waiting.push(head(99, 300, honest, 50, false));
+        assert_eq!(
+            next_to_start(&waiting, &f, &config),
+            None,
+            "the instance is full"
+        );
+        f.lanes.remove(&lane(100, None));
+        let picked = next_to_start(&waiting, &f, &config).unwrap();
+        assert_eq!(waiting[picked].developer_id, honest.developer);
     }
 
     #[test]

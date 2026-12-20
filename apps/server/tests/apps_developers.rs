@@ -714,3 +714,61 @@ async fn a_reserved_word_in_the_username_is_refused_in_the_id(pool: PgPool) {
     c.make_developer(&fan).await;
     c.made(&fan, &app("yapp-fan.dice", "1.0.0")).await;
 }
+
+/// The lookalike fold knows Latin, Greek and Cyrillic; a letter from any other script
+/// would slip past it, so a non-admin's app name with one is refused (fail closed).
+/// Emoji and punctuation are fine; instance admins may use any script.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_name_in_a_script_the_fold_doesnt_know_is_refused_for_non_admins(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    let named = |id: &str, name: &str| {
+        app(id, "1.0.0").replace("name = \"Poll\"", &format!("name = \"{name}\""))
+    };
+    // Armenian `օ` for `o`: "Official Poll" to the eye.
+    for name in ["\u{585}fficial Poll", "サイコロ"] {
+        refused_manifest(
+            c.register_as_is(&bob, &named("bob.poll", name)).await,
+            "App names can use Latin, Greek and Cyrillic letters",
+        )
+        .await;
+    }
+    c.made(&bob, &named("bob.dice", "Dice 🎲! (d6)")).await;
+    let alice = c.login("alice").await;
+    assert_eq!(
+        c.register(&alice, &named("com.example.saikoro", "サイコロ"))
+            .await
+            .status(),
+        StatusCode::OK,
+        "an instance admin may"
+    );
+}
+
+/// Six registrations at once, with room for five: the developer's row lock makes the
+/// count hold, so exactly five are made.
+#[sqlx::test(migrations = "./migrations")]
+async fn registrations_at_once_never_pass_the_app_limit(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    let tomls: Vec<String> = (0..=developers::MAX_APPS)
+        .map(|n| app(&format!("bob.race{n}"), "1.0.0"))
+        .collect();
+    let statuses: Vec<StatusCode> =
+        futures_util::future::join_all(tomls.iter().map(|toml| c.register_as_is(&bob, toml)))
+            .await
+            .into_iter()
+            .map(|r| r.status())
+            .collect();
+    let made = statuses.iter().filter(|s| **s == StatusCode::OK).count();
+    let refused = statuses
+        .iter()
+        .filter(|s| **s == StatusCode::BAD_REQUEST)
+        .count();
+    assert_eq!((made, refused), (5, 1), "{statuses:?}");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM apps WHERE developer_id = $1")
+        .bind(c.s.bob.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 5);
+}

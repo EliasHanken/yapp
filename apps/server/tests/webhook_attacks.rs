@@ -244,3 +244,106 @@ async fn a_webhook_that_redirects_is_a_failure_and_never_followed(pool: PgPool) 
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(target.received().is_empty(), "the redirect wasn't followed");
 }
+
+/// A developer who isn't an instance admin may only use port 443 or 1024 and up. An
+/// address on another port put in the database behind the API's back (or set while
+/// they were an admin) is refused when sending, before any connection.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_non_admins_webhook_on_a_low_port_is_refused_when_sending(pool: PgPool) {
+    let c = Ctx::with_config(
+        pool,
+        Config {
+            delivery: DeliveryConfig {
+                development: false,
+                ..quick().delivery
+            },
+            ..Config::default()
+        },
+    )
+    .await;
+    let alice = c.login("alice").await;
+    let (_, installed) = c
+        .hooked_app(
+            &alice,
+            "com.example.ssh",
+            &[],
+            "events = [\"app.installed\"]\n",
+            None,
+        )
+        .await;
+    c.set_instance_admin("alice", false).await;
+    // A name, never looked up: the port is refused first.
+    c.force_webhook("com.example.ssh", "https://hook.invalid:22/hook")
+        .await;
+    let tried = c.last_delivery(&alice, installed.installation.id).await;
+    let why = tried.error.unwrap_or_default();
+    assert!(why.starts_with("refused: a webhook's port"), "{why}");
+}
+
+/// A webhook that answers 200 after `wait`: never slow enough to strike, so it holds
+/// every lane it's given for that long.
+async fn slow_webhook(wait: Duration) -> SocketAddr {
+    let slow = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(move || async move {
+            tokio::time::sleep(wait).await;
+            AxumStatus::OK
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, slow).await });
+    addr
+}
+
+/// One developer's apps with a backlog fill the instance, answering just under the slow
+/// mark so the breaker never trips: another developer's event, queued after all of
+/// theirs, still takes the next lane that frees, not the last one.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_developer_filling_every_lane_cant_starve_another(pool: PgPool) {
+    let answer = Duration::from_millis(800);
+    let c = Ctx::with_config(
+        pool,
+        Config {
+            delivery: DeliveryConfig {
+                in_flight: 2,
+                lanes_per_developer: 2,
+                ..quick().delivery
+            },
+            ..Config::default()
+        },
+    )
+    .await;
+    let alice = c.login("alice").await;
+    let slow = slow_webhook(answer).await;
+    for n in 0..3 {
+        let id = format!("com.example.busy{n}");
+        c.hooked_app(&alice, &id, &["messages:read"], MESSAGE_EVENTS, Some(slow))
+            .await;
+    }
+    // Theirs, someone else's: bob's.
+    sqlx::query("UPDATE apps SET developer_id = $1 WHERE manifest_id LIKE 'com.example.busy%'")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    for n in 0..10 {
+        c.says(&alice, c.s.a_general, &format!("backlog {n}")).await;
+    }
+    // Three apps, eleven events each, two at a time: over thirteen seconds of backlog;
+    // the next lane to free is at most one answer away.
+    let (hook, addr) = Hook::start(0).await;
+    let queued = Instant::now();
+    c.hooked_app(
+        &alice,
+        "com.example.honest",
+        &[],
+        "events = [\"app.installed\"]\n",
+        Some(addr),
+    )
+    .await;
+    hook.until("the honest app's event", |g| !g.is_empty())
+        .await;
+    let waited = queued.elapsed();
+    assert!(waited < answer * 4, "waited {waited:?} behind the backlog");
+}

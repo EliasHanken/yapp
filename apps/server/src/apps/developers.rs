@@ -11,7 +11,7 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_app_manifest::Manifest;
-use yapp_app_manifest::developer::{after_prefix, id_prefix, reserved_word_in};
+use yapp_app_manifest::developer::{after_prefix, id_prefix, reserved_word_in, unsupported_letter};
 use yapp_domain::{AppId, UserId, Username};
 use yapp_protocol::http::RateLimitKind;
 
@@ -43,6 +43,11 @@ pub const MAX_VERSIONS: i64 = 100;
 /// Times an app may be paused or resumed in a rolling hour, by anyone: each change
 /// writes an audit entry in every workspace that has the app.
 pub const PAUSE_CHANGES_PER_HOUR: i64 = 10;
+
+/// Why a non-admin's app name with a letter the lookalike fold can't judge is refused
+/// ([`unsupported_letter`]). Ids are ASCII by the manifest's own rule.
+const NAME_LETTERS: &str = "App names can use Latin, Greek and Cyrillic letters, digits, \
+                            spaces, emoji and punctuation for now";
 
 const DAY_SECS: i64 = 24 * 60 * 60;
 const HOUR_SECS: i64 = 60 * 60;
@@ -151,6 +156,9 @@ impl Developer {
             if let Some(word) = reserved_word_in(id) {
                 return Err(refused("id", format!("can't hold the word `{word}`")));
             }
+        }
+        if unsupported_letter(manifest.name()).is_some() {
+            return Err(refused("name", NAME_LETTERS.to_owned()));
         }
         if let Some(word) = reserved_word_in(manifest.name()) {
             return Err(refused("name", format!("can't hold the word `{word}`")));

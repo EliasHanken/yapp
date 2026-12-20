@@ -520,7 +520,12 @@ a digit or ends with `-`) gets no prefix, with a clear refusal: rewriting it cou
 two people one prefix (`a_b` and `a-b`), and a dot would put one person's ids inside
 another's (`a.b.dice` under `a`). Such a person changes their username or asks an
 instance admin. Reserved words are looked for in the whole id, username included, and in
-the name, at registration and every upload. Pausing and resuming are recorded without an
+the name, at registration and every upload; a non-admin's name holding a letter the
+lookalike fold can't judge (scripts other than Latin, Greek and Cyrillic, CJK included)
+is refused outright, until a UTS #39 confusables table (a new crate, the founder's call)
+replaces the hand-made fold. When a delivery lane frees, the developer holding the fewest
+lanes goes first, so cheap accounts answering just under the slow mark can't keep every
+lane. Pausing and resuming are recorded without an
 actor, as upgrades are: the developer needn't be a member of the workspaces that have
 the app.
 

@@ -63,6 +63,20 @@ pub fn reserved_word_in(text: &str) -> Option<&'static str> {
         .find(|word| folded.contains(&skeleton(word)))
 }
 
+/// A letter in `text` that [`skeleton`] can't judge: one that it neither folds to Latin
+/// nor knows as plain Greek or Cyrillic (U+0370 to U+04FF). Such a letter would vanish
+/// from the skeleton, so a lookalike from another script (Armenian `օ` for `o`) could
+/// hide a reserved word; a name holding one is refused for developers who aren't
+/// instance admins, until the fold knows more scripts. Digits, spaces, punctuation,
+/// symbols and emoji aren't letters, and are dropped as before.
+pub fn unsupported_letter(text: &str) -> Option<char> {
+    text.chars().find(|&c| {
+        c.is_alphabetic()
+            && c.to_lowercase()
+                .any(|l| fold_char(l).is_none() && !matches!(u32::from(l), 0x0370..=0x04FF))
+    })
+}
+
 /// `text` folded so lookalikes compare equal: lower case, accents and fullwidth forms
 /// dropped, Cyrillic and Greek letters that look Latin made Latin, digits and symbols
 /// that stand in for letters made those letters (`0` is `o`; `1`, `l`, `i` and `|` are
@@ -178,6 +192,35 @@ mod tests {
         assert_eq!(after_prefix("alicex.dice", "alice"), None, "another user's");
         assert_eq!(after_prefix("alice", "alice"), None);
         assert_eq!(after_prefix("com.alice.dice", "alice"), None);
+    }
+
+    /// The fold can't know every script's lookalikes, and a letter it doesn't know would
+    /// vanish from the skeleton: so a name with one is refused outright (fail closed).
+    #[test]
+    fn letters_the_fold_doesnt_know_are_named() {
+        // Armenian `օ` (U+0585) looks like `o`: unknown, it would hide `official`.
+        assert_eq!(
+            reserved_word_in("\u{585}fficial"),
+            None,
+            "the gap this closes"
+        );
+        assert_eq!(unsupported_letter("\u{585}fficial"), Some('\u{585}'));
+        for text in ["日本語", "サイコロ", "𝐘𝐀𝐏𝐏", "ł", "Ꭺdmin"] {
+            assert!(unsupported_letter(text).is_some(), "{text}");
+        }
+        // Latin, Greek and Cyrillic letters, digits, spaces, emoji, punctuation and
+        // fullwidth forms are fine, folded or dropped as before.
+        for text in [
+            "Dice 🎲!",
+            "Poll: v2 (beta)",
+            "Café",
+            "Жук",
+            "λ-calc",
+            "ｄｉｃｅ",
+            "Dé à 6",
+        ] {
+            assert_eq!(unsupported_letter(text), None, "{text}");
+        }
     }
 
     #[test]
