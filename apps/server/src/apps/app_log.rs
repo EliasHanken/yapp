@@ -317,7 +317,9 @@ pub async fn prune(pool: &PgPool) -> anyhow::Result<u64> {
     Ok(old + over)
 }
 
-/// Prune the log every [`SWEEP_EVERY`], until the server shuts down.
+/// Prune the log, and forget webhook secrets whose overlap is over
+/// ([`crate::apps::secrets::forget_lapsed`]), every [`SWEEP_EVERY`], until the server
+/// shuts down.
 pub fn spawn_sweeper(state: AppState) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(SWEEP_EVERY);
@@ -328,6 +330,9 @@ pub fn spawn_sweeper(state: AppState) {
             }
             if let Err(e) = prune(&state.pool).await {
                 tracing::warn!(error = %e, "pruning the apps' log failed");
+            }
+            if let Err(e) = crate::apps::secrets::forget_lapsed(&state.pool).await {
+                tracing::warn!(error = %e, "forgetting lapsed webhook secrets failed");
             }
         }
     });

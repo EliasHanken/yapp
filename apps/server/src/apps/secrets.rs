@@ -177,6 +177,45 @@ pub async fn seal_plaintext(pool: &PgPool, key: &Key) -> anyhow::Result<u64> {
     Ok(sealed)
 }
 
+/// How many apps' current webhook secret doesn't open under `key`: a server restored
+/// without its key file (backups leave it out) made a new one, and those apps sign
+/// nothing until their secret is rotated. A count only, for the start's warning.
+pub async fn unopenable(pool: &PgPool, key: &Key) -> anyhow::Result<u64> {
+    let rows: Vec<(Uuid, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "SELECT id, webhook_secret_ct, webhook_secret_nonce FROM apps \
+         WHERE webhook_secret_ct IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let shut = rows
+        .into_iter()
+        .filter(|(id, ct, nonce)| {
+            let current = Stored {
+                secret_ct: Some(ct.clone()),
+                secret_nonce: Some(nonce.clone()),
+                previous_ct: None,
+                previous_nonce: None,
+            };
+            current.open(key, AppId::from_uuid(*id)).is_err()
+        })
+        .count();
+    Ok(u64::try_from(shut)?)
+}
+
+/// Deletes the secrets before rotations whose overlap is over; how many. They sign
+/// nothing already ([`secret_columns`] looks at the time): this keeps them out of the
+/// database and its backups too.
+pub async fn forget_lapsed(pool: &PgPool) -> anyhow::Result<u64> {
+    let forgotten = sqlx::query(
+        "UPDATE apps SET webhook_previous_ct = NULL, webhook_previous_nonce = NULL, \
+         webhook_previous_until = NULL WHERE webhook_previous_until <= now()",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(forgotten)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

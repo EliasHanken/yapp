@@ -209,6 +209,107 @@ async fn webhook_secrets_are_sealed_at_rest(pool: PgPool) {
     );
 }
 
+/// A server restored without its key file makes a new one: no app's secret opens. It
+/// says how many at start, and signs nothing: each attempt fails as `no_secret`, and
+/// nothing goes out unsigned.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_secret_that_doesnt_open_signs_nothing(pool: PgPool) {
+    let key = Key::random().unwrap();
+    let mut c = Ctx::with_config(pool, keyed(&key)).await;
+    let alice = c.login("alice").await;
+    let (hook, addr) = Hook::start(0).await;
+    let (app, installed) = c
+        .hooked_app(&alice, "com.example.lost-key", &[], PING_ONLY, Some(addr))
+        .await;
+    hook.until("app.installed", |g| !g.is_empty()).await;
+    assert_eq!(
+        yapp_server::apps::secrets::unopenable(&c.pool, &key)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let other = Key::random().unwrap();
+    let restarted = yapp_server::app::spawn(
+        yapp_server::app::AppState::with_config(c.pool.clone(), keyed(&other)),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    std::mem::replace(&mut c.srv, restarted)
+        .shutdown()
+        .await
+        .unwrap();
+    assert_eq!(
+        yapp_server::apps::secrets::unopenable(&c.pool, &other)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        c.test_event(&alice, installed.installation.id)
+            .await
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let failed = c
+        .logged(&alice, app.app.id, "the failed ping", |e| {
+            e.what == "app.ping"
+        })
+        .await;
+    assert_eq!(failed.outcome, AppLogOutcome::Failed);
+    assert_eq!(failed.error.as_deref(), Some("no_secret"));
+    assert_eq!(hook.received().len(), 1, "nothing sent unsigned");
+}
+
+/// The secret before a rotation is deleted once its overlap is over, not just unused.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_lapsed_previous_secret_is_forgotten(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let (lapsed, _) = c
+        .hooked_app(&alice, "com.example.lapsed", &[], PING_ONLY, None)
+        .await;
+    let (live, _) = c
+        .hooked_app(&alice, "com.example.overlapping", &[], PING_ONLY, None)
+        .await;
+    for app in [lapsed.app.id, live.app.id] {
+        assert_eq!(c.rotate_secret(&alice, app).await.status(), StatusCode::OK);
+    }
+    sqlx::query(
+        "UPDATE apps SET webhook_previous_until = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(lapsed.app.id.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        yapp_server::apps::secrets::forget_lapsed(&c.pool)
+            .await
+            .unwrap(),
+        1
+    );
+    let previous = |app: AppId| {
+        let pool = c.pool.clone();
+        async move {
+            sqlx::query_as::<_, (Option<Vec<u8>>, Option<Vec<u8>>, Option<OffsetDateTime>)>(
+                "SELECT webhook_previous_ct, webhook_previous_nonce, webhook_previous_until \
+                 FROM apps WHERE id = $1",
+            )
+            .bind(app.as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(previous(lapsed.app.id).await, (None, None, None));
+    let (ct, nonce, until) = previous(live.app.id).await;
+    assert!(
+        ct.is_some() && nonce.is_some() && until.is_some(),
+        "still overlapping"
+    );
+}
+
 async fn installation_of(c: &Ctx, app: AppId) -> InstallationId {
     let id: uuid::Uuid =
         sqlx::query_scalar("SELECT id FROM app_installations WHERE app_id = $1 LIMIT 1")
@@ -689,11 +790,15 @@ async fn no_test_event_while_disabled_paused_or_killed(pool: PgPool) {
         .hooked_app(&alice, "com.example.stopped", &[], PING_ONLY, None)
         .await;
     let id = installed.installation.id;
+    // Carol runs another workspace: to her it isn't there, whatever its state.
+    let carol = c.login("carol").await;
+    let unseen = |r: reqwest::Response| assert_eq!(r.status(), StatusCode::NOT_FOUND);
     c.act(&alice, id, "disable").await;
     assert_eq!(
         error_code(c.test_event(&alice, id).await).await,
         "app_disabled"
     );
+    unseen(c.test_event(&carol, id).await);
     c.act(&alice, id, "enable").await;
     c.patch_app(&alice, app.app.id, json!({ "paused": true }))
         .await;
@@ -701,6 +806,7 @@ async fn no_test_event_while_disabled_paused_or_killed(pool: PgPool) {
         error_code(c.test_event(&alice, id).await).await,
         "app_paused"
     );
+    unseen(c.test_event(&carol, id).await);
     c.patch_app(&alice, app.app.id, json!({ "paused": false }))
         .await;
     // Alice is an instance admin as well as its developer (see `register`).
@@ -712,6 +818,7 @@ async fn no_test_event_while_disabled_paused_or_killed(pool: PgPool) {
         error_code(c.test_event(&alice, id).await).await,
         "app_killed"
     );
+    unseen(c.test_event(&carol, id).await);
     let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM app_events WHERE type = 'app.ping'")
         .fetch_one(&c.pool)
         .await

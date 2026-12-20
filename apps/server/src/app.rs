@@ -1090,6 +1090,18 @@ async fn spawn_inner(
     crate::apps::secrets::seal_plaintext(&state.pool, &state.config.two_factor_key)
         .await
         .context("sealing apps' webhook secrets")?;
+    // A server restored without its key file made a new one: those apps sign nothing.
+    let shut = crate::apps::secrets::unopenable(&state.pool, &state.config.two_factor_key)
+        .await
+        .context("opening apps' webhook secrets")?;
+    if shut > 0 {
+        tracing::warn!(
+            apps = shut,
+            "apps' webhook secrets don't open with this key file: their events fail as \
+             no_secret. Restore the key file the backup was made with, or have each app's \
+             developer rotate its secret"
+        );
+    }
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("bind {addr}"))?;
