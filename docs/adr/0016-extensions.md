@@ -1,6 +1,8 @@
 # ADR-0016: The extension model
 
 - Status: accepted (founder, 2026-12-16: the M3 plan's six decisions)
+- Amended: 2026-12-20, registration open to everyone, private and shared apps, Pause
+  ([below](#amendment-2026-12-20-registration-open-to-everyone-founder-private-and-shared-apps-pause))
 - Date: 2026-12-16
 - Deciders: founder, founding engineer
 - Supersedes: [ADR-0010](0010-extension-model.md) (the direction it recorded)
@@ -453,3 +455,67 @@ channel; the app draws it natively, in its own style.
 - Revisit at M8 (connectors, workflows) and M9 (agents), which will want principals with
   narrower channel reach and acting on someone's behalf; and before any public
   marketplace (signing, publisher trust, AGENT.md §8).
+
+## Amendment 2026-12-20: registration open to everyone (founder), private and shared apps, Pause
+
+The founder opened app registration to every account on 2026-12-20 (the Connect plan's
+answer 1, [docs/plans/2026-12-20-connect.md](../plans/2026-12-20-connect.md)), reversing
+the "admins only for now" in §1.1. Connect's slice 0 review read the change against the
+code; what follows replaces the parts of §1 and §5 it names. Threat model: T74 and T75.
+
+1. **Who registers (replaces §1.1's first sentence).** Every signed-in person may register
+   an app and becomes its developer, unless the operator starts the server with
+   `--app-registration admins` (`YAPP_APP_REGISTRATION`), which restores admins only.
+   `AccountDto.may_register_apps` tells the app which applies. Registering still grants
+   nothing until a workspace installs the app.
+2. **Limits.** A developer who isn't an instance admin may hold **5 apps**, register **10 a
+   day**, upload **30 versions a day** and keep **100 versions an app**; instance admins
+   keep 25 apps. Counted in the database under the developer's row lock, as today.
+3. **Names (adds to §1.2).** A non-admin's manifest id starts with their username
+   (`alice.dice`). For non-admins, a manifest id, app name or bot username holding a
+   reserved word (`yapp`, `official`, `admin`, `system`, `support`, `security`, `staff`,
+   `moderator`, matched after folding case and lookalike letters) is refused. The
+   install review of a shared app shows who made it. The Bot badge (§1.5, T37) stays
+   what tells a bot from a person.
+4. **Private and shared.** `apps.shared`, false by default. A **private** app is seen
+   (`GET /v1/apps/{id}`, lookup by manifest id) and **installed** only by its developer,
+   into workspaces they own or administer, and by instance admins; to anyone else it is
+   `404`. **Shared** is today's rule: any workspace's owner or admin who has the id or
+   the manifest. The install route checks this itself: an app's id appears in every
+   installation list it is in, so hiding it is not a control. Apps registered before
+   this amendment become shared. Sharing is the developer's choice (`PATCH
+   /v1/apps/{id}`); un-sharing stops new installs and leaves existing ones alone.
+5. **Pause, the developer's switch (adds a row to §1.8).** The developer may **pause** an
+   app (`apps.paused_at`): every installation behaves as disabled (token refused, nothing
+   queued, commands and widgets hidden, no new installs, no test events) until they
+   resume, with no backlog. It is audited (`app_paused`, `app_resumed`) in every
+   workspace that has the app, at most 10 changes an hour. Pause and the kill are
+   separate columns: pausing or resuming never touches the kill, so a developer can't
+   lift one. Both are read through one SQL fragment wherever the kill is read today
+   (token auth, queue, outbox, commands, the app directory, install), so no place can
+   honour one and forget the other.
+6. **The kill, sharpened (amends §1.8's kill row).** While an app is killed its
+   developer can't upload versions, so lifting a kill never brings back an upgrade
+   nobody reviewed. The operator can also **bar a developer** (`yapp-server admin
+   bar-developer`): every app of theirs is killed and they can't register more, so a
+   kill can't be dodged by registering under a new id.
+7. **Delivery bounds (amends §6).** Besides the per-installation, per-app and instance
+   bounds, at most **16 lanes in flight per developer** across all their apps, and the
+   breaker also trips on answers slower than 5 s. Otherwise one account's five apps, each
+   answering just under the timeout, could hold all 64 of the instance's slots. A
+   non-admin's webhook port must be 443 or 1024–65535.
+8. **Webhook secrets (replaces §5's "stored as is").** Sealed with XChaCha20-Poly1305
+   under the server's key file, with `app-webhook:<app id>` as associated data, as
+   incoming webhooks' secrets are; existing rows are sealed at the first start after the
+   migration. Rotation as §5 already says (two secrets for 24 hours, new first), built in
+   Connect slice 2 (`webhook_secret_previous`, `previous_until`).
+9. **The developer's log.** Deliveries and the bot's API refusals are kept 3 days (500
+   rows an app) for the developer alone, metadata only: never a body, header, message
+   or secret, and no stranger's workspace name.
+
+**Consequences.** The "Webhook secrets sit unencrypted" consequence above ends with
+Connect slice 2. More accounts can point webhooks at public hosts, so T33's guard
+carries more traffic. The registration gate is no longer what keeps a hostile app out
+of a workspace: that is the private default, the install check and each admin's scope
+review. Revisit with M7's Library, which replaces "shared with anyone who has the id"
+with a reviewed directory.
