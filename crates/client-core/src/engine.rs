@@ -19,7 +19,7 @@ use yapp_protocol::http::{
 use yapp_protocol::version::{
     CRASH_REPORTS, FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROFILE_EXTRAS,
     PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR,
-    WELCOME,
+    WEBHOOKS, WELCOME,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -115,6 +115,8 @@ pub(crate) struct Shared {
     pub(crate) server_welcome: std::sync::atomic::AtomicBool,
     /// Whether it has two-step sign-in (`two_factor.v1`).
     pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
+    /// Whether it has incoming webhooks (`webhooks.v1`).
+    pub(crate) server_webhooks: std::sync::atomic::AtomicBool,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -501,6 +503,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_two_factor.store(
                 ready.features.iter().any(|f| f == TWO_FACTOR),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_webhooks.store(
+                ready.features.iter().any(|f| f == WEBHOOKS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);

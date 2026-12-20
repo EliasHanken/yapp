@@ -120,6 +120,29 @@ pub fn new_bot_token(name: &str) -> Ask {
     }
 }
 
+/// Giving the webhook `name` a new URL.
+pub fn new_webhook_url(name: &str) -> Ask {
+    Ask {
+        title: format!("Make a new URL for {name}?"),
+        detail: "Its URL and GitHub secret stop working at once, so whatever posts to it \
+                 fails until it has the new ones."
+            .into(),
+        action: "Make new URL",
+    }
+}
+
+/// Deleting the webhook `name`, which posts in `channel`.
+pub fn delete_webhook(name: &str, channel: &str) -> Ask {
+    Ask {
+        title: format!("Delete the webhook {name}?"),
+        detail: format!(
+            "Its URL stops working at once, so nothing more is posted to {channel} through it. \
+             What it posted stays."
+        ),
+        action: "Delete",
+    }
+}
+
 pub fn sign_out() -> Ask {
     Ask {
         title: "Sign out of this device?".into(),
