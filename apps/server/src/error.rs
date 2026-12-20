@@ -14,6 +14,9 @@ pub enum AppError {
     InvalidRequest(String),
     #[error("payload too large")]
     PayloadTooLarge,
+    /// The body isn't in a format this endpoint reads; the message says which to send.
+    #[error("{0}")]
+    UnsupportedMediaType(&'static str),
     /// `limit` says which per-person limit it was; none for signing in.
     #[error("rate limited")]
     RateLimited {
@@ -126,6 +129,7 @@ impl AppError {
             AppError::Unauthorized => ErrorCode::Unauthorized,
             AppError::InvalidRequest(_) => ErrorCode::InvalidRequest,
             AppError::PayloadTooLarge => ErrorCode::PayloadTooLarge,
+            AppError::UnsupportedMediaType(_) => ErrorCode::InvalidRequest,
             AppError::RateLimited { .. } => ErrorCode::RateLimited,
             AppError::WrongPassword => ErrorCode::WrongPassword,
             AppError::Forbidden => ErrorCode::Forbidden,
@@ -165,6 +169,7 @@ impl AppError {
             AppError::Unauthorized => StatusCode::UNAUTHORIZED,
             AppError::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            AppError::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             AppError::WrongPassword
             | AppError::Forbidden

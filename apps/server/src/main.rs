@@ -106,6 +106,10 @@ enum Command {
         /// others use: a webhook could then reach anything this server can.
         #[arg(long)]
         dev_webhooks: bool,
+        /// Switch incoming webhooks off: every webhook URL answers 503 until the server
+        /// starts without it. Managing them still works (the kill switch).
+        #[arg(long, env = "YAPP_NO_INCOMING_WEBHOOKS")]
+        no_incoming_webhooks: bool,
         /// Let workspace owners make sign-up links: links that create accounts on this
         /// server (beta slice 4), in workspaces an instance admin allowed with
         /// `admin allow-sign-up`. Off by default. Read whenever a link is used, so turning
@@ -262,6 +266,7 @@ async fn main() -> anyhow::Result<()> {
             public_origin,
             downloads_url,
             dev_webhooks,
+            no_incoming_webhooks,
             workspace_sign_up,
             max_sign_ups_per_hour,
             max_sign_ups_per_workspace_per_hour,
@@ -377,6 +382,7 @@ async fn main() -> anyhow::Result<()> {
                     ..Default::default()
                 },
                 two_factor_key,
+                incoming_webhooks: !no_incoming_webhooks,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await

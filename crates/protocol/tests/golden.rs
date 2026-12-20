@@ -473,6 +473,12 @@ fn negotiation() {
         vec!["read.unread.v1".to_string()],
         "a server says it marks unread"
     );
+    assert_eq!(
+        yapp_protocol::version::FEATURES.last(),
+        Some(&yapp_protocol::version::WEBHOOKS),
+        "new features go at the end"
+    );
+    assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
 }
 
 #[test]
@@ -2698,4 +2704,108 @@ fn two_factor_types() {
     // An older app's sign-in still reads.
     let old: LoginRequest = serde_json::from_str(r#"{"username":"a","password":"p"}"#).unwrap();
     assert_eq!(old.code, None);
+}
+
+#[test]
+fn webhook_types() {
+    use yapp_domain::WebhookId;
+    use yapp_protocol::webhooks::{
+        CreateWebhookRequest, IncomingWebhookRequest, WebhookCreatedResponse, WebhookDto,
+        WebhookSecrets, WebhooksResponse,
+    };
+    let bot = UserDto {
+        id: UserId::from_uuid(uid(70)),
+        username: "github-hook".into(),
+        display_name: "GitHub".into(),
+        avatar: None,
+        bot: true,
+    };
+    let webhook = WebhookDto {
+        id: WebhookId::from_uuid(uid(71)),
+        workspace_id: WorkspaceId::from_uuid(uid(2)),
+        channel_id: ChannelId::from_uuid(uid(3)),
+        name: "GitHub".into(),
+        bot,
+        created_by: Some(user()),
+        created_at: datetime!(2026-12-19 10:00:00 UTC),
+        last_used_at: Some(datetime!(2026-12-19 11:30:00 UTC)),
+    };
+    check(
+        "webhooks_response",
+        &WebhooksResponse {
+            webhooks: vec![webhook.clone()],
+        },
+    );
+    let never_used = WebhookDto {
+        created_by: None,
+        last_used_at: None,
+        ..webhook.clone()
+    };
+    check("webhook_never_used", &never_used);
+    let req = CreateWebhookRequest {
+        name: "GitHub".into(),
+        channel_id: ChannelId::from_uuid(uid(3)),
+    };
+    check("create_webhook_request", &req);
+    assert!(
+        serde_json::from_str::<CreateWebhookRequest>(
+            r#"{"name":"a","channel_id":"01900000-0000-7000-8000-000000000003","x":1}"#
+        )
+        .is_err()
+    );
+    let secrets = WebhookSecrets {
+        path: "/v1/hooks/01900000-0000-7000-8000-000000000047/yapp_wh_tok-SECRET".into(),
+        origin: Some("https://yapp.example".into()),
+        github_secret: "yapp_whsig_gh-SECRET".into(),
+    };
+    check(
+        "webhook_created_response",
+        &WebhookCreatedResponse {
+            webhook,
+            secrets: secrets.clone(),
+        },
+    );
+    let shown = format!("{secrets:?}");
+    assert!(
+        !shown.contains("tok-SECRET") && !shown.contains("gh-SECRET"),
+        "{shown}"
+    );
+    // The URL: the server's public origin when it has one, else the app's own.
+    assert_eq!(
+        secrets.url("http://127.0.0.1:7171"),
+        "https://yapp.example/v1/hooks/01900000-0000-7000-8000-000000000047/yapp_wh_tok-SECRET"
+    );
+    assert_eq!(
+        secrets.github_url("http://127.0.0.1:7171"),
+        "https://yapp.example/v1/hooks/01900000-0000-7000-8000-000000000047/yapp_wh_tok-SECRET/github"
+    );
+    let no_origin = WebhookSecrets {
+        origin: None,
+        ..secrets
+    };
+    assert_eq!(
+        no_origin.url("http://127.0.0.1:7171/"),
+        "http://127.0.0.1:7171/v1/hooks/01900000-0000-7000-8000-000000000047/yapp_wh_tok-SECRET"
+    );
+    // What senders post: Slack's simplest body works; names and pictures are ignored.
+    let incoming: IncomingWebhookRequest = serde_json::from_str(
+        r#"{"text":"Deployed","username":"Alice","avatar_url":"https://x/a.png","blocks":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(incoming.text, "Deployed");
+    check(
+        "incoming_webhook_request",
+        &IncomingWebhookRequest {
+            text: "Deployed **v1.2**".into(),
+        },
+    );
+    for action in [
+        AuditAction::WebhookCreated,
+        AuditAction::WebhookRegenerated,
+        AuditAction::WebhookDeleted,
+    ] {
+        let name = serde_json::to_value(action).unwrap();
+        assert!(name.as_str().unwrap().starts_with("webhook_"), "{name}");
+    }
+    check("rate_limit_kind_webhooks", &RateLimitKind::Webhooks);
 }

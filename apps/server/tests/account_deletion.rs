@@ -535,6 +535,9 @@ const KEPT: &[(&str, &str)] = &[
     ("member_timeouts", "by_user"),
     ("word_filters", "created_by"),
     ("workspace_lockdowns", "started_by"),
+    // Incoming webhooks: who made one, as with `invites.created_by`; its bot is no person.
+    ("webhooks", "created_by"),
+    ("webhooks", "bot_id"),
 ];
 
 const EMPTIED: &[(&str, &str)] = &[

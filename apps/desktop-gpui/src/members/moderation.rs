@@ -385,6 +385,12 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::WelcomeChanged => {
             format!("{actor} changed the welcome page: {}", entry.detail)
         }
+        // Incoming webhooks: the detail is "<name> in #<channel>".
+        AuditAction::WebhookCreated => format!("{actor} made the webhook {}", entry.detail),
+        AuditAction::WebhookRegenerated => {
+            format!("{actor} gave the webhook {} a new URL", entry.detail)
+        }
+        AuditAction::WebhookDeleted => format!("{actor} deleted the webhook {}", entry.detail),
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",

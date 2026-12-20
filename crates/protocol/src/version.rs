@@ -105,6 +105,10 @@ pub const TWO_FACTOR: &str = "two_factor.v1";
 /// A server sends none of it to an app without it; an app sends it only to a server
 /// that lists it.
 pub const PROFILE_EXTRAS: &str = "profile_extras.v1";
+/// Incoming webhooks (docs/plans/2026-12-19-webhooks.md): `GET`/`POST
+/// /v1/workspaces/{id}/webhooks`, `POST /v1/webhooks/{id}/regenerate`, `DELETE
+/// /v1/webhooks/{id}` ([`crate::webhooks`]). A server without it has none of these.
+pub const WEBHOOKS: &str = "webhooks.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -130,6 +134,7 @@ pub const FEATURES: &[&str] = &[
     WELCOME,
     TWO_FACTOR,
     PROFILE_EXTRAS,
+    WEBHOOKS,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

@@ -53,6 +53,9 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::MessageHeld => "message_held",
         AuditAction::MessageReleased => "message_released",
         AuditAction::WelcomeChanged => "welcome_changed",
+        AuditAction::WebhookCreated => "webhook_created",
+        AuditAction::WebhookRegenerated => "webhook_regenerated",
+        AuditAction::WebhookDeleted => "webhook_deleted",
         AuditAction::Unknown => "unknown",
     }
 }

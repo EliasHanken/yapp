@@ -1,0 +1,26 @@
+{
+  "secrets": {
+    "github_secret": "yapp_whsig_gh-SECRET",
+    "origin": "https://yapp.example",
+    "path": "/v1/hooks/01900000-0000-7000-8000-000000000047/yapp_wh_tok-SECRET"
+  },
+  "webhook": {
+    "bot": {
+      "bot": true,
+      "display_name": "GitHub",
+      "id": "01900000-0000-7000-8000-000000000046",
+      "username": "github-hook"
+    },
+    "channel_id": "01900000-0000-7000-8000-000000000003",
+    "created_at": "2026-12-19T10:00:00Z",
+    "created_by": {
+      "display_name": "Alice",
+      "id": "01900000-0000-7000-8000-000000000001",
+      "username": "alice"
+    },
+    "id": "01900000-0000-7000-8000-000000000047",
+    "last_used_at": "2026-12-19T11:30:00Z",
+    "name": "GitHub",
+    "workspace_id": "01900000-0000-7000-8000-000000000002"
+  }
+}
