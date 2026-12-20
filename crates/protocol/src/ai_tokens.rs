@@ -21,12 +21,16 @@
 //!   every token for the workspace;
 //! - `DELETE /v1/workspaces/{id}/ai-tools/tokens/{token}` revokes a member's token.
 //!
+//! Recent use, the token's owner alone (a session):
+//! - `GET /v1/account/ai-tokens/{id}/activity` ([`AiTokenActivityResponse`]): every call
+//!   an AI tool made with one of your tokens in the last 7 days, revoked ones too.
+//!
 //! On a server started without `--mcp`, `mcp.v1` isn't listed: making a token or turning
 //! the switch on answer `503`; listing and revoking still work.
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{AccessTokenId, WorkspaceId};
+use yapp_domain::{AccessTokenId, ChannelId, WorkspaceId};
 
 use crate::http::{Redacted, UserDto};
 
@@ -208,4 +212,92 @@ pub struct AiToolsResponse {
 #[serde(deny_unknown_fields)]
 pub struct SetAiToolsRequest {
     pub enabled: bool,
+}
+
+/// One of the read-only tools `/v1/mcp` offers (Connect slice 7). The name is the MCP
+/// tool's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiTool {
+    /// Who the token acts for, its workspace, scopes and what's left of today's limits.
+    About,
+    ListChannels,
+    SearchMessages,
+    ReadChannel,
+    ReadThread,
+    ListMembers,
+    /// Named by a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+impl AiTool {
+    /// Every tool this build knows, in the order `tools/list` gives them.
+    pub const ALL: [AiTool; 6] = [
+        AiTool::About,
+        AiTool::ListChannels,
+        AiTool::SearchMessages,
+        AiTool::ReadChannel,
+        AiTool::ReadThread,
+        AiTool::ListMembers,
+    ];
+
+    /// The MCP tool's name, also what's stored.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiTool::About => "about",
+            AiTool::ListChannels => "list_channels",
+            AiTool::SearchMessages => "search_messages",
+            AiTool::ReadChannel => "read_channel",
+            AiTool::ReadThread => "read_thread",
+            AiTool::ListMembers => "list_members",
+            AiTool::Unknown => "unknown",
+        }
+    }
+
+    /// The tool named `name`, if this build knows it.
+    pub fn named(name: &str) -> Option<AiTool> {
+        AiTool::ALL.into_iter().find(|t| t.as_str() == name)
+    }
+
+    /// The scope a token needs for it.
+    pub fn scope(self) -> AiScope {
+        match self {
+            AiTool::About | AiTool::ListChannels | AiTool::Unknown => AiScope::ChannelsRead,
+            AiTool::SearchMessages | AiTool::ReadChannel | AiTool::ReadThread => {
+                AiScope::MessagesRead
+            }
+            AiTool::ListMembers => AiScope::MembersRead,
+        }
+    }
+
+    /// Whether what it returns is messages, counted against the daily message cap.
+    pub fn returns_messages(self) -> bool {
+        self.scope() == AiScope::MessagesRead
+    }
+}
+
+/// One call an AI tool made with your token: a row of Recent use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiTokenCallDto {
+    pub tool: AiTool,
+    /// The channel it read, when it named one the token reaches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<ChannelId>,
+    /// Messages, channels or members it returned.
+    pub result_count: u32,
+    /// The words it searched for, as the search used them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    /// False when it was refused or failed (a channel out of reach, a bad argument).
+    pub ok: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+}
+
+/// `GET /v1/account/ai-tokens/{id}/activity`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiTokenActivityResponse {
+    /// The last 7 days' calls, newest first.
+    pub calls: Vec<AiTokenCallDto>,
 }

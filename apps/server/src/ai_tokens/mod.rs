@@ -527,7 +527,8 @@ pub async fn revoke_as_manager(
     Ok(())
 }
 
-/// `user`'s tokens for their export: never a hash. Ended ones too, while they're kept.
+/// `user`'s tokens for their export, each with its Recent use (7 days): never a hash.
+/// Ended ones too, while they're kept.
 pub(crate) async fn for_export(
     pool: &PgPool,
     user: UserId,
@@ -549,10 +550,14 @@ pub(crate) async fn for_export(
     .bind(user.as_uuid())
     .fetch_all(pool)
     .await?;
+    let mut used = crate::mcp::activity::for_export(pool, user).await?;
     rows.into_iter()
         .map(|r| {
+            let recent_use = used.remove(&r.token.id).unwrap_or_default();
             let mut v = serde_json::to_value(r.token.into_dto())
                 .map_err(|e| AppError::Internal(e.into()))?;
+            v["recent_use"] =
+                serde_json::to_value(recent_use).map_err(|e| AppError::Internal(e.into()))?;
             v["workspace"] = r.workspace.into();
             v["revoked_at"] = match r.revoked_at {
                 Some(t) => t
@@ -579,7 +584,8 @@ pub async fn prune(pool: &PgPool) -> Result<u64, AppError> {
     .rows_affected())
 }
 
-/// [`prune`] every hour until shutdown.
+/// [`prune`] every hour until shutdown, and AI tool calls older than 7 days
+/// ([`crate::mcp::activity::prune`]).
 pub fn spawn_sweeper(state: AppState) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(PRUNE_EVERY);
@@ -591,6 +597,9 @@ pub fn spawn_sweeper(state: AppState) {
             }
             if let Err(e) = prune(&state.pool).await {
                 tracing::warn!(error = %e, "deleting ended AI tokens failed");
+            }
+            if let Err(e) = crate::mcp::activity::prune(&state.pool).await {
+                tracing::warn!(error = %e, "deleting old AI tool calls failed");
             }
         }
     });

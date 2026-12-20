@@ -26,6 +26,31 @@ macro_rules! readable_predicate {
 }
 pub(crate) use readable_predicate;
 
+/// What a personal AI token reaches (ADR-0020 §4): [`readable_predicate`] for the token's
+/// person `$u`, narrowed, never widened, to channels of the token's workspace `$w`
+/// (which leaves out every conversation: they have no workspace, 0006's CHECK), public
+/// ones always and private ones only when `$private` is true and the person is an
+/// accepted member (`request IS NULL`, so a later use of requests outside conversations
+/// can't widen it). Every MCP tool's SQL holds it, search's included.
+macro_rules! mcp_reach {
+    ($u:literal, $w:literal, $private:literal) => {
+        concat!(
+            "(",
+            $crate::authz::readable_predicate!($u),
+            " AND c.workspace_id = ",
+            $w,
+            " AND (c.kind = 'public' OR (",
+            $private,
+            " AND c.kind = 'private' ",
+            "AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id ",
+            "AND cm.user_id = ",
+            $u,
+            " AND cm.request IS NULL))))"
+        )
+    };
+}
+pub(crate) use mcp_reach;
+
 /// May `user` read `channel`? False for nonexistent channels too.
 pub async fn can_read(
     conn: &mut PgConnection,

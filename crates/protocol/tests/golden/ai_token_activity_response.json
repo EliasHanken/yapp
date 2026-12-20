@@ -1,0 +1,18 @@
+{
+  "calls": [
+    {
+      "at": "2026-12-20T12:00:00Z",
+      "ok": true,
+      "result_count": 3,
+      "search": "venue plans",
+      "tool": "search_messages"
+    },
+    {
+      "at": "2026-12-20T11:59:00Z",
+      "channel_id": "01900000-0000-7000-8000-00000000000a",
+      "ok": false,
+      "result_count": 0,
+      "tool": "read_channel"
+    }
+  ]
+}
