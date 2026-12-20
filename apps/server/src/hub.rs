@@ -621,6 +621,63 @@ impl Hub {
         self.finish(stats, dead)
     }
 
+    /// `a` and `b` stopped seeing each other's presence (a block): each one's devices
+    /// are told the other went offline. Not of someone already shown offline, so
+    /// blocking while invisible tells them nothing.
+    pub fn hide_from_each_other(&self, a: UserId, b: UserId) -> PublishStats {
+        self.tell_each_other(a, b, |user, _, _| PresenceEntry {
+            user_id: user,
+            status: Status::Offline,
+            status_text: None,
+        })
+    }
+
+    /// `a` and `b` see each other's presence again (a block lifted): each one's devices
+    /// are told how the other shows now, if not offline. [`Self::announce_presence`]
+    /// tells only of changes, and nothing changed for the person unblocked.
+    pub fn show_to_each_other(&self, a: UserId, b: UserId) -> PublishStats {
+        self.tell_each_other(a, b, |user, shown, with_text| {
+            shown.entry(user, with_text, OffsetDateTime::now_utc())
+        })
+    }
+
+    /// Send each of `a` and `b`, if shown as connected, to the other's presence
+    /// connections as `entry` makes it (with or without the sentence).
+    fn tell_each_other(
+        &self,
+        a: UserId,
+        b: UserId,
+        entry: impl Fn(UserId, &Shown, bool) -> PresenceEntry,
+    ) -> PublishStats {
+        let (stats, dead) = {
+            let inner = self.read();
+            let mut all = (PublishStats::default(), Vec::new());
+            for (user, to) in [(a, b), (b, a)] {
+                let Some(shown) = inner.shown.get(&user) else {
+                    continue;
+                };
+                let full = ServerFrame::PresenceUpdated(entry(user, shown, true));
+                let bare = ServerFrame::PresenceUpdated(entry(user, shown, false));
+                let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
+                    continue;
+                };
+                let conns = || {
+                    inner
+                        .by_user
+                        .get(&to)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(_, c)| c.presence)
+                };
+                let with = deliver(conns().filter(|(_, c)| c.profile_extras), &full);
+                let without = deliver(conns().filter(|(_, c)| !c.profile_extras), &bare);
+                all = merge(all, merge(with, without));
+            }
+            all
+        };
+        self.finish(stats, dead)
+    }
+
     /// Who among `users` others currently see as connected, and how; with their
     /// sentences when `with_text` (a connection that negotiated `profile_extras.v1`).
     pub fn statuses(&self, users: &[UserId], with_text: bool) -> Vec<PresenceEntry> {

@@ -2,34 +2,47 @@
 //! told and can't list it. Between the two, a one-to-one conversation takes no new
 //! messages either way, and neither can start a conversation with the other. Shared
 //! workspace channels are unaffected (moderators handle those); hiding a blocked
-//! person's messages there is up to the blocker's app.
+//! person's messages there is up to the blocker's app. Neither sees the other's presence,
+//! status sentence or local time ([`presence::watchers`], [`profiles`]), but both still
+//! see the other's profile: a block doesn't hide that someone exists.
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::UserDto;
 
+use crate::app::AppState;
 use crate::error::AppError;
+use crate::presence;
 use crate::profiles::{self, user_dto};
 
-/// Block (`on`) or unblock `target`. Both are idempotent.
-pub async fn set(pool: &PgPool, me: UserId, target: UserId, on: bool) -> Result<(), AppError> {
+/// Block (`on`) or unblock `target`. Both are idempotent. A block hides each one's
+/// presence from the other, at once; lifting the last one between them shows it again.
+pub async fn set(state: &AppState, me: UserId, target: UserId, on: bool) -> Result<(), AppError> {
     if target == me {
         return Err(AppError::InvalidRequest("you can't block yourself".into()));
     }
+    let mut conn = state.pool.acquire().await?;
     if !on {
-        sqlx::query("DELETE FROM user_blocks WHERE blocker_id = $1 AND blocked_id = $2")
-            .bind(me.as_uuid())
-            .bind(target.as_uuid())
-            .execute(pool)
-            .await?;
+        let lifted =
+            sqlx::query("DELETE FROM user_blocks WHERE blocker_id = $1 AND blocked_id = $2")
+                .bind(me.as_uuid())
+                .bind(target.as_uuid())
+                .execute(&mut *conn)
+                .await?
+                .rows_affected()
+                > 0;
+        // Not while they still block you, or if you no longer share anything.
+        if lifted && presence::sees(&mut conn, me, target).await? {
+            state.hub.show_to_each_other(me, target);
+        }
         return Ok(());
     }
-    let mut conn = pool.acquire().await?;
     // Only people you could know exist: blocking mustn't tell you whether an id is taken.
     if !profiles::can_see(&mut conn, me, target).await? {
         return Err(AppError::NotFound);
     }
+    let saw = presence::sees(&mut conn, me, target).await?;
     sqlx::query(
         "INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )
@@ -37,6 +50,9 @@ pub async fn set(pool: &PgPool, me: UserId, target: UserId, on: bool) -> Result<
     .bind(target.as_uuid())
     .execute(&mut *conn)
     .await?;
+    if saw {
+        state.hub.hide_from_each_other(me, target);
+    }
     Ok(())
 }
 

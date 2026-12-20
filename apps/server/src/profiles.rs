@@ -301,12 +301,15 @@ async fn load(
         ..ProfileDto::default_for(user_dto(id, username, display_name, avatar, bot))
     };
     if viewer.extras {
+        let own = viewer.user == user;
         let stored = crate::profile_extras::Stored::read(conn, user).await?;
-        stored.fill(
-            &mut profile,
-            viewer.user == user,
-            time::OffsetDateTime::now_utc(),
-        );
+        stored.fill(&mut profile, own, time::OffsetDateTime::now_utc());
+        // A block either way hides what presence would show: the sentence, and where
+        // in the day they are (presence.rs). Who they are still shows.
+        if !own && crate::blocks::any_between(conn, viewer.user, &[user.as_uuid()]).await? {
+            profile.status_text = None;
+            profile.utc_offset_minutes = None;
+        }
     }
     Ok(profile)
 }
@@ -339,10 +342,10 @@ async fn announce(
     conn: &mut PgConnection,
     user: &UserDto,
 ) -> Result<(), AppError> {
-    let watchers = crate::presence::watchers(conn, user.id).await?;
+    let sharers = crate::presence::sharers(conn, user.id).await?;
     let frame = ServerFrame::UserUpdated { user: user.clone() };
-    for watcher in watchers.into_iter().chain([user.id]) {
-        state.hub.send_to_user(watcher, &frame);
+    for sharer in sharers.into_iter().chain([user.id]) {
+        state.hub.send_to_user(sharer, &frame);
     }
     Ok(())
 }

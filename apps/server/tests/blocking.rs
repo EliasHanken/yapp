@@ -1,16 +1,21 @@
-//! Blocking people and limits on new conversations (M1 slice 9).
+//! Blocking people and limits on new conversations (M1 slice 9). A block in either
+//! direction also hides each one's presence and status sentence from the other (Friends
+//! slice 1a).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
 
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
-use support::{Ctx, PW};
-use yapp_domain::{ChannelId, ClientMessageId, UserId};
-use yapp_protocol::http::{ListBlocksResponse, MessageDto, OpenDirectResponse};
+use support::{Ctx, PW, Ws, next_matching};
+use tokio_tungstenite::tungstenite::Message;
+use yapp_domain::{ChannelId, ClientMessageId, Status, UserId};
+use yapp_protocol::gateway::{PresenceEntry, ServerFrame};
+use yapp_protocol::http::{ListBlocksResponse, MessageDto, OpenDirectResponse, ProfileDto};
 use yapp_server::app::Config;
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{add_member, insert_user};
@@ -47,6 +52,105 @@ impl Ctx {
             .unwrap();
         l.users.into_iter().map(|u| u.id).collect()
     }
+
+    /// Another member of workspace A, signed in.
+    async fn colleague(&self, name: &str) -> (UserId, String) {
+        let id = insert_user(&self.pool, name, &hash_password(PW).unwrap()).await;
+        add_member(&self.pool, self.s.ws_a, id, "member").await;
+        (id, self.login(name).await)
+    }
+
+    /// A presence connection that takes sentences, and the snapshot it starts with.
+    async fn presence(&self, token: &str) -> (Ws, Vec<PresenceEntry>) {
+        let mut ws = self.gateway_with(token, PRESENCE).await;
+        let snapshot = next_matching(&mut ws, "presence.snapshot", |f| match f {
+            ServerFrame::PresenceSnapshot { statuses } => Some(statuses),
+            _ => None,
+        })
+        .await;
+        (ws, snapshot)
+    }
+
+    async fn choose(&self, token: &str, presence: &str) {
+        let r = self
+            .http
+            .put(self.url("/v1/account/presence"))
+            .bearer_auth(token)
+            .json(&json!({ "presence": presence }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    async fn extras(&self, token: &str, body: serde_json::Value) {
+        let r = self
+            .http
+            .patch(self.url("/v1/account/profile"))
+            .bearer_auth(token)
+            .header("yapp-features", EXTRAS)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{body}");
+    }
+
+    async fn sentence(&self, token: &str, text: &str) {
+        self.extras(token, json!({ "status_text": text })).await;
+    }
+
+    async fn profile_of(&self, token: &str, user: UserId) -> ProfileDto {
+        let r = self
+            .http
+            .get(self.url(&format!("/v1/users/{user}/profile")))
+            .bearer_auth(token)
+            .header("yapp-features", EXTRAS)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+}
+
+const EXTRAS: &str = "profile_extras.v1";
+const PRESENCE: &[&str] = &["resume.v1", "presence.v1", EXTRAS];
+
+/// The first `presence.updated` about `user` within two seconds.
+async fn update_about(ws: &mut Ws, user: UserId) -> PresenceEntry {
+    next_matching(ws, "presence.updated", |f| match f {
+        ServerFrame::PresenceUpdated(e) if e.user_id == user => Some(e),
+        _ => None,
+    })
+    .await
+}
+
+/// No presence frame about `user` for a while; other frames are skipped.
+async fn nothing_about(ws: &mut Ws, user: UserId, why: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, ws.next()).await {
+        if let Message::Text(t) = frame
+            && let Ok(Some(ServerFrame::PresenceUpdated(e))) = ServerFrame::decode(&t)
+        {
+            assert_ne!(e.user_id, user, "{why}: got {e:?}");
+        }
+    }
+}
+
+fn ids(statuses: &[PresenceEntry]) -> Vec<UserId> {
+    let mut ids: Vec<_> = statuses.iter().map(|e| e.user_id).collect();
+    ids.sort();
+    ids
+}
+
+fn sorted(mut ids: Vec<UserId>) -> Vec<UserId> {
+    ids.sort();
+    ids
+}
+
+fn text(entry: &PresenceEntry) -> Option<&str> {
+    entry.status_text.as_ref().map(|t| t.text.as_str())
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -217,4 +321,175 @@ async fn a_block_takes_away_what_you_may_send_in_a_one_to_one_call(pool: PgPool)
         StatusCode::NO_CONTENT
     );
     assert_eq!(rights(c.s.bob).await, all);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_block_hides_your_presence_from_them(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.s.alice, c.s.bob);
+    let (at, bt) = (c.login("alice").await, c.login("bob").await);
+    let (dave, dt) = c.colleague("dave").await;
+    let train =
+        json!({ "status_text": "On a train", "local_time": true, "utc_offset_minutes": 60 });
+    c.extras(&at, train).await;
+    c.sentence(&bt, "Lunch").await;
+    let (mut bob_ws, _) = c.presence(&bt).await;
+    let (mut dave_ws, _) = c.presence(&dt).await;
+    let (mut alice_ws, seen) = c.presence(&at).await;
+    assert_eq!(ids(&seen), sorted(vec![bob, dave]));
+    let online = update_about(&mut bob_ws, alice).await;
+    update_about(&mut dave_ws, alice).await;
+    assert_eq!(
+        (online.status, text(&online)),
+        (Status::Online, Some("On a train"))
+    );
+
+    assert_eq!(c.block(&at, bob, true).await, StatusCode::NO_CONTENT);
+    let gone = update_about(&mut bob_ws, alice).await;
+    assert_eq!(
+        (gone.status, gone.status_text),
+        (Status::Offline, None),
+        "the blocker goes offline for them"
+    );
+    let gone = update_about(&mut alice_ws, bob).await;
+    assert_eq!(
+        (gone.status, gone.status_text),
+        (Status::Offline, None),
+        "and they for the blocker"
+    );
+    nothing_about(&mut dave_ws, alice, "dave sees no change").await;
+
+    // From now on neither hears of the other's changes; dave hears of both.
+    c.choose(&at, "do_not_disturb").await;
+    assert_eq!(
+        update_about(&mut dave_ws, alice).await.status,
+        Status::DoNotDisturb
+    );
+    nothing_about(&mut bob_ws, alice, "bob is blocked").await;
+    c.sentence(&bt, "Back soon").await;
+    assert_eq!(
+        text(&update_about(&mut dave_ws, bob).await),
+        Some("Back soon")
+    );
+    nothing_about(&mut alice_ws, bob, "alice blocked bob").await;
+    drop(alice_ws);
+    assert_eq!(
+        update_about(&mut dave_ws, alice).await.status,
+        Status::Offline
+    );
+    nothing_about(&mut bob_ws, alice, "leaving isn't shown either").await;
+
+    // Profiles still show who they are, without the sentence or the local time.
+    let seen = c.profile_of(&bt, alice).await;
+    assert_eq!(
+        (seen.user.id, seen.status_text, seen.utc_offset_minutes),
+        (alice, None, None)
+    );
+    assert_eq!(c.profile_of(&dt, alice).await.utc_offset_minutes, Some(60));
+    c.extras(&at, json!({ "display_name": "Alice B" })).await;
+    let renamed = next_matching(&mut bob_ws, "user.updated", |f| match f {
+        ServerFrame::UserUpdated { user } if user.id == alice => Some(user),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        renamed.display_name, "Alice B",
+        "a new name still reaches them"
+    );
+    let seen = c.profile_of(&at, bob).await;
+    assert_eq!((seen.user.id, seen.status_text), (bob, None));
+    assert_eq!(
+        c.profile_of(&dt, bob)
+            .await
+            .status_text
+            .map(|t| t.text)
+            .as_deref(),
+        Some("Back soon"),
+        "others still see it"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_block_keeps_them_out_of_your_snapshot_both_ways(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.s.alice, c.s.bob);
+    let (at, bt) = (c.login("alice").await, c.login("bob").await);
+    let (_, dt) = c.colleague("dave").await;
+    c.sentence(&at, "On a train").await;
+    // The one blocked blocks back: it doesn't matter who blocks whom.
+    assert_eq!(c.block(&bt, alice, true).await, StatusCode::NO_CONTENT);
+
+    let (mut alice_ws, seen) = c.presence(&at).await;
+    assert!(seen.is_empty(), "no one else is connected yet");
+    let (_bob_ws, seen) = c.presence(&bt).await;
+    assert!(
+        seen.is_empty(),
+        "bob blocked alice: her status isn't his to see"
+    );
+    nothing_about(&mut alice_ws, bob, "bob coming online isn't shown to alice").await;
+    drop(alice_ws);
+    let (_alice_ws, seen) = c.presence(&at).await;
+    assert!(
+        seen.is_empty(),
+        "nor is bob in alice's snapshot when she reconnects"
+    );
+
+    let (_dave_ws, seen) = c.presence(&dt).await;
+    assert_eq!(ids(&seen), sorted(vec![alice, bob]), "dave sees both");
+    assert!(seen.iter().any(|e| text(e) == Some("On a train")));
+    assert_eq!(c.profile_of(&bt, alice).await.status_text, None);
+    assert!(c.profile_of(&dt, alice).await.status_text.is_some());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unblocking_shows_presence_again(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.s.alice, c.s.bob);
+    let (at, bt) = (c.login("alice").await, c.login("bob").await);
+    c.sentence(&at, "On a train").await;
+    c.sentence(&bt, "Lunch").await;
+    let (mut bob_ws, _) = c.presence(&bt).await;
+    let (mut alice_ws, _) = c.presence(&at).await;
+    update_about(&mut bob_ws, alice).await;
+    assert_eq!(c.block(&at, bob, true).await, StatusCode::NO_CONTENT);
+    update_about(&mut bob_ws, alice).await;
+    update_about(&mut alice_ws, bob).await;
+
+    // Both blocked: one lifting theirs shows nothing yet.
+    assert_eq!(c.block(&bt, alice, true).await, StatusCode::NO_CONTENT);
+    nothing_about(&mut alice_ws, bob, "already hidden").await;
+    assert_eq!(c.block(&at, bob, false).await, StatusCode::NO_CONTENT);
+    nothing_about(&mut bob_ws, alice, "bob still blocks alice").await;
+    nothing_about(&mut alice_ws, bob, "bob still blocks alice").await;
+
+    assert_eq!(c.block(&bt, alice, false).await, StatusCode::NO_CONTENT);
+    let back = update_about(&mut bob_ws, alice).await;
+    assert_eq!(
+        (back.status, text(&back)),
+        (Status::Online, Some("On a train"))
+    );
+    let back = update_about(&mut alice_ws, bob).await;
+    assert_eq!((back.status, text(&back)), (Status::Online, Some("Lunch")));
+    c.choose(&at, "do_not_disturb").await;
+    assert_eq!(
+        update_about(&mut bob_ws, alice).await.status,
+        Status::DoNotDisturb
+    );
+    assert!(c.profile_of(&bt, alice).await.status_text.is_some());
+    let (_again, seen) = c.presence(&bt).await;
+    assert_eq!(ids(&seen), vec![alice], "and in a snapshot");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn blocking_while_invisible_tells_them_nothing(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.s.alice, c.s.bob);
+    let (at, bt) = (c.login("alice").await, c.login("bob").await);
+    c.choose(&at, "invisible").await;
+    let (_alice_ws, _) = c.presence(&at).await;
+    let (mut bob_ws, _) = c.presence(&bt).await;
+    assert_eq!(c.block(&at, bob, true).await, StatusCode::NO_CONTENT);
+    nothing_about(&mut bob_ws, alice, "alice already looked offline").await;
+    assert_eq!(c.block(&at, bob, false).await, StatusCode::NO_CONTENT);
+    nothing_about(&mut bob_ws, alice, "and still does").await;
 }
