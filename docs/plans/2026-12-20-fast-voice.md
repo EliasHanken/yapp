@@ -482,3 +482,18 @@ direct. 9 and 10 can swap.
   LAN direct for them.
 - **10 ms frames on the SFU path** need a third vendored crate (the SDK), which we
   postpone until direct calls show the win.
+
+## The founder's answers (2026-12-21)
+
+1. **Noise suppression: Strong stays the default.** The founder: Strong is noticeably
+   better for people on PC and laptop mics. The rig (#330) measured its cost at about
+   42 ms (92 ms mouth to ear against 50 ms with Off or Standard, loopback). So the work
+   is making Strong cheaper, not switching it off:
+   - slice 4's same-frame hand-over (-10 ms);
+   - research: whether DFN3's look-ahead (2 frames) can shrink without hurting quality;
+   - proposed, for the founder to try before it becomes the default: **Auto**, which
+     picks Strong for built-in and desk mics and Standard for headset mics.
+   - Bug found by the rig: once in 14 runs Strong silently fell back to RNNoise for the
+     whole call (probably the "too slow" fallback on a busy machine). Fix before any
+     tuning claims (new slice 4b: the fallback is visible, and retried).
+2. Direct calls: open (recommended: "friends and people I already talk to").
