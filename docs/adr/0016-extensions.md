@@ -513,13 +513,16 @@ code; what follows replaces the parts of §1 and §5 it names. Threat model: T74
    rows an app) for the developer alone, metadata only: never a body, header, message
    or secret, and no stranger's workspace name.
 
-**As built in Connect slice 1 (2026-12-20).** Two details the amendment left open. A
-username can hold `_` and parts starting with a digit, which manifest ids can't, so the
-prefix is the username with `_` as `-` and a `u` before any part that doesn't start with
-a letter (`9lives` makes `u9lives.dice`); reserved words are looked for in the id after
-that prefix (a username is who someone already is) and in the name, at registration and
-every upload. Pausing and resuming are recorded without an actor, as upgrades are: the
-developer needn't be a member of the workspaces that have the app.
+**As built in Connect slice 1 (2026-12-20).** Two details the amendment left open. The
+prefix is the username itself as the id's first part (`alice.dice`, `alice.games.dice`).
+A username that isn't one valid part of an id as it is (it holds `_` or `.`, starts with
+a digit or ends with `-`) gets no prefix, with a clear refusal: rewriting it could give
+two people one prefix (`a_b` and `a-b`), and a dot would put one person's ids inside
+another's (`a.b.dice` under `a`). Such a person changes their username or asks an
+instance admin. Reserved words are looked for in the whole id, username included, and in
+the name, at registration and every upload. Pausing and resuming are recorded without an
+actor, as upgrades are: the developer needn't be a member of the workspaces that have
+the app.
 
 **Consequences.** The "Webhook secrets sit unencrypted" consequence above ends with
 Connect slice 2. More accounts can point webhooks at public hosts, so T33's guard

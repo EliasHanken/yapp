@@ -1,6 +1,6 @@
 //! Rules an instance applies to apps from developers who aren't its admins (ADR-0016's
-//! 2026-12-20 amendment, Connect slice 1): their manifest ids start with their username,
-//! and ids and names hold no reserved word. Here, beside the manifest's own rules, so the
+//! 2026-12-20 amendment, Connect slice 1): the first part of their manifest ids is their
+//! username, and ids and names hold no reserved word. Here, beside the manifest's own rules, so the
 //! app that suggests an id and the server that checks it agree.
 
 /// Words a non-admin's app id or name can't hold, so no stranger's app passes for YAPP,
@@ -18,30 +18,37 @@ pub const RESERVED_WORDS: [&str; 8] = [
     "moderator",
 ];
 
-/// The start of every manifest id a developer named `username` may register, before a
-/// `.`: `alice` for `alice.dice`. A username may hold `_` and segments that start with a
-/// digit, which ids can't, so each `_` becomes `-` and a segment that doesn't start with
-/// a letter gets a `u` in front (`9lives` makes `u9lives`); the result always starts a
-/// valid id.
-pub fn id_prefix(username: &str) -> String {
-    username
-        .to_ascii_lowercase()
-        .split('.')
-        .map(|segment| {
-            let segment = segment.replace('_', "-");
-            let segment = segment.trim_end_matches('-');
-            if segment.starts_with(|c: char| c.is_ascii_lowercase()) {
-                segment.to_owned()
-            } else {
-                format!("u{segment}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(".")
+/// A username that can't start an app id as it is ([`id_prefix`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoPrefix;
+
+impl std::fmt::Display for NoPrefix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "your username can't start an app id, which takes lowercase letters, digits \
+             and `-`, starting with a letter and not ending with `-`: change your username, \
+             or ask an instance admin to register the app",
+        )
+    }
+}
+
+/// The first part of every manifest id a developer named `username` may register:
+/// their username itself, `alice` for `alice.dice` or `alice.games.dice`. Only a
+/// username that is one valid part of an id as it is: never rewritten, since a rewrite
+/// could give two people one prefix (`a_b` and `a-b` both as `a-b`), and never with a
+/// dot, which would put one person's ids inside another's (`a.b.dice` under `a`).
+/// Usernames are unique, so each prefix is one person's.
+pub fn id_prefix(username: &str) -> Result<&str, NoPrefix> {
+    let fits = username.starts_with(|c: char| c.is_ascii_lowercase())
+        && !username.ends_with('-')
+        && username
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if fits { Ok(username) } else { Err(NoPrefix) }
 }
 
 /// The part of `id` after its developer's prefix and the `.` that follows it, or `None`
-/// if `id` doesn't start with `prefix.` ([`id_prefix`]).
+/// if `id`'s first part isn't `prefix` ([`id_prefix`], which holds no dot).
 pub fn after_prefix<'a>(id: &'a str, prefix: &str) -> Option<&'a str> {
     id.strip_prefix(prefix)
         .and_then(|rest| rest.strip_prefix('.'))
@@ -140,21 +147,28 @@ mod tests {
     use crate::ManifestId;
 
     #[test]
-    fn a_prefix_is_the_username_made_to_fit_an_id() {
-        assert_eq!(id_prefix("alice"), "alice");
-        assert_eq!(id_prefix("Bob_99"), "bob-99");
-        assert_eq!(id_prefix("9lives"), "u9lives");
-        assert_eq!(id_prefix("a.b"), "a.b");
-        assert_eq!(id_prefix("a..b_"), "a.u.b");
-        assert_eq!(id_prefix("x-"), "x");
-        assert_eq!(id_prefix("_x"), "u-x");
-        // Every username makes a prefix that starts a valid id.
-        for name in [
-            "alice", "bob_99", "9lives", "a.b", "a..b_", "x-", "_x", "--", "1.2",
-        ] {
-            let id = format!("{}.dice", id_prefix(name));
-            assert!(ManifestId::parse(&id).is_ok(), "{name}: {id}");
+    fn a_prefix_is_the_username_itself_as_one_part_of_an_id() {
+        assert_eq!(id_prefix("alice"), Ok("alice"));
+        assert_eq!(id_prefix("bob-99"), Ok("bob-99"));
+        let made = format!("{}.dice", id_prefix("bob-99").unwrap());
+        assert!(ManifestId::parse(&made).is_ok());
+    }
+
+    /// A username that would have to be rewritten to start an id is refused, never
+    /// rewritten: a rewrite could give two people one prefix (`a_b` and `a-b`, `x-` and
+    /// `x`), and a dot would nest one person's ids inside another's (`a.b` under `a`).
+    #[test]
+    fn usernames_that_would_collide_or_nest_make_no_prefix() {
+        for username in ["a_b", "x-", "9lives", "a.b", "-x", "_x", "a..b"] {
+            assert_eq!(id_prefix(username), Err(NoPrefix), "{username}");
         }
+        // So of each colliding pair, at most one has a prefix, and it's theirs alone.
+        for (refused, kept) in [("a_b", "a-b"), ("x-", "x"), ("a.b", "a")] {
+            assert!(id_prefix(refused).is_err());
+            assert_eq!(id_prefix(kept), Ok(kept));
+        }
+        // `a`'s ids may have more parts; no other username can claim `a.b`.
+        assert_eq!(after_prefix("a.b.dice", "a"), Some("b.dice"));
     }
 
     #[test]

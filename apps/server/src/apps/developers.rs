@@ -129,9 +129,10 @@ impl Developer {
     }
 
     /// For a developer who isn't an instance admin: the manifest's id starts with their
-    /// username (when `new`, since an app's id never changes) and neither the rest of
-    /// it nor the app's name holds a reserved word. The bot's username is the id's last
-    /// part, so checking the id covers it. Instance admins may use any.
+    /// username as its first part (when `new`, since an app's id never changes), and
+    /// neither the whole id, username included, nor the app's name holds a reserved
+    /// word. The bot's username is the id's last part, so checking the id covers it.
+    /// Instance admins may use any.
     pub(crate) fn check_names(&self, manifest: &Manifest, new: bool) -> Result<(), AppError> {
         if self.admin {
             return Ok(());
@@ -139,14 +140,15 @@ impl Developer {
         let refused =
             |field: &str, why: String| AppError::InvalidManifest(format!("{field}: {why}"));
         if new {
-            let prefix = id_prefix(&self.username);
-            let rest = after_prefix(manifest.id().as_str(), &prefix).ok_or_else(|| {
-                refused(
+            let id = manifest.id().as_str();
+            let prefix = id_prefix(&self.username).map_err(|e| refused("id", e.to_string()))?;
+            if after_prefix(id, prefix).is_none() {
+                return Err(refused(
                     "id",
-                    format!("must start with `{prefix}.`, from your username"),
-                )
-            })?;
-            if let Some(word) = reserved_word_in(rest) {
+                    format!("must start with `{prefix}.`, your username"),
+                ));
+            }
+            if let Some(word) = reserved_word_in(id) {
                 return Err(refused("id", format!("can't hold the word `{word}`")));
             }
         }

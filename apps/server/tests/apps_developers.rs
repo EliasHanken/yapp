@@ -662,3 +662,55 @@ async fn a_non_admins_webhook_port_is_443_or_unprivileged(pool: PgPool) {
         "instance admins may use any port"
     );
 }
+
+/// A person with `username`, signed in.
+async fn person(c: &Ctx, username: &str) -> String {
+    let hash = yapp_server::auth::hash_password(support::PW).unwrap();
+    yapp_server::testing::insert_user(&c.pool, username, &hash).await;
+    c.login(username).await
+}
+
+/// Two usernames that a rewrite would give one prefix: the one that would need it is
+/// refused, so nobody registers inside someone else's ids; and a dot in a username
+/// would nest one person's ids under another's, so it's refused too.
+#[sqlx::test(migrations = "./migrations")]
+async fn usernames_that_would_share_or_nest_a_prefix_cant_register(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (under, dash) = (person(&c, "dev_x").await, person(&c, "dev-x").await);
+    let (dotted, dev) = (person(&c, "dev.x").await, person(&c, "dev").await);
+    for token in [&under, &dotted] {
+        refused_manifest(
+            c.register_as_is(token, &app("dev-x.dice", "1.0.0")).await,
+            "can't start an app id",
+        )
+        .await;
+    }
+    c.made(&dash, &app("dev-x.dice", "1.0.0")).await;
+    refused_manifest(
+        c.register_as_is(&dash, &app("dev.dice", "1.0.0")).await,
+        "must start with `dev-x.`",
+    )
+    .await;
+    // `dev` owns every id whose first part is `dev`; no username can claim `dev.x`.
+    c.made(&dev, &app("dev.x.dice", "1.0.0")).await;
+    refused_manifest(
+        c.register_as_is(&dev, &app("dev-x.other", "1.0.0")).await,
+        "must start with `dev.`",
+    )
+    .await;
+}
+
+/// The whole id is checked for reserved words, the username included: someone named
+/// after YAPP doesn't get official-looking ids.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reserved_word_in_the_username_is_refused_in_the_id(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let fan = person(&c, "yapp-fan").await;
+    refused_manifest(
+        c.register_as_is(&fan, &app("yapp-fan.dice", "1.0.0")).await,
+        "id: can't hold the word `yapp`",
+    )
+    .await;
+    c.make_developer(&fan).await;
+    c.made(&fan, &app("yapp-fan.dice", "1.0.0")).await;
+}
