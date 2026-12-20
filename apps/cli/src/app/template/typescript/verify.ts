@@ -1,5 +1,5 @@
 // Checking that a webhook came from the YAPP server (ADR-0016 section 5), as the Rust
-// SDK does (crates/yapp-bot/src/webhook.rs).
+// SDK does (crates/yapp-bot/src/webhook.rs in the YAPP repository).
 //
 // `YAPP-Signature` is `v1=<hex>`, or `v1=<hex>,v1=<hex>` while the app's secret is being
 // rotated: lowercase hex HMAC-SHA256, keyed with the secret's UTF-8 bytes, over
@@ -38,7 +38,8 @@ export function verify(
   if (!timestampHeader || !signatureHeader) {
     return { ok: false, status: 401, why: "missing YAPP-Timestamp or YAPP-Signature" };
   }
-  if (!/^\d+$/.test(timestampHeader.trim())) {
+  // Unix seconds: twelve digits last until the year 33658, and a longer one isn't read.
+  if (!/^\d{1,12}$/.test(timestampHeader.trim())) {
     return { ok: false, status: 401, why: "YAPP-Timestamp isn't a Unix time" };
   }
   const timestamp = Number(timestampHeader.trim());
@@ -58,6 +59,22 @@ export function verify(
     }
   }
   return matched ? { ok: true } : { ok: false, status: 401, why: "no signature matches" };
+}
+
+/** The parts of the event envelope every webhook bot reads (crates/protocol/src/events.rs). */
+export type Envelope = { delivery_id: string; type: string; data: unknown };
+
+/** The event in a verified body, or null if it isn't a JSON object with a delivery id
+ * (answer those 400). */
+export function parseEvent(body: Buffer): Envelope | null {
+  let event: unknown;
+  try {
+    event = JSON.parse(body.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (typeof event !== "object" || event === null || Array.isArray(event)) return null;
+  return typeof (event as { delivery_id?: unknown }).delivery_id === "string" ? (event as Envelope) : null;
 }
 
 /** Delivery ids handled in the last ten minutes: delivery is at least once. */

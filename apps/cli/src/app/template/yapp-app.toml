@@ -1,8 +1,8 @@
 # What your bot is and what it asks for (docs/adr/0016-extensions.md, section 2).
-# The id must be unique on the server: change `local.` to a name of your own
-# (`com.yourname.{{name}}`) before you share it.
+# The id is unique on the server, and its first part is your username: a server lets
+# developers who aren't its admins register only ids that start with their own.
 manifest = 1
-id = "local.{{name}}"
+id = "{{id}}"
 name = "{{title}}"
 version = "0.1.0"
 description = "My first YAPP bot."

@@ -17,6 +17,7 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use tokio::sync::broadcast::error::RecvError;
 use url::Url;
+use yapp_app_manifest::ManifestId;
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::ChannelId;
@@ -131,6 +132,20 @@ async fn restore(cli: &Cli) -> Result<ClientHandle> {
     ClientHandle::restore(config(cli)?)
         .await?
         .ok_or_else(|| anyhow!("not logged in; run `yapp-cli login <username>`"))
+}
+
+/// The username of the account this CLI is logged in as, read from the saved session
+/// (no network needed): a new bot's id starts with it.
+async fn signed_in_username(cli: &Cli) -> Result<String> {
+    let Some(c) = ClientHandle::restore(config(cli)?).await? else {
+        bail!(
+            "a bot's id starts with your username: log in first (`yapp-cli login \
+             <username>`), or pass --id"
+        );
+    };
+    let username = c.user().username;
+    c.shutdown().await;
+    Ok(username)
 }
 
 /// Wait until connected and every channel's contiguous cursor has caught up with the
@@ -433,17 +448,35 @@ async fn run(cli: Cli) -> Result<ExitCode> {
 
 async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCode> {
     match cmd {
-        app::AppCmd::New { name, dir, sdk } => {
+        app::AppCmd::New {
+            name,
+            template,
+            id,
+            dir,
+            sdk,
+        } => {
+            app::scaffold::check_name(name)?;
             let dir = dir.clone().unwrap_or_else(|| PathBuf::from(name));
-            let sdk = match sdk {
-                Some(path) => app::scaffold::Sdk::Path(
-                    path.canonicalize()
-                        .with_context(|| format!("no SDK at {}", path.display()))?,
-                ),
-                None => app::scaffold::Sdk::default_for_this_build(),
+            let template = match (template, sdk) {
+                (app::Language::Rust, Some(path)) => {
+                    app::scaffold::Template::Rust(app::scaffold::Sdk::Path(
+                        path.canonicalize()
+                            .with_context(|| format!("no SDK at {}", path.display()))?,
+                    ))
+                }
+                (app::Language::Rust, None) => {
+                    app::scaffold::Template::Rust(app::scaffold::Sdk::default_for_this_build())
+                }
+                (_, Some(_)) => bail!("--sdk is for the Rust template"),
+                (app::Language::Typescript, None) => app::scaffold::Template::TypeScript,
+                (app::Language::Python, None) => app::scaffold::Template::Python,
             };
-            app::scaffold::new_project(&dir, name, &sdk)?;
-            println!("made {} in {}", name, dir.display());
+            let id = match id {
+                Some(id) => ManifestId::parse(id).map_err(|e| anyhow!("--id {id:?}: {e}"))?,
+                None => app::scaffold::suggested_id(&signed_in_username(cli).await?, name)?,
+            };
+            app::scaffold::new_project(&dir, name, &id, &template)?;
+            println!("made {id} in {}", dir.display());
             println!(
                 "next: cd {} && yapp-cli app install \"<workspace>\"",
                 dir.display()

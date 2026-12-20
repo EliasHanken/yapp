@@ -1,0 +1,12 @@
+{
+  "name": "{{name}}",
+  "version": "0.1.0",
+  "private": true,
+  "description": "{{title}}: a YAPP bot's webhook handler. No dependencies, no build step.",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node bot.ts",
+    "test": "node --test verify.test.ts"
+  }
+}
