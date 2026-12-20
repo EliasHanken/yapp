@@ -436,7 +436,7 @@ impl RequestsPage {
         let c = t.colors;
         let id = r.id;
         let who = names(r, me);
-        let preview = preview_line(r);
+        let preview = preview_line(r, me);
         let sent = (r.latest.sent_at.unix_timestamp_nanos() / 1_000_000) as i64;
         let label = format!(
             "Request from {who}: {preview}, {}",
@@ -818,7 +818,7 @@ mod tests {
             .find(|n| {
                 n.label
                     .as_deref()
-                    .is_some_and(|l| l.starts_with("Request from Mira: Mira: are you coming"))
+                    .is_some_and(|l| l.starts_with("Request from Mira: are you coming"))
             })
             .expect("Mira's request");
         assert!(item.accepts("Click"));

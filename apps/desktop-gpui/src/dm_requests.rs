@@ -53,9 +53,10 @@ fn latest_author(request: &DmRequestDto) -> Option<&UserDto> {
         .find(|u| u.id == request.latest.author_id)
 }
 
-/// What the newest message says, as the list shows it: "Mira: are you coming?", or
-/// what it carries when it has no words ("Mira: Sent 2 files").
-pub(crate) fn preview_line(request: &DmRequestDto) -> String {
+/// What the newest message says, as the list shows it: "are you coming?", or what it
+/// carries when it has no words ("Sent 2 files"). In a group, who wrote it goes first
+/// ("Mira: are you coming?"); with one other person their name is already above it.
+pub(crate) fn preview_line(request: &DmRequestDto, me: UserId) -> String {
     let latest = &request.latest;
     let what = match (latest.text.as_str(), latest.attachments) {
         ("", 0) => "Sent a message".to_owned(),
@@ -64,8 +65,10 @@ pub(crate) fn preview_line(request: &DmRequestDto) -> String {
         (text, _) => text.to_owned(),
     };
     match latest_author(request) {
-        Some(author) => format!("{}: {what}", shown_name(author)),
-        None => what,
+        Some(author) if others(request, me).len() > 1 => {
+            format!("{}: {what}", shown_name(author))
+        }
+        _ => what,
     }
 }
 
@@ -241,17 +244,21 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_names_who_wrote_and_what_or_what_they_sent() {
+    fn the_preview_says_what_or_what_they_sent_and_in_a_group_who() {
         let (me, mira) = (person("Me"), person("Mira"));
         let mut r = request(&me, &[&mira], "are you coming tonight?");
-        assert_eq!(preview_line(&r), "Mira: are you coming tonight?");
+        assert_eq!(preview_line(&r, me.id), "are you coming tonight?");
         r.latest.text.clear();
         r.latest.attachments = 1;
-        assert_eq!(preview_line(&r), "Mira: Sent a file");
+        assert_eq!(preview_line(&r, me.id), "Sent a file");
         r.latest.attachments = 3;
-        assert_eq!(preview_line(&r), "Mira: Sent 3 files");
+        assert_eq!(preview_line(&r, me.id), "Sent 3 files");
         r.latest.attachments = 0;
-        assert_eq!(preview_line(&r), "Mira: Sent a message");
+        assert_eq!(preview_line(&r, me.id), "Sent a message");
+        // In a group, who wrote it.
+        let tom = person("Tom");
+        let group = request(&me, &[&mira, &tom], "are you coming tonight?");
+        assert_eq!(preview_line(&group, me.id), "Mira: are you coming tonight?");
     }
 
     #[test]
