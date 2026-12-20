@@ -15,11 +15,16 @@
 #
 #   scripts/check-first-bot.sh          prints PASS or FAIL
 #   YAPP_FIRST_BOT_KEEP=1 ...           keeps the work folder to look at
+#   YAPP_FIRST_BOT_PORT, YAPP_FIRST_BOT_TS_PORT, YAPP_FIRST_BOT_PY_PORT
+#                                       the server's and the webhook bots' ports
+#                                       (7183, 18788, 18789)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
 PORT="${YAPP_FIRST_BOT_PORT:-7183}"
+TS_PORT="${YAPP_FIRST_BOT_TS_PORT:-18788}"
+PY_PORT="${YAPP_FIRST_BOT_PY_PORT:-18789}"
 PG="${YAPP_PG_CONTAINER:-yapp-dev-postgres-1}"
 DB="yapp_first_bot_$$"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
@@ -31,10 +36,17 @@ export DATABASE_URL="postgres://yapp:yapp-dev-only@127.0.0.1:55532/$DB"
 
 log() { printf '[first-bot %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 
+# Stop process `$1` and everything it started, children first (so none is orphaned
+# before it's found), and nothing else.
+kill_tree() {
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child"; done
+  kill "$1" 2>/dev/null || true
+}
+
 cleanup() {
   # `app dev` runs cargo, which runs the bot: stop all three.
-  [[ -n "$BOT_PID" ]] && kill "$BOT_PID" 2>/dev/null || true
-  pkill -f "$TARGET/debug/hello-bot" 2>/dev/null || true
+  [[ -n "$BOT_PID" ]] && kill_tree "$BOT_PID"
   for pid in ${WEBHOOK_PIDS[@]+"${WEBHOOK_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
   [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
   wait 2>/dev/null || true
@@ -186,7 +198,7 @@ if ! command -v node >/dev/null; then
 elif ! node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)'; then
   log "SKIPPED the TypeScript template: it needs Node 22.18 or newer, and this is $(node --version)"
 else
-  webhook_bot typescript hello-ts 18788 "node --test verify.test.ts" "node bot.ts"
+  webhook_bot typescript hello-ts "$TS_PORT" "node --test verify.test.ts" "node bot.ts"
 fi
 
 if ! command -v python3 >/dev/null; then
@@ -194,7 +206,7 @@ if ! command -v python3 >/dev/null; then
 elif ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
   log "SKIPPED the Python template: it needs Python 3.9 or newer, and this is $(python3 --version 2>&1)"
 else
-  webhook_bot python hello-py 18789 "python3 -m unittest" "python3 bot.py"
+  webhook_bot python hello-py "$PY_PORT" "python3 -m unittest" "python3 bot.py"
 fi
 
 log "PASS"

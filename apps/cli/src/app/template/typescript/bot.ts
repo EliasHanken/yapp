@@ -14,29 +14,38 @@
 //   HOST, PORT               where to listen (default 127.0.0.1 and 8787)
 
 import { readFileSync, statSync } from "node:fs";
-import { createServer } from "node:http";
-import { Seen, verify } from "./verify.ts";
+import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
+import { Seen, parseEvent, verify } from "./verify.ts";
 
 const server = (process.env.YAPP_SERVER ?? "http://127.0.0.1:7171").replace(/\/+$/, "");
 const token = secret("YAPP_BOT_TOKEN", ".yapp/bot-token");
-const secrets = [secret("YAPP_WEBHOOK_SECRET", ".yapp/webhook-secret"), process.env.YAPP_WEBHOOK_SECRET_OLD]
-  .filter((s): s is string => !!s)
-  .map((s) => s.trim());
+const secrets = [secret("YAPP_WEBHOOK_SECRET", ".yapp/webhook-secret"), process.env.YAPP_WEBHOOK_SECRET_OLD?.trim()]
+  .filter((s): s is string => !!s);
 const host = process.env.HOST ?? "127.0.0.1";
 const port = Number(process.env.PORT ?? 8787);
 /** The biggest webhook body read; an event is far smaller. */
 const MAX_BODY_BYTES = 1024 * 1024;
 const seen = new Seen();
 
-// The parts of an event this bot reads (crates/protocol/src/events.rs).
-type Envelope = { delivery_id: string; type: string; data: unknown };
+// The parts of an interaction this bot reads (crates/protocol/src/events.rs).
 type Interaction = {
   interaction_id: string;
   expires_at: string;
   user: { display_name: string };
 } & ({ kind: "command"; name: string } | { kind: "button"; custom_id: string } | { kind: string });
 
-createServer(async (req, res) => {
+createServer((req, res) => {
+  // A client that goes away mid-request is its own problem, never a crash of the bot.
+  req.on("error", (e) => console.warn(`a request failed: ${e.message}`));
+  webhook(req, res).catch((e) => {
+    console.warn(`couldn't take a request: ${e instanceof Error ? e.message : e}`);
+    if (!res.headersSent) res.writeHead(400);
+    res.end();
+  });
+}).listen(port, host, () => console.log(`{{name}} is listening on ${host}:${port}: type /hello in a channel. Ctrl-C stops it.`));
+
+/** One webhook: read it, check it, handle it once. */
+async function webhook(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -57,10 +66,8 @@ createServer(async (req, res) => {
     res.writeHead(verdict.status).end();
     return;
   }
-  let event: Envelope;
-  try {
-    event = JSON.parse(body.toString("utf8")) as Envelope;
-  } catch {
+  const event = parseEvent(body);
+  if (!event) {
     res.writeHead(400).end();
     return;
   }
@@ -76,7 +83,7 @@ createServer(async (req, res) => {
     console.warn(`handler failed: ${e}`);
     res.writeHead(500).end();
   }
-}).listen(port, host, () => console.log(`{{name}} is listening on ${host}:${port}: type /hello in a channel. Ctrl-C stops it.`));
+}
 
 async function interaction(i: Interaction): Promise<void> {
   if (i.kind === "command" && "name" in i && i.name === "hello") {
@@ -109,17 +116,24 @@ async function answer(i: Interaction, reply: object): Promise<void> {
 /** `name` from the environment, else from the file `${name}_FILE` names (or `file`),
  * which must be readable by its owner alone. Never printed. */
 function secret(name: string, file: string): string {
-  const value = process.env[name];
-  if (value) return value.trim();
+  const value = process.env[name]?.trim();
+  if (value) return value;
   const path = process.env[`${name}_FILE`] ?? file;
+  let read: string;
   try {
     if (process.platform !== "win32" && (statSync(path).mode & 0o077) !== 0) {
       console.error(`${path} can be read by others; run \`chmod 600 ${path}\``);
       process.exit(1);
     }
-    return readFileSync(path, "utf8").trim();
+    read = readFileSync(path, "utf8").trim();
   } catch {
     console.error(`set ${name}, or ${name}_FILE to a file only you can read (\`yapp-cli app install\` writes ${file})`);
     process.exit(1);
   }
+  if (!read) {
+    // An empty webhook secret would let anyone sign a webhook.
+    console.error(`${path} is empty`);
+    process.exit(1);
+  }
+  return read;
 }

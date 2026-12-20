@@ -42,11 +42,32 @@ impl Sdk {
     /// The dependency line.
     fn dependency(&self) -> String {
         match self {
-            // `{:?}` escapes as a TOML basic string needs (backslashes, quotes).
-            Sdk::Path(path) => format!("yapp-bot = {{ path = {:?} }}", path.display().to_string()),
-            Sdk::Git => format!("yapp-bot = {{ git = {REPOSITORY:?} }}"),
+            Sdk::Path(path) => format!(
+                "yapp-bot = {{ path = {} }}",
+                toml_string(&path.display().to_string())
+            ),
+            Sdk::Git => format!("yapp-bot = {{ git = {} }}", toml_string(REPOSITORY)),
         }
     }
+}
+
+/// `text` as a TOML basic string: quoted, with `"`, `\` and control characters escaped
+/// and everything else (any Unicode) as it is. Rust's `{:?}` isn't one: for control
+/// characters and combining marks it writes `\u{301}`-style escapes, which TOML doesn't
+/// read.
+fn toml_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// What `app new` makes a project from.
@@ -313,7 +334,7 @@ mod tests {
         let dir = root.join("dice-bot");
         new_project(&dir, "dice-bot", &id("alice.dice-bot"), &Template::Python).unwrap();
         let bot = std::fs::read_to_string(dir.join("bot.py")).unwrap();
-        assert!(bot.contains("from verify import Seen, verify"), "{bot}");
+        assert!(bot.contains("from verify import "), "{bot}");
         assert!(bot.contains("== \"hello\""), "{bot}");
         for file in ["bot.py", "verify.py", "test_verify.py"] {
             let text = std::fs::read_to_string(dir.join(file)).unwrap();
@@ -335,6 +356,7 @@ mod tests {
                         "re",
                         "stat",
                         "sys",
+                        "tempfile",
                         "threading",
                         "time",
                         "unittest",
@@ -408,6 +430,16 @@ mod tests {
         ] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_sdk_path_is_a_toml_string_whatever_it_holds() {
+        // `ë`, then `e` and a combining accent, which `{:?}` would write as `\u{301}`.
+        let sdk = Sdk::Path(PathBuf::from("/Users/zoë/ze\u{301}/my \"bots\"\\yapp\tbot"));
+        assert_eq!(
+            sdk.dependency(),
+            "yapp-bot = { path = \"/Users/zoë/ze\u{301}/my \\\"bots\\\"\\\\yapp\\u0009bot\" }"
+        );
     }
 
     #[test]

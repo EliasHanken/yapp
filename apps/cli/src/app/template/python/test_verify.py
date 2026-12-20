@@ -1,10 +1,13 @@
 """The verifier against the same vectors as the server and the Rust SDK
 (apps/server/src/apps/signing.rs in the YAPP repository). Run: python3 -m unittest."""
 
+import os
+import stat
+import tempfile
 import unittest
 
-from bot import seconds_until
-from verify import Seen, sign, verify
+from bot import secret, seconds_until
+from verify import Seen, parse_event, sign, verify
 
 NOW = 1_765_880_130
 BODY = b'{"a":1}'
@@ -25,6 +28,7 @@ class Verify(unittest.TestCase):
         self.assertIsNotNone(verify(ts, NEW, BODY, ["yapp_whsec_test"], NOW + 301))
         self.assertIsNotNone(verify(None, NEW, BODY, ["yapp_whsec_test"], NOW))
         self.assertIsNotNone(verify("12x", NEW, BODY, ["yapp_whsec_test"], NOW))
+        self.assertIsNotNone(verify("9" * 5000, NEW, BODY, ["yapp_whsec_test"], NOW))
 
     def test_during_a_rotation_either_secret_passes(self):
         both = NEW + "," + OLD
@@ -41,6 +45,30 @@ class Verify(unittest.TestCase):
         self.assertTrue(seen.first_time("a", 1))
         seen.forget("a")
         self.assertTrue(seen.first_time("a", 1))
+
+
+class Events(unittest.TestCase):
+    def test_only_an_object_with_a_delivery_id_is_an_event(self):
+        event = parse_event(b'{"delivery_id": "d1", "type": "interaction", "data": {}}')
+        self.assertEqual(event["delivery_id"], "d1")
+        for body in [b"null", b"[]", b'"text"', b"{}", b'{"delivery_id": 1}', b"{", b"\xff"]:
+            self.assertIsNone(parse_event(body), body)
+
+
+class Secrets(unittest.TestCase):
+    def test_an_empty_secret_file_is_refused(self):
+        os.environ.pop("YAPP_TEST_SECRET", None)
+        os.environ.pop("YAPP_TEST_SECRET_FILE", None)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "secret")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n")
+            os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+            with self.assertRaises(SystemExit):
+                secret("YAPP_TEST_SECRET", path)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("yapp_whsec_test\n")
+            self.assertEqual(secret("YAPP_TEST_SECRET", path), "yapp_whsec_test")
 
 
 class Expiry(unittest.TestCase):

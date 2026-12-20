@@ -10,6 +10,7 @@ our clock. Replays inside the window are caught by delivery id.
 
 import hashlib
 import hmac
+import json
 import re
 import threading
 import time
@@ -21,7 +22,8 @@ REPLAY_WINDOW_S = 300
 # Two signatures during a rotation, room for a future scheme beside them; no more.
 MAX_SIGNATURES = 4
 
-_TIMESTAMP = re.compile(r"[0-9]+")
+# Unix seconds: twelve digits last until the year 33658, and a longer one isn't read.
+_TIMESTAMP = re.compile(r"[0-9]{1,12}")
 _SIGNATURE = re.compile(r"v1=([0-9a-fA-F]{64})")
 
 
@@ -57,6 +59,18 @@ def verify(timestamp_header, signature_header, body, secrets, now_s=None):
             # No early exit: every pair is compared, in constant time.
             matched = hmac.compare_digest(given, expected) or matched
     return None if matched else "no signature matches"
+
+
+def parse_event(body):
+    """The event in a verified body, or None if it isn't a JSON object with a delivery
+    id (answer those 400)."""
+    try:
+        event = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(event, dict) or not isinstance(event.get("delivery_id"), str):
+        return None
+    return event
 
 
 class Seen:

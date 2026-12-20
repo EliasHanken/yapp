@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from verify import Seen, verify
+from verify import Seen, parse_event, verify
 
 # The biggest webhook body read; an event is far smaller.
 MAX_BODY_BYTES = 1024 * 1024
@@ -93,7 +93,12 @@ def handler(bot):
                 return self.finish_with(411)
             if length < 0 or length > MAX_BODY_BYTES:
                 return self.finish_with(413)
-            body = self.rfile.read(length)
+            try:
+                body = self.rfile.read(length)
+            except OSError:
+                return  # The client went away mid-request: nobody to answer.
+            if len(body) != length:
+                return  # Nor did it send the body it promised.
             why = verify(
                 self.headers.get("YAPP-Timestamp"),
                 self.headers.get("YAPP-Signature"),
@@ -103,11 +108,10 @@ def handler(bot):
             if why:
                 print("refused a webhook: " + why, file=sys.stderr)
                 return self.finish_with(401)
-            try:
-                event = json.loads(body)
-            except ValueError:
+            event = parse_event(body)
+            if event is None:
                 return self.finish_with(400)
-            delivery = event.get("delivery_id")
+            delivery = event["delivery_id"]
             if not bot.seen.first_time(delivery):
                 return self.finish_with(200)  # A retry of one we handled.
             try:
@@ -152,26 +156,31 @@ def seconds_until(rfc3339, now_s=None):
 def secret(name, default_file):
     """`name` from the environment, else from the file `<name>_FILE` names (or
     `default_file`), which must be readable by its owner alone. Never printed."""
-    value = os.environ.get(name)
+    value = os.environ.get(name, "").strip()
     if value:
-        return value.strip()
+        return value
     path = os.environ.get(name + "_FILE", default_file)
     try:
         if os.name != "nt" and stat.S_IMODE(os.stat(path).st_mode) & 0o077:
             sys.exit("{0} can be read by others; run `chmod 600 {0}`".format(path))
         with open(path, encoding="utf-8") as f:
-            return f.read().strip()
+            value = f.read().strip()
     except OSError:
         sys.exit(
             "set {0}, or {0}_FILE to a file only you can read "
             "(`yapp-cli app install` writes {1})".format(name, default_file)
         )
+    if not value:
+        # An empty webhook secret would let anyone sign a webhook.
+        sys.exit("{} is empty".format(path))
+    return value
 
 
 def main():
     secrets = [secret("YAPP_WEBHOOK_SECRET", ".yapp/webhook-secret")]
-    if os.environ.get("YAPP_WEBHOOK_SECRET_OLD"):
-        secrets.append(os.environ["YAPP_WEBHOOK_SECRET_OLD"].strip())
+    old = os.environ.get("YAPP_WEBHOOK_SECRET_OLD", "").strip()
+    if old:
+        secrets.append(old)
     bot = Bot(
         os.environ.get("YAPP_SERVER", "http://127.0.0.1:7171"),
         secret("YAPP_BOT_TOKEN", ".yapp/bot-token"),
