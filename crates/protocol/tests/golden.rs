@@ -475,11 +475,12 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::DM_REQUESTS),
+        Some(&yapp_protocol::version::MCP),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
     assert_eq!(yapp_protocol::version::DM_REQUESTS, "dm_requests.v1");
+    assert_eq!(yapp_protocol::version::MCP, "mcp.v1");
 }
 
 #[test]
@@ -2906,4 +2907,121 @@ fn a_dm_settings_request_refuses_choices_and_fields_it_doesnt_know() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn ai_token_types_are_frozen() {
+    use yapp_domain::AccessTokenId;
+    use yapp_protocol::ai_tokens::{
+        AiScope, AiTokenCreatedResponse, AiTokenDto, AiTokensResponse, AiToolsResponse,
+        CreateAiTokenRequest, MemberAiTokenDto, SetAiToolsRequest,
+    };
+    let token = AiTokenDto {
+        id: AccessTokenId::from_uuid(uid(80)),
+        workspace_id: WorkspaceId::from_uuid(uid(2)),
+        name: "Claude on my laptop".into(),
+        scopes: vec![AiScope::ChannelsRead, AiScope::MessagesRead],
+        private_channels: false,
+        created_at: datetime!(2026-12-20 10:00:00 UTC),
+        expires_at: datetime!(2027-01-19 10:00:00 UTC),
+        last_used_at: Some(datetime!(2026-12-20 11:30:00 UTC)),
+    };
+    check(
+        "ai_tokens_response",
+        &AiTokensResponse {
+            tokens: vec![token.clone()],
+            workspaces: vec![WorkspaceId::from_uuid(uid(2))],
+        },
+    );
+    let never_used = AiTokenDto {
+        last_used_at: None,
+        private_channels: true,
+        ..token.clone()
+    };
+    check("ai_token_never_used", &never_used);
+    let created = AiTokenCreatedResponse {
+        token: token.clone(),
+        secret: "yapp_mcp_tok-SECRET".into(),
+    };
+    check("ai_token_created_response", &created);
+    assert!(!format!("{created:?}").contains("tok-SECRET"));
+    let req = CreateAiTokenRequest {
+        workspace_id: WorkspaceId::from_uuid(uid(2)),
+        name: "Claude on my laptop".into(),
+        scopes: vec![AiScope::MessagesRead, AiScope::MembersRead],
+        private_channels: false,
+        expires_in_days: 30,
+        password: "pw-secret".into(),
+        code: Some("123456".into()),
+    };
+    check("create_ai_token_request", &req);
+    let shown = format!("{req:?}");
+    assert!(
+        !shown.contains("pw-secret") && !shown.contains("123456"),
+        "{shown}"
+    );
+    // Left out: no scopes besides channels:read, private channels off, 30 days.
+    let least: CreateAiTokenRequest = serde_json::from_str(
+        r#"{"workspace_id":"01900000-0000-7000-8000-000000000002","name":"a","password":"p"}"#,
+    )
+    .unwrap();
+    assert!(least.scopes.is_empty() && !least.private_channels);
+    assert_eq!(least.expires_in_days, 30);
+    assert_eq!(least.code, None);
+    check(
+        "ai_tools_response",
+        &AiToolsResponse {
+            enabled: true,
+            tokens: vec![MemberAiTokenDto {
+                user: user(),
+                token,
+            }],
+        },
+    );
+    check(
+        "set_ai_tools_request",
+        &SetAiToolsRequest { enabled: false },
+    );
+    for action in [
+        AuditAction::AiToolsEnabled,
+        AuditAction::AiToolsDisabled,
+        AuditAction::AiTokenCreated,
+        AuditAction::AiTokenRevoked,
+    ] {
+        let name = serde_json::to_value(action).unwrap();
+        assert!(name.as_str().unwrap().starts_with("ai_"), "{name}");
+    }
+}
+
+#[test]
+fn write_scopes_dont_parse() {
+    use yapp_protocol::ai_tokens::{AiScope, CreateAiTokenRequest, SetAiToolsRequest};
+    let with = |scopes: &str| {
+        format!(
+            r#"{{"workspace_id":"01900000-0000-7000-8000-000000000002","name":"a","password":"p","scopes":{scopes}}}"#
+        )
+    };
+    for bad in [
+        r#"["messages:write"]"#,
+        r#"["messages:read","admin"]"#,
+        r#"["unknown"]"#,
+        r#"["*"]"#,
+        r#""messages:read""#,
+    ] {
+        assert!(
+            serde_json::from_str::<CreateAiTokenRequest>(&with(bad)).is_err(),
+            "{bad}"
+        );
+    }
+    let ok: CreateAiTokenRequest =
+        serde_json::from_str(&with(r#"["channels:read","messages:read","members:read"]"#)).unwrap();
+    assert_eq!(ok.scopes, AiScope::ALL.to_vec());
+    // Requests stay strict about fields too.
+    assert!(
+        serde_json::from_str::<CreateAiTokenRequest>(
+            r#"{"workspace_id":"01900000-0000-7000-8000-000000000002","name":"a","password":"p","write":true}"#
+        )
+        .is_err()
+    );
+    assert!(serde_json::from_str::<SetAiToolsRequest>(r#"{"enabled":true,"x":1}"#).is_err());
 }

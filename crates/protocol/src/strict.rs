@@ -20,3 +20,17 @@ where
         Err(D::Error::custom("a value this server doesn't know"))
     }
 }
+
+/// Decode a list of `T`, refusing any `Unknown` in it.
+pub fn known_all<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Known,
+{
+    let values = Vec::<T>::deserialize(d)?;
+    if values.iter().all(Known::is_known) {
+        Ok(values)
+    } else {
+        Err(D::Error::custom("a value this server doesn't know"))
+    }
+}

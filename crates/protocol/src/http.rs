@@ -1274,6 +1274,14 @@ pub enum AuditAction {
     WebhookCreated,
     WebhookRegenerated,
     WebhookDeleted,
+    /// A workspace's AI tools were turned on or off (ADR-0020). Turning them off revoked
+    /// every member's AI token for it.
+    AiToolsEnabled,
+    AiToolsDisabled,
+    /// A personal AI token was made or revoked; `target` is its owner, `detail` its
+    /// name. Never the token, and never what it was used for.
+    AiTokenCreated,
+    AiTokenRevoked,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

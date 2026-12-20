@@ -315,6 +315,7 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
         "scheduled.json",
         "reminders.json",
         "apps.json",
+        "ai_tokens.json",
         "files.json",
         "README.md",
     ] {
@@ -591,4 +592,52 @@ async fn files_past_the_cap_are_listed_not_included(pool: sqlx::PgPool) {
     );
     let readme = String::from_utf8(zip["README.md"].clone()).unwrap();
     assert!(readme.contains("big.txt"), "and named in the README");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_export_holds_your_ai_tokens_but_never_one_itself(pool: sqlx::PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(
+        pool,
+        Config {
+            mcp: true,
+            ..config(dir.path())
+        },
+    )
+    .await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let r = c
+        .http
+        .put(c.url(&format!("/v1/workspaces/{}/ai-tools", c.s.ws_a)))
+        .bearer_auth(&alice)
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let made: Value = c
+        .post_json(
+            &bob,
+            "/v1/account/ai-tokens",
+            &json!({ "workspace_id": c.s.ws_a, "name": "Claude at home", "password": PW }),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    let secret = made["secret"].as_str().unwrap().to_owned();
+    let zip = c.exported(&bob).await;
+    let tokens = json_of(&zip, "ai_tokens.json");
+    let tokens = tokens["ai_tokens"].as_array().unwrap();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0]["name"], "Claude at home");
+    assert_eq!(tokens[0]["workspace"], "Workspace A");
+    assert_eq!(tokens[0]["scopes"], json!(["channels:read"]));
+    assert_eq!(tokens[0]["revoked_at"], Value::Null);
+    let text = all_text(&zip);
+    assert!(
+        !text.contains(&secret["yapp_mcp_".len()..]),
+        "never the token"
+    );
+    assert!(!text.contains("token_hash"));
 }

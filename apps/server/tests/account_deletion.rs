@@ -580,6 +580,9 @@ const EMPTIED: &[(&str, &str)] = &[
     ("two_factor", "user_id"),
     // What they did with their apps that counts against a limit (Connect slice 1).
     ("app_developer_actions", "developer_id"),
+    // Personal AI tokens (Connect slice 6): revoked when deletion is asked for, gone
+    // with the account.
+    ("access_tokens", "user_id"),
 ];
 
 #[sqlx::test(migrations = "./migrations")]
@@ -620,6 +623,18 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
          VALUES ($1, '\\x00', decode(repeat('00', 24), 'hex'), now())",
     )
     .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    // A personal AI token.
+    sqlx::query(
+        "INSERT INTO access_tokens (id, user_id, workspace_id, name, scopes, token_hash, \
+         expires_at) VALUES ($1, $2, $3, 'AI', '{channels:read}', '\\x01', \
+         now() + interval '30 days')",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(c.s.bob.as_uuid())
+    .bind(c.s.ws_a.as_uuid())
     .execute(&c.pool)
     .await
     .unwrap();

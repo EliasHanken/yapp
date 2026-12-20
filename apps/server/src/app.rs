@@ -142,6 +142,12 @@ pub struct Config {
     pub incoming_webhooks: bool,
     /// Who may register apps (`--app-registration`): everyone by default.
     pub app_registration: crate::apps::developers::AppRegistration,
+    /// On (`--mcp`): personal AI tokens and the MCP server (ADR-0020), and `mcp.v1` is
+    /// listed. Off by default: the operator's switch is opt-in. Off, making a token,
+    /// turning a workspace's AI tools on and every use of a token answer `503`.
+    pub mcp: bool,
+    /// Failed AI token lookups per address (ADR-0020 §5): someone trying made-up tokens.
+    pub ai_token_failures_per_address: (usize, Duration),
 }
 
 impl Default for Config {
@@ -194,6 +200,8 @@ impl Default for Config {
             webhook_posts_per_workspace: (120, Duration::from_secs(60)),
             incoming_webhooks: true,
             app_registration: Default::default(),
+            mcp: false,
+            ai_token_failures_per_address: (20, Duration::from_secs(60)),
         }
     }
 }
@@ -261,6 +269,8 @@ pub struct AppState {
     /// Posts through each incoming webhook, and each workspace's webhooks together.
     pub webhook_limiter: Arc<LoginLimiter>,
     pub webhook_workspace_limiter: Arc<LoginLimiter>,
+    /// Failed AI token lookups, per address.
+    pub ai_token_failures: Arc<LoginLimiter>,
 }
 
 impl AppState {
@@ -343,6 +353,10 @@ impl AppState {
             webhook_workspace_limiter: Arc::new(LoginLimiter::new(
                 config.webhook_posts_per_workspace.0,
                 config.webhook_posts_per_workspace.1,
+            )),
+            ai_token_failures: Arc::new(LoginLimiter::new(
+                config.ai_token_failures_per_address.0,
+                config.ai_token_failures_per_address.1,
             )),
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
@@ -838,6 +852,24 @@ pub fn router(state: AppState) -> Router {
             post(crate::webhooks::http::regenerate),
         )
         .route("/v1/webhooks/{id}", delete(crate::webhooks::http::delete))
+        .route(
+            "/v1/account/ai-tokens",
+            get(crate::ai_tokens::http::mine)
+                .post(crate::ai_tokens::http::create)
+                .delete(crate::ai_tokens::http::revoke_all),
+        )
+        .route(
+            "/v1/account/ai-tokens/{id}",
+            delete(crate::ai_tokens::http::revoke),
+        )
+        .route(
+            "/v1/workspaces/{id}/ai-tools",
+            get(crate::ai_tokens::http::tools).put(crate::ai_tokens::http::set_tools),
+        )
+        .route(
+            "/v1/workspaces/{id}/ai-tools/tokens/{token}",
+            delete(crate::ai_tokens::http::revoke_member_token),
+        )
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
@@ -976,6 +1008,7 @@ async fn spawn_inner(
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());
+    crate::ai_tokens::spawn_sweeper(state.clone());
     let recorder_stop = CancellationToken::new();
     let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };

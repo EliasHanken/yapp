@@ -111,6 +111,13 @@ enum Command {
         /// starts without it. Managing them still works (the kill switch).
         #[arg(long, env = "YAPP_NO_INCOMING_WEBHOOKS")]
         no_incoming_webhooks: bool,
+        /// Switch on personal AI tokens and the read-only MCP server (ADR-0020): members
+        /// of workspaces whose owner or admins turn AI tools on may let their own AI
+        /// tool read what they can read there. Off by default. Off again, every token
+        /// stops at once, without being revoked. In the environment, `1`, `true`, `yes`
+        /// or `on`.
+        #[arg(long, env = "YAPP_MCP", value_parser = clap::builder::FalseyValueParser::new())]
+        mcp: bool,
         /// Let workspace owners make sign-up links: links that create accounts on this
         /// server (beta slice 4), in workspaces an instance admin allowed with
         /// `admin allow-sign-up`. Off by default. Read whenever a link is used, so turning
@@ -303,6 +310,7 @@ async fn main() -> anyhow::Result<()> {
             downloads_url,
             dev_webhooks,
             no_incoming_webhooks,
+            mcp,
             workspace_sign_up,
             max_sign_ups_per_hour,
             max_sign_ups_per_workspace_per_hour,
@@ -310,6 +318,9 @@ async fn main() -> anyhow::Result<()> {
             max_crash_reports_per_day,
             app_registration,
         } => {
+            if mcp {
+                tracing::info!("AI tools are on: workspaces may let members' AI tools read");
+            }
             if dev_webhooks {
                 tracing::warn!(
                     "development webhooks: apps may send to http:// and private addresses"
@@ -421,6 +432,7 @@ async fn main() -> anyhow::Result<()> {
                 two_factor_key,
                 incoming_webhooks: !no_incoming_webhooks,
                 app_registration: app_registration.into(),
+                mcp,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await

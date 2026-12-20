@@ -374,8 +374,9 @@ pub(crate) async fn remove_member_in(
 }
 
 /// Take `target` out of `workspace` and its private channels, revoking links they made
-/// (as `actor`'s doing): the part of removing, leaving and banning that changes rows.
-/// The caller has checked permission. Nothing happens if they're not in it.
+/// (as `actor`'s doing) and their AI tokens for it: the part of removing, leaving and
+/// banning that changes rows. The caller has checked permission. Nothing happens if
+/// they're not in it.
 pub(crate) async fn remove_in(
     tx: &mut PgConnection,
     actor: UserId,
@@ -402,5 +403,8 @@ pub(crate) async fn remove_in(
         .bind(target.as_uuid())
         .execute(&mut *tx)
         .await?;
+    // Leaving, removal and bans all come here: their AI tokens for it end with the
+    // membership, and rejoining starts without them.
+    crate::ai_tokens::revoke_in_workspace(&mut *tx, workspace, target).await?;
     revoke_links_by(tx, workspace, target, actor, "removed").await
 }

@@ -391,6 +391,18 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             format!("{actor} gave the webhook {} a new URL", entry.detail)
         }
         AuditAction::WebhookDeleted => format!("{actor} deleted the webhook {}", entry.detail),
+        // AI tools (ADR-0020): the target owns the token, the detail is its name.
+        AuditAction::AiToolsEnabled => format!("{actor} turned AI tools on"),
+        AuditAction::AiToolsDisabled => {
+            format!("{actor} turned AI tools off, ending every AI token here")
+        }
+        AuditAction::AiTokenCreated => format!("{actor} made the AI token “{}”", entry.detail),
+        AuditAction::AiTokenRevoked if same => {
+            format!("{actor} revoked their AI token “{}”", entry.detail)
+        }
+        AuditAction::AiTokenRevoked => {
+            format!("{actor} revoked {target}'s AI token “{}”", entry.detail)
+        }
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",
