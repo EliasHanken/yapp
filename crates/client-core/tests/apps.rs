@@ -95,7 +95,18 @@ async fn an_admin_finds_disables_enables_and_uninstalls_an_app(pool: PgPool) {
         .unwrap();
 
     let found = alice.app_by_manifest_id("com.example.cli").await.unwrap();
-    assert_eq!(found, registered.app);
+    // Looked up to install, it names its maker; its developer's own copy doesn't.
+    assert_eq!(
+        found.developer.as_ref().map(|u| u.username.as_str()),
+        Some("alice")
+    );
+    assert_eq!(
+        yapp_protocol::apps::AppDto {
+            developer: None,
+            ..found.clone()
+        },
+        registered.app
+    );
     assert!(alice.app_by_manifest_id("com.example.none").await.is_err());
     assert!(
         alice.app_by_manifest_id("../../v1/account").await.is_err(),

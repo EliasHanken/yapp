@@ -1,0 +1,495 @@
+//! The Developer page as assistive technology and the keyboard get it: the list's
+//! states, an app's page in named cards, Pause and Resume, Add to a workspace through the
+//! scope review, the log's pages, and a new webhook secret offered to copy once and
+//! never drawn.
+//!
+//! The client is offline, on a runtime with no threads of its own: a page's jobs run
+//! only when [`run_jobs_until`] runs them, on the test's thread (#332's pattern).
+
+use gpui::{
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, TestAppContext, VisualTestContext, Window, div,
+};
+use serde_json::json;
+use time::macros::datetime;
+use yapp_client_core::ClientHandle;
+use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
+use yapp_protocol::apps::{
+    AppDto, AppLogEntryDto, AppLogKind, AppLogOutcome, AppLogResponse, DeliveryDto,
+    DeveloperInstallationDto, WebhookSecretResponse,
+};
+
+use super::DeveloperPage;
+use crate::a11y_tree::{self, A11yTree};
+use crate::form;
+use crate::remote::Remote;
+use crate::theme::Theme;
+
+/// A stand-in shaped like the real thing, never a real secret.
+const SECRET: &str = "yapp_whsec_test-secret-not-real";
+
+/// A client with an empty cache and no network, on a runtime with no threads: its jobs
+/// wait for [`run_jobs_until`]. Keep all three for the length of the test.
+fn offline_client() -> (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let dir = tempfile::tempdir().expect("a folder");
+    let client = rt
+        .block_on(ClientHandle::open_offline(
+            &dir.path().join("cache.db"),
+            UserId::new(),
+        ))
+        .expect("an offline client");
+    (rt, client, dir)
+}
+
+/// Run `rt`'s jobs, then the tasks waiting on them, until `done` says so or about a
+/// second has passed; both here, on the test's thread.
+fn run_jobs_until(
+    rt: &tokio::runtime::Runtime,
+    cx: &mut VisualTestContext,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) -> bool {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if done(cx) {
+            return true;
+        }
+        rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(5)).await });
+    }
+    false
+}
+
+fn dice(paused: bool, killed: bool, shared: bool) -> AppDto {
+    AppDto {
+        id: AppId::new(),
+        manifest: json!({"manifest": 1, "id": "alice.dice", "name": "Dice",
+            "version": "1.2.0", "host_api": "^1", "description": "Rolls dice",
+            "scopes": ["messages:write"]}),
+        killed,
+        paused,
+        shared,
+        developer: None,
+    }
+}
+
+fn installed_in(name: Option<&str>) -> DeveloperInstallationDto {
+    DeveloperInstallationDto {
+        id: InstallationId::new(),
+        workspace_id: WorkspaceId::new(),
+        workspace_name: name.map(str::to_owned),
+        version: "1.2.0".into(),
+        enabled: true,
+        killed: false,
+        paused: false,
+        pending_version: None,
+        installed_at: datetime!(2026-12-20 09:00:00 UTC),
+        last_delivery: Some(DeliveryDto {
+            at: datetime!(2026-12-21 10:00:00 UTC),
+            error: None,
+        }),
+    }
+}
+
+fn delivered(id: i64) -> AppLogEntryDto {
+    AppLogEntryDto {
+        id,
+        at: datetime!(2026-12-21 10:00:00 UTC),
+        kind: AppLogKind::Delivery,
+        installation_id: InstallationId::new(),
+        workspace_id: WorkspaceId::new(),
+        workspace_name: Some("Friends".into()),
+        what: "message.created".into(),
+        outcome: AppLogOutcome::Delivered,
+        status: None,
+        error: None,
+        detail: None,
+        latency_ms: Some(120),
+        attempt: Some(1),
+    }
+}
+
+/// The page inside a focus trap, as Settings holds it.
+struct Host {
+    page: Entity<DeveloperPage>,
+    focus: FocusHandle,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        form::trap_focus(div().id("host"), &self.focus).child(self.page.clone())
+    }
+}
+
+struct Page<'a> {
+    view: Entity<DeveloperPage>,
+    host: Entity<Host>,
+    cx: &'a mut VisualTestContext,
+    rt: tokio::runtime::Runtime,
+    _dir: tempfile::TempDir,
+}
+
+/// The page, set up by `setup` (nothing fetched: the runtime isn't driven).
+fn page(
+    cx: &mut TestAppContext,
+    setup: impl FnOnce(&mut DeveloperPage, &mut Context<DeveloperPage>) + 'static,
+) -> Page<'_> {
+    cx.update(|cx| {
+        form::bind_keys(cx);
+        crate::text_input::bind_keys(cx);
+        crate::dropdown::bind_keys(cx);
+    });
+    let (rt, client, dir) = offline_client();
+    let handle = rt.handle().clone();
+    let (host, cx) = cx.add_window_view(move |_, cx| {
+        let page = cx.new(|cx| {
+            let mut p = DeveloperPage::new(handle, client, Theme::load(false), cx);
+            setup(&mut p, cx);
+            p
+        });
+        Host {
+            page,
+            focus: cx.focus_handle(),
+        }
+    });
+    let view = host.read_with(cx, |h, _| h.page.clone());
+    Page {
+        view,
+        host,
+        cx,
+        rt,
+        _dir: dir,
+    }
+}
+
+/// Dice's page, with two workspaces it's in, a page of its log with more to come, and
+/// one workspace you run to add it to.
+fn dice_page(app: AppDto) -> impl FnOnce(&mut DeveloperPage, &mut Context<DeveloperPage>) {
+    move |p, cx| {
+        let id = app.id;
+        p.apps = Remote::Loaded(vec![app]);
+        p.open = Some(id);
+        p.installations = Remote::Loaded(vec![installed_in(Some("Friends")), installed_in(None)]);
+        p.log.rows = Remote::Loaded(vec![delivered(9), delivered(8)]);
+        p.log.next_before = Some(8);
+        p.set_workspaces(vec![(WorkspaceId::new(), "Dice test".into())], cx);
+    }
+}
+
+fn labels(tree: &A11yTree, role: &str) -> Vec<String> {
+    tree.with_role(role)
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect()
+}
+
+fn has_label(tree: &A11yTree, label: &str) -> bool {
+    tree.nodes.iter().any(|n| n.label.as_deref() == Some(label))
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} drawn"));
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_list_says_it_is_loading_then_offers_each_app(cx: &mut TestAppContext) {
+    let p = page(cx, |_, _| {});
+    let tree = a11y_tree::tree(p.cx);
+    assert_eq!(tree.labelled("Loading your apps…").role, "Status");
+
+    let (working, paused) = (dice(false, false, false), dice(true, false, true));
+    let open = working.id;
+    p.view.update(p.cx, |pg, cx| {
+        pg.apps = Remote::Loaded(vec![working, paused]);
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert_eq!(
+        labels(&tree, "Button")[..2],
+        [
+            "Dice, alice.dice, version 1.2.0, Working, private",
+            "Dice, alice.dice, version 1.2.0, Paused, shared"
+        ]
+    );
+    assert_eq!(tree.labelled("Your apps").role, "List");
+
+    click(p.cx, "developer-app-0");
+    assert_eq!(p.view.read_with(p.cx, |pg, _| pg.open), Some(open));
+    let tree = a11y_tree::tree(p.cx);
+    assert_eq!(
+        tree.labelled("Dice, alice.dice, version 1.2.0, Working")
+            .role,
+        "Group"
+    );
+    assert_eq!(tree.labelled("Back to your apps").role, "Button");
+}
+
+#[gpui::test]
+fn no_apps_yet_points_to_the_cli_or_says_only_admins_may(cx: &mut TestAppContext) {
+    let p = page(cx, |pg, _| pg.apps = Remote::Loaded(Vec::new()));
+    let tree = a11y_tree::tree(p.cx);
+    let empty = tree.one("Group");
+    let said = empty.label.clone().unwrap_or_default();
+    assert!(
+        said.starts_with("No apps yet. ") && said.contains("yapp-cli app new"),
+        "{said}"
+    );
+
+    p.view.update(p.cx, |pg, cx| {
+        pg.may_register = Some(false);
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert!(has_label(
+        &tree,
+        "No apps yet. This server lets only its admins make apps."
+    ));
+}
+
+#[gpui::test]
+fn a_list_that_failed_says_why_and_offers_try_again(cx: &mut TestAppContext) {
+    let p = page(cx, |pg, _| {
+        pg.apps = Remote::Failed("Can't reach the server. Is the server running?".into())
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert_eq!(
+        tree.one("Alert").label.as_deref(),
+        Some("Can't reach the server. Is the server running?")
+    );
+    assert_eq!(tree.labelled("Try again").role, "Button");
+}
+
+#[gpui::test]
+fn an_apps_page_comes_in_named_cards_with_its_controls(cx: &mut TestAppContext) {
+    let p = page(cx, dice_page(dice(false, false, false)));
+    let tree = a11y_tree::tree(p.cx);
+    for card in [
+        "Status",
+        "What it may do",
+        "Workspaces",
+        "Deliveries",
+        "Webhook secret",
+    ] {
+        assert_eq!(tree.labelled(card).role, "Group", "{card}");
+    }
+    for button in [
+        "Pause",
+        "Review",
+        "Refresh",
+        "Show older",
+        "New webhook secret",
+    ] {
+        assert_eq!(tree.labelled(button).role, "Button", "{button}");
+    }
+    assert_eq!(tree.labelled("Who can add it").role, "RadioGroup");
+    assert_eq!(tree.labelled("Show").role, "RadioGroup");
+    assert_eq!(
+        tree.labelled("Workspace").value.as_deref(),
+        Some("Dice test")
+    );
+
+    let places = labels(&tree, "ListItem");
+    assert!(
+        places[0].starts_with("Friends, Working, version 1.2.0, Last delivery "),
+        "{places:?}"
+    );
+    assert!(
+        places[1].starts_with("Another workspace, Working"),
+        "a stranger's workspace stays unnamed: {places:?}"
+    );
+    assert!(
+        places[2].ends_with(", Friends, message.created delivered in 120 ms"),
+        "{places:?}"
+    );
+    let tests = labels(&tree, "Button")
+        .into_iter()
+        .filter(|l| l == "Send test event")
+        .count();
+    assert_eq!(tests, 2, "one per workspace it's in");
+}
+
+#[gpui::test]
+fn a_paused_or_switched_off_app_says_so_and_offers_resume(cx: &mut TestAppContext) {
+    {
+        let p = page(cx, dice_page(dice(true, false, false)));
+        let tree = a11y_tree::tree(p.cx);
+        tree.labelled("Dice, alice.dice, version 1.2.0, Paused");
+        assert_eq!(tree.labelled("Resume").role, "Button");
+        assert!(!has_label(&tree, "Review"), "can't be added while paused");
+    }
+    let p = page(cx, dice_page(dice(true, true, false)));
+    let tree = a11y_tree::tree(p.cx);
+    tree.labelled("Dice, alice.dice, version 1.2.0, Switched off by this server's admin");
+    assert!(!has_label(&tree, "Review"));
+}
+
+#[gpui::test]
+fn pause_toggles_and_a_refusal_leaves_it_as_it_was(cx: &mut TestAppContext) {
+    let app = dice(false, false, false);
+    let p = page(cx, dice_page(app.clone()));
+
+    // Offline, the client refuses: the page says why and Pause stays Pause.
+    click(p.cx, "developer-pause");
+    let view = p.view.clone();
+    assert!(run_jobs_until(&p.rt, p.cx, |cx| {
+        view.read_with(cx, |pg, _| pg.notice.is_some() && !pg.busy)
+    }));
+    let tree = a11y_tree::tree(p.cx);
+    assert_eq!(
+        tree.one("Alert").label.as_deref(),
+        Some("The server doesn't support this yet. Is it running the latest version?")
+    );
+    assert!(has_label(&tree, "Pause"));
+
+    // The server's answer: paused, then resumed.
+    let paused = AppDto {
+        paused: true,
+        ..app.clone()
+    };
+    p.view.update(p.cx, |pg, cx| pg.changed(paused, cx));
+    let tree = a11y_tree::tree(p.cx);
+    assert_eq!(tree.labelled("Resume").role, "Button");
+    let said = labels(&tree, "Status");
+    assert!(
+        said.iter().any(|l| l.starts_with("Dice is paused: ")),
+        "{said:?}"
+    );
+
+    p.view.update(p.cx, |pg, cx| pg.changed(app, cx));
+    let tree = a11y_tree::tree(p.cx);
+    assert!(has_label(&tree, "Pause"));
+    assert!(has_label(&tree, "Dice is working again."));
+}
+
+#[gpui::test]
+fn adding_to_a_workspace_shows_the_scope_review(cx: &mut TestAppContext) {
+    let p = page(cx, dice_page(dice(false, false, false)));
+    click(p.cx, "developer-review");
+    let tree = a11y_tree::tree(p.cx);
+    assert_eq!(tree.labelled("Install Dice 1.2.0?").role, "Group");
+    assert_eq!(tree.labelled("Approve and install").role, "Button");
+    assert_eq!(tree.labelled("Cancel").role, "Button");
+}
+
+#[gpui::test]
+fn a_new_secret_is_offered_to_copy_once_and_never_drawn(cx: &mut TestAppContext) {
+    let app = dice(false, false, false);
+    let id = app.id;
+    let p = page(cx, dice_page(app));
+    let fresh = || WebhookSecretResponse {
+        webhook_secret: SECRET.into(),
+        previous_until: datetime!(2026-12-22 10:00:00 UTC),
+    };
+    p.view
+        .update(p.cx, |pg, cx| pg.rotated(id, "Dice".into(), fresh(), cx));
+
+    let tree = a11y_tree::tree(p.cx);
+    assert_eq!(tree.labelled("Webhook secret for Dice").role, "Group");
+    for action in ["Copy webhook secret", "Done", "End overlap now"] {
+        assert_eq!(tree.labelled(action).role, "Button", "{action}");
+    }
+    let leaks = tree
+        .nodes
+        .iter()
+        .flat_map(|n| [&n.label, &n.value])
+        .flatten()
+        .filter(|text| text.contains("yapp_whsec_"))
+        .count();
+    assert_eq!(leaks, 0, "the secret is never on the page");
+
+    // Copy puts it on the clipboard, and only there.
+    p.view.update(p.cx, |pg, cx| pg.copy_webhook_secret(cx));
+    let copied =
+        p.cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert!(copied.as_deref() == Some(SECRET));
+
+    // Done forgets it: never shown again, though the overlap can still be ended.
+    p.view.update(p.cx, |pg, cx| pg.forget_handover(cx));
+    p.view.update(p.cx, |_, cx| cx.notify());
+    let tree = a11y_tree::tree(p.cx);
+    assert!(!has_label(&tree, "Webhook secret for Dice"));
+    assert!(!has_label(&tree, "Copy webhook secret"));
+    assert!(has_label(&tree, "End overlap now"));
+    assert!(p.view.read_with(p.cx, |pg, _| pg.handover.is_none()));
+
+    // Leaving the app's page forgets a secret still on screen.
+    p.view
+        .update(p.cx, |pg, cx| pg.rotated(id, "Dice".into(), fresh(), cx));
+    p.view.update(p.cx, |pg, cx| pg.close_app(cx));
+    p.view.update(p.cx, |pg, cx| pg.open_app(id, cx));
+    let tree = a11y_tree::tree(p.cx);
+    assert!(!has_label(&tree, "Copy webhook secret"));
+    assert!(p.view.read_with(p.cx, |pg, _| pg.handover.is_none()));
+}
+
+#[gpui::test]
+fn older_pages_add_on_and_the_errors_filter_starts_over(cx: &mut TestAppContext) {
+    let p = page(cx, dice_page(dice(false, false, false)));
+    p.view.update(p.cx, |pg, cx| {
+        let page = AppLogResponse {
+            entries: vec![delivered(7)],
+            next_before: None,
+        };
+        pg.log_page(true, Remote::Loaded(page), cx)
+    });
+    let tree = a11y_tree::tree(p.cx);
+    let rows = labels(&tree, "ListItem").len();
+    assert_eq!(rows, 2 + 3, "two workspaces and three log rows");
+    assert!(!has_label(&tree, "Show older"), "no more pages");
+
+    p.view.update(p.cx, |pg, cx| pg.show_errors_only(true, cx));
+    let (errors_only, loading) = p.view.read_with(p.cx, |pg, _| {
+        (pg.log.errors_only, matches!(pg.log.rows, Remote::Loading))
+    });
+    assert!(errors_only && loading, "fetched again from the newest");
+}
+
+#[gpui::test]
+fn tab_walks_through_an_apps_page(cx: &mut TestAppContext) {
+    let p = page(cx, dice_page(dice(false, false, false)));
+    let focus = p.host.read_with(p.cx, |h, _| h.focus.clone());
+    p.cx.update(|window, cx| window.focus(&focus, cx));
+    let mut reached = Vec::new();
+    for _ in 0..16 {
+        p.cx.simulate_keystrokes("tab");
+        let tree = a11y_tree::tree(p.cx);
+        let label = tree
+            .focus
+            .as_ref()
+            .and_then(|key| tree.nodes.iter().find(|n| &n.key == key))
+            .and_then(|n| n.label.clone())
+            .unwrap_or_default();
+        reached.push(label);
+    }
+    let order = [
+        "Back to your apps",
+        "Pause",
+        "Private",
+        "Shared",
+        "Send test event",
+        "Workspace",
+        "Review",
+        "All",
+        "Errors only",
+        "Refresh",
+        "Show older",
+        "New webhook secret",
+    ];
+    let mut at = 0;
+    for want in order {
+        let found = reached[at..].iter().position(|l| l == want);
+        let Some(found) = found else {
+            panic!(
+                "Tab reaches {want:?} after {:?}: {reached:?}",
+                &order[..at.min(order.len())]
+            );
+        };
+        at += found + 1;
+    }
+}

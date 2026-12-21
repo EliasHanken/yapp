@@ -736,6 +736,7 @@ impl ClientHandle {
             server_dm_requests: Default::default(),
             server_voice_ping: Default::default(),
             server_mcp: Default::default(),
+            server_apps_dev: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             friends,

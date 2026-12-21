@@ -35,6 +35,7 @@ mod appearance;
 mod apps;
 mod check;
 mod delete_account;
+mod developer;
 mod friend_requests;
 mod messages;
 mod notifications;
@@ -59,6 +60,7 @@ pub enum SettingsTab {
     Blocked,
     /// Your personal AI tokens (`mcp.v1`).
     AiTools,
+    Developer,
     Appearance,
     Messages,
     Voice,
@@ -84,11 +86,13 @@ pub struct TabGroup {
 
 impl SettingsTab {
     /// The menu's sections for this person, without empty ones: `ai_tools` adds your AI
-    /// tokens' page, and `workspace` holds the open workspace's pages they may manage
-    /// (none unless they own or administer it).
+    /// tokens' page, `developer` the Developer page (where the server has it), and
+    /// `workspace` holds the open workspace's pages they may manage (none unless they own
+    /// or administer it).
     pub fn groups(
         instance_admin: bool,
         ai_tools: bool,
+        developer: bool,
         workspace: Vec<SettingsTab>,
     ) -> Vec<TabGroup> {
         let mut you = vec![
@@ -99,6 +103,9 @@ impl SettingsTab {
         ];
         if ai_tools {
             you.push(SettingsTab::AiTools);
+        }
+        if developer {
+            you.push(SettingsTab::Developer);
         }
         let groups = [
             TabGroup {
@@ -141,6 +148,7 @@ impl SettingsTab {
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Block,
             SettingsTab::AiTools | SettingsTab::WorkspaceAiTools => Icon::Actions,
+            SettingsTab::Developer => Icon::Code,
             SettingsTab::Appearance => Icon::Appearance,
             SettingsTab::Messages => Icon::Message,
             SettingsTab::Voice => Icon::Mic,
@@ -164,6 +172,9 @@ impl SettingsTab {
             SettingsTab::Devices => "Where you're signed in, and signing a device out.",
             SettingsTab::Blocked => "People you've blocked, and unblocking them.",
             SettingsTab::AiTools => "Tokens that let your own AI tools read a workspace.",
+            SettingsTab::Developer => {
+                "Bots you make: their secrets, where they run, and what they got."
+            }
             SettingsTab::Appearance => "How YAPP looks on this device.",
             SettingsTab::Messages => "How your messages go from this device.",
             SettingsTab::Voice => "Your microphone and speakers, and how you talk in calls.",
@@ -187,6 +198,7 @@ impl SettingsTab {
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
             SettingsTab::AiTools | SettingsTab::WorkspaceAiTools => "AI tools",
+            SettingsTab::Developer => "Developer",
             SettingsTab::Appearance => "Appearance",
             SettingsTab::Messages => "Messages",
             SettingsTab::Voice => "Voice",
@@ -275,6 +287,8 @@ pub struct SettingsPanel {
     undo_send_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
+    /// The apps you made; `None` unless the server has the Developer page.
+    developer: Option<Entity<developer::DeveloperPage>>,
     /// The open workspace's apps; `None` unless you own or administer it.
     apps: Option<Entity<apps::AppsPage>>,
     /// The open workspace's webhooks; `None` unless you own or administer it and the
@@ -408,6 +422,22 @@ impl SettingsPanel {
                 },
             ));
         }
+        // Only where the server has its routes (`apps.dev.v1`); it checks every call again.
+        let developer = client.server_has_apps_dev().then(|| {
+            cx.new(|cx| developer::DeveloperPage::new(rt.clone(), client.clone(), theme, cx))
+        });
+        if let Some(developer) = &developer {
+            subs.push(
+                cx.subscribe(
+                    developer,
+                    |_, _, event: &developer::DeveloperEvent, cx| match event {
+                        developer::DeveloperEvent::Confirm(c) => {
+                            cx.emit(SettingsEvent::Confirm(c.clone()))
+                        }
+                    },
+                ),
+            );
+        }
         // Made for everyone, and shown once the server says there's something to show:
         // without `mcp.v1` your tokens can still be listed and revoked (and an admin can
         // turn AI tools off), so none is stranded when the operator switches them off. The
@@ -529,6 +559,7 @@ impl SettingsPanel {
             privacy: privacy::PrivacyPage::new(),
             tab: SettingsTab::Profile,
             profile,
+            developer,
             apps,
             webhooks,
             ai_tools: Some(ai_tools),
@@ -576,6 +607,9 @@ impl SettingsPanel {
         }
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
+        if let Some(developer) = &self.developer {
+            developer.update(cx, |d, cx| d.set_theme(theme, cx));
+        }
         if let Some(apps) = &self.apps {
             apps.update(cx, |a, cx| a.set_theme(theme, cx));
         }
@@ -1145,6 +1179,9 @@ impl SettingsPanel {
         if tab == SettingsTab::Privacy {
             self.privacy.reload();
         }
+        if let (SettingsTab::Developer, Some(developer)) = (tab, &self.developer) {
+            developer.update(cx, |d, cx| d.reload(cx));
+        }
         if let (SettingsTab::Apps, Some(apps)) = (tab, &self.apps) {
             apps.update(cx, |a, cx| a.reload(cx));
         }
@@ -1186,6 +1223,7 @@ impl SettingsPanel {
                 }
             }
             SettingsTab::Account
+            | SettingsTab::Developer
             | SettingsTab::Appearance
             | SettingsTab::Messages
             | SettingsTab::Voice
@@ -1264,7 +1302,12 @@ impl SettingsPanel {
         let t = self.theme;
         let c = t.colors;
         let ai_tools = self.ai_tools.as_ref().is_some_and(|p| p.read(cx).offered());
-        let groups = SettingsTab::groups(self.invites.is_some(), ai_tools, self.workspace_tabs(cx));
+        let groups = SettingsTab::groups(
+            self.invites.is_some(),
+            ai_tools,
+            self.developer.is_some(),
+            self.workspace_tabs(cx),
+        );
         div()
             .flex_none()
             .w(px(168.0))
@@ -1381,6 +1424,10 @@ impl Render for SettingsPanel {
             SettingsTab::Privacy => self.render_privacy(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
             SettingsTab::About => self.render_about(cx).into_any_element(),
+            SettingsTab::Developer => match &self.developer {
+                Some(developer) => developer.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             SettingsTab::Apps => match &self.apps {
                 Some(apps) => apps.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -1482,12 +1529,13 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
 
-    const ALL_TABS: [SettingsTab; 18] = [
+    const ALL_TABS: [SettingsTab; 19] = [
         SettingsTab::Profile,
         SettingsTab::Account,
         SettingsTab::Devices,
         SettingsTab::Blocked,
         SettingsTab::AiTools,
+        SettingsTab::Developer,
         SettingsTab::Appearance,
         SettingsTab::Messages,
         SettingsTab::Voice,
@@ -2037,19 +2085,19 @@ mod tests {
             tabs: vec![Invites, RateLimits],
         };
         assert_eq!(
-            SettingsTab::groups(false, false, vec![]),
+            SettingsTab::groups(false, false, false, vec![]),
             vec![you.clone(), device.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(false, false, vec![Apps, Webhooks]),
+            SettingsTab::groups(false, false, false, vec![Apps, Webhooks]),
             vec![you.clone(), device.clone(), workspace.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true, false, vec![]),
+            SettingsTab::groups(true, false, false, vec![]),
             vec![you.clone(), device.clone(), server.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true, false, vec![Apps, Webhooks]),
+            SettingsTab::groups(true, false, false, vec![Apps, Webhooks]),
             vec![you.clone(), device.clone(), workspace, server]
         );
         let you_with_ai = TabGroup {
@@ -2061,13 +2109,33 @@ mod tests {
             tabs: vec![Apps, Webhooks, WorkspaceAiTools],
         };
         assert_eq!(
-            SettingsTab::groups(false, true, vec![Apps, Webhooks, WorkspaceAiTools]),
-            vec![you_with_ai, device, workspace_with_ai]
+            SettingsTab::groups(false, true, false, vec![Apps, Webhooks, WorkspaceAiTools]),
+            vec![you_with_ai, device.clone(), workspace_with_ai]
+        );
+        // Developer is the last of "You", where the server has it.
+        let mut you_making = you;
+        you_making.tabs.push(Developer);
+        assert_eq!(
+            SettingsTab::groups(false, false, true, vec![]),
+            vec![you_making, device]
         );
     }
 
+    #[gpui::test]
+    fn developer_hides_on_a_server_without_its_routes(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Profile);
+        let tree = a11y_tree::tree(cx);
+        let tabs: Vec<_> = tree
+            .with_role("Tab")
+            .iter()
+            .filter_map(|n| n.label.clone())
+            .collect();
+        assert!(tabs.iter().any(|t| t == "Blocked"), "{tabs:?}");
+        assert!(!tabs.iter().any(|t| t == "Developer"), "{tabs:?}");
+    }
+
     fn server_groups(invites: &Option<Remote<Vec<InviteDto>>>) -> usize {
-        SettingsTab::groups(invites.is_some(), false, vec![])
+        SettingsTab::groups(invites.is_some(), false, false, vec![])
             .iter()
             .filter(|g| g.title == "This server")
             .count()

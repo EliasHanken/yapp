@@ -17,6 +17,7 @@ pub mod composer;
 pub mod crash_reports;
 mod custom_emoji;
 mod declines;
+mod developer;
 mod directory;
 mod dm_requests;
 pub mod emoji;

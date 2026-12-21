@@ -166,6 +166,12 @@ impl From<crate::api::ApiError> for ClientError {
                 message,
                 ..
             } => ClientError::Refused(message),
+            // An app switched off, paused or disabled: the server's words say which.
+            ApiError::Status {
+                code: ErrorCode::AppKilled | ErrorCode::AppPaused | ErrorCode::AppDisabled,
+                message,
+                ..
+            } => ClientError::Refused(message),
             // Names who takes messages only from people they already talk to (DM safety).
             ApiError::Status {
                 code: ErrorCode::DmClosed,

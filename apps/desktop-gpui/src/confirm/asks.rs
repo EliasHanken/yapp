@@ -131,6 +131,17 @@ pub fn new_bot_token(name: &str) -> Ask {
     }
 }
 
+/// Giving the app `name` a new webhook secret (its developer, Settings › Developer).
+pub fn new_app_webhook_secret(name: &str) -> Ask {
+    Ask {
+        title: format!("Make a new webhook secret for {name}?"),
+        detail: "The old one keeps working for a day beside it, so the bot can switch \
+                 without missing events. End the overlap sooner once it has the new one."
+            .into(),
+        action: "Make new secret",
+    }
+}
+
 /// Giving the webhook `name` a new URL.
 pub fn new_webhook_url(name: &str) -> Ask {
     Ask {
