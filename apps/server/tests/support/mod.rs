@@ -17,7 +17,7 @@ use yapp_protocol::http::LoginResponse;
 use yapp_server::app::Config;
 use yapp_server::app::{AppState, RunningServer, spawn};
 use yapp_server::auth::hash_password;
-use yapp_server::testing::{Seeded, seed_basic_with_hash};
+use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 
 pub const PW: &str = "pw-test-123";
 
@@ -52,6 +52,13 @@ impl Ctx {
     }
 
     pub async fn with_config(pool: PgPool, config: Config) -> Ctx {
+        Ctx::on_pool(server_pool(&pool), config).await
+    }
+
+    /// A server on exactly `pool`, which the caller makes with `testing::server_pool_of`:
+    /// for a test about how many connections a server needs.
+    #[allow(dead_code)]
+    pub async fn on_pool(pool: PgPool, config: Config) -> Ctx {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
         let srv = spawn(
             AppState::with_config(pool.clone(), config),

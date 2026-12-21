@@ -14,7 +14,7 @@ use url::Url;
 use yapp_client_core::{ClientConfig, ClientError, ClientHandle, ConnectionState, TokenStore};
 use yapp_server::app::{AppState, spawn_with_tls};
 use yapp_server::auth::hash_password;
-use yapp_server::testing::seed_basic_with_hash;
+use yapp_server::testing::{seed_basic_with_hash, server_pool};
 use yapp_server::tls::ServerTls;
 
 const T: Duration = Duration::from_secs(5);
@@ -51,9 +51,13 @@ async fn tls_server(
     std::fs::write(&cert, leaf.pem()).unwrap();
     std::fs::write(&key, leaf_key.serialize_pem()).unwrap();
     let tls = ServerTls::load(&cert, &key).unwrap();
-    let srv = spawn_with_tls(AppState::new(pool), "127.0.0.1:0".parse().unwrap(), tls)
-        .await
-        .unwrap();
+    let srv = spawn_with_tls(
+        AppState::new(server_pool(&pool)),
+        "127.0.0.1:0".parse().unwrap(),
+        tls,
+    )
+    .await
+    .unwrap();
     let origin = Url::parse(&format!("https://localhost:{}", srv.addr.port())).unwrap();
     (origin, ca_der, srv, dir)
 }

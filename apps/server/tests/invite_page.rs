@@ -18,6 +18,7 @@ use yapp_protocol::http::{CreateInviteResponse, InvitePreviewResponse};
 use yapp_protocol::version::{FEATURES_HEADER, ONBOARDING};
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::invites;
+use yapp_server::testing::server_pool;
 
 const DOWNLOADS: &str = "https://downloads.example.org/yapp";
 const PUBLIC: &str = "https://chat.example.org";
@@ -299,7 +300,7 @@ async fn the_invite_page_is_identical_for_every_unusable_code(pool: PgPool) {
     // A sign-up link while the operator's setting is off, on a second server.
     let flag_off = spawn(
         AppState::with_config(
-            pool,
+            server_pool(&pool),
             Config {
                 workspace_sign_up: false,
                 ..config()

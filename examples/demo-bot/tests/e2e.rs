@@ -20,7 +20,7 @@ use yapp_protocol::interactions::ComponentDto;
 use yapp_protocol::widgets::{WidgetDto, WidgetNode, WidgetsResponse};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::apps::delivery::DeliveryConfig;
-use yapp_server::testing::{Seeded, seed_basic_with_hash};
+use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 
 const PW: &str = "pw-demo-bot-e2e";
 const MANIFEST: &str = include_str!("../yapp-app.toml");
@@ -51,7 +51,7 @@ impl World {
             ..Config::default()
         };
         let srv = spawn(
-            AppState::with_config(pool.clone(), config),
+            AppState::with_config(server_pool(&pool), config),
             "127.0.0.1:0".parse().unwrap(),
         )
         .await

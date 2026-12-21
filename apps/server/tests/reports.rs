@@ -1045,12 +1045,8 @@ async fn a_resolution_the_audit_log_refuses_leaves_the_report_open(pool: PgPool)
 #[sqlx::test(migrations = "./migrations")]
 async fn resolving_needs_only_one_database_connection(pool: PgPool) {
     // A server with one connection: resolving must not hold it while asking for another.
-    let one = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with((*pool.connect_options()).clone())
-        .await
-        .unwrap();
-    let c = Ctx::new(one).await;
+    let one = yapp_server::testing::server_pool_of(&pool, 1);
+    let c = Ctx::on_pool(one, yapp_server::app::Config::default()).await;
     let ws = c.s.ws_a;
     let (_, dave) = c.member("dave", ws, "moderator").await;
     let bob = c.login("bob").await;

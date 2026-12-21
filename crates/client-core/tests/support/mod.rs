@@ -13,7 +13,7 @@ use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::hub::Hub;
-use yapp_server::testing::{Seeded, seed_basic_with_hash};
+use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 
 pub const PW: &str = "pw-e2e-123";
 
@@ -43,6 +43,7 @@ impl Env {
 
     #[allow(dead_code)]
     pub async fn with_config(pool: PgPool, config: Config) -> Env {
+        let pool = server_pool(&pool);
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
         let state = AppState::with_config(pool.clone(), config);
         let hub = state.hub.clone();
@@ -95,9 +96,8 @@ impl Env {
     }
 
     /// Shut the test server down gracefully. A test that ends with calls or rings still
-    /// going should end with this: otherwise the server's tasks are still running when
-    /// `#[sqlx::test]` deletes the test database, and with several tests in parallel
-    /// its shared connections run out, so cleanup waits out sqlx's 30 s timeout.
+    /// going should end with this: otherwise the server's tasks are still at work when
+    /// `#[sqlx::test]` closes the pools and deletes the test database.
     pub async fn stop_server(&mut self) {
         if let Some(srv) = self.srv.take() {
             srv.shutdown().await.unwrap();
