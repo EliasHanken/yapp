@@ -372,10 +372,8 @@ impl Driver {
                             }
                         }
                         Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
-                        // Shown where a failed switch is: either way the device isn't
-                        // as it should be.
                         Some(CallEvent::DeviceRestarted(kind, restarted)) => {
-                            switch_failed(&self.sh, kind, restarted.err());
+                            restart_failed(&self.sh, kind, restarted.err());
                         }
                         Some(CallEvent::NoiseSuppression { running, fallback }) => {
                             // Only while the call is up: hanging up says nothing runs.
@@ -745,13 +743,23 @@ fn start_switch(live: &mut Live, wanted: DeviceSelection) {
     }
 }
 
-/// Note why a switch of `kind`, or the engine's own restart of it, didn't work (`None`:
-/// it did), and say so if that's news.
+/// Note why a switch of `kind` didn't work (`None`: it did), and say so if that's news.
 fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
     if let Some(why) = &why {
-        tracing::warn!(?kind, why, "couldn't switch or restart the call's device");
+        tracing::warn!(?kind, why, "couldn't switch the call's device");
     }
     if sh.calls.set_switch_failed(kind, why) {
+        let _ = sh.events.send(ClientEvent::AudioDevicesChanged);
+    }
+}
+
+/// Note why the engine's own restart of `kind` didn't work (`None`: it did), and say so
+/// if that's news. Apart from a switch's failure: neither says anything about the other.
+fn restart_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
+    if let Some(why) = &why {
+        tracing::warn!(?kind, why, "the engine couldn't restart the call's device");
+    }
+    if sh.calls.set_restart_failed(kind, why) {
         let _ = sh.events.send(ClientEvent::AudioDevicesChanged);
     }
 }
@@ -789,6 +797,7 @@ async fn hang_up(sh: &Shared, live: Option<Live>, why: ShareStop) {
     delay::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);
+        restart_failed(sh, kind, None);
     }
 }
 

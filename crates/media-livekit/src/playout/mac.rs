@@ -1,10 +1,12 @@
 //! The outputs' shapes, read from CoreAudio.
 //!
-//! Three properties are read: on the system object, which devices there are; on each
-//! device, the streams of its output side; and on the first of those, its format. That
-//! is the format libwebrtc's device module sets playout up with (it asks the device for
-//! `'sfmt'` on its output side, which CoreAudio answers with the first stream's, and
-//! which took over twice as long to read here).
+//! Four properties are read: on the system object, which devices there are; on each
+//! device, the streams of its output side; on the first of those, its format; and on a
+//! device with one, its UID. The format is the one libwebrtc's device module sets
+//! playout up with (it asks the device for `'sfmt'` on its output side, which CoreAudio
+//! answers with the first stream's, and which took over twice as long to read here).
+//! The UID is the device's lasting name: a device's number is given anew when it is
+//! plugged in again, and macOS may well do the same to a headset that changes profile.
 //!
 //! A read opens nothing: no capture or playout starts, and no permission is asked for
 //! (the microphone's covers capturing alone). Not through libwebrtc, whose listing
@@ -18,11 +20,12 @@ use std::ptr::{self, NonNull};
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
-    kAudioDevicePropertyStreams, kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput,
-    kAudioStreamPropertyVirtualFormat,
+    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams, kAudioHardwarePropertyDevices,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeOutput, kAudioStreamPropertyVirtualFormat,
 };
 use objc2_core_audio_types::AudioStreamBasicDescription;
+use objc2_core_foundation::{CFRetained, CFString};
 
 use super::{Output, Shape};
 
@@ -43,6 +46,7 @@ pub(super) fn outputs() -> Vec<Output> {
         .filter_map(|device| {
             let stream = *ids(device, &streams).first()?;
             let shape = shape(stream)?;
+            let device = uid(device)?;
             Some(Output { device, shape })
         })
         .collect()
@@ -99,6 +103,25 @@ fn shape(stream: AudioObjectID) -> Option<Shape> {
         channels,
         rate: rate.round() as u32,
     })
+}
+
+/// `device`'s lasting name; `None` if it went away meanwhile.
+fn uid(device: AudioObjectID) -> Option<String> {
+    const REFERENCE: usize = size_of::<*const CFString>();
+    let address = address(
+        kAudioDevicePropertyDeviceUID,
+        kAudioObjectPropertyScopeGlobal,
+    );
+    let mut uid: *const CFString = ptr::null();
+    // SAFETY: `uid` is a live slot of that many bytes, which is what CoreAudio writes
+    // for this property: a reference to a string.
+    let written = unsafe { read(device, &address, NonNull::from(&mut uid).cast(), REFERENCE) }?;
+    let uid = NonNull::new(uid.cast_mut()).filter(|_| written == REFERENCE)?;
+    // SAFETY: CoreAudio wrote a reference to a `CFString` there, and hands it over
+    // retained: releasing it is the caller's part (AudioHardware.h on this property),
+    // which dropping this does.
+    let uid = unsafe { CFRetained::from_raw(uid) };
+    Some(uid.to_string())
 }
 
 fn address(
@@ -178,13 +201,21 @@ mod tests {
             times.push(at.elapsed());
         }
         times.sort();
+        // Not the outputs themselves: a headset's UID holds its hardware address.
+        let shapes: Vec<_> = first.iter().map(|o| o.shape).collect();
         println!(
-            "{} with an output: {first:?}; a reading takes {:?} (median of 200, {:?}–{:?})",
+            "{} with an output: {shapes:?}; a reading takes {:?} (median of 200, {:?}–{:?})",
             first.len(),
             times[100],
             times[0],
             times[199]
         );
         assert!(!first.is_empty(), "a Mac has speakers");
+        let mut names: Vec<_> = first.iter().map(|o| o.device.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), first.len(), "each under a name of its own");
+        assert!(names.iter().all(|name| !name.is_empty()));
+        assert_eq!(outputs(), first, "the same names at every reading");
     }
 }
