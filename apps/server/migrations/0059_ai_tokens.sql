@@ -46,4 +46,5 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'timed_out', 'timeout_lifted', 'slow_mode_changed', 'lockdown_started',
     'lockdown_lifted', 'word_filter_changed', 'message_held', 'message_released',
     'welcome_changed', 'webhook_created', 'webhook_regenerated', 'webhook_deleted',
+    'app_paused', 'app_resumed',
     'ai_tools_enabled', 'ai_tools_disabled', 'ai_token_created', 'ai_token_revoked'));
