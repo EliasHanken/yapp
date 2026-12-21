@@ -23,9 +23,9 @@ use support::{Env, eventually};
 use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
-    CallEvents, CallState, Connected, DeviceKind, DeviceSelection, MeasuredStats, MediaPass,
-    Picture, PreviewSize, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames, SharePicking,
-    ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
+    CallEvents, CallState, CaptureEnd, Connected, DeviceKind, DeviceSelection, MeasuredStats,
+    MediaPass, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
+    SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -452,7 +452,7 @@ async fn a_share_stops_when_the_window_closes(pool: PgPool) {
     alice.share_screen(WINDOW).await.unwrap();
     assert!(shows(&alice, lounge, env.s.alice, Some(ShareKind::Window)).await);
 
-    engine.report(0, CallEvent::ShareEnded(ShareEnd::SourceClosed));
+    engine.report(0, CallEvent::ShareEnded(CaptureEnd::SourceClosed));
     let closed = || async { alice.screen_share() == ScreenShare::Stopped(ShareStop::SourceClosed) };
     assert!(eventually(T, closed).await);
     engine.with(0, |c| assert_eq!(c.stops, 1, "the share is taken out"));

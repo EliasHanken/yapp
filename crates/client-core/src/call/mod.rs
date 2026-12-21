@@ -44,7 +44,7 @@ pub use devices::{
 pub(crate) use driver::run;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use share::{
-    PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames,
+    CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
 pub use stats::{
@@ -238,7 +238,7 @@ pub enum CallEvent {
     },
     /// Your share stopped by itself: the window closed, or capture failed. Client-core
     /// stops it ([`Call::stop_sharing`]) and tells the server.
-    ShareEnded(ShareEnd),
+    ShareEnded(CaptureEnd),
 }
 
 /// Someone speaking, as the engine names them: for our rooms the identity is a user id.
