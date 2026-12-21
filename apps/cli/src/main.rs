@@ -494,9 +494,46 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
             }
             println!("next: yapp-cli app dev");
         }
-        app::AppCmd::Dev { dir } => return app::dev::run(dir, &cli.server).await,
+        app::AppCmd::Dev { dir } => {
+            return app::dev::run(dir, &cli.server, replay_directory(cli, wait)).await;
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// You and your workspaces' channels, from this CLI's session on `--server`, for
+/// `app dev`'s replay; `None` when not logged in there.
+async fn replay_directory(cli: &Cli, wait: Duration) -> Option<app::dev::Directory> {
+    let c = ClientHandle::restore(config(cli).ok()?).await.ok()??;
+    let synced = wait_synced(&c, wait).await;
+    let found = synced.ok().and_then(|_| {
+        let user = c.user();
+        let workspaces = c.workspaces().ok()?;
+        let channels = workspaces
+            .into_iter()
+            .map(|w| {
+                let names = w
+                    .channels
+                    .into_iter()
+                    .filter(|ch| ch.kind != yapp_domain::ChannelKind::Unknown)
+                    .map(|ch| (ch.name, ch.id))
+                    .collect();
+                (w.id, names)
+            })
+            .collect();
+        Some(app::dev::Directory {
+            me: yapp_protocol::bot::BotMemberDto {
+                id: user.id,
+                username: user.username,
+                display_name: user.display_name,
+                avatar: user.avatar,
+                bot: false,
+            },
+            channels,
+        })
+    });
+    c.shutdown().await;
+    found
 }
 
 async fn fixture_build(out: &std::path::Path, spec: &str) -> Result<()> {

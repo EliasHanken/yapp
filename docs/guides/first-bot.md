@@ -1,16 +1,16 @@
 # Your first bot in 10 minutes
 
 You'll make a bot that answers `/hello` in a channel, with a button under its answer,
-and run it on your own computer against a YAPP server. Steps 1 to 7 make it in Rust,
-where no public address is needed: the bot opens a connection to the server itself (the
-bot gateway). The same bot in TypeScript or Python is [further down](#in-typescript-or-python):
-those take their events as signed webhooks.
+and run it on your own computer against a YAPP server, with no public address: the bot
+gateway is a connection opened from your side. Steps 1 to 7 make it in Rust. The same
+bot in TypeScript or Python is [further down](#in-typescript-or-python): those take
+their events as signed webhooks, which `yapp-cli app dev` hands them from the gateway.
 
 `scripts/check-first-bot.sh` runs steps 2 to 6 as written here against a throwaway
 server (its own database and port in place of step 1), has bob use `/hello` and press
 the button, and checks the bot's answers; then it does the same for the TypeScript and
-Python templates, when Node and Python are on the machine. If this guide goes stale,
-that script fails.
+Python templates under `app dev`, replay included, when Node and Python are on the
+machine. If this guide goes stale, that script fails.
 
 How bots work, in one breath: an **app** is described by a manifest (`yapp-app.toml`).
 A workspace admin **installs** it, approving the **scopes** it asks for, and gets a
@@ -27,9 +27,6 @@ docker compose -f deployment/compose.dev.yaml up -d --wait
 export DATABASE_URL=postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp
 cargo run -p yapp-server -- serve --migrate     # leave it running: http://127.0.0.1:7171
 ```
-
-(For a TypeScript or Python bot, add `--dev-webhooks` after `--migrate`: a development
-server sends webhooks to `http://` and local addresses only then.)
 
 In a second terminal, add the demo people and workspace, and put `yapp-cli` on your
 `PATH`:
@@ -118,8 +115,19 @@ yapp-cli app dev
 ```
 
 This runs `cargo run` in the project with the server's address and the token file's
-path in the environment. The first run builds it, which takes a minute or two. When it
-says `hello-bot is running`, it's connected.
+path in the environment (never as flags). The first run builds it, which takes a minute
+or two. When it says `hello-bot is running`, it's connected.
+
+The bot's address for the server is a pass-through on `127.0.0.1` that `app dev` keeps
+for it: every call goes on to the real server unchanged, and `app dev` prints one line
+for each, with the route, the status and the server's error code, never a body, a header
+or the token:
+
+```
+[api] GET /v1/bot/gateway 101
+[api] POST /v1/bot/interactions/:id/answer 200
+[api] POST /v1/bot/channels/:id/messages 403 missing_scope
+```
 
 ## 6. Use it
 
@@ -130,6 +138,31 @@ pressing it gets a 👋 only you can see.
 
 Stop the bot with Ctrl-C. Use `/hello` while it's stopped and the app says the bot
 didn't answer.
+
+**Without the app: replay.** `app dev` also reads a prompt. Type `/hello world` and it
+sends the bot that command as you, in `#general`; `press wave` presses the button on the
+answer; `send message.created` sends a sample event (`send message.created in random`
+for another channel, `send event.json` for one of your own; `?` lists them all). The
+server never saw these, so the bot's answer to a replayed command or press is **caught**:
+`app dev` answers it itself and prints what the bot would have posted or shown, instead
+of sending it on:
+
+```
+/hello world
+[replay] sent interaction on the gateway
+[replay] caught: to /hello world, the bot would post in #general: Hello, Alice! [Wave back: wave]
+[api] POST /v1/bot/interactions/:id/answer 200 (caught, not sent)
+[replay] the bot handled the interaction event
+press wave
+[replay] sent interaction on the gateway
+[replay] caught: to press wave, the bot would show only to you: 👋
+[api] POST /v1/bot/interactions/:id/answer 200 (caught, not sent)
+[replay] the bot handled the interaction event
+```
+
+Anything else the bot does in reply, such as a post of its own, goes to the real
+workspace. Replay needs `yapp-cli login` on the same server, as a member of the bot's
+workspace. Real events are never recorded to replay later.
 
 ## 7. Make it yours
 
@@ -197,7 +230,7 @@ didn't answer.
 
 The same `/hello` bot, as a webhook handler with no dependencies: TypeScript for Node
 22.18 or newer (which runs `.ts` files as they are), or Python 3.9 or newer with its
-standard library alone. After steps 1 (with `--dev-webhooks`) and 2:
+standard library alone. After steps 1 and 2:
 
 ```sh
 yapp-cli app new hello-ts --template typescript     # or: hello-py --template python
@@ -214,33 +247,33 @@ You get the manifest, a README, a `.gitignore` for `.yapp/`, and:
 | The signature check, the five-minute window and repeated deliveries | `verify.ts` | `verify.py` |
 | Its tests, against the server's own vectors | `verify.test.ts` | `test_verify.py` |
 
-The server sends this bot its events as webhooks, so tell it where the bot listens.
-Until `yapp-cli` can, that's one call to the API as the app's developer:
+Then run it, and use `/hello` as in step 6 (or replay it, as there):
 
 ```sh
-server=${YAPP_SERVER:-http://127.0.0.1:7171}
-session="$(curl -fsS "$server/v1/sessions" -H 'content-type: application/json' \
-  -d '{"username":"alice","password":"password-alice-dev"}' | jq -r .token)"
-app="$(curl -fsS "$server/v1/apps" -H "authorization: Bearer $session" |
-  jq -r '.apps[] | select(.manifest.id == "alice.hello-ts") | .id')"
-curl -fsS -X PUT "$server/v1/apps/$app/webhook" -H "authorization: Bearer $session" \
-  -H 'content-type: application/json' -d '{"url":"http://127.0.0.1:8787/"}'
+yapp-cli app dev
 ```
 
-Then run it, and use `/hello` as in step 6:
+`app dev` starts `node bot.ts` (or `python3 bot.py`) listening on `127.0.0.1` and a free
+port, with the pass-through as its server and the paths of `.yapp/bot-token` and
+`.yapp/webhook-secret` in its environment. Then it opens the bot gateway itself, with
+the bot's token, and sends each event on to the bot as a signed webhook, exactly as the
+server would sign it; an event counts as delivered once the bot answers `2xx` within 10
+seconds, and otherwise the server sends it again later. So the bot needs no public
+address and the server no `--dev-webhooks`. The bot says `hello-ts is listening on
+127.0.0.1:<port>`, and `app dev` prints a line for each event it sends on
+(`[event] interaction: the bot answered 200`).
 
-```sh
-YAPP_SERVER=$server node bot.ts      # Python: YAPP_SERVER=$server python3 bot.py
-```
+An app with a webhook address gets no events on the gateway (one way at a time), so if
+you set one, clear it before `app dev` (`PUT /v1/apps/{id}/webhook` with
+`{"url": null}`, as the app's developer).
 
-It says `hello-ts is listening on 127.0.0.1:8787`. It reads the token and the webhook
-secret from `.yapp/` (or `YAPP_BOT_TOKEN_FILE` and `YAPP_WEBHOOK_SECRET_FILE`, or the
-variables themselves), refuses a file others can read, and never prints either. Every
-setting is listed at the top of `bot.ts` and `bot.py`.
-
-`yapp-cli app dev` runs Rust bots only, for now. A webhook bot on a real server needs an
-HTTPS address the server can reach; `http.server` is fine for a hobby bot, and anything
-bigger belongs behind a real web server.
+The bot reads the token and the webhook secret from `.yapp/` (or `YAPP_BOT_TOKEN_FILE`
+and `YAPP_WEBHOOK_SECRET_FILE`, or the variables themselves), refuses a file others can
+read, and never prints either. Every setting is listed at the top of `bot.ts` and
+`bot.py`. To run it on a real server instead, start it there (`node bot.ts`) and point
+the app's webhook at an HTTPS address the server can reach ([below](#webhooks-instead-of-the-gateway));
+`http.server` is fine for a hobby bot, and anything bigger belongs behind a real web
+server.
 
 ## Webhooks instead of the gateway
 
@@ -278,7 +311,11 @@ with `--dev-webhooks`.
 | `not logged in` | Run step 2 (`yapp-cli login`) against the same server. |
 | `a bot's id starts with your username` from `app new` | Log in first (step 2), or pass `--id`. |
 | `… can't start one` from `app new` | Your username holds `.` or `_`, which an id can't: pass `--id` with an id of your own. |
-| `app dev runs Rust bots for now` | A TypeScript or Python bot runs with `node bot.ts` or `python3 bot.py`. |
+| `isn't a bot project` from `app dev` | Run it in the folder `app new` made, or pass `--dir`. |
+| `no webhook secret` from `app dev` | A TypeScript or Python bot needs `.yapp/webhook-secret`, which `app install` writes when it registers the app. |
+| A TypeScript or Python bot gets no events under `app dev` | The app has a webhook address: clear it (`PUT /v1/apps/{id}/webhook` with `{"url": null}`). |
+| `replay needs you logged in` | Run step 2 against the same server, as a member of the bot's workspace. |
+| `caught: … came too late` | The bot took more than 3 seconds to answer; the server would have refused it. |
 | `refused a webhook` from a TypeScript or Python bot | Its webhook secret isn't the app's (`.yapp/webhook-secret` from `app install`), or its clock is more than five minutes off. |
 | `forbidden` on `app install` | Registering apps is for instance admins; installing for the workspace's owner and admins. Use alice on the demo seed. |
 | `no bot token` from `app dev` | Run `yapp-cli app install` in the project first. |

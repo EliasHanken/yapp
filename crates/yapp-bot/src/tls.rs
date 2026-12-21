@@ -18,7 +18,7 @@ fn crypto_provider() -> CryptoProvider {
 }
 
 /// The configuration for connecting to a YAPP server.
-pub(crate) fn client_config() -> Result<Arc<ClientConfig>, Error> {
+pub fn client_config() -> Result<Arc<ClientConfig>, Error> {
     let provider = Arc::new(crypto_provider());
     let tls_error = |e: rustls::Error| Error::Config(format!("TLS: {e}"));
     let verifier = Verifier::new(provider.clone()).map_err(tls_error)?;

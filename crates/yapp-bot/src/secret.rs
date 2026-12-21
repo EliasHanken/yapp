@@ -92,6 +92,15 @@ impl WebhookSecret {
         Ok(WebhookSecret(secret.to_owned()))
     }
 
+    /// The secret in the file at `path`, which must be readable by its owner alone, as
+    /// for [`BotToken::from_file`].
+    pub fn from_file(path: &Path) -> Result<WebhookSecret, Error> {
+        check_private(path)?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Error::Config(format!("can't read {}: {e}", path.display())))?;
+        WebhookSecret::new(text)
+    }
+
     /// The secret's bytes, for the one place that computes a signature.
     pub fn expose(&self) -> &str {
         &self.0
@@ -179,6 +188,28 @@ mod tests {
         assert_eq!(
             BotToken::from_file(&path).unwrap().expose(),
             "yapp_b_from-a-file"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_webhook_secret_file_must_be_private_too() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("yapp-bot-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("webhook-secret");
+        std::fs::write(&path, "yapp_whsec_from-a-file\n").unwrap();
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let err = WebhookSecret::from_file(&path).unwrap_err().to_string();
+        assert!(err.contains("chmod 600"), "{err}");
+        assert!(!err.contains("from-a-file"), "{err}");
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            WebhookSecret::from_file(&path).unwrap().expose(),
+            "yapp_whsec_from-a-file"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -1,0 +1,412 @@
+//! Answers caught by the pass-through. A replayed interaction isn't known to the
+//! server, so its answer would only be refused: the pass-through answers it itself and
+//! prints what the bot would have posted or shown, and never sends it on.
+//!
+//! An answer in the channel comes back with a stand-in message (a fresh id, never
+//! stored anywhere), as the SDKs expect a posted message; editing or deleting a
+//! stand-in is caught the same way. `press <custom_id>` presses the newest stand-in
+//! with that button.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, InteractionId, MessageId, UserId};
+use yapp_protocol::bot::{BotAuthorDto, BotEditRequest, BotMessageDto};
+use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse, ComponentDto};
+
+use super::Output;
+
+/// What a caught request is answered with: a status and a JSON body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caught {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// A channel, and its name as people say it (`#general`).
+#[derive(Debug, Clone, Copy)]
+pub struct Place<'a> {
+    pub channel: ChannelId,
+    pub name: &'a str,
+}
+
+/// One replayed interaction.
+#[derive(Debug, Clone)]
+struct Replayed {
+    channel: ChannelId,
+    /// Where it happened, as people say it (`#general`).
+    channel_name: String,
+    /// What was done (`/hello world`, `press wave`).
+    what: String,
+    /// The answer's deadline, as the server would hold the bot to it.
+    expires_at: OffsetDateTime,
+    answered: bool,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    interactions: HashMap<InteractionId, Replayed>,
+    stand_ins: HashMap<MessageId, ChannelId>,
+    /// The newest stand-in carrying each button.
+    buttons: HashMap<String, MessageId>,
+}
+
+/// The replayed interactions and the stand-in messages their answers made.
+pub struct Replays {
+    /// The bot's own user: a stand-in's author.
+    bot: UserId,
+    state: Mutex<State>,
+    out: Output,
+}
+
+impl Replays {
+    pub fn new(bot: UserId, out: Output) -> Arc<Replays> {
+        Arc::new(Replays {
+            bot,
+            state: Mutex::new(State::default()),
+            out,
+        })
+    }
+
+    /// Remember that interaction `id` was replayed, so its answer is caught.
+    pub fn replayed(
+        &self,
+        id: InteractionId,
+        at: Place<'_>,
+        what: &str,
+        expires_at: OffsetDateTime,
+    ) {
+        self.state().interactions.insert(
+            id,
+            Replayed {
+                channel: at.channel,
+                channel_name: at.name.to_owned(),
+                what: what.to_owned(),
+                expires_at,
+                answered: false,
+            },
+        );
+    }
+
+    /// The stand-in message carrying button `custom_id`, newest first.
+    pub fn message_with_button(&self, custom_id: &str) -> Option<MessageId> {
+        self.state().buttons.get(custom_id).copied()
+    }
+
+    /// The answer to `method` `path` with `body`, if it's one to catch: an answer to a
+    /// replayed interaction, or a change to a stand-in. `None`: pass it on.
+    pub fn catch(&self, method: &str, path: &str, body: &[u8]) -> Option<Caught> {
+        let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        match (method, segments.as_slice()) {
+            ("POST", ["v1", "bot", "interactions", id, "answer"]) => {
+                let id = id.parse::<InteractionId>().ok()?;
+                let replayed = self.state().interactions.get(&id).cloned()?;
+                Some(self.answer(id, replayed, body))
+            }
+            (method @ ("PATCH" | "DELETE"), ["v1", "bot", "channels", _, "messages", id]) => {
+                let id = id.parse::<MessageId>().ok()?;
+                let channel = *self.state().stand_ins.get(&id)?;
+                Some(if method == "PATCH" {
+                    self.edit(id, channel, body)
+                } else {
+                    self.say("caught: the bot would delete its answer");
+                    Caught {
+                        status: 204,
+                        body: Vec::new(),
+                    }
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn answer(&self, id: InteractionId, replayed: Replayed, body: &[u8]) -> Caught {
+        let what = crate::terminal_safe(&replayed.what);
+        // As the server would: an interaction is answered once, in time.
+        if replayed.answered {
+            self.say(&format!(
+                "caught: a second answer to {what}; the server would refuse it"
+            ));
+            return error(410, "interaction_expired");
+        }
+        if OffsetDateTime::now_utc() > replayed.expires_at {
+            self.say(&format!(
+                "caught: the answer to {what} came too late (after 3 s); the server would refuse it"
+            ));
+            return error(410, "interaction_expired");
+        }
+        let Ok(answer) = serde_json::from_slice::<BotAnswerRequest>(body) else {
+            self.say(&format!(
+                "caught: an answer to {what} the server would refuse"
+            ));
+            return error(400, "invalid_request");
+        };
+        if let Some(r) = self.state().interactions.get_mut(&id) {
+            r.answered = true;
+        }
+        let message = match (&answer.body, answer.ephemeral) {
+            (None, _) => {
+                self.say(&format!(
+                    "caught: the bot acknowledged {what} without a word"
+                ));
+                None
+            }
+            (Some(text), true) => {
+                self.say(&format!(
+                    "caught: to {what}, the bot would show only to you: {}",
+                    crate::terminal_safe(text)
+                ));
+                None
+            }
+            (Some(text), false) => {
+                self.say(&format!(
+                    "caught: to {what}, the bot would post in {}: {}{}",
+                    crate::terminal_safe(&replayed.channel_name),
+                    crate::terminal_safe(text),
+                    buttons(&answer.components)
+                ));
+                Some(self.stand_in(replayed.channel, text, answer.components))
+            }
+        };
+        json(200, &BotAnswerResponse { message })
+    }
+
+    fn edit(&self, id: MessageId, channel: ChannelId, body: &[u8]) -> Caught {
+        let Ok(edit) = serde_json::from_slice::<BotEditRequest>(body) else {
+            self.say("caught: an edit of its answer the server would refuse");
+            return error(400, "invalid_request");
+        };
+        self.say(&format!(
+            "caught: the bot would change its answer to: {}{}",
+            crate::terminal_safe(&edit.body),
+            buttons(edit.components.as_deref().unwrap_or_default())
+        ));
+        let mut message =
+            self.message(id, channel, &edit.body, edit.components.unwrap_or_default());
+        message.edited_at = Some(OffsetDateTime::now_utc());
+        json(200, &message)
+    }
+
+    /// A stand-in for an answer posted in `channel`, remembered with its buttons.
+    fn stand_in(
+        &self,
+        channel: ChannelId,
+        text: &str,
+        components: Vec<ComponentDto>,
+    ) -> BotMessageDto {
+        let message = self.message(MessageId::new(), channel, text, components);
+        let mut state = self.state();
+        state.stand_ins.insert(message.id, channel);
+        for c in &message.components {
+            if let ComponentDto::Button(b) = c {
+                state.buttons.insert(b.custom_id.clone(), message.id);
+            }
+        }
+        message
+    }
+
+    fn message(
+        &self,
+        id: MessageId,
+        channel: ChannelId,
+        text: &str,
+        components: Vec<ComponentDto>,
+    ) -> BotMessageDto {
+        BotMessageDto {
+            id,
+            channel_id: channel,
+            seq: None,
+            thread_root: None,
+            reply_to: None,
+            author: BotAuthorDto {
+                id: self.bot,
+                bot: true,
+            },
+            body: text.to_owned(),
+            created_at: OffsetDateTime::now_utc(),
+            edited_at: None,
+            deleted: false,
+            components,
+        }
+    }
+
+    fn say(&self, line: &str) {
+        (self.out)(format!("[replay] {line}"));
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// ` [Wave back: wave]` for a message's buttons and selects.
+fn buttons(components: &[ComponentDto]) -> String {
+    let shown: Vec<String> = components
+        .iter()
+        .filter_map(|c| match c {
+            ComponentDto::Button(b) => Some(format!(
+                "{}: {}",
+                crate::terminal_safe(&b.label),
+                crate::terminal_safe(&b.custom_id)
+            )),
+            ComponentDto::Select(s) => {
+                Some(format!("a select: {}", crate::terminal_safe(&s.custom_id)))
+            }
+            ComponentDto::Note(n) => Some(format!("note: {}", crate::terminal_safe(&n.text))),
+            ComponentDto::Unknown => None,
+        })
+        .collect();
+    if shown.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", shown.join(", "))
+    }
+}
+
+fn json(status: u16, value: &impl serde::Serialize) -> Caught {
+    Caught {
+        status,
+        body: serde_json::to_vec(value).unwrap_or_default(),
+    }
+}
+
+fn error(status: u16, code: &str) -> Caught {
+    json(
+        status,
+        &serde_json::json!({ "error": { "code": code, "message": "caught by yapp-cli app dev" } }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn soon() -> OffsetDateTime {
+        OffsetDateTime::now_utc() + time::Duration::seconds(3)
+    }
+
+    fn at(channel: ChannelId) -> Place<'static> {
+        Place {
+            channel,
+            name: "#general",
+        }
+    }
+
+    fn replays() -> (Arc<Replays>, Arc<Mutex<Vec<String>>>) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&lines);
+        let out: Output = Arc::new(move |l| sink.lock().unwrap().push(l));
+        (Replays::new(UserId::new(), out), lines)
+    }
+
+    #[test]
+    fn only_a_replayed_interactions_answer_is_caught() {
+        let (r, lines) = replays();
+        let known = InteractionId::new();
+        let channel = ChannelId::new();
+        r.replayed(known, at(channel), "/hello", soon());
+        let body = br#"{"body":"Hello, Alice!","components":[{"type":"button","custom_id":"wave","label":"Wave back"}]}"#;
+
+        let other = format!("/v1/bot/interactions/{}/answer", InteractionId::new());
+        assert_eq!(r.catch("POST", &other, body), None, "a real one passes on");
+
+        let path = format!("/v1/bot/interactions/{known}/answer");
+        let caught = r.catch("POST", &path, body).expect("caught");
+        assert_eq!(caught.status, 200);
+        let answer: BotAnswerResponse = serde_json::from_slice(&caught.body).unwrap();
+        let message = answer.message.expect("a stand-in");
+        assert_eq!(message.channel_id, channel);
+        assert_eq!(message.body, "Hello, Alice!");
+        assert_eq!(r.message_with_button("wave"), Some(message.id));
+        let said = lines.lock().unwrap().join("\n");
+        assert!(
+            said.contains("would post in #general: Hello, Alice! [Wave back: wave]"),
+            "{said}"
+        );
+
+        let again = r.catch("POST", &path, body).expect("still caught");
+        assert_eq!(again.status, 410, "answered once");
+    }
+
+    #[test]
+    fn a_private_answer_and_an_ack_are_described() {
+        let (r, lines) = replays();
+        let (a, b) = (InteractionId::new(), InteractionId::new());
+        r.replayed(a, at(ChannelId::new()), "press wave", soon());
+        r.replayed(b, at(ChannelId::new()), "/quiet", soon());
+        let caught = r
+            .catch(
+                "POST",
+                &format!("/v1/bot/interactions/{a}/answer"),
+                br#"{"body":"hi","ephemeral":true}"#,
+            )
+            .unwrap();
+        assert_eq!(caught.body, br#"{}"#);
+        r.catch("POST", &format!("/v1/bot/interactions/{b}/answer"), b"{}")
+            .unwrap();
+        let said = lines.lock().unwrap().join("\n");
+        assert!(
+            said.contains("to press wave, the bot would show only to you: hi"),
+            "{said}"
+        );
+        assert!(
+            said.contains("acknowledged /quiet without a word"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn editing_a_stand_in_is_caught_and_a_real_message_is_not() {
+        let (r, _) = replays();
+        let id = InteractionId::new();
+        let channel = ChannelId::new();
+        r.replayed(id, at(channel), "/hello", soon());
+        r.catch(
+            "POST",
+            &format!("/v1/bot/interactions/{id}/answer"),
+            br#"{"body":"one","components":[{"type":"button","custom_id":"again","label":"Again"}]}"#,
+        )
+        .unwrap();
+        let stand_in = r.message_with_button("again").unwrap();
+        let edit = format!("/v1/bot/channels/{channel}/messages/{stand_in}");
+        let caught = r.catch("PATCH", &edit, br#"{"body":"two"}"#).unwrap();
+        let message: BotMessageDto = serde_json::from_slice(&caught.body).unwrap();
+        assert_eq!((message.id, message.body.as_str()), (stand_in, "two"));
+        assert_eq!(r.catch("DELETE", &edit, b"").unwrap().status, 204);
+        let real = format!("/v1/bot/channels/{channel}/messages/{}", MessageId::new());
+        assert_eq!(r.catch("PATCH", &real, br#"{"body":"x"}"#), None);
+    }
+
+    #[test]
+    fn a_late_answer_is_refused_as_the_server_would() {
+        let (r, lines) = replays();
+        let id = InteractionId::new();
+        let past = OffsetDateTime::now_utc() - time::Duration::seconds(1);
+        r.replayed(id, at(ChannelId::new()), "/slow", past);
+        let caught = r
+            .catch(
+                "POST",
+                &format!("/v1/bot/interactions/{id}/answer"),
+                br#"{"body":"x"}"#,
+            )
+            .unwrap();
+        assert_eq!(caught.status, 410);
+        assert!(lines.lock().unwrap().join("").contains("too late"));
+    }
+
+    #[test]
+    fn what_the_bot_says_is_made_safe_for_the_terminal() {
+        let (r, lines) = replays();
+        let id = InteractionId::new();
+        r.replayed(id, at(ChannelId::new()), "/hello", soon());
+        r.catch(
+            "POST",
+            &format!("/v1/bot/interactions/{id}/answer"),
+            "{\"body\":\"hi\\u001b]52;c;x\\u0007\"}".as_bytes(),
+        )
+        .unwrap();
+        let said = lines.lock().unwrap().join("\n");
+        assert!(!said.contains('\u{1b}'), "{said:?}");
+    }
+}

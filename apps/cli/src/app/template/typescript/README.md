@@ -8,14 +8,22 @@ step, no `npm install`.
 yapp-cli login <your username>        # once, on your server
 yapp-cli app install "<workspace>"   # register and install it; saves the token and secret
 node --test verify.test.ts           # the signature checks
-node bot.ts                          # listens on 127.0.0.1:8787; Ctrl-C stops it
+yapp-cli app dev                     # run it against your server; Ctrl-C stops it
 ```
 
-The server sends this bot its events as signed webhooks, so it needs an address the
-server can reach. Point the app's webhook at it (`PUT /v1/apps/{id}/webhook`; the guide
-shows how). A server sends webhooks to `http://` or local addresses only when it runs
-with `--dev-webhooks`; anywhere else, put the bot behind HTTPS. Then type `/hello` in any
-channel of that workspace.
+`app dev` runs `node bot.ts` on `127.0.0.1` and hands it its events: it opens the bot
+gateway with the bot's token and sends each event on as a signed webhook, so the bot
+needs no public address. It prints a line for each of the bot's API calls (never a body
+or a token), and reads a prompt: `/hello` sends the bot that command as you, `press
+wave` presses the button, `?` lists the rest. The answers to those are caught and
+printed, never sent. Then type `/hello` in any channel of that workspace for the real
+thing.
+
+On a real server, run `node bot.ts` (it listens on `HOST` and `PORT`, by default
+127.0.0.1:8787) and point the app's webhook at it (`PUT /v1/apps/{id}/webhook`; the
+guide shows how). A server sends webhooks to `http://` or local addresses only when it runs with
+`--dev-webhooks`; anywhere else, put the bot behind HTTPS. An app with a webhook address
+gets no events under `app dev`: clear it first (`{"url": null}`).
 
 - `yapp-app.toml` says what the bot is and what it may do (its scopes and commands).
   After changing it, raise `version` and run `yapp-cli app install` again.
