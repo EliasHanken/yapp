@@ -403,6 +403,7 @@ impl AppState {
             mcp_person_limiter: Arc::new(LoginLimiter::new(
                 config.mcp_calls_per_person.0,
                 config.mcp_calls_per_person.1,
+            )),
             test_event_limiter: Arc::new(LoginLimiter::new(
                 config.test_events_per_caller.0,
                 config.test_events_per_caller.1,
