@@ -553,7 +553,9 @@ async fn network_failures_are_logged_in_coarse_words(pool: PgPool) {
         pool,
         Config {
             delivery: DeliveryConfig {
-                timeout: Duration::from_millis(500),
+                // Windows answers a closed port only after its SYN retries (about 2 s),
+                // so the timeout leaves room for that and the slow hook outlasts it.
+                timeout: Duration::from_secs(4),
                 retry_after: vec![Duration::from_secs(60)],
                 ..quick().delivery
             },
@@ -571,7 +573,7 @@ async fn network_failures_are_logged_in_coarse_words(pool: PgPool) {
         ),
         (
             "com.example.slow",
-            format!("http://{}/hook", slow_webhook(Duration::from_secs(5)).await),
+            format!("http://{}/hook", slow_webhook(Duration::from_secs(10)).await),
             "timeout",
         ),
         // A TLS hello to a plain HTTP server.
