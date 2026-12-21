@@ -2037,8 +2037,8 @@ async fn a_bluetooth_headset_shows_by_its_transport_or_its_call_mode(pool: PgPoo
         .await
         .unwrap();
     let speakers_only = Bluetooth {
-        microphone: false,
         speakers: true,
+        ..Bluetooth::default()
     };
     assert_eq!(
         alice.bluetooth(),
@@ -2056,10 +2056,10 @@ async fn a_bluetooth_headset_shows_by_its_transport_or_its_call_mode(pool: PgPoo
     assert_eq!(
         alice.bluetooth(),
         Bluetooth {
-            microphone: true,
-            speakers: true
+            call_mode: true,
+            ..speakers_only
         },
-        "in its call mode"
+        "in a call mode, which alone isn't called Bluetooth"
     );
     assert!(
         alice.call_report().contains("Microphone rate: 16 kHz"),

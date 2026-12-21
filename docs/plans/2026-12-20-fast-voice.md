@@ -533,18 +533,24 @@ direct. 9 and 10 can swap.
   `AudioDevices::bluetooth(rate)` decides for the devices in use: the pick, or the
   system default when following it or standing in for a missing pick. One rule for
   Settings, Call details and the call report.
-- **Two signals, either enough.** The transport (macOS: CoreAudio's transport type,
+- **Two signals, told apart.** The transport (macOS: CoreAudio's transport type,
   Bluetooth and Bluetooth LE; Windows: the endpoint's enumerator, anything beginning
   `BTH`, so classic audio, a headset's call mode and LE all count), and a microphone
   recording at 16 kHz or below (`CALL_MODE_RATE`). In a call the rate comes from our
   capture processor, which libwebrtc already tells (`CallEvent::MicrophoneRate`); in
-  Settings, from the meter's own microphone. Linux has only the rate, as planned, so
+  Settings, from the meter's own microphone (told again whenever the meter reopens or
+  the rate changes; in a call, the call's rate counts over the meter's). Only the
+  transport proves Bluetooth: a wired headset can record at 16 kHz too, so the rate
+  alone gets softer words ("This microphone is in call mode (often a Bluetooth
+  headset)…"). Linux has only the rate, as planned, so it always gets those, and
   Bluetooth speakers alone go unnoticed there.
 - **The OS calls sit behind a small trait** (`Transports`), with one implementation per
   system and a fake in tests. macOS uses `objc2-core-audio`, Windows the `windows` crate
   cpal already uses: both were in `Cargo.lock`, so no new crate. Not cpal itself: its
   device ids aren't known to match libwebrtc's on Windows (the plan's open question),
   and the engine is where the list is made.
+- **Windows keeps one device enumerator per thread** (with its COM set-up), made at the
+  first listing: a call's poll runs every 2 s on the runtime's reused blocking threads.
 - **The Windows path is compile-checked only** (a standalone `cargo check` and clippy
   for `x86_64-pc-windows-msvc` here, then CI). Whether a WASAPI endpoint's property
   store carries `DEVPKEY_Device_EnumeratorName` as cpal assumes is still to verify on a
@@ -559,7 +565,9 @@ direct. 9 and 10 can swap.
   after the device's name and gives the microphone's rate.
 - **Tests never open a microphone.** Opening Settings › Voice in a view test reached
   cpal's default input (true on main before this slice). `mic_test::streams::input`
-  now refuses under `cfg(test)`.
+  now refuses under `cfg(test)`; #349 guards that and the other outputs on main. View
+  tests pretend what an engine says through client-core's `testing` hooks
+  (`pretend_audio_devices`, `pretend_microphone_rate`), as #347 does for calls.
 - **Not done:** the real playout delay in the line ("if the OS's reported playout delay
   is available"). macOS reports a device's latency and safety offset, but their sum
   isn't the Bluetooth delay people hear, so the estimate stays. Not checked on screen

@@ -2,7 +2,7 @@
 //! docs/plans/2026-12-20-fast-voice.md "Bluetooth warning"): what the app tells you so
 //! that a slow or muffled call has a reason you can act on.
 //!
-//! Two signals, either enough:
+//! Two signals, told apart (only the first proves Bluetooth):
 //! - **The device's transport**, as the engine lists it ([`AudioDevice::bluetooth`]):
 //!   macOS and Windows tell; Linux doesn't, so there it's never set.
 //! - **A microphone recording at [`CALL_MODE_RATE`] or below**: a headset in its call
@@ -21,18 +21,23 @@ use crate::client::ClientHandle;
 /// narrowband is 8 kHz). Microphones made for voice record at 44.1 kHz or more.
 pub const CALL_MODE_RATE: u32 = 16_000;
 
-/// Which of the devices in use are Bluetooth, as far as this system can tell.
+/// Which of the devices in use are Bluetooth, as far as this system can tell, and
+/// whether the microphone records in a call mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Bluetooth {
-    /// The microphone: Bluetooth by its transport, or recording in a headset's call mode.
+    /// The microphone is Bluetooth, by its transport.
     pub microphone: bool,
-    /// The speakers, by their transport.
+    /// The microphone records at [`CALL_MODE_RATE`] or below: often a Bluetooth headset
+    /// in its call mode, but a wired headset can too, and on Linux nothing else tells.
+    /// Not proof of Bluetooth on its own.
+    pub call_mode: bool,
+    /// The speakers are Bluetooth, by their transport.
     pub speakers: bool,
 }
 
 impl Bluetooth {
     pub fn any(self) -> bool {
-        self.microphone || self.speakers
+        self.microphone || self.call_mode || self.speakers
     }
 }
 
@@ -51,9 +56,9 @@ impl AudioDevices {
     /// Bluetooth among the devices used now, with `microphone_rate` (what the microphone
     /// records at, if known) as the second signal for the microphone.
     pub fn bluetooth(&self, microphone_rate: Option<u32>) -> Bluetooth {
-        let call_mode = microphone_rate.is_some_and(|rate| rate > 0 && rate <= CALL_MODE_RATE);
         Bluetooth {
-            microphone: call_mode || self.input_in_use().is_some_and(|d| d.bluetooth),
+            microphone: self.input_in_use().is_some_and(|d| d.bluetooth),
+            call_mode: microphone_rate.is_some_and(|rate| rate > 0 && rate <= CALL_MODE_RATE),
             speakers: self.output_in_use().is_some_and(|d| d.bluetooth),
         }
     }
@@ -77,6 +82,21 @@ impl ClientHandle {
     /// Bluetooth among the devices used now, the call's microphone rate included.
     pub fn bluetooth(&self) -> Bluetooth {
         self.audio_devices().bluetooth(self.microphone_rate())
+    }
+}
+
+/// Hooks for testing what an app shows, without a call engine or a call.
+#[cfg(feature = "testing")]
+impl ClientHandle {
+    /// Pretend the engine listed `lists`, as a listing or a call's poll does.
+    pub fn pretend_audio_devices(&self, lists: super::AudioDeviceLists) {
+        super::devices::listed(&self.shared, lists);
+    }
+
+    /// Pretend the call's engine said its microphone records at `rate` (`None`: the
+    /// call ended).
+    pub fn pretend_microphone_rate(&self, rate: Option<u32>) {
+        super::devices::set_microphone_rate(&self.shared, rate);
     }
 }
 
@@ -125,8 +145,8 @@ mod tests {
         assert_eq!(
             devices.bluetooth(None),
             Bluetooth {
-                microphone: false,
-                speakers: true
+                speakers: true,
+                ..Bluetooth::default()
             }
         );
         assert_eq!(devices.output_in_use().unwrap().name, "AirPods Pro");
@@ -143,7 +163,7 @@ mod tests {
             devices.bluetooth(None),
             Bluetooth {
                 microphone: true,
-                speakers: false
+                ..Bluetooth::default()
             }
         );
     }
@@ -166,25 +186,31 @@ mod tests {
     }
 
     #[test]
-    fn a_microphone_in_call_mode_counts_whatever_its_transport_says() {
-        // Linux lists no transport: the rate alone tells.
+    fn a_microphone_in_call_mode_is_told_apart_from_a_bluetooth_one() {
+        // A wired headset (or Linux, which lists no transport): the rate alone tells,
+        // and it isn't called Bluetooth.
         let devices = AudioDevices {
             inputs: vec![device("default", "Headset", true, false)],
             ..AudioDevices::default()
         };
-        assert!(!devices.bluetooth(None).microphone, "nothing to go by");
-        assert!(!devices.bluetooth(Some(48_000)).microphone);
-        assert!(
-            !devices.bluetooth(Some(24_000)).microphone,
-            "above call mode"
-        );
-        assert!(
-            devices.bluetooth(Some(16_000)).microphone,
-            "wideband call mode"
-        );
-        assert!(devices.bluetooth(Some(8_000)).microphone, "narrowband");
-        assert!(!devices.bluetooth(Some(0)).microphone, "not a rate");
-        assert!(!devices.bluetooth(Some(16_000)).speakers);
+        let call_mode = |rate| devices.bluetooth(Some(rate)).call_mode;
+        assert!(!devices.bluetooth(None).call_mode, "nothing to go by");
+        assert!(!call_mode(48_000));
+        assert!(!call_mode(24_000), "above call mode");
+        assert!(call_mode(16_000), "wideband call mode");
+        assert!(call_mode(8_000), "narrowband");
+        assert!(!call_mode(0), "not a rate");
+        let wired = devices.bluetooth(Some(16_000));
+        assert!(!wired.microphone, "not Bluetooth by its transport");
+        assert!(wired.any());
+
+        // A Bluetooth headset in its call mode: both.
+        let headset = AudioDevices {
+            inputs: vec![device("2", "AirPods Pro", true, true)],
+            ..AudioDevices::default()
+        };
+        let both = headset.bluetooth(Some(16_000));
+        assert!(both.microphone && both.call_mode && !both.speakers);
     }
 
     #[test]

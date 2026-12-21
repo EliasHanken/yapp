@@ -1359,6 +1359,7 @@ mod tests {
 
     use super::*;
     use crate::a11y_tree;
+    use yapp_client_core::call::{AudioDevice, AudioDeviceId, AudioDeviceLists};
 
     const ALL_TABS: [SettingsTab; 16] = [
         SettingsTab::Profile,
@@ -1500,26 +1501,90 @@ mod tests {
         assert!(has_label(cx, "Sample notification: Notifications are off"));
     }
 
-    #[gpui::test]
-    fn the_voice_page_says_when_the_microphone_is_in_a_headsets_call_mode(cx: &mut TestAppContext) {
-        use crate::bluetooth_note::{MICROPHONE, SPEAKERS};
-        // Tests never open a microphone: the page's check stands in, saying what its
-        // microphone records at as a real one would once open.
-        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Voice);
-        assert!(!has_label(cx, MICROPHONE), "nothing to say yet");
-        assert!(!has_label(cx, SPEAKERS));
+    /// What the meter's check would say its microphone records at, once open. Tests
+    /// never open a microphone, so the page's own check stands in.
+    fn meter_heard(view: &Entity<SettingsPanel>, rate: u32, cx: &mut VisualTestContext) {
         let check = cx
             .update(|_, cx| view.read(cx).voice_check())
             .expect("the meter's check, with the page open");
-        let heard = |rate: u32, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| check.update(cx, |_, cx| cx.emit(voice::MicRate(rate))));
-            cx.run_until_parked();
-        };
-        heard(48_000, cx);
-        assert!(!has_label(cx, MICROPHONE), "a microphone made for voice");
-        heard(16_000, cx);
-        assert!(has_label(cx, MICROPHONE), "a headset in its call mode");
+        cx.update(|_, cx| check.update(cx, |_, cx| cx.emit(voice::MicRate(rate))));
+        cx.run_until_parked();
+    }
+
+    fn listed(id: &str, name: &str, is_default: bool, bluetooth: bool) -> AudioDevice {
+        AudioDevice {
+            id: AudioDeviceId::new(id),
+            name: name.into(),
+            is_default,
+            bluetooth,
+        }
+    }
+
+    #[gpui::test]
+    fn a_microphone_in_call_mode_gets_the_softer_line_when_its_transport_doesnt_say(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::bluetooth_note::{CALL_MODE, MICROPHONE, SPEAKERS};
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Voice);
+        assert!(!has_label(cx, CALL_MODE), "nothing to say yet");
+        meter_heard(&view, 48_000, cx);
+        assert!(!has_label(cx, CALL_MODE), "a microphone made for voice");
+        // A wired headset at 16 kHz, or Linux, where no transport is listed.
+        meter_heard(&view, 16_000, cx);
+        assert!(has_label(cx, CALL_MODE), "in call mode");
+        assert!(!has_label(cx, MICROPHONE), "not called a Bluetooth headset");
         assert!(!has_label(cx, SPEAKERS), "says nothing about the speakers");
+    }
+
+    #[gpui::test]
+    fn bluetooth_devices_get_their_line_under_their_own_dropdown(cx: &mut TestAppContext) {
+        use crate::bluetooth_note::{CALL_MODE, MICROPHONE, SPEAKERS};
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Voice);
+        client.pretend_audio_devices(AudioDeviceLists {
+            inputs: vec![listed("1", "MacBook Pro Microphone", true, false)],
+            outputs: vec![listed("4", "AirPods Pro", true, true)],
+        });
+        redraw(&view, cx);
+        let tree = a11y_tree::tree(cx);
+        assert_eq!(tree.labelled(SPEAKERS).role, "Label", "under Speakers");
+        assert!(!has_label(cx, MICROPHONE));
+
+        client.pretend_audio_devices(AudioDeviceLists {
+            inputs: vec![listed("2", "AirPods Pro", true, true)],
+            outputs: vec![listed("3", "MacBook Pro Speakers", true, false)],
+        });
+        redraw(&view, cx);
+        assert!(has_label(cx, MICROPHONE), "by its transport");
+        assert!(!has_label(cx, SPEAKERS));
+        meter_heard(&view, 16_000, cx);
+        assert!(has_label(cx, MICROPHONE), "Bluetooth, and in call mode");
+        assert!(!has_label(cx, CALL_MODE), "one line, the surer one");
+    }
+
+    #[gpui::test]
+    fn in_a_call_the_calls_microphone_rate_counts_over_the_meters(cx: &mut TestAppContext) {
+        use crate::bluetooth_note::CALL_MODE;
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Voice);
+        meter_heard(&view, 48_000, cx);
+        client.pretend_microphone_rate(Some(16_000));
+        redraw(&view, cx);
+        assert!(
+            has_label(cx, CALL_MODE),
+            "the call's microphone is in call mode"
+        );
+
+        meter_heard(&view, 16_000, cx);
+        client.pretend_microphone_rate(Some(48_000));
+        redraw(&view, cx);
+        assert!(
+            !has_label(cx, CALL_MODE),
+            "the call's word over the meter's"
+        );
+
+        // The call ended: the meter's word again.
+        client.pretend_microphone_rate(None);
+        redraw(&view, cx);
+        assert!(has_label(cx, CALL_MODE));
     }
 
     /// Whether the page has a card named `title`, as a screen reader finds it.

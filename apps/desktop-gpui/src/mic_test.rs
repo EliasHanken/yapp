@@ -70,7 +70,7 @@ struct Shared {
     /// Whether the microphone is the one asked for (`false`: not found by name, and
     /// the system default stands in).
     as_asked: AtomicBool,
-    /// What the microphone records at, in Hz, once open (0 until then).
+    /// What the microphone records at, in Hz, as last opened (0 until then).
     rate: AtomicU32,
     /// Set by the thread, read by the page; never by the audio callbacks.
     status: Mutex<Option<Status>>,
@@ -185,7 +185,6 @@ fn run(
         Err(e) => return failed(shared, &e),
     };
     shared.as_asked.store(mic.as_asked, Ordering::Relaxed);
-    shared.rate.store(mic.rate, Ordering::Relaxed);
     let mut open = match listen(&mic, preset, shared) {
         Ok(open) => open,
         Err(e) => return failed(shared, &e),
@@ -266,6 +265,7 @@ fn run(
 
 /// The microphone open for its level alone, through `preset`.
 fn listen(mic: &Picked, preset: NoiseSuppression, shared: &Arc<Shared>) -> Result<Open, String> {
+    shared.rate.store(mic.rate, Ordering::Relaxed);
     let (chain, mut feed) = match yapp_media_livekit::meter(preset, mic.rate) {
         Ok((chain, feed)) => (Some(chain), Some(feed)),
         Err(why) => {
@@ -294,6 +294,7 @@ fn monitored(
     preset: NoiseSuppression,
     shared: &Arc<Shared>,
 ) -> Result<Open, String> {
+    shared.rate.store(mic.rate, Ordering::Relaxed);
     let speakers = streams::output(output)?;
     let through = Through::of(&speakers.name);
     let (mut monitor, mut feed, mut playback) =

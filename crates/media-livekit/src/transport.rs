@@ -52,7 +52,7 @@ pub(crate) trait Transports {
     }
 }
 
-/// This system's [`Transports`], for one listing.
+/// This system's [`Transports`].
 pub(crate) fn system() -> impl Transports {
     imp::System::new()
 }
@@ -112,6 +112,8 @@ mod imp {
 #[cfg(windows)]
 #[allow(unsafe_code)] // COM calls; each block says why it is sound.
 mod imp {
+    use std::cell::RefCell;
+
     use windows::Win32::Devices::Properties::DEVPKEY_Device_EnumeratorName;
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator};
@@ -124,46 +126,56 @@ mod imp {
 
     use super::{Transport, Transports};
 
+    thread_local! {
+        /// This thread's device enumerator, made at its first listing and kept for the
+        /// thread's life: a call lists every 2 s on the runtime's blocking threads,
+        /// which are reused, so it isn't made anew each time.
+        static ENUMERATOR: RefCell<Option<Enumerator>> = const { RefCell::new(None) };
+    }
+
     /// COM, initialised on this thread for as long as this lives (if this did it).
     struct Com(bool);
+
+    impl Com {
+        fn init() -> Com {
+            // SAFETY: plain COM set-up. A thread already in another apartment gets
+            // RPC_E_CHANGED_MODE: COM is usable there, and not ours to uninitialise.
+            Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+        }
+    }
 
     impl Drop for Com {
         fn drop(&mut self) {
             if self.0 {
-                // SAFETY: pairs the successful `CoInitializeEx` in `System::new`, on the
-                // same thread (this isn't `Send`: it holds a COM interface).
+                // SAFETY: pairs the successful `CoInitializeEx` in `Com::init`, on the
+                // same thread (this lives in a thread-local).
                 unsafe { CoUninitialize() };
             }
         }
     }
 
-    pub(super) struct System {
-        // Dropped before `_com`, as fields drop in order.
-        devices: Option<IMMDeviceEnumerator>,
+    struct Enumerator {
+        // Released before `_com`, as fields drop in order.
+        devices: IMMDeviceEnumerator,
         _com: Com,
     }
 
-    impl System {
-        pub(super) fn new() -> Self {
-            // SAFETY: plain COM set-up. A thread already in another apartment gets
-            // RPC_E_CHANGED_MODE: COM is usable there, and not ours to uninitialise.
-            let ours = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    impl Enumerator {
+        fn new() -> Option<Enumerator> {
+            let com = Com::init();
             // SAFETY: creates the system's device enumerator; COM is initialised above.
-            let devices = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
-            System {
-                devices,
-                _com: Com(ours),
-            }
+            let devices = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
+            Some(Enumerator {
+                devices: devices.ok()?,
+                _com: com,
+            })
         }
-    }
 
-    impl Transports for System {
         fn transport(&self, id: &str) -> Option<Transport> {
-            let devices = self.devices.as_ref()?;
             // SAFETY: COM calls on interfaces this thread holds; the key is a static
             // whose layout PROPERTYKEY shares (a GUID and a u32), as cpal reads it too.
             unsafe {
-                let device = devices.GetDevice(&HSTRING::from(id)).ok()?;
+                let device = self.devices.GetDevice(&HSTRING::from(id)).ok()?;
                 let store = device.OpenPropertyStore(STGM_READ).ok()?;
                 let key = &DEVPKEY_Device_EnumeratorName as *const _ as *const PROPERTYKEY;
                 let value = store.GetValue(key).ok()?;
@@ -174,6 +186,26 @@ mod imp {
                 let name = inner.Anonymous.pwszVal.to_string().ok()?;
                 Some(Transport::Enumerator(name))
             }
+        }
+    }
+
+    pub(super) struct System;
+
+    impl System {
+        pub(super) fn new() -> Self {
+            System
+        }
+    }
+
+    impl Transports for System {
+        fn transport(&self, id: &str) -> Option<Transport> {
+            ENUMERATOR.with_borrow_mut(|kept| {
+                if kept.is_none() {
+                    // Made again next time if it couldn't be.
+                    *kept = Enumerator::new();
+                }
+                kept.as_ref()?.transport(id)
+            })
         }
     }
 }
