@@ -10125,6 +10125,8 @@ name = "yapp-cli"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "axum",
+ "base64 0.23.1",
  "clap",
  "dirs 7.0.0",
  "futures-util",

@@ -4,6 +4,7 @@
 //! client would use, so it exercises the real sync engine (ADR-0005).
 
 mod app;
+mod mcp;
 mod netsim;
 
 use std::collections::HashSet;
@@ -70,6 +71,10 @@ enum Cmd {
     /// Make, install and run bots.
     #[command(subcommand)]
     App(app::AppCmd),
+    /// Bridge an AI tool that speaks MCP over stdio to the server's read-only MCP
+    /// endpoint. The token comes from YAPP_MCP_TOKEN, or a file only you can read named
+    /// in YAPP_MCP_TOKEN_FILE; never a flag. See docs/guides/ai-tools.md.
+    Mcp,
 }
 
 #[derive(Subcommand)]
@@ -435,6 +440,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             netsim_prompt(&cli.server, *listen, preset).await?
         }
         Cmd::App(cmd) => return run_app(&cli, cmd, wait).await,
+        Cmd::Mcp => return mcp::run(&cli.server).await,
         Cmd::Logout => match ClientHandle::restore(config(&cli)?).await? {
             Some(c) => {
                 c.logout().await?;

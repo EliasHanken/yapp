@@ -77,6 +77,7 @@ pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope};
 pub use session::TokenStore;
 pub use sound_prefs::{SoundGroup, SoundPrefs};
 pub use stickers::Stickers;
+pub use tls::client_config as tls_client_config;
 pub use undo_send::{TakeBack, UndoSend};
 pub use voice::{VoiceChoice, VoiceInput};
 pub use yapp_protocol::gateway::RingEnd;
