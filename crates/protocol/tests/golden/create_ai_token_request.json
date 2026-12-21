@@ -1,0 +1,12 @@
+{
+  "code": "123456",
+  "expires_in_days": 30,
+  "name": "Claude on my laptop",
+  "password": "pw-secret",
+  "private_channels": false,
+  "scopes": [
+    "messages:read",
+    "members:read"
+  ],
+  "workspace_id": "01900000-0000-7000-8000-000000000002"
+}

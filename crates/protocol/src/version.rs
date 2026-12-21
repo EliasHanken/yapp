@@ -117,6 +117,13 @@ pub const WEBHOOKS: &str = "webhooks.v1";
 /// is answered as on an unknown route, and never sees a conversation that waits on you.
 pub const DM_REQUESTS: &str = "dm_requests.v1";
 
+/// Personal AI tokens and the read-only MCP server (ADR-0020, docs/plans/2026-12-20-connect.md
+/// part 3): the `/v1/account/ai-tokens` and `/v1/workspaces/{id}/ai-tools` routes
+/// ([`crate::ai_tokens`]), and `POST /v1/mcp`. Listed only by a server its operator
+/// started with `--mcp`; without it, making a token or turning a workspace's AI tools
+/// on answers `503`.
+pub const MCP: &str = "mcp.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -143,6 +150,7 @@ pub const FEATURES: &[&str] = &[
     PROFILE_EXTRAS,
     WEBHOOKS,
     DM_REQUESTS,
+    MCP,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

@@ -58,6 +58,10 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::WebhookCreated => "webhook_created",
         AuditAction::WebhookRegenerated => "webhook_regenerated",
         AuditAction::WebhookDeleted => "webhook_deleted",
+        AuditAction::AiToolsEnabled => "ai_tools_enabled",
+        AuditAction::AiToolsDisabled => "ai_tools_disabled",
+        AuditAction::AiTokenCreated => "ai_token_created",
+        AuditAction::AiTokenRevoked => "ai_token_revoked",
         AuditAction::Unknown => "unknown",
     }
 }

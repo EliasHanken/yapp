@@ -265,6 +265,9 @@ pub async fn turn_off_by_operator(
         return Ok(None);
     };
     let was_on = turn_off(&mut tx, id).await?;
+    // A way into the account, used when its owner lost their factors: AI tokens made
+    // before it end, as after a recovery code.
+    crate::ai_tokens::revoke_all_of(&mut tx, id).await?;
     tx.commit().await?;
     tracing::info!(user = %id, was_on, "two-step sign-in turned off by the operator");
     Ok(Some((id, was_on)))

@@ -297,3 +297,15 @@ fn a_dm_choice_from_a_newer_server_is_unknown() {
     let settings: DmSettingsDto = decode(golden_with("dm_settings", "/from", "friends".into()));
     assert_eq!(settings.from, yapp_domain::DmFrom::Unknown);
 }
+
+#[test]
+fn an_ai_scope_from_a_newer_server_is_unknown() {
+    use yapp_protocol::ai_tokens::{AiScope, AiTokensResponse};
+    let mut v = golden("ai_tokens_response");
+    v["tokens"][0]["scopes"] = serde_json::json!(["channels:read", "files:read"]);
+    let tokens: AiTokensResponse = decode(v);
+    assert_eq!(
+        tokens.tokens[0].scopes,
+        vec![AiScope::ChannelsRead, AiScope::Unknown]
+    );
+}

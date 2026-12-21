@@ -1,0 +1,16 @@
+{
+  "secret": "yapp_mcp_tok-SECRET",
+  "token": {
+    "created_at": "2026-12-20T10:00:00Z",
+    "expires_at": "2027-01-19T10:00:00Z",
+    "id": "01900000-0000-7000-8000-000000000050",
+    "last_used_at": "2026-12-20T11:30:00Z",
+    "name": "Claude on my laptop",
+    "private_channels": false,
+    "scopes": [
+      "channels:read",
+      "messages:read"
+    ],
+    "workspace_id": "01900000-0000-7000-8000-000000000002"
+  }
+}

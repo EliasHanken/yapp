@@ -131,10 +131,12 @@ fn readme(made_at: OffsetDateTime, files: &[FileListing]) -> String {
          - `files.json`: every file the export names, and where it is in this zip.\n\
          - `saved.json`, `scheduled.json`, `reminders.json`: as listed in the app.\n\
          - `apps.json`: apps you registered: name, description, commands, and the \
-         workspaces you're in that have them.\n\n\
+         workspaces you're in that have them.\n\
+         - `ai_tokens.json`: the AI tokens you made: their names, workspaces, what they \
+         may read, and when they were made, last used, end or were revoked.\n\n\
          Every JSON file says `\"format\": \"yapp-export-1\"`. Times are UTC.\n\n\
          ## What isn't here, and why\n\n\
-         - Passwords, sessions, recovery codes, bot tokens and app secrets: never \
+         - Passwords, sessions, recovery codes, bot and AI tokens and app secrets: never \
          exported, so this file can't be used to sign in as you.\n\
          - Messages in channels or workspaces you've left, and other people's \
          conversations: you can't read them now.\n\

@@ -146,3 +146,8 @@ id_type!(
     /// (docs/plans/2026-12-19-webhooks.md).
     WebhookId
 );
+id_type!(
+    /// A personal AI token: lets one person's AI tool read one workspace through MCP
+    /// (ADR-0020). Not the token itself, which is never kept.
+    AccessTokenId
+);

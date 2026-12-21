@@ -119,7 +119,11 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         .into_iter()
         .collect();
     let channels: Vec<ChannelId> = readable.keys().copied().collect();
-    let features = version::intersect_features(&hello.features);
+    let mut features = version::intersect_features(&hello.features);
+    // Listed only when the operator switched MCP on (`--mcp`).
+    if !state.config.mcp {
+        features.retain(|f| f != version::MCP);
+    }
     let wants_presence = features.iter().any(|f| f == version::PRESENCE);
     let wants_voice = features.iter().any(|f| f == version::VOICE);
     let wants_typing = features.iter().any(|f| f == version::TYPING);

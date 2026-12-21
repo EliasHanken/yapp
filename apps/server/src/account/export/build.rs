@@ -3,7 +3,7 @@
 //! their account row, their messages in channels they can read (the same
 //! `readable_predicate` as everywhere), both sides only of their own conversations,
 //! and lists the app already shows them. No column holding a secret is ever selected:
-//! not the password hash, session or bot tokens, recovery codes or app secrets.
+//! not the password hash, session, bot or AI tokens, recovery codes or app secrets.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -136,6 +136,12 @@ pub(super) async fn plan(pool: &PgPool, user: UserId, files_cap: u64) -> Result<
         made_at,
         "apps",
         apps(pool, user).await?,
+    )?);
+    texts.push(json_file(
+        "ai_tokens.json",
+        made_at,
+        "ai_tokens",
+        crate::ai_tokens::for_export(pool, user).await?,
     )?);
 
     Ok(Plan {

@@ -340,6 +340,8 @@ pub async fn change_password(
     .bind(keep.as_uuid())
     .fetch_all(&mut *tx)
     .await?;
+    // Whoever had the old password may have made AI tokens with it.
+    crate::ai_tokens::revoke_all_of(&mut tx, user).await?;
     // After a password change only the network that made it stays trusted for the
     // account's login delay: whoever had the old password may have signed in elsewhere.
     sqlx::query("UPDATE sessions SET client_key = NULL WHERE user_id = $1 AND id <> $2")
