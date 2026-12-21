@@ -55,16 +55,22 @@ pub fn source_from_env() -> Result<Source, String> {
 /// the test camera instead of a real one (`dev_camera.rs`), so the app can be walked
 /// without any camera opening.
 fn call_engine() -> Result<LiveKitEngine, String> {
-    let engine = LiveKitEngine::devices();
     #[cfg(debug_assertions)]
     {
         let wanted = std::env::var(crate::dev_camera::VAR).ok();
         if let Some(mode) = crate::dev_camera::mode(wanted.as_deref())? {
+            // A walk with the test camera opens no device at all: silence is said, nothing
+            // is played, and shares send a test pattern.
+            let silent = yapp_media_livekit::Headless {
+                say: Arc::new(|_, frame: &mut [i16]| frame.fill(0)),
+                hear: None,
+                pace: Default::default(),
+            };
             let camera = crate::dev_camera::DevCamera::new(mode);
-            return Ok(engine.with_cameras(Arc::new(camera)));
+            return Ok(LiveKitEngine::headless(silent).with_cameras(Arc::new(camera)));
         }
     }
-    Ok(engine)
+    Ok(LiveKitEngine::devices())
 }
 
 /// Where this device keeps the app's data: `YAPP_DATA_DIR`, else the platform's.
