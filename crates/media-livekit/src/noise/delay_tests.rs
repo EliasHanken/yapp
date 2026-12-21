@@ -12,6 +12,12 @@
 //! - **Headless calls** (bots, and tests/mouth_to_ear.rs): our processor alone. Off and
 //!   Standard send the audio as it is there.
 //!
+//! The delay is read as the rig over LiveKit reads it: where the vowel's first loud
+//! sample comes out. A filter that reshapes the rising edge could move that without
+//! delaying the sound, so where noise gets through (all but Strong, which takes it
+//! out), white-noise bursts check it by cross-correlation: the lag at which the whole
+//! waveform out best matches the one in. The test asserts the two agree within 1 ms.
+//!
 //! On a clock that stands still ([`TestClock::still`]), so DFN3's results are always
 //! waited for: what this measures is the chain's delay, not whether a machine keeps up
 //! (that's `tests.rs`'s hardware checks). `cargo test -p yapp-media-livekit --lib
@@ -43,23 +49,67 @@ const MEASURED: usize = 6;
 /// How a chain processes one 10 ms frame, in place.
 type Chain = Box<dyn FnMut(&mut [i16])>;
 
-/// Each measured burst's delay through `process`, in samples.
-fn delays(mut process: Chain) -> Vec<f64> {
+/// The longest delay looked for by cross-correlation, in samples (54 ms).
+const LONGEST: usize = 2_600;
+
+/// What `process` makes of `input`, frame by frame.
+fn through(process: &mut Chain, input: &[i16]) -> Vec<i16> {
+    let mut out = input.to_vec();
+    for frame in out.chunks_mut(FRAME) {
+        process(frame);
+    }
+    out
+}
+
+/// The rig's bursts: the vowel, for as long as is measured.
+fn vowels() -> Vec<i16> {
     let frames = (WARM_UP + MEASURED) * BURSTS.every;
-    let mut onsets = Onsets::default();
-    let mut heard = vec![];
-    let mut frame = vec![0i16; FRAME];
-    for n in 0..frames {
-        BURSTS.fill(n as u64, &mut frame);
-        process(&mut frame);
-        if let Some(i) = onsets.feed(&frame) {
-            heard.push(n * FRAME + i);
+    let mut audio = vec![0i16; frames * FRAME];
+    for (n, frame) in audio.chunks_mut(FRAME).enumerate() {
+        BURSTS.fill(n as u64, frame);
+    }
+    audio
+}
+
+/// The same bursts, each white noise instead of the vowel (seeded: the same every run).
+fn noises() -> Vec<i16> {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut audio = vowels();
+    for (i, s) in audio.iter_mut().enumerate() {
+        let k = i / (BURSTS.every * FRAME);
+        let start = BURSTS.start(k);
+        if i >= start && i - start < BURSTS.length * FRAME {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let uniform = (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0;
+            // In range: |uniform| < 1.
+            *s = (uniform * 8_000.0) as i16;
         }
     }
+    audio
+}
+
+/// Where the measured bursts are.
+fn measured() -> Vec<std::ops::Range<usize>> {
+    (WARM_UP..WARM_UP + MEASURED)
+        .map(|k| BURSTS.start(k)..BURSTS.start(k) + BURSTS.length * FRAME)
+        .collect()
+}
+
+/// Each measured vowel's onset out against its onset in, in samples.
+fn onset_delays(process: &mut Chain) -> Vec<f64> {
+    let out = through(process, &vowels());
+    let mut onsets = Onsets::default();
+    let heard: Vec<usize> = out
+        .chunks(FRAME)
+        .enumerate()
+        .filter_map(|(n, frame)| onsets.feed(frame).map(|i| n * FRAME + i))
+        .collect();
     (WARM_UP..WARM_UP + MEASURED)
         .map(|k| {
             let said = BURSTS.onset(k);
-            let next = BURSTS.start(k + 1).min(frames * FRAME);
+            let next = BURSTS.start(k + 1).min(out.len());
             let at = heard
                 .iter()
                 .find(|&&at| at >= said && at < next)
@@ -67,6 +117,31 @@ fn delays(mut process: Chain) -> Vec<f64> {
             (at - said) as f64
         })
         .collect()
+}
+
+/// The lag, in samples, at which the noise bursts out best match the noise bursts in:
+/// the delay of the whole waveform, which a filter reshaping the rising edge can't
+/// move. Noise, not the vowel: the vowel repeats every 6.25 ms, so a filter shifting
+/// its harmonics' phases moves its correlation peak (tried: it read 4.6 ms over the
+/// onset for every part of libwebrtc's processing, the high-pass filter included).
+fn correlated_delay(process: &mut Chain) -> f64 {
+    let said = noises();
+    let out = through(process, &said);
+    let bursts = measured();
+    let score = |lag: usize| -> i64 {
+        bursts
+            .iter()
+            .flat_map(|r| r.clone())
+            .filter(|&i| i + lag < out.len())
+            .map(|i| i64::from(said[i]) * i64::from(out[i + lag]))
+            .sum()
+    };
+    let best = |lags: &mut dyn Iterator<Item = usize>| {
+        lags.max_by_key(|&lag| score(lag)).expect("some lag")
+    };
+    // Coarse (every 4 samples), then to the sample around the best.
+    let coarse = best(&mut (0..=LONGEST).step_by(4));
+    best(&mut (coarse.saturating_sub(4)..=coarse + 4)) as f64
 }
 
 /// libwebrtc's audio processing as `preset` sets it in a device call, and our processor
@@ -94,6 +169,12 @@ fn device_chain(preset: NoiseSuppression) -> Chain {
     })
 }
 
+/// libwebrtc's audio processing alone, with only these parts on.
+fn webrtc_part(echo: bool, high_pass: bool, suppressor: bool) -> Chain {
+    let mut apm = AudioProcessingModule::new(echo, false, high_pass, suppressor);
+    Box::new(move |frame| apm.process_stream(frame, 48_000, 1).unwrap())
+}
+
 /// Our processor alone, as a headless call runs it.
 fn headless_chain(preset: NoiseSuppression) -> Chain {
     let ml = chain(preset).ml;
@@ -119,8 +200,35 @@ fn headless_chain(preset: NoiseSuppression) -> Chain {
     })
 }
 
+/// What a chain adds, in ms: by the vowel's onset and, where noise gets through, by
+/// cross-correlation.
+struct Row {
+    name: String,
+    onset: Summary,
+    correlated: Option<f64>,
+}
+
+/// `make`'s chain, measured: by cross-correlation too if `correlate` (not for Strong,
+/// which takes noise out).
+fn measure(name: String, make: &dyn Fn() -> Chain, correlate: bool) -> Row {
+    let readings: Vec<f64> = onset_delays(&mut make()).into_iter().map(ms).collect();
+    let row = Row {
+        name,
+        onset: Summary::of(&readings).unwrap(),
+        correlated: correlate.then(|| ms(correlated_delay(&mut make()))),
+    };
+    let correlated = row
+        .correlated
+        .map_or_else(|| "-".to_owned(), |c| format!("{c:.2} ms"));
+    println!(
+        "{:<30} onset median {:5.2} ms ({:5.2}–{:5.2}, {} bursts); noise cross-correlation {correlated}",
+        row.name, row.onset.median, row.onset.min, row.onset.max, row.onset.count
+    );
+    row
+}
+
 #[test]
-fn each_presets_delay_measured_by_onset() {
+fn each_presets_delay_by_onset_checked_by_cross_correlation() {
     use NoiseSuppression::{Off, Standard, Strong};
     let mut rows = vec![];
     for (kind, make) in [
@@ -128,32 +236,41 @@ fn each_presets_delay_measured_by_onset() {
         ("headless", headless_chain),
     ] {
         for preset in [Off, Standard, Strong] {
-            let readings: Vec<f64> = delays(make(preset)).into_iter().map(ms).collect();
-            let summary = Summary::of(&readings).unwrap();
-            println!(
-                "{kind:<8} {preset:<8?} median {:5.2} ms, {:5.2}–{:5.2} ms over {} bursts",
-                summary.median, summary.min, summary.max, summary.count
-            );
-            rows.push((kind, preset, summary));
+            let name = format!("{kind} {preset:?}");
+            rows.push(measure(name, &|| make(preset), preset != Strong));
         }
     }
-    let median = |kind: &str, preset| {
-        rows.iter()
-            .find(|(k, p, _)| *k == kind && *p == preset)
-            .unwrap()
-            .2
-            .median
-    };
+    // The parts of libwebrtc's processing, each alone.
+    for (name, echo, high_pass, suppressor) in [
+        ("libwebrtc: echo cancellation", true, false, false),
+        ("libwebrtc: high-pass filter", false, true, false),
+        ("libwebrtc: suppressor", false, false, true),
+    ] {
+        let make = || webrtc_part(echo, high_pass, suppressor);
+        rows.push(measure(name.into(), &make, true));
+    }
+    let row = |name: &str| rows.iter().find(|r| r.name == name).unwrap();
     // Headless Off and Standard send the audio as it is.
-    assert_eq!(median("headless", Off), 0.0);
-    assert_eq!(median("headless", Standard), 0.0);
+    for name in ["headless Off", "headless Standard"] {
+        assert_eq!(row(name).onset.median, 0.0, "{name}");
+        assert_eq!(row(name).correlated, Some(0.0), "{name}");
+    }
+    // Where both are measured, the onset is the waveform's delay, not a filter
+    // reshaping its rising edge: they agree within a millisecond.
+    for r in &rows {
+        if let Some(correlated) = r.correlated {
+            let apart = (r.onset.median - correlated).abs();
+            assert!(
+                apart < 1.0,
+                "{}: onset and cross-correlation {apart:.2} ms apart",
+                r.name
+            );
+        }
+    }
     // Strong: DFN3's 30 ms (its window and look-ahead, `Dfn3::delay`) and the 10 ms its
     // hand-over adds (`noise/offload`), give or take where the vowel comes through.
-    for kind in ["device", "headless"] {
-        let strong = median(kind, Strong);
-        assert!(
-            (35.0..=50.0).contains(&strong),
-            "{kind} Strong: {strong:.2} ms"
-        );
+    for name in ["device Strong", "headless Strong"] {
+        let strong = row(name).onset.median;
+        assert!((35.0..=50.0).contains(&strong), "{name}: {strong:.2} ms");
     }
 }

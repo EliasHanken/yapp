@@ -10,9 +10,11 @@
 //! delay is from the burst's first loud sample going in to its first loud sample coming
 //! out, to the sample, on one clock (one process). Each frame counts as starting when
 //! it's handed over: the talker's when its frame is made, the listener's when its frame
-//! arrives. Beside each number: the listener's jitter buffer as libwebrtc reports it
-//! (its average delay and target over the measured bursts), and what the talker's
-//! noise suppression did (DFN3's frames and stand-ins).
+//! arrives. A known bias, not measured: the listener's time is taken when its task
+//! gets the frame, so any lag in scheduling that task adds to the delay. Beside each
+//! number: the listener's jitter buffer as libwebrtc reports it (its average delay and
+//! target over the measured bursts), and what the talker's noise suppression did
+//! (DFN3's frames and stand-ins).
 //!
 //! What it includes: our noise processing as headless calls run it (Strong runs DFN3;
 //! Off and Standard send the audio as it is, as there is no libwebrtc audio processing
@@ -46,7 +48,9 @@
 //! `YAPP_RIG_BASELINE` set to an earlier JSON file of the preset run (such as
 //! docs/benchmarks/raw/mac-m5pro/2026-12-21-voice-baseline.json; paths are from the
 //! repository root), each median must stay within 1.5 times its baseline: a loose
-//! check against regressions, never one noisy run. Otherwise both only assert that every burst is heard on a clean network.
+//! check against regressions, never one noisy run. A preset that fell back (Strong
+//! reporting Standard) is keyed by what ran, so it's never compared with, or used as,
+//! the preset's baseline. Otherwise both only assert that every burst is heard on a clean network.
 //!
 //! Ignored by default (about 30 s together on a clean network, a minute with the
 //! impaired ones); CI runs it after the full test run. With a LiveKit running as in
@@ -80,6 +84,7 @@ use support::onset::{Bursts, FRAME, Onsets, RATE, Summary};
 use support::{LiveKitEnv, T, livekit};
 use time::OffsetDateTime;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     CallControls, CallEngine, CallEvent, CallEvents, DeviceSelection, MediaPass, NoiseSuppression,
 };
@@ -186,7 +191,9 @@ struct Listener {
     /// When the track was subscribed, and its first frame came out.
     subscribed: Arc<Mutex<Option<Instant>>>,
     first_frame: Arc<Mutex<Option<Instant>>>,
-    follower: tokio::task::JoinHandle<()>,
+    /// Follows the room's events, and reads each track subscribed.
+    follower: JoinHandle<()>,
+    ears: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl Listener {
@@ -197,10 +204,15 @@ impl Listener {
         let onsets = Arc::new(Mutex::new(Vec::new()));
         let subscribed = Arc::new(Mutex::new(None));
         let first_frame = Arc::new(Mutex::new(None));
+        let ears = Arc::new(Mutex::new(Vec::new()));
         let (track_tx, track) = watch::channel(None);
         let follower = {
-            let (onsets, subscribed, first_frame) =
-                (onsets.clone(), subscribed.clone(), first_frame.clone());
+            let (onsets, subscribed, first_frame, ears) = (
+                onsets.clone(),
+                subscribed.clone(),
+                first_frame.clone(),
+                ears.clone(),
+            );
             tokio::spawn(async move {
                 while let Some(event) = events.recv().await {
                     let RoomEvent::TrackSubscribed {
@@ -215,7 +227,7 @@ impl Listener {
                         NativeAudioStream::new(track.rtc_track(), SAMPLE_RATE as i32, 1);
                     let _ = track_tx.send(Some(track));
                     let (onsets, first_frame) = (onsets.clone(), first_frame.clone());
-                    tokio::spawn(async move {
+                    let ear = tokio::spawn(async move {
                         let mut found = Onsets::default();
                         while let Some(frame) = stream.next().await {
                             let arrived = Instant::now();
@@ -225,6 +237,7 @@ impl Listener {
                             }
                         }
                     });
+                    ears.lock().unwrap().push(ear);
                 }
             })
         };
@@ -235,6 +248,7 @@ impl Listener {
             subscribed,
             first_frame,
             follower,
+            ears,
         }
     }
 
@@ -266,6 +280,9 @@ impl Listener {
 
     async fn leave(self) {
         self.follower.abort();
+        for ear in self.ears.lock().unwrap().drain(..) {
+            ear.abort();
+        }
         let _ = self.room.close().await;
     }
 }
@@ -331,8 +348,19 @@ struct Run {
 }
 
 impl Run {
+    /// `path/network/preset`, and what ran instead if the preset fell back: a fallen
+    /// back run never compares with, or serves as, the preset's baseline.
     fn key(&self) -> String {
-        format!("{}/{}/{:?}", self.path.name(), self.network, self.preset)
+        let key = format!("{}/{}/{:?}", self.path.name(), self.network, self.preset);
+        match self.fell_back() {
+            Some(ran) => format!("{key} (ran {ran:?})"),
+            None => key,
+        }
+    }
+
+    /// What ran instead of the preset, if it fell back.
+    fn fell_back(&self) -> Option<NoiseSuppression> {
+        self.noise_ran.filter(|ran| *ran != self.preset)
     }
 }
 
@@ -510,7 +538,9 @@ async fn mouth_to_ear_per_noise_preset() {
     if let Some(path) = std::env::var_os("YAPP_RIG_BASELINE") {
         let baseline =
             std::fs::read_to_string(from_root(path)).expect("YAPP_RIG_BASELINE is readable");
-        for r in &runs {
+        // A run that fell back is keyed by what ran, so it finds no baseline of the
+        // preset's (and a baseline file's own fallen-back runs match nothing).
+        for r in runs.iter().filter(|r| r.fell_back().is_none()) {
             let (Some(was), Some(now)) = (
                 baseline_median(&baseline, &r.key()),
                 Summary::of(&r.delays_ms),

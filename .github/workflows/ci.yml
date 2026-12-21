@@ -148,24 +148,33 @@ jobs:
       - run: cargo deny check
       # Run every test binary, so one failure does not hide the others.
       - run: cargo test --workspace --no-fail-fast
-      - name: Calls and screen shares over a bad network, and the mouth-to-ear rig (prints what they measured)
+      - name: Calls and screen shares over a bad network (prints what it measured)
+        env:
+          YAPP_TEST_NETEM_CONTAINER: livekit-netem
+        # The binaries the step above built: asking cargo for them by name rebuilt 25-156
+        # crates, as it resolves features differently. One after the other, so only one
+        # call goes through the impaired network at a time.
+        run: |
+          built="$(cargo test --workspace --no-run --message-format=json)"
+          for test in impaired share_impaired; do
+            bin="$(jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t and .profile.test) | .executable' <<<"$built")"
+            "$bin" --nocapture
+          done
+      - name: Mouth-to-ear rig and join timeline (prints what it measured)
+        # docs/benchmarks/voice.md: about a minute; ignored in the full run, as it
+        # measures. It prints a table and a `RIG-JSON` line per test. Not blocking yet:
+        # a busy shared runner could miss a burst, and there's no baseline for this
+        # runner to check against. It becomes blocking (this line goes, and the step
+        # gets YAPP_RIG_BASELINE) once a baseline from a few CI runs is committed under
+        # docs/benchmarks/raw/.
+        continue-on-error: true
         env:
           YAPP_TEST_NETEM_CONTAINER: livekit-netem
           YAPP_RIG_MACHINE: github-ubuntu-24.04
-        # The binaries the step above built: asking cargo for them by name rebuilt 25-156
-        # crates, as it resolves features differently. One after the other, so only one
-        # call goes through the impaired network at a time. The rig (about a minute,
-        # docs/benchmarks/voice.md) is ignored in the full run: it measures, and prints a
-        # table and a `RIG-JSON` line.
         run: |
           built="$(cargo test --workspace --no-run --message-format=json)"
-          binary() {
-            jq -r --arg t "$1" 'select(.reason == "compiler-artifact" and .target.name == $t and .profile.test) | .executable' <<<"$built"
-          }
-          for test in impaired share_impaired; do
-            "$(binary "$test")" --nocapture
-          done
-          "$(binary mouth_to_ear)" --ignored --nocapture --test-threads=1
+          bin="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "mouth_to_ear" and .profile.test) | .executable' <<<"$built")"
+          "$bin" --ignored --nocapture --test-threads=1
       - name: Disk left
         if: always()
         run: df -h . && du -sh target

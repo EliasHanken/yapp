@@ -128,3 +128,18 @@ livekit/clean/Off                  Off     56.0       54.7–56.7   56.4       0
 livekit/clean/Standard        Standard     45.9       44.3–58.8   58.0       0     30.6     20.0      0.0%    0 (0 filled)      25ms
 livekit/clean/Strong            Strong     90.0       88.6–91.3   91.3       0     30.0     20.0      0.0%  845 (0 filled)      73ms
 --- { 5.17 4.79 4.70 }
+
+## 5. Review fix (same evening): section 1 again, with a cross-check by cross-correlation of white-noise bursts
+## (the same burst timing; not for Strong, which takes noise out). The vowel itself was tried first: its
+## correlation read 4.6 ms over the onset for every libwebrtc part, the high-pass filter included, as the vowel
+## repeats every 6.25 ms and a filter shifting its harmonics' phases moves the peak. Noise has no such ambiguity.
+## cargo test -p yapp-media-livekit --lib delay_tests -- --nocapture
+device Off                     onset median  4.96 ms ( 4.94– 4.96, 6 bursts); noise cross-correlation 5.33 ms
+device Standard                onset median 10.96 ms (10.94–10.96, 6 bursts); noise cross-correlation 11.33 ms
+device Strong                  onset median 44.96 ms (44.92–44.96, 6 bursts); noise cross-correlation -
+headless Off                   onset median  0.00 ms ( 0.00– 0.00, 6 bursts); noise cross-correlation 0.00 ms
+headless Standard              onset median  0.00 ms ( 0.00– 0.00, 6 bursts); noise cross-correlation 0.00 ms
+headless Strong                onset median 40.00 ms (40.00–40.00, 6 bursts); noise cross-correlation -
+libwebrtc: echo cancellation   onset median  4.96 ms ( 4.96– 4.96, 6 bursts); noise cross-correlation 5.33 ms
+libwebrtc: high-pass filter    onset median  0.96 ms ( 0.96– 0.96, 6 bursts); noise cross-correlation 1.33 ms
+libwebrtc: suppressor          onset median  6.96 ms ( 6.96– 6.98, 6 bursts); noise cross-correlation 7.33 ms

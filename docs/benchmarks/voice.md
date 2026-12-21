@@ -46,6 +46,14 @@ calls run:
 DFN3's results are always waited for, so this measures the chain's delay, not whether a
 machine keeps up with it.
 
+A filter that reshapes the vowel's rising edge could move where it crosses the threshold
+without delaying the sound. So wherever noise gets through (every chain but Strong,
+which takes noise out), the test checks each onset reading by cross-correlation of
+white-noise bursts: the lag at which the whole waveform out best matches the one in. It
+asserts the two agree within 1 ms. The vowel can't serve as its own check: it repeats
+every 6.25 ms, so a filter that shifts its harmonics' phases moves its correlation peak.
+Tried, it read 4.6 ms over the onset for every part, the high-pass filter included.
+
 **The rig over LiveKit** (`crates/media-livekit/tests/mouth_to_ear.rs`):
 - A talker joins through our call engine, headless, with each preset in turn. It hands
   libwebrtc one frame every 10 ms with no queue, as a microphone does (`Pace::Live`).
@@ -92,22 +100,25 @@ from a terminal with `RUST_LOG=warn,yapp_media_livekit=info,livekit=info` to see
 
 ### Each preset's processing alone (offline, the same on any machine)
 
-| Preset | Device call | Headless call |
-|---|---|---|
-| Off | 4.96 ms | 0 |
-| Standard | 10.96 ms | 0 (sent as it is) |
-| Strong | 44.96 ms | 40.00 ms |
+| Preset | Device call: onset | Device call: noise cross-correlation | Headless call |
+|---|---|---|---|
+| Off | 4.96 ms | 5.33 ms | 0 |
+| Standard | 10.96 ms | 11.33 ms | 0 (sent as it is) |
+| Strong | 44.96 ms | — (noise is removed) | 40.00 ms |
 
-Medians of 6 bursts, after 2 that weren't measured. Each spread is under 0.05 ms.
+Onsets are medians of 6 bursts, after 2 that weren't measured. Each spread is under
+0.05 ms.
 - **Strong adds 40 ms.** That's DFN3's 30 ms (its window and look-ahead) plus the 10 ms
   its hand-over adds, exactly as the plan's budget read it from the code.
-- **Echo cancellation adds about 5 ms.** The plan estimated about 0 for it. A one-off
-  probe (in the raw file) took libwebrtc's audio processing apart:
-  - echo cancellation alone: 4.96 ms;
-  - libwebrtc's suppressor alone: 6.96 ms;
-  - both together: 10.96 ms;
-  - the high-pass filter alone: 0.96 ms;
-  - gain control: adds nothing measurable.
+- **Echo cancellation adds about 5 ms.** The plan estimated about 0 for it. Two
+  independent readings agree on it, within 0.4 ms. The test takes libwebrtc's audio
+  processing apart (onset, then noise cross-correlation):
+  - echo cancellation alone: 4.96 ms, 5.33 ms;
+  - libwebrtc's suppressor alone: 6.96 ms, 7.33 ms;
+  - the high-pass filter alone: 0.96 ms, 1.33 ms.
+
+  An earlier one-off probe (in the raw file) found both together at 10.96 ms, and gain
+  control adding nothing measurable.
 
   So on a device call Off costs about 5 ms, Standard about 11 ms, and Strong about 45 ms.
 
@@ -124,7 +135,7 @@ Three full runs, back to back:
 Each cell is the median of 16 bursts, with their range. No burst was missed and nothing
 was concealed. DFN3 ran on all 845 frames of each Strong run and filled in 1 or 2 of them.
 
-Eleven more runs gave the following (all in the raw file):
+All 14 runs together (runs 6–8 kept only Strong's line; all in the raw file):
 
 | | Runs | Median of the run medians | Run medians, lowest to highest |
 |---|---|---|---|
@@ -145,21 +156,38 @@ In one Strong run (run 5), DFN3 didn't run during the measured bursts. That run 
 The engine's connect took 22–31 ms in all but two runs, and 71–73 ms in those two
 (both Strong).
 
+The spread of single readings, over the 48 bursts of runs 1–3 (the runs whose every
+delay is in the raw file):
+
+| | 10th percentile | Median | 90th percentile | Lowest–highest |
+|---|---|---|---|---|
+| Off | 48.9 ms | 51.3 ms | 56.0 ms | 46.0–64.9 ms |
+| Standard (headless: same as Off) | 47.4 ms | 51.8 ms | 57.1 ms | 46.1–59.6 ms |
+| Strong | 88.9 ms | 92.7 ms | 94.8 ms | 87.9–101.3 ms |
+
 What the runs show:
 - **Through LiveKit, without devices: about 50 ms (per-run medians 43–57 ms).** The
   spike's frame-based reading was 48–49 ms.
-  - Within one run the readings sit within a few milliseconds of each other.
-  - From one run to the next the median moves by up to 10 ms. A likely cause is where
-    the talker's 10 ms ticks, Opus's 20 ms packets and the listener's 10 ms pulls happen
-    to line up in each call. That's an explanation to verify, not a finding.
+  - **The first bursts measured often read high.** In 13 of the 36 rows kept, the
+    highest reading is more than 8 ms above that run's median. In runs 1–3, where every
+    delay was kept, those high readings are the first 2–3 measured bursts, at 8–15 ms
+    over the rest. The jitter buffer is probably still settling after the 3 bursts not
+    measured. That's a guess. The medians aren't moved by 2–3 readings of 16, but the
+    90th percentile and the highest are. Lengthening the warm-up is left to slice 4,
+    which compares against these numbers.
+  - **From one run to the next the median moves by up to 13 ms** (Off: 43.1–56.0). The
+    cause isn't measured. One possibility is where the talker's 10 ms ticks, Opus's
+    20 ms packets and the listener's 10 ms pulls line up in each call.
   - Compare runs by their medians over several runs, never by one run.
 - **Strong costs about 40 ms over LiveKit too.** Its median of medians is 41.7 ms above
-  Off's, which matches the offline 40.00 ms. Within single runs the gap ranges from 34 to
-  49 ms. That spread most likely comes from the run-to-run movement above, since DFN3's
-  own delay is fixed.
+  Off's, which matches the offline 40.00 ms. Within single runs the gap ranges from 34.0
+  to 48.5 ms (the 10 runs where both ran with DFN3). DFN3's own delay is fixed, so the
+  spread comes from elsewhere; the run-to-run movement above is the likely part.
+- **A known bias, not measured:** the listener's time is taken when its task gets the
+  frame, so any lag in scheduling that task adds to each reading.
 - **The jitter buffer holds about 30 ms even on a clean network.** Its average delay was
   30.0–37.1 ms. Its target was 20 ms in most runs, the same as the minimum libwebrtc
-  reported. 2 of the 36 readings kept were higher, at 27 and 30 ms. The plan estimated
+  reported. 2 of the 36 readings kept in the raw file were higher, at 27 and 30 ms. The plan estimated
   15–25 ms. Apart from Strong, it's the biggest stage we can tune (slice 4).
 
 ### Join timeline (loopback)
@@ -176,7 +204,7 @@ Each step's time after "join": the median over 5 joins in each of 3 runs.
 
 On loopback, joining is about 25 ms to connect and 70 ms until the other person hears
 you. The other side subscribes about 20 ms after the connect. Its first frames come out
-quiet for about 17 ms while its jitter buffer fills. On a real server each round trip
+quiet for about 17 ms. That's probably its jitter buffer filling, but it's a guess. On a real server each round trip
 adds to the connect: the app's log lines above show it for real joins. The plan's tier-2
 pre-warming waits on those numbers from the shared server.
 
@@ -187,11 +215,11 @@ These rows can replace estimates in the plan's "Latency budget" table. All were
 
 | Stage | Plan's estimate | Measured |
 |---|---|---|
-| Echo cancellation, AGC (libwebrtc's audio processing) | ~0 ms | **~5 ms** (echo cancellation; standalone module, offline) |
-| Standard's suppressor | — | **+6 ms** over Off (offline) |
+| Echo cancellation, AGC (libwebrtc's audio processing) | ~0 ms | **~5 ms** (echo cancellation; onset 4.96, noise cross-correlation 5.33; standalone module, offline) |
+| Standard's suppressor | — | **+6 ms** over Off (offline; both readings) |
 | Strong (DFN3) | 40 ms (code) | **40.0 ms** offline; +41.7 ms over LiveKit (medians of 11–13 runs) |
-| Jitter buffer, clean | ~15–25 ms | **30–37 ms** average delay; 20 ms target (27 and 30 ms in 2 of 36 readings) |
-| The middle (framing to playout), no processing | 48–49 ms (frame-resolution) | **~50 ms** (per-run medians 43–57 ms over 22 runs), to the sample |
+| Jitter buffer, clean | ~15–25 ms | **30–37 ms** average delay; 20 ms target (27 and 30 ms in 2 of the 36 readings kept) |
+| The middle (framing to playout), no processing | 48–49 ms (frame-resolution) | **~50 ms** (per-run medians 43–57 ms: 22 readings, 11 runs × Off and Standard), to the sample; single readings p10–p90 47–57 ms |
 | Joining, loopback | — | connected **~24 ms**, heard by the other **~70 ms** |
 
 ## How to run it
@@ -304,6 +332,8 @@ network. Never quote one alone as "faster".
 - **Headless Standard measures nothing of Standard.** The offline numbers are its cost.
 - **The device-call chains use a standalone audio processing module.** The device
   module's own module could be configured differently.
+- **The listener's scheduling lag** adds to every reading over LiveKit (above). It isn't
+  measured.
 - **Debug build, on a busy machine.** The delays are the pipeline's, not the CPU's.
   - Strong can fall back to RNNoise when a debug build can't keep up. The rig then
     reports "Standard" in its `ran` column, rather than a Strong number that isn't.
