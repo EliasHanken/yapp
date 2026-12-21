@@ -7,6 +7,7 @@
 //! it uses its own token on the bot API ([`bot`]).
 
 pub mod api;
+pub mod app_log;
 pub mod bot;
 pub mod command_options;
 pub mod commands;
@@ -25,6 +26,7 @@ pub mod outbox;
 pub mod queue;
 pub mod registry;
 pub mod rules;
+pub mod secrets;
 pub mod signing;
 pub mod widget_tree;
 pub mod widgets;

@@ -48,6 +48,10 @@ pub enum Event {
     AppInstalled(AppInstalledData),
     #[serde(rename = "app.uninstalled")]
     AppUninstalled(AppUninstalledData),
+    /// A test its developer or the workspace's admins sent (`apps.dev.v1`): it says
+    /// nothing happened, and needs no answer beyond the usual `2xx` or ack.
+    #[serde(rename = "app.ping")]
+    AppPing(AppPingData),
     /// Someone used one of its commands or clicked one of its buttons (M3 slice 5).
     #[serde(rename = "interaction")]
     Interaction(InteractionData),
@@ -69,6 +73,7 @@ impl Event {
         "app.installed",
         "app.uninstalled",
         "interaction",
+        "app.ping",
     ];
 
     /// Its `type`, as manifests name it.
@@ -81,6 +86,7 @@ impl Event {
             Event::WorkspaceMemberJoined(_) => "workspace.member.joined",
             Event::AppInstalled(_) => "app.installed",
             Event::AppUninstalled(_) => "app.uninstalled",
+            Event::AppPing(_) => "app.ping",
             Event::Interaction(_) => "interaction",
             Event::Unknown => "unknown",
         }
@@ -145,3 +151,7 @@ pub struct AppInstalledData {
 /// `app.uninstalled`: the installation is gone, its token too. Sent by webhook only.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppUninstalledData {}
+
+/// `app.ping`: nothing, on purpose. No author, no channel, no text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppPingData {}

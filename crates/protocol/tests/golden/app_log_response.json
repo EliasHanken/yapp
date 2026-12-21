@@ -1,0 +1,31 @@
+{
+  "entries": [
+    {
+      "at": "2026-12-20T09:05:00Z",
+      "detail": "messages:write",
+      "error": "missing_scope",
+      "id": 42,
+      "installation_id": "01900000-0000-7000-8000-000000000015",
+      "kind": "api",
+      "outcome": "refused",
+      "status": 403,
+      "what": "POST /v1/bot/channels/{id}/messages",
+      "workspace_id": "01900000-0000-7000-8000-000000000002",
+      "workspace_name": "Dice test"
+    },
+    {
+      "at": "2026-12-20T09:04:00Z",
+      "attempt": 3,
+      "error": "http_5xx",
+      "id": 41,
+      "installation_id": "01900000-0000-7000-8000-000000000017",
+      "kind": "delivery",
+      "latency_ms": 120,
+      "outcome": "failed",
+      "status": 500,
+      "what": "message.created",
+      "workspace_id": "01900000-0000-7000-8000-000000000004"
+    }
+  ],
+  "next_before": 41
+}

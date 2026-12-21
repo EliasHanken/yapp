@@ -12,10 +12,10 @@ use yapp_protocol::http::AuditAction;
 
 use crate::apps::developers::{self, Action, AppRegistration, Developer};
 use crate::apps::limits::Asked;
-use crate::apps::{guard, installs, rules};
-use crate::auth::random_token;
+use crate::apps::{guard, installs, rules, secrets};
 use crate::error::AppError;
 use crate::moderation;
+use crate::two_factor::Key;
 
 /// The latest version's manifest of the app `a`, as a select-list expression.
 macro_rules! latest_manifest {
@@ -99,9 +99,10 @@ pub(crate) fn manifest_value(json: &str) -> Result<serde_json::Value, AppError> 
 
 /// Register an app from its manifest, owned by `developer`, on a server registering for
 /// `registration`. Returns it, private, and its webhook secret, which is never shown
-/// again.
+/// again and is stored sealed under `key` ([`secrets`]).
 pub async fn register(
     pool: &PgPool,
+    key: &Key,
     developer: UserId,
     registration: AppRegistration,
     toml: &str,
@@ -127,16 +128,18 @@ pub async fn register(
     if !developer.admin {
         developers::within_limit(&mut tx, developer.id, Action::Register, None).await?;
     }
-    let secret = random_token(WEBHOOK_SECRET_PREFIX)?;
     let id = AppId::new();
+    let secret = secrets::fresh(key, id)?;
     let inserted = sqlx::query(
-        "INSERT INTO apps (id, manifest_id, developer_id, webhook_secret) VALUES ($1, $2, $3, $4) \
+        "INSERT INTO apps (id, manifest_id, developer_id, webhook_secret_ct, \
+         webhook_secret_nonce) VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (manifest_id) DO NOTHING",
     )
     .bind(id.as_uuid())
     .bind(manifest.id().as_str())
     .bind(developer.id.as_uuid())
-    .bind(&secret)
+    .bind(&secret.sealed.ciphertext)
+    .bind(&secret.sealed.nonce[..])
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -148,7 +151,23 @@ pub async fn register(
     tx.commit().await?;
     // Instance-level, so the server log rather than a workspace's audit log (ADR-0016).
     tracing::info!(app = %id, manifest_id = %manifest.id(), developer = %developer.id, "app registered");
-    Ok((app, secret))
+    Ok((app, secret.secret))
+}
+
+/// `NotFound` unless `developer` made `app`: what only an app's developer may see or do
+/// is, to anyone else, about an app that doesn't exist.
+pub(crate) async fn ensure_developer(
+    pool: &PgPool,
+    developer: UserId,
+    app: AppId,
+) -> Result<(), AppError> {
+    let found: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM apps WHERE id = $1 AND developer_id = $2")
+            .bind(app.as_uuid())
+            .bind(developer.as_uuid())
+            .fetch_optional(pool)
+            .await?;
+    found.map(drop).ok_or(AppError::NotFound)
 }
 
 /// Set or clear where `developer`'s `app` gets its webhooks (none: the bot gateway).

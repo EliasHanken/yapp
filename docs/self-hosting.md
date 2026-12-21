@@ -38,7 +38,7 @@ sudo install -d -o yapp -m 0700 /var/lib/yapp/data /etc/yapp /etc/yapp/tls
 
 `/var/lib/yapp/data` holds uploaded files and profile pictures, so back it up with the
 database. At first start the server also makes `two-factor.key` there (32 random bytes,
-mode 0600), which seals two-step sign-in secrets; it refuses to start if that file is
+mode 0600), which seals two-step sign-in secrets and apps' webhook secrets; it refuses to start if that file is
 readable by anyone else or the wrong size. To keep it elsewhere, set
 `YAPP_TWO_FACTOR_KEY_FILE` (or `--two-factor-key-file`). It's backed up on its own, never
 with the database: see [Backups](#7-backups). Put the settings in `/etc/yapp/yapp.env`
@@ -277,6 +277,12 @@ finish signing in. They can still get in with a recovery code, which turns two-s
 sign-in off, or you can turn it off for someone with `yapp-server admin two-factor-off
 <username>` once you're sure it's really them: it's a way into their account.
 
+The same key seals apps' webhook secrets. **Restore the key file too, or rotate every
+app's secret.** Without the key, no app's webhook events are sent: each one fails as
+`no_secret` (nothing goes out unsigned), and after a day it becomes a dead letter. The
+server warns at start with how many apps are affected. Each app's developer fixes theirs
+on its Developer page (a new webhook secret) and puts the new secret in their bot.
+
 To restore, stop the server, then restore into an empty database and an empty data
 directory with `scripts/restore.sh BACKUP_DIR` (same environment variables), and start
 the server again.
@@ -289,3 +295,9 @@ Run it after changing anything about backups.
 
 Back up, install the new binary, then `sudo systemctl restart yapp`. `--migrate` in the
 unit applies database changes on start. Desktop apps reconnect by themselves.
+
+Going back to an older binary after a migration means restoring the backup you made
+first: an older binary refuses the newer schema. That matters for one release in
+particular. From the release with migration 0061 (Connect, the Developer page), the
+first start seals apps' webhook secrets, and no earlier binary can read them. Only the
+backup from before that start has them in the old form.

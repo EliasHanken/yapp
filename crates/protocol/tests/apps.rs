@@ -296,3 +296,100 @@ fn open_registration_types_are_frozen() {
         json!("apps")
     );
 }
+
+#[test]
+fn developer_page_types_are_frozen() {
+    let secret = WebhookSecretResponse {
+        webhook_secret: "yapp_whsec_example".into(),
+        previous_until: datetime!(2026-12-21 10:00 UTC),
+    };
+    check("app_webhook_secret_response", &secret);
+    assert!(
+        !format!("{secret:?}").contains("yapp_whsec_example"),
+        "a secret never shows in Debug"
+    );
+    check(
+        "app_developer_installations",
+        &DeveloperInstallationsResponse {
+            installations: vec![
+                DeveloperInstallationDto {
+                    id: InstallationId::from_uuid(uid(21)),
+                    workspace_id: WorkspaceId::from_uuid(uid(2)),
+                    workspace_name: Some("Dice test".into()),
+                    version: "1.0.0".into(),
+                    enabled: true,
+                    killed: false,
+                    paused: false,
+                    pending_version: Some("1.1.0".into()),
+                    installed_at: datetime!(2026-12-20 9:00 UTC),
+                    last_delivery: Some(DeliveryDto {
+                        at: datetime!(2026-12-20 9:05 UTC),
+                        error: None,
+                    }),
+                },
+                DeveloperInstallationDto {
+                    id: InstallationId::from_uuid(uid(23)),
+                    workspace_id: WorkspaceId::from_uuid(uid(4)),
+                    workspace_name: None,
+                    version: "1.0.0".into(),
+                    enabled: false,
+                    killed: false,
+                    paused: true,
+                    pending_version: None,
+                    installed_at: datetime!(2026-12-20 9:30 UTC),
+                    last_delivery: None,
+                },
+            ],
+        },
+    );
+    check(
+        "app_log_response",
+        &AppLogResponse {
+            entries: vec![
+                AppLogEntryDto {
+                    id: 42,
+                    at: datetime!(2026-12-20 9:05 UTC),
+                    kind: AppLogKind::Api,
+                    installation_id: InstallationId::from_uuid(uid(21)),
+                    workspace_id: WorkspaceId::from_uuid(uid(2)),
+                    workspace_name: Some("Dice test".into()),
+                    what: "POST /v1/bot/channels/{id}/messages".into(),
+                    outcome: AppLogOutcome::Refused,
+                    status: Some(403),
+                    error: Some("missing_scope".into()),
+                    detail: Some("messages:write".into()),
+                    latency_ms: None,
+                    attempt: None,
+                },
+                AppLogEntryDto {
+                    id: 41,
+                    at: datetime!(2026-12-20 9:04 UTC),
+                    kind: AppLogKind::Delivery,
+                    installation_id: InstallationId::from_uuid(uid(23)),
+                    workspace_id: WorkspaceId::from_uuid(uid(4)),
+                    workspace_name: None,
+                    what: "message.created".into(),
+                    outcome: AppLogOutcome::Failed,
+                    status: Some(500),
+                    error: Some("http_5xx".into()),
+                    detail: None,
+                    latency_ms: Some(120),
+                    attempt: Some(3),
+                },
+            ],
+            next_before: Some(41),
+        },
+    );
+    // A newer server's kinds and outcomes read as unknown, not as an error.
+    let newer: AppLogEntryDto = serde_json::from_value(json!({
+        "id": 1, "at": "2026-12-20T09:00:00Z", "kind": "cron",
+        "installation_id": InstallationId::from_uuid(uid(21)),
+        "workspace_id": WorkspaceId::from_uuid(uid(2)),
+        "what": "tick", "outcome": "skipped"
+    }))
+    .unwrap();
+    assert_eq!(
+        (newer.kind, newer.outcome),
+        (AppLogKind::Unknown, AppLogOutcome::Unknown)
+    );
+}

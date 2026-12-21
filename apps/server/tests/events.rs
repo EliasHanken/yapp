@@ -761,11 +761,18 @@ async fn an_attempt_ending_after_its_event_expired_leaves_it_dead(pool: PgPool) 
         .await
         .unwrap()
     };
-    queue::failed(&c.pool, &event, "HTTP 500", &config.delivery)
+    let how = queue::Failed {
+        why: "HTTP 500",
+        problem: yapp_server::apps::app_log::Problem::Http(500),
+        took: None,
+    };
+    queue::failed(&c.pool, &event, &how, &config.delivery)
         .await
         .unwrap();
     assert_eq!(dead().await, Some((true, json!({}))), "a failure after it");
-    queue::delivered(&c.pool, id).await.unwrap();
+    queue::delivered(&c.pool, &event, std::time::Duration::ZERO)
+        .await
+        .unwrap();
     assert_eq!(dead().await, Some((true, json!({}))), "an answer after it");
 }
 

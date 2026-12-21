@@ -119,6 +119,16 @@ pub enum AppError {
     Internal(#[from] anyhow::Error),
 }
 
+/// What an error answer was, kept on the response for the layers around a handler (the
+/// bot API's refusals go in its app's log): its code, and a detail safe to keep, never
+/// the message, which may quote what was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorFacts {
+    pub code: ErrorCode,
+    /// The scope that was missing, or the bot limit that was hit.
+    pub detail: Option<&'static str>,
+}
+
 /// What an app without `moderation.v1` is told about its message held for review.
 pub const HELD_FOR_OLDER_APPS: &str = "Your message is waiting for a moderator";
 
@@ -230,6 +240,14 @@ impl IntoResponse for AppError {
             AppError::RateLimited { limit, .. } => *limit,
             _ => None,
         };
+        let facts = ErrorFacts {
+            code: self.code(),
+            detail: match &self {
+                AppError::MissingScope(scope) => Some(scope.as_str()),
+                AppError::BotLimited(r) => Some(r.limit),
+                _ => None,
+            },
+        };
         let body = ErrorBody {
             error: ErrorDetail {
                 code: self.code(),
@@ -238,6 +256,7 @@ impl IntoResponse for AppError {
             },
         };
         let mut resp = (self.status(), Json(body)).into_response();
+        resp.extensions_mut().insert(facts);
         let retry_after_s = match self {
             AppError::RateLimited { retry_after_s, .. } => Some(retry_after_s),
             AppError::BotLimited(r) => Some(r.retry_after_s),

@@ -32,6 +32,7 @@ use uuid::Uuid;
 use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, MAX_BOT_FRAME_BYTES, close};
 
 use crate::app::AppState;
+use crate::apps::app_log::Problem;
 use crate::apps::bot::{self, BotPrincipal};
 use crate::apps::queue::{self, Queued, Taken, Via};
 use crate::error::AppError;
@@ -190,8 +191,8 @@ async fn run(
                     // An ack for something not waiting (acked twice, or after it timed
                     // out) changes nothing.
                     Ok(BotClientFrame::Ack { delivery_id }) => {
-                        if unacked.remove(&delivery_id.as_uuid()).is_some() {
-                            acked(state, delivery_id.as_uuid()).await;
+                        if let Some(u) = unacked.remove(&delivery_id.as_uuid()) {
+                            acked(state, &u).await;
                             look = true;
                         }
                     }
@@ -207,8 +208,8 @@ async fn run(
     }
 }
 
-async fn acked(state: &AppState, id: Uuid) {
-    if let Err(e) = queue::delivered(&state.pool, id).await {
+async fn acked(state: &AppState, u: &Unacked) {
+    if let Err(e) = queue::delivered(&state.pool, &u.event, u.sent.elapsed()).await {
         tracing::warn!(error = %e, "bot gateway: recording an ack failed");
     }
 }
@@ -284,13 +285,12 @@ async fn fill(
                 }
             };
             let Ok(envelope) = event.envelope() else {
-                let _ = queue::failed(
-                    &state.pool,
-                    &event,
-                    "unreadable event",
-                    &state.config.delivery,
-                )
-                .await;
+                let how = queue::Failed {
+                    why: "unreadable event",
+                    problem: Problem::Unreadable,
+                    took: None,
+                };
+                let _ = queue::failed(&state.pool, &event, &how, &state.config.delivery).await;
                 continue;
             };
             let frame = BotServerFrame::Event {
@@ -323,7 +323,12 @@ async fn expire(state: &AppState, unacked: &mut HashMap<Uuid, Unacked>) -> anyho
         .collect();
     for id in late {
         if let Some(u) = unacked.remove(&id) {
-            queue::failed(&state.pool, &u.event, "not acked", &state.config.delivery).await?;
+            let how = queue::Failed {
+                why: "not acked",
+                problem: Problem::NotAcked,
+                took: Some(u.sent.elapsed()),
+            };
+            queue::failed(&state.pool, &u.event, &how, &state.config.delivery).await?;
         }
     }
     Ok(())

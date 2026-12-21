@@ -175,8 +175,9 @@ database. The team's data must go in **before** that, while the database is stil
    ```
 
    `backup.sh` leaves out the two-step sign-in key (`two-factor.key` in the old data
-   directory). If anyone there turned two-step sign-in on, copy that file over too and
-   put it where this server reads it, before the first deploy:
+   directory). If anyone there turned two-step sign-in on, or registered an app with a
+   webhook (the key seals webhook secrets too), copy that file over too and put it
+   where this server reads it, before the first deploy:
    `sudo install -o yapp -g yapp -m 600 /tmp/two-factor.key /var/lib/yapp/two-factor.key`
    (then delete `/tmp/two-factor.key`).
 
@@ -216,6 +217,10 @@ database. The team's data must go in **before** that, while the database is stil
    clear the clipboard. It never changes. Without it, a restored server can't check
    anyone's two-step codes: those people get in only with a recovery code, or by
    `yapp-server admin two-factor-off` once you're sure it's them (threat model T70).
+   It can't open any app's webhook secret either. **Restore the key file too, or rotate
+   every app's secret**: until then those apps get no events (each fails as `no_secret`
+   and is a dead letter after a day), and the server's start log warns with how many
+   apps (T74).
 
 ## 7. Backups (Borg, append-only)
 
@@ -356,6 +361,10 @@ database. The team's data must go in **before** that, while the database is stil
   `deploy.sh` took just before. That backup records which release it was made under,
   and the rollback refuses one that doesn't match the release it goes back to.
   Messages sent between the deploy and the rollback are only in the kept copies.
+- **Webhook secrets (the release with migration 0061):** its first start seals apps'
+  webhook secrets, and no older binary can read them. Going back past it is always the
+  `--restore` rollback above. A secret rotated after the deploy is lost with the kept
+  copy, so that app's developer rotates it again.
   Pre-deploy backups live in `/var/lib/yapp-predeploy/<release they were made under>` (root's
   only); the newest and the previous release's are kept, and a re-deploy of the current
   release keeps them as they are. The rollback refuses while anyone but the server or the
