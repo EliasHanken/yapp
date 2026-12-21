@@ -44,6 +44,25 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
 const SCHEMA_VERSION: i64 = 30;
 
+/// Every table that holds this account's data on this device, children first:
+/// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
+/// nothing behind. `messages_fts` follows `messages` through its trigger. A test checks
+/// this list against the schema, so a new table can't be missed.
+const DEVICE_TABLES: &[&str] = &[
+    "outbox",
+    "thread_drafts",
+    "thread_follows",
+    "reminder_notices",
+    "forum_posts",
+    "threads",
+    "direct_members",
+    "messages",
+    "channels",
+    "workspaces",
+    "users",
+    "prefs",
+];
+
 /// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
 /// if it shows in the channel (not a reply only in a thread), and in its thread's queue
 /// if it's a reply in one. So a reply also sent to the channel waits for both, and both
@@ -1474,15 +1493,17 @@ impl Cache {
         self.inner.writer.close().await;
     }
 
-    /// Delete every row (before deleting the file on logout).
+    /// Delete every row of every table in [`DEVICE_TABLES`], in one transaction
+    /// (before deleting the file on logout).
     pub async fn delete_all(&self) -> Result<()> {
         self.inner
             .writer
             .run(|conn| {
-                conn.execute_batch(
-                    "DELETE FROM outbox; DELETE FROM messages; DELETE FROM channels;
-                     DELETE FROM workspaces; DELETE FROM users;",
-                )?;
+                let tx = conn.transaction()?;
+                for table in DEVICE_TABLES {
+                    tx.execute(&format!("DELETE FROM {table}"), [])?;
+                }
+                tx.commit()?;
                 Ok(())
             })
             .await
@@ -2485,4 +2506,62 @@ fn advance_contiguous(tx: &Transaction<'_>, channel: ChannelId, max_seq: i64) ->
         params![&id, c, max_seq],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod forget_tests {
+    use super::{Cache, DEVICE_TABLES};
+
+    fn tables(path: &std::path::Path) -> Vec<String> {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' \
+                 AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'messages_fts%' ORDER BY name",
+            )
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_table_in_the_schema_is_one_logout_empties() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.sqlite3");
+        let cache = Cache::open(&path).unwrap();
+        let mut listed: Vec<String> = DEVICE_TABLES.iter().map(|t| t.to_string()).collect();
+        listed.sort();
+        assert_eq!(
+            tables(&path),
+            listed,
+            "a cache table is missing from DEVICE_TABLES"
+        );
+        cache.close().await;
+    }
+
+    #[tokio::test]
+    async fn deleting_everything_leaves_no_device_rows_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.sqlite3");
+        let cache = Cache::open(&path).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO prefs (key, value) VALUES ('recent_emoji', '[\"wave\"]');
+                 INSERT INTO reminder_notices (message_id, remind_at_ms) VALUES (x'01', 5);",
+            )
+            .unwrap();
+        }
+        cache.delete_all().await.unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for table in DEVICE_TABLES {
+            let n: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table} kept rows after delete_all");
+        }
+        cache.close().await;
+    }
 }
