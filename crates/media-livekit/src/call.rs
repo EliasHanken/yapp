@@ -153,9 +153,7 @@ impl LiveKitCall {
         if !controls.send {
             track.mute();
         }
-        let mut options = RoomOptions::default();
-        // Others' screen shares only when watched: see `crate::share::watch`.
-        options.auto_subscribe = false;
+        let mut options = room_options();
         options.publish_tracks = vec![(
             LocalTrack::Audio(track.clone()),
             microphone_publish_options(),
@@ -509,6 +507,16 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
     }
 }
 
+/// A call's room, before its microphone track goes in: others' screen shares only when
+/// watched (see `crate::share::watch`), and the jitter buffer's fast accelerate while
+/// its tuning is switched on ([`crate::neteq`]; off by default).
+fn room_options() -> RoomOptions {
+    let mut options = RoomOptions::default();
+    options.auto_subscribe = false;
+    options.rtc_config.audio_jitter_buffer_fast_accelerate = crate::neteq::tuning();
+    options
+}
+
 /// How the microphone track is published: with [`VOICE_BITRATE`], and the SDK's DTX
 /// (next to nothing sent in pauses) and RED (each packet also carries the one before,
 /// so a single lost packet is recovered).
@@ -633,6 +641,67 @@ mod tests {
         );
         assert!(options.dtx, "pauses still cost next to nothing");
         assert!(options.red, "a single lost packet is still recovered");
+    }
+
+    #[test]
+    fn a_call_watches_shares_by_choice() {
+        assert!(!room_options().auto_subscribe);
+    }
+
+    const TUNING_TEST: &str = "call::tests::the_jitter_buffer_tuning_is_off_unless_switched_on";
+
+    #[test]
+    fn the_jitter_buffer_tuning_is_off_unless_switched_on() {
+        use crate::neteq::{DELAY_MANAGER_TRIAL, TUNING_ENV, tuning};
+
+        let switched_on = std::env::var_os(TUNING_ENV).is_some_and(|v| v == "1");
+        // Making the factory opens no device (the platform's audio module comes later,
+        // with the first call that uses devices).
+        let runtime = LkRuntime::instance();
+        let factory = runtime.pc_factory();
+        assert_eq!(tuning(), switched_on);
+        assert_eq!(
+            factory.field_trial(DELAY_MANAGER_TRIAL),
+            if switched_on {
+                "forget_factor:0.98,resample_interval_ms:200"
+            } else {
+                ""
+            },
+            "the glue's (third_party/webrtc-sys/src/peer_connection_factory.cpp)"
+        );
+        assert_eq!(
+            room_options()
+                .rtc_config
+                .audio_jitter_buffer_fast_accelerate,
+            switched_on,
+            "both parts, by the one switch"
+        );
+        // Nothing for NetEq's other trials (no parser behind them in this libwebrtc),
+        // nor anything for video.
+        for unset in [
+            "WebRTC-Audio-NetEqDecisionLogicConfig",
+            "WebRTC-Audio-NetEqSmartFlushing",
+            "WebRTC-Video-BalancedDegradation",
+            "WebRTC-ForcePlayoutDelay",
+        ] {
+            assert_eq!(factory.field_trial(unset), "", "{unset}");
+        }
+        // The SDK's own trials are as they were.
+        assert_eq!(factory.field_trial("WebRTC-IceHandshakeDtls"), "Enabled");
+        assert_eq!(factory.field_trial("WebRTC-FlexFEC-03"), "Enabled");
+
+        // Switched on: in a process of its own, as the glue reads the switch once, when
+        // the first factory is made.
+        if !switched_on {
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(TUNING_ENV, "1")
+                .args(["--exact", TUNING_TEST, "--test-threads=1"])
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success(), "{said}");
+            assert!(said.contains("1 passed"), "it ran: {said}");
+        }
     }
 
     #[test]

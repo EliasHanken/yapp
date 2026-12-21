@@ -60,6 +60,10 @@ pub struct RtcConfiguration {
     /// `enable_sctp_snap` RTCConfiguration field, so it must be set the same at
     /// PeerConnection creation and every set_configuration.
     pub enable_sctp_snap: bool,
+    /// YAPP patch: let the audio jitter buffer (NetEq) time-stretch harder when it is
+    /// far over its target, so it drains faster after a spike of jitter
+    /// (`audio_jitter_buffer_fast_accelerate`). Audio only; off by default, as upstream.
+    pub audio_jitter_buffer_fast_accelerate: bool,
 }
 
 impl Default for RtcConfiguration {
@@ -69,6 +73,7 @@ impl Default for RtcConfiguration {
             continual_gathering_policy: ContinualGatheringPolicy::GatherContinually,
             ice_transport_type: IceTransportsType::All,
             enable_sctp_snap: false,
+            audio_jitter_buffer_fast_accelerate: false,
         }
     }
 }
@@ -291,6 +296,10 @@ pub mod native {
         /// The post-processor slot of the audio processing that device capture goes
         /// through: what the microphone captured, after echo cancellation.
         fn capture_post_processor(&self) -> CapturePostProcessor;
+
+        /// YAPP patch: the value this factory's field trials give `key` (empty if none),
+        /// so a test can check the trials the glue sets.
+        fn field_trial(&self, key: &str) -> String;
     }
 
     impl PeerConnectionFactoryExt for PeerConnectionFactory {
@@ -436,6 +445,10 @@ pub mod native {
 
         fn capture_post_processor(&self) -> CapturePostProcessor {
             self.handle.capture_post_processor()
+        }
+
+        fn field_trial(&self, key: &str) -> String {
+            self.handle.field_trial(key)
         }
     }
 }

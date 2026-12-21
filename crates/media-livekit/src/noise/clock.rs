@@ -46,7 +46,7 @@ mod test_clock {
         /// Nanoseconds since `start`.
         at: AtomicU64,
         /// How far each look moves it on, in nanoseconds.
-        step: u64,
+        step: AtomicU64,
     }
 
     impl TestClock {
@@ -63,18 +63,25 @@ mod test_clock {
             Arc::new(TestClock {
                 start: Instant::now(),
                 at: AtomicU64::new(0),
-                step: nanos(step),
+                step: AtomicU64::new(nanos(step)),
             })
         }
 
         pub(crate) fn advance(&self, by: Duration) {
             self.at.fetch_add(nanos(by), Ordering::SeqCst);
         }
+
+        /// Each look moves it on by `step` from now on: zero stands it still.
+        pub(crate) fn set_step(&self, step: Duration) {
+            self.step.store(nanos(step), Ordering::SeqCst);
+        }
     }
 
     impl Clock for TestClock {
         fn now(&self) -> Instant {
-            let at = self.at.fetch_add(self.step, Ordering::SeqCst);
+            let at = self
+                .at
+                .fetch_add(self.step.load(Ordering::SeqCst), Ordering::SeqCst);
             self.start + Duration::from_nanos(at)
         }
     }

@@ -56,6 +56,9 @@ webrtc::PeerConnectionInterface::RTCConfiguration to_native_rtc_configuration(
           config.ice_transport_type);
 
   rtc_config.enable_sctp_snap = config.enable_sctp_snap;
+  // YAPP patch: audio only (NetEq).
+  rtc_config.audio_jitter_buffer_fast_accelerate =
+      config.audio_jitter_buffer_fast_accelerate;
 
   return rtc_config;
 }

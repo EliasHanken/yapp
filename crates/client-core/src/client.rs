@@ -249,8 +249,9 @@ pub enum ClientEvent {
     /// The microphones and speakers there are changed, or your pick, or whether your
     /// pick is missing (see [`ClientHandle::audio_devices`]).
     AudioDevicesChanged,
-    /// Your noise suppression choice changed, or what runs in your call (see
-    /// [`ClientHandle::noise_suppression`] and [`ClientHandle::noise_suppression_active`]).
+    /// Your noise suppression choice changed, or what runs in your call, or why that's a
+    /// fallback (see [`ClientHandle::noise_suppression`] and
+    /// [`ClientHandle::noise_suppression_state`]).
     NoiseSuppressionChanged,
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).

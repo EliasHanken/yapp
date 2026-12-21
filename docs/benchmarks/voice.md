@@ -104,12 +104,15 @@ from a terminal with `RUST_LOG=warn,yapp_media_livekit=info,livekit=info` to see
 |---|---|---|---|
 | Off | 4.96 ms | 5.33 ms | 0 |
 | Standard | 10.96 ms | 11.33 ms | 0 (sent as it is) |
-| Strong | 44.96 ms | — (noise is removed) | 40.00 ms |
+| Strong | 34.96 ms (44.96 before slice 4) | — (noise is removed) | 30.00 ms (40.00 before slice 4) |
 
 Onsets are medians of 6 bursts, after 2 that weren't measured. Each spread is under
 0.05 ms.
-- **Strong adds 40 ms.** That's DFN3's 30 ms (its window and look-ahead) plus the 10 ms
-  its hand-over adds, exactly as the plan's budget read it from the code.
+- **Strong adds 30 ms since slice 4 (40 ms before).** That's DFN3's 30 ms (its window
+  and look-ahead). Before slice 4 its hand-over added 10 ms, exactly as the plan's budget
+  read it from the code; now the audio thread waits for each frame's own result. A
+  model that only delays by 30 ms reads exactly 30.00 ms through the hand-over by both
+  onset and noise cross-correlation (`Strong hand-over, 30 ms model` in the test).
 - **Echo cancellation adds about 5 ms.** The plan estimated about 0 for it. Two
   independent readings agree on it, within 0.4 ms. The test takes libwebrtc's audio
   processing apart (onset, then noise cross-correlation):
@@ -190,6 +193,59 @@ What the runs show:
   reported. 2 of the 36 readings kept in the raw file were higher, at 27 and 30 ms. The plan estimated
   15–25 ms. Apart from Strong, it's the biggest stage we can tune (slice 4).
 
+### Slice 4: before and after (loopback, clean)
+
+Three sets of 12 runs of the preset rig, the same LiveKit, Mac and build settings, 16
+readings a run kept (192 singles a preset). Raw:
+`raw/mac-m5pro/2026-12-21-voice-rig-slice4.txt`.
+- **Before**: the rig's branch at `808f8d1f`.
+- **After, first push**: the same-frame hand-over, *and* the jitter buffer's delay manager
+  trial (`forget_factor:0.98,resample_interval_ms:200`), which that build set on every
+  factory, so on the listener's NetEq too. Fast accelerate was **off** there: the rig's
+  listener connected with the SDK's default options. (The raw file's header first said
+  it was on; corrected.)
+- **As it ships**: the same-frame hand-over only. Since the review the tuning (trial and
+  fast accelerate) is off unless `YAPP_VOICE_NETEQ_TUNING=1` (`crates/media-livekit/src/
+  neteq.rs`).
+
+| Preset | Median of 12 run medians: before / after, first push / as it ships | Run medians | Singles p10–p90 |
+|---|---|---|---|
+| Off | 51.1 / 50.9 / **50.9** ms | 45.9–57.8 / 47.1–53.3 / 40.6–58.0 | 45.6–57.8 / 47.0–54.1 / 44.9–58.3 |
+| Standard | 50.8 / 49.6 / **54.4** ms | 43.7–57.2 / 44.8–54.7 / 45.6–60.4 | 45.8–57.5 / 45.3–54.5 / 45.9–59.7 |
+| Strong | 95.1 / 84.8 / **86.9** ms | 87.8–98.3 / 79.9–90.1 / 72.2–89.5 | 89.9–98.0 / 79.3–89.7 / 72.8–89.2 |
+
+- **Strong is about 10 ms faster, as the offline test says it should be.** Within each
+  run, Strong minus Off: median 43.3 ms (35.4–50.2) before; 33.9 ms (26.7–43.0) after
+  the first push; 33.9 ms (15.7–42.7) as it ships. The offline chains say 40 → 30.
+- **Off and Standard didn't move** beyond the run-to-run spread (Standard's 54.4 as it
+  ships is inside the spread of all three sets). On a clean network the jitter buffer
+  tuning isn't expected to change much: its target stayed at 20 ms, and its average
+  delay at about 30 ms in all three sets.
+- **With the trial on, the spread looked narrower and Off's first readings no longer
+  read high** (first 3 readings' median against the rest: 55.3 vs 49.9 before, 51.0 vs
+  50.9 with the trial, 55.8 vs 50.8 as it ships, without it). One possible reason: with
+  the 200 ms resample interval the target leaves its 80 ms start sooner. That's a guess:
+  12 runs a set at load averages of 2–6 from other builds can't tell it from chance.
+- **What the tuning is for isn't measured here.** It's meant to bring the buffer back
+  down within seconds after a spike of jitter (the defaults remember about 30 s; these
+  about 10 s). The review's counterpoint: a short burst of jitter spans 2.5 times as
+  many intervals, so it weighs 2.5 times as much and may raise the target more. That
+  needs the jittery and lossy profiles through `tc netem`, which this Mac didn't run
+  (its helper image needs a package install). CI's Linux job runs the rig twice, the
+  second time with `YAPP_VOICE_NETEQ_TUNING=1`; the tuning stays off until those
+  numbers show it helps.
+- DFN3 filled in 3 of about 10,150 frames in each set since the hand-over changed (one
+  each in 3 runs), 0 of 10,140 before. The audio thread now waits up to 4 ms for each
+  result rather than taking the one before; a frame not back in time goes out as a
+  stand-in (the input turned down to the suppressor's level). 3 in 10,000 is about one
+  every 34 s of a call, under other agents' builds. Too few to fall back (that takes
+  more than 3 late in 100 frames).
+- **What the wait costs** (`hardware::hand_over_timing`, the same Mac, debug profile,
+  load average 4–5): the audio thread spends 15% of its time in the hand-over at a frame
+  each 10 ms (0 of 3,000 missed) and 20% with frames in pairs each 20 ms, as macOS
+  captures (11 of 3,000 missed; DFN3's frame median 1.98 ms, p99 3.23, max 7.66).
+- No fallback in any run: Strong ran as chosen throughout.
+
 ### Join timeline (loopback)
 
 Each step's time after "join": the median over 5 joins in each of 3 runs.
@@ -217,7 +273,7 @@ These rows can replace estimates in the plan's "Latency budget" table. All were
 |---|---|---|
 | Echo cancellation, AGC (libwebrtc's audio processing) | ~0 ms | **~5 ms** (echo cancellation; onset 4.96, noise cross-correlation 5.33; standalone module, offline) |
 | Standard's suppressor | — | **+6 ms** over Off (offline; both readings) |
-| Strong (DFN3) | 40 ms (code) | **40.0 ms** offline; +41.7 ms over LiveKit (medians of 11–13 runs) |
+| Strong (DFN3) | 40 ms (code) | **30.0 ms** offline since slice 4 (40.0 before); over LiveKit +33.9 ms over Off in the same run (median of 12 runs, as it ships; 43.3 before) |
 | Jitter buffer, clean | ~15–25 ms | **30–37 ms** average delay; 20 ms target (27 and 30 ms in 2 of the 36 readings kept) |
 | The middle (framing to playout), no processing | 48–49 ms (frame-resolution) | **~50 ms** (per-run medians 43–57 ms: 22 readings, 11 runs × Off and Standard), to the sample; single readings p10–p90 47–57 ms |
 | Joining, loopback | — | connected **~24 ms**, heard by the other **~70 ms** |

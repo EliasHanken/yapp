@@ -1,6 +1,7 @@
 //! The noise suppression section: Off, Standard or Strong, a line on what the chosen
-//! one does, and, in a call, whether it runs or what runs instead. A headline feature,
-//! so it leads with its own title rather than a small heading.
+//! one does and what it costs in delay (measured: `NoiseSuppression::added_delay`), and,
+//! in a call, whether it runs or what runs instead, and why. A headline feature, so it
+//! leads with its own title rather than a small heading.
 //!
 //! The choice is client-core's ([`yapp_client_core::ClientHandle::noise_suppression`]),
 //! kept on this device and applied at once to a call that is up; the page redraws on
@@ -10,7 +11,7 @@ use gpui::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::NoiseSuppression;
+use yapp_client_core::{NoiseFallback, NoiseSuppression};
 
 use super::super::SettingsPanel;
 use super::caption;
@@ -30,7 +31,13 @@ impl SettingsPanel {
         let t = self.theme;
         let c = t.colors;
         let chosen = self.client.noise_suppression();
-        let status = status(chosen, self.client.noise_suppression_active());
+        // What runs and why, read together.
+        let state = self.client.noise_suppression_state();
+        let status = status(
+            chosen,
+            state.map(|s| s.running),
+            state.and_then(|s| s.fallback),
+        );
         let levels = LEVELS.map(|level| {
             segment(
                 SharedString::from(format!("noise-{}", name(level).to_lowercase())),
@@ -79,9 +86,9 @@ pub(super) fn name(level: NoiseSuppression) -> &'static str {
     }
 }
 
-/// One line on what `level` does.
-pub(super) fn explain(level: NoiseSuppression) -> &'static str {
-    match level {
+/// One line on what `level` does, and the delay it adds if any.
+pub(super) fn explain(level: NoiseSuppression) -> String {
+    let does = match level {
         NoiseSuppression::Off => "Off: others hear everything your microphone picks up.",
         NoiseSuppression::Standard => {
             "Standard: steady noise such as fans and hum is turned down, light on your voice."
@@ -89,6 +96,12 @@ pub(super) fn explain(level: NoiseSuppression) -> &'static str {
         NoiseSuppression::Strong => {
             "Strong: ML noise suppression removes keyboards, voices in the room and street noise."
         }
+    };
+    let delay = level.added_delay().as_millis();
+    if delay == 0 {
+        does.to_owned()
+    } else {
+        format!("{does} Adds about {delay} ms of delay.")
     }
 }
 
@@ -100,9 +113,14 @@ pub(super) struct Status {
     pub fell_back: bool,
 }
 
-/// What runs in your call (`active`, `None` outside one) next to what you chose. Nothing
-/// outside a call, where nothing runs, nor with it off, which the line above says.
-pub(super) fn status(chosen: NoiseSuppression, active: Option<NoiseSuppression>) -> Option<Status> {
+/// What runs in your call (`active`, `None` outside one) next to what you chose, and why
+/// it's something else (`fallback`) when it is. Nothing outside a call, where nothing
+/// runs, nor with it off, which the line above says.
+pub(super) fn status(
+    chosen: NoiseSuppression,
+    active: Option<NoiseSuppression>,
+    fallback: Option<NoiseFallback>,
+) -> Option<Status> {
     let active = active?;
     if active == chosen {
         return (chosen != NoiseSuppression::Off).then(|| Status {
@@ -110,20 +128,23 @@ pub(super) fn status(chosen: NoiseSuppression, active: Option<NoiseSuppression>)
             fell_back: false,
         });
     }
-    // Strong falls back to Standard below 48 kHz capture or when frames run late.
-    let why = match chosen {
-        NoiseSuppression::Strong => {
-            " Strong needs a microphone that records at 48 kHz (a Bluetooth headset in \
-             call mode doesn't) and a computer with time to spare."
+    let (chosen, active) = (name(chosen), name(active));
+    let line = match fallback {
+        Some(NoiseFallback::TooSlow) => format!(
+            "{chosen} couldn't keep up on this computer, using {active}. It tries again in a \
+             while."
+        ),
+        Some(NoiseFallback::LowRateMicrophone) => format!(
+            "{chosen}: unavailable with this microphone, using {active}. {chosen} needs a \
+             microphone that records at 48 kHz (a Bluetooth headset in call mode doesn't)."
+        ),
+        Some(NoiseFallback::Unavailable) => {
+            format!("{chosen} couldn't start on this computer, using {active}.")
         }
-        _ => "",
+        None => format!("{chosen}: unavailable, using {active}."),
     };
     Some(Status {
-        line: format!(
-            "{}: unavailable, using {}.{why}",
-            name(chosen),
-            name(active)
-        ),
+        line,
         fell_back: true,
     })
 }
@@ -134,15 +155,17 @@ mod tests {
     use NoiseSuppression::*;
 
     #[test]
-    fn each_level_says_what_it_does() {
+    fn each_level_says_what_it_does_and_the_delay_it_adds() {
         assert_eq!(LEVELS.map(name), ["Off", "Standard", "Strong"]);
         assert_eq!(
             explain(Strong),
-            "Strong: ML noise suppression removes keyboards, voices in the room and street noise."
+            "Strong: ML noise suppression removes keyboards, voices in the room and street \
+             noise. Adds about 30 ms of delay."
         );
         assert_eq!(
             explain(Standard),
-            "Standard: steady noise such as fans and hum is turned down, light on your voice."
+            "Standard: steady noise such as fans and hum is turned down, light on your voice. \
+             Adds about 6 ms of delay."
         );
         assert_eq!(
             explain(Off),
@@ -153,14 +176,14 @@ mod tests {
     #[test]
     fn in_a_call_your_level_says_it_is_on() {
         assert_eq!(
-            status(Strong, Some(Strong)),
+            status(Strong, Some(Strong), None),
             Some(Status {
                 line: "Strong: on in this call".into(),
                 fell_back: false,
             })
         );
         assert_eq!(
-            status(Standard, Some(Standard)),
+            status(Standard, Some(Standard), None),
             Some(Status {
                 line: "Standard: on in this call".into(),
                 fell_back: false,
@@ -170,18 +193,32 @@ mod tests {
 
     #[test]
     fn strong_falling_back_says_what_runs_instead_and_why() {
+        let line = |fallback| status(Strong, Some(Standard), fallback).map(|s| s.line);
         assert_eq!(
-            status(Strong, Some(Standard)),
-            Some(Status {
-                line: "Strong: unavailable, using Standard. Strong needs a microphone that \
-                       records at 48 kHz (a Bluetooth headset in call mode doesn't) and a \
-                       computer with time to spare."
-                    .into(),
-                fell_back: true,
-            })
+            line(Some(NoiseFallback::TooSlow)).as_deref(),
+            Some(
+                "Strong couldn't keep up on this computer, using Standard. It tries again in \
+                 a while."
+            )
         );
         assert_eq!(
-            status(Standard, Some(Off)),
+            line(Some(NoiseFallback::LowRateMicrophone)).as_deref(),
+            Some(
+                "Strong: unavailable with this microphone, using Standard. Strong needs a \
+                 microphone that records at 48 kHz (a Bluetooth headset in call mode doesn't)."
+            )
+        );
+        assert_eq!(
+            line(Some(NoiseFallback::Unavailable)).as_deref(),
+            Some("Strong couldn't start on this computer, using Standard.")
+        );
+        assert_eq!(
+            status(Strong, Some(Standard), Some(NoiseFallback::TooSlow)).map(|s| s.fell_back),
+            Some(true),
+            "shown as a warning"
+        );
+        assert_eq!(
+            status(Standard, Some(Off), None),
             Some(Status {
                 line: "Standard: unavailable, using Off.".into(),
                 fell_back: true,
@@ -191,8 +228,8 @@ mod tests {
 
     #[test]
     fn nothing_to_say_outside_a_call_or_with_it_off() {
-        assert_eq!(status(Strong, None), None);
-        assert_eq!(status(Off, None), None);
-        assert_eq!(status(Off, Some(Off)), None);
+        assert_eq!(status(Strong, None, None), None);
+        assert_eq!(status(Off, None, None), None);
+        assert_eq!(status(Off, Some(Off), None), None);
     }
 }

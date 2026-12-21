@@ -6,7 +6,7 @@ Settings → This device → Voice, in five sections, top to bottom:
 |---|---|
 | Input | Microphone dropdown; the live input meter; "Test my mic" |
 | Output | Speakers dropdown |
-| Noise suppression | Off / Standard / Strong, one line on the chosen level, and in a call whether it runs ("Strong: on in this call") or what runs instead ("Strong: unavailable, using Standard", and why) |
+| Noise suppression | Off / Standard / Strong, one line on the chosen level and the delay it adds ("Adds about 30 ms of delay", from `NoiseSuppression::added_delay`, checked against the measured chains), and in a call whether it runs ("Strong: on in this call") or what runs instead, and why ("Strong couldn't keep up on this computer, using Standard. It tries again in a while.") |
 | Mode | Open mic / Push to talk, a line on each, and the key |
 | Advanced (folded) | Input sensitivity: Automatic or Manual |
 
@@ -42,8 +42,9 @@ Settings → This device → Voice, in five sections, top to bottom:
   Standard while Strong falls back. Echo cancellation is left out: there's no far end to
   cancel, and with headphones no echo.
 - **Delay added**, measured by `the_added_delay_stays_low` with 480- and 512-frame
-  callbacks: Off 1–10 ms, Standard 7–16 ms, Strong 41–50 ms. Strong's own 40 ms is
-  DFN3's 30 ms and a frame on its thread, which a call adds too. On top of that come the
+  callbacks: Off 1–10 ms, Standard 7–16 ms, Strong 31–40 ms (30.7 and 40.0 ms, measured
+  2026-12-21 for Fast voice slice 4; 41–50 ms before it). Strong's own 30 ms is DFN3's,
+  which a call adds too. On top of that come the
   devices' own buffers, which the tests can't measure (no devices there): that's for a
   check by ear. Playback never lets itself fall more than 20 ms behind; older audio is
   skipped.

@@ -161,7 +161,7 @@ jobs:
             "$bin" --nocapture
           done
       - name: Mouth-to-ear rig and join timeline (prints what it measured)
-        # docs/benchmarks/voice.md: about a minute; ignored in the full run, as it
+        # docs/benchmarks/voice.md: about two minutes; ignored in the full run, as it
         # measures. It prints a table and a `RIG-JSON` line per test. Not blocking yet:
         # a busy shared runner could miss a burst, and there's no baseline for this
         # runner to check against. It becomes blocking (this line goes, and the step
@@ -175,6 +175,9 @@ jobs:
           built="$(cargo test --workspace --no-run --message-format=json)"
           bin="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "mouth_to_ear" and .profile.test) | .executable' <<<"$built")"
           "$bin" --ignored --nocapture --test-threads=1
+          # Again with the jitter buffer's tuning, off in the app until these say it
+          # helps on the jittery and lossy network (crates/media-livekit/src/neteq.rs).
+          YAPP_VOICE_NETEQ_TUNING=1 "$bin" mouth_to_ear_per_noise_preset --ignored --nocapture --test-threads=1
       - name: Disk left
         if: always()
         run: df -h . && du -sh target

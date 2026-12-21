@@ -15,12 +15,13 @@ const LOG_EVERY: Duration = Duration::from_secs(10);
 pub(crate) struct FrameCounts {
     /// Handed over.
     pub frames: u64,
-    /// Whose result wasn't back after the model had a frame's time.
+    /// Whose result wasn't back within the wait, with the model free for it
+    /// ([`Timely::Late`]).
     pub late: u64,
-    /// That came right behind the one before (capture catching up), so the audio
-    /// thread waited a moment for the result.
+    /// Whose result wasn't back either, excused: right behind a missed frame, or just
+    /// after a (re)start ([`Timely::Burst`]).
     pub bursts: u64,
-    /// That went out as a stand-in: late, or in a burst whose wait ran out.
+    /// That went out as a stand-in: late or excused.
     pub stood_in: u64,
 }
 

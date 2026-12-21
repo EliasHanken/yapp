@@ -1,26 +1,26 @@
-//! A suppressor on a thread of its own, one frame behind the audio thread: for one that
-//! allocates or may take a while (DFN3 through tract), which the audio thread must not
-//! wait on.
+//! A suppressor on a thread of its own: for one that allocates or may take a while
+//! (DFN3 through tract), which the audio thread must not run itself.
 //!
-//! Each 10 ms the audio thread hands the new frame over and takes the result for the
-//! one before, through wait-free rings: no lock, no allocation, no waiting. Frames carry
-//! a number, so a result always goes out in its own frame's place. A result not back
-//! in time is a missed frame: the audio thread sends a stand-in instead (the frame's
-//! input, delayed by as much and turned down to the suppressor's level, so the audio
-//! stays continuous and the raw microphone never goes out; [`stand_in`]) and drops the
-//! result when it comes.
+//! Each 10 ms the audio thread hands the new frame over, through wait-free rings (no
+//! lock, no allocation), and waits for that frame's own result, spinning, for at most
+//! [`handover::WAIT`] (DFN3 takes about half a millisecond a frame). Frames carry a
+//! number, so a result always goes out in its own frame's place. A result not back in
+//! time is a missed frame: the audio thread sends a stand-in instead (the frame's input,
+//! delayed by as much and turned down to the suppressor's level, so the audio stays
+//! continuous and the raw microphone never goes out; [`stand_in`]) and drops the result
+//! when it comes.
 //!
-//! Missed frames are told apart: [`Timely::Late`] when the suppressor had a whole frame's
-//! time and still wasn't done (the machine is too slow for it, which the caller counts
-//! against a [`super::budget::Budget`]); [`Timely::Burst`] when the audio thread came
-//! back sooner than that, as it does when capture hands over several frames at once
-//! after a hiccup, and as libwebrtc's capture on macOS always does, two frames each
-//! 20 ms. In a burst the audio thread waits a moment for the result
-//! ([`handover::BURST_WAIT`], spinning: DFN3 takes about a millisecond a frame), so a
-//! burst doesn't need a stand-in. Those decisions are [`handover`]'s, apart from
-//! the thread and the clock, so its tests drive them step by step; the tests here run
-//! the real thread without timing it, and the hardware checks (`hardware`, ignored: run
-//! by hand on a real machine) time it.
+//! Missed frames are told apart: [`Timely::Late`] when the suppressor had the whole wait
+//! for that frame and still wasn't done (the machine is too slow for it, which the caller
+//! counts against a [`super::budget::Budget`]); [`Timely::Burst`] when it was still on the
+//! frame before (missed too, and this one came right behind it, as when capture catches
+//! up after a hiccup) or had just (re)started. Those decisions are [`handover`]'s, apart
+//! from the thread and the clock, so its tests drive them step by step; the tests here
+//! run the real thread without timing it, and the hardware checks (`hardware`, ignored:
+//! run by hand on a real machine) time it.
+//!
+//! Until Fast voice slice 4 the audio thread never waited: it sent the result for the
+//! frame before, which added a frame (10 ms) to the suppressor's own delay.
 //!
 //! The thread runs at the highest priority the system gives a program without
 //! privileges, as the audio thread does: woken each 10 ms, it must run at once even when
@@ -131,10 +131,9 @@ impl Offloaded {
         self.handover.delay()
     }
 
-    /// Hands `input` ([`FRAME`] samples) over and puts the result for the frame before
-    /// into `output`, or a stand-in if it isn't back. For the audio thread: doesn't
-    /// allocate or lock; waits (spinning) at most [`handover::BURST_WAIT`], and only in a
-    /// burst.
+    /// Hands `input` ([`FRAME`] samples) over and puts its result into `output`, or a
+    /// stand-in if it isn't back in time. For the audio thread: doesn't allocate or lock;
+    /// waits (spinning) at most [`handover::WAIT`].
     pub(crate) fn process(&mut self, input: &[f32], output: &mut [f32]) -> Handed {
         self.handover.process(input, output)
     }
@@ -143,6 +142,12 @@ impl Offloaded {
     /// line is emptied here, results still to come are dropped as they arrive, and the
     /// suppressor forgets what it saw before it takes the next frame. For the audio
     /// thread: when the suppressor runs again after a pause or a gap in capture.
+    /// Whether the thread's queue is empty: the next frame finds room.
+    #[cfg(test)]
+    pub(crate) fn has_room(&self) -> bool {
+        self.handover.worker().to_worker.slots() == RING_FRAMES
+    }
+
     pub(crate) fn restart(&mut self) {
         self.handover.restart();
     }
@@ -231,37 +236,19 @@ mod tests {
         frame(n).iter().map(|s| -s).collect()
     }
 
-    /// Waits, as long as it takes, for the thread's next result.
-    fn result_back(offloaded: &Offloaded) {
-        let start = Instant::now();
-        while offloaded.handover.worker().peek().is_none() {
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "the thread never answered"
-            );
-            thread::sleep(Duration::from_millis(1));
-        }
-    }
-
     #[test]
-    fn the_thread_gives_back_each_frame_processed_and_in_order() {
+    fn the_thread_gives_back_each_frame_processed_in_its_own_frame() {
         let cost = Arc::new(Mutex::new(Duration::ZERO));
-        let mut offloaded =
-            Offloaded::start(clock::system(), move || Ok(Box::new(Negate(cost)))).unwrap();
-        assert_eq!(offloaded.delay(), FRAME, "one frame behind");
+        // Time stands still: each result is waited for however long the thread takes.
+        let mut offloaded = Offloaded::start(clock::TestClock::still(), move || {
+            Ok(Box::new(Negate(cost)))
+        })
+        .unwrap();
+        assert_eq!(offloaded.delay(), 0, "no delay but the suppressor's own");
         let mut out = vec![0.0; FRAME];
-        assert_eq!(
-            offloaded.process(&frame(0), &mut out).timely,
-            Timely::OnTime
-        );
-        for n in 1..50 {
-            result_back(&offloaded);
+        for n in 0..50 {
             let timely = offloaded.process(&frame(n), &mut out).timely;
-            assert_eq!(
-                (&out, timely),
-                (&processed(n - 1), Timely::OnTime),
-                "frame {n}"
-            );
+            assert_eq!((&out, timely), (&processed(n), Timely::OnTime), "frame {n}");
         }
     }
 
@@ -314,10 +301,7 @@ mod hardware {
     fn missed(out: &[(Vec<f32>, Timely)]) -> Vec<(usize, Timely)> {
         out.iter()
             .enumerate()
-            .skip(1)
-            .filter(|(n, (samples, timely))| {
-                *timely != Timely::OnTime || samples != &processed(n - 1)
-            })
+            .filter(|(n, (samples, timely))| *timely != Timely::OnTime || samples != &processed(*n))
             .map(|(n, (_, timely))| (n, *timely))
             .collect()
     }
@@ -386,7 +370,7 @@ mod hardware {
             for n in first + 5..first + 8 {
                 let mut out = vec![0.0; FRAME];
                 let timely = offloaded.process(&frame(n), &mut out).timely;
-                if out != processed(n - 1) {
+                if out != processed(n) {
                     failed.push((n, timely));
                 }
             }
@@ -431,8 +415,9 @@ mod hardware {
     /// How DFN3's hand-over goes on this machine, at the audio thread's priority, for
     /// docs/research/noise-suppression.md ("After the first real call"): 3,000 frames
     /// (30 s) of the fixture, a frame each 10 ms, then in pairs each 20 ms (as libwebrtc's
-    /// capture on macOS delivers them). Prints what became of each frame and how long
-    /// DFN3's thread took to start and finish. Run in release, alone:
+    /// capture on macOS delivers them). Prints what became of each frame, how long DFN3's
+    /// thread took to start and finish, and how long the audio thread spent in each hand-over
+    /// (its wait for the result: what [`handover::WAIT`] must cover). Run in release, alone:
     /// `cargo test --release -p yapp-media-livekit --lib hand_over_timing -- --ignored --nocapture`
     /// (with `YAPP_BUSY=1`, every core busy; under `taskpolicy -c background`, the whole
     /// process held to the efficiency cores).
@@ -460,6 +445,7 @@ mod hardware {
             let mut out = vec![0.0; FRAME];
             let mut handed = Vec::with_capacity(4_000);
             let mut outcomes = Vec::with_capacity(4_000);
+            let mut spent = Vec::with_capacity(4_000);
             let start = Instant::now();
             for k in 0..3_000u64 {
                 let due = start + Duration::from_millis(at(k));
@@ -468,8 +454,10 @@ mod hardware {
                     thread::sleep(wait);
                 }
                 let input = &noisy[(k as usize * FRAME) % (noisy.len() - FRAME)..][..FRAME];
-                handed.push(Instant::now());
+                let handing = Instant::now();
+                handed.push(handing);
                 outcomes.push(offloaded.process(input, &mut out));
+                spent.push(handing.elapsed());
             }
             drop(offloaded);
             let times = times.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -493,7 +481,7 @@ mod hardware {
                 .map(|(h, (_, d))| ms(d.saturating_duration_since(*h)))
                 .collect();
             let over = |v: &[f64], limit: Duration| v.iter().filter(|t| **t > ms(limit)).count();
-            let (wait, late) = (handover::BURST_WAIT, handover::LATE_AFTER);
+            let wait = handover::WAIT;
             eprintln!("  handed to started: {}", quantiles(woken));
             eprintln!(
                 "  DFN3's frame: {}; over {wait:?}: {}",
@@ -501,25 +489,16 @@ mod hardware {
                 over(&took, wait)
             );
             eprintln!(
-                "  handed to result: {}; over {wait:?}: {}, over {late:?}: {}",
+                "  handed to result: {}; over {wait:?}: {}",
                 quantiles(back.clone()),
-                over(&back, wait),
-                over(&back, late)
+                over(&back, wait)
             );
-            // In a pair, how long the second's hand-over had to wait for the first's
-            // result: what a burst's wait must cover.
-            let waits: Vec<f64> = (10..handed.len() - 1)
-                .filter(|k| at(*k as u64 + 1) == at(*k as u64))
-                .filter_map(|k| Some(ms(times.get(k)?.1.saturating_duration_since(handed[k + 1]))))
-                .collect();
-            if !waits.is_empty() {
-                eprintln!(
-                    "  the second of a pair waited: {}; over 2 ms: {}, over {wait:?}: {}",
-                    quantiles(waits.clone()),
-                    over(&waits, Duration::from_millis(2)),
-                    over(&waits, wait)
-                );
-            }
+            let spent: Vec<f64> = spent.into_iter().skip(10).map(ms).collect();
+            let busy = spent.iter().sum::<f64>() / ms(start.elapsed()) * 100.0;
+            eprintln!(
+                "  the audio thread in the hand-over: {}; {busy:.1}% of its time",
+                quantiles(spent)
+            );
         }
     }
 }

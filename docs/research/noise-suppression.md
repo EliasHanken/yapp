@@ -507,6 +507,10 @@ first-use are not built.
   - DFN3 not loaded yet (the first 80 ms or so of a call or a switch): RNNoise stands
     in, reported as Strong. A model that fails to load leaves RNNoise.
   - Choosing Strong again gives DFN3 another chance.
+  - Since Fast voice slice 4, the app is told why (`NoiseFallback`: too slow, a low-rate
+    microphone, unavailable) and says so; after "too slow" the processor tries DFN3
+    again by itself after 30 s, doubling to at most 5 minutes each time it falls back
+    again. The log says so at info.
 - Headless calls (bots, tests) put what they send through the same processor.
 - Strong takes a steady sine tone for noise (-62 dB on 440 Hz), so the call tests that
   listen for tones run with Off.
@@ -520,9 +524,9 @@ cost_per_frame -- --ignored --nocapture` and the tests named):
 |---|---|
 | Desktop app, release, stripped | 40,002,528 bytes before, 61,715,920 after: **+21.7 MB** (tract about 13 MB, the model 8 MB, RNNoise 0.6 MB) |
 | DFN3 per 10 ms frame, on its thread | median 0.28 ms, p99 0.59 ms, max 0.84 ms |
-| Strong on the audio thread (hand-over, gain) | median 0.06 ms, p99 0.28 ms |
+| Strong on the audio thread (hand-over, gain) | median 0.06 ms, p99 0.28 ms, while it ran a frame behind; since Fast voice slice 4 it waits for each frame's own result, so about DFN3's own time a frame (spinning for 1 ms, yielding after; at most 4 ms): median 1.45 ms, p99 1.94 at a frame each 10 ms, 15% of the thread's time; median 2.01, p99 3.34 in pairs, 20% (`hand_over_timing`, 2026-12-21, debug profile, under other builds) |
 | RNNoise per frame | median 0.03 ms, p99 0.05 ms |
-| Delay added: Strong | **40 ms** (DFN3's 30 ms and the frame it runs behind) |
+| Delay added: Strong | **40 ms** (DFN3's 30 ms and the frame it runs behind); **30 ms** since Fast voice slice 4, which waits for each frame's own result |
 | Delay added: RNNoise fallback | 10 ms (+1.5 ms resampling at 8/16/32 kHz) |
 | Delay added: Standard | about 7 ms, as before |
 | DFN3 set-up, off the audio path | 76 ms |

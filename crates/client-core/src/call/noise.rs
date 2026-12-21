@@ -2,7 +2,10 @@
 //! sends. A preset, kept per device like the device picks, applied to a call in
 //! progress without reconnecting. The engine decides what that means on its media stack
 //! and says what actually runs ([`super::CallEvent::NoiseSuppression`]): a headset or a
-//! machine that can't run [`NoiseSuppression::Strong`] gets a lighter one instead.
+//! machine that can't run [`NoiseSuppression::Strong`] gets a lighter one instead, and
+//! the app hears why ([`NoiseFallback`]).
+
+use std::time::Duration;
 
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
@@ -20,10 +23,45 @@ pub enum NoiseSuppression {
     Strong,
 }
 
+/// What suppresses noise in your call, and why it's lighter than your choice if it is:
+/// read together ([`ClientHandle::noise_suppression_state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoiseSuppressionState {
+    pub running: NoiseSuppression,
+    /// `None` while your choice runs.
+    pub fallback: Option<NoiseFallback>,
+}
+
+/// Why a call runs a lighter noise suppressor than the one chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoiseFallback {
+    /// This computer couldn't keep up with [`NoiseSuppression::Strong`] (too many of its
+    /// frames came back late). The engine tries it again after a while, by itself.
+    TooSlow,
+    /// The microphone records below 48 kHz, which Strong's model needs: a Bluetooth
+    /// headset in call mode, for one.
+    LowRateMicrophone,
+    /// It can't run here: its model didn't load, the microphone's format can't be
+    /// processed, or it failed.
+    Unavailable,
+}
+
 /// The preference that keeps the choice.
 const PREF: &str = "voice.noise_suppression";
 
 impl NoiseSuppression {
+    /// About how much this preset adds to the delay from your mouth to others' ears, over
+    /// [`NoiseSuppression::Off`]: measured, not estimated (Fast voice slice 4,
+    /// docs/benchmarks/voice.md; the media engine's tests check these against its
+    /// chains). Off itself still has echo cancellation, about 5 ms.
+    pub fn added_delay(self) -> Duration {
+        match self {
+            NoiseSuppression::Off => Duration::ZERO,
+            NoiseSuppression::Standard => Duration::from_millis(6),
+            NoiseSuppression::Strong => Duration::from_millis(30),
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             NoiseSuppression::Off => "off",
@@ -58,13 +96,19 @@ impl ClientHandle {
         let _ = sh.events.send(ClientEvent::NoiseSuppressionChanged);
     }
 
-    /// What suppresses noise in your call now, `None` outside one (or until the engine
-    /// says). It can differ from [`Self::noise_suppression`]: Strong falls back to
-    /// Standard on a headset that captures at a low rate (Bluetooth in call mode) or on
-    /// a machine too slow for it. Changes come with
-    /// [`ClientEvent::NoiseSuppressionChanged`].
+    /// What suppresses noise in your call now, and why it's lighter than you chose if
+    /// it is, so the app can say "Strong couldn't keep up, using Standard". `None`
+    /// outside a call (or until the engine says). Strong falls back to Standard on a
+    /// headset that captures at a low rate (Bluetooth in call mode) or on a machine too
+    /// slow for it. Changes come with [`ClientEvent::NoiseSuppressionChanged`].
+    pub fn noise_suppression_state(&self) -> Option<NoiseSuppressionState> {
+        self.shared.calls.noise_state()
+    }
+
+    /// What suppresses noise in your call now ([`Self::noise_suppression_state`]'s
+    /// `running`).
     pub fn noise_suppression_active(&self) -> Option<NoiseSuppression> {
-        self.shared.calls.noise_active()
+        self.noise_suppression_state().map(|s| s.running)
     }
 }
 
@@ -90,9 +134,10 @@ pub(crate) fn chosen(sh: &Shared) -> NoiseSuppression {
     choice
 }
 
-/// Note what the engine says runs now (`None`: no call), and say so if that's news.
-pub(crate) fn set_active(sh: &Shared, active: Option<NoiseSuppression>) {
-    if sh.calls.set_noise_active(active) {
+/// Note what the engine says runs now (`None`: no call) and why, if it fell back; say so
+/// if that's news.
+pub(crate) fn set_active(sh: &Shared, state: Option<NoiseSuppressionState>) {
+    if sh.calls.set_noise_state(state) {
         let _ = sh.events.send(ClientEvent::NoiseSuppressionChanged);
     }
 }

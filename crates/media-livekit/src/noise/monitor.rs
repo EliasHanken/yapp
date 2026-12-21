@@ -22,8 +22,8 @@
 //! shows what others would hear (issue #150).
 //!
 //! The added delay is: up to a frame (10 ms) gathered before the chain runs, the
-//! chain's own, and the queue. Strong's own is 40 ms: DFN3's 30 ms and a frame on its
-//! thread, which a call adds too. `the_added_delay_stays_low` measures it.
+//! chain's own, and the queue. Strong's own is 30 ms, DFN3's, which a call adds too.
+//! `the_added_delay_stays_low` measures it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
@@ -189,8 +189,8 @@ impl Monitor {
     pub fn tick(&mut self) -> NoiseSuppression {
         self.noise.check();
         while let Ok(event) = self.events.try_recv() {
-            if let CallEvent::NoiseSuppression(now) = event {
-                self.hearing = now;
+            if let CallEvent::NoiseSuppression { running, .. } = event {
+                self.hearing = running;
             }
         }
         self.hearing
@@ -413,8 +413,8 @@ mod tests {
                  {standard:.1} ms, Strong {strong:.1} ms"
             );
             assert!(off <= 25.0 && standard <= 25.0, "{off} / {standard} ms");
-            // Strong's own 40 ms (DFN3's 30 and a frame on its thread) is the call's too.
-            assert!(strong <= 55.0, "{strong} ms");
+            // Strong's own 30 ms (DFN3's) is the call's too.
+            assert!(strong <= 45.0, "{strong} ms");
         }
     }
 

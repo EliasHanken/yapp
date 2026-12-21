@@ -18,18 +18,26 @@
 //! out), white-noise bursts check it by cross-correlation: the lag at which the whole
 //! waveform out best matches the one in. The test asserts the two agree within 1 ms.
 //!
+//! Strong takes noise out, so its own chain has no cross-correlation check. Its
+//! hand-over (DFN3's thread and the audio thread waiting for each frame's result) is
+//! checked apart: with a model that only delays by DFN3's 30 ms, the chain must read
+//! exactly 30 ms both ways, nothing added (Fast voice slice 4 took out the 10 ms the
+//! hand-over used to add).
+//!
 //! On a clock that stands still ([`TestClock::still`]), so DFN3's results are always
 //! waited for: what this measures is the chain's delay, not whether a machine keeps up
 //! (that's `tests.rs`'s hardware checks). `cargo test -p yapp-media-livekit --lib
-//! delay_tests -- --nocapture` prints the table.
+//! delay_tests -- --nocapture` prints the table. The presets' cost that Settings shows
+//! ([`NoiseSuppression::added_delay`]) is checked against it here.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use yapp_client_core::call::NoiseSuppression;
 
 use super::clock::TestClock;
+use super::offload::Offloaded;
 use super::tests::offloaded_dfn3;
-use super::{CaptureNoise, Running, chain};
+use super::{CaptureNoise, Running, Suppressor, chain};
 
 #[path = "../../tests/support/onset.rs"]
 mod onset;
@@ -177,11 +185,55 @@ fn webrtc_part(echo: bool, high_pass: bool, suppressor: bool) -> Chain {
 
 /// Our processor alone, as a headless call runs it.
 fn headless_chain(preset: NoiseSuppression) -> Chain {
-    let ml = chain(preset).ml;
     let clock = TestClock::still();
-    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
-    if ml {
-        control.offer_dfn3(Ok(offloaded_dfn3(clock)));
+    let model = chain(preset).ml.then(|| offloaded_dfn3(clock.clone()));
+    processor_alone(clock, model)
+}
+
+/// Only delays its input, by as much as DFN3 does (its window and look-ahead): DFN3's
+/// timing without its suppression, so noise gets through to be cross-correlated.
+struct DelayLikeDfn3 {
+    line: Vec<f32>,
+    at: usize,
+}
+
+impl DelayLikeDfn3 {
+    const DELAY: usize = 3 * super::FRAME;
+}
+
+impl Suppressor for DelayLikeDfn3 {
+    fn process(&mut self, input: &[f32], output: &mut [f32]) {
+        for (i, o) in input.iter().zip(output.iter_mut()) {
+            *o = self.line[self.at];
+            self.line[self.at] = *i;
+            self.at = (self.at + 1) % Self::DELAY;
+        }
+    }
+
+    fn delay(&self) -> usize {
+        Self::DELAY
+    }
+}
+
+/// Strong's hand-over, headless, with [`DelayLikeDfn3`] in DFN3's place.
+fn handover_chain() -> Chain {
+    let clock = TestClock::still();
+    let model = Offloaded::start(clock.clone(), || {
+        Ok(Box::new(DelayLikeDfn3 {
+            line: vec![0.0; DelayLikeDfn3::DELAY],
+            at: 0,
+        }))
+    })
+    .unwrap();
+    processor_alone(clock, Some(model))
+}
+
+/// Our processor alone, with `model` in DFN3's place for Strong (none: Off).
+fn processor_alone(clock: std::sync::Arc<TestClock>, model: Option<Offloaded>) -> Chain {
+    let ml = model.is_some();
+    let (mut processor, control) = CaptureNoise::with_clock(false, clock);
+    if let Some(model) = model {
+        control.offer_dfn3(Ok(model));
     }
     control.want(ml);
     let mut scaled = vec![0f32; FRAME];
@@ -249,6 +301,12 @@ fn each_presets_delay_by_onset_checked_by_cross_correlation() {
         let make = || webrtc_part(echo, high_pass, suppressor);
         rows.push(measure(name.into(), &make, true));
     }
+    // Strong's hand-over with a model that only delays, as DFN3 does.
+    rows.push(measure(
+        "Strong hand-over, 30 ms model".into(),
+        &handover_chain,
+        true,
+    ));
     let row = |name: &str| rows.iter().find(|r| r.name == name).unwrap();
     // Headless Off and Standard send the audio as it is.
     for name in ["headless Off", "headless Standard"] {
@@ -267,10 +325,24 @@ fn each_presets_delay_by_onset_checked_by_cross_correlation() {
             );
         }
     }
-    // Strong: DFN3's 30 ms (its window and look-ahead, `Dfn3::delay`) and the 10 ms its
-    // hand-over adds (`noise/offload`), give or take where the vowel comes through.
+    // The hand-over adds nothing to the model's own delay, by both readings.
+    let handover = row("Strong hand-over, 30 ms model");
+    assert_eq!(handover.onset.median, 30.0, "onset");
+    assert_eq!(handover.correlated, Some(30.0), "cross-correlation");
+    // Strong: DFN3's 30 ms (its window and look-ahead, `Dfn3::delay`), give or take where
+    // the vowel comes through. Before slice 4 its hand-over added 10 ms: 40.00 headless.
     for name in ["device Strong", "headless Strong"] {
         let strong = row(name).onset.median;
-        assert!((35.0..=50.0).contains(&strong), "{name}: {strong:.2} ms");
+        assert!((25.0..=40.0).contains(&strong), "{name}: {strong:.2} ms");
+    }
+    // What Settings says each preset costs, over Off, is what the device chains measure.
+    let off = row("device Off").onset.median;
+    for preset in [Off, Standard, Strong] {
+        let measured = row(&format!("device {preset:?}")).onset.median - off;
+        let said = preset.added_delay().as_secs_f64() * 1e3;
+        assert!(
+            (measured - said).abs() < 1.0,
+            "{preset:?}: Settings says {said} ms, the chain adds {measured:.2} ms"
+        );
     }
 }

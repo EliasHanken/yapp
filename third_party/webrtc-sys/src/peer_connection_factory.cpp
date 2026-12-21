@@ -16,7 +16,9 @@
 
 #include "livekit/peer_connection_factory.h"
 
+#include <cstdlib>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -101,6 +103,51 @@ class EnableFlexFecFieldTrials final : public webrtc::FieldTrialsView {
   }
 };
 
+// YAPP patch: the audio jitter buffer's tuning (Fast voice slice 4,
+// docs/plans/2026-12-20-fast-voice.md, "Low-latency mode"; numbers in
+// docs/benchmarks/voice.md). The one place YAPP sets a field trial. Off unless
+// YAPP_VOICE_NETEQ_TUNING=1 is set when the process makes its first factory (read
+// once, here; crates/media-livekit/src/neteq.rs asks the factory rather than read it
+// again): built, and off until the rig's netem profiles show it helps. NetEq is the
+// jitter buffer for received audio only: no video, screen share or sending is
+// affected. At libwebrtc a6e4448 the delay manager's config is
+// the only NetEq trial still parsed (its keys are in the library's strings);
+// WebRTC-Audio-NetEqDecisionLogicConfig and -NetEqSmartFlushing are registered
+// names with no parser behind them, so they aren't set.
+//
+// The delay manager sets the buffer's target from a histogram of how late packets
+// arrive: each `resample_interval_ms` it adds the worst delay seen in that interval
+// and fades older ones by `forget_factor`. Defaults: 500 ms and 0.983, which
+// remember about 30 s, so after a spike of jitter the target stays high for most
+// of a minute. 200 ms and 0.98 remember about 10 s: back down about three times
+// sooner. The cost: a short burst of jitter spans 2.5 times as many intervals, so
+// it weighs about 2.5 times as much, and the target may rise more after one.
+// Chosen by reasoning; which way wins is for the rig's jittery and lossy profiles
+// (crates/media-livekit/tests/mouth_to_ear.rs, tuned against untuned on CI).
+constexpr char kYappNetEqDelayManagerConfig[] =
+    "forget_factor:0.98,resample_interval_ms:200";
+
+bool YappNetEqTuning() {
+  static const bool on = [] {
+    const char* value = std::getenv("YAPP_VOICE_NETEQ_TUNING");
+    return value != nullptr && std::string_view(value) == "1";
+  }();
+  return on;
+}
+
+class YappAudioFieldTrials final : public webrtc::FieldTrialsView {
+ public:
+  std::string Lookup(absl::string_view key) const override {
+    return key == "WebRTC-Audio-NetEqDelayManagerConfig"
+               ? kYappNetEqDelayManagerConfig
+               : "";
+  }
+
+  std::unique_ptr<webrtc::FieldTrialsView> CreateCopy() const override {
+    return std::make_unique<YappAudioFieldTrials>();
+  }
+};
+
 // An Environment accepts a single FieldTrialsView, so to enable several
 // independent trial groups we combine their views into one. Lookup delegates
 // to each sub-view and returns the first non-empty result.
@@ -141,6 +188,9 @@ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
   // Always advertise and accept FlexFEC repair streams. How much protection a
   // sender generates is set per track through RtpParameters::fec_protection.
   views.push_back(std::make_unique<EnableFlexFecFieldTrials>());
+  if (YappNetEqTuning()) {  // YAPP patch
+    views.push_back(std::make_unique<YappAudioFieldTrials>());
+  }
   if (zero_playout_delay) {
     views.push_back(std::make_unique<ZeroPlayoutDelayFieldTrials>());
   }
@@ -314,6 +364,13 @@ std::shared_ptr<AudioDeviceController> PeerConnectionFactory::audio_device() con
 std::shared_ptr<CaptureProcessorSlot> PeerConnectionFactory::capture_processor()
     const {
   return capture_processor_;
+}
+
+// YAPP patch: what this factory's environment answers for a field trial, so
+// tests can check the trials set above.
+rust::String PeerConnectionFactory::field_trial(rust::Str key) const {
+  return rust::String(
+      env_.field_trials().Lookup(absl::string_view(key.data(), key.size())));
 }
 
 bool PeerConnectionFactory::zero_playout_delay_enabled() const {

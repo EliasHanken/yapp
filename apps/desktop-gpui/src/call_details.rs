@@ -10,7 +10,7 @@ use gpui::{
     MouseDownEvent, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, div,
     px,
 };
-use yapp_client_core::NoiseSuppression;
+use yapp_client_core::{NoiseFallback, NoiseSuppression};
 
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -62,17 +62,29 @@ fn sentence_case(value: &str) -> String {
     }
 }
 
-/// Noise suppression in words: what you chose, and what runs if the call fell back
-/// (Strong becomes Standard on a Bluetooth headset in call mode or a slow machine).
-pub fn noise_line(chosen: NoiseSuppression, active: Option<NoiseSuppression>) -> String {
+/// Noise suppression in words: what you chose, and what runs if the call fell back and
+/// why (Strong becomes Standard on a Bluetooth headset in call mode or a slow machine).
+pub fn noise_line(
+    chosen: NoiseSuppression,
+    active: Option<NoiseSuppression>,
+    fallback: Option<NoiseFallback>,
+) -> String {
     let name = |n: NoiseSuppression| match n {
         NoiseSuppression::Off => "Off",
         NoiseSuppression::Standard => "Standard",
         NoiseSuppression::Strong => "Strong",
     };
-    match active {
-        Some(now) if now != chosen => format!("{} (you chose {})", name(now), name(chosen)),
-        _ => name(chosen).to_owned(),
+    let Some(now) = active.filter(|now| *now != chosen) else {
+        return name(chosen).to_owned();
+    };
+    let (now, chosen) = (name(now), name(chosen));
+    match fallback {
+        Some(NoiseFallback::TooSlow) => format!("{now} ({chosen} couldn't keep up)"),
+        Some(NoiseFallback::LowRateMicrophone) => {
+            format!("{now} ({chosen} needs a 48 kHz microphone)")
+        }
+        Some(NoiseFallback::Unavailable) => format!("{now} ({chosen} couldn't start)"),
+        None => format!("{now} (you chose {chosen})"),
     }
 }
 
@@ -82,9 +94,12 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let report = self.client.call_report();
+        // What runs and why, read together.
+        let state = self.client.noise_suppression_state();
         let noise = noise_line(
             self.client.noise_suppression(),
-            self.client.noise_suppression_active(),
+            state.map(|s| s.running),
+            state.and_then(|s| s.fallback),
         );
         let copy_label = match self.call_report_copied {
             true => "Copied",
@@ -209,12 +224,28 @@ Deafened: no
     #[test]
     fn noise_suppression_says_when_the_call_fell_back() {
         use NoiseSuppression::*;
-        assert_eq!(noise_line(Strong, None), "Strong");
-        assert_eq!(noise_line(Strong, Some(Strong)), "Strong");
+        assert_eq!(noise_line(Strong, None, None), "Strong");
+        assert_eq!(noise_line(Strong, Some(Strong), None), "Strong");
         assert_eq!(
-            noise_line(Strong, Some(Standard)),
+            noise_line(Strong, Some(Standard), None),
             "Standard (you chose Strong)"
         );
-        assert_eq!(noise_line(Off, Some(Off)), "Off");
+        assert_eq!(
+            noise_line(Strong, Some(Standard), Some(NoiseFallback::TooSlow)),
+            "Standard (Strong couldn't keep up)"
+        );
+        assert_eq!(
+            noise_line(
+                Strong,
+                Some(Standard),
+                Some(NoiseFallback::LowRateMicrophone)
+            ),
+            "Standard (Strong needs a 48 kHz microphone)"
+        );
+        assert_eq!(
+            noise_line(Strong, Some(Standard), Some(NoiseFallback::Unavailable)),
+            "Standard (Strong couldn't start)"
+        );
+        assert_eq!(noise_line(Off, Some(Off), None), "Off");
     }
 }

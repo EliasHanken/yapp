@@ -60,12 +60,13 @@ pub struct Reception {
 pub struct NoiseFrames {
     /// Handed to the model, in 10 ms frames.
     pub frames: u64,
-    /// Not back after the model had a frame's time.
+    /// Not back within the few milliseconds the engine waits for each, with the model
+    /// free for it: counted against the model.
     pub late: u64,
-    /// That came right behind the one before (the system catching up), so the engine
-    /// waited a moment for the model.
+    /// Not back either, but excused: right behind a frame that wasn't (the model still
+    /// busy with that one), or among the first after the model (re)started.
     pub bursts: u64,
-    /// That went out filled in: late, or in a burst whose wait ran out.
+    /// That went out filled in: late or excused.
     pub stood_in: u64,
 }
 
