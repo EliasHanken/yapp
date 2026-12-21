@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::MediaSource;
 
-use super::{BoxFuture, Credential, MediaBackend, Occupant, Pass};
+use super::{BoxFuture, Credential, MediaBackend, Occupant, Pass, Present};
 
 /// How long the server's own token for one call to LiveKit lasts.
 const ADMIN_TTL: Duration = Duration::from_secs(60);
@@ -188,21 +188,33 @@ impl MediaBackend for LiveKit {
         }
     }
 
-    fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Occupant>>> {
+    fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
         Box::pin(async move {
             let listed = self.call("ListRooms", None, &json!({})).await?;
             let mut everyone = Vec::new();
             for room in names(listed.as_ref(), "rooms", "name") {
                 let body = json!({ "room": room });
                 let present = self.call("ListParticipants", Some(&room), &body).await?;
-                everyone.extend(
-                    names(present.as_ref(), "participants", "identity")
+                let participants = present
+                    .as_ref()
+                    .and_then(|p| p["participants"].as_array())
+                    .into_iter()
+                    .flatten();
+                everyone.extend(participants.filter_map(|person| {
+                    let identity = person["identity"].as_str()?.to_owned();
+                    let camera = person["tracks"]
+                        .as_array()
                         .into_iter()
-                        .map(|identity| Occupant {
+                        .flatten()
+                        .any(|track| track["source"].as_str() == Some("CAMERA"));
+                    Some(Present {
+                        who: Occupant {
                             room: room.clone(),
                             identity,
-                        }),
-                );
+                        },
+                        camera,
+                    })
+                }));
             }
             Ok(everyone)
         })

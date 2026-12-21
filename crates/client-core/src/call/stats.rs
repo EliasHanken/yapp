@@ -139,6 +139,8 @@ pub struct MeasuredStats {
     pub share_sent: Option<ShareVideo>,
     /// Others' screen shares you receive (only those you watch), by their name.
     pub shares: Vec<MeasuredShare>,
+    /// Others' cameras subscribed to, drawn or paused, by their name.
+    pub cameras: Vec<MeasuredShare>,
 }
 
 /// One screen share you receive, with its sharer as an engine names them.
@@ -179,6 +181,9 @@ pub struct CallStats {
     pub share_sent: Option<ShareVideo>,
     /// Others' screen shares you receive (only those you watch), by user id order.
     pub shares: Vec<ShareStats>,
+    /// Others' cameras subscribed to, drawn or paused (a paused one receives nothing),
+    /// by user id order.
+    pub cameras: Vec<ShareStats>,
 }
 
 /// One screen share you receive in your call.
@@ -234,17 +239,21 @@ impl CallStats {
             })
             .collect();
         people.sort_by_key(|p| p.user);
-        let mut shares: Vec<ShareStats> = measured
-            .shares
-            .into_iter()
-            .filter_map(|s| {
-                Some(ShareStats {
-                    user: s.identity.parse().ok()?,
-                    video: s.video,
+        let ours = |measured: Vec<MeasuredShare>| {
+            let mut ours: Vec<ShareStats> = measured
+                .into_iter()
+                .filter_map(|s| {
+                    Some(ShareStats {
+                        user: s.identity.parse().ok()?,
+                        video: s.video,
+                    })
                 })
-            })
-            .collect();
-        shares.sort_by_key(|s| s.user);
+                .collect();
+            ours.sort_by_key(|s| s.user);
+            ours
+        };
+        let shares = ours(measured.shares);
+        let cameras = ours(measured.cameras);
         CallStats {
             round_trip: measured.round_trip,
             path: measured.path,
@@ -255,6 +264,7 @@ impl CallStats {
             people,
             share_sent: measured.share_sent,
             shares,
+            cameras,
         }
     }
 }

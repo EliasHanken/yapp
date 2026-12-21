@@ -13,10 +13,15 @@
 //! into it, and watch others' shares on demand. What the server shows others of your
 //! share is kept in step with it ([`announce`]).
 //!
+//! Camera (camera plan slice 3) rides on it too ([`camera`]): your camera, told to the
+//! server before it's published, and others' cameras received without a click, bounded
+//! to what the app draws.
+//!
 //! Each person's delay (fast voice slice 2a) comes from the call's samples and the round
 //! trips the others' apps report through the server ([`delay`]).
 
 mod announce;
+mod camera;
 mod delay;
 mod devices;
 mod driver;
@@ -35,6 +40,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use yapp_domain::UserId;
 use yapp_protocol::http::MediaEngine;
 
+pub use camera::{CameraError, CameraStop, CameraView, MAX_CAMERAS, TileSize, YourCamera};
 pub(crate) use delay::received_pings;
 pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
@@ -79,6 +85,12 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     /// The windows and screens there are to share now, for the app's own picker
     /// ([`SharePicking::List`]); none where the system picks ([`SharePicking::System`]).
     /// Must never capture anything or ask for a permission.
+    /// Whether this engine can send a camera ([`Call::start_camera`]). Must be quick and
+    /// never open a camera or ask the OS for a permission. False by default.
+    fn has_camera(&self) -> bool {
+        false
+    }
+
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -161,6 +173,44 @@ pub trait Call: Send {
         let _ = identity;
     }
 
+    /// Open the camera and publish it into the call. Done once it is captured and
+    /// published; client-core has told the server first. If the camera later stops by
+    /// itself, the engine says so with [`CallEvent::CameraEnded`]. Engines without a
+    /// camera say so here (the default).
+    fn start_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+        Box::pin(async { Err(CallError::Camera("this app can't send a camera".into())) })
+    }
+
+    /// Unpublish the camera and close it. Fine if there's none, and safe while
+    /// [`Call::start_camera`] is still starting one (that one is stopped too).
+    fn stop_camera(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    /// Receive the camera of `identity` at `size` (the media server sends the smallest
+    /// layer that fills it), now or whenever they turn it on during this call, and hand
+    /// its frames to `frames` until [`Call::unwatch_camera`]. Others' cameras aren't
+    /// received unless watched.
+    fn watch_camera(&self, identity: &str, size: TileSize, frames: ShareFrames) {
+        let _ = (identity, size, frames);
+    }
+
+    /// The camera of `identity`, watched, is drawn at `size` now.
+    fn resize_camera(&self, identity: &str, size: TileSize) {
+        let _ = (identity, size);
+    }
+
+    /// Stop receiving the camera of `identity`: paused, so the media server sends none.
+    fn unwatch_camera(&self, identity: &str) {
+        let _ = identity;
+    }
+
+    /// Hand the frames of your own camera, as sent, to `frames`, as
+    /// [`Call::preview`] does for your share; `None`: stop.
+    fn camera_preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+        let _ = preview;
+    }
+
     /// Hand the frames of your own share, as captured, to `frames`, scaled to fit and
     /// no more often than its [`PreviewSize`] says, now and for any share started later
     /// in this call; `None`: stop. Never received back from the media server.
@@ -239,6 +289,9 @@ pub enum CallEvent {
     /// Your share stopped by itself: the window closed, or capture failed. Client-core
     /// stops it ([`Call::stop_sharing`]) and tells the server.
     ShareEnded(CaptureEnd),
+    /// Your camera stopped by itself: unplugged, or capture failed. Client-core turns it
+    /// off ([`Call::stop_camera`]) and tells the server.
+    CameraEnded(CaptureEnd),
 }
 
 /// Someone speaking, as the engine names them: for our rooms the identity is a user id.
@@ -291,6 +344,9 @@ pub enum CallError {
     /// without a choice, or the call ended meanwhile.
     #[error("sharing was called off")]
     ShareCancelled,
+    /// The camera couldn't be sent: opening or publishing failed, or the engine can't.
+    #[error("{0}")]
+    Camera(String),
 }
 
 /// The audio connection for the voice seat this device holds.
@@ -331,19 +387,24 @@ pub(crate) struct Calls {
     /// The app's engine, if it gave one; set once at start.
     engine: OnceLock<Arc<dyn CallEngine>>,
     /// Asks the driver to start or stop sharing; set with the engine.
-    share_commands: OnceLock<mpsc::UnboundedSender<ShareCommand>>,
+    commands: OnceLock<mpsc::UnboundedSender<CallCommand>>,
     /// The newest frame of each share watched.
     pub(crate) frames: Arc<share::FrameSlots>,
+    /// The newest frame of each camera received, yours included while shown.
+    pub(crate) camera_frames: Arc<share::FrameSlots>,
     /// Each person's delay in the call, and what it's worked out from.
     pub(crate) delays: delay::Delays,
 }
 
 /// What the app asks of the driver about sharing.
-pub(crate) enum ShareCommand {
+pub(crate) enum CallCommand {
     Start(ShareTarget, oneshot::Sender<Result<(), ShareError>>),
     Stop(oneshot::Sender<()>),
-    /// The shares you want to watch, or how your own is shown, changed.
+    /// The shares you want to watch, how your own is shown, or how cameras are
+    /// drawn, changed.
     Follow,
+    CameraOn(oneshot::Sender<Result<(), CameraError>>),
+    CameraOff(oneshot::Sender<()>),
 }
 
 #[derive(Debug, Default)]
@@ -370,6 +431,14 @@ struct CallsInner {
     share_shows_us: bool,
     /// You hid your own share from the stage; `None` until read or set.
     hide_yours: Option<bool>,
+    /// Your own camera.
+    camera: YourCamera,
+    /// How the app draws others' cameras.
+    camera_view: CameraView,
+    /// How the app shows your own camera now; `None` while it doesn't.
+    camera_preview: Option<PreviewSize>,
+    /// Whose cameras are received now.
+    cameras: HashSet<UserId>,
 }
 
 impl Calls {
@@ -451,16 +520,16 @@ impl Calls {
     pub(crate) fn set_engine(
         &self,
         engine: Arc<dyn CallEngine>,
-    ) -> mpsc::UnboundedReceiver<ShareCommand> {
+    ) -> mpsc::UnboundedReceiver<CallCommand> {
         let _ = self.engine.set(engine);
         let (tx, rx) = mpsc::unbounded_channel();
-        let _ = self.share_commands.set(tx);
+        let _ = self.commands.set(tx);
         rx
     }
 
     /// Hand `command` to the driver; false without one.
-    fn command(&self, command: ShareCommand) -> bool {
-        self.share_commands
+    fn command(&self, command: CallCommand) -> bool {
+        self.commands
             .get()
             .is_some_and(|commands| commands.send(command).is_ok())
     }
@@ -486,6 +555,30 @@ impl Calls {
     /// Returns whether it changed.
     fn set_preview(&self, preview: Option<PreviewSize>) -> bool {
         std::mem::replace(&mut self.lock().preview, preview) != preview
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_camera(&self, camera: YourCamera) -> bool {
+        let mut inner = self.lock();
+        let changed = inner.camera != camera;
+        inner.camera = camera;
+        changed
+    }
+
+    pub(crate) fn camera_view(&self) -> CameraView {
+        self.lock().camera_view
+    }
+
+    pub(crate) fn camera_preview(&self) -> Option<PreviewSize> {
+        self.lock().camera_preview
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_received_cameras(&self, cameras: HashSet<UserId>) -> bool {
+        let mut inner = self.lock();
+        let changed = inner.cameras != cameras;
+        inner.cameras = cameras;
+        changed
     }
 
     pub(crate) fn share(&self) -> ScreenShare {
@@ -549,11 +642,7 @@ impl ClientHandle {
     /// [`Self::screen_share`] says which ([`crate::ClientEvent::ShareChanged`]).
     pub async fn share_screen(&self, target: ShareTarget) -> Result<(), ShareError> {
         let (reply, answer) = oneshot::channel();
-        if !self
-            .shared
-            .calls
-            .command(ShareCommand::Start(target, reply))
-        {
+        if !self.shared.calls.command(CallCommand::Start(target, reply)) {
             return Err(ShareError::Failed("this app can't share a screen".into()));
         }
         answer.await.unwrap_or(Err(ShareError::Stopped))
@@ -583,7 +672,7 @@ impl ClientHandle {
     /// Stop sharing. Done once capture has stopped; fine if you weren't sharing.
     pub async fn stop_screen_share(&self) {
         let (reply, done) = oneshot::channel();
-        if self.shared.calls.command(ShareCommand::Stop(reply)) {
+        if self.shared.calls.command(CallCommand::Stop(reply)) {
             let _ = done.await;
         }
     }
@@ -603,7 +692,7 @@ impl ClientHandle {
             .calls
             .update_watching(|watching| watching.insert(user))
         {
-            self.shared.calls.command(ShareCommand::Follow);
+            self.shared.calls.command(CallCommand::Follow);
         }
     }
 
@@ -614,7 +703,7 @@ impl ClientHandle {
             .calls
             .update_watching(|watching| watching.remove(&user))
         {
-            self.shared.calls.command(ShareCommand::Follow);
+            self.shared.calls.command(CallCommand::Follow);
         }
     }
 
@@ -628,7 +717,7 @@ impl ClientHandle {
     /// to come in this run; only frames of a share that is on come.
     pub fn show_your_share(&self, size: Option<PreviewSize>) {
         if self.shared.calls.set_preview(size) {
-            self.shared.calls.command(ShareCommand::Follow);
+            self.shared.calls.command(CallCommand::Follow);
         }
     }
 
@@ -663,6 +752,81 @@ impl ClientHandle {
     /// [`crate::ClientEvent::ShareFrame`] says when one is waiting.
     pub fn share_frame(&self, user: UserId) -> Option<ShareFrame> {
         self.shared.calls.frames.take(user)
+    }
+
+    /// Whether this app and this server can carry a camera (the server names
+    /// `camera.v1`, as of the last connection).
+    pub fn camera_available(&self) -> bool {
+        let server = self
+            .shared
+            .server_camera
+            .load(std::sync::atomic::Ordering::Relaxed);
+        server && self.shared.calls.engine().is_some_and(|e| e.has_camera())
+    }
+
+    /// Turn your camera on in your call on this device: the server is told first (it
+    /// may refuse with [`CameraError::Full`]), then the camera opens and is sent.
+    /// Everyone in the call then sees it on ([`crate::ClientEvent::VoiceChanged`]).
+    /// Only ever from the person's own action: nothing turns it on by itself.
+    pub async fn start_camera(&self) -> Result<(), CameraError> {
+        if !self.camera_available() {
+            return Err(CameraError::Unavailable);
+        }
+        let (reply, answer) = oneshot::channel();
+        if !self.shared.calls.command(CallCommand::CameraOn(reply)) {
+            return Err(CameraError::Unavailable);
+        }
+        answer.await.unwrap_or(Err(CameraError::Stopped))
+    }
+
+    /// Turn your camera off: unpublished and closed, then the server is told.
+    pub async fn stop_camera(&self) {
+        let (reply, done) = oneshot::channel();
+        if self.shared.calls.command(CallCommand::CameraOff(reply)) {
+            let _ = done.await;
+        }
+    }
+
+    /// Your own camera on this device ([`crate::ClientEvent::CameraChanged`]).
+    pub fn camera(&self) -> YourCamera {
+        self.shared.calls.lock().camera.clone()
+    }
+
+    /// Say how the app draws others' cameras now: what's received follows it
+    /// ([`CameraView`]). Kept for calls to come in this run; [`CameraView::Hidden`] until
+    /// said.
+    pub fn show_cameras(&self, view: CameraView) {
+        let changed = {
+            let mut inner = self.shared.calls.lock();
+            std::mem::replace(&mut inner.camera_view, view) != view
+        };
+        if changed {
+            self.shared.calls.command(CallCommand::Follow);
+        }
+    }
+
+    /// Whose cameras are received now: the rest of those with their camera on show
+    /// their avatar ([`crate::ClientEvent::CamerasChanged`]).
+    pub fn received_cameras(&self) -> HashSet<UserId> {
+        self.shared.calls.lock().cameras.clone()
+    }
+
+    /// Show your own camera at `size` (`None`: it isn't shown): its frames come as
+    /// sent, as [`Self::camera_frame`] of your own id, never received back.
+    pub fn show_your_camera(&self, size: Option<PreviewSize>) {
+        let changed = {
+            let mut inner = self.shared.calls.lock();
+            std::mem::replace(&mut inner.camera_preview, size) != size
+        };
+        if changed {
+            self.shared.calls.command(CallCommand::Follow);
+        }
+    }
+
+    /// The newest frame of `user`'s camera, if one came since the last you took.
+    /// [`crate::ClientEvent::CameraFrame`] says when one is waiting.
+    pub fn camera_frame(&self, user: UserId) -> Option<ShareFrame> {
+        self.shared.calls.camera_frames.take(user)
     }
 
     /// Whether `user` is speaking in your call now.

@@ -7,13 +7,16 @@
 //! only, listing the sources it may publish. When a seat ends, for whatever reason, the
 //! person is taken out of the room, so a pass outliving the seat doesn't keep them in;
 //! and every room is checked against the seats now and then, which also retries what
-//! failed.
+//! failed. That check also holds cameras to what the seats say: the pass lets anyone
+//! with the right publish one, but only a seat that said its camera is on
+//! (`PUT /v1/voice/camera`, which counts the room's cap) may keep one.
 //!
 //! Adapters: [`livekit`] (ADR-0009). Our own SFU on str0m would be another
 //! (docs/research/own-sfu.md); nothing outside an adapter names a media server.
 
 pub mod livekit;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,8 +51,9 @@ pub trait MediaBackend: Send + Sync + fmt::Debug {
     /// to publish `pass.sources` and nothing else, in that room only.
     fn admit(&self, pass: &Pass) -> Credential;
 
-    /// Everyone connected to any room, as the media server sees it.
-    fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Occupant>>>;
+    /// Everyone connected to any room, as the media server sees it, and whether each
+    /// publishes a camera.
+    fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>>;
 
     /// Disconnect `who` from their room. Someone not there is already out: not an error.
     fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>>;
@@ -110,6 +114,14 @@ impl Occupant {
     }
 }
 
+/// Someone in a room now ([`MediaBackend::occupants`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Present {
+    pub who: Occupant,
+    /// They publish a camera.
+    pub camera: bool,
+}
+
 /// Whether someone with these rights may publish a source.
 type Needs = fn(MediaRights) -> bool;
 
@@ -160,16 +172,44 @@ pub fn grant(
 /// there is taken out (a pass used after its seat ended, a removal that failed or was
 /// lost, a room that's no voice channel). Someone who just rejoined has their seat
 /// already, so they stay.
-pub async fn reconcile(media: &dyn MediaBackend, hub: &Hub) -> anyhow::Result<()> {
-    for who in media.occupants().await? {
-        let seated = who
+///
+/// Cameras follow the seats too: someone publishing one while their seat says it's off
+/// is taken out, so a changed app can't get past the room's cap by never saying it's on.
+/// Only when seen on two checks in a row (`unannounced` carries the first sighting to
+/// the next check): an honest app says it's on before publishing, but the seat forgets
+/// its camera when the app's connection to us drops and comes back, and the app says it
+/// again within moments. Taking someone out, not muting the track: a mute is the
+/// publisher's to undo, while coming back in takes a fresh pass from us.
+pub async fn reconcile(
+    media: &dyn MediaBackend,
+    hub: &Hub,
+    unannounced: &mut HashSet<Occupant>,
+) -> anyhow::Result<()> {
+    let mut unannounced_now = HashSet::new();
+    for Present { who, camera } in media.occupants().await? {
+        let seat = who
             .seat()
-            .is_some_and(|(user, channel)| hub.voice_channel_of(user) == Some(channel));
-        if !seated {
-            media.evict(&who).await?;
+            .filter(|(user, channel)| hub.voice_channel_of(*user) == Some(*channel));
+        match seat {
+            None => media.evict(&who).await?,
+            Some((user, channel)) if camera && !hub.camera_on(user, channel) => {
+                unannounced_now.insert(who);
+            }
+            Some(_) => {}
         }
     }
+    for who in seen_twice(unannounced, unannounced_now) {
+        tracing::warn!(room = %who.room, identity = %who.identity, "a camera was published without being said to be on");
+        media.evict(&who).await?;
+    }
     Ok(())
+}
+
+/// Of those seen `now`, the ones seen `before` too; `before` becomes `now`.
+fn seen_twice(before: &mut HashSet<Occupant>, now: HashSet<Occupant>) -> Vec<Occupant> {
+    let twice = now.intersection(before).cloned().collect();
+    *before = now;
+    twice
 }
 
 /// With a media service, take people out of a room whenever their seat there ends, and
@@ -186,12 +226,13 @@ pub fn spawn_revoker(state: AppState) {
     tokio::spawn(async move {
         let mut check = tokio::time::interval(checker.config.media_reconcile);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut unannounced = HashSet::new();
         loop {
             tokio::select! {
                 _ = checker.shutdown.cancelled() => return,
                 _ = check.tick() => {}
             }
-            if let Err(e) = reconcile(check_media.as_ref(), &checker.hub).await {
+            if let Err(e) = reconcile(check_media.as_ref(), &checker.hub, &mut unannounced).await {
                 tracing::warn!(error = %e, "checking media rooms against seats failed");
             }
         }
@@ -238,6 +279,27 @@ mod tests {
         );
         assert_eq!(sources(rights(false, false, true)), vec![Camera]);
         assert!(sources(rights(false, false, false)).is_empty());
+    }
+
+    #[test]
+    fn a_camera_is_taken_out_only_if_still_unannounced_at_the_next_check() {
+        let (alice, bob) = (
+            Occupant::of(UserId::new(), ChannelId::new()),
+            Occupant::of(UserId::new(), ChannelId::new()),
+        );
+        let mut before = HashSet::new();
+        let now = HashSet::from([alice.clone(), bob.clone()]);
+        assert!(
+            seen_twice(&mut before, now).is_empty(),
+            "once may be a moment's gap"
+        );
+        // Bob's app said it again (its connection to us came back); alice's never does.
+        let now = HashSet::from([alice.clone()]);
+        assert_eq!(seen_twice(&mut before, now), std::slice::from_ref(&alice));
+        assert!(
+            seen_twice(&mut before, HashSet::from([bob])).is_empty(),
+            "a new gap starts afresh"
+        );
     }
 
     #[test]

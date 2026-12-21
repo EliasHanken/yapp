@@ -49,8 +49,15 @@
 //! (`share`). Others' shares are received only while watched; on macOS their frames
 //! reach the UI as the decoder's own `CVPixelBuffer`s ([`pixel_buffer`]); elsewhere as
 //! BGRA, converted from the decoder's I420 before the UI hears of the frame.
+//!
+//! Camera (camera plan slice 3): your camera from a [`capture::CameraSource`] (none on
+//! devices yet: capture comes in slices 4a and 4b; a [`capture::TestCamera`] for
+//! headless calls, or given with [`LiveKitEngine::with_cameras`]), through one stage to
+//! a simulcast `camera` track ([`camera`]). Others' cameras are received only while
+//! watched, at the size they're drawn, as shares are.
 
 mod call;
+mod camera;
 pub mod capture;
 mod devices;
 mod headless;
@@ -74,13 +81,15 @@ pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, meter, monitor};
 #[cfg(target_os = "macos")]
 pub use share::{PixelBuffer, pixel_buffer};
 
-use crate::capture::{ScreenSource, TestPattern};
+use crate::capture::{CameraSource, ScreenSource, TestCamera, TestPattern};
 
 /// Connects calls to a LiveKit server.
 pub struct LiveKitEngine {
     audio: Audio,
     /// What shares capture.
     screens: Arc<dyn ScreenSource>,
+    /// What the camera opens, if this engine has one.
+    cameras: Option<Arc<dyn CameraSource>>,
 }
 
 /// Where a call's audio comes from and goes to.
@@ -98,16 +107,25 @@ impl LiveKitEngine {
         LiveKitEngine {
             audio: Audio::Devices,
             screens: capture::platform(),
+            cameras: None,
         }
     }
 
     /// Calls without devices: `audio` says what is sent and gets what is heard. Shares
-    /// send a [`TestPattern`].
+    /// send a [`TestPattern`], and the camera a [`TestCamera`].
     pub fn headless(audio: Headless) -> Self {
         LiveKitEngine {
             audio: Audio::Headless(audio),
             screens: Arc::new(TestPattern::default()),
+            cameras: Some(Arc::new(TestCamera::default())),
         }
+    }
+
+    /// The camera opens from `cameras` (a [`TestCamera`] in dev builds, to walk the app
+    /// without hardware).
+    pub fn with_cameras(mut self, cameras: Arc<dyn CameraSource>) -> Self {
+        self.cameras = Some(cameras);
+        self
     }
 
     /// Shares capture with `screens` instead.
@@ -126,6 +144,7 @@ impl fmt::Debug for LiveKitEngine {
         f.debug_struct("LiveKitEngine")
             .field("audio", &audio)
             .field("screens", &self.screens)
+            .field("cameras", &self.cameras)
             .finish()
     }
 }
@@ -151,6 +170,10 @@ impl CallEngine for LiveKitEngine {
         self.screens.support()
     }
 
+    fn has_camera(&self) -> bool {
+        self.cameras.is_some()
+    }
+
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
         let screens = self.screens.clone();
         Box::pin(async move {
@@ -169,10 +192,16 @@ impl CallEngine for LiveKitEngine {
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
-        let (audio, screens) = (self.audio.clone(), self.screens.clone());
+        let (audio, screens, cameras) = (
+            self.audio.clone(),
+            self.screens.clone(),
+            self.cameras.clone(),
+        );
         Box::pin(async move {
-            let (call, (input, output)) =
-                call::LiveKitCall::connect(audio, screens, pass, controls, devices, events).await?;
+            let (call, (input, output)) = call::LiveKitCall::connect(
+                audio, screens, cameras, pass, controls, devices, events,
+            )
+            .await?;
             Ok(Connected {
                 call: Box::new(call),
                 input,

@@ -23,7 +23,7 @@ pub(super) struct Moved {
 
 /// Video totals from the last sample.
 #[derive(Debug, Clone, Default)]
-pub(super) struct VideoTotals {
+pub(crate) struct VideoTotals {
     sent: Option<Moved>,
     /// Each share received, by SSRC.
     received: HashMap<u32, Moved>,

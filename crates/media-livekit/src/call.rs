@@ -1,7 +1,7 @@
 //! One call: a LiveKit room with our microphone track published, and a screen share
-//! when asked ([`crate::share`]). The room subscribes to nothing by itself: audio is
-//! subscribed as it's published, others' shares once watched (received only while
-//! watched, see `crate::share::watch`).
+//! ([`crate::share`]) and a camera ([`crate::camera`]) when asked. The room subscribes
+//! to nothing by itself: audio is subscribed as it's published, others' shares and
+//! cameras once watched (received only while watched, see `crate::share::watch`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,16 +15,18 @@ use livekit::webrtc::audio_source::AudioSourceOptions;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::native::capture_processing::CapturePostProcessor;
 use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
+use livekit::webrtc::stats::RtcStats;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, NoiseFrames,
-    PreviewSize, ShareFrames, ShareStarted, ShareTarget,
+    PreviewSize, ShareFrames, ShareStarted, ShareTarget, TileSize,
 };
 
 use crate::Audio;
-use crate::capture::ScreenSource;
+use crate::camera::CameraSender;
+use crate::capture::{CameraSource, ScreenSource};
 use crate::devices::{self, IfGone, devices_error};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
@@ -70,8 +72,10 @@ pub(crate) struct LiveKitCall {
     totals: Arc<Mutex<Totals>>,
     /// Your screen share.
     sharer: Sharer,
-    /// Others' shares you watch.
+    /// Others' shares and cameras you watch.
     watchers: Arc<Watchers>,
+    /// Your camera, if this engine has one.
+    camera: Option<CameraSender>,
 }
 
 /// Whether each device asked for at connect is the one in use.
@@ -89,6 +93,7 @@ impl LiveKitCall {
     pub(crate) async fn connect(
         audio: Audio,
         screens: Arc<dyn ScreenSource>,
+        cameras: Option<Arc<dyn CameraSource>>,
         pass: MediaPass,
         controls: CallControls,
         selection: DeviceSelection,
@@ -221,6 +226,7 @@ impl LiveKitCall {
             None => (None, (Ok(()), Ok(()))),
         };
         let call = LiveKitCall {
+            camera: cameras.map(|cameras| CameraSender::new(cameras, events_for_share.clone())),
             sharer: Sharer::new(screens, events_for_share),
             watchers,
             room,
@@ -243,6 +249,9 @@ impl LiveKitCall {
 
     fn stop_tasks(&self) {
         self.sharer.drop_share();
+        if let Some(camera) = &self.camera {
+            camera.drop_camera();
+        }
         self.watchers.clear();
         self.follower.abort();
         self.meter.abort();
@@ -337,17 +346,21 @@ impl Call for LiveKitCall {
                 });
         Box::pin(async move {
             let owners = owners(&room, &watchers);
+            let camera_owners = camera_owners(&room);
             let session = room
                 .get_stats()
                 .await
                 .map_err(|e| CallError::Stats(e.to_string()))?;
-            let lists = [
-                session.publisher_stats.as_slice(),
-                session.subscriber_stats.as_slice(),
-            ];
+            // Your camera's video isn't your share's: left out, as others' are (`owners`).
+            let sent = without_camera(&room, session.publisher_stats);
+            let lists = [sent.as_slice(), session.subscriber_stats.as_slice()];
             let mut totals = totals.lock().unwrap_or_else(|p| p.into_inner());
-            let (mut measured, now) = stats::measure(&lists, &owners, &totals, Instant::now());
+            let at = Instant::now();
+            let (cameras, camera_totals) = stats::cameras(&lists, &camera_owners, &totals, at);
+            let (mut measured, mut now) = stats::measure(&lists, &owners, &totals, at);
+            now.set_cameras(camera_totals);
             *totals = now;
+            measured.cameras = cameras;
             measured.noise_frames = noise_frames;
             Ok(measured)
         })
@@ -366,7 +379,7 @@ impl Call for LiveKitCall {
 
     fn watch(&self, identity: &str, frames: ShareFrames) {
         self.watchers
-            .watch(&self.room, identity, TrackSource::Screenshare, frames);
+            .watch(&self.room, identity, TrackSource::Screenshare, None, frames);
     }
 
     fn unwatch(&self, identity: &str) {
@@ -376,6 +389,43 @@ impl Call for LiveKitCall {
 
     fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
         self.sharer.preview.set(preview);
+    }
+
+    fn start_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+        let Some(camera) = &self.camera else {
+            return Box::pin(async { Err(CallError::Camera("this app has no camera".into())) });
+        };
+        Box::pin(camera.start(self.room.clone()))
+    }
+
+    fn stop_camera(&self) -> BoxFuture<'static, ()> {
+        match &self.camera {
+            Some(camera) => Box::pin(camera.stop(self.room.clone())),
+            None => Box::pin(async {}),
+        }
+    }
+
+    fn watch_camera(&self, identity: &str, size: TileSize, frames: ShareFrames) {
+        let size = Some(TrackDimension(size.width, size.height));
+        self.watchers
+            .watch(&self.room, identity, TrackSource::Camera, size, frames);
+    }
+
+    fn resize_camera(&self, identity: &str, size: TileSize) {
+        let size = TrackDimension(size.width, size.height);
+        self.watchers
+            .resize(&self.room, identity, TrackSource::Camera, size);
+    }
+
+    fn unwatch_camera(&self, identity: &str) {
+        self.watchers
+            .unwatch(&self.room, identity, TrackSource::Camera);
+    }
+
+    fn camera_preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+        if let Some(camera) = &self.camera {
+            camera.preview.set(preview);
+        }
     }
 
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
@@ -403,13 +453,16 @@ impl Drop for LiveKitCall {
 
 /// Who sends each remote track, audio or video, by the track's id (what libwebrtc's
 /// stats call its `trackIdentifier`). Shares only while watched: an unwatched one stays
-/// subscribed, paused (`crate::share::watch`), and isn't one you receive.
+/// subscribed, paused (`crate::share::watch`), and isn't one you receive. Cameras not
+/// at all: the stats measure shares, and don't tell a camera from one yet.
 fn owners(room: &Room, watchers: &Watchers) -> HashMap<String, String> {
     let mut owners = HashMap::new();
     for person in room.remote_participants().values() {
         for publication in person.track_publications().values() {
-            if publication.source() == TrackSource::Screenshare
-                && !watchers.watches(person.identity().as_str(), TrackSource::Screenshare)
+            let source = publication.source();
+            if source == TrackSource::Camera
+                || source == TrackSource::Screenshare
+                    && !watchers.watches(person.identity().as_str(), source)
             {
                 continue;
             }
@@ -422,6 +475,40 @@ fn owners(room: &Room, watchers: &Watchers) -> HashMap<String, String> {
         }
     }
     owners
+}
+
+/// Who sends each camera this call is subscribed to, by the track's id: watched or
+/// paused, so a paused one measures as the nothing it costs.
+fn camera_owners(room: &Room) -> HashMap<String, String> {
+    let mut owners = HashMap::new();
+    for person in room.remote_participants().values() {
+        for publication in person.track_publications().values() {
+            if let (TrackSource::Camera, Some(RemoteTrack::Video(track))) =
+                (publication.source(), publication.track())
+            {
+                owners.insert(track.rtc_track().id(), person.identity().to_string());
+            }
+        }
+    }
+    owners
+}
+
+/// `stats` less your camera's source, so what it sends isn't measured as your share.
+fn without_camera(room: &Room, stats: Vec<RtcStats>) -> Vec<RtcStats> {
+    let cameras: Vec<String> = room
+        .local_participant()
+        .track_publications()
+        .values()
+        .filter(|p| p.source() == TrackSource::Camera)
+        .filter_map(|p| p.track().map(|t| t.rtc_track().id()))
+        .collect();
+    stats
+        .into_iter()
+        .filter(|s| match s {
+            RtcStats::MediaSource(source) => !cameras.contains(&source.source.track_identifier),
+            _ => true,
+        })
+        .collect()
 }
 
 /// The others speaking now. Not the event's own list: LiveKit sends only the speakers
@@ -509,12 +596,14 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
     }
 }
 
-/// A call's room, before its microphone track goes in: others' screen shares only when
-/// watched (see `crate::share::watch`), and the jitter buffer's fast accelerate while
-/// its tuning is switched on ([`crate::neteq`]; off by default).
+/// A call's room, before its microphone track goes in: others' screen shares and
+/// cameras only when watched (see `crate::share::watch`); dynacast, so a camera layer
+/// nobody receives isn't encoded; and the jitter buffer's fast accelerate while its
+/// tuning is switched on ([`crate::neteq`]; off by default).
 fn room_options() -> RoomOptions {
     let mut options = RoomOptions::default();
     options.auto_subscribe = false;
+    options.dynacast = true;
     options.rtc_config.audio_jitter_buffer_fast_accelerate = crate::neteq::tuning();
     options
 }
@@ -648,6 +737,11 @@ mod tests {
     #[test]
     fn a_call_watches_shares_by_choice() {
         assert!(!room_options().auto_subscribe);
+    }
+
+    #[test]
+    fn a_layer_nobody_receives_isnt_encoded() {
+        assert!(room_options().dynacast);
     }
 
     const TUNING_TEST: &str = "call::tests::the_jitter_buffer_tuning_is_off_unless_switched_on";

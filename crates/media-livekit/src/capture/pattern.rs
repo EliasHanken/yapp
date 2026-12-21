@@ -135,7 +135,9 @@ impl OpenSource for TestPattern {
             .name("yapp-test-pattern".into())
             .spawn(move || {
                 let _painting = painting;
-                paint(&out, &size, every, &until);
+                let size =
+                    || fit_within(*size.lock().unwrap_or_else(|p| p.into_inner()), out.size());
+                paint(size, every, &until, |frame| out.frame(frame));
             })
             .map_err(|e| CaptureError::Failed(format!("couldn't start the pattern: {e}")))?;
         Ok(Capture::new(StopOnDrop(stop)))
@@ -143,10 +145,10 @@ impl OpenSource for TestPattern {
 }
 
 /// Counts a painting thread for as long as it lives (also if it panics).
-struct Painting(Arc<AtomicUsize>);
+pub(super) struct Painting(Arc<AtomicUsize>);
 
 impl Painting {
-    fn new(count: Arc<AtomicUsize>) -> Self {
+    pub(super) fn new(count: Arc<AtomicUsize>) -> Self {
         count.fetch_add(1, Ordering::SeqCst);
         Painting(count)
     }
@@ -158,7 +160,7 @@ impl Drop for Painting {
     }
 }
 
-struct StopOnDrop(Arc<AtomicBool>);
+pub(super) struct StopOnDrop(pub(super) Arc<AtomicBool>);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
@@ -166,16 +168,20 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Paint frames of `size` (as it is at each frame) into `out` every `every` until
+/// Paint frames of `size` (as it is at each frame) into `send` every `every` until
 /// `stop`.
-fn paint(out: &FrameOut, size: &Mutex<FrameSize>, every: Duration, stop: &AtomicBool) {
+pub(super) fn paint(
+    size: impl Fn() -> FrameSize,
+    every: Duration,
+    stop: &AtomicBool,
+    send: impl Fn(I420Buffer),
+) {
     let mut next = Instant::now();
     for n in 0u64.. {
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let now = *size.lock().unwrap_or_else(|p| p.into_inner());
-        let FrameSize { width, height } = fit_within(now, out.size());
+        let FrameSize { width, height } = size();
         let mut buffer = I420Buffer::new(width, height);
         let (stride_y, _, _) = buffer.strides();
         let (y, u, v) = buffer.data_mut();
@@ -191,7 +197,7 @@ fn paint(out: &FrameOut, size: &Mutex<FrameSize>, every: Duration, stop: &Atomic
         u.fill(128);
         v.fill(128);
         stamp::paint(y, stride_y as usize, width, height, stamp::now());
-        out.frame(buffer);
+        send(buffer);
         next += every;
         match next.checked_duration_since(Instant::now()) {
             Some(wait) => std::thread::sleep(wait),

@@ -12,10 +12,15 @@
 //! Each frame sent is also offered to the app, which draws your own share from it
 //! ([`preview`]).
 //!
+//! Cameras come from a [`CameraSource`] ([`camera`]), with [`TestCamera`] generating
+//! frames for tests; their frames go through the camera's stage, never straight to a
+//! track.
+//!
 //! Capturing never asks the OS for permission. A source that would need a permission
 //! not given fails with [`CaptureError::NotPermitted`]; asking is the app's job, with
 //! the person there (slice 3).
 
+pub mod camera;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod desktop;
 #[cfg(target_os = "macos")]
@@ -33,6 +38,7 @@ use livekit::webrtc::prelude::{VideoBuffer, VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use yapp_client_core::call::{CaptureEnd, ShareSource, ShareSupport, ShareTarget};
 
+pub use camera::{CameraIn, CameraInfo, CameraPermission, CameraSource, TestCamera};
 pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
 
