@@ -2,7 +2,8 @@
 //! rings, how long it rings, declining, what blocks and lost access do to it, and the
 //! record a call leaves in its conversation. A call is its conversation's voice room:
 //! seats, passes and removal are voice's ([`crate::voice`]); who is in a call and whom
-//! it rings live in the hub ([`crate::hub`]).
+//! it rings live in the hub ([`crate::hub`]). Whether a one-to-one call may leave the
+//! relay for a direct connection is [`crate::direct_calls`]'s to say.
 
 use std::time::Duration;
 

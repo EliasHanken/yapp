@@ -17,6 +17,7 @@ pub mod apps;
 pub mod bot;
 pub mod bot_gateway;
 pub mod crash;
+pub mod direct_calls;
 pub mod dm_requests;
 pub mod events;
 pub mod forum;

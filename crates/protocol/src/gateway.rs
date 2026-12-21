@@ -261,6 +261,26 @@ pub enum ServerFrame {
         channel_id: ChannelId,
         user_id: UserId,
     },
+    /// The one-to-one call you're in may go direct (`calls.direct.v1`, see
+    /// [`crate::direct_calls`]): the other person just took their seat, and the server's
+    /// rule holds between you. Sent only to the device holding your seat there; whoever
+    /// joins second is told in their join's answer instead. Sent again when the other
+    /// seat is taken again (they rejoined, or moved to another device): the direct
+    /// connection you had with them is over, and a new one may start.
+    #[serde(rename = "call.direct")]
+    CallDirect {
+        channel_id: ChannelId,
+        direct: crate::direct_calls::DirectOffer,
+    },
+    /// The other person in your one-to-one call sent your device a signal
+    /// (`calls.direct.v1`): relayed as they sent it, to the device holding your seat
+    /// only. Untrusted text of at most [`crate::direct_calls::MAX_SIGNAL_BYTES`] bytes.
+    #[serde(rename = "call.signal")]
+    CallSignal {
+        channel_id: ChannelId,
+        from: UserId,
+        signal: String,
+    },
     /// A reply in a thread only (ADR-0015, `threads.v1`): new, or sent again. It has no
     /// channel seq and never comes as `message.created`.
     #[serde(rename = "thread.reply")]
@@ -417,6 +437,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "call.ringing",
     "call.ring_ended",
     "call.declined",
+    "call.direct",
+    "call.signal",
     "thread.reply",
     "thread.reply_updated",
     "thread.updated",

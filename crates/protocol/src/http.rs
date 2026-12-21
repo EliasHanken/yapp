@@ -1380,6 +1380,9 @@ pub enum RateLimitKind {
     /// Reporting your round trip in a call (`voice.ping.v1`) more often than about
     /// every 5 s.
     VoicePings,
+    /// Signalling for a direct call (`calls.direct.v1`), rejoining it included: more
+    /// than a call's offer, answer and a few retries need.
+    CallSignals,
     /// Using apps' commands and buttons (M3).
     Interactions,
     /// Voting in polls, and taking votes back (#161).
@@ -1463,6 +1466,11 @@ pub struct JoinVoiceResponse {
     /// no media service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<MediaGrantDto>,
+    /// Whether this call may go direct (`calls.direct.v1`, see [`crate::direct_calls`]):
+    /// said only in a one-to-one call, once both of you are in it. Missing means it
+    /// stays on the relay, and never says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct_calls::DirectOffer>,
 }
 
 /// A short-lived pass into one voice channel's media room, for the person and device

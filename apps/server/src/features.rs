@@ -8,8 +8,8 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, MODERATION, ONBOARDING, PROFILE_EXTRAS,
-    THREADS, TWO_FACTOR, VOICE_PING, WELCOME, header_names,
+    ACCOUNT, CALLS_DIRECT, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, MODERATION, ONBOARDING,
+    PROFILE_EXTRAS, THREADS, TWO_FACTOR, VOICE_PING, WELCOME, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42,6 +42,9 @@ pub struct ClientFeatures {
     pub voice_pings: bool,
     /// `friends.v1`: it shows friends and friend requests.
     pub friends: bool,
+    /// `calls.direct.v1`: it can take a one-to-one call off the relay, so it may be
+    /// offered that and may send the other device signals.
+    pub direct_calls: bool,
 }
 
 impl ClientFeatures {
@@ -65,6 +68,7 @@ impl ClientFeatures {
             dm_requests: named(DM_REQUESTS),
             voice_pings: named(VOICE_PING),
             friends: named(FRIENDS),
+            direct_calls: named(CALLS_DIRECT),
         }
     }
 }

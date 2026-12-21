@@ -142,6 +142,13 @@ pub const APPS_DEV: &str = "apps.dev.v1";
 /// /v1/account/friend-settings`, and the `friends.changed` frame. A server without it has
 /// none of these; an app without it is answered as on an unknown route.
 pub const FRIENDS: &str = "friends.v1";
+/// Direct one-to-one calls (fast voice slice 6, docs/plans/2026-12-20-fast-voice.md, see
+/// [`crate::direct_calls`]): `GET`/`PUT /v1/account/direct-settings`, `direct` in the
+/// answer to joining a call, `POST /v1/calls/{conversation}/signal`, and the `call.direct`
+/// and `call.signal` frames, which reach only the device holding the other seat in that
+/// call. A server without it has none of these; an app without it is answered as on an
+/// unknown route, is never offered a direct call, and is never sent a signal.
+pub const CALLS_DIRECT: &str = "calls.direct.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -173,7 +180,24 @@ pub const FEATURES: &[&str] = &[
     VOICE_PING,
     APPS_DEV,
     FRIENDS,
+    CALLS_DIRECT,
 ];
+
+/// Features of [`FEATURES`] that only the server has so far: the app can't do its part
+/// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
+/// a call off the relay (fast voice slice 7b); named before that, a server would offer
+/// direct calls, and relay the other side's addresses, to an app that never answers.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+
+/// What an app built from this tree tells a server it speaks, in `hello` and in
+/// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.
+pub fn app_features() -> Vec<&'static str> {
+    FEATURES
+        .iter()
+        .copied()
+        .filter(|f| !SERVER_ONLY_FEATURES.contains(f))
+        .collect()
+}
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP
 /// has no `hello`): `Yapp-Features: threads.v1`. A request without it gets what an app

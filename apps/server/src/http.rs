@@ -1972,12 +1972,14 @@ pub async fn forum_page(
 pub async fn join_voice(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(channel): Path<String>,
     body: Result<Json<JoinVoiceRequest>, JsonRejection>,
 ) -> Result<Json<JoinVoiceResponse>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let Json(req) = body.map_err(json_error)?;
-    let joined = voice::join(&state, session.user.id, session.session_id, channel, req).await?;
+    let (user, device) = (session.user.id, session.session_id);
+    let joined = voice::join(&state, user, device, channel, req, features).await?;
     Ok(Json(joined))
 }
 

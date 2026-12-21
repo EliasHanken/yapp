@@ -14,7 +14,9 @@ use yapp_protocol::share::StartShareRequest;
 use crate::app::AppState;
 use crate::authz;
 use crate::calls;
+use crate::direct_calls;
 use crate::error::AppError;
+use crate::features::ClientFeatures;
 use crate::hub::{JoinRefused, PingReported};
 
 /// How long a seat is held after its device's last connection drops.
@@ -27,15 +29,19 @@ pub const PING_BATCH: Duration = Duration::from_secs(2);
 pub const PING_STALE: Duration = Duration::from_secs(15);
 
 /// Join `channel`'s voice room from `session`, leaving any other. In a conversation
-/// that starts or answers its call.
+/// that starts or answers its call, and an app that speaks direct calls (`features`)
+/// is told if the call may go direct ([`direct_calls::offer`]).
 pub async fn join(
     state: &AppState,
     user: UserId,
     session: SessionId,
     channel: ChannelId,
     req: JoinVoiceRequest,
+    features: ClientFeatures,
 ) -> Result<JoinVoiceResponse, AppError> {
-    let states = match room_if_readable(state, user, channel).await? {
+    let room = room_if_readable(state, user, channel).await?;
+    let conversation = matches!(room, Some(Room::Conversation));
+    let states = match room {
         None => {
             let mut conn = state.pool.acquire().await?;
             return Err(authz::refusal(&mut conn, user, channel).await);
@@ -64,7 +70,17 @@ pub async fn join(
         .media
         .as_ref()
         .map(|m| crate::media::grant(m.as_ref(), user, channel, rights, now));
-    Ok(JoinVoiceResponse { states, media })
+    // Last, with the seat standing: an offer is only ever made between two seats.
+    let direct = if conversation && features.direct_calls {
+        direct_calls::offer(state, user, session, channel).await
+    } else {
+        None
+    };
+    Ok(JoinVoiceResponse {
+        states,
+        media,
+        direct,
+    })
 }
 
 /// The error for a join the hub refused.

@@ -222,6 +222,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_dm_requests: false,
             wants_voice_pings: false,
             wants_friends: false,
+            wants_direct_calls: false,
         });
         rx
     };
