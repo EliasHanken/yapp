@@ -37,9 +37,9 @@ pub use friends::{
 };
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId,
-    HeldMessageId, IdParseError, InstallationId, InteractionId, InviteId, MessageId, PollOptionId,
-    ProfileImageId, RecoveryBatchId, ReportId, ScheduledMessageId, SessionId, StickerId, UserId,
-    WebhookId, WordFilterEntryId, WorkspaceId,
+    FriendRequestId, HeldMessageId, IdParseError, InstallationId, InteractionId, InviteId,
+    MessageId, PollOptionId, ProfileImageId, RecoveryBatchId, ReportId, ScheduledMessageId,
+    SessionId, StickerId, UserId, WebhookId, WordFilterEntryId, WorkspaceId,
 };
 pub use known::Known;
 pub use mention::{

@@ -130,6 +130,11 @@ id_type!(
     ReportId
 );
 id_type!(
+    /// A friend request: what its sender and recipient both name it by, since the sender
+    /// may not know the recipient's id (Friends).
+    FriendRequestId
+);
+id_type!(
     /// One entry of a workspace's word filter (beta slice 5b).
     WordFilterEntryId
 );

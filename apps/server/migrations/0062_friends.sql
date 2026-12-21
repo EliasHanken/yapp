@@ -14,9 +14,12 @@ CREATE INDEX friendships_hi ON friendships (user_hi);
 -- A request from one person to another. `state` is what the recipient sees: `pending`
 -- (listed), `declined` (they said no), `hidden` (never delivered: a block, a cool-down,
 -- or a full list). To the sender all three look the same, "sent", until `sent_at` is 30
--- days old. A cancelled request is deleted, unless it was declined: then it's kept,
--- `withdrawn`, until the cool-down (90 days from `declined_at`) ends.
+-- days old. A cancelled request is kept, `withdrawn`, until it would have expired (a
+-- declined one until its cool-down, 90 days from `declined_at`, ends), so asking again
+-- neither notifies twice in a week nor skips a cool-down.
 CREATE TABLE friend_requests (
+    -- What its sender cancels it by: they may not know the recipient's id.
+    id          uuid NOT NULL UNIQUE,
     from_id     uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     to_id       uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     state       text NOT NULL DEFAULT 'pending'
@@ -27,6 +30,9 @@ CREATE TABLE friend_requests (
     -- Drives the cool-down; kept past withdrawal and past a resend.
     declined_at timestamptz,
     withdrawn   boolean NOT NULL DEFAULT false,
+    -- The name the sender asked for: their list shows it, not the recipient's current
+    -- username, so renaming isn't followed by whoever asked.
+    asked_as    text NOT NULL,
     PRIMARY KEY (from_id, to_id),
     CHECK (from_id <> to_id),
     CHECK (state <> 'declined' OR declined_at IS NOT NULL)
@@ -36,6 +42,8 @@ CREATE INDEX friend_requests_incoming ON friend_requests (to_id, sent_at DESC)
     WHERE state = 'pending' AND NOT withdrawn;
 -- The sweep: rows past their 30 days (declined ones past their 90).
 CREATE INDEX friend_requests_sent ON friend_requests (sent_at);
+-- Every request to someone, whatever its state: the export and account deletion.
+CREATE INDEX friend_requests_to ON friend_requests (to_id);
 
 -- Who may send this person a friend request: anyone who knows their username (the
 -- default), people they share a workspace with, or nobody.

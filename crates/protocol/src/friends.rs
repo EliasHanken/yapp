@@ -18,7 +18,8 @@
 //! - `POST /v1/friends/requests/{user_id}/accept` and `/decline`: `404` for anything that
 //!   isn't a request waiting on you. Whoever asked is never told of a decline.
 //!   `409 friends_full` when either of you has 1,000 friends.
-//! - `DELETE /v1/friends/requests/{user_id}`: cancel your own request.
+//! - `DELETE /v1/friends/requests/{id}`: cancel your own request, by the request's own `id`
+//!   ([`OutgoingFriendRequestDto::id`]): you may not know the recipient's.
 //! - `DELETE /v1/friends/{user_id}`: end a friendship, either side.
 //! - `GET`/`PUT /v1/account/friend-settings` ([`FriendSettingsDto`]): who can send you
 //!   requests. Requests already waiting stay.
@@ -30,7 +31,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{FriendRequestsFrom, UserId};
+use yapp_domain::{FriendRequestId, FriendRequestsFrom, UserId};
 
 use crate::http::UserDto;
 
@@ -85,11 +86,15 @@ pub struct IncomingFriendRequestDto {
 /// A request you sent: only that it was sent, never whether they saw it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutgoingFriendRequestDto {
-    pub user_id: UserId,
-    /// Their username: the name you asked.
+    /// What to cancel it by.
+    pub id: FriendRequestId,
+    /// The name you asked for, as you typed it; if they rename, it stays.
     pub username: String,
-    /// Their profile, only when you could see it anyway: a request doesn't show you a
-    /// stranger's picture or display name.
+    /// Who they are, only when you could see them anyway (you share a workspace or a
+    /// conversation): a request doesn't show you a stranger's id, picture or display
+    /// name, or follow them to a new name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<UserId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<UserDto>,
     #[serde(with = "time::serde::rfc3339")]

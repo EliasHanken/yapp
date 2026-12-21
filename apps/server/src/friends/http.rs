@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use yapp_domain::UserId;
+use yapp_domain::{FriendRequestId, UserId};
 use yapp_protocol::friends::{
     FriendSettingsDto, FriendsResponse, SendFriendRequest, SendFriendRequestResponse,
     UpdateFriendSettingsRequest,
@@ -92,16 +92,16 @@ pub async fn decline(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `DELETE /v1/friends/requests/{user_id}`: cancel your own request.
+/// `DELETE /v1/friends/requests/{request_id}`: cancel your own request.
 pub async fn cancel(
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
-    Path(to): Path<String>,
+    Path(request): Path<String>,
 ) -> Result<StatusCode, AppError> {
     require(features)?;
-    let to = parse_id::<UserId>(&to)?;
-    super::cancel(&state.pool, session.user.id, to)
+    let request = parse_id::<FriendRequestId>(&request)?;
+    super::cancel(&state.pool, session.user.id, request)
         .await?
         .announce(&state);
     Ok(StatusCode::NO_CONTENT)

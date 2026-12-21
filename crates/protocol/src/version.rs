@@ -137,8 +137,8 @@ pub const VOICE_PING: &str = "voice.ping.v1";
 pub const APPS_DEV: &str = "apps.dev.v1";
 /// Friends (docs/plans/2026-12-20-friends.md): friend requests by exact username and the
 /// friends list ([`crate::friends`]): `GET /v1/friends`, `POST /v1/friends/requests`,
-/// `POST /v1/friends/requests/{id}/accept` and `/decline`, `DELETE
-/// /v1/friends/requests/{id}`, `DELETE /v1/friends/{id}`, `GET`/`PUT
+/// `POST /v1/friends/requests/{user_id}/accept` and `/decline`, `DELETE
+/// /v1/friends/requests/{request_id}`, `DELETE /v1/friends/{id}`, `GET`/`PUT
 /// /v1/account/friend-settings`, and the `friends.changed` frame. A server without it has
 /// none of these; an app without it is answered as on an unknown route.
 pub const FRIENDS: &str = "friends.v1";

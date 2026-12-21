@@ -26,8 +26,8 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    FRIEND_REQUEST_COOL_DOWN_DAYS, FRIEND_REQUEST_NOTIFY_DAYS, FriendRequestsFrom, MAX_FRIENDS,
-    MAX_INCOMING_FRIEND_REQUESTS, MAX_OUTGOING_FRIEND_REQUESTS, UserId,
+    FRIEND_REQUEST_COOL_DOWN_DAYS, FRIEND_REQUEST_NOTIFY_DAYS, FriendRequestId, FriendRequestsFrom,
+    MAX_FRIENDS, MAX_INCOMING_FRIEND_REQUESTS, MAX_OUTGOING_FRIEND_REQUESTS, UserId,
 };
 use yapp_protocol::friends::{
     FriendDto, FriendRequestOutcome, FriendsResponse, IncomingFriendRequestDto,
@@ -205,31 +205,24 @@ async fn befriend(tx: &mut PgConnection, a: UserId, b: UserId) -> Result<(), App
     Ok(())
 }
 
-/// The account a request names, if it can take one: a person, not deleted.
-struct Found {
-    id: UserId,
-    takes: bool,
-    from: String,
-}
-
+/// The account a request names, if any. Whether it takes requests is read again under
+/// the pair's lock ([`takes_from`]): an account can be emptied or close its setting
+/// meanwhile.
 async fn find(
     tx: &mut PgConnection,
     me: UserId,
     target: Target<'_>,
-) -> Result<Option<Found>, AppError> {
-    let row: Option<(Uuid, bool, String)> = match target {
+) -> Result<Option<UserId>, AppError> {
+    let row: Option<Uuid> = match target {
         Target::Username(name) => {
             if name.len() > MAX_NAME_BYTES {
                 return Ok(None);
             }
             // The unique index on lower(username): an exact match, never a pattern.
-            sqlx::query_as(
-                "SELECT id, kind = 'person' AND deleted_at IS NULL, friend_requests_from \
-                 FROM users WHERE lower(username) = lower($1)",
-            )
-            .bind(name)
-            .fetch_optional(&mut *tx)
-            .await?
+            sqlx::query_scalar("SELECT id FROM users WHERE lower(username) = lower($1)")
+                .bind(name)
+                .fetch_optional(&mut *tx)
+                .await?
         }
         Target::User(id) => {
             // By id, only someone you could know exists: an id mustn't tell whether it's
@@ -237,20 +230,40 @@ async fn find(
             if id != me && !crate::profiles::can_see(tx, me, id).await? {
                 return Err(AppError::NotFound);
             }
-            sqlx::query_as(
-                "SELECT id, kind = 'person' AND deleted_at IS NULL, friend_requests_from \
-                 FROM users WHERE id = $1",
-            )
-            .bind(id.as_uuid())
-            .fetch_optional(&mut *tx)
-            .await?
+            sqlx::query_scalar("SELECT id FROM users WHERE id = $1")
+                .bind(id.as_uuid())
+                .fetch_optional(&mut *tx)
+                .await?
         }
     };
-    Ok(row.map(|(id, takes, from)| Found {
-        id: UserId::from_uuid(id),
-        takes,
-        from,
-    }))
+    Ok(row.map(UserId::from_uuid))
+}
+
+/// Would `them` take a request from `me` now, and under what name: a person, not
+/// deleted, whose setting lets `me` ask. Read under the pair's lock, so it's what the
+/// request is stored against.
+async fn takes_from(
+    tx: &mut PgConnection,
+    me: UserId,
+    them: UserId,
+) -> Result<Option<String>, AppError> {
+    let row: Option<(bool, String, String)> = sqlx::query_as(
+        "SELECT kind = 'person' AND deleted_at IS NULL, friend_requests_from, username \
+         FROM users WHERE id = $1",
+    )
+    .bind(them.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((person, from, username)) = row else {
+        return Ok(None);
+    };
+    let takes = person
+        && match stored(&from)? {
+            FriendRequestsFrom::Everyone => true,
+            FriendRequestsFrom::Workspaces => share_a_workspace(tx, me, them).await?,
+            FriendRequestsFrom::Nobody | FriendRequestsFrom::Unknown => false,
+        };
+    Ok(takes.then_some(username))
 }
 
 /// Does `a`'s block of `b` exist?
@@ -292,23 +305,23 @@ async fn existing(
 /// `me` asks `target` to be friends. If they had asked `me`, this accepts theirs.
 /// Counted against the `friend_requests` limit by the caller, before this looks anyone
 /// up.
+///
+/// The order is what keeps names private: everything that tells an account exists (your
+/// caps, a request of yours already waiting) comes after the checks that answer like a
+/// name nobody has (no such account, a bot, a deleted one, a setting that refuses you).
 pub async fn send(
     pool: &PgPool,
     me: UserId,
     target: Target<'_>,
 ) -> Result<(FriendRequestOutcome, Changed), AppError> {
     let mut tx = pool.begin().await?;
-    let Some(found) = find(&mut tx, me, target).await? else {
+    let Some(them) = find(&mut tx, me, target).await? else {
         return Err(AppError::FriendRequestRefused);
     };
-    let them = found.id;
     if them == me {
         return Err(AppError::InvalidRequest(
             "you can't send yourself a friend request".into(),
         ));
-    }
-    if !found.takes {
-        return Err(AppError::FriendRequestRefused);
     }
     lock(&mut tx, me, them).await?;
     // Your own block is yours to know: unblock first.
@@ -328,24 +341,35 @@ pub async fn send(
     }
     let mut changed = Changed::default();
 
-    // They asked you (and still think so): saying yes back is consent both ways.
-    if existing(&mut tx, them, me).await?.is_some_and(|r| r.live) {
+    // They asked you (and still think so): saying yes back is consent both ways, whatever
+    // became of theirs on your side. Unless a block stands between you: then this is
+    // only a request, held back like any other.
+    if existing(&mut tx, them, me).await?.is_some_and(|r| r.live)
+        && !crate::blocks::any_between(&mut tx, me, &[them.as_uuid()]).await?
+    {
         ensure_room(&mut tx, me, them).await?;
         befriend(&mut tx, me, them).await?;
         tx.commit().await?;
         changed.tell([me, them]);
         return Ok((FriendRequestOutcome::Friends, changed));
     }
-    if friends_of(&mut tx, me).await? >= MAX_FRIENDS {
-        return Err(AppError::FriendsFull(
-            "you have 1,000 friends, as many as anyone may: remove some first",
-        ));
-    }
+
+    // Their setting, then (below) a block: someone blocked gets the answer anyone else
+    // the setting refuses gets, so a block can't be told from a closed setting, and
+    // neither from a name nobody has.
+    let Some(current_name) = takes_from(&mut tx, me, them).await? else {
+        return Err(AppError::FriendRequestRefused);
+    };
     let mine = existing(&mut tx, me, them).await?;
     // Asking again while it waits changes nothing, for anyone.
     if mine.as_ref().is_some_and(|r| r.live) {
         tx.commit().await?;
         return Ok((FriendRequestOutcome::Sent, changed));
+    }
+    if friends_of(&mut tx, me).await? >= MAX_FRIENDS {
+        return Err(AppError::FriendsFull(
+            "you have 1,000 friends, as many as anyone may: remove some first",
+        ));
     }
     let out: i64 = sqlx::query_scalar(concat!(
         "SELECT count(*) FROM friend_requests r WHERE r.from_id = $1 AND ",
@@ -358,16 +382,6 @@ pub async fn send(
         return Err(AppError::TooManyRequestsOut);
     }
 
-    // Their setting first, then a block: someone blocked gets the answer anyone else the
-    // setting refuses gets, so a block can't be told from a closed setting.
-    let takes_from_me = match stored(&found.from)? {
-        FriendRequestsFrom::Everyone => true,
-        FriendRequestsFrom::Workspaces => share_a_workspace(&mut tx, me, them).await?,
-        FriendRequestsFrom::Nobody | FriendRequestsFrom::Unknown => false,
-    };
-    if !takes_from_me {
-        return Err(AppError::FriendRequestRefused);
-    }
     let waiting: i64 = sqlx::query_scalar(concat!(
         "SELECT count(*) FROM friend_requests r WHERE r.to_id = $1 AND r.state = 'pending' AND ",
         live_request!("r")
@@ -379,13 +393,19 @@ pub async fn send(
         || mine.as_ref().is_some_and(|r| r.cooling)
         || waiting >= i64::from(MAX_INCOMING_FRIEND_REQUESTS);
     let state = if hidden { "hidden" } else { "pending" };
+    // Your list shows the name you asked for, not theirs as it changes: asked by id, it's
+    // the one they had (you could see them anyway).
+    let asked_as = match target {
+        Target::Username(name) => name.to_owned(),
+        Target::User(_) => current_name,
+    };
     // A cancelled or expired request of yours comes back as this one, keeping when its
     // recipient was last told and when they declined.
     let notify: bool = sqlx::query_scalar(
-        "INSERT INTO friend_requests AS r (from_id, to_id, state, notified_at) \
-         VALUES ($1, $2, $3, CASE WHEN $3 = 'pending' THEN now() END) \
+        "INSERT INTO friend_requests AS r (id, from_id, to_id, state, notified_at, asked_as) \
+         VALUES ($6, $1, $2, $3, CASE WHEN $3 = 'pending' THEN now() END, $5) \
          ON CONFLICT (from_id, to_id) DO UPDATE SET state = $3, sent_at = now(), \
-             withdrawn = false, \
+             withdrawn = false, asked_as = $5, \
              notified_at = CASE WHEN $3 = 'pending' AND (r.notified_at IS NULL \
                  OR r.notified_at <= now() - make_interval(days => $4)) \
                  THEN now() ELSE r.notified_at END \
@@ -395,6 +415,8 @@ pub async fn send(
     .bind(them.as_uuid())
     .bind(state)
     .bind(FRIEND_REQUEST_NOTIFY_DAYS)
+    .bind(asked_as)
+    .bind(FriendRequestId::new().as_uuid())
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -416,12 +438,13 @@ async fn share_a_workspace(tx: &mut PgConnection, a: UserId, b: UserId) -> Resul
     .await?)
 }
 
-/// `me` accepts `from`'s request. Anything that isn't a request waiting on `me` is
-/// `NotFound`.
-pub async fn accept(pool: &PgPool, me: UserId, from: UserId) -> Result<Changed, AppError> {
-    let mut tx = pool.begin().await?;
-    lock(&mut tx, me, from).await?;
-    let waiting: bool = sqlx::query_scalar(concat!(
+/// Is `from`'s request waiting on `me`? Asked before the pair's lock, so answering a
+/// request that isn't there can't hold anyone's row (and again under it, to act on).
+async fn waiting_on(tx: &mut PgConnection, me: UserId, from: UserId) -> Result<bool, AppError> {
+    if from == me {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT 1 FROM friend_requests r WHERE r.from_id = $1 AND r.to_id = $2 \
          AND r.state = 'pending' AND ",
         live_request!("r"),
@@ -430,9 +453,22 @@ pub async fn accept(pool: &PgPool, me: UserId, from: UserId) -> Result<Changed, 
     .bind(from.as_uuid())
     .bind(me.as_uuid())
     .fetch_one(&mut *tx)
-    .await?;
-    // A block hides a request as it lands; the check is for one racing it.
-    if !waiting || crate::blocks::any_between(&mut tx, me, &[from.as_uuid()]).await? {
+    .await?)
+}
+
+/// `me` accepts `from`'s request. Anything that isn't a request waiting on `me` is
+/// `NotFound`.
+pub async fn accept(pool: &PgPool, me: UserId, from: UserId) -> Result<Changed, AppError> {
+    let mut tx = pool.begin().await?;
+    if !waiting_on(&mut tx, me, from).await? {
+        return Err(AppError::NotFound);
+    }
+    lock(&mut tx, me, from).await?;
+    // A cancel, a decline or a block may have come first; a block hides a request as it
+    // lands, and the check is for one racing it.
+    if !waiting_on(&mut tx, me, from).await?
+        || crate::blocks::any_between(&mut tx, me, &[from.as_uuid()]).await?
+    {
         return Err(AppError::NotFound);
     }
     ensure_room(&mut tx, me, from).await?;
@@ -447,8 +483,9 @@ pub async fn accept(pool: &PgPool, me: UserId, from: UserId) -> Result<Changed, 
 /// held back for 90 days, and they're never told. `NotFound` for anything that isn't a
 /// request waiting on `me`.
 pub async fn decline(pool: &PgPool, me: UserId, from: UserId) -> Result<Changed, AppError> {
-    let mut conn = pool.acquire().await?;
-    decline_in(&mut conn, me, from).await?;
+    let mut tx = pool.begin().await?;
+    decline_in(&mut tx, me, from).await?;
+    tx.commit().await?;
     let mut changed = Changed::default();
     changed.tell([me]);
     Ok(changed)
@@ -460,6 +497,10 @@ pub(crate) async fn decline_in(
     me: UserId,
     from: UserId,
 ) -> Result<OffsetDateTime, AppError> {
+    if !waiting_on(tx, me, from).await? {
+        return Err(AppError::NotFound);
+    }
+    lock(tx, me, from).await?;
     sqlx::query_scalar(concat!(
         "UPDATE friend_requests r SET state = 'declined', declined_at = now() \
          WHERE r.from_id = $1 AND r.to_id = $2 AND r.state = 'pending' AND ",
@@ -473,21 +514,38 @@ pub(crate) async fn decline_in(
     .ok_or(AppError::NotFound)
 }
 
-/// `me` cancels their request to `to`. It's kept, withdrawn, until it would have
+/// `me` cancels their request `request`. It's kept, withdrawn, until it would have
 /// expired, so asking again neither notifies them again within the week nor skips a
 /// cool-down. `NotFound` for anything that isn't a live request of `me`'s.
-pub async fn cancel(pool: &PgPool, me: UserId, to: UserId) -> Result<Changed, AppError> {
+pub async fn cancel(
+    pool: &PgPool,
+    me: UserId,
+    request: FriendRequestId,
+) -> Result<Changed, AppError> {
+    let mut tx = pool.begin().await?;
+    let to: Uuid = sqlx::query_scalar(concat!(
+        "SELECT r.to_id FROM friend_requests r WHERE r.id = $1 AND r.from_id = $2 AND ",
+        live_request!("r")
+    ))
+    .bind(request.as_uuid())
+    .bind(me.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let to = UserId::from_uuid(to);
+    lock(&mut tx, me, to).await?;
     let was: Option<String> = sqlx::query_scalar(concat!(
         "UPDATE friend_requests r SET withdrawn = true \
-         WHERE r.from_id = $1 AND r.to_id = $2 AND ",
+         WHERE r.id = $1 AND r.from_id = $2 AND ",
         live_request!("r"),
         " RETURNING r.state"
     ))
+    .bind(request.as_uuid())
     .bind(me.as_uuid())
-    .bind(to.as_uuid())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let was = was.ok_or(AppError::NotFound)?;
+    tx.commit().await?;
     let mut changed = Changed::default();
     changed.tell([me]);
     // Only a request they could see leaves their list.
@@ -580,6 +638,15 @@ struct Listed {
     seen: bool,
 }
 
+/// A request `me` sent: its id, the name they asked for, and whom it went to.
+#[derive(sqlx::FromRow)]
+struct Sent {
+    request: Uuid,
+    asked_as: String,
+    #[sqlx(flatten)]
+    to: Listed,
+}
+
 impl Listed {
     fn user(self) -> yapp_protocol::http::UserDto {
         user_dto(
@@ -616,9 +683,9 @@ pub async fn list(pool: &PgPool, me: UserId) -> Result<FriendsResponse, AppError
     .bind(me.as_uuid())
     .fetch_all(pool)
     .await?;
-    let outgoing: Vec<Listed> = sqlx::query_as(concat!(
+    let outgoing: Vec<Sent> = sqlx::query_as(concat!(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' AS bot, \
-             r.sent_at AS at, ",
+             r.sent_at AS at, r.id AS request, r.asked_as, ",
         crate::profiles::visible!("$1", "u.id"),
         " AS seen FROM friend_requests r JOIN users u ON u.id = r.to_id \
          WHERE r.from_id = $1 AND ",
@@ -646,10 +713,11 @@ pub async fn list(pool: &PgPool, me: UserId) -> Result<FriendsResponse, AppError
         outgoing: outgoing
             .into_iter()
             .map(|r| OutgoingFriendRequestDto {
-                user_id: UserId::from_uuid(r.id),
-                username: r.username.clone(),
-                sent_at: r.at,
-                user: r.seen.then(|| r.user()),
+                id: FriendRequestId::from_uuid(r.request),
+                username: r.asked_as,
+                sent_at: r.to.at,
+                user_id: r.to.seen.then(|| UserId::from_uuid(r.to.id)),
+                user: r.to.seen.then(|| r.to.user()),
             })
             .collect(),
     })

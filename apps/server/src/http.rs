@@ -684,7 +684,10 @@ pub async fn block_user(
     if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
         crate::dm_requests::requests_changed(&state, &[session.user.id]);
     }
-    // So does a friendship, and every friend request between the two (Friends).
+    // So does a friendship, and every friend request between the two (Friends). Not in
+    // the block's transaction, but after it and under the pair's lock: an accept that
+    // checked for a block before this one landed is undone here. It's idempotent, so if
+    // it fails, blocking again finishes it.
     crate::friends::blocked(&state.pool, session.user.id, target)
         .await?
         .announce(&state);

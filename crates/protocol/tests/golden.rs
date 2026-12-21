@@ -3127,7 +3127,7 @@ fn write_scopes_dont_parse() {
 
 #[test]
 fn friends_types_are_frozen() {
-    use yapp_domain::FriendRequestsFrom;
+    use yapp_domain::{FriendRequestId, FriendRequestsFrom};
     use yapp_protocol::friends::{
         FriendDto, FriendRequestOutcome, FriendSettingsDto, FriendsResponse,
         IncomingFriendRequestDto, OutgoingFriendRequestDto, SendFriendRequest,
@@ -3174,14 +3174,16 @@ fn friends_types_are_frozen() {
             }],
             outgoing: vec![
                 OutgoingFriendRequestDto {
-                    user_id: UserId::from_uuid(uid(7)),
-                    username: "mira".into(),
+                    id: FriendRequestId::from_uuid(uid(8)),
+                    username: "Mira".into(),
+                    user_id: None,
                     user: None,
                     sent_at: datetime!(2026-12-21 10:00:00 UTC),
                 },
                 OutgoingFriendRequestDto {
-                    user_id: bob.id,
+                    id: FriendRequestId::from_uuid(uid(9)),
                     username: "bob".into(),
+                    user_id: Some(bob.id),
                     user: Some(bob.clone()),
                     sent_at: datetime!(2026-12-21 09:00:00 UTC),
                 },
