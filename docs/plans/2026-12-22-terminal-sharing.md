@@ -1,0 +1,512 @@
+# Terminal sharing, 2026-12-22
+
+Share a terminal in a call as live text instead of video: sharp at any size, a few
+kilobytes a second, and viewers can copy from it. A viewer can **suggest** a command that
+only the sharer's own Enter runs. Later, **live typing** lets one named person type in it.
+Feature `terminal.v1`, then `terminal.typing.v1`. Builds on calls and shares
+(docs/plans/2026-12-15-m2b.md); live typing shares its guard rails with "Share, together"
+stage 3 (docs/roadmap.md).
+
+This is a design only: nothing was built or run for it. Claims about our code were read on
+main at bdc21dc9. *(unverified)* marks what nobody has checked; *(estimate)* marks numbers
+that aren't measured.
+
+## Intent
+
+Helping someone in a terminal today means a video share, blurry text, and spelling out
+commands: "no, two dashes". The helper should be able to read the error, copy it, and put
+the right command in front of their friend, who stays the one who runs it.
+
+## Decided by the founder (2026-12-22)
+
+- The first version is watch, copy and **suggest**. The command appears at the sharer's
+  prompt, and only the sharer's own Enter runs it.
+- **Live typing** comes next: off by default, for one named person at a time, with a banner
+  that can't be missed and one key to stop it.
+
+## Goals
+
+- Share the terminal people already use (Terminal, iTerm, Windows Terminal, a Linux one),
+  with their shell, colours, SSH, tmux, vim and htop working as before.
+- Viewers read it sharply at their own size, scroll back, select and copy.
+- Someone who joins late sees the current screen at once.
+- A suggestion **can't run by itself**, whatever program is at the prompt.
+- The server decides who may share and who receives.
+- The sharer can see who's watching, pause, hide lines and stop, each in one action.
+
+## Non-goals
+
+- A terminal emulator inside YAPP (fork 1). Viewers get a read-only screen.
+- Recording, replay, or a terminal outside a call.
+- Images in the terminal (sixel, kitty, iTerm). Viewers see an empty space.
+- Several shared terminals per person. One; tmux covers the rest.
+- Commands with several lines as suggestions. They go in the chat as a code block.
+
+## Anti-goals (never)
+
+- **Sharing from a link**, or a public address that shows a terminal.
+- **Granting live typing from a link, from a request, or to someone the sharer hasn't
+  talked to.** There is no "ask to type" button for a scammer to press.
+- **Calling a command safe.** No green tick and no "looks fine": it would be wrong some day.
+- **Promising that secrets are hidden.** We say what we look for and that it misses things.
+- **Logging what's on the screen**, on our server or in crash reports.
+
+## What exists today
+
+| What | Where | What it means here |
+|---|---|---|
+| Who may send what in a room | `apps/server/src/authz.rs` `MediaRights`, `media_rights`; `apps/server/src/media/mod.rs` `SOURCES` | Rights decide what a pass may **publish**. Who receives a share isn't decided per person: `canSubscribe` is true for everyone in the room |
+| Data in a call | `apps/server/src/media/livekit.rs` `admit`: `"canPublishData": false`, held by `apps/server/tests/media_livekit.rs` and promised in T22 | No app can send data in a call today. No code of ours uses LiveKit's data channel |
+| What someone shares | `Seat.sharing` in `apps/server/src/hub/voice.rs`, `ShareDto` in `crates/protocol/src/share.rs`; `voice::start_share` | One share per seat, told by the app, ends with the seat. An unknown `ShareKind` reads as `Other`, so an old app would offer to watch a video that never comes |
+| A message from one seat to another | `POST /v1/calls/{id}/signal` and `call.signal` (`apps/server/src/direct_calls/`, `hub/direct.rs`) | The pattern for suggestions: checked by the server at each send, delivered only to the device holding the other seat |
+| "They already talk" | `direct_calls::eligible`: friends, or both have written in their one-to-one conversation, and no block | The test for live typing, for a pair instead of a call |
+| Client to server | `ClientFrame` has only `Hello` (`crates/protocol/src/gateway.rs`) | Actions go over HTTP. A gateway frame is at most 64 KB; a connection's queue holds 256 (`app.rs` `GATEWAY_QUEUE`) |
+| Direct connections | Server half only (#353). `crates/media-livekit` has no direct peer connection yet | Not available to carry this now |
+| Local channel to the running app | `crates/single-instance`: a 0600 socket or a named pipe, same user checked at both ends | The way a terminal command reaches the app. Today it hands over links once; the channel modules are private |
+| Packaging | `packaging/` ships only the app; `packaging/size-budget.env` says 64 MB and fails a release over it | `yapp-cli` isn't on people's computers. Its release build here is **12.7 MB** (19 December, arm64) |
+| Unicode checks | `unicode-security` is a dependency of the server only | Not needed on the client (see Suggest) |
+
+One gap found while reading: a time-out changes `media_rights`, but that is read on joining,
+reconnecting and starting a share. `voice::recheck` looks only at `can_read`. So a share
+already running seems to survive a time-out *(read, not run)*. Slice 1 makes a time-out end
+a terminal share; doing the same for screens belongs in its own fix.
+
+## How others do it
+
+- **tmate** (a tmux fork) gives out read-only and read-write connection strings, so whoever
+  has the string is in ([Fedora Magazine](https://fedoramagazine.org/enable-remote-collaboration-with-tmate-io-on-fedora)
+  warns about the second kind). We don't use strings: being in the call is the way in.
+- **sshx** shares through a browser link, end to end encrypted
+  ([README](https://github.com/ekzhang/sshx)).
+- **VS Code Live Share**: only the host starts a shared terminal, chooses read-only or
+  read/write, and with the second "everyone can type"
+  ([docs](https://learn.microsoft.com/en-us/visualstudio/liveshare/use/share-server-visual-studio-code)).
+- **Warp**: viewers can copy, and can request edit access, which the sharer approves and
+  revokes ([docs](https://docs.warp.dev/agent-platform/local-agents/session-sharing/)). We
+  leave out the request button on purpose.
+- **Zed** has no shared terminal; its docs suggest sharing your screen
+  ([docs](https://zed.dev/docs/collaboration/private-calls)).
+- **Mosh** sends the state of the screen, not the bytes, and skips states in between, so
+  big output never builds a backlog ([mosh.org](https://mosh.org/)). We copy this idea.
+
+None of those pages describes a "suggest, and the owner runs it" mode.
+
+## Shape
+
+```
+ sharer's own terminal window
+   │ keys ▲ output, byte for byte
+   ▼      │
+ yapp-term ── pty ── their shell, ssh, tmux, vim
+   │  reads the output into a grid; hides, pauses, limits; no network, no token
+   │  local socket, same user only
+   ▼
+ YAPP (sharer) ── screen updates ──▶ LiveKit data ──▶ YAPP (viewers): draws cells
+   ▲                                                     │
+   └────────── suggestion ◀── our server ◀───────────────┘
+```
+
+- **`yapp-term`** is a new small program shipped with the app. It starts the person's shell
+  in a pty, passes everything both ways untouched, and keeps a second copy of the screen as
+  a grid. It has no network code and holds no token.
+- **The app** carries updates into the call and shows the controls.
+- **Viewers never get terminal bytes.** They get rows of text with colours, so there is no
+  escape sequence for them to misread.
+
+## Using it
+
+1. In a call: **Share › Terminal**. The dialog shows one line to copy. After slice 9,
+   **Open a shared terminal** does it for you.
+2. In your terminal: `yapp-term`. It keeps the folder and environment you're in. To share
+   something already open in tmux: `yapp-term -- tmux attach -t work`.
+3. YAPP asks: "Share this terminal with the 3 people in Game night?", with **Share** and
+   Cancel. Nothing is sent before that yes.
+4. `exit`, closing the window, **Stop sharing**, or leaving the call ends the share. After
+   Stop sharing the shell stays open, now private; `yapp-term share` starts again.
+
+A shell that's already running can't be adopted; its pty belongs to the terminal app.
+Starting inside it, or tmux, is the honest answer, and the dialog says so.
+
+## The helper
+
+- **Pass-through comes first.** The thread moving bytes does nothing else and never waits
+  for the grid, the socket or YAPP. If YAPP quits or our reading of the screen fails, the
+  share ends and the shell carries on. The grid runs under `catch_unwind`.
+- **SSH, tmux, vim, htop, colours**: their output goes through unchanged, and the grid
+  follows the alternate screen, 256 colours and truecolour. SSH needs nothing on the server.
+- **Queries**: programs ask the terminal things (cursor position, colours) and it answers by
+  typing. Only the sharer's real terminal answers; our grid's answers are thrown away.
+- **Resize**: the helper follows its window (SIGWINCH, or the console's size) and sizes the
+  pty the same. Viewers get a full screen at the new size, once it has been still for 100 ms.
+- **Windows**: ConPTY, which needs Windows 10 1809 or later *(from memory)*. ConPTY redraws
+  output itself, so pass-through isn't byte for byte there. Input modes, mouse and speed
+  must be tried on a real Windows machine *(unverified)*, so Windows has its own slice.
+- **Nested shares** are refused (an environment variable marks a shared shell).
+- **Leaving**: the terminal's settings are put back on exit and on a panic. A `kill -9`
+  can't be handled; `reset` fixes the window.
+
+## What is sent
+
+State, not bytes (fork 2). Messages are JSON on the topic `yapp.terminal`, as the rest of
+the protocol is; a binary form only if slice 3's measurements ask for one.
+
+```json
+{"t":"screen","epoch":3,"n":0,"cols":120,"rows":32,"cursor":[14,31],"part":[1,3],
+ "lines":[{"row":0,"runs":[["$ cargo test",{"fg":2}]],"wrap":false}]}
+{"t":"rows","epoch":3,"n":41,"cursor":[0,31],"scrolled":[ … ],"skipped":0,"lines":[ … ]}
+{"t":"paused"}   {"t":"cut","lines":12}   {"t":"ended"}
+```
+
+- **`screen`** is everything; **`rows`** is what changed since `n - 1`, with the lines that
+  scrolled off the top. `epoch` changes with a resize, a pause and a hide.
+- **Pace**: at most 20 updates a second, and only when something changed. Under load we
+  send the newest state, not each step, so `yes` or a huge `cat` costs the same as any busy
+  screen. More than 200 scrolled lines at once becomes "1,240 lines skipped".
+- **Joining late**: a `screen` plus the last 200 lines from this share. Lines from before a
+  pause or a hide are never included.
+- **Scrollback**: the helper keeps 2,000 lines; a viewer keeps 5,000 from when they began
+  watching. The sharer's own scrollback from before the share is never read.
+- **Sizes**: the sharer's size rules. A viewer's text shrinks to fit down to 9 px, then the
+  view scrolls sideways; **Actual size** is one click. Viewers never resize the sharer.
+- **Loss**: LiveKit's reliable packets hold 15 KiB, aren't buffered for someone who is
+  disconnected, and are retried only so often
+  ([docs](https://docs.livekit.io/transport/data/packets/)); its server also drops data for
+  a slow reader (`pkg/rtc/transportmanager.go`). So a viewer who sees a gap in `n` asks for
+  a fresh `screen`, at most once every 2 s, and shows "Catching up…" meanwhile.
+- **Bandwidth** *(estimate)*: typing under 2 KB/s, a test run 5–20 KB/s, a hard cap of
+  64 KB/s per share. A 1080p30 share of our test pattern measured about 105 KB/s
+  (0.84 Mbit/s, docs/benchmarks/share.md) and may use up to 6 Mbit/s when much moves.
+
+## Who may share, and who receives
+
+- **The right**: `MediaRights` gains `share_terminal`, its own hook so the permission work
+  can restrict it alone. It starts equal to `share_screen`: not while timed out.
+- **Starting**: `PUT /v1/voice/terminal` from the device holding your seat, checked like
+  `voice::start_share`. The seat gets `terminal: Option<TerminalShareDto { id, since }>`
+  beside `sharing`, not a new `ShareKind`, so you can share both and an old app shows
+  neither a broken tile nor a wrong word. `DELETE` ends it; it ends with the seat.
+- **Permission to send data only while sharing.** `canPublishData` stays false in every
+  pass. On start the server lifts it for that person with LiveKit's `UpdateParticipant`,
+  sending the full permission set, and takes it back on stop. LiveKit's server checks the
+  permission at each packet (`pkg/rtc/participant.go`, `onReceivedDataMessage`). `SOURCES`
+  maps track sources, which data isn't, so `MediaBackend` gains one method,
+  `allow_data(who, bool)`. If slice 0 finds this unreliable, the fallback is
+  `canPublishData` in the pass for people with the right, a wider grant.
+- **Receiving is decided per person.** `PUT /v1/voice/terminal/{user}/watch` puts you on the
+  sharer's list if you hold a seat in the same room, your app names `terminal.v1`, and no
+  block stands between you. The sharer's device gets the list (`terminal.watchers`) at each
+  change and addresses packets to those identities only. LiveKit filters on them in its
+  server (`pkg/rtc/room.go`, `BroadcastDataPacketForRoom`), so a changed app in the room
+  receives nothing by listening. This is stricter than screens, on purpose.
+- **Leaving the list**: leaving the call, losing access, a block, a time-out or the sharer
+  removing you takes you off at once. What you already saw stays seen.
+- **A viewer trusts an update only** from the identity whose seat says it shares a terminal.
+  LiveKit's server writes the sender's identity on user packets; slice 0 confirms it on the
+  version we run.
+- **Who can read it**: LiveKit and so our server could, as with voice and shares today. No
+  end-to-end claim. When calls get E2EE, this must be covered too (the SDK's protocol has
+  an `EncryptedPacket` for data).
+
+## In the call
+
+- **A tile on the stage** beside share tiles (`apps/desktop-gpui/src/stage.rs`,
+  `watching.rs`): "Mira's terminal", a live miniature once opened. Receiving starts only when
+  you open it, like shares.
+- **Opened**, it fills the main area, or half of it beside an opened screen share. The
+  header is ours and outside the grid: whose it is, its size, watchers, **Copy screen**,
+  **Suggest**, Actual size. A program can't draw over it.
+- **Our look**: the app's monospace font (`rich_text::MONO`) and theme. The 16 basic colours
+  map to theme colours in light and dark; other colours are nudged to a readable contrast.
+- **Copying**: drag, double-click a word, Shift+arrows, then the usual copy key. Wrapped
+  rows join into one line and trailing spaces go. Never automatic.
+- **The sharer sees** their own tile, drawn from what is sent, so hidden things show as
+  hidden; the names watching; **Pause**, **Hide last lines**, **Stop sharing**.
+- **Keyboard**: the grid is one Tab stop. Arrows, Page Up/Down and Home/End scroll, Esc
+  goes back to the call, and Tab always leaves. No trap.
+- **Screen readers**: the grid uses the terminal role (AccessKit has `Role::Terminal`, and
+  GPUI re-exports `Role`), rows as text lines and the cursor's row as the position. New
+  output isn't read aloud unless **Read new lines** is on, then at most the last three. How
+  VoiceOver and NVDA read it is *(unverified)*; the slice walks both.
+
+## Suggest
+
+The viewer types a command under the terminal and presses **Suggest**. The sharer gets a
+card in the call (and a system notification if YAPP isn't in front): "Mira suggests", the
+whole command, and "Ctrl+Y puts it at your prompt". They press Ctrl+Y in their terminal, it
+appears on their line, they read it, and Enter runs it. Or Copy, or Dismiss.
+
+**Ctrl+Y is one key more than "it appears by itself", and it's needed.** If text landed on
+the line by itself it could arrive just as the sharer pressed Enter on something else.
+
+### How "it can't run by itself" is guaranteed
+
+The program at the prompt is unknown. In vim, `dd` deletes a line. A script asking "Delete
+everything? y/N" acts on one letter with no Enter. So **no text is harmless to type into an
+unknown program**, and filtering out newlines isn't enough. The guarantee comes from never
+typing it:
+
+1. **Nothing from the network is ever written to the terminal's input.** In
+   `terminal.v1` the helper's pty writer accepts one type, `LocalKeys`, made only from bytes
+   read from the sharer's own keyboard. There's no function that takes anything else.
+2. **The shell fetches it; we don't push it.** The helper starts zsh, bash 4+, fish and
+   PowerShell with a small integration that adds one line-editor command. When it runs, the
+   shell asks the helper for the text (`yapp-term take`) and puts it in its own edit buffer:
+   `LBUFFER` in zsh, `READLINE_LINE` in bash, `commandline -i` in fish,
+   `PSConsoleReadLine.Insert` in PowerShell. Vim, a password prompt, a script or Python
+   never asks, so they never get it.
+3. **In an edit buffer it's text, not keys.** A newline or an escape code there presses
+   nothing. Our command never calls the shell's "accept line". In zsh, for instance, running
+   the buffer is a separate widget
+   ([manual](https://zsh.sourceforge.io/Doc/Release/Zsh-Line-Editor.html)).
+4. **Only after the sharer's own key.** `take` answers once, within 2 s of a real Ctrl+Y on
+   the sharer's keyboard, and only on an empty line. A script calling `take` gets nothing.
+5. **What was shown is what arrives.** One suggestion waits at a time. Another queues and
+   never replaces it under the sharer's finger; a withdrawn one gives nothing.
+
+How Ctrl+Y works: only while a suggestion waits **and** the shell has said it's at a prompt
+does the helper turn it into the private key code the integration listens for. Otherwise it
+passes through as normal. "At a prompt" comes from marks the integration prints (the
+OSC 133 idea), signed with a random value per share so a file you `cat` can't fake one. VS
+Code uses a nonce [the same way](https://code.visualstudio.com/docs/terminal/shell-integration).
+This check is for comfort: were it wrong, a program would get one odd key code, never the
+command.
+
+**Where the shell can't fetch** (inside SSH, cmd.exe, Python, or macOS's own bash, which is
+3.2 and too old *(from memory)*): the card says "This program can't take suggestions" and
+offers **Copy**. The sharer pastes it like anything else, into a program they can see, with
+their own terminal's paste protection. The text has no newline or control character, so
+pasting can't press Enter, though a program that acts on single keys still would: that
+paste is the sharer's own act.
+
+**What it doesn't promise**: that the command is good. The sharer can press Enter on
+something harmful. Aliases, fish abbreviations and shell plugins act on it as if typed.
+
+### What a suggestion may contain
+
+Checked by the sender's app, the server and the helper, one shared function in
+`crates/protocol`, with a fuzz test:
+
+| Found | What happens |
+|---|---|
+| Newline, tab, escape or any control character; line and paragraph separators | Refused |
+| Invisible or direction-changing characters (zero-width, bidi controls, variation selectors, tags), private-use and unassigned ones | Refused, naming it: "contains an invisible character (U+200B)" |
+| Any space but the ordinary one | Refused |
+| Over 500 characters | Refused: "Too long to suggest. Send it in the chat." So nothing pastes more than the card shows |
+| Letters outside ASCII | Allowed (file names have them), each highlighted with its code: "`а` is U+0430, not the letter a" |
+| Two or more spaces in a row, or at an end | Allowed, drawn as dots, so nothing hides far to the right |
+| `!` | Allowed, with "your shell may replace ! with an earlier command" |
+
+The card wraps the whole command and never cuts it. If anything is marked, the first Ctrl+Y
+only brings the card forward and the second inserts. Marking every non-ASCII letter is
+blunter than a look-alike table, but it misses nothing and needs no crate.
+
+**Limits**: everyone watching may suggest unless the sharer turns it off or mutes one
+person. 10 a minute each, 1 waiting per person, 5 waiting in all. Blocks, time-outs and
+the watch list are checked at each send. `POST /v1/voice/terminal/{user}/suggestions`
+becomes a `terminal.suggested` frame to the sharer's seat device only; not stored, not
+logged. The helper trusts nobody's check but its own.
+
+## Untrusted output (sharer to viewers)
+
+- **Escape sequences stop at the helper.** OSC 52 (clipboard), titles, OSC 8 links,
+  notifications and queries aren't in the messages; there's no field for them.
+- **Viewers check everything again**, since a changed app can send anything: at most
+  500×200 cells, 15 KiB a packet, 64 KB/s, four combining marks a cell; control, bidi and
+  invisible characters drawn as a box and left out of copies. More than that closes the
+  tile: "Mira's terminal sent something YAPP can't show."
+- **Links** are plain text in v1. A link's text and its target can differ.
+- **Copied text** can still be a trap you paste at home, as from any web page. It never
+  holds hidden characters, and nothing is copied unless you copy it.
+- **Fake YAPP messages** drawn in a terminal stay inside the grid, under our header.
+
+## Secrets
+
+Typed passwords aren't echoed, so they aren't on the screen or sent. `env`, tokens in output
+and history are.
+
+- **Before**: the Share dialog says "Everyone watching sees what appears here, including
+  keys and tokens."
+- **Pause** freezes viewers on the last screen and sends nothing until Resume, which starts
+  a new `epoch` with an empty history. Also `yapp-term pause`, for when the keyboard is there.
+- **Hide last lines** takes the last 20 lines (or a selection) off every viewer's screen and
+  scrollback and out of late joins. The button says what it can't do: "People may already
+  have read or copied this."
+- **Hiding things that look like keys**, on by default, in the helper before anything is
+  sent: private key blocks, well-known token shapes (AWS, GitHub, Slack, Stripe, JWT),
+  `user:password@` in addresses, and values of names ending in `_TOKEN`, `_SECRET`, `_KEY`
+  or `PASSWORD`. Viewers see `•••• hidden`. It reads joined-up wrapped lines, so a key split
+  over two rows is still seen.
+- **Honest words** in Settings: "Hides things that look like keys. It can't recognise every
+  secret, so pause before showing one." It misses unknown shapes, short passwords, secrets
+  printed piece by piece and anything in a picture or a table. We never show "protected".
+
+## Live typing (next, not first)
+
+This is remote control of a computer: with a shell someone can read every file, install
+things and use a `sudo` that's still unlocked. The threats are the roadmap's for "Share,
+together" stage 3, so the guard rails are too.
+
+| Roadmap's rail for stage 3 | Here |
+|---|---|
+| Only the sharer grants, one named person, this share | From a watcher's name: **Let Mira type…**. One grant at a time, held on the server's seat and in the helper |
+| Never from a link, never to someone just met | No link, notification, suggestion or bot can open the dialog. The server refuses unless you're friends or have both written in your one-to-one conversation (the rule in `direct_calls::eligible`), both are seated in this call, they're watching, no block, no time-out. The refusal says so |
+| A banner that can't be missed, with a timer | A strip above all windows (GPUI has `WindowKind::PopUp`): "Mira is typing in your terminal · 8:12 · Stop", also in YAPP and the terminal's title. **Where the strip can't stay on top (Wayland), live typing isn't offered** until solved |
+| The sharer always wins; Esc ends it | Any key of the sharer's drops the guest's waiting keys and holds them for 2 s. **Ctrl+] stops it**, caught by the helper with no network involved. Not Esc: vim needs it, and in a terminal Esc also starts every arrow key. Esc works on the strip |
+| Ends by itself, logged | 10 minutes; only the sharer can add 10. A local log says who, when and why it ended, and what they typed, kept 30 days, never sent |
+| Password fields out of reach | When the terminal is waiting with echo off, the guest's keys are dropped: "Only you can type a password". **We can't see that through SSH or, probably, on Windows**, and say so in the dialog |
+| Its own ADR and threat rows before code | Slice 7 |
+
+- **It also ends** when either leaves, moves device, reconnects, loses access, is blocked or
+  timed out, when the share stops or pauses, and when the sharer's screen locks
+  (where the system tells us, *unverified*). A grant never comes back by itself, not even
+  after a one-second drop.
+- **What the guest sends** is keys (text, Enter, Tab, arrows, Ctrl and a letter), never raw
+  bytes; the helper turns them into what the program expects. No mouse, no files.
+- **How it travels**: `POST /v1/voice/terminal/{user}/keys`, one request at a time with
+  what piled up meanwhile, checked against the grant each time, then a frame to the sharer's
+  seat device. At most 20 a second, 1 KB each.
+- **Our server must not be able to type.** With suggestions a hacked server could forge one,
+  and the sharer's Enter still stands in the way. With live typing nothing would. So the
+  two apps agree a key when granting, the keys travel encrypted with it, and both people see
+  the same **two words**, which the sharer hears the other read out in the call before
+  pressing "They match". A commit-then-reveal exchange stops someone in the middle from
+  trying words until they fit. It also proves that the voice you know is the account you're
+  letting in. `ring`, already in client-core, has the pieces; the exchange needs an outside
+  look before it ships.
+- **Suggestions are off** while live typing is on.
+
+## Forks
+
+**Fork 1: where the terminal comes from.**
+- *A. A command that wraps your own terminal (recommended).* People keep their font, keys,
+  shell and habits, and tmux and SSH come along. Cost: a command to run, and a program to
+  ship (about 1–2 MB, *estimate*).
+- *B. A terminal inside YAPP.* One click to start and no command. But it's a terminal
+  emulator to build and keep up (keyboard protocols, IME, selection, settings), it adds to
+  an app already at its size limit, and few developers would move into it. Later, if people
+  ask: A's viewer is most of the drawing.
+- *C. `yapp-cli term share`.* The same wrapping in the program that exists. But that's
+  12.7 MB more in the download, signed-in and with network access, for a job that needs
+  neither. `yapp-cli term` can call the same crate for developers, who get a signed
+  `yapp-cli` as a separate download (roadmap, Connect).
+- *D. A mode of the app's own program.* No second file, but a Windows windowed program
+  can't behave as a console one, and a terminal wrapper would load the whole app.
+
+**Fork 2: what is sent.**
+- *A. Screen state and changes (recommended).* No escape codes for viewers, late joining and
+  loss are the same small case, output has a ceiling, and hiding happens before sending.
+  Cost: the helper needs a terminal parser, and lines can be skipped under load.
+- *B. Raw bytes.* Simplest to send, and complete. But every viewer parses hostile input, a
+  late joiner needs a replay or a snapshot anyway, one lost packet garbles the rest, and
+  redaction in a byte stream is close to impossible.
+
+**Fork 3: how the screen travels.**
+- *A. LiveKit's data channel (recommended).* Already connected, one upload whatever the
+  number of viewers, keeps the load off the chat server, and future call E2EE can cover it.
+  Cost: a live permission change and our own catching up.
+- *B. Our gateway.* Exact control and simple tests. But 20 posts a second per share, and
+  terminal output would fill the 256-frame queues that carry chat.
+- *C. The direct connection.* Only one-to-one calls, and its client half isn't built. A can
+  move onto it later without changing the messages.
+
+Starting, watching, suggesting and typing go through **our server** in every case: few,
+small, and each needs a rule checked.
+
+**Fork 4: how a suggestion reaches the prompt.**
+- *A. The shell fetches it after your key (recommended).* The guarantee above, by
+  construction. Cost: an integration per shell, and Copy where there's none.
+- *B. Type it in, wrapped as a paste, without the newline.* Works everywhere, but a program
+  that didn't ask for bracketed paste sees plain keys, and "end of paste" tricks have beaten
+  terminals before ([KDE](https://bugs.kde.org/show_bug.cgi?id=392554),
+  [PuTTY](https://putty.cs.utah.edu/wishlist/vuln-bracketed-paste-data-outside-brackets.html)).
+- *C. B, but only when the shell says it's at a prompt.* Better, yet there's a gap between
+  "at a prompt" and the text arriving in which `vim` can start.
+
+**Fork 5: when it appears.** *A. After one key (recommended).* *B. By itself.* It can land
+under an Enter already on its way.
+
+## Crates: needs a yes
+
+Figures from crates.io on 2026-12-22; built size and quality not checked.
+
+| Crate | For | Licence | Latest | Notes |
+|---|---|---|---|---|
+| **`alacritty_terminal`** 0.26.0 (recommended) | The grid **and** the pty (Unix and ConPTY) | Apache-2.0 | April 2026, 2.3M recent downloads | One crate for both jobs. New to our tree with it: `vte`, `home`, `miow` (Windows), `rustix-openpty`, `signal-hook`, probably `cursor-icon`. The rest we have. About 1 MB in the helper *(estimate)*, none in the app |
+| `vte` 0.15.0 | The parser under it | Apache-2.0 or MIT | February 2025 | Comes along |
+| *Instead:* `vt100` 0.18.1 + `portable-pty` 0.9.0 | Grid; pty | MIT; MIT | October 2026; February 2025 | A smaller grid, but `portable-pty` brings an older `nix`, `winapi`, `serial2` and more |
+
+All these licences are on `deny.toml`'s allow list. No crate for look-alikes, redaction,
+compression or encryption. `cargo deny` runs before adding anything.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Shared terminals | 1 per person, 4 per call |
+| Grid | 500×200; bigger is cropped, and the sharer is told |
+| Updates | 20 a second, 64 KB/s, 15 KiB a packet |
+| Late join | The screen and 200 lines |
+| Scrollback | 2,000 lines in the helper, 5,000 at a viewer |
+| Fresh screen | 1 per viewer every 2 s |
+| Suggestions | 500 characters, 10 a minute, 1 waiting per person, 5 in all |
+| Live typing | 1 person, 10 minutes, 20 messages a second of 1 KB |
+
+New `RateLimitKind`s: `TerminalSuggestions`, `TerminalKeys`. Starting counts as `Voice`.
+
+## Security: threat-model rows (draft, numbers at merge)
+
+| T8x | Shared terminal (`terminal.v1`): a screen reaching someone outside the call, blocked or removed; the new data permission used for something else; hostile output attacking viewers (escape codes, clipboard, links, floods, fake messages); secrets on the screen; a suggestion that runs by itself, hides part of itself or changes after it was read; another program on the computer using the helper |
+|---|---|
+| **Planned** | `share_terminal` checked at the start and on access changes. `canPublishData` only while sharing. A server-kept watch list, packets addressed to it, blocks and seats checked. Cells, never escape codes, checked again by viewers. Pause, hide, best-effort redaction. Suggestions fetched by the shell after the sharer's key, never written to the terminal; one line of visible characters. A same-user local socket; the app asks before sharing. No content in logs or crash reports |
+| **Residual** | The server and LiveKit can read the screen, and forge a suggestion (not run it). Redaction misses secrets. What was seen stays seen. A sharer can press Enter on a harmful command. A program already running as you can read your terminal without our help |
+| **Tests (to write)** | `apps/server/tests/terminal.rs`: `only_watchers_in_the_call_receive`, `a_block_or_a_time_out_ends_it`, `data_is_allowed_only_while_sharing`, `an_old_app_sees_no_terminal`. Helper: `a_suggestion_never_reaches_the_pty` against zsh, bash, fish, PowerShell, vim, less, Python and a one-key prompt, recording every byte written; `take_needs_the_sharers_key`, `the_shell_survives_a_panic_in_the_grid`. Fuzz: the text check, the viewer's decoder, output to grid |
+
+| T8y | Live typing (`terminal.typing.v1`): a scammer talking someone into it; a grant by link, by mistake or to the wrong account; a grant outliving the call; the server typing; passwords caught; nobody knowing afterwards |
+|---|---|
+| **Planned** | The table and list above: people who already talk, two words read aloud, one person, 10 minutes, an always-on-top strip, a local stop key, no grant kept over a reconnect, encrypted keys, a local log |
+| **Residual** | **Someone patient enough to become a friend first can still do harm.** Everything the shell can do, the guest can do, and it can outlast the grant (a program left running). Password prompts over SSH aren't seen |
+
+## Slices
+
+Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in level.
+
+| # | PR | Size |
+|---|---|---|
+| 0 | `spike(terminal)`: LiveKit's live data permission, addressing and sender identity on our version; the helper's size; Ctrl+Y and fetching in four shells; ConPTY on the Windows machine. Throwaway code, findings in docs/research | S–M |
+| 1 | `feat(server): who shares a terminal and who watches` (`terminal.v1`, `share_terminal`, seat state, watch list, `allow_data`, rechecks, goldens) | M |
+| 2 | `feat(term): yapp-term on macOS and Linux` (pty, pass-through, grid, updates, local socket) | M |
+| 3 | `feat(client-core): send and watch a terminal` (LiveKit data, catching up, measured bandwidth) | M |
+| 4 | `feat(desktop): terminals in a call` (tile, view, copying, start and stop, **Pause**, keyboard, screen readers), walked on screen | M |
+| 5 | `feat(term): hide lines and things that look like keys` | S |
+| 6 | `feat: suggest a command` (the text check, route, card, shell integrations, the never-reaches-the-pty tests) | M |
+| — | **First version ships here, on macOS and Linux.** Nothing goes to people before 5 | |
+| 7 | `docs(adr): live typing` with its threat row, the key exchange written down and reviewed | S |
+| 8 | `feat: live typing` (grant, two words, strip, stop key, log), walked between two computers | L |
+| 9 | `feat(term): Windows` (ConPTY, PowerShell) and **Open a shared terminal**. Can go before 7 | M |
+
+## Needs a yes
+
+- `alacritty_terminal` and what it brings (Crates).
+- A second program in the app's download, about 1–2 MB, with the size budget as it is. If
+  the budget can't move, the helper is fetched on first use, as planned for `yapp-play`.
+- Data in calls, which T22 rules out today: only for someone sharing a terminal.
+
+## For the founder
+
+1. **One key before a suggestion lands on the line?** Recommended: yes, Ctrl+Y, then Enter.
+   By itself it could arrive under an Enter already on its way.
+2. **Your own terminal with a command, instead of one inside YAPP?** Recommended: yes.
+3. **Must live typing wait for two words read aloud, and only for people you already talk
+   to?** Recommended: yes to both. It costs ten seconds and stops the common scam.
+4. **macOS and Linux first, Windows after?** Recommended: yes, unless a friend you'd test
+   with is on Windows; then slice 9 comes right after 4. Windows viewers work from the start.
+
+## Biggest risks
+
+1. **Live typing is the riskiest thing we'd ship.** A mistake there gives away a computer.
+   It's a separate feature with its own ADR, and the first version is useful without it.
+2. **Secrets.** Someone will show a token. Pause and hiding make it rarer, not impossible.
+3. **Shell integration is fiddly**: people's own zsh and PowerShell set-ups differ. When it
+   fails the result is Copy, never a command that runs.
+4. **LiveKit's behaviour** (live permission, addressing, sender identity) was read in its
+   docs and on its main branch, not tried on the version we run. Slice 0 comes first.
