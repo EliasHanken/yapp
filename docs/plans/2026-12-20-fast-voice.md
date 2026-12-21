@@ -564,9 +564,8 @@ direct. 9 and 10 can swap.
   device in the call is Bluetooth; nothing pops up. The copied report says "Bluetooth"
   after the device's name and gives the microphone's rate.
 - **Tests never open a microphone.** Opening Settings › Voice in a view test reached
-  cpal's default input (true on main before this slice). `mic_test::streams::input`
-  now refuses under `cfg(test)`; #349 guards that and the other outputs on main. View
-  tests pretend what an engine says through client-core's `testing` hooks
+  cpal's default input; found here, fixed on main by #349 (the microphone, the mic
+  test's speakers and the sounds' output refuse under `cfg(test)`). View tests pretend what an engine says through client-core's `testing` hooks
   (`pretend_audio_devices`, `pretend_microphone_rate`), as #347 does for calls.
 - **Not done:** the real playout delay in the line ("if the OS's reported playout delay
   is available"). macOS reports a device's latency and safety offset, but their sum
