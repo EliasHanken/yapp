@@ -447,6 +447,7 @@ whose address).
 | 9 | `perf(media): 10 ms frames on clean direct paths` (renegotiation, RED off on LAN, numbers) | S–M |
 | 10 | `feat(server): STUN for direct calls across the internet` (responder, limits, fuzzing, firewall row) | M |
 | — | Instant join tier 2 (warm room), only if slice 1 says so | M |
+| 11 | `perf(media): send nothing nobody hears` (see Saving when nobody's listening below; proposed 2026-12-21) | S–M |
 
 Order: measure first, then what everyone feels (ping, Bluetooth, buffers, join), then
 direct. 9 and 10 can swap.
@@ -510,6 +511,54 @@ direct. 9 and 10 can swap.
   LAN direct for them.
 - **10 ms frames on the SFU path** need a third vendored crate (the SDK), which we
   postpone until direct calls show the win.
+
+## Saving when nobody's listening (proposed, founder 2026-12-21)
+
+The founder: leave a call when nobody else is in it, to save bandwidth, as Discord does,
+and other savings like it. Every item here is measured before and after (bytes up and down
+a minute, CPU, from Call details and the rig), and none is claimed without the numbers.
+
+**Already built:**
+- Silence costs next to nothing: the microphone track is published with Opus DTX
+  (`crates/media-livekit/src/call.rs`).
+- Others' screen shares are downloaded only while you watch them (M2b decision 1,
+  `share/watch.rs`); nothing is subscribed automatically (`auto_subscribe = false`).
+
+**Proposed, in order of what it saves:**
+
+1. **A share nobody watches isn't sent.** Today the sharer captures, encodes and uploads
+   their screen even with no watchers. That's the biggest cost by far (megabits a second,
+   and the sharer's CPU and battery). The media server already knows who's subscribed;
+   with no watchers the sharer stops encoding and sending (LiveKit's dynacast, or our own
+   signal), and the first watcher gets a keyframe at once. The "You're sharing" bar says
+   "Nobody's watching" so it isn't a surprise.
+2. **Alone in a call.** When you're the only one in a voice channel:
+   - after 1 minute, your microphone stops sending (nobody hears it) and the media
+     connection idles; it comes back the instant someone joins, and the join sound plays
+     as now;
+   - after 10 minutes alone, a calm prompt: "You've been alone here for 10 minutes.
+     Leaving in 60 s." with **Stay**; then you leave. A setting in Settings › Voice:
+     after 5, 10 or 30 minutes, or never.
+   - A DM call: check that it ends when the other person leaves, and that a call nobody
+     answers stops ringing after a timeout; fix either if it doesn't.
+   - Never while you're sharing your screen (someone may be about to join and watch).
+3. **Muted means silent on the wire.** Check that a muted microphone sends no audio
+   packets at all (not just silence frames), and that deafened stops receiving audio.
+4. **A hidden window does less.** When YAPP is minimised or hidden and you're not in a
+   call: no drawing, animated GIFs and stickers pause (also when scrolled off screen),
+   and typing indicators and presence updates are batched. In a call: tiles aren't drawn,
+   only the audio runs.
+5. **Video only at the size it's shown.** When cameras arrive: subscribe to the layer
+   that fits the tile, not full resolution; pause video for tiles that are off screen.
+6. **Downloads on demand.** Avatars and images load when they come into view, at the size
+   shown, cached on disk; nothing is fetched for channels you don't open.
+
+**Not doing:** lowering voice quality to save bandwidth on a good network (voice is a
+few dozen kilobits a second; quality matters more), or leaving a call without telling the
+person.
+
+**Open:** whether the 10-minute default suits game nights (people step away and come
+back). The setting covers it; the default can change after the soft launch.
 
 ## The founder's answers (2026-12-21)
 
