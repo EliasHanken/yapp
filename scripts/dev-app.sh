@@ -36,6 +36,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleVersion</key><string>0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
+  <key>NSCameraUsageDescription</key><string>YAPP uses your camera only when you turn it on, to show you to the people in your call.</string>
 </dict>
 </plist>
 PLIST

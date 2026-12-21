@@ -174,8 +174,10 @@ sed "s/@@VERSION@@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.
 plutil -lint -s "$app/Contents/Info.plist"
 bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
 [ "$bundle_id" != dev.yapp.desktop.dev ] || { echo "the release must not use the dev bundle id" >&2; exit 1; }
-plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist" >/dev/null \
-    || { echo "Info.plist has no NSMicrophoneUsageDescription" >&2; exit 1; }
+for usage in NSMicrophoneUsageDescription NSCameraUsageDescription; do
+    plutil -extract "$usage" raw "$app/Contents/Info.plist" >/dev/null \
+        || { echo "Info.plist has no $usage" >&2; exit 1; }
+done
 # Symbols for crash reports (beta slice 8): kept with the release, never shipped.
 if [ -n "$dsym" ] && [ -d "$dsym" ]; then cp -RL "$dsym" "$out/$name.dSYM"; fi   # cargo leaves a link
 
@@ -193,8 +195,11 @@ sign_args=(--force --options runtime --entitlements "$entitlements" --sign "$ide
 [ "$dry_run" = yes ] || sign_args=(--timestamp "${sign_args[@]}")
 codesign "${sign_args[@]}" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
-grep -q com.apple.security.device.audio-input <<<"$(codesign --display --entitlements - --xml "$app" 2>/dev/null)" \
-    || { echo "the signature doesn't carry the entitlements" >&2; exit 1; }
+signed_entitlements=$(codesign --display --entitlements - --xml "$app" 2>/dev/null)
+for entitlement in com.apple.security.device.audio-input com.apple.security.device.camera; do
+    grep -q "$entitlement" <<<"$signed_entitlements" \
+        || { echo "the signature doesn't carry $entitlement" >&2; exit 1; }
+done
 grep -q 'flags=.*runtime' <<<"$(codesign --display --verbose=2 "$app" 2>&1)" \
     || { echo "the signature isn't under the hardened runtime" >&2; exit 1; }
 

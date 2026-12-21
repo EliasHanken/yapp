@@ -18,8 +18,10 @@
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
   <key>NSHighResolutionCapable</key><true/>
-  <!-- Voice channels and the microphone test. Screen sharing uses ScreenCaptureKit's
-       system picker, which needs no usage string; the camera isn't used. -->
+  <!-- Voice channels and the microphone test; the camera, only from the person's own
+       click (crates/media-livekit/src/capture/mac_camera.rs). Without a usage string
+       macOS ends the app when it asks. Screen sharing uses ScreenCaptureKit's system
+       picker, which needs no usage string. -->
   <!-- yapp://invite/<host>/<code> links open the app, which asks before anything
        happens (apps/desktop-gpui/src/app_links.rs). The dev build doesn't claim the
        scheme, so it never takes links meant for the installed app. -->
@@ -32,5 +34,6 @@
     </dict>
   </array>
   <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
+  <key>NSCameraUsageDescription</key><string>YAPP uses your camera only when you turn it on, to show you to the people in your call.</string>
 </dict>
 </plist>
