@@ -597,8 +597,9 @@ Chosen, why, the self-critique, and when to look again.
    and goes, so the number would slide about). *Critique:* tiles are about 24 px taller in
    a call. *Revisit* if busy rooms feel crowded.
 2. **Rounded on tiles, exact in Call details.** To the millisecond under 20 ms, to 5 ms up
-   to a second, to a tenth of a second past that: the buffer moves every second, and a
-   number that ticks every second shouts. Call details shows whole milliseconds, and its
+   to a second, to a tenth of a second past that ("<1 ms" under half a millisecond, a call
+   on one machine): the buffer moves every second, and a number that ticks every second
+   shouts. Call details shows whole milliseconds, and its
    total is the sum of the parts as shown, so they add up. *Critique:* a tile and its row
    can differ by a few milliseconds (70 against 72).
 3. **Colours: `CallQuality`'s round-trip lines (150/400 ms)** through a new
