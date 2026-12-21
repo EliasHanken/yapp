@@ -66,6 +66,11 @@ const PREFERRED_RATE: u32 = 48_000;
 
 /// The microphone named `name` (the default when it's `None` or not found).
 pub fn input(name: Option<&str>) -> Result<Picked, String> {
+    // A view test that opens Settings › Voice gets this far (the meter starts): tests
+    // never open a real microphone or speakers on the machine running them.
+    if cfg!(test) {
+        return Err("tests don't open audio devices".to_owned());
+    }
     let host = cpal::default_host();
     let named = name.and_then(|name| {
         host.input_devices()
@@ -86,6 +91,11 @@ pub fn input(name: Option<&str>) -> Result<Picked, String> {
 
 /// The speakers named `name` (the default when it's `None` or not found).
 pub fn output(name: Option<&str>) -> Result<Picked, String> {
+    // A view test that opens Settings › Voice gets this far (the meter starts): tests
+    // never open a real microphone or speakers on the machine running them.
+    if cfg!(test) {
+        return Err("tests don't open audio devices".to_owned());
+    }
     let host = cpal::default_host();
     let named = name.and_then(|name| {
         host.output_devices()
@@ -250,5 +260,14 @@ fn fail(broken: &AtomicBool, e: &cpal::Error) {
     if !passing {
         log::warn!("mic test: stream failed: {e}");
         broken.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod no_devices_in_tests {
+    #[test]
+    fn tests_never_open_a_microphone_or_speakers() {
+        assert!(super::input(None).is_err());
+        assert!(super::output(None).is_err());
     }
 }
