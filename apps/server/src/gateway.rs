@@ -278,7 +278,7 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         .await
         .unwrap_or_else(|e| {
             tracing::warn!(error = %e, "reading watchers at disconnect failed");
-            Vec::new()
+            crate::hub::Watchers::now(Vec::new())
         });
     hub.announce_presence(user, &watchers);
     result

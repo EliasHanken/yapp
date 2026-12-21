@@ -618,12 +618,18 @@ pub async fn remove(pool: &PgPool, me: UserId, other: UserId) -> Result<Changed,
     Ok(changed)
 }
 
-/// `blocker` just blocked `blocked`: their friendship ends (both lists change, as on a
-/// removal), `blocker`'s request to them is withdrawn, and theirs to `blocker` is held
-/// back (to its sender it's still "sent"). Unblocking restores none of it.
-pub async fn blocked(pool: &PgPool, blocker: UserId, blocked: UserId) -> Result<Changed, AppError> {
-    let mut tx = pool.begin().await?;
-    lock(&mut tx, blocker, blocked).await?;
+/// `blocker` is blocking `blocked`, in `tx`, the block's own transaction: their
+/// friendship ends (both lists change, as on a removal), `blocker`'s request to them is
+/// withdrawn, and theirs to `blocker` is held back (to its sender it's still "sent").
+/// Under the pair's lock, so an accept that checked for a block before this one
+/// landed is undone here. Unblocking restores none of it. Idempotent: a no-op where a
+/// block already did it.
+pub async fn blocked(
+    tx: &mut PgConnection,
+    blocker: UserId,
+    blocked: UserId,
+) -> Result<Changed, AppError> {
+    lock(tx, blocker, blocked).await?;
     let mut changed = Changed::default();
     let (lo, hi) = pair(blocker, blocked);
     let ended = sqlx::query("DELETE FROM friendships WHERE user_lo = $1 AND user_hi = $2")
@@ -634,7 +640,7 @@ pub async fn blocked(pool: &PgPool, blocker: UserId, blocked: UserId) -> Result<
         .rows_affected();
     if ended > 0 {
         // The block already hid them from each other; the hub says nothing more.
-        let share = crate::presence::shares(&mut tx, blocker, blocked).await?;
+        let share = crate::presence::shares(tx, blocker, blocked).await?;
         changed.friendship(blocker, blocked, false, share);
     }
     let withdrawn: Option<(String, bool)> = sqlx::query_as(concat!(
@@ -668,7 +674,6 @@ pub async fn blocked(pool: &PgPool, blocker: UserId, blocked: UserId) -> Result<
     if hid == Some(true) {
         changed.tell([blocker]);
     }
-    tx.commit().await?;
     Ok(changed)
 }
 

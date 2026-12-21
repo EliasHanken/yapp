@@ -359,8 +359,6 @@ async fn announce(
 ) -> Result<(), AppError> {
     let sharers = crate::presence::sharers(conn, user.id).await?;
     let frame = ServerFrame::UserUpdated { user: user.clone() };
-    for sharer in sharers.into_iter().chain([user.id]) {
-        state.hub.send_to_user(sharer, &frame);
-    }
+    state.hub.send_to_sharers(user.id, &sharers, &frame);
     Ok(())
 }

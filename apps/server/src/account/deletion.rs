@@ -285,7 +285,7 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
 
 /// Everything personal of `user` goes, in `tx`; the row stays, renamed and emptied.
 async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> {
-    let sharers = crate::presence::sharers(&mut *tx, user).await?;
+    let sharers = crate::presence::sharers(&mut *tx, user).await?.users;
     let id = user.as_uuid();
     let username: String =
         sqlx::query_scalar("SELECT lower(username) FROM users WHERE id = $1 FOR UPDATE")

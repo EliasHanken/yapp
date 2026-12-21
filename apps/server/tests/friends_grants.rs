@@ -19,10 +19,11 @@ use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, DmFrom, Status, UserId};
 use yapp_protocol::dm_requests::DmSettingsDto;
 use yapp_protocol::gateway::{ClientFrame, Hello, PresenceEntry, ServerFrame};
-use yapp_protocol::http::{ListPeopleResponse, OpenDirectResponse};
+use yapp_protocol::http::{ListPeopleResponse, OpenDirectResponse, ProfileDto};
 use yapp_server::auth::hash_password;
 
 const FEATURES: &str = "friends.v1, dm_requests.v1";
+const EXTRAS: &str = "profile_extras.v1";
 const QUIET: Duration = Duration::from_millis(400);
 const WAIT: Duration = Duration::from_secs(2);
 
@@ -77,6 +78,60 @@ impl Ctx {
             .await
             .unwrap()
             .status()
+    }
+
+    async fn unblock(&self, token: &str, user: UserId) -> StatusCode {
+        self.http
+            .delete(self.url(&format!("/v1/account/blocks/{user}")))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+
+    /// A block, as stored: for setting up, not for what blocking does.
+    async fn blocked_already(&self, blocker: UserId, blocked: UserId) {
+        sqlx::query("INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2)")
+            .bind(blocker.as_uuid())
+            .bind(blocked.as_uuid())
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn friendships(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM friendships")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Change your profile with `profile_extras.v1`; it must work.
+    async fn change_profile(&self, token: &str, body: Value) {
+        let r = self
+            .http
+            .patch(self.url("/v1/account/profile"))
+            .bearer_auth(token)
+            .header("yapp-features", EXTRAS)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{body}");
+    }
+
+    async fn profile_with_extras(&self, token: &str, user: UserId) -> ProfileDto {
+        let r = self
+            .http
+            .get(self.url(&format!("/v1/users/{user}/profile")))
+            .bearer_auth(token)
+            .header("yapp-features", EXTRAS)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
     }
 
     async fn profile_status(&self, token: &str, user: UserId) -> StatusCode {
@@ -139,12 +194,17 @@ impl Ctx {
 
     /// A presence connection for `token`, and the snapshot it starts with.
     async fn watch(&self, token: &str) -> (Ws, Vec<PresenceEntry>) {
+        self.watch_with(token, &["resume.v1", "presence.v1"]).await
+    }
+
+    /// [`Ctx::watch`], naming `features`.
+    async fn watch_with(&self, token: &str, features: &[&str]) -> (Ws, Vec<PresenceEntry>) {
         let url = format!("ws://{}/v1/gateway", self.srv.addr);
         let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
         let hello = ClientFrame::Hello(Hello {
             protocol: 1,
             token: token.into(),
-            features: ["resume.v1", "presence.v1"].map(str::to_owned).to_vec(),
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
             resume: Default::default(),
             revisions: Default::default(),
         });
@@ -312,11 +372,7 @@ async fn a_friend_you_share_nothing_with_can_be_blocked_which_ends_it_at_once(po
         "once"
     );
     assert_eq!(updates(&mut alices).await, [(c.s.carol, Status::Offline)]);
-    let friendships: i64 = sqlx::query_scalar("SELECT count(*) FROM friendships")
-        .fetch_one(&c.pool)
-        .await
-        .unwrap();
-    assert_eq!(friendships, 0);
+    assert_eq!(c.friendships().await, 0);
     c.set_presence(&alice, "do_not_disturb").await;
     assert_eq!(updates(&mut carols).await, []);
     let r = c.open_dm(&alice, &[c.s.carol]).await;
@@ -339,12 +395,7 @@ async fn a_block_hides_a_friend_even_where_a_row_is_left(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let carol = c.login("carol").await;
     c.friends_already(c.s.alice, c.s.carol).await;
-    sqlx::query("INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2)")
-        .bind(c.s.alice.as_uuid())
-        .bind(c.s.carol.as_uuid())
-        .execute(&c.pool)
-        .await
-        .unwrap();
+    c.blocked_already(c.s.alice, c.s.carol).await;
     let alice = c.login("alice").await;
     let (_alices, _) = c.watch(&alice).await;
     let (_, snapshot) = c.watch(&carol).await;
@@ -528,4 +579,195 @@ async fn a_time_out_doesnt_stop_messaging_a_friend(pool: PgPool) {
     c.friends_already(c.s.alice, c.s.bob).await;
     let r = c.open_dm(&bob, &[c.s.alice]).await;
     assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unblocking_doesnt_bring_back_a_friendship_left_under_a_block(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, carol) = (c.login("alice").await, c.login("carol").await);
+    // As if a block had once landed without ending the friendship.
+    c.friends_already(c.s.alice, c.s.carol).await;
+    c.blocked_already(c.s.alice, c.s.carol).await;
+    assert_eq!(c.unblock(&alice, c.s.carol).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.friendships().await, 0);
+    assert_eq!(
+        c.profile_status(&carol, c.s.alice).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        c.open_dm(&carol, &[c.s.alice]).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    // Where they can reach each other otherwise, "friends only" doesn't count them.
+    yapp_server::testing::add_member(&c.pool, c.s.ws_a, c.s.carol, "member").await;
+    c.set_dm_from(&alice, "friends").await;
+    assert_eq!(reached(&c, &carol, c.s.alice).await, Reached::Closed);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_name_stops_reaching_an_ex_friend(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, carol) = (c.login("alice").await, c.login("carol").await);
+    c.befriend(&alice, &carol, "carol", c.s.alice).await;
+    assert_eq!(c.unfriend(&carol, c.s.alice).await, StatusCode::NO_CONTENT);
+    let (mut carols, _) = c.watch(&carol).await;
+    c.change_profile(&alice, json!({ "display_name": "Alice A." }))
+        .await;
+    while let Some(frame) = next_frame(&mut carols, QUIET).await {
+        assert!(
+            !matches!(frame, ServerFrame::UserUpdated { .. }),
+            "an ex-friend heard of it: {frame:?}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_friend_request_shows_its_sender_to_its_recipient_only(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, carol) = (c.login("alice").await, c.login("carol").await);
+    let r = c
+        .as_app(Method::POST, &carol, "/v1/friends/requests")
+        .json(&json!({ "username": "alice" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(c.profile_status(&alice, c.s.carol).await, StatusCode::OK);
+    assert_eq!(
+        c.profile_status(&carol, c.s.alice).await,
+        StatusCode::NOT_FOUND,
+        "asking doesn't show you whom you asked"
+    );
+    // Nor does it grant what friendship does.
+    let (_carols, _) = c.watch(&carol).await;
+    let (_, snapshot) = c.watch(&alice).await;
+    assert_eq!(shows(&snapshot, c.s.carol), None);
+    assert_eq!(
+        c.open_dm(&alice, &[c.s.carol]).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        c.open_dm(&carol, &[c.s.alice]).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_friend_sees_your_sentence_but_your_local_time_only_once_you_share_it(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, carol) = (c.login("alice").await, c.login("carol").await);
+    c.friends_already(c.s.alice, c.s.carol).await;
+    let (_alices, _) = c.watch(&alice).await;
+    let (mut carols, _) = c
+        .watch_with(&carol, &["resume.v1", "presence.v1", EXTRAS])
+        .await;
+    c.change_profile(&alice, json!({ "status_text": "On a train" }))
+        .await;
+    let entry = loop {
+        match next_frame(&mut carols, WAIT).await {
+            Some(ServerFrame::PresenceUpdated(e)) if e.status_text.is_some() => break e,
+            Some(_) => continue,
+            None => panic!("the sentence didn't reach a friend"),
+        }
+    };
+    assert_eq!(entry.user_id, c.s.alice);
+    assert_eq!(entry.status_text.unwrap().text, "On a train");
+    let seen = c.profile_with_extras(&carol, c.s.alice).await;
+    assert_eq!(seen.status_text.unwrap().text, "On a train");
+    assert_eq!(
+        seen.utc_offset_minutes, None,
+        "local time is off by default"
+    );
+
+    c.change_profile(
+        &alice,
+        json!({ "local_time": true, "utc_offset_minutes": 60 }),
+    )
+    .await;
+    let seen = c.profile_with_extras(&carol, c.s.alice).await;
+    assert_eq!(seen.utc_offset_minutes, Some(60));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unfriending_someone_you_talk_to_keeps_their_presence(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, carol) = (c.login("alice").await, c.login("carol").await);
+    c.befriend(&alice, &carol, "carol", c.s.alice).await;
+    let r = c.open_dm(&alice, &[c.s.carol]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let (_alices, _) = c.watch(&alice).await;
+    let (mut carols, snapshot) = c.watch(&carol).await;
+    assert_eq!(shows(&snapshot, c.s.alice), Some(Status::Online));
+
+    assert_eq!(c.unfriend(&alice, c.s.carol).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        updates(&mut carols).await,
+        [],
+        "no offline: they still talk"
+    );
+    c.set_presence(&alice, "do_not_disturb").await;
+    assert_eq!(
+        updates(&mut carols).await,
+        [(c.s.alice, Status::DoNotDisturb)]
+    );
+    assert_eq!(c.profile_status(&carol, c.s.alice).await, StatusCode::OK);
+}
+
+/// Moderation is a workspace's: a ban doesn't cut a friendship, only a block does
+/// (an open product question; this keeps a change to it deliberate).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_banned_friend_can_still_message_you_until_you_block_them(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    c.friends_already(c.s.alice, c.s.bob).await;
+    let r = c
+        .http
+        .put(c.url(&format!("/v1/workspaces/{}/bans/{}", c.s.ws_a, c.s.bob)))
+        .bearer_auth(&alice)
+        .json(&json!({ "reason": "spam" }))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "ban: {}", r.status());
+    let r = c.open_dm(&bob, &[c.s.alice]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    assert_eq!(c.block(&alice, c.s.bob).await, StatusCode::NO_CONTENT);
+    let r = c.open_dm(&bob, &[c.s.alice]).await;
+    assert_ne!(r.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_lockdown_doesnt_stop_messaging_a_friend(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    // Nina joined just now, so a lockdown makes her read-only.
+    let (nina, nina_token) = c.joined("nina", c.s.ws_a, "member").await;
+    assert!(c.lock_down(&alice, c.s.ws_a).await.status().is_success());
+    let r = c.open_dm(&nina_token, &[c.s.alice]).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    c.friends_already(c.s.alice, nina).await;
+    let r = c.open_dm(&nina_token, &[c.s.alice]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unblocking_someone_never_blocked_leaves_requests_alone(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, carol) = (c.login("alice").await, c.login("carol").await);
+    let r = c
+        .as_app(Method::POST, &carol, "/v1/friends/requests")
+        .json(&json!({ "username": "alice" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(c.unblock(&alice, c.s.carol).await, StatusCode::NO_CONTENT);
+    let (state, withdrawn): (String, bool) =
+        sqlx::query_as("SELECT state, withdrawn FROM friend_requests WHERE from_id = $1")
+            .bind(c.s.carol.as_uuid())
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert_eq!((state.as_str(), withdrawn), ("pending", false));
 }
