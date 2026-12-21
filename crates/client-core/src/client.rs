@@ -735,6 +735,7 @@ impl ClientHandle {
             server_webhooks: Default::default(),
             server_dm_requests: Default::default(),
             server_voice_ping: Default::default(),
+            server_mcp: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             friends,
@@ -1721,7 +1722,7 @@ impl ClientHandle {
 
     /// The origin invite links name: the server's public one when it gave one, so a
     /// link made on `127.0.0.1` behind a proxy works for others; otherwise this client's.
-    fn link_origin(&self) -> String {
+    pub(crate) fn link_origin(&self) -> String {
         self.public_origin().unwrap_or_else(|| self.origin())
     }
 

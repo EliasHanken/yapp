@@ -4,6 +4,7 @@
 //! sync engine. UIs consume typed state and commands from here and never touch the
 //! wire protocol or storage directly.
 
+pub mod ai_tokens;
 mod api;
 mod appearance;
 mod apps;

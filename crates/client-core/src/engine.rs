@@ -17,7 +17,7 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    CRASH_REPORTS, DM_REQUESTS, FEATURES, FORUM, FORWARD, FRIENDS, MODERATION, MUTE_TIMED,
+    CRASH_REPORTS, DM_REQUESTS, FEATURES, FORUM, FORWARD, FRIENDS, MCP, MODERATION, MUTE_TIMED,
     PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
     THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME,
 };
@@ -121,6 +121,8 @@ pub(crate) struct Shared {
     pub(crate) server_dm_requests: std::sync::atomic::AtomicBool,
     /// Whether it passes round trips between people in a call (`voice.ping.v1`).
     pub(crate) server_voice_ping: std::sync::atomic::AtomicBool,
+    /// Whether it has personal AI tokens and AI tools (`mcp.v1`).
+    pub(crate) server_mcp: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
@@ -521,6 +523,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_voice_ping.store(
                 ready.features.iter().any(|f| f == VOICE_PING),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_mcp.store(
+                ready.features.iter().any(|f| f == MCP),
                 std::sync::atomic::Ordering::Relaxed,
             );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);

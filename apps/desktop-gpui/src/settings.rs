@@ -30,6 +30,7 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::section_label::section_label;
 
 mod about;
+mod ai_tools;
 mod appearance;
 mod apps;
 mod check;
@@ -56,6 +57,8 @@ pub enum SettingsTab {
     Account,
     Devices,
     Blocked,
+    /// Your personal AI tokens (`mcp.v1`).
+    AiTools,
     Appearance,
     Messages,
     Voice,
@@ -65,6 +68,8 @@ pub enum SettingsTab {
     Privacy,
     Apps,
     Webhooks,
+    /// The open workspace's AI tools switch and members' tokens (`mcp.v1`).
+    WorkspaceAiTools,
     Invites,
     RateLimits,
     About,
@@ -78,18 +83,27 @@ pub struct TabGroup {
 }
 
 impl SettingsTab {
-    /// The menu's sections for this person, without empty ones: `workspace` holds the
-    /// open workspace's pages they may manage (none unless they own or administer it).
-    pub fn groups(instance_admin: bool, workspace: Vec<SettingsTab>) -> Vec<TabGroup> {
+    /// The menu's sections for this person, without empty ones: `ai_tools` adds your AI
+    /// tokens' page, and `workspace` holds the open workspace's pages they may manage
+    /// (none unless they own or administer it).
+    pub fn groups(
+        instance_admin: bool,
+        ai_tools: bool,
+        workspace: Vec<SettingsTab>,
+    ) -> Vec<TabGroup> {
+        let mut you = vec![
+            SettingsTab::Profile,
+            SettingsTab::Account,
+            SettingsTab::Devices,
+            SettingsTab::Blocked,
+        ];
+        if ai_tools {
+            you.push(SettingsTab::AiTools);
+        }
         let groups = [
             TabGroup {
                 title: "You",
-                tabs: vec![
-                    SettingsTab::Profile,
-                    SettingsTab::Account,
-                    SettingsTab::Devices,
-                    SettingsTab::Blocked,
-                ],
+                tabs: you,
             },
             TabGroup {
                 title: "This device",
@@ -126,6 +140,7 @@ impl SettingsTab {
             SettingsTab::Account => Icon::Account,
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Block,
+            SettingsTab::AiTools | SettingsTab::WorkspaceAiTools => Icon::Actions,
             SettingsTab::Appearance => Icon::Appearance,
             SettingsTab::Messages => Icon::Message,
             SettingsTab::Voice => Icon::Mic,
@@ -148,6 +163,7 @@ impl SettingsTab {
             SettingsTab::Account => "Your password, recovery codes, your data and your account.",
             SettingsTab::Devices => "Where you're signed in, and signing a device out.",
             SettingsTab::Blocked => "People you've blocked, and unblocking them.",
+            SettingsTab::AiTools => "Tokens that let your own AI tools read a workspace.",
             SettingsTab::Appearance => "How YAPP looks on this device.",
             SettingsTab::Messages => "How your messages go from this device.",
             SettingsTab::Voice => "Your microphone and speakers, and how you talk in calls.",
@@ -157,6 +173,7 @@ impl SettingsTab {
             SettingsTab::Privacy => "Who can message you or ask to be friends, and crash reports.",
             SettingsTab::Apps => "The apps in this workspace, and adding new ones.",
             SettingsTab::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
+            SettingsTab::WorkspaceAiTools => "Whether members' AI tools may read this workspace.",
             SettingsTab::Invites => "Invite links that let people join this server.",
             SettingsTab::RateLimits => "Who ran into this server's limits lately.",
             SettingsTab::About => "This version of YAPP, the server it talks to, and updates.",
@@ -169,6 +186,7 @@ impl SettingsTab {
             SettingsTab::Account => "Account",
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
+            SettingsTab::AiTools | SettingsTab::WorkspaceAiTools => "AI tools",
             SettingsTab::Appearance => "Appearance",
             SettingsTab::Messages => "Messages",
             SettingsTab::Voice => "Voice",
@@ -262,6 +280,12 @@ pub struct SettingsPanel {
     /// The open workspace's webhooks; `None` unless you own or administer it and the
     /// server has them.
     webhooks: Option<Entity<webhooks::WebhooksPage>>,
+    /// Your AI tokens; `None` on a server without AI tools. Its tab shows once a
+    /// workspace of yours allows them ([`ai_tools::mine::AiToolsPage::offered`]).
+    ai_tools: Option<Entity<ai_tools::mine::AiToolsPage>>,
+    /// The open workspace's AI tools; `None` unless you own or administer it and the
+    /// server has them.
+    workspace_ai: Option<Entity<ai_tools::workspace::WorkspaceAiToolsPage>>,
     /// The app's updater, for About (none in tests).
     updates: Option<Entity<crate::updates::Updates>>,
     focus: FocusHandle,
@@ -383,6 +407,49 @@ impl SettingsPanel {
                 },
             ));
         }
+        // Only where the server has them (`mcp.v1`); it checks every call again. Settings
+        // is made anew each time it opens, so a server that gains them shows the tabs the
+        // next time.
+        let ai_tools = client.server_has_ai_tools().then(|| {
+            cx.new(|cx| ai_tools::mine::AiToolsPage::new(rt.clone(), client.clone(), theme, cx))
+        });
+        if let Some(page) = &ai_tools {
+            subs.push(
+                cx.subscribe(
+                    page,
+                    |_, _, event: &ai_tools::mine::AiToolsEvent, cx| match event {
+                        ai_tools::mine::AiToolsEvent::Confirm(c) => {
+                            cx.emit(SettingsEvent::Confirm(c.clone()))
+                        }
+                    },
+                ),
+            );
+            // Its tab shows once the page knows a workspace allows AI tools.
+            subs.push(cx.observe(page, |_, _, cx| cx.notify()));
+        }
+        let workspace_ai = workspace
+            .clone()
+            .filter(|_| ai_tools::workspace::offered(role, client.server_has_ai_tools()))
+            .map(|ws| {
+                cx.new(|_| {
+                    ai_tools::workspace::WorkspaceAiToolsPage::new(
+                        rt.clone(),
+                        client.clone(),
+                        theme,
+                        ws,
+                    )
+                })
+            });
+        if let Some(page) = &workspace_ai {
+            subs.push(cx.subscribe(
+                page,
+                |_, _, event: &ai_tools::workspace::WorkspaceAiToolsEvent, cx| match event {
+                    ai_tools::workspace::WorkspaceAiToolsEvent::Confirm(c) => {
+                        cx.emit(SettingsEvent::Confirm(c.clone()))
+                    }
+                },
+            ));
+        }
         let voice = voice::VoicePage::new(theme, cx);
         let recovery = recovery::RecoveryCodesState::new(&theme, cx);
         subs.push(cx.subscribe_in(
@@ -460,6 +527,8 @@ impl SettingsPanel {
             profile,
             apps,
             webhooks,
+            ai_tools,
+            workspace_ai,
             focus: cx.focus_handle(),
             updates,
             _subs: subs,
@@ -474,6 +543,9 @@ impl SettingsPanel {
         panel.load_requests_from(cx);
         panel.load_export(cx);
         panel.listen_for_export(cx);
+        if let Some(page) = &panel.ai_tools {
+            page.update(cx, |p, cx| p.reload(cx));
+        }
         panel
     }
 
@@ -502,6 +574,12 @@ impl SettingsPanel {
         }
         if let Some(webhooks) = &self.webhooks {
             webhooks.update(cx, |w, cx| w.set_theme(theme, cx));
+        }
+        if let Some(page) = &self.ai_tools {
+            page.update(cx, |p, cx| p.set_theme(theme, cx));
+        }
+        if let Some(page) = &self.workspace_ai {
+            page.update(cx, |p, cx| p.set_theme(theme, cx));
         }
         cx.notify();
     }
@@ -1018,6 +1096,9 @@ impl SettingsPanel {
         if self.webhooks.is_some() {
             tabs.push(SettingsTab::Webhooks);
         }
+        if self.workspace_ai.is_some() {
+            tabs.push(SettingsTab::WorkspaceAiTools);
+        }
         tabs
     }
 
@@ -1038,6 +1119,13 @@ impl SettingsPanel {
         if self.tab == SettingsTab::Voice {
             self.voice.closed();
         }
+        // Leaving AI tools forgets a token on screen and what was typed.
+        if let (SettingsTab::AiTools, Some(page)) = (self.tab, &self.ai_tools) {
+            page.update(cx, |p, cx| p.left(cx));
+        }
+        if let (SettingsTab::WorkspaceAiTools, Some(page)) = (self.tab, &self.workspace_ai) {
+            page.update(cx, |p, _| p.left());
+        }
         self.tab = tab;
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
@@ -1050,6 +1138,12 @@ impl SettingsPanel {
         }
         if let (SettingsTab::Webhooks, Some(webhooks)) = (tab, &self.webhooks) {
             webhooks.update(cx, |w, cx| w.reload(cx));
+        }
+        if let (SettingsTab::AiTools, Some(page)) = (tab, &self.ai_tools) {
+            page.update(cx, |p, cx| p.reload(cx));
+        }
+        if let (SettingsTab::WorkspaceAiTools, Some(page)) = (tab, &self.workspace_ai) {
+            page.update(cx, |p, cx| p.reload(cx));
         }
         // Coming back to a page that couldn't load tries again: the server may be back.
         self.retry_if_failed(tab, cx);
@@ -1089,6 +1183,8 @@ impl SettingsPanel {
             | SettingsTab::Privacy
             | SettingsTab::Apps
             | SettingsTab::Webhooks
+            | SettingsTab::AiTools
+            | SettingsTab::WorkspaceAiTools
             | SettingsTab::About => {}
         }
         cx.notify();
@@ -1100,8 +1196,11 @@ impl SettingsPanel {
         let c = t.colors;
         let selected = tab == self.tab;
         div()
-            .id(SharedString::from(format!("settings-tab-{}", tab.label())))
+            // By its name in code: two tabs may share a label ("AI tools").
+            .id(SharedString::from(format!("settings-tab-{tab:?}")))
             .role(Role::Tab)
+            .aria_label(tab.label())
+            .aria_selected(selected)
             .focusable()
             .tab_stop(true)
             .px(Theme::space(2))
@@ -1152,7 +1251,8 @@ impl SettingsPanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let groups = SettingsTab::groups(self.invites.is_some(), self.workspace_tabs());
+        let ai_tools = self.ai_tools.as_ref().is_some_and(|p| p.read(cx).offered());
+        let groups = SettingsTab::groups(self.invites.is_some(), ai_tools, self.workspace_tabs());
         div()
             .flex_none()
             .w(px(168.0))
@@ -1277,6 +1377,14 @@ impl Render for SettingsPanel {
                 Some(webhooks) => webhooks.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            SettingsTab::AiTools => match &self.ai_tools {
+                Some(page) => page.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            SettingsTab::WorkspaceAiTools => match &self.workspace_ai {
+                Some(page) => page.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
                 None => div().into_any_element(),
@@ -1362,11 +1470,12 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
 
-    const ALL_TABS: [SettingsTab; 16] = [
+    const ALL_TABS: [SettingsTab; 18] = [
         SettingsTab::Profile,
         SettingsTab::Account,
         SettingsTab::Devices,
         SettingsTab::Blocked,
+        SettingsTab::AiTools,
         SettingsTab::Appearance,
         SettingsTab::Messages,
         SettingsTab::Voice,
@@ -1376,6 +1485,7 @@ mod tests {
         SettingsTab::Privacy,
         SettingsTab::Apps,
         SettingsTab::Webhooks,
+        SettingsTab::WorkspaceAiTools,
         SettingsTab::Invites,
         SettingsTab::RateLimits,
         SettingsTab::About,
@@ -1406,6 +1516,21 @@ mod tests {
         tokio::runtime::Runtime,
         ClientHandle,
     ) {
+        panel_in(cx, tab, None, None)
+    }
+
+    /// [`panel`], opened from `workspace` where you have `role`.
+    fn panel_in(
+        cx: &mut TestAppContext,
+        tab: SettingsTab,
+        workspace: Option<(WorkspaceId, String)>,
+        role: Option<WorkspaceRole>,
+    ) -> (
+        Entity<SettingsPanel>,
+        &mut VisualTestContext,
+        tokio::runtime::Runtime,
+        ClientHandle,
+    ) {
         cx.update(|cx| {
             form::bind_keys(cx);
             crate::text_input::bind_keys(cx);
@@ -1427,8 +1552,8 @@ mod tests {
                 handle,
                 panel_client,
                 Theme::load(false),
-                None,
-                None,
+                workspace,
+                role,
                 window,
                 cx,
             )
@@ -1900,25 +2025,37 @@ mod tests {
             tabs: vec![Invites, RateLimits],
         };
         assert_eq!(
-            SettingsTab::groups(false, vec![]),
+            SettingsTab::groups(false, false, vec![]),
             vec![you.clone(), device.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(false, vec![Apps, Webhooks]),
+            SettingsTab::groups(false, false, vec![Apps, Webhooks]),
             vec![you.clone(), device.clone(), workspace.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true, vec![]),
+            SettingsTab::groups(true, false, vec![]),
             vec![you.clone(), device.clone(), server.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true, vec![Apps, Webhooks]),
-            vec![you, device, workspace, server]
+            SettingsTab::groups(true, false, vec![Apps, Webhooks]),
+            vec![you.clone(), device.clone(), workspace, server]
+        );
+        let you_with_ai = TabGroup {
+            title: "You",
+            tabs: vec![Profile, Account, Devices, Blocked, AiTools],
+        };
+        let workspace_with_ai = TabGroup {
+            title: "This workspace",
+            tabs: vec![Apps, Webhooks, WorkspaceAiTools],
+        };
+        assert_eq!(
+            SettingsTab::groups(false, true, vec![Apps, Webhooks, WorkspaceAiTools]),
+            vec![you_with_ai, device, workspace_with_ai]
         );
     }
 
     fn server_groups(invites: &Option<Remote<Vec<InviteDto>>>) -> usize {
-        SettingsTab::groups(invites.is_some(), vec![])
+        SettingsTab::groups(invites.is_some(), false, vec![])
             .iter()
             .filter(|g| g.title == "This server")
             .count()
@@ -2002,5 +2139,145 @@ mod tests {
         assert_eq!(server_groups(&invites), 1, "still an admin's pages");
         assert!(matches!(&invites, Some(Remote::Failed(why)) if why.starts_with("Still")));
         assert!(matches!(&rate_limits, Some(Remote::Failed(why)) if why.starts_with("Still")));
+    }
+
+    // ---- AI tools ----------------------------------------------------------------------
+
+    /// How many menu entries are called `label`.
+    fn tabs_called(cx: &mut VisualTestContext, label: &str) -> usize {
+        a11y_tree::tree(cx)
+            .with_role("Tab")
+            .iter()
+            .filter(|n| n.label.as_deref() == Some(label))
+            .count()
+    }
+
+    /// Your AI tools page, as the panel makes it on a server that has them, with a
+    /// workspace that allows them.
+    fn offer_ai_tools(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        rt: &tokio::runtime::Runtime,
+        client: &ClientHandle,
+    ) -> Entity<ai_tools::mine::AiToolsPage> {
+        let (handle, client) = (rt.handle().clone(), client.clone());
+        let page = view.update(cx, |p, cx| {
+            let page = cx
+                .new(|cx| ai_tools::mine::AiToolsPage::new(handle, client, Theme::load(false), cx));
+            page.update(cx, |page, cx| {
+                page.loaded(
+                    Remote::Loaded(yapp_protocol::ai_tokens::AiTokensResponse {
+                        tokens: Vec::new(),
+                        workspaces: vec![WorkspaceId::new()],
+                    }),
+                    cx,
+                )
+            });
+            p.ai_tools = Some(page.clone());
+            cx.notify();
+            page
+        });
+        cx.run_until_parked();
+        page
+    }
+
+    #[gpui::test]
+    fn ai_tools_hide_on_a_server_without_them_even_for_an_owner(cx: &mut TestAppContext) {
+        let ws = Some((WorkspaceId::new(), "Friends".to_owned()));
+        let (view, cx, _rt, _client) =
+            panel_in(cx, SettingsTab::Profile, ws, Some(WorkspaceRole::Owner));
+        assert!(view.read_with(cx, |p, _| p.ai_tools.is_none() && p.workspace_ai.is_none()));
+        assert_eq!(tabs_called(cx, "AI tools"), 0);
+    }
+
+    #[gpui::test]
+    fn the_ai_tools_tab_shows_once_offered_and_leaving_it_forgets_the_token(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
+        assert_eq!(tabs_called(cx, "AI tools"), 0);
+        let page = offer_ai_tools(&view, cx, &rt, &client);
+        assert_eq!(tabs_called(cx, "AI tools"), 1, "under You");
+
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::AiTools, cx));
+        let visit = page.read_with(cx, |p, _| p.visit);
+        let made = yapp_client_core::ai_tokens::NewAiToken::new(
+            yapp_protocol::ai_tokens::AiTokenDto {
+                id: yapp_domain::AccessTokenId::new(),
+                workspace_id: WorkspaceId::new(),
+                name: "Claude".into(),
+                scopes: vec![yapp_protocol::ai_tokens::AiScope::ChannelsRead],
+                private_channels: false,
+                created_at: time::OffsetDateTime::UNIX_EPOCH,
+                expires_at: time::OffsetDateTime::UNIX_EPOCH,
+                last_used_at: None,
+            },
+            "yapp_mcp_test-not-a-real-token".into(),
+            "https://chat.example",
+        );
+        page.update(cx, |p, cx| {
+            p.token_answered(visit, "Friends".into(), Ok(made), cx)
+        });
+        cx.run_until_parked();
+        assert!(has_label(cx, "Copy token"), "shown while there");
+
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::Profile, cx));
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::AiTools, cx));
+        cx.run_until_parked();
+        assert!(!has_label(cx, "Copy token"), "gone after a tab switch");
+        assert!(page.read_with(cx, |p, _| p.shown.is_none()));
+    }
+
+    #[gpui::test]
+    fn tab_walks_the_new_token_form_inside_settings(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
+        let page = offer_ai_tools(&view, cx, &rt, &client);
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::AiTools, cx));
+        page.update(cx, |p, cx| p.open_form(cx));
+        let dialog = view.read_with(cx, |p, _| p.focus.clone());
+        cx.update(|window, cx| window.focus(&dialog, cx));
+        cx.run_until_parked();
+
+        let stops = form::testing::tab_stops(cx, &dialog, 60);
+        let (name, password) = cx.update(|_, cx| {
+            let p = page.read(cx);
+            (p.name.focus_handle(cx), p.password.focus_handle(cx))
+        });
+        assert!(stops.contains(&name), "Tab reaches the name");
+        assert!(stops.contains(&password), "and the password");
+        let at = |h: &FocusHandle| stops.iter().position(|s| s == h);
+        assert!(at(&name) < at(&password), "in the form's order");
+    }
+
+    #[gpui::test]
+    fn the_workspace_ai_tools_tab_sits_with_the_workspaces_pages(cx: &mut TestAppContext) {
+        let ws = (WorkspaceId::new(), "Friends".to_owned());
+        let (view, cx, rt, client) = panel_in(
+            cx,
+            SettingsTab::Profile,
+            Some(ws.clone()),
+            Some(WorkspaceRole::Owner),
+        );
+        let handle = rt.handle().clone();
+        view.update(cx, |p, cx| {
+            p.workspace_ai = Some(cx.new(|_| {
+                ai_tools::workspace::WorkspaceAiToolsPage::new(
+                    handle,
+                    client,
+                    Theme::load(false),
+                    ws,
+                )
+            }));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |p, _| p.workspace_tabs())
+                .contains(&SettingsTab::WorkspaceAiTools)
+        );
+        assert_eq!(tabs_called(cx, "AI tools"), 1, "under This workspace");
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::WorkspaceAiTools, cx));
+        cx.run_until_parked();
+        assert!(has_label(cx, ai_tools::workspace::WHAT_IT_ALLOWS));
     }
 }
