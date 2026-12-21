@@ -90,6 +90,7 @@ pub(crate) enum ModalKind {
     Settings,
     NewItem,
     NewDirect,
+    AddFriend,
     Members,
     Mentions,
     Saved,
@@ -223,6 +224,12 @@ pub struct Shell {
     pub(crate) requests: Option<crate::dm_requests::OpenRequests>,
     /// How many message requests wait, for the sidebar.
     pub(crate) requests_waiting: usize,
+    /// The Friends page, while it has the main area (see `friends.rs`).
+    pub(crate) friends: Option<crate::friends::OpenFriends>,
+    /// Your friends and friend requests, as client-core last held them.
+    pub(crate) friend_lists: yapp_protocol::friends::FriendsResponse,
+    /// Whether friends show at all (see `friends::shown`).
+    pub(crate) friends_shown: bool,
     /// The conversation whose call stage you folded down to a strip of faces: only that
     /// one, so another call (or this one, once you've moved on) starts unfolded.
     pub(crate) stage_folded: Option<ChannelId>,
@@ -507,6 +514,9 @@ impl Shell {
             workspaces: Vec::new(),
             directs: Vec::new(),
             requests: None,
+            friends: None,
+            friend_lists: crate::friends::no_lists(),
+            friends_shown: false,
             requests_waiting: 0,
             stage_folded: None,
             stage_height: None,
@@ -603,6 +613,7 @@ impl Shell {
         }
         shell.reload_workspaces();
         shell.requests_changed(cx);
+        shell.friends_changed(cx);
         // What sounds compare against: opening the app plays nothing, and mentions
         // from before it opened aren't news.
         shell.observe_sounds(cx);
@@ -821,8 +832,8 @@ impl Shell {
             Some(ClientEvent::ExportChanged(_)) => {}
             // The sidebar's count and the open requests page.
             Some(ClientEvent::DmRequestsChanged) => self.requests_changed(cx),
-            // Nothing shows friends yet (Friends slices 3 and 4).
-            Some(ClientEvent::FriendsChanged) => {}
+            // The sidebar's Friends and the open Friends page.
+            Some(ClientEvent::FriendsChanged) => self.friends_changed(cx),
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
@@ -896,8 +907,9 @@ impl Shell {
                 }
                 self.notifications_connection(&state);
                 self.connection = state;
-                // Whether this server has requests is known once connected.
+                // Whether this server has requests and friends is known once connected.
                 self.requests_changed(cx);
+                self.friends_changed(cx);
             }
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
@@ -1003,8 +1015,8 @@ impl Shell {
     }
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
-        // A channel takes the main area back from the requests page.
-        self.close_requests();
+        // A channel takes the main area back from the requests or Friends page.
+        self.close_pages();
         if self.channel != Some(channel) {
             self.swap_drafts(self.channel, channel, cx);
         }
@@ -1291,6 +1303,7 @@ impl Shell {
             settings.update(cx, |s, cx| s.set_theme(theme, cx));
         }
         self.retheme_requests(cx);
+        self.retheme_friends(cx);
         cx.notify();
     }
 
@@ -1949,6 +1962,7 @@ impl Shell {
         let voice_bar = self.render_voice_bar(cx);
         let mut rosters = self.voice_rosters(cx);
         let direct_leads = self.direct_leads(cx);
+        let friends = self.render_sidebar_friends(cx);
         let ws = self.workspaces.get(self.ws_ix);
         let group = || div().flex().flex_col().gap(px(1.0));
         let label = |text: &'static str| section_label(text, &t).px(Theme::space(2)).py(px(4.0));
@@ -2101,6 +2115,8 @@ impl Shell {
                             ))
                             .children(channels),
                     )
+                    // Friends head the Direct messages part of the list.
+                    .children(friends)
                     .child(
                         group()
                             .child(label("Direct messages").when(!self.fixture, |d| {
@@ -2238,8 +2254,8 @@ impl Shell {
         } = item;
         let t = self.theme;
         let c = t.colors;
-        // Under the requests page, the channel isn't the one on screen.
-        let active = self.channel == Some(channel) && !self.requests_open();
+        // Under the requests or Friends page, the channel isn't the one on screen.
+        let active = self.channel == Some(channel) && !self.page_open();
         let aria = match (unread::badge(unread), unread::badge(mentions)) {
             (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
             (Some(n), None) => format!("{aria}, {n} unread"),
@@ -2694,6 +2710,8 @@ impl Render for Shell {
                             .map(|d| {
                                 if let Some(open) = &self.requests {
                                     d.children(banner).child(open.page.clone())
+                                } else if let Some(open) = &self.friends {
+                                    d.children(banner).child(open.page.clone())
                                 } else if crate::welcome::welcome_shown(
                                     self.workspaces.len(),
                                     self.channel.is_some(),
@@ -2710,8 +2728,8 @@ impl Render for Shell {
                                 }
                             }),
                     )
-                    // The requests page has neither a thread nor details.
-                    .when(!self.requests_open(), |d| {
+                    // The requests and Friends pages have neither a thread nor details.
+                    .when(!self.page_open(), |d| {
                         d.map(|d| match self.render_thread_panel(window, cx) {
                             // The thread takes the details panel's place while open.
                             Some(thread) => d.child(thread),

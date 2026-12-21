@@ -82,6 +82,17 @@ pub fn block(name: &str) -> Ask {
     }
 }
 
+/// Ending your friendship with `name`. They aren't told beyond their list changing.
+pub fn remove_friend(name: &str) -> Ask {
+    Ask {
+        title: format!("Remove {name} as a friend?"),
+        detail: "You'll stop seeing each other's status unless you share a workspace or a \
+                 conversation. Your messages stay."
+            .into(),
+        action: "Remove",
+    }
+}
+
 /// Revoking an invite to `place` (a workspace's name, or none for a server invite).
 pub fn revoke_invite(place: Option<&str>, uses: u32, max_uses: u32) -> Ask {
     let title = match place {

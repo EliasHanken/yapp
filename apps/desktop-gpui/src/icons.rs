@@ -53,6 +53,7 @@ icons! {
     Block => "user-x",
     Unblock => "user-check",
     RemovePerson => "user-minus",
+    AddFriend => "user-plus",
     MakeAdmin => "shield-plus",
     MakeMember => "shield-minus",
     Save => "bookmark",

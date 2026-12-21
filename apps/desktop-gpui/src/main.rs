@@ -54,6 +54,7 @@ mod flags;
 mod form;
 mod forum_view;
 mod forward;
+mod friends;
 mod gallery;
 mod gif_images;
 mod gif_library;

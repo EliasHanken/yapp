@@ -178,9 +178,11 @@ impl Shell {
             RequestsEvent::Accepted(channel) => this.request_accepted(*channel, cx),
             RequestsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
         });
-        // Menus belong to the channel being covered; its thread waits hidden.
+        // Menus belong to the channel being covered; its thread waits hidden. The
+        // Friends page gives way.
         self.person_menu.dismiss();
         self.row_menu = None;
+        self.friends = None;
         self.requests = Some(OpenRequests { page, _sub: sub });
         cx.notify();
     }
