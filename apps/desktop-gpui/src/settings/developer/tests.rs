@@ -606,3 +606,49 @@ fn add_to_a_workspace_waits_for_the_workspaces_it_is_in(cx: &mut TestAppContext)
     assert!(!has_label(&tree, "Review"));
     assert!(!has_label(&tree, "Workspace"));
 }
+
+#[gpui::test]
+fn an_outcome_is_said_in_the_card_it_came_from(cx: &mut TestAppContext) {
+    let app = dice(false, false, false);
+    let id = app.id;
+    let p = page(cx, dice_page(app));
+    let said_in = |tree: &A11yTree, card: &str| -> Vec<String> {
+        tree.children_of(tree.labelled(card))
+            .iter()
+            .filter(|n| n.role == "Status" || n.role == "Alert")
+            .filter_map(|n| n.label.clone())
+            .collect()
+    };
+
+    // A new secret: said beside the button that made it, not back at the top of the page.
+    let fresh = WebhookSecretResponse {
+        webhook_secret: SECRET.into(),
+        previous_until: datetime!(2026-12-22 10:00:00 UTC),
+    };
+    p.view
+        .update(p.cx, |pg, cx| pg.rotated(id, "Dice".into(), fresh, cx));
+    let tree = a11y_tree::tree(p.cx);
+    let said = "Dice has a new webhook secret. Copy it now: it's shown only once.";
+    assert_eq!(said_in(&tree, "Webhook secret"), [said]);
+    let times = tree
+        .nodes
+        .iter()
+        .filter(|n| n.label.as_deref() == Some(said))
+        .count();
+    assert_eq!(times, 1, "said once, in its card");
+
+    // A refused install: an alert in the Workspaces card.
+    p.view.update(p.cx, |pg, cx| {
+        let visit = pg.visit;
+        pg.install_answered(
+            id,
+            visit,
+            "Dice test".into(),
+            Err("Not allowed.".into()),
+            cx,
+        )
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert_eq!(said_in(&tree, "Workspaces"), ["Not allowed."]);
+    assert!(said_in(&tree, "Webhook secret").is_empty());
+}

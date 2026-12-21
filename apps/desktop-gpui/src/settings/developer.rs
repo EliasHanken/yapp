@@ -42,6 +42,17 @@ pub enum DeveloperEvent {
 impl EventEmitter<DeveloperEvent> for DeveloperPage {}
 
 /// The open app's delivery log, a page at a time.
+/// Where on the page an outcome is said: in the card whose control was used, so it's
+/// seen without scrolling back to the top. `Top` is under the app's header (and on the
+/// list), for the app's own state and for answers that arrive after their page was left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Said {
+    Top,
+    Workspaces,
+    Deliveries,
+    Secret,
+}
+
 struct Log {
     rows: Remote<Vec<AppLogEntryDto>>,
     /// Where the next older page starts, when there is one.
@@ -93,8 +104,9 @@ pub struct DeveloperPage {
     handover: Option<Handover>,
     /// When the open app's old webhook secret stops working, after a new one made here.
     overlap: Option<(AppId, OffsetDateTime)>,
-    /// The outcome of the last action: a confirmation or what went wrong.
-    notice: Option<Result<String, String>>,
+    /// The outcome of the last action, and the card to say it in: a confirmation or
+    /// what went wrong.
+    notice: Option<(Said, Result<String, String>)>,
     /// An action is under way: others wait for it.
     busy: bool,
     /// Counts fetches of the list, so an older answer never replaces a newer one.
@@ -397,7 +409,7 @@ impl DeveloperPage {
                 self.log.next_before = page.next_before;
             }
             // An older page that failed keeps what's shown, and says why.
-            (Remote::Failed(why), true, _) => self.notice = Some(Err(why)),
+            (Remote::Failed(why), true, _) => self.notice = Some((Said::Deliveries, Err(why))),
             (Remote::Failed(why), false, _) => self.log.rows = Remote::Failed(why),
             (Remote::Loading, _, _) => {}
         }
@@ -462,7 +474,7 @@ impl DeveloperPage {
         match changed {
             Ok(dto) if self.here(app, visit) => self.changed(dto, cx),
             Ok(dto) => self.keep_listed(dto),
-            Err(why) if self.here(app, visit) => self.notice = Some(Err(why)),
+            Err(why) if self.here(app, visit) => self.notice = Some((Said::Top, Err(why))),
             Err(_) => {}
         }
         cx.notify();
@@ -497,7 +509,7 @@ impl DeveloperPage {
             _ => format!("{name} is saved."),
         };
         self.keep_listed(app);
-        self.notice = Some(Ok(said));
+        self.notice = Some((Said::Top, Ok(said)));
         // Each workspace's copy shows the pause too; the log stays as paged in.
         self.reload_installations(cx);
     }
@@ -527,14 +539,15 @@ impl DeveloperPage {
                 if !this.here(app, visit) {
                     return;
                 }
-                this.notice = Some(match sent {
+                let sent = match sent {
                     Ok(Ok(())) => Ok(format!(
                         "Test event sent to {workspace}. It shows under Deliveries once it's \
                          tried: Refresh to see it."
                     )),
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
-                });
+                };
+                this.notice = Some((Said::Workspaces, sent));
                 cx.notify();
             });
         }));
@@ -553,7 +566,7 @@ impl DeveloperPage {
                 self.adding.review = Some((review, workspace));
                 self.notice = None;
             }
-            Err(why) => self.notice = Some(Err(why)),
+            Err(why) => self.notice = Some((Said::Workspaces, Err(why))),
         }
         cx.notify();
     }
@@ -610,19 +623,19 @@ impl DeveloperPage {
         match done {
             Ok((bot, token)) if here => {
                 self.adding.review = None;
-                self.notice = Some(Ok(format!(
-                    "{bot} is added. Copy its token below for whoever runs it."
-                )));
+                let said = format!("{bot} is added. Copy its token below for whoever runs it.");
+                self.notice = Some((Said::Workspaces, Ok(said)));
                 self.handover = Some(Handover::new(bot, Some(token), None));
                 self.reload_installations(cx);
             }
             Ok((bot, _)) => {
-                self.notice = Some(Err(format!(
+                let said = format!(
                     "{bot} was added to {place} after you left its page, so its token \
                      isn't shown. Make a new one in that workspace's Settings › Apps."
-                )));
+                );
+                self.notice = Some((Said::Top, Err(said)));
             }
-            Err(why) if here => self.notice = Some(Err(why)),
+            Err(why) if here => self.notice = Some((Said::Workspaces, Err(why))),
             Err(_) => {}
         }
         cx.notify();
@@ -680,12 +693,13 @@ impl DeveloperPage {
             Ok(fresh) if here => self.rotated(app, name, fresh, cx),
             Ok(fresh) => {
                 let until = self.local_time(fresh.previous_until, false);
-                self.notice = Some(Err(format!(
+                let said = format!(
                     "A new webhook secret was made for {name} after you left its page, so \
                      it isn't shown. The old one works until {until}: make another to see it."
-                )));
+                );
+                self.notice = Some((Said::Top, Err(said)));
             }
-            Err(why) if here => self.notice = Some(Err(why)),
+            Err(why) if here => self.notice = Some((Said::Secret, Err(why))),
             Err(_) => {}
         }
         cx.notify();
@@ -700,9 +714,8 @@ impl DeveloperPage {
         fresh: WebhookSecretResponse,
         cx: &mut Context<Self>,
     ) {
-        self.notice = Some(Ok(format!(
-            "{name} has a new webhook secret. Copy it now: it's shown only once."
-        )));
+        let said = format!("{name} has a new webhook secret. Copy it now: it's shown only once.");
+        self.notice = Some((Said::Secret, Ok(said)));
         self.handover = Some(Handover::new(name, None, Some(fresh.webhook_secret)));
         self.overlap = Some((app, fresh.previous_until));
         cx.notify();
@@ -726,14 +739,15 @@ impl DeveloperPage {
                 if !this.here(app, visit) {
                     return;
                 }
-                this.notice = Some(match done {
+                let done = match done {
                     Ok(Ok(())) => {
                         this.overlap = None;
                         Ok("Only the new webhook secret works now.".into())
                     }
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
-                });
+                };
+                this.notice = Some((Said::Secret, done));
                 cx.notify();
             });
         }));
@@ -746,7 +760,7 @@ impl DeveloperPage {
         let held = self.handover.as_ref();
         if let Some((h, token)) = held.and_then(|h| Some((h, h.token()?))) {
             cx.write_to_clipboard(ClipboardItem::new_string(token.to_owned()));
-            self.notice = Some(Ok(format!("{}'s token copied.", h.bot)));
+            self.notice = Some((Said::Workspaces, Ok(format!("{}'s token copied.", h.bot))));
             cx.notify();
         }
     }
@@ -755,7 +769,7 @@ impl DeveloperPage {
         let secret = self.handover.as_ref().and_then(|h| h.webhook_secret());
         if let Some(secret) = secret {
             cx.write_to_clipboard(ClipboardItem::new_string(secret.to_owned()));
-            self.notice = Some(Ok("Webhook secret copied.".into()));
+            self.notice = Some((Said::Secret, Ok("Webhook secret copied.".into())));
             cx.notify();
         }
     }

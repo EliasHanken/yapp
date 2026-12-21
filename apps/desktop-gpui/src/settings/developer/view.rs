@@ -12,8 +12,8 @@ use gpui::{
 };
 use yapp_protocol::apps::{AppDto, AppLogEntryDto, DeveloperInstallationDto};
 
-use super::DeveloperPage;
 use super::words::{self, AppState, AppSummary};
+use super::{DeveloperPage, Said};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
@@ -28,6 +28,9 @@ use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::section_label::section_label;
 
+/// Wide enough for "All" and "Errors only" side by side, unclipped.
+const LOG_FILTER_WIDTH: f32 = 200.0;
+
 impl Render for DeveloperPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -37,7 +40,7 @@ impl Render for DeveloperPage {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(4))
-                .children(self.render_notice())
+                .children(self.render_notice(Said::Top))
                 .child(self.render_list(cx))
                 .into_any_element(),
         };
@@ -51,11 +54,12 @@ impl Render for DeveloperPage {
 }
 
 impl DeveloperPage {
-    /// The last action's outcome, said aloud as it changes: a confirmation as a status,
-    /// a failure as an alert.
-    fn render_notice(&self) -> Option<Stateful<Div>> {
+    /// The last action's outcome, if `at` is where it belongs, said aloud as it changes:
+    /// a confirmation as a status, a failure as an alert.
+    fn render_notice(&self, at: Said) -> Option<Stateful<Div>> {
         let c = self.theme.colors;
-        self.notice.clone().map(|n| match n {
+        let said = self.notice.clone().filter(|(place, _)| *place == at);
+        said.map(|(_, n)| match n {
             Ok(said) => div()
                 .id("developer-notice")
                 .role(Role::Status)
@@ -241,7 +245,7 @@ impl DeveloperPage {
                     )
                     .children(s.description.clone().map(|d| div().child(d))),
             )
-            .children(self.render_notice())
+            .children(self.render_notice(Said::Top))
             .child(self.render_status(app, state, cx))
             .child(
                 section(&t, "What it may do")
@@ -366,6 +370,7 @@ impl DeveloperPage {
         section(&t, "Workspaces")
             .child(list)
             .child(self.render_add(state, cx))
+            .children(self.render_notice(Said::Workspaces))
             .children(token.map(|h| {
                 handover_box(
                     h,
@@ -563,18 +568,23 @@ impl DeveloperPage {
                     .items_center()
                     .gap(Theme::space(2))
                     .child(
-                        segmented("developer-log-filter", "Show", &t)
-                            .child(
-                                segment("developer-log-all", "All", !errors_only, &t).on_click(
-                                    cx.listener(|this, _, _, cx| this.show_errors_only(false, cx)),
+                        // Segments share their strip's width: give it room for both labels.
+                        div().flex_none().w(px(LOG_FILTER_WIDTH)).child(
+                            segmented("developer-log-filter", "Show", &t)
+                                .child(
+                                    segment("developer-log-all", "All", !errors_only, &t).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.show_errors_only(false, cx)
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    segment("developer-log-errors", "Errors only", errors_only, &t)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_errors_only(true, cx)
+                                        })),
                                 ),
-                            )
-                            .child(
-                                segment("developer-log-errors", "Errors only", errors_only, &t)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_errors_only(true, cx)
-                                    })),
-                            ),
+                        ),
                     )
                     .child(div().flex_1())
                     .child(
@@ -584,6 +594,7 @@ impl DeveloperPage {
             )
             .child(rows)
             .children(older)
+            .children(self.render_notice(Said::Deliveries))
     }
 
     fn render_log_row(&self, ix: usize, e: &AppLogEntryDto) -> Stateful<Div> {
@@ -647,6 +658,7 @@ impl DeveloperPage {
                         &t,
                     ))),
             )
+            .children(self.render_notice(Said::Secret))
             .children(secret.map(|h| {
                 handover_box(
                     h,
