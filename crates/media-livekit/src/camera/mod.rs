@@ -210,8 +210,20 @@ fn publish_options() -> TrackPublishOptions {
     }
 }
 
+/// A capture error in camera words: [`CaptureError`]'s own speak of screens.
 fn camera_error(e: CaptureError) -> CallError {
-    CallError::Camera(e.to_string())
+    CallError::Camera(match e {
+        CaptureError::NotPermitted if cfg!(target_os = "macos") => "YAPP may not use the \
+             camera: allow it in System Settings › Privacy & Security › Camera"
+            .into(),
+        CaptureError::NotPermitted => {
+            "YAPP may not use the camera: allow it in your system's privacy settings for the \
+             Camera"
+                .into()
+        }
+        CaptureError::NotFound => "that camera isn't there any more".into(),
+        other => other.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -254,11 +266,29 @@ mod tests {
 
     /// Only the stage names the track's source: everything sent goes through it.
     #[test]
+    fn a_camera_that_may_not_be_used_or_is_gone_says_so_in_camera_words() {
+        let said = |e| match camera_error(e) {
+            CallError::Camera(said) => said,
+            other => panic!("{other:?}"),
+        };
+        let refused = said(CaptureError::NotPermitted);
+        assert!(refused.contains("privacy") || refused.contains("Privacy"));
+        assert!(refused.contains("Camera"), "{refused}");
+        assert!(!refused.contains("screen"), "{refused}");
+        assert!(said(CaptureError::NotFound).contains("camera"));
+        assert_eq!(said(CaptureError::Failed("busy".into())), "busy");
+    }
+
+    #[test]
     fn only_the_stage_reaches_a_cameras_track() {
         let source_type = concat!("Native", "VideoSource");
         for (file, text) in [
             ("camera/mod.rs", include_str!("mod.rs")),
             ("capture/camera.rs", include_str!("../capture/camera.rs")),
+            (
+                "capture/mac_camera.rs",
+                include_str!("../capture/mac_camera.rs"),
+            ),
         ] {
             assert!(!text.contains(source_type), "{file} names the source");
         }

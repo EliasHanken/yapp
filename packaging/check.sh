@@ -23,11 +23,14 @@ dev = re.search(r"<key>CFBundleIdentifier</key><string>([^<]+)<", open("scripts/
 assert dev != info["CFBundleIdentifier"], "the release and dev builds need different bundle ids"
 assert info["NSMicrophoneUsageDescription"].strip(), "the microphone's usage string"
 assert info["CFBundleShortVersionString"] == "@@VERSION@@" == info["CFBundleVersion"]
-assert "NSCameraUsageDescription" not in info, "YAPP doesn't use the camera"
+assert info["NSCameraUsageDescription"].strip(), "the camera's usage string"
+dev_app = open("scripts/dev-app.sh").read()
+for key in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription"):
+    assert f"<key>{key}</key><string>{info[key]}</string>" in dev_app, f"the dev build says the same {key}"
 
 ent = plistlib.load(open("packaging/macos/YAPP.entitlements", "rb"))
-assert ent == {"com.apple.security.device.audio-input": True}, \
-    f"only the microphone's entitlement, nothing loosening the hardened runtime: {ent}"
+assert ent == {"com.apple.security.device.audio-input": True, "com.apple.security.device.camera": True}, \
+    f"only the microphone's and the camera's entitlements, nothing loosening the hardened runtime: {ent}"
 
 budget = open("packaging/size-budget.env").read()
 assert re.search(r"^YAPP_APP_BUDGET_MB=\d+$", budget, re.M), "one budget, in whole MB"

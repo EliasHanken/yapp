@@ -12,9 +12,9 @@
 //! Each frame sent is also offered to the app, which draws your own share from it
 //! ([`preview`]).
 //!
-//! Cameras come from a [`CameraSource`] ([`camera`]), with [`TestCamera`] generating
-//! frames for tests; their frames go through the camera's stage, never straight to a
-//! track.
+//! Cameras come from a [`CameraSource`] ([`camera`]): [`cameras`] for the app (on macOS
+//! AVFoundation, [`mac_camera`]), with [`TestCamera`] generating frames for tests; their
+//! frames go through the camera's stage, never straight to a track.
 //!
 //! Capturing never asks the OS for permission. A source that would need a permission
 //! not given fails with [`CaptureError::NotPermitted`]; asking is the app's job, with
@@ -25,6 +25,8 @@ pub mod camera;
 pub mod desktop;
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(target_os = "macos")]
+pub mod mac_camera;
 mod pattern;
 pub(crate) mod preview;
 pub mod stamp;
@@ -266,6 +268,15 @@ pub fn platform() -> Arc<dyn ScreenSource> {
     return Arc::new(desktop::DesktopCapture);
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     return Arc::new(Unsupported);
+}
+
+/// This platform's cameras, for the app; `None` where camera capture isn't built yet
+/// (Windows: slice 4b; Linux: slice 9).
+pub fn cameras() -> Option<Arc<dyn CameraSource>> {
+    #[cfg(target_os = "macos")]
+    return Some(Arc::new(mac_camera::MacCamera));
+    #[cfg(not(target_os = "macos"))]
+    return None;
 }
 
 /// Somewhere sharing isn't built.

@@ -50,9 +50,10 @@
 //! reach the UI as the decoder's own `CVPixelBuffer`s ([`pixel_buffer`]); elsewhere as
 //! BGRA, converted from the decoder's I420 before the UI hears of the frame.
 //!
-//! Camera (camera plan slice 3): your camera from a [`capture::CameraSource`] (none on
-//! devices yet: capture comes in slices 4a and 4b; a [`capture::TestCamera`] for
-//! headless calls, or given with [`LiveKitEngine::with_cameras`]), through one stage to
+//! Camera (camera plan slice 3): your camera from a [`capture::CameraSource`] (this
+//! platform's, [`capture::cameras`], with devices: AVFoundation on macOS, none yet
+//! elsewhere; a [`capture::TestCamera`] for headless calls, or given with
+//! [`LiveKitEngine::with_cameras`]), through one stage to
 //! a simulcast `camera` track ([`camera`]). Others' cameras are received only while
 //! watched, at the size they're drawn, as shares are.
 
@@ -102,12 +103,13 @@ enum Audio {
 impl LiveKitEngine {
     /// Calls with the microphone and speakers, with echo cancellation, automatic gain and
     /// the call's noise suppression.
-    /// Shares capture with this platform's capturer ([`capture::platform`]).
+    /// Shares capture with this platform's capturer ([`capture::platform`]), and the
+    /// camera opens this platform's cameras ([`capture::cameras`]), if it has them.
     pub fn devices() -> Self {
         LiveKitEngine {
             audio: Audio::Devices,
             screens: capture::platform(),
-            cameras: None,
+            cameras: capture::cameras(),
         }
     }
 
