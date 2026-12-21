@@ -10,6 +10,7 @@ use uuid::Uuid;
 use yapp_domain::{UserId, WorkspaceId};
 use yapp_protocol::apps::{AppCommandDto, WorkspaceAppDto};
 
+use crate::apps::live::installation_live;
 use crate::apps::registry;
 use crate::error::AppError;
 use crate::profiles::user_dto;
@@ -31,8 +32,8 @@ struct Row {
     adder_bot: Option<bool>,
 }
 
-const WORKING_APPS: &str = "\
-    SELECT v.manifest, v.scopes, i.created_at AS added_at, \
+const WORKING_APPS: &str = concat!(
+    "SELECT v.manifest, v.scopes, i.created_at AS added_at, \
            b.id AS bot_id, b.username AS bot_username, b.display_name AS bot_display_name, \
            b.avatar_id AS bot_avatar, \
            p.id AS adder_id, p.username AS adder_username, \
@@ -43,8 +44,10 @@ const WORKING_APPS: &str = "\
     JOIN app_versions v ON v.id = i.version_id \
     JOIN users b ON b.id = i.bot_id \
     LEFT JOIN users p ON p.id = i.installed_by \
-    WHERE i.workspace_id = $1 AND i.enabled AND a.killed_at IS NULL \
-    ORDER BY lower(b.display_name), i.id";
+    WHERE i.workspace_id = $1 AND ",
+    installation_live!(),
+    " ORDER BY lower(b.display_name), i.id"
+);
 
 /// The apps at work in `workspace`, for `viewer`, who must be a member: to anyone else
 /// it's `NotFound`, as the workspace's members are.

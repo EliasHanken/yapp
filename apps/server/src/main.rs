@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
 use yapp_domain::Username;
+use yapp_server::apps::developers::AppRegistration;
 use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 use yapp_server::seed::{self, SeedOutcome};
 use yapp_server::{config, db, invites};
@@ -137,6 +138,16 @@ enum Command {
         /// bound on the disk they fill (each at most 32 KiB, kept 90 days).
         #[arg(long, env = "YAPP_MAX_CRASH_REPORTS_PER_DAY", default_value_t = 500)]
         max_crash_reports_per_day: usize,
+        /// Who may register apps (bots): `everyone` signed in (the default), or
+        /// `admins`, instance admins only. Registering grants nothing until a workspace's
+        /// admins install the app; other developers' apps are private until shared.
+        #[arg(
+            long,
+            env = "YAPP_APP_REGISTRATION",
+            value_enum,
+            default_value = "everyone"
+        )]
+        app_registration: AppRegistrationArg,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -154,6 +165,21 @@ enum Command {
         #[command(subcommand)]
         command: AdminCommand,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AppRegistrationArg {
+    Everyone,
+    Admins,
+}
+
+impl From<AppRegistrationArg> for AppRegistration {
+    fn from(arg: AppRegistrationArg) -> Self {
+        match arg {
+            AppRegistrationArg::Everyone => AppRegistration::Everyone,
+            AppRegistrationArg::Admins => AppRegistration::Admins,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -207,6 +233,16 @@ enum AdminCommand {
         /// Delete every report in this group (a fixed bug).
         #[arg(long)]
         delete: Option<String>,
+    },
+    /// Bar someone from making apps, or with --revoke lift the bar: every app of theirs
+    /// is killed (switched off on every workspace, recorded in each) and they can't
+    /// register more, so a kill can't be dodged by registering under a new id. Lifting
+    /// the bar leaves their apps killed: lift each with the app's kill switch.
+    BarDeveloper {
+        #[arg(long)]
+        username: String,
+        #[arg(long)]
+        revoke: bool,
     },
     /// Turn two-step sign-in off for someone who lost both their authenticator and
     /// their recovery codes. Check it's really them first: this is a way into the account.
@@ -272,6 +308,7 @@ async fn main() -> anyhow::Result<()> {
             max_sign_ups_per_workspace_per_hour,
             max_crash_reports_per_hour,
             max_crash_reports_per_day,
+            app_registration,
         } => {
             if dev_webhooks {
                 tracing::warn!(
@@ -383,6 +420,7 @@ async fn main() -> anyhow::Result<()> {
                 },
                 two_factor_key,
                 incoming_webhooks: !no_incoming_webhooks,
+                app_registration: app_registration.into(),
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await
@@ -527,6 +565,26 @@ async fn main() -> anyhow::Result<()> {
                     print!("{}", crash_reports::show(&group.latest));
                 }
                 None => print!("{}", crash_reports::describe(&groups)),
+            }
+            Ok(())
+        }
+        Command::Admin {
+            command: AdminCommand::BarDeveloper { username, revoke },
+        } => {
+            let username = Username::parse(&username)?;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            match yapp_server::apps::developers::bar(&pool, &username, !revoke).await? {
+                None => anyhow::bail!("no user {}", username.as_str()),
+                Some(_) if revoke => println!(
+                    "{} may make apps again; their apps stay switched off until an instance \
+                     admin lifts each kill",
+                    username.as_str()
+                ),
+                Some(killed) => println!(
+                    "{} can no longer make apps; {killed} of their apps switched off",
+                    username.as_str()
+                ),
             }
             Ok(())
         }

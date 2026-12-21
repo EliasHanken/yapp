@@ -11,13 +11,14 @@ use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 
 use crate::apps::limits::Asked;
+use crate::apps::live::installation_live;
 use crate::apps::rules;
 use crate::auth::token_hash;
 use crate::error::AppError;
 use crate::profiles::user_dto;
 
 /// A bot whose token checked out, and whose installation may act: enabled, and its app
-/// not switched off. What it may do is still each request's own check, by scope **and**
+/// neither killed nor paused. What it may do is still each request's own check, by scope **and**
 /// by the read rule in [`crate::authz`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotPrincipal {
@@ -52,8 +53,8 @@ struct TokenRow {
     installation_id: Uuid,
     app_id: Uuid,
     workspace_id: Uuid,
-    enabled: bool,
-    killed: bool,
+    /// [`installation_live`]: enabled, its app neither killed nor paused.
+    live: bool,
     version: String,
     scopes: Vec<String>,
     writes_per_minute: Option<i32>,
@@ -75,22 +76,23 @@ pub fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
 
 /// The bot `token` belongs to. `Unauthorized` for an unknown token (a rotated one, an
 /// uninstalled app's, a session's); `AppDisabled` while its installation is disabled or
-/// its app switched off.
+/// its app killed or paused.
 pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, AppError> {
-    let row: Option<TokenRow> = sqlx::query_as(
-        "SELECT i.id AS installation_id, i.app_id, i.workspace_id, i.enabled, \
-         a.killed_at IS NOT NULL AS killed, v.version, v.scopes, \
+    let row: Option<TokenRow> = sqlx::query_as(concat!(
+        "SELECT i.id AS installation_id, i.app_id, i.workspace_id, ",
+        installation_live!(),
+        " AS live, v.version, v.scopes, \
          v.writes_per_minute, v.reads_per_minute, v.writes_per_day, \
          u.id AS bot_id, u.username, u.display_name, u.avatar_id \
          FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
          JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
          JOIN users u ON u.id = i.bot_id WHERE t.token_hash = $1",
-    )
+    ))
     .bind(token_hash(token))
     .fetch_optional(pool)
     .await?;
     let row = row.ok_or(AppError::Unauthorized)?;
-    if !row.enabled || row.killed {
+    if !row.live {
         return Err(AppError::AppDisabled);
     }
     Ok(BotPrincipal {

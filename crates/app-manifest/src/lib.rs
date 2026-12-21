@@ -13,6 +13,7 @@ use serde::Serialize;
 pub use yapp_domain::command_option::OptionKind;
 
 mod canonical;
+pub mod developer;
 mod error;
 mod names;
 mod read;

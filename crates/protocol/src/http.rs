@@ -191,6 +191,11 @@ pub struct AccountDto {
     /// Recovery codes not yet used. Only to apps with `onboarding.v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_codes_left: Option<u8>,
+    /// May register apps (Connect slice 1): everyone, unless the server registers apps
+    /// for instance admins only or barred this account from making them. Missing from
+    /// older servers, where only instance admins may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_register_apps: Option<bool>,
 }
 
 /// `POST /v1/invites` (instance admins). Omitted fields take the server's defaults.
@@ -1151,7 +1156,10 @@ pub enum ErrorCode {
     ManifestChanged,
     /// An instance admin switched this app off everywhere.
     AppKilled,
-    /// The bot's installation is disabled, or its app switched off (a bot token).
+    /// Its developer paused this app: it can't be installed until they resume it.
+    AppPaused,
+    /// The bot's installation is disabled, or its app switched off or paused (a bot
+    /// token).
     AppDisabled,
     /// That's a bot: uninstall its app instead.
     UninstallApp,
@@ -1236,6 +1244,10 @@ pub enum AuditAction {
     /// An instance admin switched the app off everywhere.
     AppKilled,
     AppUnkilled,
+    /// The app's developer paused it, or resumed it (Connect slice 1). No actor: the
+    /// developer needn't be a member; `detail` is the app's manifest id.
+    AppPaused,
+    AppResumed,
     /// A report was closed; `detail` is what was done (`dismissed`, `message_deleted`,
     /// `removed` or `banned`), `target` whom it was about (beta slice 5a).
     ReportResolved,
@@ -1359,6 +1371,9 @@ pub enum RateLimitKind {
     Export,
     /// Posts through an incoming webhook: per webhook, and per workspace across them.
     Webhooks,
+    /// Registering apps and uploading their versions (a day's worth, for developers who
+    /// aren't instance admins), or pausing and resuming one (Connect slice 1).
+    Apps,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

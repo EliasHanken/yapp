@@ -52,9 +52,14 @@ async fn a_person_registers_an_app_and_sees_its_secret_once(pool: PgPool) {
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// With `--app-registration admins`; by default anyone may (`apps_developers.rs`).
 #[sqlx::test(migrations = "./migrations")]
-async fn only_instance_admins_register_apps(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+async fn with_admins_only_only_instance_admins_register_apps(pool: PgPool) {
+    let config = yapp_server::app::Config {
+        app_registration: yapp_server::apps::developers::AppRegistration::Admins,
+        ..yapp_server::app::Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
     let bob = c.login("bob").await;
     let r = c
         .post_json(
@@ -143,6 +148,11 @@ async fn only_those_who_may_install_find_an_app_by_its_manifest_id(pool: PgPool)
     let r = c.get(&alice, "/v1/apps/lookup/com.example.poll").await;
     assert_eq!(r.status(), StatusCode::OK);
     let found: AppDto = r.json().await.unwrap();
+    assert_eq!(
+        found.developer.as_ref().map(|d| d.id),
+        Some(c.s.carol),
+        "who made it, for the review"
+    );
     assert_eq!(found, registered, "its latest manifest, never its secret");
 
     let r = c.get(&alice, "/v1/apps/lookup/com.example.nothing").await;

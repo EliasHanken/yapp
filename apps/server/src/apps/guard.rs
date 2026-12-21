@@ -111,6 +111,21 @@ pub fn check_address(text: &str, development: bool) -> Result<reqwest::Url, Refu
     Ok(url)
 }
 
+/// The lowest port a webhook of a developer who isn't an instance admin may use besides
+/// 443: below it are the well-known services (SSH, SMTP, databases' defaults) that a
+/// webhook, with the delivery status as its answer, could otherwise probe on any host.
+pub const LOWEST_OPEN_PORT: u16 = 1024;
+
+/// For developers who aren't instance admins: the address's port is 443 (also the
+/// default for `https://`) or from [`LOWEST_OPEN_PORT`] up.
+pub fn check_port(url: &reqwest::Url) -> Result<(), Refused> {
+    match url.port_or_known_default() {
+        Some(443) => Ok(()),
+        Some(port) if port >= LOWEST_OPEN_PORT => Ok(()),
+        _ => Err(Refused("a webhook's port must be 443, or 1024 or above")),
+    }
+}
+
 /// Every answer for a name must be public; no answer at all is refused too.
 pub fn screen(addrs: &[SocketAddr], development: bool) -> Result<(), Refused> {
     if addrs.is_empty() {
@@ -240,6 +255,29 @@ mod tests {
                 ok(&private.replace("https", "http"), true),
                 "{private} in development"
             );
+        }
+    }
+
+    #[test]
+    fn a_non_admins_port_is_443_or_unprivileged() {
+        let port = |s: &str| check_port(&reqwest::Url::parse(s).unwrap());
+        for ok in [
+            "https://example.com/hook",
+            "https://example.com:443/",
+            "https://example.com:1024/",
+            "https://example.com:8443/",
+            "https://example.com:65535/",
+        ] {
+            assert!(port(ok).is_ok(), "{ok}");
+        }
+        for refused in [
+            "https://example.com:22/",
+            "https://example.com:25/",
+            "https://example.com:80/",
+            "https://example.com:1023/",
+            "http://example.com/",
+        ] {
+            assert!(port(refused).is_err(), "{refused}");
         }
     }
 

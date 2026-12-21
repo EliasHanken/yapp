@@ -10,6 +10,7 @@ use yapp_domain::{AppId, DeliveryId, InstallationId, WorkspaceId};
 use yapp_protocol::events::{EVENT_VERSION, Event, EventEnvelope};
 
 use crate::apps::delivery::{DeliveryConfig, retry_delay};
+use crate::apps::live::{app_live, installation_live};
 use crate::authz::readable_predicate;
 
 /// How an installation gets its events: by webhook when its app has an address,
@@ -35,6 +36,9 @@ pub struct Queued {
     /// Its app's webhook address; `None` for the gateway.
     pub webhook_url: Option<String>,
     pub webhook_secret: String,
+    /// Its app's developer is an instance admin: any webhook port
+    /// ([`super::guard::check_port`]).
+    pub developer_admin: bool,
 }
 
 impl Queued {
@@ -54,42 +58,54 @@ impl Queued {
     }
 }
 
-/// Event `$1`, if its installation may still receive it: enabled, its app not switched
-/// off, the event subscribed and scoped (`$2`, the scope it needs), and in a channel its
+/// Event `$1`, if its installation may still receive it: enabled, its app neither killed
+/// nor paused, the event subscribed and scoped (`$2`, the scope it needs), and in a channel its
 /// bot may still read.
 const SENDABLE: &str = concat!(
     "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
-     e.attempts, a.webhook_url, a.webhook_secret \
+     e.attempts, a.webhook_url, a.webhook_secret, \
+     coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
+     AS developer_admin \
      FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
-     WHERE e.id = $1 AND e.dead_at IS NULL \
-     AND i.enabled AND a.killed_at IS NULL AND e.type = ANY(v.events) \
+     WHERE e.id = $1 AND e.dead_at IS NULL AND ",
+    installation_live!(),
+    " AND e.type = ANY(v.events) \
      AND ($2::text IS NULL OR $2 = ANY(v.scopes)) \
      AND (e.channel_id IS NULL OR EXISTS (SELECT 1 FROM channels c WHERE c.id = e.channel_id AND ",
     readable_predicate!("i.bot_id"),
     "))"
 );
 
-/// `app.uninstalled` outlives its installation: it needs only its app not switched off,
-/// and goes by webhook only, since the bot's token went with the installation.
-const SENDABLE_UNINSTALLED: &str = "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, \
-     e.type, e.data, e.occurred_at, e.attempts, a.webhook_url, a.webhook_secret \
+/// `app.uninstalled` outlives its installation: it needs only its app live, and goes by
+/// webhook only, since the bot's token went with the installation.
+const SENDABLE_UNINSTALLED: &str = concat!(
+    "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, \
+     e.type, e.data, e.occurred_at, e.attempts, a.webhook_url, a.webhook_secret, \
+     coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
+     AS developer_admin \
      FROM app_events e JOIN apps a ON a.id = e.app_id \
-     WHERE e.id = $1 AND e.dead_at IS NULL AND a.webhook_url IS NOT NULL \
-     AND a.killed_at IS NULL AND NOT EXISTS \
-     (SELECT 1 FROM app_installations i WHERE i.id = e.installation_id)";
+     WHERE e.id = $1 AND e.dead_at IS NULL AND a.webhook_url IS NOT NULL AND ",
+    app_live!(),
+    " AND NOT EXISTS \
+     (SELECT 1 FROM app_installations i WHERE i.id = e.installation_id)"
+);
 
 /// An interaction (`$1`), if its bot may still get it: not yet answered or expired, its
-/// installation enabled, its app not switched off, the scope it came by still approved,
+/// installation enabled, its app neither killed nor paused, the scope it came by still approved,
 /// and its bot still able to read the channel.
 const SENDABLE_INTERACTION: &str = concat!(
     "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
-     e.attempts, a.webhook_url, a.webhook_secret \
+     e.attempts, a.webhook_url, a.webhook_secret, \
+     coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
+     AS developer_admin \
      FROM app_events e JOIN app_interactions x ON x.id = e.id \
      JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
      WHERE e.id = $1 AND e.dead_at IS NULL AND x.answered_at IS NULL AND x.expires_at > now() \
-     AND i.enabled AND a.killed_at IS NULL AND x.scope = ANY(v.scopes) \
+     AND ",
+    installation_live!(),
+    " AND x.scope = ANY(v.scopes) \
      AND EXISTS (SELECT 1 FROM channels c WHERE c.id = x.channel_id AND ",
     readable_predicate!("i.bot_id"),
     ")"

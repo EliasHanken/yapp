@@ -578,6 +578,8 @@ const EMPTIED: &[(&str, &str)] = &[
     ("account_exports", "user_id"),
     // Two-step sign-in's sealed secret.
     ("two_factor", "user_id"),
+    // What they did with their apps that counts against a limit (Connect slice 1).
+    ("app_developer_actions", "developer_id"),
 ];
 
 #[sqlx::test(migrations = "./migrations")]
@@ -601,6 +603,8 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
         "INSERT INTO member_timeouts (workspace_id, user_id, until) \
          VALUES ($3, $1, now() + interval '1 day')",
         "INSERT INTO slow_mode_posts (channel_id, user_id, posted_at) VALUES ($2, $1, now())",
+        "INSERT INTO app_developer_actions (developer_id, action) \
+         SELECT $1, 'register' WHERE $2::uuid IS NOT NULL AND $3::uuid IS NOT NULL",
     ] {
         sqlx::query(seed)
             .bind(c.s.bob.as_uuid())

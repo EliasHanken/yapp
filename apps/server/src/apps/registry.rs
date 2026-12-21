@@ -1,13 +1,16 @@
-//! Registering apps and uploading their versions: any signed-in person, who becomes the
-//! app's developer. Instance admins hold the kill switch.
+//! Registering apps and uploading their versions: any signed-in person (unless the
+//! operator registers for admins only), who becomes the app's developer, within the
+//! rules of [`super::developers`]. An app is private until its developer shares it; they
+//! can pause it. Instance admins hold the kill switch.
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_app_manifest::{Manifest, Version};
 use yapp_domain::{AppId, UserId};
-use yapp_protocol::apps::AppDto;
+use yapp_protocol::apps::{AppDto, UpdateAppRequest};
 use yapp_protocol::http::AuditAction;
 
+use crate::apps::developers::{self, Action, AppRegistration, Developer};
 use crate::apps::limits::Asked;
 use crate::apps::{guard, installs, rules};
 use crate::auth::random_token;
@@ -21,8 +24,6 @@ macro_rules! latest_manifest {
     };
 }
 
-/// Apps one person may register.
-pub const MAX_APPS_PER_DEVELOPER: i64 = 25;
 /// Prefix of every webhook secret, so a leaked one is recognizable.
 pub const WEBHOOK_SECRET_PREFIX: &str = "yapp_whsec_";
 
@@ -96,30 +97,37 @@ pub(crate) fn manifest_value(json: &str) -> Result<serde_json::Value, AppError> 
     serde_json::from_str(json).map_err(|e| AppError::Internal(e.into()))
 }
 
-/// Register an app from its manifest, owned by `developer`. Returns it and its webhook
-/// secret, which is never shown again.
+/// Register an app from its manifest, owned by `developer`, on a server registering for
+/// `registration`. Returns it, private, and its webhook secret, which is never shown
+/// again.
 pub async fn register(
     pool: &PgPool,
     developer: UserId,
+    registration: AppRegistration,
     toml: &str,
 ) -> Result<(AppDto, String), AppError> {
-    let manifest = parse(toml)?;
-    let secret = random_token(WEBHOOK_SECRET_PREFIX)?;
     let mut tx = pool.begin().await?;
-    // One registration at a time per developer, so the count below holds.
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
-        .bind(developer.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    // One registration at a time per developer, so the counts below hold.
+    let developer = Developer::lock(&mut tx, developer).await?;
+    if !developer.may_register(registration) {
+        return Err(AppError::Forbidden);
+    }
+    let manifest = parse(toml)?;
+    developer.check_names(&manifest, true)?;
     let owned: i64 = sqlx::query_scalar("SELECT count(*) FROM apps WHERE developer_id = $1")
-        .bind(developer.as_uuid())
+        .bind(developer.id.as_uuid())
         .fetch_one(&mut *tx)
         .await?;
-    if owned >= MAX_APPS_PER_DEVELOPER {
+    let most = developer.max_apps();
+    if owned >= most {
         return Err(AppError::InvalidRequest(format!(
-            "you can have at most {MAX_APPS_PER_DEVELOPER} apps"
+            "you can have at most {most} apps: delete one to make another"
         )));
     }
+    if !developer.admin {
+        developers::within_limit(&mut tx, developer.id, Action::Register, None).await?;
+    }
+    let secret = random_token(WEBHOOK_SECRET_PREFIX)?;
     let id = AppId::new();
     let inserted = sqlx::query(
         "INSERT INTO apps (id, manifest_id, developer_id, webhook_secret) VALUES ($1, $2, $3, $4) \
@@ -127,7 +135,7 @@ pub async fn register(
     )
     .bind(id.as_uuid())
     .bind(manifest.id().as_str())
-    .bind(developer.as_uuid())
+    .bind(developer.id.as_uuid())
     .bind(&secret)
     .execute(&mut *tx)
     .await?;
@@ -135,19 +143,18 @@ pub async fn register(
         return Err(AppError::AppIdTaken);
     }
     insert_version(&mut tx, id, 1, &manifest).await?;
+    developers::record(&mut tx, developer.id, Action::Register, Some(id)).await?;
+    let app = own(&mut tx, developer.id, id).await?;
     tx.commit().await?;
     // Instance-level, so the server log rather than a workspace's audit log (ADR-0016).
-    tracing::info!(app = %id, manifest_id = %manifest.id(), developer = %developer, "app registered");
-    let app = AppDto {
-        id,
-        manifest: manifest_value(&manifest.to_canonical_json())?,
-        killed: false,
-    };
+    tracing::info!(app = %id, manifest_id = %manifest.id(), developer = %developer.id, "app registered");
     Ok((app, secret))
 }
 
 /// Set or clear where `developer`'s `app` gets its webhooks (none: the bot gateway).
-/// `development` allows plain `http://` and private addresses (ADR-0016 section 6).
+/// `development` allows plain `http://` and private addresses (ADR-0016 section 6). A
+/// developer who isn't an instance admin may use port 443 or 1024 to 65535 only
+/// ([`guard::check_port`]).
 pub async fn set_webhook(
     pool: &PgPool,
     developer: UserId,
@@ -155,13 +162,17 @@ pub async fn set_webhook(
     url: Option<&str>,
     development: bool,
 ) -> Result<Option<String>, AppError> {
+    let admin = crate::invites::is_instance_admin(pool, developer).await?;
+    let refused = |r: guard::Refused| AppError::InvalidRequest(r.to_string());
     let url = match url {
         None => None,
-        Some(text) => Some(
-            guard::check_address(text, development)
-                .map_err(|r| AppError::InvalidRequest(r.to_string()))?
-                .to_string(),
-        ),
+        Some(text) => {
+            let url = guard::check_address(text, development).map_err(refused)?;
+            if !admin && !development {
+                guard::check_port(&url).map_err(refused)?;
+            }
+            Some(url.to_string())
+        }
     };
     let changed =
         sqlx::query("UPDATE apps SET webhook_url = $3 WHERE id = $1 AND developer_id = $2")
@@ -225,16 +236,22 @@ pub async fn upload(
 ) -> Result<AppDto, AppError> {
     let manifest = parse(toml)?;
     let mut tx = pool.begin().await?;
+    // The developer first, then the app: the order registering and pausing take them in.
+    let developer = Developer::lock(&mut tx, developer).await?;
     // Exclusive: installs and approvals hold it shared, so they see one latest version.
     let row: Option<(String, bool)> = sqlx::query_as(
         "SELECT manifest_id, killed_at IS NOT NULL FROM apps \
          WHERE id = $1 AND developer_id = $2 FOR UPDATE",
     )
     .bind(app.as_uuid())
-    .bind(developer.as_uuid())
+    .bind(developer.id.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
     let (manifest_id, killed) = row.ok_or(AppError::NotFound)?;
+    // So lifting a kill never brings back a version nobody reviewed.
+    if killed {
+        return Err(AppError::AppKilled);
+    }
     if manifest.id().as_str() != manifest_id {
         return Err(AppError::InvalidManifest(format!(
             "id: must stay {manifest_id}"
@@ -253,45 +270,73 @@ pub async fn upload(
             "version: must be higher than {latest}"
         )));
     }
+    developer.check_names(&manifest, false)?;
+    if !developer.admin {
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM app_versions WHERE app_id = $1")
+            .bind(app.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+        if kept >= developers::MAX_VERSIONS {
+            return Err(AppError::InvalidRequest(format!(
+                "an app keeps at most {} versions",
+                developers::MAX_VERSIONS
+            )));
+        }
+        developers::within_limit(&mut tx, developer.id, Action::Upload, None).await?;
+    }
     let version = insert_version(&mut tx, app, ordinal + 1, &manifest).await?;
     installs::offer_version(&mut tx, app, version, &manifest).await?;
+    developers::record(&mut tx, developer.id, Action::Upload, Some(app)).await?;
+    let dto = own(&mut tx, developer.id, app).await?;
     tx.commit().await?;
     tracing::info!(app = %app, version = %manifest.version(), "app version uploaded");
-    Ok(AppDto {
-        id: app,
-        manifest: manifest_value(&manifest.to_canonical_json())?,
-        killed,
-    })
+    Ok(dto)
 }
 
-/// `app` as anyone signed in may see it, to decide whether to install it: its latest
-/// manifest, never its secret.
-/// Who may see an app's manifest (`$2` is the viewer): its developer, and those who
-/// may install apps, an instance admin or a workspace's owner or admin. To anyone else
-/// it doesn't exist, so a stranger can't learn which apps (or webhook endpoints and
-/// settings) an instance has.
+/// Who may see app `a`'s manifest, and install it (`$2` is the viewer): its developer
+/// and instance admins; and, once its developer shared it, those who may install apps
+/// anywhere, a workspace's owner or admin. To anyone else it doesn't exist, so a
+/// stranger can't learn which apps (or webhook endpoints and settings) an instance has.
+/// [`installs::install`] checks it too: an app's id shows in every installation list
+/// it's in, so hiding the app isn't enough.
 macro_rules! may_see {
     () => {
         "(a.developer_id = $2 \
           OR EXISTS (SELECT 1 FROM users u WHERE u.id = $2 AND u.instance_admin) \
-          OR EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = $2 \
-                     AND m.role IN ('owner', 'admin')))"
+          OR (a.shared AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = $2 \
+                     AND m.role IN ('owner', 'admin'))))"
+    };
+}
+pub(crate) use may_see;
+
+/// What an app's row says about it, for [`AppDto`]; `a` is the app, `d` its developer.
+/// Every route returning an app reads it through these and [`AppRow::into_dto`], so all
+/// return the same shape.
+macro_rules! app_columns {
+    () => {
+        concat!(
+            "a.id, a.killed_at IS NOT NULL AS killed, a.paused_at IS NOT NULL AS paused, \
+             a.shared, d.id AS developer_id, d.username AS developer_username, \
+             d.display_name AS developer_display_name, d.avatar_id AS developer_avatar, ",
+            latest_manifest!(),
+            " AS manifest FROM apps a JOIN users d ON d.id = a.developer_id"
+        )
     };
 }
 
-/// App `app`, as `viewer` may see it ([`may_see`]): its latest manifest.
+/// App `app`, as `viewer` may see it ([`may_see`]): its latest manifest and who made it.
 pub async fn get(pool: &PgPool, app: AppId, viewer: UserId) -> Result<AppDto, AppError> {
-    let row: Option<(Uuid, bool, String)> = sqlx::query_as(concat!(
-        "SELECT a.id, a.killed_at IS NOT NULL, ",
-        latest_manifest!(),
-        " FROM apps a WHERE a.id = $1 AND ",
+    let row: Option<AppRow> = sqlx::query_as(concat!(
+        "SELECT ",
+        app_columns!(),
+        " WHERE a.id = $1 AND ",
         may_see!()
     ))
     .bind(app.as_uuid())
     .bind(viewer.as_uuid())
     .fetch_optional(pool)
     .await?;
-    row.map(app_dto).ok_or(AppError::NotFound)?
+    row.ok_or(AppError::NotFound)?.into_dto()
 }
 
 /// The app registered under the manifest id `manifest_id` (`com.example.poll`), as
@@ -301,38 +346,151 @@ pub async fn by_manifest_id(
     manifest_id: &str,
     viewer: UserId,
 ) -> Result<AppDto, AppError> {
-    let row: Option<(Uuid, bool, String)> = sqlx::query_as(concat!(
-        "SELECT a.id, a.killed_at IS NOT NULL, ",
-        latest_manifest!(),
-        " FROM apps a WHERE a.manifest_id = $1 AND ",
+    let row: Option<AppRow> = sqlx::query_as(concat!(
+        "SELECT ",
+        app_columns!(),
+        " WHERE a.manifest_id = $1 AND ",
         may_see!()
     ))
     .bind(manifest_id)
     .bind(viewer.as_uuid())
     .fetch_optional(pool)
     .await?;
-    row.map(app_dto).ok_or(AppError::NotFound)?
+    row.ok_or(AppError::NotFound)?.into_dto()
 }
 
 /// The apps `developer` registered, oldest first.
 pub async fn mine(pool: &PgPool, developer: UserId) -> Result<Vec<AppDto>, AppError> {
-    let rows: Vec<(Uuid, bool, String)> = sqlx::query_as(concat!(
-        "SELECT a.id, a.killed_at IS NOT NULL, ",
-        latest_manifest!(),
-        " FROM apps a WHERE a.developer_id = $1 ORDER BY a.id"
+    let rows: Vec<AppRow> = sqlx::query_as(concat!(
+        "SELECT ",
+        app_columns!(),
+        " WHERE a.developer_id = $1 ORDER BY a.id"
     ))
     .bind(developer.as_uuid())
     .fetch_all(pool)
     .await?;
-    rows.into_iter().map(app_dto).collect()
+    rows.into_iter().map(|row| row.into_dto()).collect()
 }
 
-fn app_dto((id, killed, manifest): (Uuid, bool, String)) -> Result<AppDto, AppError> {
-    Ok(AppDto {
-        id: AppId::from_uuid(id),
-        manifest: manifest_value(&manifest)?,
-        killed,
-    })
+/// `developer`'s `app`, as they see it: what registering, uploading and `PATCH` return,
+/// read back in their transaction.
+async fn own(db: &mut PgConnection, developer: UserId, app: AppId) -> Result<AppDto, AppError> {
+    let row: AppRow = sqlx::query_as(concat!(
+        "SELECT ",
+        app_columns!(),
+        " WHERE a.id = $1 AND a.developer_id = $2"
+    ))
+    .bind(app.as_uuid())
+    .bind(developer.as_uuid())
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    row.into_dto()
+}
+
+#[derive(sqlx::FromRow)]
+struct AppRow {
+    id: Uuid,
+    killed: bool,
+    paused: bool,
+    shared: bool,
+    developer_id: Uuid,
+    developer_username: String,
+    developer_display_name: String,
+    developer_avatar: Option<Uuid>,
+    manifest: String,
+}
+
+impl AppRow {
+    /// The app as every route returns it, with who made it.
+    fn into_dto(self) -> Result<AppDto, AppError> {
+        Ok(AppDto {
+            id: AppId::from_uuid(self.id),
+            manifest: manifest_value(&self.manifest)?,
+            killed: self.killed,
+            paused: self.paused,
+            shared: self.shared,
+            developer: Some(crate::profiles::user_dto(
+                self.developer_id,
+                self.developer_username,
+                self.developer_display_name,
+                self.developer_avatar,
+                false,
+            )),
+        })
+    }
+}
+
+/// `PATCH /v1/apps/{id}`: `developer` pauses or resumes `app`, or shares it or makes it
+/// private. Pausing and resuming never touch the kill, are recorded in every workspace
+/// that has the app, and are limited ([`developers::PAUSE_CHANGES_PER_HOUR`]); saying
+/// what it already is changes and counts nothing. To anyone but its developer the app
+/// doesn't exist.
+pub async fn update(
+    pool: &PgPool,
+    developer: UserId,
+    app: AppId,
+    change: &UpdateAppRequest,
+) -> Result<AppDto, AppError> {
+    let mut tx = pool.begin().await?;
+    let developer = Developer::lock(&mut tx, developer).await?;
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT manifest_id, paused_at IS NOT NULL FROM apps \
+         WHERE id = $1 AND developer_id = $2 FOR UPDATE",
+    )
+    .bind(app.as_uuid())
+    .bind(developer.id.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (manifest_id, was_paused) = row.ok_or(AppError::NotFound)?;
+    if let Some(shared) = change.shared {
+        sqlx::query("UPDATE apps SET shared = $2 WHERE id = $1")
+            .bind(app.as_uuid())
+            .bind(shared)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(paused) = change.paused
+        && paused != was_paused
+    {
+        developers::within_limit(&mut tx, developer.id, Action::Pause, Some(app)).await?;
+        sqlx::query("UPDATE apps SET paused_at = CASE WHEN $2 THEN now() END WHERE id = $1")
+            .bind(app.as_uuid())
+            .bind(paused)
+            .execute(&mut *tx)
+            .await?;
+        let action = if paused {
+            AuditAction::AppPaused
+        } else {
+            AuditAction::AppResumed
+        };
+        // No actor, as for upgrades: the developer needn't be a member there.
+        for (workspace, bot) in installed_in(&mut tx, app).await? {
+            moderation::record_without_actor(&mut tx, workspace, action, Some(bot), &manifest_id)
+                .await?;
+        }
+        developers::record(&mut tx, developer.id, Action::Pause, Some(app)).await?;
+        tracing::info!(%app, paused, "app pause changed");
+    }
+    let dto = own(&mut tx, developer.id, app).await?;
+    tx.commit().await?;
+    Ok(dto)
+}
+
+/// The workspaces that have `app`, and its bot in each.
+async fn installed_in(
+    db: &mut PgConnection,
+    app: AppId,
+) -> Result<Vec<(yapp_domain::WorkspaceId, UserId)>, AppError> {
+    let rows: Vec<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT workspace_id, bot_id FROM app_installations WHERE app_id = $1")
+            .bind(app.as_uuid())
+            .fetch_all(db)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(w, b)| (yapp_domain::WorkspaceId::from_uuid(w), UserId::from_uuid(b)))
+        .collect())
 }
 
 /// Delete `developer`'s `app` and all its versions. Only while no workspace has it.
@@ -373,42 +531,49 @@ pub async fn set_killed(
     killed: bool,
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
+    kill_in(&mut tx, Some(admin), app, killed).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`set_killed`] on `db`, by `admin`, or by the operator (`None`: the audit entries
+/// have no actor). Whether it changed anything; `NotFound` for no such app.
+pub(crate) async fn kill_in(
+    db: &mut PgConnection,
+    admin: Option<UserId>,
+    app: AppId,
+    killed: bool,
+) -> Result<bool, AppError> {
     let row: Option<(String, bool)> = sqlx::query_as(
         "SELECT manifest_id, killed_at IS NOT NULL FROM apps WHERE id = $1 FOR UPDATE",
     )
     .bind(app.as_uuid())
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *db)
     .await?;
     let (manifest_id, was_killed) = row.ok_or(AppError::NotFound)?;
     if was_killed == killed {
-        return Ok(());
+        return Ok(false);
     }
     sqlx::query("UPDATE apps SET killed_at = CASE WHEN $2 THEN now() ELSE NULL END WHERE id = $1")
         .bind(app.as_uuid())
         .bind(killed)
-        .execute(&mut *tx)
+        .execute(&mut *db)
         .await?;
-    let installed: Vec<(Uuid, Uuid)> =
-        sqlx::query_as("SELECT workspace_id, bot_id FROM app_installations WHERE app_id = $1")
-            .bind(app.as_uuid())
-            .fetch_all(&mut *tx)
-            .await?;
     let action = if killed {
         AuditAction::AppKilled
     } else {
         AuditAction::AppUnkilled
     };
-    for (workspace, bot) in installed {
-        moderation::record(
-            &mut tx,
-            yapp_domain::WorkspaceId::from_uuid(workspace),
-            admin,
-            action,
-            Some(UserId::from_uuid(bot)),
-            &manifest_id,
-        )
-        .await?;
+    for (workspace, bot) in installed_in(db, app).await? {
+        match admin {
+            Some(admin) => {
+                moderation::record(db, workspace, admin, action, Some(bot), &manifest_id).await?;
+            }
+            None => {
+                moderation::record_without_actor(db, workspace, action, Some(bot), &manifest_id)
+                    .await?;
+            }
+        }
     }
-    tx.commit().await?;
-    Ok(())
+    Ok(true)
 }

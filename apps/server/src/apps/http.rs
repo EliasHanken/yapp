@@ -11,7 +11,7 @@ use yapp_domain::{AppId, ChannelId, InstallationId, InteractionId, MessageId, Wo
 use yapp_protocol::apps::{
     AppDto, Approval, BotSelfDto, BotTokenResponse, InstallAppRequest, InstallAppResponse,
     InstallationDto, ListAppsResponse, ListInstallationsResponse, ManifestUpload,
-    RegisterAppResponse, SetKilledRequest, WebhookDto, WorkspaceAppsResponse,
+    RegisterAppResponse, SetKilledRequest, UpdateAppRequest, WebhookDto, WorkspaceAppsResponse,
 };
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
@@ -43,12 +43,16 @@ pub async fn register(
     session: AuthedSession,
     body: Result<Json<ManifestUpload>, JsonRejection>,
 ) -> Result<Json<RegisterAppResponse>, AppError> {
-    // Only instance admins register apps for now (ADR-0016 §1, the founder's call of
-    // 2026-12-16); installing stays with workspace owners and admins.
-    require_instance_admin(&state, &session).await?;
+    // Anyone, unless the operator registers for admins only (ADR-0016's 2026-12-20
+    // amendment); the registry checks, with the developer's other rules.
     let Json(req) = body.map_err(json_error)?;
-    let (app, webhook_secret) =
-        registry::register(&state.pool, session.user.id, &req.manifest).await?;
+    let (app, webhook_secret) = registry::register(
+        &state.pool,
+        session.user.id,
+        state.config.app_registration,
+        &req.manifest,
+    )
+    .await?;
     Ok(Json(RegisterAppResponse {
         app,
         webhook_secret,
@@ -97,6 +101,21 @@ pub async fn upload(
     let Json(req) = body.map_err(json_error)?;
     Ok(Json(
         registry::upload(&state.pool, session.user.id, app, &req.manifest).await?,
+    ))
+}
+
+/// `PATCH /v1/apps/{app}`: its developer pauses or resumes it, or shares it; `404` to
+/// anyone else.
+pub async fn update_app(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(app): Path<String>,
+    body: Result<Json<UpdateAppRequest>, JsonRejection>,
+) -> Result<Json<AppDto>, AppError> {
+    let app = parse_id::<AppId>(&app)?;
+    let Json(change) = body.map_err(json_error)?;
+    Ok(Json(
+        registry::update(&state.pool, session.user.id, app, &change).await?,
     ))
 }
 

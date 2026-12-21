@@ -438,6 +438,8 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AppUninstalled => format!("{actor} uninstalled {target}"),
         AuditAction::AppKilled => format!("{actor} switched {target} off on this server"),
         AuditAction::AppUnkilled => format!("{actor} let {target} run on this server again"),
+        AuditAction::AppPaused => format!("{target} was paused by its developer"),
+        AuditAction::AppResumed => format!("{target} was resumed by its developer"),
         AuditAction::ReportResolved => match entry.detail.as_str() {
             "message_deleted" => format!("{actor} deleted {target}'s reported message"),
             "removed" => format!("{actor} removed {target} after a report"),

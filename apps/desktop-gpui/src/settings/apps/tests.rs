@@ -32,6 +32,7 @@ pub(super) fn poll() -> InstallationDto {
         scopes: vec!["commands".into()],
         enabled: true,
         killed: false,
+        paused: false,
         pending_upgrade: Some(PendingUpgradeDto {
             version: "1.2.0".into(),
             scopes: vec!["commands".into(), "members:read".into()],
