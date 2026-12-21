@@ -21,10 +21,12 @@
 //! trips the others' apps report through the server ([`delay`]).
 
 mod announce;
+mod backgrounds;
 mod camera;
 mod delay;
 mod devices;
 mod driver;
+mod effects;
 mod noise;
 mod report;
 mod share;
@@ -40,6 +42,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use yapp_domain::UserId;
 use yapp_protocol::http::MediaEngine;
 
+pub use backgrounds::{BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE};
 pub use camera::{CameraError, CameraStop, CameraView, MAX_CAMERAS, TileSize, YourCamera};
 pub(crate) use delay::received_pings;
 pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};
@@ -48,6 +51,10 @@ pub use devices::{
     DeviceKind, DeviceSelection, find_device,
 };
 pub(crate) use driver::run;
+pub use effects::{
+    BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
+    CameraEffectFallback, CameraLook,
+};
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
@@ -211,6 +218,13 @@ pub trait Call: Send {
         let _ = preview;
     }
 
+    /// What to do to your camera's frames before they're sent, now and for cameras
+    /// turned on later in this call. Until told, an engine sends strong blur
+    /// ([`CameraLook::default`]): never the picture as captured unless asked.
+    fn set_camera_look(&self, look: CameraLook) {
+        let _ = look;
+    }
+
     /// Hand the frames of your own share, as captured, to `frames`, scaled to fit and
     /// no more often than its [`PreviewSize`] says, now and for any share started later
     /// in this call; `None`: stop. Never received back from the media server.
@@ -292,6 +306,9 @@ pub enum CallEvent {
     /// Your camera stopped by itself: unplugged, or capture failed. Client-core turns it
     /// off ([`Call::stop_camera`]) and tells the server.
     CameraEnded(CaptureEnd),
+    /// Why your camera's effect isn't running as chosen (`None`: it is again), as it
+    /// changes. Your camera stays on.
+    CameraEffect(Option<CameraEffectFallback>),
 }
 
 /// Someone speaking, as the engine names them: for our rooms the identity is a user id.
@@ -439,6 +456,12 @@ struct CallsInner {
     camera_preview: Option<PreviewSize>,
     /// Whose cameras are received now.
     cameras: HashSet<UserId>,
+    /// Your camera effect once read or set; `None` until then.
+    effect_choice: Option<CameraEffect>,
+    /// Moves with every choice and import of a background ([`effects::revision`]).
+    effect_rev: u64,
+    /// Why your camera's effect isn't running as chosen, as its engine says.
+    effect_fallback: Option<CameraEffectFallback>,
 }
 
 impl Calls {

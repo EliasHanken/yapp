@@ -2,15 +2,16 @@
 //!
 //! The track's video source is owned here and nowhere else: a camera gets a
 //! [`CameraIn`], which only takes frames in, and every frame passes through
-//! [`Stage::push`] on its way to the source. So whatever the stage does to frames (blur
-//! and backgrounds, slice 5: nothing before the first mask, never the raw picture) holds
-//! for everything sent, as a property of the types. For now frames pass straight
-//! through. No other file in this crate names the source's type for a camera (a test in
-//! `super` checks).
+//! [`Stage::push`] on its way to the source, and through the camera's [`Effects`] there.
+//! So what the effects promise (nothing sent as captured unless the person chose no
+//! effect; without a fresh mask, fully blurred) holds for everything sent, as a property
+//! of the types. No other file in this crate names the source's type for a camera (a
+//! test in `super` checks).
 
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use livekit::prelude::LocalVideoTrack;
 use livekit::webrtc::prelude::{VideoBuffer, VideoFrame, VideoRotation};
@@ -18,6 +19,7 @@ use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use yapp_client_core::call::CaptureEnd;
 
+use super::effects::{Applied, Effects};
 use crate::capture::{FrameSize, Preview};
 
 /// Where a camera's frames go before the track.
@@ -26,11 +28,17 @@ pub(crate) struct Stage {
     size: FrameSize,
     /// Where your own camera is drawn for you, from what is sent.
     preview: Preview,
+    /// Blur or background, applied to every frame before it's sent.
+    effects: Mutex<Effects>,
 }
 
 impl Stage {
-    /// A stage for frames up to `size`, and the track it alone feeds.
-    pub(crate) fn new(size: FrameSize, preview: Preview) -> (Arc<Stage>, LocalVideoTrack) {
+    /// A stage for frames up to `size`, with `effects`, and the track it alone feeds.
+    pub(crate) fn new(
+        size: FrameSize,
+        preview: Preview,
+        effects: Effects,
+    ) -> (Arc<Stage>, LocalVideoTrack) {
         let resolution = VideoResolution {
             width: size.width,
             height: size.height,
@@ -43,6 +51,7 @@ impl Stage {
             source,
             size,
             preview,
+            effects: Mutex::new(effects),
         });
         (stage, track)
     }
@@ -62,8 +71,25 @@ impl Stage {
         }
     }
 
-    /// One frame, captured now, on its way to the track and your own view.
+    /// One frame, captured now, through the effects on its way to the track and your
+    /// own view.
     fn push<T: AsRef<dyn VideoBuffer>>(&self, buffer: T) {
+        let mut effects = self.effects.lock().unwrap_or_else(|p| p.into_inner());
+        match effects.apply(buffer.as_ref(), Instant::now()) {
+            Applied::AsCaptured => {
+                drop(effects);
+                self.send(buffer);
+            }
+            Applied::Made(frame) => {
+                let out = frame.to_buffer();
+                drop(effects);
+                self.send(out);
+            }
+            Applied::Nothing => {}
+        }
+    }
+
+    fn send<T: AsRef<dyn VideoBuffer>>(&self, buffer: T) {
         let frame = VideoFrame {
             rotation: VideoRotation::VideoRotation0,
             // Zero: libwebrtc stamps it with the time it arrives.

@@ -1,0 +1,19 @@
+# Camera effects bench, 2026-12-21 21:51-21:58 local, load averages 2.26 2.91 2.81 at start, 2.24 3.08 3.07 at end
+# cargo test --release -p yapp-media-livekit --lib bench_camera_effects -- --ignored --nocapture
+    Finished `release` profile [optimized + debuginfo] target(s) in 5m 02s
+     Running unittests src/lib.rs (target/release/build/yapp-media-livekit/afbe1624e44e78ba/out/yapp_media_livekit-afbe1624e44e78ba)
+
+running 1 test
+mask (Selfie::segment, one thread): median 20.87 ms, p99 22.21 ms, max 22.48 ms (n=300)
+stage push, 720p, none: median 0.01 ms, p99 0.02 ms, max 0.04 ms (n=420)
+stage push, 720p, light blur: median 2.62 ms, p99 5.25 ms, max 5.95 ms (n=420)
+stage push, 720p, strong blur: median 2.61 ms, p99 4.97 ms, max 5.88 ms (n=420)
+stage push, 720p, image: median 1.47 ms, p99 4.09 ms, max 4.32 ms (n=420)
+test camera 720p30 into the stage, none: 0.7% of one core, 84 MB resident
+test camera 720p30 into the stage, light blur: 27.1% of one core, 84 MB resident
+test camera 720p30 into the stage, strong blur: 27.1% of one core, 85 MB resident
+test camera 720p30 into the stage, image: 24.5% of one core, 87 MB resident
+test camera::effects::tests::through_the_stage::bench_camera_effects ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 191 filtered out; finished in 156.21s
+

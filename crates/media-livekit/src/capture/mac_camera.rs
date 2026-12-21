@@ -717,7 +717,11 @@ mod tests {
         use crate::camera::stage::Stage;
         use crate::capture::Preview;
 
-        let (stage, _track) = Stage::new(crate::camera::SIZE, Preview::default());
+        let (stage, _track) = Stage::new(
+            crate::camera::SIZE,
+            Preview::default(),
+            crate::camera::effects::Effects::none(),
+        );
         let ended = Arc::new(Mutex::new(Vec::new()));
         let heard_end = ended.clone();
         let into = stage.input(crate::camera::FPS, move |why| {

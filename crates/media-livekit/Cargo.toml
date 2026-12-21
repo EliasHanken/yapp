@@ -25,6 +25,10 @@ tracing = "0.1"
 # The version is our copy's, which [patch.crates-io] in the root Cargo.toml supplies.
 deep_filter = "=0.5.7-pre"
 ndarray = "0.16"
+# The camera's person segmenter (src/camera/effects/model/): MediaPipe's selfie model,
+# converted in memory and run on the tract DeepFilterNet3 already brings (MIT OR
+# Apache-2.0).
+tract-onnx = "0.22"
 # RNNoise in Rust (BSD-3-Clause, weights included): the fallback where DFN3 can't run.
 nnnoiseless = { version = "=0.5.2", default-features = false }
 # Wait-free rings between the audio thread and DFN3's own thread.

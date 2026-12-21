@@ -1,0 +1,397 @@
+//! Camera backgrounds as pictures: the built-in ones drawn by code in the app's palette
+//! (`apps/desktop-gpui/src/theme/palette.rs`), and your own imported once and kept as
+//! our own re-encoded copy (camera plan, "Backgrounds").
+//!
+//! An imported file is data from anywhere: its size is checked before it's read, its
+//! dimensions before it's decoded, and the decoder's own limits are set as well. It's
+//! decoded by the `image` crate the desktop already uses for pictures, turned the way
+//! its EXIF says, cropped to fill 1280×720 and written as PNG. Only those pixels are
+//! ever used; the original's name, path and metadata aren't kept.
+
+use std::fs;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+
+use super::effects::{BACKGROUND_SIZE, BackgroundPicture, BuiltinBackground};
+
+/// The largest file imported.
+pub const MAX_BACKGROUND_BYTES: u64 = 20 * 1024 * 1024;
+/// The largest side of a picture imported, in pixels.
+pub const MAX_BACKGROUND_SIDE: u32 = 8192;
+
+/// Why a picture can't be your background.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BackgroundError {
+    #[error("that file is over 20 MB")]
+    TooBig,
+    #[error("that picture is over 8192 pixels on a side")]
+    TooManyPixels,
+    #[error("that isn't a picture YAPP can read: {0}")]
+    Unreadable(String),
+    #[error("couldn't keep the background: {0}")]
+    NotKept(String),
+}
+
+/// Where your background is kept: beside the account's cache, as its attachments are.
+pub(crate) fn yours_path(cache_path: &Path) -> PathBuf {
+    let stem = cache_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    cache_path.with_file_name(format!("{stem}-camera-background.png"))
+}
+
+/// Reads the picture at `from`, prepares it and keeps it at `to`.
+pub(crate) fn import(from: &Path, to: &Path) -> Result<(), BackgroundError> {
+    let unreadable = |e: std::io::Error| BackgroundError::Unreadable(e.to_string());
+    let file = fs::File::open(from).map_err(unreadable)?;
+    if file.metadata().map_err(unreadable)?.len() > MAX_BACKGROUND_BYTES {
+        return Err(BackgroundError::TooBig);
+    }
+    let mut bytes = Vec::new();
+    // Read one past the limit: a file that grew since it was looked at is still caught.
+    file.take(MAX_BACKGROUND_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    let picture = prepare(&bytes)?;
+    let mut png = Vec::new();
+    DynamicImage::ImageRgb8(picture)
+        .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+        .map_err(|e| BackgroundError::NotKept(e.to_string()))?;
+    keep(to, &png).map_err(|e| BackgroundError::NotKept(e.to_string()))
+}
+
+/// A file's bytes as a 1280×720 picture, cropped to fill.
+fn prepare(bytes: &[u8]) -> Result<image::RgbImage, BackgroundError> {
+    let unreadable = |e: image::ImageError| BackgroundError::Unreadable(e.to_string());
+    if bytes.len() as u64 > MAX_BACKGROUND_BYTES {
+        return Err(BackgroundError::TooBig);
+    }
+    let reader = || {
+        ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| BackgroundError::Unreadable(e.to_string()))
+    };
+    let (width, height) = reader()?.into_dimensions().map_err(unreadable)?;
+    if width > MAX_BACKGROUND_SIDE || height > MAX_BACKGROUND_SIDE {
+        return Err(BackgroundError::TooManyPixels);
+    }
+    let mut reader = reader()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_BACKGROUND_SIDE);
+    limits.max_image_height = Some(MAX_BACKGROUND_SIDE);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(unreadable)?;
+    let orientation = decoder.orientation().map_err(unreadable)?;
+    let mut picture = DynamicImage::from_decoder(decoder).map_err(unreadable)?;
+    picture.apply_orientation(orientation);
+    Ok(fill(&picture, BACKGROUND_SIZE).to_rgb8())
+}
+
+/// `picture` cropped from its middle to the shape of `size`, then scaled to it. Cropped
+/// first, so a long thin picture never becomes a huge one on the way.
+fn fill(picture: &DynamicImage, (w, h): (u32, u32)) -> DynamicImage {
+    let (pw, ph) = (picture.width(), picture.height());
+    if (pw, ph) == (w, h) {
+        return picture.clone();
+    }
+    let scale = f64::max(f64::from(w) / f64::from(pw), f64::from(h) / f64::from(ph));
+    let cw = ((f64::from(w) / scale).round() as u32).clamp(1, pw);
+    let ch = ((f64::from(h) / scale).round() as u32).clamp(1, ph);
+    picture
+        .crop_imm((pw - cw) / 2, (ph - ch) / 2, cw, ch)
+        .resize_exact(w, h, FilterType::Triangle)
+}
+
+/// Writes `bytes` to `path` whole or not at all.
+fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let partial = path.with_extension(format!("part-{}", fastrand::u64(..)));
+    fs::write(&partial, bytes)?;
+    fs::rename(&partial, path)
+}
+
+/// Your kept background.
+pub(crate) fn load(path: &Path) -> Result<BackgroundPicture, BackgroundError> {
+    let bytes = fs::read(path).map_err(|e| BackgroundError::Unreadable(e.to_string()))?;
+    // Ours, but read like any file: the same checks.
+    let picture = prepare(&bytes)?;
+    let (w, h) = picture.dimensions();
+    BackgroundPicture::new(w, h, picture.into_raw())
+        .ok_or_else(|| BackgroundError::Unreadable("empty".into()))
+}
+
+/// An sRGB colour from the palette.
+#[derive(Clone, Copy)]
+struct Rgb(f32, f32, f32);
+
+const fn hex(c: u32) -> Rgb {
+    Rgb(
+        ((c >> 16) & 0xff) as f32,
+        ((c >> 8) & 0xff) as f32,
+        (c & 0xff) as f32,
+    )
+}
+
+/// A soft disc of light: its centre and radius as fractions of the height (x of the
+/// width), its colour and how strongly it shows at the centre.
+struct Glow {
+    x: f32,
+    y: f32,
+    radius: f32,
+    colour: Rgb,
+    strength: f32,
+}
+
+/// A background: a gradient from `from` (top left) to `to` (bottom right), along
+/// `slant` (0 straight down, 1 diagonal), with glows over it.
+struct Design {
+    from: Rgb,
+    to: Rgb,
+    slant: f32,
+    glows: [Glow; 2],
+}
+
+fn design(builtin: BuiltinBackground) -> Design {
+    match builtin {
+        BuiltinBackground::Dusk => Design {
+            from: hex(0x111214),
+            to: hex(0x4357c9),
+            slant: 0.3,
+            glows: [
+                Glow {
+                    x: 0.78,
+                    y: 0.28,
+                    radius: 0.42,
+                    colour: hex(0x6d83f2),
+                    strength: 0.45,
+                },
+                Glow {
+                    x: 0.18,
+                    y: 0.82,
+                    radius: 0.55,
+                    colour: hex(0x9aa8f8),
+                    strength: 0.22,
+                },
+            ],
+        },
+        BuiltinBackground::Mist => Design {
+            from: hex(0xfbfbfc),
+            to: hex(0xe6e6e9),
+            slant: 0.6,
+            glows: [
+                Glow {
+                    x: 0.82,
+                    y: 0.22,
+                    radius: 0.6,
+                    colour: hex(0x9aa8f8),
+                    strength: 0.25,
+                },
+                Glow {
+                    x: 0.12,
+                    y: 0.9,
+                    radius: 0.5,
+                    colour: hex(0xf0f0f2),
+                    strength: 0.8,
+                },
+            ],
+        },
+        BuiltinBackground::Meadow => Design {
+            from: hex(0x0d0e10),
+            to: hex(0x1a7a50),
+            slant: 0.1,
+            glows: [
+                Glow {
+                    x: 0.25,
+                    y: 1.05,
+                    radius: 0.7,
+                    colour: hex(0x3fb27f),
+                    strength: 0.5,
+                },
+                Glow {
+                    x: 0.85,
+                    y: 1.2,
+                    radius: 0.8,
+                    colour: hex(0x1a7a50),
+                    strength: 0.6,
+                },
+            ],
+        },
+        BuiltinBackground::Ember => Design {
+            from: hex(0x8f5d00),
+            to: hex(0xc03530),
+            slant: 0.8,
+            glows: [
+                Glow {
+                    x: 0.2,
+                    y: 0.25,
+                    radius: 0.5,
+                    colour: hex(0xe0a84a),
+                    strength: 0.5,
+                },
+                Glow {
+                    x: 0.9,
+                    y: 0.9,
+                    radius: 0.45,
+                    colour: hex(0x111214),
+                    strength: 0.35,
+                },
+            ],
+        },
+    }
+}
+
+/// A built-in background at [`BACKGROUND_SIZE`].
+pub(crate) fn draw(builtin: BuiltinBackground) -> BackgroundPicture {
+    let (w, h) = BACKGROUND_SIZE;
+    let Design {
+        from,
+        to,
+        slant,
+        glows,
+    } = design(builtin);
+    let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
+    // A little fixed noise, so the gradients don't band once encoded.
+    let mut state = 0x9e37_79b9_u32;
+    for py in 0..h {
+        let y = py as f32 / h as f32;
+        for px in 0..w {
+            let x = px as f32 / w as f32;
+            let t = ((1.0 - slant) * y + slant * (x + y) / 2.0).clamp(0.0, 1.0);
+            // Smooth at both ends.
+            let t = t * t * (3.0 - 2.0 * t);
+            let mut c = [
+                from.0 + (to.0 - from.0) * t,
+                from.1 + (to.1 - from.1) * t,
+                from.2 + (to.2 - from.2) * t,
+            ];
+            for g in &glows {
+                // Distance in heights, so a glow is round on a wide picture.
+                let dx = (x - g.x) * w as f32 / h as f32;
+                let d = (dx * dx + (y - g.y) * (y - g.y)).sqrt() / g.radius;
+                if d < 1.0 {
+                    let a = g.strength * (1.0 - d * d) * (1.0 - d * d);
+                    c[0] += (g.colour.0 - c[0]) * a;
+                    c[1] += (g.colour.1 - c[1]) * a;
+                    c[2] += (g.colour.2 - c[2]) * a;
+                }
+            }
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let dither = (state & 0xff) as f32 / 255.0 - 0.5;
+            rgb.extend(c.map(|v| (v + dither).round().clamp(0.0, 255.0) as u8));
+        }
+    }
+    BackgroundPicture::new(w, h, rgb).unwrap_or_else(|| unreachable!("drawn at its size"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encoded(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
+        let picture = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+        });
+        let mut bytes = Vec::new();
+        DynamicImage::ImageRgb8(picture)
+            .write_to(&mut Cursor::new(&mut bytes), format)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_picture_is_cropped_to_fill_1280_by_720_and_kept_as_png() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("me.png"), dir.path().join("kept.png"));
+        // Square: the top and bottom are cropped.
+        fs::write(&from, encoded(400, 400, ImageFormat::Png)).unwrap();
+        import(&from, &to).unwrap();
+        let kept = load(&to).unwrap();
+        assert_eq!((kept.width(), kept.height()), BACKGROUND_SIZE);
+        let reread = image::load_from_memory_with_format(&fs::read(&to).unwrap(), ImageFormat::Png);
+        assert!(reread.is_ok(), "our own PNG");
+    }
+
+    #[test]
+    fn a_file_over_20_mb_is_refused_before_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("big.png"), dir.path().join("kept.png"));
+        let file = fs::File::create(&from).unwrap();
+        file.set_len(MAX_BACKGROUND_BYTES + 1).unwrap();
+        assert_eq!(import(&from, &to), Err(BackgroundError::TooBig));
+        assert!(!to.exists());
+        assert_eq!(
+            prepare(&vec![0; MAX_BACKGROUND_BYTES as usize + 1]),
+            Err(BackgroundError::TooBig)
+        );
+    }
+
+    #[test]
+    fn a_picture_over_8192_pixels_a_side_is_refused_before_it_is_decoded() {
+        // A tiny file that says it is 9000 pixels wide: refused from its header.
+        let wide = encoded(9000, 1, ImageFormat::Png);
+        assert_eq!(prepare(&wide), Err(BackgroundError::TooManyPixels));
+        let tall = encoded(1, 8193, ImageFormat::Png);
+        assert_eq!(prepare(&tall), Err(BackgroundError::TooManyPixels));
+        assert!(
+            prepare(&encoded(8192, 2, ImageFormat::Png)).is_ok(),
+            "8192 is fine"
+        );
+    }
+
+    #[test]
+    fn something_that_is_not_a_picture_is_refused_and_nothing_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("notes.txt"), dir.path().join("kept.png"));
+        fs::write(&from, b"not a picture at all").unwrap();
+        assert!(matches!(
+            import(&from, &to),
+            Err(BackgroundError::Unreadable(_))
+        ));
+        assert!(!to.exists());
+        assert!(matches!(
+            import(&dir.path().join("gone.png"), &to),
+            Err(BackgroundError::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn the_built_in_backgrounds_are_full_size_and_each_its_own() {
+        let drawn: Vec<_> = BuiltinBackground::ALL.map(draw).into_iter().collect();
+        for (i, picture) in drawn.iter().enumerate() {
+            assert_eq!((picture.width(), picture.height()), BACKGROUND_SIZE);
+            for other in &drawn[i + 1..] {
+                assert_ne!(picture, other);
+            }
+        }
+    }
+
+    #[test]
+    fn cropping_keeps_the_middle_and_a_long_thin_picture_stays_small_on_the_way() {
+        // Left half black, right half white, 4:1: the middle 16:9 is half and half.
+        let wide = image::RgbImage::from_fn(400, 100, |x, _| {
+            image::Rgb([if x < 200 { 0 } else { 255 }; 3])
+        });
+        let filled = fill(&DynamicImage::ImageRgb8(wide), (32, 18)).to_rgb8();
+        assert_eq!(filled.dimensions(), (32, 18));
+        assert_eq!(filled.get_pixel(2, 9).0, [0; 3]);
+        assert_eq!(filled.get_pixel(29, 9).0, [255; 3]);
+        let thin = DynamicImage::ImageRgb8(image::RgbImage::new(8192, 2));
+        assert_eq!(fill(&thin, BACKGROUND_SIZE).width(), 1280);
+    }
+
+    #[test]
+    fn your_background_is_kept_beside_the_cache() {
+        assert_eq!(
+            yours_path(Path::new("/data/instances/ab/u1.sqlite3")),
+            Path::new("/data/instances/ab/u1-camera-background.png")
+        );
+    }
+}

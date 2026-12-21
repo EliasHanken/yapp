@@ -20,8 +20,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass, NoiseFrames,
-    PreviewSize, ShareFrames, ShareStarted, ShareTarget, TileSize,
+    CameraLook, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass,
+    NoiseFrames, PreviewSize, ShareFrames, ShareStarted, ShareTarget, TileSize,
 };
 
 use crate::Audio;
@@ -425,6 +425,12 @@ impl Call for LiveKitCall {
     fn camera_preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
         if let Some(camera) = &self.camera {
             camera.preview.set(preview);
+        }
+    }
+
+    fn set_camera_look(&self, look: CameraLook) {
+        if let Some(camera) = &self.camera {
+            camera.set_look(look);
         }
     }
 

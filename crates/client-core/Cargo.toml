@@ -44,6 +44,9 @@ keyring-core = "1.1.0"
 # This device's offset from UTC, for sharing your local time (profile_extras.v1): the
 # OS's time zone, read safely on every platform (already in the tree for the desktop app).
 jiff = "0.2"
+# Your own camera background (camera plan slice 5): decoded, cropped and kept as PNG,
+# by the decoders the desktop already uses for pictures (MIT OR Apache-2.0).
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 
 [features]
 # Test-only hooks (e.g. sending a body that skips client-side validation).

@@ -12,6 +12,7 @@
 //! gives up resolution, the opposite of a share. With dynacast on (`crate::call`), a
 //! layer nobody receives isn't encoded.
 
+pub(crate) mod effects;
 pub(crate) mod stage;
 
 use std::sync::Arc;
@@ -21,9 +22,11 @@ use livekit::options::{TrackPublishOptions, VideoEncoding, VideoPreset};
 use livekit::prelude::*;
 use livekit::webrtc::rtp_parameters::DegradationPreference;
 use tokio::sync::Mutex;
-use yapp_client_core::call::{CallError, CallEvent, CallEvents, CaptureEnd};
+use yapp_client_core::call::{CallError, CallEvent, CallEvents, CameraLook, CaptureEnd};
 
 use crate::capture::{CameraSource, Capture, CaptureError, FrameSize, Preview};
+use effects::masks::MakeSegmenter;
+use effects::{Effects, Looks};
 pub use stage::CameraIn;
 use stage::Stage;
 
@@ -52,6 +55,10 @@ pub(crate) struct CameraSender {
     turns: Arc<AtomicU64>,
     /// Where your camera is drawn for you, for each camera in this call.
     pub(crate) preview: Preview,
+    /// The effect on each camera in this call: strong blur until set.
+    looks: Looks,
+    /// What finds the person in the picture.
+    segmenter: MakeSegmenter,
 }
 
 /// A camera that is up.
@@ -69,7 +76,14 @@ impl CameraSender {
             now: Arc::default(),
             turns: Arc::default(),
             preview: Preview::default(),
+            looks: Looks::default(),
+            segmenter: effects::selfie(),
         }
+    }
+
+    /// The effect on your camera, from its next frame and for cameras turned on later.
+    pub(crate) fn set_look(&self, look: CameraLook) {
+        self.looks.set(look);
     }
 
     /// Open the camera and publish it into `room`, unless it's up already. Runs to the
@@ -85,6 +99,7 @@ impl CameraSender {
             self.turns.clone(),
             self.preview.clone(),
         );
+        let (looks, segmenter) = (self.looks.clone(), self.segmenter.clone());
         let turn = turns.fetch_add(1, Ordering::SeqCst) + 1;
         let starting = tokio::spawn(async move {
             let mut now = now.lock().await;
@@ -94,14 +109,20 @@ impl CameraSender {
             if turns.load(Ordering::SeqCst) != turn {
                 return Err(CallError::Camera("turned off before it came on".into()));
             }
-            let ended_by = turns.clone();
+            let (ended_by, told_by, tells) = (turns.clone(), turns.clone(), events.clone());
             let ended = move |why: CaptureEnd| {
                 // Only for the camera still up: a closed one may say so late.
                 if ended_by.load(Ordering::SeqCst) == turn {
                     events.send(CallEvent::CameraEnded(why));
                 }
             };
-            let published = publish(&room, cameras, preview, ended).await?;
+            let tell = Arc::new(move |fallback| {
+                if told_by.load(Ordering::SeqCst) == turn {
+                    tells.send(CallEvent::CameraEffect(fallback));
+                }
+            });
+            let effects = Effects::new(looks, segmenter, tell);
+            let published = publish(&room, cameras, preview, effects, ended).await?;
             // Turned off, or the call closed, while this started.
             if turns.load(Ordering::SeqCst) != turn {
                 unpublish(&room, published).await;
@@ -142,14 +163,16 @@ impl CameraSender {
     }
 }
 
-/// Publish a camera track fed by a new stage, then open the camera into that stage.
+/// Publish a camera track fed by a new stage with `effects`, then open the camera into
+/// that stage.
 async fn publish(
     room: &Room,
     cameras: Arc<dyn CameraSource>,
     preview: Preview,
+    effects: Effects,
     ended: impl Fn(CaptureEnd) + Send + Sync + 'static,
 ) -> Result<Published, CallError> {
-    let (stage, track) = Stage::new(SIZE, preview);
+    let (stage, track) = Stage::new(SIZE, preview, effects);
     let publication = room
         .local_participant()
         .publish_track(LocalTrack::Video(track), publish_options())
