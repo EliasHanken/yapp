@@ -604,6 +604,7 @@ mod tests {
                 kind,
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
+            camera: false,
         }
     }
 

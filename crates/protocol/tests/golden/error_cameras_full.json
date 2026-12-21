@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "cameras_full",
+    "message": "12 cameras are on in this call: that's as many as a call may have"
+  }
+}

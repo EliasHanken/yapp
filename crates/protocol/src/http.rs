@@ -1213,6 +1213,9 @@ pub enum ErrorCode {
     /// You blocked the person you asked to be friends with (`friends.v1`): unblock them
     /// first. Only your own block: one against you is never told. `403`.
     YouBlockedThem,
+    /// The call has as many cameras on as one call may (`camera.v1`): someone must turn
+    /// theirs off first. `409`; the message says how many.
+    CamerasFull,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1442,6 +1445,10 @@ pub struct VoiceStateDto {
     /// What they're sharing (M2b, `share.v1`); left out when nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharing: Option<crate::share::ShareDto>,
+    /// Their camera is on (`camera.v1`), as their app said; left out when off. Ends
+    /// with the seat: a rejoin starts with it off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub camera: bool,
 }
 
 fn is_false(b: &bool) -> bool {

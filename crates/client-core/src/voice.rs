@@ -1362,6 +1362,7 @@ mod tests {
             self_mute: mute,
             self_deaf: deaf,
             sharing: None,
+            camera: false,
         }
     }
 

@@ -2015,6 +2015,33 @@ pub async fn start_share(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `PUT /v1/voice/camera`: this device's camera is on (`camera.v1`). An app that doesn't
+/// name the feature is answered as on an unknown route.
+pub async fn start_camera(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+) -> Result<StatusCode, AppError> {
+    if !features.camera {
+        return Err(AppError::UnknownEndpoint);
+    }
+    voice::start_camera(&state, session.user.id, session.session_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/voice/camera`: this device's camera is off. Fine if it wasn't on.
+pub async fn stop_camera(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+) -> Result<StatusCode, AppError> {
+    if !features.camera {
+        return Err(AppError::UnknownEndpoint);
+    }
+    voice::stop_camera(&state, session.user.id, session.session_id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `PUT /v1/voice/ping`: this device's round trip in its call (fast voice slice 2a). An
 /// app that doesn't name `voice.ping.v1` is answered as on an unknown route.
 pub async fn report_voice_ping(

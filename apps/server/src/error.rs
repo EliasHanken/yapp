@@ -138,6 +138,9 @@ pub enum AppError {
     /// Someone has as many friends as anyone may: the sentence says who.
     #[error("{0}")]
     FriendsFull(&'static str),
+    /// A call has this many cameras on, as many as one call may (`camera.v1`).
+    #[error("{0} cameras are on in this call: that's as many as a call may have")]
+    CamerasFull(usize),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -204,6 +207,7 @@ impl AppError {
             AppError::AlreadyFriends => ErrorCode::AlreadyFriends,
             AppError::TooManyRequestsOut => ErrorCode::TooManyRequestsOut,
             AppError::FriendsFull(_) => ErrorCode::FriendsFull,
+            AppError::CamerasFull(_) => ErrorCode::CamerasFull,
             AppError::YouBlockedThem => ErrorCode::YouBlockedThem,
             AppError::Internal(_) => ErrorCode::Internal,
         }
@@ -252,7 +256,8 @@ impl AppError {
             | AppError::Conflict(_)
             | AppError::AlreadyFriends
             | AppError::TooManyRequestsOut
-            | AppError::FriendsFull(_) => StatusCode::CONFLICT,
+            | AppError::FriendsFull(_)
+            | AppError::CamerasFull(_) => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

@@ -151,11 +151,14 @@ pub struct MediaRights {
     pub speak: bool,
     /// Share a window or a screen, and its sound.
     pub share_screen: bool,
+    /// Send their camera (`camera.v1`).
+    pub camera: bool,
 }
 
 /// What `user` may do in `channel`'s voice room. Joining needs read access and, in a
 /// one-to-one conversation, no block either way (as for posting there). For now anyone
-/// who may join may speak and share: the founder's decision for M2b.
+/// who may join may speak, share and turn their camera on: the founder's decision for
+/// M2b, kept for camera.
 pub async fn media_rights(
     conn: &mut PgConnection,
     user: UserId,
@@ -172,6 +175,7 @@ pub async fn media_rights(
         join,
         speak: may_act,
         share_screen: may_act,
+        camera: may_act,
     })
 }
 

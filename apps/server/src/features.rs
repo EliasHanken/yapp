@@ -8,8 +8,8 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, CALLS_DIRECT, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, MODERATION, ONBOARDING,
-    PROFILE_EXTRAS, THREADS, TWO_FACTOR, VOICE_PING, WELCOME, header_names,
+    ACCOUNT, CALLS_DIRECT, CAMERA, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, MODERATION,
+    ONBOARDING, PROFILE_EXTRAS, THREADS, TWO_FACTOR, VOICE_PING, WELCOME, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -45,6 +45,8 @@ pub struct ClientFeatures {
     /// `calls.direct.v1`: it can take a one-to-one call off the relay, so it may be
     /// offered that and may send the other device signals.
     pub direct_calls: bool,
+    /// `camera.v1`: it may say its camera is on (`PUT`/`DELETE /v1/voice/camera`).
+    pub camera: bool,
 }
 
 impl ClientFeatures {
@@ -69,6 +71,7 @@ impl ClientFeatures {
             voice_pings: named(VOICE_PING),
             friends: named(FRIENDS),
             direct_calls: named(CALLS_DIRECT),
+            camera: named(CAMERA),
         }
     }
 }

@@ -164,10 +164,11 @@ async fn a_seat_comes_with_a_pass_into_that_room_only(pool: PgPool) {
         MediaSource::Microphone,
         MediaSource::ScreenShare,
         MediaSource::ScreenShareAudio,
+        MediaSource::Camera,
     ];
     assert_eq!(
         pass.sources, speak_and_share,
-        "anyone who may join may speak and share, for now (M2b decision 3)"
+        "anyone who may join may speak, share and be seen, for now (M2b decision 3)"
     );
     assert_eq!(
         grant.sources, pass.sources,

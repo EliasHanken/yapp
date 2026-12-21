@@ -8,10 +8,12 @@
 //! the channel and negotiated `voice.v1`, queued under the hub's lock so they arrive in
 //! the order they were decided.
 //!
-//! A seat also says what its device is sharing (M2b), which ends with the seat: when it
-//! ends, moves to another channel or moves to another device. So does the round trip its
-//! device last reported (`voice.ping.v1`, fast voice slice 2a): those go, gathered per
-//! room, to the devices holding that room's seats only ([`Hub::send_pings`]).
+//! A seat also says what its device is sharing (M2b) and whether its camera is on
+//! (`camera.v1`), which end with the seat: when it ends, moves to another channel or
+//! moves to another device (and when its device comes back from a dropped connection,
+//! whose app says again). So does the round trip its device last reported
+//! (`voice.ping.v1`, fast voice slice 2a): those go, gathered per room, to the devices
+//! holding that room's seats only ([`Hub::send_pings`]).
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -37,6 +39,8 @@ pub(super) struct Seat {
     self_deaf: bool,
     /// What the owning device shares, as it told us.
     sharing: Option<ShareDto>,
+    /// The owning device's camera is on, as it told us.
+    camera: bool,
     /// The owning device's latest round trip to the media server, in milliseconds, as it
     /// told us (already clamped), and when it did.
     rtt_ms: Option<(u32, Instant)>,
@@ -53,6 +57,7 @@ impl Seat {
             self_mute: self.self_mute || self.self_deaf,
             self_deaf: self.self_deaf,
             sharing: self.sharing,
+            camera: self.camera,
         }
     }
 }
@@ -67,6 +72,15 @@ pub enum JoinRefused {
     Full,
     /// The join would start a call, and its starter has started too many lately.
     Limited { retry_after_s: u64 },
+}
+
+/// Why a camera wasn't turned on ([`Hub::start_camera`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraRefused {
+    /// The device doesn't hold the seat there.
+    NotSeated,
+    /// The room has as many cameras on as it may.
+    Full,
 }
 
 /// What became of a round trip reported ([`Hub::report_ping`]).
@@ -104,6 +118,12 @@ impl Seats {
     pub(super) fn users_in(&self, channel: ChannelId) -> Vec<UserId> {
         let seated = self.by_user.iter().filter(|(_, s)| s.channel == channel);
         seated.map(|(u, _)| *u).collect()
+    }
+
+    /// How many in `channel` have their camera on.
+    fn cameras_in(&self, channel: ChannelId) -> usize {
+        let on = |s: &&Seat| s.channel == channel && s.camera;
+        self.by_user.values().filter(on).count()
     }
 
     /// Who is in `channel`, each with the device that holds their seat.
@@ -193,8 +213,8 @@ impl Outbox {
 
 impl Inner {
     /// A connection of `session` registered: if its seat was waiting out a drop, keep it.
-    /// What it shared went with the connection, as for a rejoin: an app still sharing
-    /// says so again.
+    /// What it shared and its camera went with the connection, as for a rejoin: an app
+    /// still sharing, or with its camera still on, says so again.
     pub(super) fn voice_reconnected(&mut self, user: UserId, session: SessionId, out: &mut Outbox) {
         let Some(seat) = self.seats.by_user.get_mut(&user) else {
             return;
@@ -202,7 +222,8 @@ impl Inner {
         if seat.session != session || seat.dropped.take().is_none() {
             return;
         }
-        if seat.sharing.take().is_some() {
+        let camera = std::mem::take(&mut seat.camera);
+        if seat.sharing.take().is_some() || camera {
             let (now, channel) = (seat.state(user), seat.channel);
             out.tell(self, channel, &ServerFrame::VoiceJoined(now));
         }
@@ -250,14 +271,15 @@ impl Hub {
                 return Err(JoinRefused::Full);
             }
             allow(&inner)?;
-            // Joining, even again from the same device, starts not sharing: an app still
-            // sharing says so again.
+            // Joining, even again from the same device, starts not sharing and with the
+            // camera off: an app still sharing, or still showing it, says so again.
             let seat = Seat {
                 channel,
                 session,
                 self_mute,
                 self_deaf,
                 sharing: None,
+                camera: false,
                 rtt_ms: None,
                 dropped: None,
             };
@@ -310,7 +332,7 @@ impl Hub {
         kind: Option<ShareKind>,
         now: OffsetDateTime,
     ) -> bool {
-        self.change_sharing(user, session, |seat| {
+        self.change_seat(user, session, |_, seat| {
             if seat.channel != channel {
                 return false;
             }
@@ -323,33 +345,74 @@ impl Hub {
     /// `user`'s device `session` stopped sharing. Nothing happens unless it holds their
     /// seat and shares.
     pub fn stop_sharing(&self, user: UserId, session: SessionId) {
-        self.change_sharing(user, session, |seat| {
+        self.change_seat(user, session, |_, seat| {
             seat.sharing = None;
             true
         });
     }
 
-    /// Apply `change` to `user`'s seat if `session` holds it, and tell the channel if
-    /// that changed what others see. False if it isn't there or `change` says no.
-    fn change_sharing(
+    /// `user`'s device `session` turned its camera on in `channel`, unless `channel`
+    /// has `max` cameras on already. One already on stays on.
+    pub fn start_camera(
         &self,
         user: UserId,
         session: SessionId,
-        change: impl FnOnce(&mut Seat) -> bool,
+        channel: ChannelId,
+        max: usize,
+    ) -> Result<(), CameraRefused> {
+        let mut full = false;
+        let on = self.change_seat(user, session, |seats, seat| {
+            if seat.channel != channel {
+                return false;
+            }
+            // Counted under the same lock that turns it on: two at once can't both
+            // take the last place.
+            if !seat.camera && seats.cameras_in(channel) >= max {
+                full = true;
+                return false;
+            }
+            seat.camera = true;
+            true
+        });
+        match (on, full) {
+            (true, _) => Ok(()),
+            (false, true) => Err(CameraRefused::Full),
+            (false, false) => Err(CameraRefused::NotSeated),
+        }
+    }
+
+    /// `user`'s device `session` turned its camera off. Nothing happens unless it holds
+    /// their seat and its camera is on.
+    pub fn stop_camera(&self, user: UserId, session: SessionId) {
+        self.change_seat(user, session, |_, seat| {
+            seat.camera = false;
+            true
+        });
+    }
+
+    /// Apply `change` to `user`'s seat if `session` holds it, and tell the channel if
+    /// that changed what others see. `change` also sees everyone's seats as they were.
+    /// False if it isn't there or `change` says no.
+    fn change_seat(
+        &self,
+        user: UserId,
+        session: SessionId,
+        change: impl FnOnce(&Seats, &mut Seat) -> bool,
     ) -> bool {
         let mut out = Outbox::default();
         let changed = {
             let mut inner = self.write();
-            let Some(seat) = inner.seats.by_user.get_mut(&user) else {
+            let Some(mut seat) = inner.seats.by_user.get(&user).copied() else {
                 return false;
             };
             if seat.session != session {
                 return false;
             }
             let before = seat.state(user);
-            if !change(seat) {
+            if !change(&inner.seats, &mut seat) {
                 return false;
             }
+            inner.seats.by_user.insert(user, seat);
             let (now, channel) = (seat.state(user), seat.channel);
             if now != before {
                 out.tell(&inner, channel, &ServerFrame::VoiceJoined(now));

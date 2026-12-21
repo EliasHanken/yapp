@@ -97,6 +97,8 @@ pub struct Config {
     /// starting or switching a share. Each tells every reader of the channel. Going
     /// quieter is never limited.
     pub voice_changes_per_user: (usize, Duration),
+    /// Cameras on at once in one call (`camera.v1`): turning on one more is refused.
+    pub voice_max_cameras: usize,
     /// Round trips a user may report in calls (`voice.ping.v1`): each reaches everyone
     /// in the call. Apps report every 5 s; this leaves room for a rejoin or two.
     pub voice_pings_per_user: (usize, Duration),
@@ -206,6 +208,7 @@ impl Default for Config {
             // stays free, while ringing anyone over and over is held to one a minute.
             calls_per_user: (5, Duration::from_secs(5 * 60)),
             voice_changes_per_user: (20, Duration::from_secs(10)),
+            voice_max_cameras: crate::voice::MAX_CAMERAS,
             voice_pings_per_user: (6, Duration::from_secs(20)),
             voice_ping_batch: crate::voice::PING_BATCH,
             voice_ping_stale: crate::voice::PING_STALE,
@@ -929,6 +932,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/voice/share",
             axum::routing::put(http::start_share).delete(http::stop_share),
+        )
+        .route(
+            "/v1/voice/camera",
+            axum::routing::put(http::start_camera).delete(http::stop_camera),
         )
         .route(
             "/v1/voice/ping",
