@@ -20,7 +20,10 @@ use sheet::{GotIt, WhatsNewSheet};
 
 /// Every version's notes, as written: the version, then its Markdown. A new release
 /// adds its file and a line here (a test checks that none is left out).
-const NOTES: &[(&str, &str)] = &[("0.0.1", include_str!("../assets/whats-new/0.0.1.md"))];
+const NOTES: &[(&str, &str)] = &[
+    ("0.0.1", include_str!("../assets/whats-new/0.0.1.md")),
+    ("0.0.2", include_str!("../assets/whats-new/0.0.2.md")),
+];
 
 /// This build's version.
 pub(crate) const THIS_VERSION: &str = env!("CARGO_PKG_VERSION");
