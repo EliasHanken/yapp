@@ -53,8 +53,8 @@ pub async fn file(
     }
     let mut tx = pool.begin().await?;
     let id = ReportId::new();
-    let filed = match (&req.message, &req.user) {
-        (Some(m), None) => {
+    let filed = match (&req.message, &req.user, &req.friend_request) {
+        (Some(m), None, None) => {
             let found = reported_message(&mut tx, reporter, m.channel_id, m.message_id).await?;
             if found.author == reporter.as_uuid() {
                 return Err(AppError::InvalidRequest(
@@ -84,7 +84,7 @@ pub async fn file(
             }
             inserted.then_some(queue)
         }
-        (None, Some(u)) => {
+        (None, Some(u), None) => {
             if u.user_id == reporter {
                 return Err(AppError::InvalidRequest("you can't report yourself".into()));
             }
@@ -114,9 +114,35 @@ pub async fn file(
             .await?;
             inserted.then_some(queue)
         }
+        (None, None, Some(f)) => {
+            // Only a request waiting on you, and reporting it declines it. There may be
+            // no workspace in common, so it goes to the server's admins.
+            let sent_at = crate::friends::decline_in(&mut tx, reporter, f.user_id).await?;
+            let queue = Queue::Instance;
+            let inserted = insert(
+                &mut tx,
+                id,
+                queue,
+                reporter,
+                Some(f.user_id.as_uuid()),
+                None,
+                None,
+                req.reason,
+                note,
+            )
+            .await?;
+            if inserted {
+                sqlx::query("UPDATE reports SET friend_request_sent_at = $2 WHERE id = $1")
+                    .bind(id.as_uuid())
+                    .bind(sent_at)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            inserted.then_some(queue)
+        }
         _ => {
             return Err(AppError::InvalidRequest(
-                "report a message or a person: one of them".into(),
+                "report a message, a person or a friend request: one of them".into(),
             ));
         }
     };
@@ -332,6 +358,7 @@ struct EntryRow {
     note: String,
     status: String,
     created_at: OffsetDateTime,
+    friend_request_sent_at: Option<OffsetDateTime>,
 }
 
 #[derive(FromRow)]
@@ -375,7 +402,7 @@ pub async fn queue(
            u.id AS reporter_id, u.username AS reporter_username, \
            u.display_name AS reporter_display_name, u.avatar_id AS reporter_avatar, \
            u.kind = 'bot' AS reporter_bot, \
-           r.reason, r.note, r.status, r.created_at \
+           r.reason, r.note, r.status, r.created_at, r.friend_request_sent_at \
          FROM reports r JOIN g ON r.subject = g.subject \
          LEFT JOIN users t ON t.id = r.target_user_id \
          LEFT JOIN users u ON u.id = r.reporter_id \
@@ -462,6 +489,7 @@ fn group(
             reason: parse_reason(&r.reason),
             note: r.note,
             at: r.created_at,
+            friend_request_sent_at: r.friend_request_sent_at,
         };
         if !same {
             groups.push(ReportGroupDto {

@@ -684,6 +684,10 @@ pub async fn block_user(
     if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
         crate::dm_requests::requests_changed(&state, &[session.user.id]);
     }
+    // So does a friendship, and every friend request between the two (Friends).
+    crate::friends::blocked(&state.pool, session.user.id, target)
+        .await?
+        .announce(&state);
     calls::blocked(&state, session.user.id, target).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -1,6 +1,7 @@
 //! Reports (beta slice 5a, docs/plans/2026-12-17-beta-slice5.md, `moderation.v1`):
 //! anyone may report a message they can read, or a person they share a workspace with,
-//! to that workspace's moderators (or the server's admins). The reporter learns nothing
+//! to that workspace's moderators (or the server's admins), or a friend request waiting
+//! on them to the server's admins (`friends.v1`). The reporter learns nothing
 //! more; moderators see what was reported as it was then, and act on it.
 //!
 //! - `POST /v1/reports` ([`ReportRequest`]): `204`, also for a report already open.
@@ -73,7 +74,17 @@ pub struct ReportedUser {
     pub workspace_id: WorkspaceId,
 }
 
-/// Body of `POST /v1/reports`: a message or a person (exactly one), and why.
+/// A friend request waiting on you (`friends.v1`), to report: the person who sent it.
+/// Reports go to the server's admins (there may be no workspace in common), and
+/// reporting also declines it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportedFriendRequest {
+    pub user_id: UserId,
+}
+
+/// Body of `POST /v1/reports`: a message, a person or a friend request (exactly one),
+/// and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportRequest {
@@ -81,6 +92,8 @@ pub struct ReportRequest {
     pub message: Option<ReportedMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<ReportedUser>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friend_request: Option<ReportedFriendRequest>,
     #[serde(deserialize_with = "crate::strict::known")]
     pub reason: ReportReason,
     /// At most [`MAX_REPORT_NOTE_CHARS`].
@@ -115,6 +128,14 @@ pub struct ReportEntryDto {
     pub note: String,
     #[serde(with = "time::serde::rfc3339")]
     pub at: OffsetDateTime,
+    /// A report of a friend request (in the server's queue): when the request was sent.
+    /// The group's target is who sent it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub friend_request_sent_at: Option<OffsetDateTime>,
 }
 
 /// A reported file, by name and size only: its bytes are never kept for a report.

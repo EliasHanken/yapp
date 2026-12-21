@@ -7,6 +7,7 @@ pub mod command_option;
 mod custom_emoji;
 mod dm_safety;
 mod forum;
+mod friends;
 mod ids;
 mod known;
 mod mention;
@@ -30,6 +31,10 @@ pub use custom_emoji::{
 };
 pub use dm_safety::{DmFrom, DmRequest};
 pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
+pub use friends::{
+    FRIEND_REQUEST_COOL_DOWN_DAYS, FRIEND_REQUEST_DAYS, FRIEND_REQUEST_NOTIFY_DAYS,
+    FriendRequestsFrom, MAX_FRIENDS, MAX_INCOMING_FRIEND_REQUESTS, MAX_OUTGOING_FRIEND_REQUESTS,
+};
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId,
     HeldMessageId, IdParseError, InstallationId, InteractionId, InviteId, MessageId, PollOptionId,

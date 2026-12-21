@@ -845,6 +845,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let _ = sh.events.send(ClientEvent::ExportChanged(export));
         }
         ServerFrame::DmRequestsChanged => crate::dm_requests::changed(sh),
+        // Friends come to client-core in their own slice (docs/plans/2026-12-20-friends.md).
+        ServerFrame::FriendsChanged => {}
         ServerFrame::RemindersChanged => {
             let sh = sh.clone();
             tokio::spawn(async move {

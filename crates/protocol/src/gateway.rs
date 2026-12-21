@@ -184,6 +184,12 @@ pub enum ServerFrame {
     /// again (`GET /v1/dms/requests`). Sent only to your own devices that speak it.
     #[serde(rename = "dm_requests.changed")]
     DmRequestsChanged,
+    /// Your friends or friend requests changed (`friends.v1`): a request came, was
+    /// accepted, declined or cancelled, or a friendship began or ended, here or on
+    /// another device. Read the list again (`GET /v1/friends`). Sent only to your own
+    /// devices that speak it, and never to tell you a request of yours was declined.
+    #[serde(rename = "friends.changed")]
+    FriendsChanged,
     /// A lockdown of a workspace you're in started (`lockdown`) or was lifted (none)
     /// (beta slice 5b). To everyone in it, on `moderation.v1` connections.
     #[serde(rename = "workspace.lockdown")]
@@ -398,6 +404,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "scheduled.changed",
     "reminders.changed",
     "dm_requests.changed",
+    "friends.changed",
     "account.export",
     "emoji.changed",
     "stickers.changed",

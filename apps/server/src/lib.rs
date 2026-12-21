@@ -27,6 +27,7 @@ pub mod features;
 pub mod forums;
 pub mod forwards;
 pub mod frames;
+pub mod friends;
 pub mod gateway;
 pub mod gifs;
 pub mod http;

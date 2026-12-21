@@ -212,6 +212,9 @@ struct Purged {
     objects: Vec<Uuid>,
     /// Its export waiting to be downloaded, if any.
     exports: Vec<Uuid>,
+    /// Its friends, and whoever had a friend request to or from it listed: their lists
+    /// changed.
+    friends: Vec<UserId>,
 }
 
 async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
@@ -273,6 +276,7 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
     for sharer in &purged.sharers {
         state.hub.send_to_user(*sharer, &frame);
     }
+    crate::friends::changed(state, purged.friends.iter().copied());
     // It left every workspace: anything still held for it (a voice seat) goes. Others
     // only see a new name, so their connections stay.
     state.access_changed(&[user]).await;
@@ -314,7 +318,7 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
          avatar_id = NULL, banner_id = NULL, presence = 'invisible', instance_admin = false, \
          status_text = NULL, status_clear_at = NULL, local_time = false, \
          utc_offset_minutes = NULL, colour = NULL, dm_from = 'workspaces', \
-         deleted_at = now() WHERE id = $1",
+         friend_requests_from = 'everyone', deleted_at = now() WHERE id = $1",
     )
     .bind(id)
     .bind(tombstone_username(user))
@@ -361,10 +365,12 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         sqlx::query(table).bind(id).execute(&mut *tx).await?;
     }
     let exports = super::export::remove_for(&mut *tx, user).await?;
+    let friends = crate::friends::forget(&mut *tx, user).await?;
     Ok(Purged {
         sharers,
         objects,
         exports,
+        friends,
     })
 }
 

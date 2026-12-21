@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "too_many_requests_out",
+    "message": "you have 100 friend requests waiting: cancel some first"
+  }
+}

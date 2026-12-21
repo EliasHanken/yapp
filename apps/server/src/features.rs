@@ -8,8 +8,8 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, DM_REQUESTS, FEATURES_HEADER, FORUM, MODERATION, ONBOARDING, PROFILE_EXTRAS, THREADS,
-    TWO_FACTOR, VOICE_PING, WELCOME, header_names,
+    ACCOUNT, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, MODERATION, ONBOARDING, PROFILE_EXTRAS,
+    THREADS, TWO_FACTOR, VOICE_PING, WELCOME, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,6 +40,8 @@ pub struct ClientFeatures {
     pub dm_requests: bool,
     /// `voice.ping.v1`: it reports its round trip in calls (`PUT /v1/voice/ping`).
     pub voice_pings: bool,
+    /// `friends.v1`: it shows friends and friend requests.
+    pub friends: bool,
 }
 
 impl ClientFeatures {
@@ -62,6 +64,7 @@ impl ClientFeatures {
             profile_extras: named(PROFILE_EXTRAS),
             dm_requests: named(DM_REQUESTS),
             voice_pings: named(VOICE_PING),
+            friends: named(FRIENDS),
         }
     }
 }

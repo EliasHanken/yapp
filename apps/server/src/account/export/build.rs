@@ -249,6 +249,11 @@ struct Account {
     dm_from: &'static str,
     /// The conversations waiting on them: pending requests and those they ignored.
     message_requests: Vec<crate::dm_requests::ExportedRequest>,
+    /// Who can send them friend requests (Friends).
+    friend_requests_from: &'static str,
+    /// Their friends, the requests waiting on them, those they declined, and those they
+    /// sent (as sent, with a date only).
+    friends: crate::friends::Exported,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -287,6 +292,8 @@ async fn account(pool: &PgPool, user: UserId, files: &mut Files) -> Result<Accou
     .await?;
     let dm_from = crate::dm_requests::dm_from(pool, user).await?.as_str();
     let message_requests = crate::dm_requests::exported(pool, user).await?;
+    let friend_requests_from = crate::friends::requests_from(pool, user).await?.as_str();
+    let friends = crate::friends::exported(pool, user).await?;
     let avatar = picture(pool, files, avatar, "avatar").await?;
     let banner = picture(pool, files, banner, "banner").await?;
     Ok(Account {
@@ -301,6 +308,8 @@ async fn account(pool: &PgPool, user: UserId, files: &mut Files) -> Result<Accou
         extras,
         dm_from,
         message_requests,
+        friend_requests_from,
+        friends,
     })
 }
 
