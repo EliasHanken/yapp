@@ -32,6 +32,9 @@ pub fn nonce() -> anyhow::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// How long [`Forwarder::listener`] waits for a connection to the bot's port.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Who answers on the bot's port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Listener {
@@ -104,6 +107,16 @@ impl Forwarder {
         let Ok(url) = self.url.join(CHECK_PATH.trim_start_matches('/')) else {
             return Listener::Stranger;
         };
+        // Whether anything listens, apart from whether it answers: on Windows a
+        // connection to a closed port is retried for about two seconds before it's
+        // refused, which would otherwise end the request's timeout first and read as a
+        // stranger that never answers.
+        let port = self.url.port().unwrap_or(80);
+        let connect = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
+        match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) | Err(_) => return Listener::Nobody,
+        }
         let answer = self
             .http
             .get(url)
@@ -274,6 +287,17 @@ mod tests {
         let wrong_port = wrong.local_addr().unwrap().port();
         answer_with(wrong, "HTTP/1.1 200 OK\r\nYAPP-Dev-Nonce: guessed\r\n");
         assert_eq!(to(wrong_port).listener(&nonce).await, Listener::Stranger);
+
+        // Something that takes the connection and never answers is a stranger too,
+        // not "nobody yet": the wait ends instead of polling it forever.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        let _held = std::thread::spawn(move || {
+            let held: Vec<_> = silent.incoming().take(1).collect();
+            std::thread::sleep(Duration::from_secs(5));
+            drop(held);
+        });
+        assert_eq!(to(silent_port).listener(&nonce).await, Listener::Stranger);
     }
 
     #[test]
