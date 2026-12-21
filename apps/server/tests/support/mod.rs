@@ -52,7 +52,13 @@ impl Ctx {
     }
 
     pub async fn with_config(pool: PgPool, config: Config) -> Ctx {
-        let pool = server_pool(&pool);
+        Ctx::on_pool(server_pool(&pool), config).await
+    }
+
+    /// A server on exactly `pool`, which the caller makes with `testing::server_pool_of`:
+    /// for a test about how many connections a server needs.
+    #[allow(dead_code)]
+    pub async fn on_pool(pool: PgPool, config: Config) -> Ctx {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
         let srv = spawn(
             AppState::with_config(pool.clone(), config),

@@ -44,8 +44,14 @@ const SERVER_CONNECTIONS: u32 = 5;
 /// It closes when `pool` does, which the harness sees to before it deletes the database
 /// (Postgres deletes none that has connections open). Call it inside a Tokio runtime.
 pub fn server_pool(pool: &PgPool) -> PgPool {
+    server_pool_of(pool, SERVER_CONNECTIONS)
+}
+
+/// [`server_pool`] with `connections` at most, for a test about a server that is short
+/// of them.
+pub fn server_pool_of(pool: &PgPool, connections: u32) -> PgPool {
     let own = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(SERVER_CONNECTIONS)
+        .max_connections(connections)
         .connect_lazy_with((*pool.connect_options()).clone());
     let (theirs, ours) = (pool.clone(), own.clone());
     // Detached on purpose: it ends when the test's pool closes, at the test's end.
