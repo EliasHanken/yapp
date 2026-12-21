@@ -753,6 +753,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN also_in_channel;
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE channels DROP COLUMN muted_until;
+             DROP TABLE friends;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -859,7 +860,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 30);
+    assert_eq!(version, 31);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1004,6 +1005,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN silent;
              ALTER TABLE messages DROP COLUMN also_in_channel;
              DROP TABLE prefs;
+             DROP TABLE friends;
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;

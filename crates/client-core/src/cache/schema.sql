@@ -209,3 +209,10 @@ CREATE TABLE reminder_notices (
 
 -- This device's preferences for the account (M1.5), such as recently used emoji.
 CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+
+-- Your friends and friend requests (Friends, slice 2): the server's whole answer to
+-- GET /v1/friends, as JSON, in one row, so Direct messages draws them at once on launch.
+CREATE TABLE friends (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    lists TEXT NOT NULL
+) STRICT;

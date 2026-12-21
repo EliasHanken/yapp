@@ -17,9 +17,9 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    CRASH_REPORTS, DM_REQUESTS, FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROFILE_EXTRAS,
-    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR,
-    VOICE_PING, WEBHOOKS, WELCOME,
+    CRASH_REPORTS, DM_REQUESTS, FEATURES, FORUM, FORWARD, FRIENDS, MODERATION, MUTE_TIMED,
+    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
+    THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -123,6 +123,10 @@ pub(crate) struct Shared {
     pub(crate) server_voice_ping: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
+    /// Whether it has friends (`friends.v1`).
+    pub(crate) server_friends: std::sync::atomic::AtomicBool,
+    /// Your friends and friend requests, as the server last said (or the cache kept).
+    pub(crate) friends: crate::friends::Friends,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -552,6 +556,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             // Requests that came or were answered meanwhile weren't heard: fetch them.
             crate::dm_requests::connected(sh, ready.features.iter().any(|f| f == DM_REQUESTS));
+            // And friends: lists and requests may have changed while away.
+            crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
             // The server registered this connection before Ready, so changes from now on
             // arrive as a resync; this fetch catches any made since the one before connecting.
             match sh.refresh_directory().await {
@@ -845,8 +851,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let _ = sh.events.send(ClientEvent::ExportChanged(export));
         }
         ServerFrame::DmRequestsChanged => crate::dm_requests::changed(sh),
-        // Friends come to client-core in their own slice (docs/plans/2026-12-20-friends.md).
-        ServerFrame::FriendsChanged => {}
+        ServerFrame::FriendsChanged => crate::friends::changed(sh),
         ServerFrame::RemindersChanged => {
             let sh = sh.clone();
             tokio::spawn(async move {

@@ -307,6 +307,11 @@ pub enum ClientEvent {
     /// or was accepted or ignored (here or on another device), or the list was fetched
     /// on connecting. Read them with [`ClientHandle::dm_requests`].
     DmRequestsChanged,
+    /// Your friends or friend requests changed (`friends.v1`): a request came, was
+    /// answered or cancelled, or a friendship began or ended (here, on another device or
+    /// by the other person), or the lists were fetched on connecting. Read them with
+    /// [`ClientHandle::friend_lists`].
+    FriendsChanged,
     /// Your export (`account.v1`) is ready, or failed: read it with
     /// [`ClientHandle::export`], save it with [`ClientHandle::download_export`].
     ExportChanged(yapp_protocol::account::ExportDto),
@@ -683,6 +688,7 @@ impl ClientHandle {
     ) -> Arc<Shared> {
         let (events, _) = broadcast::channel(1024);
         let (state, _) = watch::channel(initial);
+        let friends = crate::friends::Friends::restored(&cache);
         Arc::new(Shared {
             api,
             cache,
@@ -730,6 +736,8 @@ impl ClientHandle {
             server_dm_requests: Default::default(),
             server_voice_ping: Default::default(),
             dm_requests: Default::default(),
+            server_friends: Default::default(),
+            friends,
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),

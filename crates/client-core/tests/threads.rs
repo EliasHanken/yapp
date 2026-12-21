@@ -536,6 +536,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              ALTER TABLE messages DROP COLUMN also_in_channel;
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE channels DROP COLUMN muted_until;
+             DROP TABLE friends;
              PRAGMA user_version = 17;",
         )
         .unwrap();
@@ -822,6 +823,7 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              ALTER TABLE messages DROP COLUMN also_in_channel;
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE channels DROP COLUMN muted_until;
+             DROP TABLE friends;
              PRAGMA user_version = 18;",
         )
         .unwrap();

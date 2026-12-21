@@ -1,0 +1,369 @@
+//! Friends from the client (`friends.v1`, docs/plans/2026-12-20-friends.md): your
+//! friends, the requests waiting on you and the ones you sent, and who can send you
+//! requests.
+//!
+//! The lists are held here as the server last said them: kept in the cache, so they
+//! show at once on launch (even offline), fetched on connecting and again whenever the
+//! server says they changed (`friends.changed`, from any of your devices or the other
+//! person), each change told as [`ClientEvent::FriendsChanged`]. A server without
+//! friends holds none, and nothing is asked of it.
+//!
+//! A request you sent shows only that it was sent: the server never says whether it was
+//! seen, declined or held back, and a refused name gets one answer whatever the cause
+//! ([`REFUSED`]). The name you typed is yours: it's never logged.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use yapp_domain::{FriendRequestId, FriendRequestsFrom, Known, UserId};
+use yapp_protocol::friends::{
+    FriendRequestOutcome, FriendSettingsDto, FriendsResponse, SendFriendRequest,
+    SendFriendRequestResponse, UpdateFriendSettingsRequest,
+};
+
+use crate::cache::Cache;
+use crate::client::{ClientEvent, ClientHandle};
+use crate::engine::Shared;
+use crate::error::{ClientError, Result};
+
+/// What every refused request says, whatever the reason (no such name, a bot, a deleted
+/// account, or they don't take requests from you): the app can't tell them apart, and
+/// mustn't seem to.
+pub const REFUSED: &str =
+    "No request went to that username. Check the spelling; they may not take friend requests.";
+
+/// Where you stand with someone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FriendState {
+    /// None of the below.
+    None,
+    /// You're friends.
+    Friends,
+    /// They asked you; it waits on you.
+    AsksYou,
+    /// You asked them (shown only when the server could say who you asked); cancel it
+    /// with this id.
+    Asked(FriendRequestId),
+}
+
+/// Your lists as last heard; empty until the server or the cache says.
+pub(crate) struct Friends {
+    lists: Mutex<FriendsResponse>,
+    /// One read of the lists at a time, so an older answer never replaces a newer one.
+    reading: tokio::sync::Mutex<()>,
+}
+
+fn empty() -> FriendsResponse {
+    FriendsResponse {
+        friends: Vec::new(),
+        incoming: Vec::new(),
+        outgoing: Vec::new(),
+    }
+}
+
+impl Default for Friends {
+    fn default() -> Self {
+        Friends {
+            lists: Mutex::new(empty()),
+            reading: Default::default(),
+        }
+    }
+}
+
+impl Friends {
+    /// The lists `cache` kept from last time, or none.
+    pub(crate) fn restored(cache: &Cache) -> Self {
+        let lists = cache.friends().unwrap_or_else(|e| {
+            tracing::debug!(error = %e, "reading cached friends failed");
+            None
+        });
+        Friends {
+            lists: Mutex::new(lists.unwrap_or_else(empty)),
+            reading: Default::default(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, FriendsResponse> {
+        self.lists.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Hold `lists`; returns whether they changed.
+    fn replace(&self, lists: FriendsResponse) -> bool {
+        let mut held = self.lock();
+        let changed = *held != lists;
+        *held = lists;
+        changed
+    }
+}
+
+impl Shared {
+    /// Read your lists from the server, keep them, and say if they changed.
+    pub(crate) async fn refresh_friends(&self) -> Result<()> {
+        let _turn = self.friends.reading.lock().await;
+        let lists: FriendsResponse = self.api.get_json("/v1/friends").await?;
+        if self.friends.replace(lists.clone()) {
+            self.cache.store_friends(Some(&lists)).await?;
+            let _ = self.events.send(ClientEvent::FriendsChanged);
+        }
+        Ok(())
+    }
+
+    /// The server has no friends: hold none, here or in the cache.
+    pub(crate) async fn forget_friends(&self) -> Result<()> {
+        let _turn = self.friends.reading.lock().await;
+        self.cache.store_friends(None).await?;
+        if self.friends.replace(empty()) {
+            let _ = self.events.send(ClientEvent::FriendsChanged);
+        }
+        Ok(())
+    }
+}
+
+/// After `ready`: note whether the server has friends (`has`), and fetch the lists in
+/// the background (changes made while away weren't heard), or forget them.
+pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
+    sh.server_friends.store(has, Ordering::Relaxed);
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        let done = match has {
+            true => sh.refresh_friends().await,
+            false => sh.forget_friends().await,
+        };
+        if let Err(e) = done {
+            tracing::debug!(error = %e, "updating friends after connecting failed");
+        }
+    });
+}
+
+/// The server said your lists changed: read them again in the background.
+pub(crate) fn changed(sh: &Arc<Shared>) {
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        if let Err(e) = sh.refresh_friends().await {
+            tracing::debug!(error = %e, "fetching friends after a change failed");
+        }
+    });
+}
+
+/// `username` as typed, ready to send: without the spaces around it or an `@` before
+/// it (copied from a mention). Refused if nothing is left.
+fn typed(username: &str) -> Result<String> {
+    let name = username.trim();
+    let name = name.strip_prefix('@').unwrap_or(name).trim();
+    if name.is_empty() {
+        return Err(ClientError::Refused("Type their username.".into()));
+    }
+    Ok(name.to_owned())
+}
+
+impl ClientHandle {
+    /// Whether the server has friends (`friends.v1`), as of the last connection: offer
+    /// them only then; false until connected once. The lists may still show from the
+    /// cache before that.
+    pub fn server_has_friends(&self) -> bool {
+        self.shared.server_friends.load(Ordering::Relaxed)
+    }
+
+    /// Asked of a server without them (or before connecting), nothing is sent.
+    fn need_friends(&self) -> Result<()> {
+        match self.server_has_friends() {
+            true => Ok(()),
+            false => Err(ClientError::ServerOutdated),
+        }
+    }
+
+    /// Your friends (by username), the requests waiting on you and the ones you sent
+    /// (newest first), as last heard.
+    pub fn friend_lists(&self) -> FriendsResponse {
+        self.shared.friends.lock().clone()
+    }
+
+    /// Where you stand with `user`, from the lists held.
+    pub fn friend_state(&self, user: UserId) -> FriendState {
+        let lists = self.shared.friends.lock();
+        if lists.friends.iter().any(|f| f.user.id == user) {
+            FriendState::Friends
+        } else if lists.incoming.iter().any(|r| r.user.id == user) {
+            FriendState::AsksYou
+        } else if let Some(r) = lists.outgoing.iter().find(|r| r.user_id == Some(user)) {
+            FriendState::Asked(r.id)
+        } else {
+            FriendState::None
+        }
+    }
+
+    /// Ask someone to be your friend by their exact username (case doesn't matter).
+    /// `Friends` if they had asked you (this accepts theirs), otherwise `Sent`, which
+    /// is all you learn: whether it reaches them is theirs. A name that gets no request
+    /// is refused with [`REFUSED`], whatever the reason.
+    pub async fn send_friend_request(&self, username: &str) -> Result<FriendRequestOutcome> {
+        let body = SendFriendRequest {
+            username: Some(typed(username)?),
+            user_id: None,
+        };
+        self.send_request(&body).await
+    }
+
+    /// [`send_friend_request`](Self::send_friend_request) to someone you can already
+    /// see (you share a workspace or a conversation), by id.
+    pub async fn send_friend_request_to(&self, user: UserId) -> Result<FriendRequestOutcome> {
+        let body = SendFriendRequest {
+            username: None,
+            user_id: Some(user),
+        };
+        self.send_request(&body).await
+    }
+
+    async fn send_request(&self, body: &SendFriendRequest) -> Result<FriendRequestOutcome> {
+        self.need_friends()?;
+        let sent = self
+            .shared
+            .api
+            .send_json(reqwest::Method::POST, "/v1/friends/requests", body)
+            .await
+            .map_err(|e| match ClientError::from(e) {
+                // The one refusal the server makes knowing it's you who decided.
+                ClientError::Forbidden => ClientError::Refused(
+                    "You've blocked them. Unblock them to send a request.".into(),
+                ),
+                other => other,
+            })?;
+        let r: SendFriendRequestResponse = sent
+            .json()
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))?;
+        self.shared.refresh_friends().await?;
+        Ok(r.outcome)
+    }
+
+    /// Accept `from`'s request: you're friends when this returns.
+    pub async fn accept_friend_request(&self, from: UserId) -> Result<()> {
+        self.need_friends()?;
+        let path = format!("/v1/friends/requests/{from}/accept");
+        self.shared.api.send(reqwest::Method::POST, &path).await?;
+        self.shared.refresh_friends().await
+    }
+
+    /// Decline `from`'s request. They're never told; to them it still shows as sent
+    /// until it expires.
+    pub async fn decline_friend_request(&self, from: UserId) -> Result<()> {
+        self.need_friends()?;
+        let path = format!("/v1/friends/requests/{from}/decline");
+        self.shared.api.send(reqwest::Method::POST, &path).await?;
+        self.shared.refresh_friends().await
+    }
+
+    /// Cancel a request you sent, by its id (`OutgoingFriendRequestDto::id`).
+    pub async fn cancel_friend_request(&self, id: FriendRequestId) -> Result<()> {
+        self.need_friends()?;
+        let path = format!("/v1/friends/requests/{id}");
+        self.shared.api.send(reqwest::Method::DELETE, &path).await?;
+        self.shared.refresh_friends().await
+    }
+
+    /// Stop being friends with `user`. You stop seeing each other's status unless you
+    /// share a workspace or a conversation.
+    pub async fn remove_friend(&self, user: UserId) -> Result<()> {
+        self.need_friends()?;
+        let path = format!("/v1/friends/{user}");
+        self.shared.api.send(reqwest::Method::DELETE, &path).await?;
+        self.shared.refresh_friends().await
+    }
+
+    /// Who can send you friend requests, from the server.
+    pub async fn friend_requests_from(&self) -> Result<FriendRequestsFrom> {
+        self.need_friends()?;
+        let r: FriendSettingsDto = self
+            .shared
+            .api
+            .get_json("/v1/account/friend-settings")
+            .await?;
+        Ok(r.requests_from)
+    }
+
+    /// Choose who can send you friend requests. Requests already waiting stay.
+    pub async fn set_friend_requests_from(&self, from: FriendRequestsFrom) -> Result<()> {
+        self.need_friends()?;
+        if !from.is_known() {
+            return Err(ClientError::Refused(
+                "that choice isn't one this app knows".into(),
+            ));
+        }
+        let body = UpdateFriendSettingsRequest {
+            requests_from: from,
+        };
+        self.shared
+            .api
+            .send_json(reqwest::Method::PUT, "/v1/account/friend-settings", &body)
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_name_loses_its_spaces_and_an_at_sign() {
+        assert_eq!(typed("  @Mira ").unwrap(), "Mira");
+        assert_eq!(typed("mira").unwrap(), "mira");
+        assert!(matches!(typed(" @ "), Err(ClientError::Refused(_))));
+    }
+
+    /// Opened with no server: lists from the cache, and nothing asked of anyone.
+    #[tokio::test]
+    async fn without_a_server_that_has_friends_nothing_is_sent_and_the_cache_still_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.sqlite3");
+        let me = UserId::new();
+        let lists = FriendsResponse {
+            friends: vec![yapp_protocol::friends::FriendDto {
+                user: yapp_protocol::http::UserDto {
+                    id: UserId::new(),
+                    username: "mira".into(),
+                    display_name: "Mira".into(),
+                    avatar: None,
+                    bot: false,
+                },
+                since: time::OffsetDateTime::UNIX_EPOCH,
+            }],
+            incoming: Vec::new(),
+            outgoing: Vec::new(),
+        };
+        {
+            let cache = Cache::open(&path).unwrap();
+            cache.store_friends(Some(&lists)).await.unwrap();
+        }
+        let c = ClientHandle::open_offline(&path, me).await.unwrap();
+        assert_eq!(c.friend_lists(), lists, "restored from the cache");
+        assert!(!c.server_has_friends());
+        assert!(matches!(
+            c.send_friend_request("mira").await,
+            Err(ClientError::ServerOutdated)
+        ));
+        assert!(matches!(
+            c.friend_requests_from().await,
+            Err(ClientError::ServerOutdated)
+        ));
+
+        // A server without them: forgotten, here and in the cache.
+        let mut events = c.events();
+        connected(&c.shared, false);
+        let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(ClientEvent::FriendsChanged) = events.recv().await {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(told.is_ok());
+        assert!(c.friend_lists().friends.is_empty());
+        assert!(matches!(
+            c.remove_friend(lists.friends[0].user.id).await,
+            Err(ClientError::ServerOutdated)
+        ));
+        assert_eq!(c.shared.cache.friends().unwrap(), None);
+    }
+}

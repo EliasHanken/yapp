@@ -26,6 +26,7 @@ mod follows;
 pub mod format;
 mod forums;
 mod forwards;
+pub mod friends;
 pub mod gifs;
 mod input_sensitivity;
 pub mod interactions;
