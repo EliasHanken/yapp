@@ -475,7 +475,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::CALLS_DIRECT),
+        Some(&yapp_protocol::version::CAMERA),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -1346,6 +1346,7 @@ fn voice_types() {
         self_mute: true,
         self_deaf: false,
         sharing: None,
+        camera: false,
     };
     check(
         "join_voice_response",
@@ -1454,6 +1455,7 @@ fn share_types() {
                 kind: Some(ShareKind::Screen),
                 since: datetime!(2026-12-15 18:30 UTC),
             }),
+            camera: false,
         }),
     );
     check(
@@ -1471,6 +1473,74 @@ fn share_types() {
             ],
         },
     );
+}
+
+// Camera in calls (`camera.v1`, docs/plans/2026-12-21-camera.md).
+
+#[test]
+fn camera_types() {
+    use yapp_protocol::share::MediaSource;
+    check(
+        "frame_voice_joined_camera",
+        &ServerFrame::VoiceJoined(VoiceStateDto {
+            user_id: UserId::from_uuid(uid(1)),
+            channel_id: ChannelId::from_uuid(uid(3)),
+            self_mute: false,
+            self_deaf: false,
+            sharing: None,
+            camera: true,
+        }),
+    );
+    check(
+        "media_grant_with_camera",
+        &MediaGrantDto {
+            engine: MediaEngine::LiveKit,
+            url: "wss://media.example.org".into(),
+            room: "01900000-0000-7000-8000-000000000003".into(),
+            token: "header.claims.signature".into(),
+            expires_at: datetime!(2026-12-21 18:31 UTC),
+            sources: vec![
+                MediaSource::Microphone,
+                MediaSource::ScreenShare,
+                MediaSource::ScreenShareAudio,
+                MediaSource::Camera,
+            ],
+        },
+    );
+    check(
+        "error_cameras_full",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::CamerasFull,
+                message: "12 cameras are on in this call: that's as many as a call may have".into(),
+                limit: None,
+            },
+        },
+    );
+    assert_eq!(yapp_protocol::version::CAMERA, "camera.v1");
+    assert!(
+        yapp_protocol::version::SERVER_ONLY_FEATURES.contains(&yapp_protocol::version::CAMERA),
+        "an app names camera.v1 only once it can turn a camera on"
+    );
+}
+
+#[test]
+fn a_camera_that_is_off_is_left_out() {
+    let state = VoiceStateDto {
+        user_id: UserId::from_uuid(uid(1)),
+        channel_id: ChannelId::from_uuid(uid(3)),
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+    };
+    let text = serde_json::to_string(&state).unwrap();
+    assert!(!text.contains("camera"), "{text}");
+    let from_an_older_server: VoiceStateDto = serde_json::from_str(
+        r#"{"user_id":"01900000-0000-7000-8000-000000000001","channel_id":"01900000-0000-7000-8000-000000000003"}"#,
+    )
+    .unwrap();
+    assert_eq!(from_an_older_server, state, "no field reads as off");
 }
 
 #[test]
@@ -3346,15 +3416,18 @@ fn direct_call_types() {
 }
 
 #[test]
-fn the_app_doesnt_name_direct_calls_before_it_speaks_them() {
-    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+fn the_app_doesnt_name_direct_calls_or_camera_before_it_speaks_them() {
+    use yapp_protocol::version::{
+        CALLS_DIRECT, CAMERA, FEATURES, SERVER_ONLY_FEATURES, app_features,
+    };
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, CAMERA]);
     let named = app_features();
     assert!(!named.contains(&CALLS_DIRECT));
+    assert!(!named.contains(&CAMERA));
     let rest: Vec<&str> = FEATURES
         .iter()
         .copied()
-        .filter(|f| *f != CALLS_DIRECT)
+        .filter(|f| *f != CALLS_DIRECT && *f != CAMERA)
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
 }

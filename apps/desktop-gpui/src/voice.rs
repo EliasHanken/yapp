@@ -763,6 +763,7 @@ mod tests {
             self_mute: mute,
             self_deaf: deaf,
             sharing: None,
+            camera: false,
         };
         assert_eq!(describe("Ada", &state(false, false)), "Ada");
         assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");

@@ -113,12 +113,12 @@ impl Occupant {
 /// Whether someone with these rights may publish a source.
 type Needs = fn(MediaRights) -> bool;
 
-/// Which right each source needs, in the order a pass lists them. Cameras (M2b slice 6)
-/// are one more row.
-const SOURCES: [(MediaSource, Needs); 3] = [
+/// Which right each source needs, in the order a pass lists them.
+const SOURCES: [(MediaSource, Needs); 4] = [
     (MediaSource::Microphone, |r| r.speak),
     (MediaSource::ScreenShare, |r| r.share_screen),
     (MediaSource::ScreenShareAudio, |r| r.share_screen),
+    (MediaSource::Camera, |r| r.camera),
 ];
 
 /// The sources someone with `rights` may publish.
@@ -223,19 +223,21 @@ mod tests {
     #[test]
     fn a_pass_sends_what_the_rights_allow() {
         use MediaSource::*;
-        let rights = |speak, share_screen| MediaRights {
+        let rights = |speak, share_screen, camera| MediaRights {
             join: true,
             speak,
             share_screen,
+            camera,
         };
-        let all = vec![Microphone, ScreenShare, ScreenShareAudio];
-        assert_eq!(sources(rights(true, true)), all);
-        assert_eq!(sources(rights(true, false)), vec![Microphone]);
+        let all = vec![Microphone, ScreenShare, ScreenShareAudio, Camera];
+        assert_eq!(sources(rights(true, true, true)), all);
+        assert_eq!(sources(rights(true, false, false)), vec![Microphone]);
         assert_eq!(
-            sources(rights(false, true)),
+            sources(rights(false, true, false)),
             vec![ScreenShare, ScreenShareAudio]
         );
-        assert!(sources(rights(false, false)).is_empty());
+        assert_eq!(sources(rights(false, false, true)), vec![Camera]);
+        assert!(sources(rights(false, false, false)).is_empty());
     }
 
     #[test]

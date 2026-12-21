@@ -17,7 +17,7 @@ use crate::calls;
 use crate::direct_calls;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
-use crate::hub::{JoinRefused, PingReported};
+use crate::hub::{CameraRefused, JoinRefused, PingReported};
 
 /// How long a seat is held after its device's last connection drops.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
@@ -27,6 +27,8 @@ pub const PING_BATCH: Duration = Duration::from_secs(2);
 /// A round trip older than this isn't sent any more: its device stopped reporting (apps
 /// report every 5 s, so this is three missed reports).
 pub const PING_STALE: Duration = Duration::from_secs(15);
+/// Cameras on at once in one call, by default (the founder, 2026-12-21).
+pub const MAX_CAMERAS: usize = 12;
 
 /// Join `channel`'s voice room from `session`, leaving any other. In a conversation
 /// that starts or answers its call, and an app that speaks direct calls (`features`)
@@ -152,6 +154,38 @@ pub async fn start_share(
     } else {
         Err(AppError::NotFound)
     }
+}
+
+/// `session`'s device turned its camera on (`camera.v1`): others in its room see it.
+/// Not found without a seat on this device; forbidden where `user` may not send video,
+/// timed out included; refused when the room has [`crate::app::Config::voice_max_cameras`]
+/// on already. As with shares, the media server carries the camera only if the pass
+/// allows it: this is what others are told.
+pub async fn start_camera(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+) -> Result<(), AppError> {
+    state.limit(RateLimitKind::Voice, user)?;
+    let channel = state
+        .hub
+        .voice_seat_here(user, session)
+        .ok_or(AppError::NotFound)?;
+    if !media_rights(state, user, channel).await?.camera {
+        return Err(AppError::Forbidden);
+    }
+    let max = state.config.voice_max_cameras;
+    // The seat may have moved or ended while the rights were looked up.
+    match state.hub.start_camera(user, session, channel, max) {
+        Ok(()) => Ok(()),
+        Err(CameraRefused::NotSeated) => Err(AppError::NotFound),
+        Err(CameraRefused::Full) => Err(AppError::CamerasFull(max)),
+    }
+}
+
+/// `session`'s device turned its camera off. Fine if it wasn't on.
+pub fn stop_camera(state: &AppState, user: UserId, session: SessionId) {
+    state.hub.stop_camera(user, session);
 }
 
 /// `session`'s device reports its round trip to the media server (`voice.ping.v1`):

@@ -496,6 +496,7 @@ mod tests {
                 kind: None,
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
+            camera: false,
         }
     }
 
