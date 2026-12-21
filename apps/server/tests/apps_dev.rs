@@ -573,7 +573,10 @@ async fn network_failures_are_logged_in_coarse_words(pool: PgPool) {
         ),
         (
             "com.example.slow",
-            format!("http://{}/hook", slow_webhook(Duration::from_secs(10)).await),
+            format!(
+                "http://{}/hook",
+                slow_webhook(Duration::from_secs(10)).await
+            ),
             "timeout",
         ),
         // A TLS hello to a plain HTTP server.
