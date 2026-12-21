@@ -39,6 +39,9 @@ const GAP: Duration = Duration::from_millis(100);
 /// 70 ms of quiet) at most once each five minutes.
 pub(super) const COOL_DOWN: Duration = Duration::from_secs(30);
 pub(super) const COOL_DOWN_MAX: Duration = Duration::from_secs(300);
+/// DFN3 running this long without falling back: the next fallback waits [`COOL_DOWN`]
+/// again, as one long call's busy moments are hours apart.
+pub(super) const CLEAN_RUN: Duration = Duration::from_secs(600);
 
 /// Which suppressor the last frame went through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +209,11 @@ impl NoiseControl {
         unpack(self.0.running.load(Ordering::SeqCst))
     }
 
+    /// The processor's clock: the system's, except in tests.
+    pub(crate) fn now(&self) -> Instant {
+        self.0.clock.now()
+    }
+
     /// How many times DFN3 was tried again after falling back for being too slow.
     pub(crate) fn retries(&self) -> u32 {
         self.0.retries.load(Ordering::SeqCst)
@@ -236,6 +244,8 @@ pub(crate) struct CaptureNoise {
     /// next fallback waits for one.
     retry_at: Option<Instant>,
     cool_down: Duration,
+    /// Since when DFN3 has run without falling back ([`CLEAN_RUN`]).
+    clean_since: Option<Instant>,
     /// It panicked: for good, as its state can't be trusted.
     broken: bool,
     used: Used,
@@ -287,6 +297,7 @@ impl CaptureNoise {
             gave_up: false,
             retry_at: None,
             cool_down: COOL_DOWN,
+            clean_since: None,
             broken: false,
             used: Used::Neither,
             last_frame: None,
@@ -301,6 +312,15 @@ impl CaptureNoise {
         };
         processor.configure(RATE);
         (processor, NoiseControl(shared))
+    }
+
+    /// Whether DFN3's thread has room for the next frame: it worked through what queued
+    /// up while it was stuck. True without DFN3.
+    #[cfg(test)]
+    pub(crate) fn dfn3_has_room(&self) -> bool {
+        self.dfn3
+            .as_ref()
+            .is_none_or(super::offload::Offloaded::has_room)
     }
 
     /// With `light` in RNNoise's place.
@@ -370,6 +390,7 @@ impl CaptureNoise {
     /// A suppressor turned out too slow at `now`: another chance after the cool-down,
     /// unless one is already coming.
     fn too_slow(&mut self, now: Instant) {
+        self.clean_since = None;
         if self.retry_at.is_none() {
             self.retry_at = Some(now + self.cool_down);
             self.cool_down = (self.cool_down * 2).min(COOL_DOWN_MAX);
@@ -445,6 +466,11 @@ impl CaptureNoise {
                 if self.dfn3_budget.record(handed.timely == Timely::Late) {
                     self.dfn3_too_slow = true;
                     self.too_slow(now);
+                } else {
+                    let since = *self.clean_since.get_or_insert(now);
+                    if now.duration_since(since) >= CLEAN_RUN {
+                        self.cool_down = COOL_DOWN;
+                    }
                 }
                 Running::Dfn3
             }

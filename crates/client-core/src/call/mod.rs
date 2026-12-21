@@ -36,7 +36,7 @@ pub use devices::{
     DeviceKind, DeviceSelection, find_device,
 };
 pub(crate) use driver::run;
-pub use noise::{NoiseFallback, NoiseSuppression};
+pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use share::{
     PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames,
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
@@ -350,10 +350,8 @@ struct CallsInner {
     stats: Option<CallStats>,
     /// Your noise suppression choice once read or set; `None` until then.
     noise_choice: Option<NoiseSuppression>,
-    /// What suppresses noise in the call, as its engine says; `None` without one.
-    noise_active: Option<NoiseSuppression>,
-    /// Why that isn't what was chosen, as its engine says; `None` while it is.
-    noise_fallback: Option<NoiseFallback>,
+    /// What suppresses noise in the call and why, as its engine says; `None` without one.
+    noise: Option<NoiseSuppressionState>,
     /// Your own share.
     share: ScreenShare,
     /// Whose shares you asked to watch (see [`share::still_watchable`]).
@@ -428,25 +426,16 @@ impl Calls {
         self.lock().noise_choice.get_or_insert(choice);
     }
 
-    pub(crate) fn noise_active(&self) -> Option<NoiseSuppression> {
-        self.lock().noise_active
+    pub(crate) fn noise_state(&self) -> Option<NoiseSuppressionState> {
+        self.lock().noise
     }
 
-    pub(crate) fn noise_fallback(&self) -> Option<NoiseFallback> {
-        self.lock().noise_fallback
-    }
-
-    /// What runs (`None`: no call) and why it's a fallback, if it is. Returns whether
-    /// either changed.
-    pub(crate) fn set_noise_active(
-        &self,
-        active: Option<NoiseSuppression>,
-        fallback: Option<NoiseFallback>,
-    ) -> bool {
+    /// What runs and why it's a fallback, if it is (`None`: no call). Returns whether
+    /// that changed.
+    pub(crate) fn set_noise_state(&self, state: Option<NoiseSuppressionState>) -> bool {
         let mut inner = self.lock();
-        let changed = (inner.noise_active, inner.noise_fallback) != (active, fallback);
-        inner.noise_active = active;
-        inner.noise_fallback = fallback;
+        let changed = inner.noise != state;
+        inner.noise = state;
         changed
     }
 

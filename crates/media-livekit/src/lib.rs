@@ -55,6 +55,7 @@ pub mod capture;
 mod devices;
 mod headless;
 mod meter;
+pub mod neteq;
 mod noise;
 mod share;
 mod stats;

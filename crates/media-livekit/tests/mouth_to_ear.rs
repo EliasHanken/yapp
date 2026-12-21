@@ -31,6 +31,10 @@
 //! LiveKit sends, with Strong (the default) only, as the preset's cost doesn't change
 //! with the network.
 //!
+//! With `YAPP_VOICE_NETEQ_TUNING=1` both sides run the jitter buffer's tuning
+//! (`yapp_media_livekit::neteq`, off by default); the table and `RIG-JSON` say which.
+//! CI runs the rig both ways, to see whether the tuning helps on the worse network.
+//!
 //! **Join timeline** (`join_timeline`): someone is in a room; the talker joins through
 //! our engine (the microphone published with the join request, as every call does),
 //! saying the vowel from the start. Each step's time since "join": the pass minted
@@ -90,7 +94,7 @@ use yapp_client_core::call::{
     NoiseSuppression,
 };
 use yapp_domain::{ChannelId, UserId};
-use yapp_media_livekit::{Headless, LiveKitEngine, Pace, SAMPLE_RATE};
+use yapp_media_livekit::{Headless, LiveKitEngine, Pace, SAMPLE_RATE, neteq};
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
 use yapp_server::media::{MediaBackend, Pass};
 
@@ -199,7 +203,11 @@ struct Listener {
 
 impl Listener {
     async fn join(pass: &MediaPass) -> Listener {
-        let (room, mut events) = Room::connect(&pass.url, &pass.token, RoomOptions::default())
+        // As a call's own room would hear: with the jitter buffer's tuning while it's
+        // switched on (yapp_media_livekit::neteq), so the rig compares the two.
+        let mut options = RoomOptions::default();
+        options.rtc_config.audio_jitter_buffer_fast_accelerate = neteq::tuning();
+        let (room, mut events) = Room::connect(&pass.url, &pass.token, options)
             .await
             .unwrap();
         let onsets = Arc::new(Mutex::new(Vec::new()));
@@ -483,7 +491,11 @@ async fn mouth_to_ear_per_noise_preset() {
         }
     }
 
-    println!("\nMouth to ear, {MEASURED} bursts a run after {WARM_UP} not measured:");
+    println!(
+        "\nMouth to ear, {MEASURED} bursts a run after {WARM_UP} not measured; jitter buffer \
+         tuning {}:",
+        if neteq::tuning() { "on" } else { "off" }
+    );
     println!(
         "{:<28} {:>9} {:>8} {:>15} {:>6} {:>7} {:>8} {:>8} {:>9} {:>15} {:>9}",
         "path/network/preset",
@@ -792,8 +804,9 @@ fn preset_json(runs: &[Run]) -> String {
         })
         .collect();
     format!(
-        r#"{{"test":"mouth_to_ear",{},"bursts":{MEASURED},"warm_up":{WARM_UP},"runs":[{}]}}"#,
+        r#"{{"test":"mouth_to_ear",{},"neteq_tuning":{},"bursts":{MEASURED},"warm_up":{WARM_UP},"runs":[{}]}}"#,
         conditions(),
+        neteq::tuning(),
         runs.join(",")
     )
 }

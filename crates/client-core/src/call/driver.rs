@@ -23,9 +23,9 @@ use super::announce::{Announcer, Answer, Claim, Outcome};
 use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState,
-    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, PICK_WAIT, PreviewSize, ScreenShare,
-    ShareCommand, ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, Speaker, devices,
-    noise, share, stats,
+    DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, NoiseSuppressionState, PICK_WAIT,
+    PreviewSize, ScreenShare, ShareCommand, ShareError, ShareFrames, ShareStarted, ShareStop,
+    ShareTarget, Speaker, devices, noise, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -357,7 +357,11 @@ impl Driver {
                         }
                         Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
                         Some(CallEvent::NoiseSuppression { running, fallback }) => {
-                            noise::set_active(&self.sh, Some(running), fallback);
+                            // Only while the call is up: hanging up says nothing runs.
+                            if self.live.is_some() {
+                                let state = NoiseSuppressionState { running, fallback };
+                                noise::set_active(&self.sh, Some(state));
+                            }
                         }
                         Some(CallEvent::Reconnecting) => {
                             set_state(&self.sh, CallState::Reconnecting);
@@ -757,7 +761,7 @@ async fn hang_up(sh: &Shared, live: Option<Live>, why: ShareStop) {
         }
     }
     set_speakers(sh, Vec::new());
-    noise::set_active(sh, None, None);
+    noise::set_active(sh, None);
     stats::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);

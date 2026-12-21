@@ -42,8 +42,9 @@ Settings → This device → Voice, in five sections, top to bottom:
   Standard while Strong falls back. Echo cancellation is left out: there's no far end to
   cancel, and with headphones no echo.
 - **Delay added**, measured by `the_added_delay_stays_low` with 480- and 512-frame
-  callbacks: Off 1–10 ms, Standard 7–16 ms, Strong 31–40 ms (41–50 ms before Fast voice
-  slice 4). Strong's own 30 ms is DFN3's, which a call adds too. On top of that come the
+  callbacks: Off 1–10 ms, Standard 7–16 ms, Strong 31–40 ms (30.7 and 40.0 ms, measured
+  2026-12-21 for Fast voice slice 4; 41–50 ms before it). Strong's own 30 ms is DFN3's,
+  which a call adds too. On top of that come the
   devices' own buffers, which the tests can't measure (no devices there): that's for a
   check by ear. Playback never lets itself fall more than 20 ms behind; older audio is
   skipped.

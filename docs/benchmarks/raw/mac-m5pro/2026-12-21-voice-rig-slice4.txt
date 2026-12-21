@@ -4,8 +4,13 @@
 # LiveKit v1.14.0 (linux/arm64, --dev, tests/livekit.yaml) in Docker Desktop on 127.0.0.1; no netem (its helper
 # image needs a package install, which this run didn't do); injected audio, no devices.
 # Before: feat/voice-latency-rig at 808f8d1f, 12 runs, 2026-12-21 02:35-02:41 UTC.
-# After: perf/voice-buffer-strong (same-frame hand-over; WebRTC-Audio-NetEqDelayManagerConfig
-#   forget_factor:0.98,resample_interval_ms:200; audio_jitter_buffer_fast_accelerate on), 12 runs, 03:16-03:22 UTC.
+# After: perf/voice-buffer-strong as first pushed (3df23453), 12 runs, 03:16-03:22 UTC: the same-frame
+#   hand-over, and WebRTC-Audio-NetEqDelayManagerConfig forget_factor:0.98,resample_interval_ms:200, which
+#   that build set on every factory, so on the listener's NetEq too (its unit test read it back from the
+#   factory on that build). Fast accelerate was OFF where it counts: the rig's listener connected with
+#   RoomOptions::default() (corrected after review; an earlier header said it was on).
+# Since the review both are off by default (YAPP_VOICE_NETEQ_TUNING=1 turns them on); section 5 is the
+#   build as it ships now, tuning off.
 # Other agents were building on the same Mac: load averages per run below (3-6).
 # Each run: YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey YAPP_TEST_LIVEKIT_SECRET=secret \
 #   YAPP_RIG_MACHINE=mac-m5pro <mouth_to_ear test binary> mouth_to_ear_per_noise_preset --ignored --nocapture --test-threads=1
@@ -20,7 +25,7 @@ headless Strong                onset median 30.00 ms (30.00–30.00, 6 bursts); 
 Strong hand-over, 30 ms model  onset median 30.00 ms (30.00–30.00, 6 bursts); noise cross-correlation 30.00 ms
 # (Before: device Strong 44.96, headless Strong 40.00: 2026-12-21-voice-rig.txt.)
 
-## 2. Summary over LiveKit (scratchpad aggregator: medians of the 12 run medians; singles = all 192 readings kept)
+## 2. Summary over LiveKit, before and after as first pushed (scratchpad aggregator: medians of the 12 run medians; singles = all 192 readings kept)
 == before: 12 reports
 livekit/clean/Off                        runs 12 | median of medians   51.1 (run medians 45.9-57.8) | singles n=192 p10 45.6 p50 51.2 p90 57.8 min-max 43.2-63.2
                                          first 3 median 55.3, rest median 49.9 | jb avg 30.6 (30.0-38.2) target 20.0 (20.0-20.0) | concealed max 0.00% | missed 0 | dfn3 0 frames 0 filled | ran ['Off']
@@ -445,5 +450,220 @@ RIG-JSON {"test":"mouth_to_ear","unix_time":1797823373,"os":"macos","arch":"aarc
 ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.34s
+
+=== exit 0
+
+## 5. As it ships after review: the same-frame hand-over, jitter buffer tuning OFF (no field trial, no fast accelerate).
+## perf/voice-buffer-strong with the review fixes; 12 runs, 2026-12-21 04:03-04:09 UTC; each RIG-JSON line says "neteq_tuning":false.
+== shipped: 12 reports
+livekit/clean/Off                        runs 12 | median of medians   50.9 (run medians 40.6-58.0) | singles n=192 p10 44.9 p50 53.8 p90 58.3 min-max 36.5-61.0
+                                         first 3 median 55.8, rest median 50.8 | jb avg 30.6 (22.7-38.0) target 20.0 (20.0-20.0) | concealed max 0.00% | missed 0 | dfn3 0 frames 0 filled | ran ['Off']
+livekit/clean/Standard                   runs 12 | median of medians   54.4 (run medians 45.6-60.4) | singles n=192 p10 45.9 p50 54.9 p90 59.7 min-max 42.5-65.1
+                                         first 3 median 56.8, rest median 54.6 | jb avg 30.6 (30.0-39.3) target 20.0 (20.0-31.3) | concealed max 0.00% | missed 0 | dfn3 0 frames 0 filled | ran ['Standard']
+livekit/clean/Strong                     runs 12 | median of medians   86.9 (run medians 72.2-89.5) | singles n=192 p10 72.8 p50 85.2 p90 89.2 min-max 70.0-92.6
+                                         first 3 median 86.7, rest median 85.1 | jb avg 31.8 (19.9-39.1) target 20.0 (20.0-23.9) | concealed max 0.00% | missed 0 | dfn3 10152 frames 3 filled | ran ['Strong']
+
+=== run 1 04:03:19 load {  5.65 5.27 4.48  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     40.6       36.5–59.4   58.1       0     22.7     20.0      0.0%    0 (0 filled)      28ms
+livekit/clean/Standard        Standard     46.3       44.3–50.1   49.0       0     30.0     20.0      0.0%    0 (0 filled)      23ms
+livekit/clean/Strong            Strong     75.6       73.8–79.1   77.2       0     20.2     20.0      0.0%  846 (1 filled)      24ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797825831,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":40.62,"min_ms":36.50,"p90_ms":58.07,"max_ms":59.42,"delays_ms":[58.07,57.38,59.42,49.31,41.02,39.21,40.74,40.51,41.05,37.14,40.15,39.15,36.50,41.01,38.74,36.59],"missed":0,"jitter_buffer_delay_ms":22.73,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":28.44},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":46.28,"min_ms":44.35,"p90_ms":48.96,"max_ms":50.06,"delays_ms":[45.92,45.85,47.74,46.70,44.52,46.62,46.45,48.58,48.96,46.37,45.97,44.35,50.06,45.93,46.13,46.19],"missed":0,"jitter_buffer_delay_ms":30.00,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":23.28},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":75.57,"min_ms":73.78,"p90_ms":77.24,"max_ms":79.10,"delays_ms":[76.86,73.78,75.16,76.84,75.49,79.10,76.91,75.07,74.01,77.24,75.20,75.11,76.86,75.65,75.05,77.13],"missed":0,"jitter_buffer_delay_ms":20.24,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":1,"connect_ms":23.60}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.50s
+
+=== exit 0
+=== run 2 04:03:51 load {  4.63 5.06 4.43  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     47.2       45.8–47.4   47.3       0     30.0     20.0      0.0%    0 (0 filled)      24ms
+livekit/clean/Standard        Standard     56.3       55.1–58.8   58.5       0     34.3     20.0      0.0%    0 (0 filled)      27ms
+livekit/clean/Strong            Strong     87.3       84.9–90.7   90.4       0     34.7     20.0      0.0%  846 (0 filled)      26ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797825861,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":47.17,"min_ms":45.79,"p90_ms":47.31,"max_ms":47.35,"delays_ms":[47.24,47.14,47.18,47.22,47.31,47.16,47.18,47.17,47.16,47.20,47.17,45.79,47.35,47.15,47.22,47.03],"missed":0,"jitter_buffer_delay_ms":30.00,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":23.58},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":56.31,"min_ms":55.10,"p90_ms":58.53,"max_ms":58.84,"delays_ms":[57.06,55.23,55.79,55.41,55.15,55.78,56.16,57.71,56.70,55.10,57.53,58.53,56.03,58.84,56.57,56.47],"missed":0,"jitter_buffer_delay_ms":34.33,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":27.26},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":87.32,"min_ms":84.85,"p90_ms":90.36,"max_ms":90.69,"delays_ms":[85.28,87.62,88.66,90.69,85.46,86.44,88.95,86.14,87.15,87.97,85.33,90.36,85.51,87.48,84.85,88.03],"missed":0,"jitter_buffer_delay_ms":34.73,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":0,"connect_ms":25.63}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.34s
+
+=== exit 0
+=== run 3 04:04:21 load {  4.21 4.94 4.41  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     54.0       51.3–55.9   55.8       0     30.2     20.0      0.0%    0 (0 filled)      24ms
+livekit/clean/Standard        Standard     53.4       51.6–57.2   56.0       0     30.0     20.0      0.0%    0 (0 filled)      25ms
+livekit/clean/Strong            Strong     86.9       83.8–89.0   87.5       0     32.0     20.0      0.0%  846 (2 filled)      24ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797825892,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":53.99,"min_ms":51.26,"p90_ms":55.84,"max_ms":55.85,"delays_ms":[53.38,55.81,53.80,52.19,51.26,55.85,54.24,54.20,55.81,52.00,54.19,53.35,55.84,52.65,53.31,55.84],"missed":0,"jitter_buffer_delay_ms":30.21,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":23.72},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":53.42,"min_ms":51.57,"p90_ms":55.98,"max_ms":57.17,"delays_ms":[53.98,53.27,55.82,57.17,52.70,55.98,53.76,51.99,53.42,52.20,53.42,51.57,53.23,54.60,52.24,53.78],"missed":0,"jitter_buffer_delay_ms":30.03,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":24.94},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":86.92,"min_ms":83.81,"p90_ms":87.53,"max_ms":89.00,"delays_ms":[86.66,87.30,87.04,85.78,84.97,87.26,87.49,89.00,86.99,87.01,85.68,84.92,86.58,87.53,83.81,86.84],"missed":0,"jitter_buffer_delay_ms":32.04,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":2,"connect_ms":23.89}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.38s
+
+=== exit 0
+=== run 4 04:04:52 load {  2.91 4.56 4.29  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     45.9       44.3–48.4   48.1       0     30.0     20.0      0.0%    0 (0 filled)      24ms
+livekit/clean/Standard        Standard     50.5       46.9–65.1   63.2       0     30.7     20.0      0.0%    0 (0 filled)      25ms
+livekit/clean/Strong            Strong     86.9       84.4–89.2   88.0       0     32.8     20.0      0.0%  846 (0 filled)      23ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797825922,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":45.94,"min_ms":44.26,"p90_ms":48.11,"max_ms":48.38,"delays_ms":[48.11,48.38,46.55,45.08,46.64,45.98,44.26,47.47,45.73,44.89,46.85,44.91,45.89,46.90,45.87,45.91],"missed":0,"jitter_buffer_delay_ms":30.00,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":23.93},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":50.50,"min_ms":46.94,"p90_ms":63.25,"max_ms":65.09,"delays_ms":[65.09,63.25,55.28,48.67,51.50,48.33,50.14,47.59,51.05,51.05,49.36,46.94,50.07,49.21,51.42,50.87],"missed":0,"jitter_buffer_delay_ms":30.66,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":25.02},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":86.85,"min_ms":84.36,"p90_ms":88.05,"max_ms":89.25,"delays_ms":[87.40,84.93,85.55,86.50,85.82,89.25,84.36,86.45,84.62,88.05,87.25,88.03,87.92,87.15,86.55,87.86],"missed":0,"jitter_buffer_delay_ms":32.78,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":0,"connect_ms":23.45}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.36s
+
+=== exit 0
+=== run 5 04:05:22 load {  3.46 4.54 4.29  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     46.3       45.0–61.0   60.5       0     30.6     20.0      0.0%    0 (0 filled)      28ms
+livekit/clean/Standard        Standard     57.2       54.9–59.0   58.9       0     36.6     20.0      0.0%    0 (0 filled)      24ms
+livekit/clean/Strong            Strong     87.0       85.0–90.0   89.4       0     35.1     23.8      0.0%  846 (0 filled)      24ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797825953,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":46.29,"min_ms":44.98,"p90_ms":60.47,"max_ms":60.96,"delays_ms":[60.47,60.96,54.98,46.60,44.98,45.75,46.23,46.37,48.04,46.25,45.74,49.67,46.34,45.88,45.84,46.20],"missed":0,"jitter_buffer_delay_ms":30.59,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":28.36},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":57.16,"min_ms":54.91,"p90_ms":58.88,"max_ms":58.99,"delays_ms":[58.27,57.94,58.99,56.27,56.30,57.42,56.88,57.52,58.70,56.67,54.91,58.88,58.61,56.12,56.23,56.90],"missed":0,"jitter_buffer_delay_ms":36.57,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":24.06},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":86.97,"min_ms":84.97,"p90_ms":89.44,"max_ms":89.96,"delays_ms":[88.04,86.82,88.98,87.51,85.16,89.44,84.97,87.12,85.41,87.21,86.54,87.28,89.96,86.58,86.53,86.25],"missed":0,"jitter_buffer_delay_ms":35.06,"jitter_buffer_target_ms":23.85,"jitter_buffer_minimum_ms":23.85,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":0,"connect_ms":24.34}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.62s
+
+=== exit 0
+=== run 6 04:05:53 load {  3.65 4.48 4.28  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     56.9       55.4–58.6   58.3       0     33.0     20.0      0.0%    0 (0 filled)      26ms
+livekit/clean/Standard        Standard     59.2       56.8–61.2   61.0       0     38.9     20.0      0.0%    0 (0 filled)      29ms
+livekit/clean/Strong            Strong     72.9       70.8–75.4   74.9       0     19.9     20.0      0.0%  846 (0 filled)      23ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797825983,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":56.88,"min_ms":55.38,"p90_ms":58.34,"max_ms":58.57,"delays_ms":[56.91,56.23,56.51,57.40,58.34,56.13,56.92,56.85,55.38,56.41,58.31,57.00,56.28,57.67,58.57,56.66],"missed":0,"jitter_buffer_delay_ms":33.01,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":25.72},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":59.21,"min_ms":56.81,"p90_ms":61.00,"max_ms":61.22,"delays_ms":[61.22,59.18,58.86,57.61,59.33,59.89,59.61,61.00,60.79,60.10,58.18,59.07,58.71,56.81,59.25,58.87],"missed":0,"jitter_buffer_delay_ms":38.86,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":28.99},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":72.87,"min_ms":70.78,"p90_ms":74.85,"max_ms":75.41,"delays_ms":[72.25,74.38,71.31,74.46,74.00,72.94,72.61,72.80,74.85,70.78,72.22,71.16,75.41,74.17,71.09,74.85],"missed":0,"jitter_buffer_delay_ms":19.94,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":0,"connect_ms":23.45}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.38s
+
+=== exit 0
+=== run 7 04:06:23 load {  3.67 4.42 4.26  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     45.4       42.8–59.7   58.7       0     30.6     20.0      0.0%    0 (0 filled)      24ms
+livekit/clean/Standard        Standard     48.0       44.6–59.0   58.5       0     30.6     20.0      0.0%    0 (0 filled)      25ms
+livekit/clean/Strong            Strong     88.0       87.0–91.3   90.0       0     39.1     20.0      0.0%  846 (0 filled)      26ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797826013,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":45.36,"min_ms":42.84,"p90_ms":58.68,"max_ms":59.69,"delays_ms":[59.69,58.68,53.80,44.44,42.84,44.52,44.54,45.01,44.52,44.55,47.40,47.10,45.52,45.21,45.51,47.08],"missed":0,"jitter_buffer_delay_ms":30.59,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":24.36},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":47.99,"min_ms":44.58,"p90_ms":58.52,"max_ms":58.99,"delays_ms":[58.52,58.99,52.89,48.91,44.97,45.36,48.66,49.05,48.75,46.52,46.24,44.58,48.25,47.73,45.30,47.72],"missed":0,"jitter_buffer_delay_ms":30.55,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":25.03},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":88.02,"min_ms":86.97,"p90_ms":90.03,"max_ms":91.35,"delays_ms":[90.03,88.36,87.64,88.15,88.35,86.97,87.61,91.35,87.64,88.16,87.39,89.27,89.21,87.62,86.99,87.88],"missed":0,"jitter_buffer_delay_ms":39.08,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":0,"connect_ms":25.61}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.34s
+
+=== exit 0
+=== run 8 04:06:53 load {  4.36 4.49 4.29  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     55.9       53.3–57.1   56.6       0     34.2     20.0      0.0%    0 (0 filled)      25ms
+livekit/clean/Standard        Standard     54.2       42.5–57.1   55.5       0     32.6     31.3      0.0%    0 (0 filled)      26ms
+livekit/clean/Strong            Strong     83.1       78.3–92.0   90.3       0     30.7     20.0      0.0%  846 (0 filled)      24ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797826044,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":55.88,"min_ms":53.26,"p90_ms":56.64,"max_ms":57.15,"delays_ms":[53.26,56.47,54.29,56.59,55.30,56.64,54.92,56.01,56.48,55.93,54.34,55.84,57.15,54.85,55.03,56.46],"missed":0,"jitter_buffer_delay_ms":34.15,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":25.41},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":54.19,"min_ms":42.55,"p90_ms":55.54,"max_ms":57.08,"delays_ms":[51.07,54.51,50.86,55.40,53.88,55.54,55.40,55.40,57.08,55.42,53.48,53.67,54.94,44.55,44.57,42.55],"missed":0,"jitter_buffer_delay_ms":32.63,"jitter_buffer_target_ms":31.28,"jitter_buffer_minimum_ms":31.28,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":25.62},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":83.11,"min_ms":78.25,"p90_ms":90.29,"max_ms":92.03,"delays_ms":[90.29,92.03,83.56,83.33,78.25,83.60,80.93,83.22,80.48,83.70,80.65,79.14,82.48,83.12,83.09,82.36],"missed":0,"jitter_buffer_delay_ms":30.68,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":0,"connect_ms":24.31}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.34s
+
+=== exit 0
+=== run 9 04:07:24 load {  4.29 4.46 4.29  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     58.0       54.6–59.6   59.4       0     34.4     20.0      0.0%    0 (0 filled)      25ms
+livekit/clean/Standard        Standard     54.5       52.0–55.6   55.6       0     30.0     20.0      0.0%    0 (0 filled)      23ms
+livekit/clean/Strong            Strong     87.0       83.1–89.2   89.1       0     32.2     20.0      0.0%  846 (0 filled)      26ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797826074,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":58.00,"min_ms":54.61,"p90_ms":59.36,"max_ms":59.56,"delays_ms":[54.97,59.20,57.99,59.56,58.01,58.32,55.71,58.34,58.41,58.68,57.79,54.61,59.36,56.18,57.95,57.13],"missed":0,"jitter_buffer_delay_ms":34.36,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":24.90},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":54.53,"min_ms":51.97,"p90_ms":55.56,"max_ms":55.56,"delays_ms":[55.56,54.70,53.58,54.57,52.10,54.53,53.41,53.63,54.52,55.56,51.97,53.78,54.55,54.50,55.55,54.57],"missed":0,"jitter_buffer_delay_ms":30.00,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":22.52},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":87.01,"min_ms":83.06,"p90_ms":89.14,"max_ms":89.22,"delays_ms":[84.31,87.53,87.54,85.15,86.35,87.68,86.96,86.16,83.46,88.86,88.32,85.18,83.06,89.22,87.05,89.14],"missed":0,"jitter_buffer_delay_ms":32.19,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":0,"connect_ms":25.64}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.35s
+
+=== exit 0
+=== run 10 04:07:54 load {  3.95 4.38 4.26  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     57.1       54.7–58.9   58.7       0     37.4     20.0      0.0%    0 (0 filled)      26ms
+livekit/clean/Standard        Standard     56.7       52.2–58.5   57.4       0     30.4     20.0      0.0%    0 (0 filled)      22ms
+livekit/clean/Strong            Strong     89.5       70.0–92.6   91.8       0     30.1     20.0      0.0%  846 (0 filled)      22ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797826105,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":57.10,"min_ms":54.70,"p90_ms":58.66,"max_ms":58.94,"delays_ms":[57.79,55.71,56.05,57.60,56.62,55.92,57.52,58.12,56.54,57.72,58.66,56.75,54.70,57.46,58.94,56.21],"missed":0,"jitter_buffer_delay_ms":37.37,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":25.70},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":56.70,"min_ms":52.21,"p90_ms":57.42,"max_ms":58.50,"delays_ms":[56.58,57.19,57.38,57.12,57.33,52.21,55.11,57.42,54.72,56.82,56.99,56.31,54.95,56.37,58.50,56.22],"missed":0,"jitter_buffer_delay_ms":30.42,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":22.47},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":89.51,"min_ms":70.02,"p90_ms":91.84,"max_ms":92.58,"delays_ms":[91.47,89.68,89.52,91.84,91.72,89.50,89.58,92.58,89.58,84.88,74.83,70.02,71.14,72.96,70.79,74.90],"missed":0,"jitter_buffer_delay_ms":30.15,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":0,"connect_ms":21.84}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.35s
+
+=== exit 0
+=== run 11 04:08:25 load {  3.25 4.17 4.19  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     56.5       55.2–60.4   58.9       0     38.0     20.0      0.0%    0 (0 filled)      24ms
+livekit/clean/Standard        Standard     60.4       56.6–62.1   61.4       0     39.3     20.0      0.0%    0 (0 filled)      22ms
+livekit/clean/Strong            Strong     72.2       71.7–75.0   74.7       0     20.0     20.0      0.0%  846 (0 filled)      23ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797826135,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":56.52,"min_ms":55.23,"p90_ms":58.94,"max_ms":60.42,"delays_ms":[56.64,58.94,55.85,56.25,55.82,56.93,56.71,56.32,57.52,56.21,56.21,55.23,58.51,60.42,56.40,56.84],"missed":0,"jitter_buffer_delay_ms":37.99,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":23.58},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":60.40,"min_ms":56.59,"p90_ms":61.35,"max_ms":62.05,"delays_ms":[62.05,60.22,60.87,61.35,56.59,59.84,60.76,60.63,58.71,61.01,60.76,60.24,59.62,60.52,60.28,59.69],"missed":0,"jitter_buffer_delay_ms":39.27,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":22.05},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":72.22,"min_ms":71.67,"p90_ms":74.66,"max_ms":75.01,"delays_ms":[72.18,73.89,72.84,72.13,73.10,72.17,72.15,74.66,71.67,75.01,72.15,73.04,73.85,72.18,72.15,72.25],"missed":0,"jitter_buffer_delay_ms":20.00,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":0,"connect_ms":22.60}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.36s
+
+=== exit 0
+=== run 12 04:08:55 load {  3.01 4.02 4.14  }
+
+running 1 test
+test mouth_to_ear_per_noise_preset ... skipped: set YAPP_TEST_NETEM_CONTAINER to a container with `tc` in LiveKit's network namespace (see tests/impaired.rs's header)
+
+Mouth to ear, 16 bursts a run after 3 not measured; jitter buffer tuning off:
+path/network/preset                ran   median           range    p90  missed   jb avg   jb aim   conceal     DFN3 frames   connect
+livekit/clean/Off                  Off     47.8       46.0–50.7   50.6       0     30.0     20.0      0.0%    0 (0 filled)      25ms
+livekit/clean/Standard        Standard     45.6       43.4–59.3   58.1       0     30.1     20.0      0.0%    0 (0 filled)      27ms
+livekit/clean/Strong            Strong     84.5       83.4–87.9   87.1       0     31.6     20.0      0.0%  846 (0 filled)      26ms
+(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong fell back, and why; jb: the listener's jitter buffer, its average delay and target delay)
+RIG-JSON {"test":"mouth_to_ear","unix_time":1797826165,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","neteq_tuning":false,"bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","noise_fallback":null,"median_ms":47.85,"min_ms":45.99,"p90_ms":50.62,"max_ms":50.75,"delays_ms":[49.58,50.62,50.75,46.27,48.30,47.80,46.03,47.14,45.99,47.72,46.11,47.90,49.91,48.62,46.11,50.28],"missed":0,"jitter_buffer_delay_ms":30.03,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":24.86},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","noise_fallback":null,"median_ms":45.65,"min_ms":43.36,"p90_ms":58.13,"max_ms":59.32,"delays_ms":[58.13,59.32,50.77,44.23,44.53,45.50,47.14,45.33,46.30,45.80,44.57,43.55,47.02,44.52,46.67,43.36],"missed":0,"jitter_buffer_delay_ms":30.14,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":26.59},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","noise_fallback":null,"median_ms":84.50,"min_ms":83.43,"p90_ms":87.09,"max_ms":87.91,"delays_ms":[83.91,83.43,84.97,83.85,87.09,85.05,86.11,83.90,84.33,84.67,83.85,84.72,85.07,83.78,83.80,87.91],"missed":0,"jitter_buffer_delay_ms":31.57,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":846,"dfn3_stood_in":0,"connect_ms":26.04}]}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 30.36s
 
 === exit 0

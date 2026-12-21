@@ -6,6 +6,8 @@
 //! libwebrtc's suppressor takes over, and the call hears what runs, and why it's a
 //! fallback, whenever that changes. The log says so too, at info (no names, no
 //! devices), as it does each time the processor tries Strong again after a cool-down.
+//! Such a try is told only once it has held for [`HOLD`], so one that fails at once
+//! doesn't flash "Strong" in the app.
 //! The watch also sums up DFN3's late frames in the log while they happen.
 
 use std::sync::{Arc, Mutex};
@@ -20,6 +22,9 @@ use super::{Chain, NoiseControl, active, chain, chain_running};
 
 /// How often what the processor does is looked at.
 const EVERY: Duration = Duration::from_millis(100);
+/// How long Strong must run after the processor tried it again before the call hears
+/// it runs as chosen: a second, past the 100 frames a fallback is judged on.
+const HOLD: Duration = Duration::from_secs(1);
 
 /// Sets libwebrtc's part of a chain.
 pub(crate) type SetChain = Box<dyn Fn(Chain) + Send + Sync>;
@@ -43,6 +48,10 @@ struct State {
     told: Option<(NoiseSuppression, Option<NoiseFallback>)>,
     /// The processor's tries at Strong again, as last logged.
     retries: u32,
+    /// Since when it has run as chosen again after a fallback, not yet told ([`HOLD`]).
+    recovering_since: Option<Instant>,
+    /// A preset was chosen since the call was last told: what follows is news at once.
+    chosen_anew: bool,
     late_log: LateLog,
 }
 
@@ -64,6 +73,8 @@ impl CallNoise {
                 chain: None,
                 told: None,
                 retries: 0,
+                recovering_since: None,
+                chosen_anew: true,
                 late_log: LateLog::default(),
             }),
         }));
@@ -79,7 +90,11 @@ impl CallNoise {
             self.0.control.load_dfn3();
         }
         self.0.control.want(ml);
-        self.lock().preset = preset;
+        {
+            let mut state = self.lock();
+            state.preset = preset;
+            state.chosen_anew = true;
+        }
         self.check();
     }
 
@@ -124,26 +139,38 @@ impl CallNoise {
         let now = active(state.preset, running);
         // The processor always says why it falls back; never leave the app without one.
         let fallback = (now != state.preset).then(|| why.unwrap_or(NoiseFallback::Unavailable));
-        if state.told != Some((now, fallback)) {
-            let fell_back = state.told.is_some_and(|(_, why)| why.is_some());
-            match fallback {
-                Some(why) => tracing::info!(
-                    chosen = ?state.preset,
-                    running = ?now,
-                    ?why,
-                    "noise suppression fell back"
-                ),
-                None if fell_back => {
-                    tracing::info!(running = ?now, "noise suppression runs as chosen again");
-                }
-                None => {}
-            }
-            self.0.events.send(CallEvent::NoiseSuppression {
-                running: now,
-                fallback,
-            });
-            state.told = Some((now, fallback));
+        if state.told == Some((now, fallback)) {
+            state.recovering_since = None;
+            return;
         }
+        let fell_back = state.told.is_some_and(|(_, why)| why.is_some());
+        if fell_back && fallback.is_none() && !state.chosen_anew {
+            // The processor's own try: told once it has held.
+            let at = self.0.control.now();
+            let since = *state.recovering_since.get_or_insert(at);
+            if at.duration_since(since) < HOLD {
+                return;
+            }
+        }
+        state.recovering_since = None;
+        state.chosen_anew = false;
+        match fallback {
+            Some(why) => tracing::info!(
+                chosen = ?state.preset,
+                running = ?now,
+                ?why,
+                "noise suppression fell back"
+            ),
+            None if fell_back => {
+                tracing::info!(running = ?now, "noise suppression runs as chosen again");
+            }
+            None => {}
+        }
+        self.0.events.send(CallEvent::NoiseSuppression {
+            running: now,
+            fallback,
+        });
+        state.told = Some((now, fallback));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -226,7 +253,7 @@ mod tests {
         use super::super::clock::TestClock;
         use super::super::offload::Offloaded;
         use super::super::processor::COOL_DOWN;
-        use super::super::tests::stuck;
+        use super::super::tests::{stuck, until_dfn3_has_room};
 
         // DFN3 stuck, on a clock whose every look moves it on, so each wait ends.
         let clock = TestClock::stepping(Duration::from_micros(50));
@@ -235,14 +262,16 @@ mod tests {
         control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(model))));
         let (events, mut rx) = CallEvents::channel();
         let noise = CallNoise::new(control, Box::new(|_| {}), NoiseSuppression::Strong, events);
-        let mut frames = |n: usize| {
-            for _ in 0..n {
-                clock.advance(Duration::from_millis(10));
-                processor.process_frame(&mut [0.0; FRAME]);
-            }
-            noise.check();
-        };
-        frames(12);
+        macro_rules! frames {
+            ($n:expr) => {
+                for _ in 0..$n {
+                    clock.advance(Duration::from_millis(10));
+                    processor.process_frame(&mut [0.0; FRAME]);
+                }
+                noise.check();
+            };
+        }
+        frames!(12);
         assert_eq!(
             told_why(&mut rx),
             [
@@ -252,12 +281,22 @@ mod tests {
             "Strong, then the fallback and why"
         );
 
-        // The machine has time again; after the cool-down Strong is tried, and stays.
+        // After the cool-down Strong is tried, still too slow: it fails within a few
+        // frames, and the call never hears of the try.
+        clock.advance(COOL_DOWN);
+        frames!(3);
+        frames!(12);
+        assert_eq!(told_why(&mut rx), [], "no flash of Strong");
+
+        // The machine has time again; after the next cool-down Strong is tried and
+        // stays: told once it has run for a second.
         release.open(true);
         clock.set_step(Duration::ZERO);
-        std::thread::sleep(Duration::from_millis(100));
-        clock.advance(COOL_DOWN);
-        frames(10);
+        until_dfn3_has_room(&processor);
+        clock.advance(2 * COOL_DOWN);
+        frames!(10);
+        assert_eq!(told_why(&mut rx), [], "not yet");
+        frames!(100);
         assert_eq!(told_why(&mut rx), [(NoiseSuppression::Strong, None)]);
         drop(release);
     }

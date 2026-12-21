@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use livekit::webrtc::native::capture_processing::CaptureProcessor;
 
-use super::clock::{self, SharedClock, TestClock};
+use super::clock::{self, Clock, SharedClock, TestClock};
 use super::dfn3::Dfn3;
 use super::frames::FrameCounts;
 use super::offload::Offloaded;
-use super::processor::{COOL_DOWN, COOL_DOWN_MAX};
+use super::processor::{CLEAN_RUN, COOL_DOWN, COOL_DOWN_MAX};
 use super::rnnoise::Rnnoise;
 use super::{CaptureNoise, FRAME, NoiseControl, Running, Suppressor};
 use yapp_client_core::call::NoiseFallback;
@@ -382,6 +382,17 @@ fn frames_of_silence(
     control.running_and_why()
 }
 
+/// Waits until DFN3's thread worked through what queued up while its model was stuck,
+/// so the next frames find room: well under a millisecond as a rule, but a loaded
+/// machine may not run the thread at once.
+pub(super) fn until_dfn3_has_room(processor: &CaptureNoise) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !processor.dfn3_has_room() {
+        assert!(Instant::now() < deadline, "DFN3's thread never caught up");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn dfn3_too_slow_says_why_and_is_tried_again_after_a_cool_down_that_grows() {
     // DFN3 stuck, on a clock whose every look moves it on: each wait for a result ends.
@@ -391,35 +402,80 @@ fn dfn3_too_slow_says_why_and_is_tried_again_after_a_cool_down_that_grows() {
     control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
     control.want(true);
     let slow = (Running::Rnnoise, Some(NoiseFallback::TooSlow));
-    let mut run = |frames| frames_of_silence(&mut processor, &control, &clock, frames);
-    assert_eq!(run(12), slow, "late too often: RNNoise, and why");
+    macro_rules! run {
+        ($frames:expr) => {
+            frames_of_silence(&mut processor, &control, &clock, $frames)
+        };
+    }
+    assert_eq!(run!(12), slow, "late too often: RNNoise, and why");
 
     // Not before the cool-down; then DFN3 again, still too slow: back to RNNoise.
     clock.advance(COOL_DOWN - Duration::from_millis(500));
-    assert_eq!(run(1), slow);
+    assert_eq!(run!(1), slow);
     assert_eq!(control.retries(), 0);
     clock.advance(Duration::from_millis(500));
-    assert_eq!(run(1), (Running::Dfn3, None), "tried again");
+    assert_eq!(run!(1), (Running::Dfn3, None), "tried again");
     assert_eq!(control.retries(), 1);
-    assert_eq!(run(12), slow);
+    assert_eq!(run!(12), slow);
 
     // The next try waits twice as long. Meanwhile the machine has time again: the
     // model answers at once, and every result is waited for.
     model.open(true);
     clock.set_step(Duration::ZERO);
-    // It works through what queued up while it was stuck (well under a millisecond), so
-    // the next frames find room.
-    thread::sleep(Duration::from_millis(100));
+    until_dfn3_has_room(&processor);
     clock.advance(2 * COOL_DOWN - Duration::from_millis(500));
-    assert_eq!(run(1), slow, "not yet: the cool-down doubled");
+    assert_eq!(run!(1), slow, "not yet: the cool-down doubled");
     clock.advance(Duration::from_millis(500));
     assert_eq!(
-        run(30),
+        run!(30),
         (Running::Dfn3, None),
         "it keeps up now: Strong stays"
     );
     assert_eq!(control.retries(), 2);
     assert!(2 * COOL_DOWN <= COOL_DOWN_MAX);
+    drop(model);
+}
+
+#[test]
+fn ten_minutes_of_strong_without_trouble_earns_the_first_cool_down_again() {
+    let clock = TestClock::stepping(Duration::from_micros(50));
+    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (stuck, model) = stuck();
+    control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
+    control.want(true);
+    macro_rules! run {
+        ($frames:expr) => {
+            frames_of_silence(&mut processor, &control, &clock, $frames)
+        };
+    }
+    // Too slow; tried again after the first cool-down, and it keeps up: the next
+    // cool-down would be twice as long.
+    assert_eq!(run!(12).0, Running::Rnnoise);
+    model.open(true);
+    clock.set_step(Duration::ZERO);
+    until_dfn3_has_room(&processor);
+    clock.advance(COOL_DOWN);
+    assert_eq!(run!(30).0, Running::Dfn3);
+    assert_eq!(control.retries(), 1);
+
+    // Ten minutes of it, a frame each 10 ms but for the clock's jumps (90 ms each, under
+    // a gap in capture).
+    let start = clock.now();
+    while clock.now().duration_since(start) < CLEAN_RUN {
+        clock.advance(Duration::from_millis(80));
+        assert_eq!(run!(1).0, Running::Dfn3);
+    }
+
+    // Too slow again: back after the first cool-down, not the doubled one.
+    model.open(false);
+    clock.set_step(Duration::from_micros(50));
+    assert_eq!(run!(12).0, Running::Rnnoise);
+    model.open(true);
+    clock.set_step(Duration::ZERO);
+    until_dfn3_has_room(&processor);
+    clock.advance(COOL_DOWN);
+    assert_eq!(run!(1).0, Running::Dfn3, "after the first cool-down");
+    assert_eq!(control.retries(), 2);
     drop(model);
 }
 

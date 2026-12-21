@@ -451,6 +451,34 @@ whose address).
 Order: measure first, then what everyone feels (ping, Bluetooth, buffers, join), then
 direct. 9 and 10 can swap.
 
+### Slice 4 notes (#343)
+
+- **Same-frame hand-over: shipped.** Strong adds 30 ms, not 40 (offline,
+  `noise/delay_tests.rs`); over LiveKit its median of 12 run medians went from 95.1 to
+  84.8 ms (`docs/benchmarks/voice.md`). The audio thread waits up to 4 ms for each
+  frame's result: it spins for the first millisecond and yields its core after. On the
+  reference Mac under other builds (`hand_over_timing`, debug profile) that is 15% of
+  the audio thread's time at a frame each 10 ms (0 of 3,000 missed) and 20% in pairs
+  (11 of 3,000 missed, DFN3 max 7.66 ms). Windows' measured DFN3 maximum (3.32 ms) is
+  close to the wait, and the check wasn't re-run on Windows or Linux.
+- **Linux priority: a concern to check.** DFN3's thread can't get a raised priority on
+  Linux without a privilege (it stays normal), while the audio thread that waits for it
+  runs at libwebrtc's. On a loaded machine the waiting thread could keep DFN3's off its
+  core; the yield after a millisecond is meant to prevent that, unmeasured. Linux
+  hardware numbers are owed.
+- **Jitter buffer tuning: built, off until netem numbers.** The delay manager's field
+  trial (in the webrtc-sys glue) and fast accelerate (a new binding) both stay off unless
+  `YAPP_VOICE_NETEQ_TUNING=1` (`crates/media-livekit/src/neteq.rs`). On the clean
+  loopback the trial changed nothing measurable, and it's for after spikes of jitter. The
+  review's point: with the shorter resample interval a short burst of jitter weighs
+  about 2.5 times as much, so the target may rise more after one. CI's Linux job now
+  runs the rig a second time with the tuning on (jittery and lossy profiles through
+  `tc netem`). It's turned on only if those numbers show it helps.
+- **Strong's fallback (4b): shipped.** The app is told why (`NoiseFallback`); after
+  "too slow" the processor tries again after 30 s, doubling to 5 minutes, back to 30 s
+  after 10 minutes of Strong without trouble, and the app hears of a try only once it
+  has held for a second.
+
 ## Open questions for the founder
 
 1. **Strong costs about 40 ms (30 after slice 4).** Keep it as the default and show its

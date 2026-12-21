@@ -142,6 +142,12 @@ impl Offloaded {
     /// line is emptied here, results still to come are dropped as they arrive, and the
     /// suppressor forgets what it saw before it takes the next frame. For the audio
     /// thread: when the suppressor runs again after a pause or a gap in capture.
+    /// Whether the thread's queue is empty: the next frame finds room.
+    #[cfg(test)]
+    pub(crate) fn has_room(&self) -> bool {
+        self.handover.worker().to_worker.slots() == RING_FRAMES
+    }
+
     pub(crate) fn restart(&mut self) {
         self.handover.restart();
     }

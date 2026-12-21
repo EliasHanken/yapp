@@ -31,7 +31,7 @@ use yapp_client_core::call::{
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
-    NoiseSuppression, VoiceChoice, VoiceInput,
+    NoiseSuppression, NoiseSuppressionState, VoiceChoice, VoiceInput,
 };
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium};
 use yapp_protocol::http::MediaEngine;
@@ -2031,7 +2031,7 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
         alice.noise_suppression_active(),
         Some(NoiseSuppression::Strong)
     );
-    assert_eq!(alice.noise_suppression_fallback(), None);
+    assert_eq!(fallback(&alice), None);
 
     alice.set_noise_suppression(NoiseSuppression::Off);
     let off = CallControls {
@@ -2068,7 +2068,7 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
         "what runs, not what was asked for"
     );
     assert_eq!(
-        alice.noise_suppression_fallback(),
+        fallback(&alice),
         Some(NoiseFallback::LowRateMicrophone),
         "and why"
     );
@@ -2082,10 +2082,7 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
         runs(NoiseSuppression::Standard, Some(NoiseFallback::TooSlow)),
     );
     told(&mut events, ClientEvent::NoiseSuppressionChanged).await;
-    assert_eq!(
-        alice.noise_suppression_fallback(),
-        Some(NoiseFallback::TooSlow)
-    );
+    assert_eq!(fallback(&alice), Some(NoiseFallback::TooSlow));
     // Tried again after its cool-down, and it keeps up now.
     engine.report(0, runs(NoiseSuppression::Strong, None));
     told(&mut events, ClientEvent::NoiseSuppressionChanged).await;
@@ -2093,7 +2090,7 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
         alice.noise_suppression_active(),
         Some(NoiseSuppression::Strong)
     );
-    assert_eq!(alice.noise_suppression_fallback(), None);
+    assert_eq!(fallback(&alice), None);
     engine.report(
         0,
         runs(NoiseSuppression::Standard, Some(NoiseFallback::TooSlow)),
@@ -2106,7 +2103,35 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
         None,
         "no call, nothing runs"
     );
-    assert_eq!(alice.noise_suppression_fallback(), None, "nor falls back");
+    assert_eq!(alice.noise_suppression_state(), None, "nor falls back");
+
+    // What the old call's engine still says after the hang-up is never heard: the next
+    // call starts with nothing known, until its own engine says.
+    engine.report(0, runs(NoiseSuppression::Off, None));
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.placed(), 2);
+    assert_eq!(
+        alice.noise_suppression_state(),
+        None,
+        "nothing from the old call"
+    );
+    engine.report(1, runs(NoiseSuppression::Strong, None));
+    assert!(
+        eventually(T, || async {
+            alice.noise_suppression_state()
+                == Some(NoiseSuppressionState {
+                    running: NoiseSuppression::Strong,
+                    fallback: None,
+                })
+        })
+        .await
+    );
+}
+
+/// Why `client`'s call runs something lighter than chosen, read with what runs.
+fn fallback(client: &ClientHandle) -> Option<NoiseFallback> {
+    client.noise_suppression_state().and_then(|s| s.fallback)
 }
 
 /// The engine says `running` runs, a fallback for `fallback` if that's given.

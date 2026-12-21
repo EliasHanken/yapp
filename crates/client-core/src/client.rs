@@ -250,9 +250,8 @@ pub enum ClientEvent {
     /// pick is missing (see [`ClientHandle::audio_devices`]).
     AudioDevicesChanged,
     /// Your noise suppression choice changed, or what runs in your call, or why that's a
-    /// fallback (see [`ClientHandle::noise_suppression`],
-    /// [`ClientHandle::noise_suppression_active`] and
-    /// [`ClientHandle::noise_suppression_fallback`]).
+    /// fallback (see [`ClientHandle::noise_suppression`] and
+    /// [`ClientHandle::noise_suppression_state`]).
     NoiseSuppressionChanged,
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).

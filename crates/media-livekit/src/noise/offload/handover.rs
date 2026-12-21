@@ -8,8 +8,12 @@
 //! docs/plans/2026-12-20-fast-voice.md, "Low-latency mode" item 4): the audio thread
 //! hands frame N over and spins until N's result is back, for at most [`WAIT`]. Before,
 //! it sent N-1's result with frame N and never waited, which added a frame (10 ms) to
-//! the suppressor's own delay. The cost is spinning while the suppressor works: DFN3
-//! takes about half a millisecond a frame, so about 5% of a core during a call.
+//! the suppressor's own delay. The cost is waiting while the suppressor works: DFN3's
+//! median frame is 0.3-2 ms depending on the machine and pacing ([`WAIT`] has the
+//! numbers). On the reference Mac, under other builds, the audio thread spent 15% of
+//! its time in the hand-over at a frame each 10 ms and 20% in pairs
+//! (`hardware::hand_over_timing`, 2026-12-21). It spins for the first millisecond and
+//! yields its core between looks after that.
 
 use std::time::{Duration, Instant};
 
@@ -17,13 +21,26 @@ use super::super::FRAME;
 use super::super::clock::Clock;
 use super::stand_in::StandIn;
 
-/// How long the audio thread waits for a frame's result, at most. DFN3 took a median
-/// 0.4 ms a frame on its thread on the reference Mac (p99 0.7 ms, max 3.3 ms:
-/// docs/research/noise-suppression.md, "Shipped"), and up to 2.8 ms at p99 in pairs as
-/// macOS captures ("Late frames"); `hardware::hand_over_timing` measures it here. This is
-/// room for nearly all of them, and leaves most of the 10 ms the capture thread has for a
-/// frame (on macOS, 20 ms for a pair).
+/// How long the audio thread waits for a frame's result, at most. DFN3's frame on its
+/// thread (docs/research/noise-suppression.md):
+/// - the reference Mac, back to back ("Shipped"): median 0.28 ms, p99 0.59, max 0.84;
+///   paced like a call ("Late frames"): medians 0.77-1.41 ms, p99 up to 2.77, max 4.04
+///   in pairs, where the second also waits for the first;
+/// - Windows (`win-markus`, "Measured on Windows"): median 0.40 ms, p99 0.69, max 3.32:
+///   a thin margin under this wait;
+/// - Linux: not measured.
+///
+/// This is room for nearly all of them, and leaves most of the 10 ms the capture thread
+/// has for a frame (on macOS, 20 ms for a pair). `hardware::hand_over_timing` measures
+/// it. With the same-frame wait (Fast voice slice 4) it was run on the reference Mac
+/// only (debug test profile, DFN3 optimised; load average 4-5 from other builds): at a
+/// frame each 10 ms, 0 of 3,000 missed (DFN3 median 1.42 ms, max 2.62); in pairs each
+/// 20 ms, 11 of 3,000 (median 1.98 ms, p99 3.23, max 7.66). Not re-run on Windows or
+/// Linux.
 pub(super) const WAIT: Duration = Duration::from_millis(4);
+/// How long of [`WAIT`] the audio thread spins hard; past it, it yields its core
+/// between looks.
+const SPIN: Duration = Duration::from_millis(1);
 /// A frame handed over this soon after the one before came right behind it: capture
 /// catching up after a hiccup, or macOS's pairs. Three quarters of a frame, so a call
 /// paced at 10 ms with a little jitter doesn't count as one.
@@ -47,8 +64,10 @@ pub(crate) enum Timely {
     /// Back within the wait.
     OnTime,
     /// Missed, but not for want of the suppressor's speed: it was still on the frame
-    /// before (missed too, and this one came right behind it), or it had just
-    /// (re)started. Not counted against it.
+    /// before (late, and this one came right behind it), or it had just (re)started.
+    /// Not counted against it. Only right behind a [`Timely::Late`] one, so excused
+    /// frames never chain: of frames back to back, at least every other missed one
+    /// counts.
     Burst,
     /// Missed: the suppressor had the whole wait for this frame alone, or its worker is
     /// stuck.
@@ -84,7 +103,7 @@ pub(super) struct Handover<C, W> {
     /// Frames numbered below this may be missed without counting: the start's first few,
     /// counted from the frame that carried the reset.
     starting_until: u64,
-    /// When the last frame came, and whether its result was missed.
+    /// When the last frame came, and whether it was [`Timely::Late`].
     last: Option<(Instant, bool)>,
     /// The input, delayed as much as the processed output: what a missed frame's
     /// stand-in is made from.
@@ -144,14 +163,14 @@ impl<C: Clock, W: Worker> Handover<C, W> {
             self.reset_pending = false;
             self.starting_until = number + STARTING_FRAMES;
         }
-        // The suppressor may still be on the frame before: missed, and this one right
+        // The suppressor may still be on the frame before: late, and this one right
         // behind it.
-        let behind_a_miss = self
+        let behind_a_late = self
             .last
-            .is_some_and(|(at, missed)| missed && now.duration_since(at) < RIGHT_BEHIND);
+            .is_some_and(|(at, late)| late && now.duration_since(at) < RIGHT_BEHIND);
         let back = handed && self.wait_for(number, now, output);
-        self.last = Some((now, !back));
         if back {
+            self.last = Some((now, false));
             self.stand_in.result(output);
             return Handed {
                 timely: Timely::OnTime,
@@ -160,11 +179,12 @@ impl<C: Clock, W: Worker> Handover<C, W> {
         }
         // Just after a (re)start the suppressor also has its reset to do.
         let starting = number < self.starting_until;
-        let timely = if starting || behind_a_miss {
+        let timely = if starting || behind_a_late {
             Timely::Burst
         } else {
             Timely::Late
         };
+        self.last = Some((now, timely == Timely::Late));
         self.stand_in.missed(&self.dry_frame, output);
         Handed {
             timely,
@@ -179,10 +199,19 @@ impl<C: Clock, W: Worker> Handover<C, W> {
             if self.take(number, output) {
                 return true;
             }
-            if self.clock.now().duration_since(since) >= WAIT {
+            let waited = self.clock.now().duration_since(since);
+            if waited >= WAIT {
                 return false;
             }
-            std::hint::spin_loop();
+            if waited < SPIN {
+                std::hint::spin_loop();
+            } else {
+                // A slow frame: let another thread have the core meanwhile (perhaps
+                // the suppressor's own, where both share one), and look again when the
+                // scheduler comes back. It usually does within microseconds; a missed
+                // result costs a stand-in, never a glitch.
+                std::thread::yield_now();
+            }
         }
     }
 
@@ -492,6 +521,55 @@ mod tests {
                 assert!(result_of(&out, n), "frame {n}");
             }
         }
+    }
+
+    #[test]
+    fn pairs_against_a_model_slower_than_the_wait_still_add_up_to_too_slow() {
+        // macOS's pairs, and a model that takes 5 ms a frame: the first of each pair is
+        // late (the model had the whole wait for it), the second excused (right behind
+        // it). Half the frames count: far past what the processor allows.
+        // (After the start's first frames, which are excused anyway.)
+        let (clock, mut handover) = handover(|n| if n < 4 { MS / 2 } else { 5 * MS });
+        let _ = paced(&clock, &mut handover, 0..4);
+        let mut budget = crate::noise::budget::Budget::default();
+        let mut too_slow = false;
+        for pair in 2..12u64 {
+            for n in [2 * pair, 2 * pair + 1] {
+                let (_, timely) = at(&clock, &mut handover, 20 * MS * pair as u32, n);
+                let expected = if n % 2 == 0 {
+                    Timely::Late
+                } else {
+                    Timely::Burst
+                };
+                assert_eq!(timely, expected, "frame {n}");
+                too_slow |= budget.record(timely == Timely::Late);
+            }
+        }
+        assert!(too_slow, "the processor falls back");
+    }
+
+    #[test]
+    fn excused_frames_never_chain() {
+        // A stuck worker and capture catching up a millisecond apart: each frame comes
+        // right behind the one before, but only one right behind a late one is excused.
+        let (clock, mut handover) = handover(|n| if n == 5 { 10 * WAIT } else { MS / 2 });
+        let _ = paced(&clock, &mut handover, 0..5);
+        let timely: Vec<Timely> = (5..25)
+            .map(|n| at(&clock, &mut handover, 50 * MS + MS * (n - 5) as u32, n).1)
+            .collect();
+        let late = timely.iter().filter(|t| **t == Timely::Late).count();
+        let missed = timely.iter().filter(|t| **t != Timely::OnTime).count();
+        assert!(missed >= 8, "{timely:?}");
+        assert!(
+            2 * late >= missed,
+            "at least every other miss counts: {timely:?}"
+        );
+        assert!(
+            !timely
+                .windows(2)
+                .any(|w| w == [Timely::Burst, Timely::Burst]),
+            "{timely:?}"
+        );
     }
 
     #[test]

@@ -94,10 +94,12 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let report = self.client.call_report();
+        // What runs and why, read together.
+        let state = self.client.noise_suppression_state();
         let noise = noise_line(
             self.client.noise_suppression(),
-            self.client.noise_suppression_active(),
-            self.client.noise_suppression_fallback(),
+            state.map(|s| s.running),
+            state.and_then(|s| s.fallback),
         );
         let copy_label = match self.call_report_copied {
             true => "Copied",
@@ -239,6 +241,10 @@ Deafened: no
                 Some(NoiseFallback::LowRateMicrophone)
             ),
             "Standard (Strong needs a 48 kHz microphone)"
+        );
+        assert_eq!(
+            noise_line(Strong, Some(Standard), Some(NoiseFallback::Unavailable)),
+            "Standard (Strong couldn't start)"
         );
         assert_eq!(noise_line(Off, Some(Off), None), "Off");
     }

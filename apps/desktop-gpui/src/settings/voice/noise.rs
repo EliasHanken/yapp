@@ -31,10 +31,12 @@ impl SettingsPanel {
         let t = self.theme;
         let c = t.colors;
         let chosen = self.client.noise_suppression();
+        // What runs and why, read together.
+        let state = self.client.noise_suppression_state();
         let status = status(
             chosen,
-            self.client.noise_suppression_active(),
-            self.client.noise_suppression_fallback(),
+            state.map(|s| s.running),
+            state.and_then(|s| s.fallback),
         );
         let levels = LEVELS.map(|level| {
             segment(

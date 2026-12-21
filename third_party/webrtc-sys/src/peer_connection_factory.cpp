@@ -16,7 +16,9 @@
 
 #include "livekit/peer_connection_factory.h"
 
+#include <cstdlib>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -103,9 +105,12 @@ class EnableFlexFecFieldTrials final : public webrtc::FieldTrialsView {
 
 // YAPP patch: the audio jitter buffer's tuning (Fast voice slice 4,
 // docs/plans/2026-12-20-fast-voice.md, "Low-latency mode"; numbers in
-// docs/benchmarks/voice.md). The one place YAPP sets a field trial, on every
-// factory. NetEq is the jitter buffer for received audio only: no video, screen
-// share or sending is affected. At libwebrtc a6e4448 the delay manager's config is
+// docs/benchmarks/voice.md). The one place YAPP sets a field trial. Off unless
+// YAPP_VOICE_NETEQ_TUNING=1 is set when the process makes its first factory (read
+// once, here; crates/media-livekit/src/neteq.rs asks the factory rather than read it
+// again): built, and off until the rig's netem profiles show it helps. NetEq is the
+// jitter buffer for received audio only: no video, screen share or sending is
+// affected. At libwebrtc a6e4448 the delay manager's config is
 // the only NetEq trial still parsed (its keys are in the library's strings);
 // WebRTC-Audio-NetEqDecisionLogicConfig and -NetEqSmartFlushing are registered
 // names with no parser behind them, so they aren't set.
@@ -115,11 +120,20 @@ class EnableFlexFecFieldTrials final : public webrtc::FieldTrialsView {
 // and fades older ones by `forget_factor`. Defaults: 500 ms and 0.983, which
 // remember about 30 s, so after a spike of jitter the target stays high for most
 // of a minute. 200 ms and 0.98 remember about 10 s: back down about three times
-// sooner, and a single bad interval (2% of the weight) still can't move the 95th
-// percentile alone. Chosen by reasoning, to be checked on jittery and lossy
-// networks by the rig (crates/media-livekit/tests/mouth_to_ear.rs).
+// sooner. The cost: a short burst of jitter spans 2.5 times as many intervals, so
+// it weighs about 2.5 times as much, and the target may rise more after one.
+// Chosen by reasoning; which way wins is for the rig's jittery and lossy profiles
+// (crates/media-livekit/tests/mouth_to_ear.rs, tuned against untuned on CI).
 constexpr char kYappNetEqDelayManagerConfig[] =
     "forget_factor:0.98,resample_interval_ms:200";
+
+bool YappNetEqTuning() {
+  static const bool on = [] {
+    const char* value = std::getenv("YAPP_VOICE_NETEQ_TUNING");
+    return value != nullptr && std::string_view(value) == "1";
+  }();
+  return on;
+}
 
 class YappAudioFieldTrials final : public webrtc::FieldTrialsView {
  public:
@@ -174,7 +188,9 @@ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
   // Always advertise and accept FlexFEC repair streams. How much protection a
   // sender generates is set per track through RtpParameters::fec_protection.
   views.push_back(std::make_unique<EnableFlexFecFieldTrials>());
-  views.push_back(std::make_unique<YappAudioFieldTrials>());  // YAPP patch
+  if (YappNetEqTuning()) {  // YAPP patch
+    views.push_back(std::make_unique<YappAudioFieldTrials>());
+  }
   if (zero_playout_delay) {
     views.push_back(std::make_unique<ZeroPlayoutDelayFieldTrials>());
   }
