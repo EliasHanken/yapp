@@ -1,0 +1,145 @@
+# Fast voice slice 1: the mouth-to-ear rig, first runs (docs/benchmarks/voice.md)
+# mac-m5pro: Apple M5 Pro, 24 GB, macOS 27.0.1; rustc 1.100.0 (0ef1bc386 2026-11-09); debug test profile (as CI)
+# Branch feat/voice-latency-rig on 7f23a730; LiveKit v1.14.0 (linux/arm64, --dev, tests/livekit.yaml)
+# in Docker Desktop 29.9.3 (kernel 7.0.14-linuxkit) on 127.0.0.1; no netem; injected audio, no devices.
+# Taken 2026-12-21 23:13-23:15 UTC; other agents were building on the same Mac (load averages per run below).
+
+## 1. Each preset's processing alone (offline, no call):
+## cargo test -p yapp-media-livekit --lib delay_tests -- --nocapture
+device   Off median  4.96 ms,  4.94– 4.96 ms over 6 bursts
+device   Standard median 10.96 ms, 10.94–10.96 ms over 6 bursts
+device   Strong median 44.96 ms, 44.92–44.96 ms over 6 bursts
+headless Off median  0.00 ms,  0.00– 0.00 ms over 6 bursts
+headless Standard median  0.00 ms,  0.00– 0.00 ms over 6 bursts
+headless Strong median 40.00 ms, 40.00–40.00 ms over 6 bursts
+
+## 1b. Which part of libwebrtc's audio processing adds what (a one-off probe, same bursts and onsets,
+## AudioProcessingModule::new(aec, agc, hpf, ns) alone; delays of 6 bursts after 1, ms):
+aec false agc false hpf false ns false: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+aec true agc false hpf false ns false: [4.958333333333333, 4.958333333333333, 4.958333333333333, 4.958333333333333, 4.958333333333333, 4.958333333333333]
+aec true agc true hpf false ns false: [4.916666666666667, 4.9375, 4.9375, 4.958333333333333, 4.958333333333333, 4.958333333333333]
+aec true agc false hpf false ns true: [11.0, 10.979166666666666, 10.979166666666666, 10.958333333333334, 10.958333333333334, 10.958333333333334]
+aec true agc true hpf true ns false: [4.916666666666667, 4.9375, 4.9375, 4.958333333333333, 4.958333333333333, 4.958333333333333]
+aec false agc false hpf true ns false: [0.9583333333333334, 0.9583333333333334, 0.9583333333333334, 0.9583333333333334, 0.9583333333333334, 0.9583333333333334]
+aec false agc false hpf false ns true: [7.020833333333333, 6.979166666666667, 6.979166666666667, 6.958333333333333, 6.958333333333333, 6.958333333333333]
+aec true agc true hpf true ns true: [4.854166666666667, 10.9375, 10.9375, 10.958333333333334, 10.958333333333334, 10.958333333333334]
+## (Gain control alone, without echo cancellation, let no burst over the threshold in this probe: not
+## investigated, as calls always run echo cancellation.)
+
+## 2. Over LiveKit, three runs:
+## YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey YAPP_TEST_LIVEKIT_SECRET=secret \
+##   cargo test -p yapp-media-livekit --test mouth_to_ear -- --ignored --nocapture --test-threads=1
+=== run 1 23:13:37 load { 3.08 4.79 5.08 }
+test join_timeline ... 
+Join timeline over 5 joins, each step's time after "join" (ms):
+step                       median           range   seen
+pass minted                   0.1         0.1–0.1   5/5
+call connected               24.2       23.1–25.2   5/5
+listener: subscribed         44.5       43.1–45.4   5/5
+listener: first frame        52.6       50.9–54.4   5/5
+listener: first heard        69.7       68.8–71.2   5/5
+Mouth to ear, 16 bursts a run after 3 not measured:
+path/network/preset            median           range    p90  missed   jb avg   jb aim   conceal DFN3 frames   connect
+livekit/clean/Off                49.6       46.0–64.9   62.8       0     30.6     20.0      0.0% 0 (0 filled)      24ms
+livekit/clean/Standard           47.7       46.1–48.5   48.4       0     30.0     20.0      0.0% 0 (0 filled)      24ms
+livekit/clean/Strong             89.3      87.9–101.3   98.9       0     30.7     20.0      0.0% 845 (1 filled)      27ms
+(ms; jb: the listener's jitter buffer, its average delay and target delay)
+=== run 2 23:14:14 load { 3.08 4.56 4.98 }
+test join_timeline ... 
+Join timeline over 5 joins, each step's time after "join" (ms):
+step                       median           range   seen
+pass minted                   0.1         0.1–0.1   5/5
+call connected               23.6       22.7–24.4   5/5
+listener: subscribed         44.0       42.8–44.3   5/5
+listener: first frame        53.9       45.5–55.3   5/5
+listener: first heard        71.0       62.2–73.6   5/5
+Mouth to ear, 16 bursts a run after 3 not measured:
+path/network/preset            median           range    p90  missed   jb avg   jb aim   conceal DFN3 frames   connect
+livekit/clean/Off                50.4       48.9–58.8   58.7       0     31.0     20.0      0.0% 0 (0 filled)      23ms
+livekit/clean/Standard           56.7       53.4–59.6   58.8       0     31.1     20.0      0.0% 0 (0 filled)      31ms
+livekit/clean/Strong             92.7       90.6–94.3   93.1       0     30.0     20.0      0.0% 845 (1 filled)      24ms
+(ms; jb: the listener's jitter buffer, its average delay and target delay)
+=== run 3 23:14:45 load { 2.85 4.36 4.89 }
+test join_timeline ... 
+Join timeline over 5 joins, each step's time after "join" (ms):
+step                       median           range   seen
+pass minted                   0.1         0.1–0.1   5/5
+call connected               23.6       22.3–26.0   5/5
+listener: subscribed         43.8       40.0–48.1   5/5
+listener: first frame        51.3       44.0–55.3   5/5
+listener: first heard        69.3       61.9–72.9   5/5
+Mouth to ear, 16 bursts a run after 3 not measured:
+path/network/preset            median           range    p90  missed   jb avg   jb aim   conceal DFN3 frames   connect
+livekit/clean/Off                54.6       51.5–56.0   55.2       0     30.0     20.0      0.0% 0 (0 filled)      24ms
+livekit/clean/Standard           51.7       50.5–54.0   53.5       0     37.1     20.0      0.0% 0 (0 filled)      27ms
+livekit/clean/Strong             93.7       92.5–96.1   95.1       0     31.5     20.0      0.0% 845 (2 filled)      26ms
+(ms; jb: the listener's jitter buffer, its average delay and target delay)
+
+## 3. The JSON each run wrote (YAPP_RIG_OUT):
+{"test":"join_timeline","unix_time":1797808423,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","joins":5,"steps_ms":{"pass minted":[0.07,0.06,0.06,0.06,0.06],"call connected":[23.12,23.97,24.67,25.24,24.18],"listener: subscribed":[44.63,43.14,45.41,44.48,43.88],"listener: first frame":[54.02,52.58,52.29,50.87,54.37],"listener: first heard":[71.23,68.84,69.72,69.61,70.57]}}
+{"test":"join_timeline","unix_time":1797808455,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","joins":5,"steps_ms":{"pass minted":[0.06,0.05,0.08,0.06,0.13],"call connected":[23.45,22.68,23.59,24.22,24.40],"listener: subscribed":[43.97,42.81,44.11,43.82,44.30],"listener: first frame":[48.04,55.00,45.51,55.32,53.87],"listener: first heard":[62.86,62.17,71.48,70.96,73.61]}}
+{"test":"join_timeline","unix_time":1797808487,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","joins":5,"steps_ms":{"pass minted":[0.06,0.05,0.05,0.05,0.05],"call connected":[24.75,23.60,22.53,25.95,22.28],"listener: subscribed":[48.05,43.82,42.80,47.37,39.97],"listener: first frame":[51.32,44.87,54.70,55.26,43.96],"listener: first heard":[69.29,72.94,61.87,69.49,62.03]}}
+{"test":"mouth_to_ear","unix_time":1797808454,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","median_ms":49.59,"min_ms":45.99,"p90_ms":62.78,"max_ms":64.87,"delays_ms":[62.78,64.87,55.48,48.61,48.72,50.07,48.58,49.10,50.59,48.48,48.96,45.99,51.07,50.56,49.00,50.97],"missed":0,"jitter_buffer_delay_ms":30.59,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":23.93},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","median_ms":47.71,"min_ms":46.07,"p90_ms":48.42,"max_ms":48.49,"delays_ms":[47.74,47.66,48.42,48.19,47.28,46.07,47.24,47.11,47.10,47.68,48.36,47.37,48.49,48.33,48.20,48.30],"missed":0,"jitter_buffer_delay_ms":30.00,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":24.08},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","median_ms":89.33,"min_ms":87.86,"p90_ms":98.93,"max_ms":101.32,"delays_ms":[101.32,98.93,88.67,90.78,89.57,89.50,90.29,88.99,91.67,88.28,88.01,89.16,91.48,87.86,88.72,88.92],"missed":0,"jitter_buffer_delay_ms":30.68,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":845,"dfn3_stood_in":1,"connect_ms":27.26}]}
+{"test":"mouth_to_ear","unix_time":1797808485,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","median_ms":50.39,"min_ms":48.91,"p90_ms":58.70,"max_ms":58.75,"delays_ms":[58.32,58.75,58.70,50.18,49.01,49.98,51.26,50.57,48.91,50.75,51.55,49.38,49.87,50.69,50.21,49.10],"missed":0,"jitter_buffer_delay_ms":31.00,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":22.97},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","median_ms":56.66,"min_ms":53.44,"p90_ms":58.75,"max_ms":59.62,"delays_ms":[55.46,56.32,56.96,55.61,58.75,59.62,57.48,54.72,56.50,56.01,57.05,56.82,53.44,58.30,54.48,57.22],"missed":0,"jitter_buffer_delay_ms":31.11,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":31.17},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","median_ms":92.68,"min_ms":90.57,"p90_ms":93.10,"max_ms":94.32,"delays_ms":[92.79,92.09,92.63,94.32,93.10,92.97,93.00,90.80,92.53,92.72,91.21,90.57,92.75,92.29,91.48,92.77],"missed":0,"jitter_buffer_delay_ms":30.00,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":845,"dfn3_stood_in":1,"connect_ms":23.84}]}
+{"test":"mouth_to_ear","unix_time":1797808517,"os":"macos","arch":"aarch64","profile":"debug","machine":"mac-m5pro","bursts":16,"warm_up":3,"runs":[{"key":"livekit/clean/Off","path":"livekit","network":"clean","preset":"Off","noise_ran":"Off","median_ms":54.57,"min_ms":51.49,"p90_ms":55.23,"max_ms":55.97,"delays_ms":[54.61,55.97,54.59,54.55,54.76,51.49,55.23,54.80,51.94,54.65,54.63,54.53,52.05,54.53,54.54,52.64],"missed":0,"jitter_buffer_delay_ms":30.00,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":23.59},{"key":"livekit/clean/Standard","path":"livekit","network":"clean","preset":"Standard","noise_ran":"Standard","median_ms":51.74,"min_ms":50.45,"p90_ms":53.51,"max_ms":53.97,"delays_ms":[51.33,51.10,51.77,53.97,51.72,50.79,50.45,52.44,52.51,52.25,52.46,50.66,50.59,51.17,53.51,51.75],"missed":0,"jitter_buffer_delay_ms":37.09,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":0,"dfn3_stood_in":0,"connect_ms":27.33},{"key":"livekit/clean/Strong","path":"livekit","network":"clean","preset":"Strong","noise_ran":"Strong","median_ms":93.71,"min_ms":92.48,"p90_ms":95.08,"max_ms":96.10,"delays_ms":[93.81,93.75,94.12,96.10,92.64,93.80,95.00,92.70,95.08,93.67,94.82,92.48,92.87,93.58,93.43,93.44],"missed":0,"jitter_buffer_delay_ms":31.51,"jitter_buffer_target_ms":20.00,"jitter_buffer_minimum_ms":20.00,"concealed":0.00,"dfn3_frames":845,"dfn3_stood_in":2,"connect_ms":26.02}]}
+
+## 4. Later runs of the preset rig, the same evening (same build; the `ran` column from run 9 on).
+## Only these lines were kept of runs 4-8.
+
+=== run 4 (with YAPP_RIG_BASELINE; it stopped on a relative path, fixed since) load { 2.98 3.56 4.44 }
+livekit/clean/Off                45.0       43.7–59.1   58.8       0     30.6     20.0      0.0% 0 (0 filled)      25ms
+livekit/clean/Standard           45.8       44.0–60.2   58.3       0     30.6     20.0      0.0% 0 (0 filled)      24ms
+livekit/clean/Strong             92.6       91.0–97.6   97.5       0     34.7     29.9      0.0% 845 (3 filled)      22ms
+
+=== run 5 (with YAPP_RIG_BASELINE) load { 4.13 3.84 4.47 }: DFN3 didn't run in the measured window (0 frames); the
+=== delay is Off's plus RNNoise's 10 ms. The run failed on "DFN3 ran"; whether the engine reported a fallback wasn't
+=== printed then (the `ran` column came after). Not reproduced in the 9 runs after it.
+livekit/clean/Off                55.0       53.9–55.8   55.8       0     30.0     20.0      0.0% 0 (0 filled)      29ms
+livekit/clean/Standard           46.2       43.8–59.0   58.1       0     33.6     27.3      0.0% 0 (0 filled)      28ms
+livekit/clean/Strong             61.6       60.4–62.4   62.4       0     30.5     20.0      0.0% 0 (0 filled)      26ms
+
+=== runs 6-8: only Strong's line kept
+livekit/clean/Strong             93.9       92.4–95.1   94.8       0     30.0     20.0      0.0% 845 (0 filled)      24ms
+livekit/clean/Strong             92.0       90.4–93.4   93.2       0     30.1     20.0      0.0% 845 (0 filled)      27ms
+livekit/clean/Strong             90.5       89.5–91.3   91.1       0     30.0     20.0      0.0% 845 (0 filled)      24ms
+
+=== runs 9-14, with the `ran` column (load averages after each run)
+livekit/clean/Off                  Off     50.3       49.4–51.5   51.3       0     32.1     20.0      0.0%    0 (0 filled)      28ms
+livekit/clean/Standard        Standard     48.8       46.1–62.9   60.5       0     33.5     20.0      0.0%    0 (0 filled)      24ms
+livekit/clean/Strong            Strong     93.3       92.5–94.6   94.5       0     31.4     20.0      0.0%  845 (0 filled)      27ms
+--- { 6.00 4.58 4.63 }
+livekit/clean/Off                  Off     48.0       46.3–49.3   49.3       0     30.0     20.0      0.0%    0 (0 filled)      24ms
+livekit/clean/Standard        Standard     50.6       49.4–51.8   51.7       0     33.7     20.0      0.0%    0 (0 filled)      28ms
+livekit/clean/Strong            Strong     89.4       88.1–93.9   90.5       0     30.0     20.0      0.0%  845 (1 filled)      25ms
+--- { 5.30 4.55 4.62 }
+livekit/clean/Off                  Off     43.1       42.1–59.2   58.7       0     32.7     20.0      0.0%    0 (0 filled)      25ms
+livekit/clean/Standard        Standard     53.1       52.2–54.9   54.6       0     30.0     20.0      0.0%    0 (0 filled)      29ms
+livekit/clean/Strong            Strong     84.5       83.3–98.6   98.2       0     31.0     20.0      0.0%  845 (2 filled)      30ms
+--- { 5.42 4.66 4.66 }
+livekit/clean/Off                  Off     48.3       45.7–63.1   60.8       0     30.6     20.0      0.0%    0 (0 filled)      23ms
+livekit/clean/Standard        Standard     48.8       47.3–50.3   50.3       0     30.0     20.0      0.0%    0 (0 filled)      23ms
+livekit/clean/Strong            Strong     96.8       95.6–98.2   97.6       0     33.3     20.0      0.0%  845 (0 filled)      71ms
+--- { 5.80 4.81 4.71 }
+livekit/clean/Off                  Off     51.6       50.7–53.2   53.0       0     30.0     20.0      0.0%    0 (0 filled)      29ms
+livekit/clean/Standard        Standard     45.5       43.4–59.9   59.5       0     30.6     20.0      0.0%    0 (0 filled)      25ms
+livekit/clean/Strong            Strong     89.5       88.0–98.4   97.9       0     30.7     20.0      0.0%  845 (0 filled)      25ms
+--- { 5.00 4.71 4.67 }
+livekit/clean/Off                  Off     56.0       54.7–56.7   56.4       0     30.0     20.0      0.0%    0 (0 filled)      28ms
+livekit/clean/Standard        Standard     45.9       44.3–58.8   58.0       0     30.6     20.0      0.0%    0 (0 filled)      25ms
+livekit/clean/Strong            Strong     90.0       88.6–91.3   91.3       0     30.0     20.0      0.0%  845 (0 filled)      73ms
+--- { 5.17 4.79 4.70 }
+
+## 5. Review fix (same evening): section 1 again, with a cross-check by cross-correlation of white-noise bursts
+## (the same burst timing; not for Strong, which takes noise out). The vowel itself was tried first: its
+## correlation read 4.6 ms over the onset for every libwebrtc part, the high-pass filter included, as the vowel
+## repeats every 6.25 ms and a filter shifting its harmonics' phases moves the peak. Noise has no such ambiguity.
+## cargo test -p yapp-media-livekit --lib delay_tests -- --nocapture
+device Off                     onset median  4.96 ms ( 4.94– 4.96, 6 bursts); noise cross-correlation 5.33 ms
+device Standard                onset median 10.96 ms (10.94–10.96, 6 bursts); noise cross-correlation 11.33 ms
+device Strong                  onset median 44.96 ms (44.92–44.96, 6 bursts); noise cross-correlation -
+headless Off                   onset median  0.00 ms ( 0.00– 0.00, 6 bursts); noise cross-correlation 0.00 ms
+headless Standard              onset median  0.00 ms ( 0.00– 0.00, 6 bursts); noise cross-correlation 0.00 ms
+headless Strong                onset median 40.00 ms (40.00–40.00, 6 bursts); noise cross-correlation -
+libwebrtc: echo cancellation   onset median  4.96 ms ( 4.96– 4.96, 6 bursts); noise cross-correlation 5.33 ms
+libwebrtc: high-pass filter    onset median  0.96 ms ( 0.96– 0.96, 6 bursts); noise cross-correlation 1.33 ms
+libwebrtc: suppressor          onset median  6.96 ms ( 6.96– 6.98, 6 bursts); noise cross-correlation 7.33 ms

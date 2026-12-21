@@ -160,6 +160,21 @@ jobs:
             bin="$(jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t and .profile.test) | .executable' <<<"$built")"
             "$bin" --nocapture
           done
+      - name: Mouth-to-ear rig and join timeline (prints what it measured)
+        # docs/benchmarks/voice.md: about a minute; ignored in the full run, as it
+        # measures. It prints a table and a `RIG-JSON` line per test. Not blocking yet:
+        # a busy shared runner could miss a burst, and there's no baseline for this
+        # runner to check against. It becomes blocking (this line goes, and the step
+        # gets YAPP_RIG_BASELINE) once a baseline from a few CI runs is committed under
+        # docs/benchmarks/raw/.
+        continue-on-error: true
+        env:
+          YAPP_TEST_NETEM_CONTAINER: livekit-netem
+          YAPP_RIG_MACHINE: github-ubuntu-24.04
+        run: |
+          built="$(cargo test --workspace --no-run --message-format=json)"
+          bin="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "mouth_to_ear" and .profile.test) | .executable' <<<"$built")"
+          "$bin" --ignored --nocapture --test-threads=1
       - name: Disk left
         if: always()
         run: df -h . && du -sh target

@@ -33,9 +33,6 @@ use crate::share::Sharer;
 use crate::share::watch::{Watchers, hear_everyone};
 use crate::stats::{self, Totals};
 
-/// How much of what is sent the headless source queues, in ms.
-const SOURCE_QUEUE_MS: u32 = 100;
-
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
 /// about 30 kbit/s more sent per speaker (RED sends each packet twice). The encoder runs
@@ -97,6 +94,8 @@ impl LiveKitCall {
         selection: DeviceSelection,
         events: CallEvents,
     ) -> Result<(Self, DevicesAtStart), CallError> {
+        // For the log line once connected: where a join's time goes on this device.
+        let started = Instant::now();
         let (source, devices, headless, control, hook) = match audio {
             Audio::Devices => {
                 // Opening the devices blocks (and may wait on a permission prompt): not on
@@ -121,7 +120,7 @@ impl LiveKitCall {
                     AudioSourceOptions::default(),
                     SAMPLE_RATE,
                     1,
-                    SOURCE_QUEUE_MS,
+                    headless.pace.queue_ms(),
                 );
                 // No audio processing here: what is said goes through our processor
                 // alone, before it is sent.
@@ -135,6 +134,7 @@ impl LiveKitCall {
                 )
             }
         };
+        let devices_opened = devices.is_some().then(|| started.elapsed());
         let track = LocalAudioTrack::create_audio_track("microphone", source);
         let set_chain: SetChain = if devices.is_some() {
             let track = track.clone();
@@ -163,6 +163,13 @@ impl LiveKitCall {
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
             .map_err(|e| CallError::Connect(without(&e.to_string(), &pass.token)))?;
+        // Signalling, ICE and DTLS are all inside `Room::connect`; the SDK logs its own
+        // part as "connection setup took".
+        tracing::info!(
+            devices_ms = devices_opened.map(|d| d.as_millis()),
+            room_ms = (started.elapsed() - devices_opened.unwrap_or_default()).as_millis(),
+            "call connected"
+        );
         let microphone = room
             .local_participant()
             .track_publications()
@@ -182,7 +189,12 @@ impl LiveKitCall {
         let ears = Arc::new(Mutex::new(Vec::new()));
         let (mouth, hear) = match headless {
             Some((source, headless, processor)) => (
-                Some(headless::speak(source, headless.say, processor)),
+                Some(headless::speak(
+                    source,
+                    headless.say,
+                    headless.pace,
+                    processor,
+                )),
                 headless.hear,
             ),
             None => (None, None),

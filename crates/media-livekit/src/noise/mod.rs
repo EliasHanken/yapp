@@ -55,6 +55,8 @@ mod call;
 #[cfg(test)]
 mod click_tests;
 mod clock;
+#[cfg(test)]
+mod delay_tests;
 pub(crate) mod dfn3;
 mod frames;
 mod gain;

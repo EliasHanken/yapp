@@ -420,6 +420,10 @@ suppression on the way in, which add tens of milliseconds more (not measured). R
 are as fine as a 10 ms frame. With 150 ± 30 ms the delay rose by 175 ms: the 150 ms plus
 about 25 ms more jitter buffer to absorb the ±30 ms.
 
+Since Fast voice slice 1 (2026-12-21) the same test is a rig: to the sample, per noise
+preset, with the jitter buffer beside each number and a join timeline, run in Linux CI.
+Its numbers are in [docs/benchmarks/voice.md](../benchmarks/voice.md).
+
 Not done: impairment on what participants send, ICE over TCP or TURN, a real network,
 more than five people, CPU and bandwidth per person.
 
