@@ -20,8 +20,9 @@ fn crypto_provider() -> CryptoProvider {
 }
 
 /// The configuration for connecting to servers, trusting `extra_roots` (DER) besides the
-/// system's certificate authorities.
-pub(crate) fn client_config(extra_roots: &[Vec<u8>]) -> Result<Arc<ClientConfig>, ClientError> {
+/// system's certificate authorities. Public for the CLI's own requests (`yapp-cli mcp`),
+/// so every YAPP client checks certificates the same way.
+pub fn client_config(extra_roots: &[Vec<u8>]) -> Result<Arc<ClientConfig>, ClientError> {
     let provider = Arc::new(crypto_provider());
     let tls_error = |e: rustls::Error| ClientError::Tls(e.to_string());
     let verifier = if extra_roots.is_empty() {

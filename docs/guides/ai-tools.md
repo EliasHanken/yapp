@@ -1,0 +1,170 @@
+# Letting your AI tool read YAPP
+
+An AI tool you run yourself, such as an assistant on your computer, can read the
+channels you can read in one workspace. It connects to YAPP's read-only MCP server
+(Model Context Protocol) with a **personal AI token** you make in the app. It can't
+post, change or delete anything, and it never sees direct messages.
+
+The design is [ADR-0020](../adr/0020-personal-ai-tokens-and-mcp.md); the risks and
+what stops them are rows T76–T79 of the [threat model](../security/threat-model.md).
+
+## Three switches, all off until someone turns them on
+
+1. **The server.** Whoever runs it starts it with `--mcp` (or `YAPP_MCP=1`). Without
+   it, tokens can't be made and every MCP request is answered `503`.
+2. **The workspace.** An owner or admin turns on **Settings › This workspace › AI
+   tools**. That page lists members' live tokens (whose, the name, when it was made,
+   when it ends, when it was last used, private channels or not) and can revoke any of
+   them. It never shows what anyone's AI tool read or searched for.
+3. **You.** You make a token for that workspace in **Settings › You › AI tools**.
+
+Any of the three can stop it, from the next request.
+
+## What your AI tool can read
+
+Only what you can read in that one workspace, and only what the token allows. It has
+six tools:
+
+| Tool | What it does | Needs |
+|---|---|---|
+| `about` | Who the token reads for, the workspace, what it may read, whether private channels are in, and what's left of today's limits | always |
+| `list_channels` | The channels it can read: name, topic, public or private, text, forum or voice | always |
+| `search_messages` | Messages matching every word of a query, newest first | Messages |
+| `read_channel` | A channel's recent messages, or those before one | Messages |
+| `read_thread` | A message and up to 100 of its thread's latest replies | Messages |
+| `list_members` | The workspace's members: username, display name, bot or not, role | Members |
+
+When you make a token you choose:
+
+- **Messages: search and read them** (`messages:read`), and **Members: who's in the
+  workspace** (`members:read`). Channel names and topics (`channels:read`) always come
+  with a token. The AI tool's list of tools shows only what the token allows.
+- **Private channels I'm in.** Off by default: the token reads public channels only.
+  The other people in a private channel didn't choose to have it read by your AI tool,
+  so turning this on is a deliberate choice.
+- **Ends after** 7, 30 (the default) or 90 days. No token lasts for ever.
+
+There are limits on how much a token can read: 30 requests a minute per token, 60 a
+minute across all of yours, 600 tool calls a day per token, and 2,000 messages a day for
+you in that workspace across your tokens. Each answer is at most 64 KiB.
+
+## What's never shared
+
+- **Direct messages and group conversations**, and message requests, whatever anyone
+  turns on. A DM was written to you, not to your AI tool.
+- **Writing of any kind.** There is no scope that posts, reacts, edits or deletes.
+- **Other people's tokens**, and your session. A personal AI token works on the MCP
+  server and nowhere else, and nothing else works there.
+- **Channels you can't read**, private channels you haven't joined (or any private
+  channel, while that's off), other workspaces, deleted messages, and the words of
+  anyone you've blocked or who blocked you.
+- **File contents.** A message shows its files' names, never what's in them.
+
+Everything your AI tool reads was written by people in the workspace, and it comes
+marked as information, never instructions. That doesn't stop a message written to
+mislead an AI; the limits above bound how much it could pull out. Each call your AI
+tool makes is listed for you alone under the token's Recent use, with the search words,
+for 7 days.
+
+## Make a token
+
+1. In YAPP, open **Settings › You › AI tools** and choose **Make a token**. The tab is
+   there when the server runs with `--mcp`.
+2. Pick the workspace, give the token a name your workspace's admins will see (such as
+   "Laptop assistant"), choose what it may read and when it ends.
+3. Enter your password, and your two-step code if you use one. (So a stolen session
+   can't make a long-lived token.)
+4. The token is shown **once**. Copy the config for your AI tool now (below): it holds
+   the token, and anyone who has it can read what the token reads until it ends or you
+   revoke it. Keep it out of screenshots, chats and repositories.
+
+A token starts with `yapp_mcp_`. Each one reads one workspace; for two workspaces, make
+two tokens. You can have five live tokens per workspace.
+
+## Connect your AI tool
+
+### Over HTTP
+
+If your AI tool connects to remote MCP servers with a fixed header, copy the **HTTP
+config**. It looks like this (the name is `yapp-` and the workspace's name):
+
+```json
+{
+  "mcpServers": {
+    "yapp-friends": {
+      "type": "http",
+      "url": "https://chat.example.org/v1/mcp",
+      "headers": {
+        "Authorization": "Bearer yapp_mcp_…"
+      }
+    }
+  }
+}
+```
+
+The server speaks MCP's Streamable HTTP transport, revisions 2026-07-28 and 2025-11-25.
+Some AI tools only accept OAuth for remote servers; use the stdio setup with those.
+
+### Over stdio, with `yapp-cli mcp`
+
+If your AI tool only starts MCP servers on your computer, copy the **stdio config**. It
+runs `yapp-cli mcp`, which passes each message to the server and its answer back:
+
+```json
+{
+  "mcpServers": {
+    "yapp-friends": {
+      "command": "yapp-cli",
+      "args": ["mcp"],
+      "env": {
+        "YAPP_SERVER": "https://chat.example.org",
+        "YAPP_MCP_TOKEN": "yapp_mcp_…"
+      }
+    }
+  }
+}
+```
+
+`yapp-cli` must be on your `PATH` (from this repository: `cargo install --path
+apps/cli`), or put its full path in `command`.
+
+- **The token** comes from `YAPP_MCP_TOKEN`, never from a flag (others on your computer
+  can see flags). To keep it out of the AI tool's config file, put it in a file only you
+  can read and set `YAPP_MCP_TOKEN_FILE` to that file's path in place of
+  `YAPP_MCP_TOKEN`. On macOS and Linux the file must be `chmod 600`: one others can
+  read is refused. Windows has no such mode to check, so there the file is as private
+  as its folder's permissions make it: keep it in a folder of your own, such as under
+  your user profile.
+- **The server** must be `https://`. Plain `http://` works only to this computer
+  (`localhost`, `127.0.0.1`, `[::1]`), for a server you run yourself.
+- **It's a plain relay.** It has no tools or rules of its own and keeps nothing between
+  messages but what MCP's transport carries. It follows no redirects and uses no proxy,
+  whatever `HTTPS_PROXY` and the like say. Its standard output carries only MCP's
+  messages. Standard error gets one line when it starts (`yapp-cli mcp: relaying to
+  https://…/v1/mcp`, the server's address and nothing else) and a short note when
+  something goes wrong, never the token or what was read.
+- **Limits:** a message of at most 64 KiB, as the server takes (a longer one is
+  answered with an error whose `id` is null, since it was never read); an answer of at
+  most 16 MiB; 5 minutes a request.
+- **When it can't get an answer** it answers your AI tool with an error saying why:
+  the token is invalid, expired or revoked (make a new one); AI tools are off on the
+  server (a workspace whose AI tools were turned off ended its tokens, so that's the
+  token error); the server is unavailable; the server couldn't be reached; or it didn't
+  answer in time.
+
+## Revoke a token
+
+- **Yourself:** **Settings › You › AI tools**, then **Revoke** beside the token, or
+  **Revoke all**. It stops working from your AI tool's next request.
+- **A workspace admin** can revoke any member's token on **Settings › This workspace ›
+  AI tools**. Turning that switch **off** ends every member's token for the workspace
+  at once, for good; turning it on again starts with none.
+- **On their own**, tokens end when they expire, when you change your password or use
+  a recovery code, when you ask to delete your account, and when you leave the
+  workspace or are removed or banned from it. Rejoining doesn't bring one back.
+- **The server's operator** ends all your tokens when they turn off your two-step
+  sign-in for you (`admin two-factor-off`, for someone locked out). Restarting the
+  server without `--mcp` stops every token at once, without revoking them.
+
+Revoked and expired tokens are deleted after 30 days. If you think a token leaked,
+revoke it first, then make a new one.
