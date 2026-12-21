@@ -24,10 +24,10 @@ use support::{BACK_ONLINE, Env, PW, eventually};
 use tokio::sync::Notify;
 use url::Url;
 use yapp_client_core::call::{
-    AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
-    CallEngine, CallError, CallEvent, CallEvents, CallQuality, CallState, CallStats, ChosenDevice,
-    Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass,
-    NoiseFrames, PersonStats, Reception, Speaker,
+    AudioDevice, AudioDeviceId, AudioDeviceLists, Bluetooth, BoxFuture, Call, CallControls,
+    CallEnd, CallEngine, CallError, CallEvent, CallEvents, CallQuality, CallState, CallStats,
+    ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
+    MeasuredStats, MediaPass, NoiseFrames, PersonStats, Reception, Speaker,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -354,6 +354,7 @@ fn audio_device(id: &str, name: &str, is_default: bool) -> AudioDevice {
         id: AudioDeviceId::new(id),
         name: name.into(),
         is_default,
+        bluetooth: false,
     }
 }
 
@@ -2007,6 +2008,69 @@ async fn noise_suppression_is_strong_until_changed_kept_on_this_device_and_used_
         }],
         "the call starts with it"
     );
+}
+
+/// Bluetooth shows by the device's transport, and by a microphone the call hears
+/// recording in a headset's call mode; the call's rate goes with the call.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_bluetooth_headset_shows_by_its_transport_or_its_call_mode(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let mut lists = laptop(None, false);
+    lists.outputs.push(AudioDevice {
+        bluetooth: true,
+        ..audio_device("bt-1", "Headset", false)
+    });
+    lists.inputs.push(audio_device("bt-2", "Headset", false));
+    engine.plug_quietly(lists);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.refresh_audio_devices().await;
+    assert_eq!(alice.bluetooth(), Bluetooth::default(), "built-in in use");
+
+    alice
+        .set_output_device(Some(&AudioDeviceId::new("bt-1")))
+        .await
+        .unwrap();
+    alice
+        .set_input_device(Some(&AudioDeviceId::new("bt-2")))
+        .await
+        .unwrap();
+    let speakers_only = Bluetooth {
+        speakers: true,
+        ..Bluetooth::default()
+    };
+    assert_eq!(
+        alice.bluetooth(),
+        speakers_only,
+        "this system can't tell the mic"
+    );
+
+    let mut events = alice.events();
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(alice.microphone_rate(), None, "until the engine says");
+    engine.report(0, CallEvent::MicrophoneRate(16_000));
+    told(&mut events, ClientEvent::AudioDevicesChanged).await;
+    assert_eq!(alice.microphone_rate(), Some(16_000));
+    assert_eq!(
+        alice.bluetooth(),
+        Bluetooth {
+            call_mode: true,
+            ..speakers_only
+        },
+        "in a call mode, which alone isn't called Bluetooth"
+    );
+    assert!(
+        alice.call_report().contains("Microphone rate: 16 kHz"),
+        "{}",
+        alice.call_report()
+    );
+
+    alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&alice, CallState::Idle).await);
+    assert_eq!(alice.microphone_rate(), None, "no call, no rate");
+    assert_eq!(alice.bluetooth(), speakers_only);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

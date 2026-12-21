@@ -363,6 +363,9 @@ impl Driver {
                                 noise::set_active(&self.sh, Some(state));
                             }
                         }
+                        Some(CallEvent::MicrophoneRate(rate)) => {
+                            devices::set_microphone_rate(&self.sh, Some(rate));
+                        }
                         Some(CallEvent::Reconnecting) => {
                             set_state(&self.sh, CallState::Reconnecting);
                         }
@@ -762,6 +765,7 @@ async fn hang_up(sh: &Shared, live: Option<Live>, why: ShareStop) {
     }
     set_speakers(sh, Vec::new());
     noise::set_active(sh, None);
+    devices::set_microphone_rate(sh, None);
     stats::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);

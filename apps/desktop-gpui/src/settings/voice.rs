@@ -4,6 +4,10 @@
 //!
 //! The microphone is opened for the meter while this page is open, and closed as it
 //! closes ([`VoicePage::closed`]); the page says so, as the system may show it in use.
+//!
+//! A Bluetooth microphone or speakers gets a calm line under its dropdown
+//! ([`crate::bluetooth_note`]): by the device's transport, or by the meter's microphone
+//! recording in a headset's call mode.
 
 mod advanced;
 mod devices;
@@ -16,13 +20,15 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, div, prelude::FluentBuilder as _, px,
+    KeyDownEvent, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, div, prelude::FluentBuilder as _,
+    px,
 };
 use yapp_client_core::VoiceInput;
-use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind};
+use yapp_client_core::call::{AudioDeviceId, AudioDevices, Bluetooth, DeviceChoice, DeviceKind};
 
 use super::SettingsPanel;
+use crate::bluetooth_note;
 use crate::dropdown::{Dropdown, Picked};
 use crate::errors;
 use crate::form;
@@ -32,6 +38,7 @@ use crate::theme::Theme;
 use crate::ui::section_label::section_label;
 use devices::device_rows;
 use mic_check::MicCheck;
+pub(super) use mic_check::MicRate;
 use sensitivity::Sensitivity;
 
 /// The page's own state, kept by the settings panel.
@@ -42,6 +49,10 @@ pub(super) struct VoicePage {
     check: Option<Entity<MicCheck>>,
     /// The microphone and speakers `check` opened, by name.
     check_devices: (Option<String>, Option<String>),
+    /// What `check`'s microphone records at, once it said: one of the two Bluetooth
+    /// signals (`bluetooth_note`).
+    meter_rate: Option<u32>,
+    _check_rate: Option<Subscription>,
     /// While the page is open: the input sensitivity, read once as it opens.
     sensitivity: Option<Entity<Sensitivity>>,
     advanced_open: bool,
@@ -69,6 +80,8 @@ impl VoicePage {
             speakers,
             check: None,
             check_devices: (None, None),
+            meter_rate: None,
+            _check_rate: None,
             sensitivity: None,
             advanced_open: false,
             capturing_talk_key: false,
@@ -89,6 +102,8 @@ impl VoicePage {
     /// waiting (as [`Sensitivity`] goes).
     pub(super) fn closed(&mut self) {
         self.check = None;
+        self.meter_rate = None;
+        self._check_rate = None;
         self.sensitivity = None;
         self.capturing_talk_key = false;
         self._subs.truncate(DROPDOWN_SUBS);
@@ -142,17 +157,6 @@ fn talk_key_row(capturing: bool, key: Option<&str>) -> (String, bool) {
 const MIC_IN_USE_NOTE: &str = "The meter listens to your microphone while this page is open, \
      so your system may show it in use.";
 
-/// Under Input, on macOS: why a Bluetooth headset sounds worse while its microphone is
-/// on. macOS switches it to its call mode, mono and lower quality, until the microphone
-/// is let go; nothing YAPP can change.
-pub(super) const BLUETOOTH_NOTE: &str = "Bluetooth headsets switch to call quality (mono) \
-     while their microphone is in use. That's macOS; use another microphone to keep stereo.";
-
-/// The Bluetooth note, on `macos` only.
-pub(super) fn bluetooth_note(macos: bool) -> Option<&'static str> {
-    macos.then_some(BLUETOOTH_NOTE)
-}
-
 /// Why changing a voice setting didn't work.
 fn voice_error(e: &yapp_client_core::ClientError) -> String {
     errors::user_message(e, "this device")
@@ -176,6 +180,21 @@ fn labelled(label: &'static str, control: impl IntoElement, t: &Theme) -> Div {
 
 /// How wide the labels on the left are.
 const LABEL_WIDTH: gpui::Pixels = px(88.0);
+
+/// A Bluetooth note under its device's dropdown (lined up with it when it's shown),
+/// for screen readers too.
+fn note_under_device(
+    id: &'static str,
+    note: &'static str,
+    aligned: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    caption(note, t)
+        .id(id)
+        .role(Role::Label)
+        .aria_label(note)
+        .when(aligned, |d| d.pl(LABEL_WIDTH + Theme::space(3)))
+}
 
 fn caption(text: impl Into<SharedString>, t: &Theme) -> Div {
     div()
@@ -223,6 +242,12 @@ impl SettingsPanel {
         cx.new(|_| Sensitivity::new(value, save))
     }
 
+    /// The meter and check while the page is open, for a test to speak for.
+    #[cfg(test)]
+    pub(super) fn voice_check(&self) -> Option<Entity<MicCheck>> {
+        self.voice.check.clone()
+    }
+
     /// Open the meter and check on the devices picked now, unless they're already.
     fn sync_check(&mut self, cx: &mut Context<Self>) {
         if self.tab != super::SettingsTab::Voice {
@@ -241,10 +266,15 @@ impl SettingsPanel {
         }
         // The old one lets go of the microphone before the new one opens it.
         self.voice.check = None;
+        self.voice.meter_rate = None;
         let (input, output) = wanted.clone();
         let (client, theme) = (self.client.clone(), self.theme);
-        self.voice.check =
-            Some(cx.new(|cx| MicCheck::new(input, output, client, sensitivity, theme, cx)));
+        let check = cx.new(|cx| MicCheck::new(input, output, client, sensitivity, theme, cx));
+        self.voice._check_rate = Some(cx.subscribe(&check, |this, _, MicRate(rate), cx| {
+            this.voice.meter_rate = Some(*rate);
+            cx.notify();
+        }));
+        self.voice.check = Some(check);
         self.voice.check_devices = wanted;
     }
 
@@ -395,6 +425,7 @@ impl SettingsPanel {
     fn render_input(&self, listed: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let devices = self.client.audio_devices();
+        let bluetooth = self.bluetooth(&devices);
         let mic = self.voice.mic.clone();
         div()
             .flex()
@@ -411,14 +442,18 @@ impl SettingsPanel {
                     .clone()
                     .map(|check| div().pl(LABEL_WIDTH + Theme::space(3)).child(check)),
             )
-            .children(bluetooth_note(cfg!(target_os = "macos")).map(|note| {
-                caption(note, &t)
-                    .id("voice-bluetooth-note")
-                    .role(Role::Label)
-                    .aria_label(note)
-                    .when(listed, |d| d.pl(LABEL_WIDTH + Theme::space(3)))
-            }))
+            .children(
+                bluetooth_note::microphone(bluetooth)
+                    .map(|note| note_under_device("voice-bluetooth-microphone", note, listed, &t)),
+            )
             .into_any_element()
+    }
+
+    /// Bluetooth among the devices in use, the microphone's rate included: the call's
+    /// while one is up (the meter stops for it), else the meter's.
+    fn bluetooth(&self, devices: &AudioDevices) -> Bluetooth {
+        let rate = self.client.microphone_rate().or(self.voice.meter_rate);
+        devices.bluetooth(rate)
     }
 
     fn render_output(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -431,6 +466,10 @@ impl SettingsPanel {
             .gap(Theme::space(3))
             .child(section_label("Output", &t))
             .child(self.render_device("Speakers", &speakers, &devices.outputs, &devices.output, cx))
+            .children(
+                bluetooth_note::speakers(self.bluetooth(&devices))
+                    .map(|note| note_under_device("voice-bluetooth-speakers", note, true, &t)),
+            )
             .into_any_element()
     }
 
@@ -545,12 +584,6 @@ mod tests {
             ("Press a key… (Escape cancels)".to_owned(), false),
             "while waiting for a key, only Escape backs out"
         );
-    }
-
-    #[test]
-    fn the_bluetooth_note_is_for_macos_only() {
-        assert_eq!(bluetooth_note(true), Some(BLUETOOTH_NOTE));
-        assert_eq!(bluetooth_note(false), None);
     }
 
     #[test]

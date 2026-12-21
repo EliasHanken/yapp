@@ -11,9 +11,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{CallState, NoiseSuppression};
@@ -42,6 +42,33 @@ struct Shown {
     manual: bool,
 }
 
+/// The microphone the check opened records at this rate, in Hz: told as it opens, when
+/// it changes, and again each time the meter goes back to listening.
+pub(in crate::settings) struct MicRate(pub u32);
+
+/// What of the microphone's rate the page was told, so a rate the page has is never
+/// older than the meter's.
+#[derive(Debug, Default)]
+struct RateTeller {
+    told: Option<u32>,
+    listening: bool,
+}
+
+impl RateTeller {
+    /// The rate to tell now, if any: the test's `rate`, its `status` now.
+    fn next(&mut self, rate: Option<u32>, status: &Status) -> Option<u32> {
+        let listening = *status == Status::Listening;
+        if listening && !self.listening {
+            // The meter (re)opened: tell it afresh.
+            self.told = None;
+        }
+        self.listening = listening;
+        let rate = rate.filter(|&rate| self.told != Some(rate))?;
+        self.told = Some(rate);
+        Some(rate)
+    }
+}
+
 pub(in crate::settings) struct MicCheck {
     theme: Theme,
     client: ClientHandle,
@@ -55,9 +82,13 @@ pub(in crate::settings) struct MicCheck {
     /// The preset the running test was last given.
     preset: NoiseSuppression,
     shown: Shown,
+    /// What [`MicRate`] last told.
+    rate: RateTeller,
     _frames: Task<()>,
     _observe: Subscription,
 }
+
+impl EventEmitter<MicRate> for MicCheck {}
 
 impl MicCheck {
     /// Opens the microphone `input` (by name; `None`: the system default), to play the
@@ -103,6 +134,7 @@ impl MicCheck {
                 note: None,
                 manual: false,
             },
+            rate: RateTeller::default(),
             _frames: frames,
             _observe: observe,
         };
@@ -125,6 +157,9 @@ impl MicCheck {
         let status = self.test.status();
         if stop_for_call(&status, self.in_call()) {
             self.test.send(Event::CallStarted);
+        }
+        if let Some(rate) = self.rate.next(self.test.mic_rate(), &status) {
+            cx.emit(MicRate(rate));
         }
         let preset = self.client.noise_suppression();
         if preset != self.preset {
@@ -328,6 +363,21 @@ mod tests {
 
     fn monitoring(hearing: NoiseSuppression, through: Through) -> Status {
         Status::Monitoring { hearing, through }
+    }
+
+    #[test]
+    fn the_microphones_rate_is_told_as_it_opens_changes_and_reopens() {
+        let mut rate = RateTeller::default();
+        assert_eq!(rate.next(None, &Status::Starting), None, "not open yet");
+        assert_eq!(rate.next(Some(48_000), &Status::Listening), Some(48_000));
+        assert_eq!(rate.next(Some(48_000), &Status::Listening), None, "once");
+        // You hear yourself, then stop: the meter reopens and tells again.
+        let hearing = monitoring(Strong, Through::Headphones);
+        assert_eq!(rate.next(Some(48_000), &hearing), None);
+        assert_eq!(rate.next(Some(48_000), &Status::Listening), Some(48_000));
+        // The microphone came back in a headset's call mode.
+        assert_eq!(rate.next(Some(16_000), &Status::Listening), Some(16_000));
+        assert_eq!(rate.next(Some(16_000), &Status::Listening), None);
     }
 
     #[test]

@@ -119,6 +119,8 @@ struct Shared {
     clock: SharedClock,
     /// What became of the frames handed to DFN3.
     frames: Counters,
+    /// The rate libwebrtc captures at, as it last said (0 until it does).
+    capture_rate: AtomicU32,
 }
 
 /// Where DFN3 is, for a processor.
@@ -223,6 +225,11 @@ impl NoiseControl {
     pub(crate) fn frames(&self) -> FrameCounts {
         self.0.frames.read()
     }
+
+    /// The rate the microphone is captured at, once libwebrtc has said.
+    pub(crate) fn capture_rate(&self) -> Option<u32> {
+        Some(self.0.capture_rate.load(Ordering::Relaxed)).filter(|&rate| rate > 0)
+    }
 }
 
 pub(crate) struct CaptureNoise {
@@ -285,6 +292,7 @@ impl CaptureNoise {
             model: AtomicU8::new(Model::NotLoaded as u8),
             clock,
             frames: Counters::default(),
+            capture_rate: AtomicU32::new(0),
         });
         let mut processor = CaptureNoise {
             shared: shared.clone(),
@@ -519,6 +527,7 @@ impl CaptureNoise {
 impl CaptureProcessor for CaptureNoise {
     fn initialize(&mut self, sample_rate_hz: i32, _num_channels: i32) {
         let rate = u32::try_from(sample_rate_hz).unwrap_or(0);
+        self.shared.capture_rate.store(rate, Ordering::Relaxed);
         if panic::catch_unwind(AssertUnwindSafe(|| self.configure(rate))).is_err() {
             self.broken();
         }

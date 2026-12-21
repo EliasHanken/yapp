@@ -24,6 +24,9 @@
 //!   picked, the SDK has no way back to "whatever the default is". Asking for the
 //!   default then fails with `CallError::RestartNeeded` instead of pretending, and
 //!   client-core shows it (`DeviceChoice::switch_failed`). Not built or tried on Windows.
+//! - **Bluetooth**: libwebrtc's lists don't say how a device is connected; the system
+//!   is asked by the same id ([`crate::transport`]: macOS and Windows tell, Linux
+//!   doesn't).
 //! - libwebrtc does tell about device changes (`AudioDeviceObserver::OnDevicesUpdated`,
 //!   on macOS and Windows), but the SDK doesn't pass that on. So a call lists again every
 //!   [`POLL`] and reports what changed.
@@ -32,6 +35,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use livekit::prelude::{AudioError, PlatformAudio};
+
+use crate::transport::{self, Transports};
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, CallError, CallEvent, CallEvents, ChosenDevice,
@@ -60,10 +65,8 @@ pub(crate) fn list() -> Result<AudioDeviceLists, CallError> {
 
 /// [`list`], with the device module already open.
 pub(crate) fn list_with(platform: &PlatformAudio) -> AudioDeviceLists {
-    let ours = |kind| {
-        let listed = sdk_list(platform, kind);
-        tidy(&listed).into_iter().map(|(_, d)| d).collect()
-    };
+    let transports = transport::system();
+    let ours = |kind| marked(tidy(&sdk_list(platform, kind)), &transports);
     AudioDeviceLists {
         inputs: ours(DeviceKind::Input),
         outputs: ours(DeviceKind::Output),
@@ -227,8 +230,20 @@ fn tidy(listed: &[(String, String)]) -> Vec<(usize, AudioDevice)> {
                 is_default: default == Some(name.as_str()),
                 id: AudioDeviceId::new(id.clone()),
                 name: name.clone(),
+                bluetooth: false,
             };
             (i, device)
+        })
+        .collect()
+}
+
+/// [`tidy`]'s devices, each marked Bluetooth or not as `transports` say.
+fn marked(tidied: Vec<(usize, AudioDevice)>, transports: &impl Transports) -> Vec<AudioDevice> {
+    tidied
+        .into_iter()
+        .map(|(_, device)| AudioDevice {
+            bluetooth: transports.is_bluetooth(device.id.as_str()),
+            ..device
         })
         .collect()
 }
@@ -321,6 +336,35 @@ mod tests {
                 ("73", "MacBook Pro Microphone", true)
             ]
         );
+    }
+
+    /// A system that says which ids are Bluetooth.
+    struct Bluetooth(&'static [&'static str]);
+
+    impl Transports for Bluetooth {
+        fn transport(&self, id: &str) -> Option<transport::Transport> {
+            let code = if self.0.contains(&id) {
+                *b"blue"
+            } else {
+                *b"bltn"
+            };
+            Some(transport::Transport::CoreAudio(u32::from_be_bytes(code)))
+        }
+    }
+
+    #[test]
+    fn devices_the_system_calls_bluetooth_are_marked_so() {
+        let listed = raw(&[
+            ("default", "default (AirPods Pro)"),
+            ("73", "MacBook Pro Microphone"),
+            ("88", "AirPods Pro"),
+        ]);
+        let marked = marked(tidy(&listed), &Bluetooth(&["88"]));
+        let seen: Vec<_> = marked
+            .iter()
+            .map(|d| (d.id.as_str(), d.is_default, d.bluetooth))
+            .collect();
+        assert_eq!(seen, [("73", false, false), ("88", true, true)]);
     }
 
     #[test]

@@ -24,6 +24,8 @@ struct Facts {
     state: CallState,
     stats: Option<CallStats>,
     devices: AudioDevices,
+    /// What the call's microphone records at, if its engine said.
+    microphone_rate: Option<u32>,
     muted: bool,
     deafened: bool,
 }
@@ -41,6 +43,7 @@ impl ClientHandle {
             state: self.call_state(),
             stats: sh.calls.stats(),
             devices: devices::audio_devices(sh),
+            microphone_rate: sh.calls.microphone_rate(),
             muted: !voice::mic_open_now(sh),
             deafened: choice.self_deaf,
         })
@@ -95,6 +98,9 @@ fn render(facts: &Facts) -> String {
     }
     let devices = &facts.devices;
     line("Microphone", &device(&devices.input, &devices.inputs));
+    if let Some(rate) = facts.microphone_rate {
+        line("Microphone rate", &khz(rate));
+    }
     line("Speakers", &device(&devices.output, &devices.outputs));
     line("Muted", yes_no(facts.muted));
     line("Deafened", yes_no(facts.deafened));
@@ -151,13 +157,14 @@ fn codec_name(codec: &str) -> String {
 /// The device in use for `choice`, by name.
 fn device(choice: &DeviceChoice, present: &[AudioDevice]) -> String {
     let named = |d: &AudioDevice| one_line(&d.name);
+    let bluetooth = |d: &AudioDevice| if d.bluetooth { ", Bluetooth" } else { "" };
     let mut said = match &choice.using {
         Some(id) => match present.iter().find(|d| &d.id == id) {
-            Some(d) => format!("{} (picked)", named(d)),
+            Some(d) => format!("{} (picked{})", named(d), bluetooth(d)),
             None => "picked, not listed".to_owned(),
         },
         None => match present.iter().find(|d| d.is_default) {
-            Some(d) => format!("system default ({})", named(d)),
+            Some(d) => format!("system default ({}{})", named(d), bluetooth(d)),
             None => "system default".to_owned(),
         },
     };
@@ -178,6 +185,16 @@ fn one_line(name: &str) -> String {
         .collect()
 }
 
+/// 16000 Hz reads "16 kHz", 44100 Hz "44.1 kHz".
+fn khz(rate: u32) -> String {
+    let khz = f64::from(rate) / 1000.0;
+    if rate.is_multiple_of(1000) {
+        format!("{khz:.0} kHz")
+    } else {
+        format!("{khz:.1} kHz")
+    }
+}
+
 fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
@@ -192,6 +209,7 @@ mod tests {
             id: AudioDeviceId::new(id),
             name: name.into(),
             is_default,
+            bluetooth: false,
         }
     }
 
@@ -201,6 +219,7 @@ mod tests {
             state: CallState::Connected,
             stats,
             devices: AudioDevices::default(),
+            microphone_rate: None,
             muted: false,
             deafened: true,
         }
@@ -257,6 +276,36 @@ mod tests {
         assert_eq!(codec_name("opus"), "opus");
         assert_eq!(codec_name("audio/red"), "audio/red");
         assert_eq!(codec_name("opus\nToken: secret"), "unrecognised");
+    }
+
+    #[test]
+    fn bluetooth_devices_and_the_microphones_rate_are_reported() {
+        let headset = AudioDevice {
+            bluetooth: true,
+            ..speaker("1", "AirPods Pro", true)
+        };
+        assert_eq!(
+            device(&DeviceChoice::default(), std::slice::from_ref(&headset)),
+            "system default (AirPods Pro, Bluetooth)"
+        );
+        let picked = DeviceChoice {
+            using: Some(AudioDeviceId::new("1")),
+            ..DeviceChoice::default()
+        };
+        assert_eq!(
+            device(&picked, &[headset]),
+            "AirPods Pro (picked, Bluetooth)"
+        );
+
+        let report = render(&facts(None));
+        assert!(!report.contains("Microphone rate"), "not known: {report}");
+        let report = render(&Facts {
+            microphone_rate: Some(16_000),
+            ..facts(None)
+        });
+        assert!(report.contains("Microphone rate: 16 kHz\n"), "{report}");
+        assert_eq!(khz(44_100), "44.1 kHz");
+        assert_eq!(khz(48_000), "48 kHz");
     }
 
     #[test]

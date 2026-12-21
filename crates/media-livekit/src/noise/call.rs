@@ -52,6 +52,8 @@ struct State {
     recovering_since: Option<Instant>,
     /// A preset was chosen since the call was last told: what follows is news at once.
     chosen_anew: bool,
+    /// The microphone's rate the call was last told.
+    told_rate: Option<u32>,
     late_log: LateLog,
 }
 
@@ -75,6 +77,7 @@ impl CallNoise {
                 retries: 0,
                 recovering_since: None,
                 chosen_anew: true,
+                told_rate: None,
                 late_log: LateLog::default(),
             }),
         }));
@@ -119,7 +122,8 @@ impl CallNoise {
     }
 
     /// Brings libwebrtc's part in line with what the processor does, and tells the call
-    /// what runs (and why, if it's a fallback) if that changed.
+    /// what runs (and why, if it's a fallback), and the microphone's rate, if that
+    /// changed.
     pub(crate) fn check(&self) {
         let (running, why) = self.0.control.running_and_why();
         let retries = self.0.control.retries();
@@ -135,6 +139,17 @@ impl CallNoise {
                 "noise suppression: trying Strong again after a cool-down"
             );
             state.retries = retries;
+        }
+        // Bluetooth in its call mode records at 16 kHz or below (client-core's
+        // `Bluetooth`): the app says so.
+        if let Some(rate) = self
+            .0
+            .control
+            .capture_rate()
+            .filter(|&r| state.told_rate != Some(r))
+        {
+            self.0.events.send(CallEvent::MicrophoneRate(rate));
+            state.told_rate = Some(rate);
         }
         let now = active(state.preset, running);
         // The processor always says why it falls back; never leave the app without one.
@@ -225,6 +240,36 @@ mod tests {
             }
         }
         told
+    }
+
+    fn rates(events: &mut UnboundedReceiver<CallEvent>) -> Vec<u32> {
+        let mut rates = vec![];
+        while let Ok(event) = events.try_recv() {
+            if let CallEvent::MicrophoneRate(rate) = event {
+                rates.push(rate);
+            }
+        }
+        rates
+    }
+
+    #[test]
+    fn the_microphones_rate_is_told_once_known_and_when_it_changes() {
+        let mut f = start(NoiseSuppression::Off);
+        f.noise.check();
+        assert!(
+            rates(&mut f.events).is_empty(),
+            "not before the capture starts"
+        );
+
+        f.processor.initialize(48_000, 1);
+        f.noise.check();
+        f.noise.check();
+        assert_eq!(rates(&mut f.events), [48_000], "once");
+
+        // The headset went into its call mode.
+        f.processor.initialize(16_000, 1);
+        f.noise.check();
+        assert_eq!(rates(&mut f.events), [16_000]);
     }
 
     #[test]
