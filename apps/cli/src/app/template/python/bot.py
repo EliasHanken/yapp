@@ -14,6 +14,8 @@ Settings come from the environment, never from flags (flags show up in `ps`):
                            YAPP_WEBHOOK_SECRET_FILE (default .yapp/webhook-secret)
   YAPP_WEBHOOK_SECRET_OLD  the previous secret, during a rotation (optional)
   HOST, PORT               where to listen (default 127.0.0.1 and 8787)
+  YAPP_DEV_NONCE           set by `yapp-cli app dev`, which checks with it that the bot
+                           on this port is the one it started (see do_GET)
 """
 
 import calendar
@@ -85,6 +87,19 @@ class Bot:
 def handler(bot):
     class Webhook(BaseHTTPRequestHandler):
         timeout = 10  # Seconds a slow client may take.
+
+        def do_GET(self):
+            # `yapp-cli app dev` asks this before it sends the bot any event: only the
+            # bot it started knows YAPP_DEV_NONCE, so nothing else that took the port
+            # gets events.
+            nonce = os.environ.get("YAPP_DEV_NONCE", "")
+            if nonce and self.path == "/yapp-dev":
+                self.send_response(200)
+                self.send_header("YAPP-Dev-Nonce", nonce)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.finish_with(404)
 
         def do_POST(self):
             try:

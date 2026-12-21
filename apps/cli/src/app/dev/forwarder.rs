@@ -18,6 +18,31 @@ use super::Output;
 /// How long the bot has to answer a webhook, as the server gives it.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The environment variable that tells a webhook bot `app dev`'s nonce, the path it
+/// answers it on, and the header it answers with.
+pub const NONCE_ENV: &str = "YAPP_DEV_NONCE";
+pub const CHECK_PATH: &str = "/yapp-dev";
+pub const NONCE_HEADER: &str = "YAPP-Dev-Nonce";
+
+/// A fresh nonce: 128 random bits, in hex.
+pub fn nonce() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+        .map_err(|_| anyhow::anyhow!("no randomness for app dev's nonce"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Who answers on the bot's port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    /// Nothing yet.
+    Nobody,
+    /// The bot `app dev` started: it knows the nonce.
+    Ours,
+    /// Something else, which gets no events.
+    Stranger,
+}
+
 /// One webhook, ready to send: its body and its two headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signed {
@@ -59,9 +84,47 @@ impl std::fmt::Debug for Forwarder {
 impl Forwarder {
     /// A forwarder to the bot listening on `127.0.0.1:port`.
     pub fn new(port: u16, secret: WebhookSecret) -> anyhow::Result<Forwarder> {
-        let http = super::http_client(ANSWER_TIMEOUT)?;
+        Forwarder::with_timeout(port, secret, ANSWER_TIMEOUT)
+    }
+
+    /// [`Forwarder::new`], giving the bot `timeout` to answer.
+    pub fn with_timeout(
+        port: u16,
+        secret: WebhookSecret,
+        timeout: Duration,
+    ) -> anyhow::Result<Forwarder> {
+        let http = super::local_http_client(timeout)?;
         let url = Url::parse(&format!("http://127.0.0.1:{port}/"))?;
         Ok(Forwarder { http, url, secret })
+    }
+
+    /// Who listens on the bot's port: the bot `app dev` started answers `GET
+    /// /yapp-dev` with `nonce`, which only it was given. Never sent the nonce itself.
+    pub async fn listener(&self, nonce: &str) -> Listener {
+        let Ok(url) = self.url.join(CHECK_PATH.trim_start_matches('/')) else {
+            return Listener::Stranger;
+        };
+        let answer = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await;
+        match answer {
+            Err(e) if e.is_connect() => Listener::Nobody,
+            Err(_) => Listener::Stranger,
+            Ok(answer) => {
+                let echoed = answer
+                    .headers()
+                    .get(NONCE_HEADER)
+                    .is_some_and(|v| v.as_bytes() == nonce.as_bytes());
+                if answer.status().is_success() && echoed {
+                    Listener::Ours
+                } else {
+                    Listener::Stranger
+                }
+            }
+        }
     }
 
     /// Send `event` to the bot; its answer's status. Never the body or the secret in an
@@ -165,6 +228,52 @@ mod tests {
 
     fn secret() -> WebhookSecret {
         WebhookSecret::new("yapp_whsec_test-secret-for-forwarding").unwrap()
+    }
+
+    /// Answers every request on `listener` with `head` (a status line and headers).
+    fn answer_with(listener: std::net::TcpListener, head: &'static str) {
+        use std::io::{Read as _, Write as _};
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "{head}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn only_the_bot_that_knows_the_nonce_gets_events() {
+        let nonce = nonce().unwrap();
+        assert_eq!(nonce.len(), 32);
+        assert_ne!(nonce, super::nonce().unwrap());
+
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let to = |port| Forwarder::new(port, secret()).unwrap();
+        assert_eq!(to(port).listener(&nonce).await, Listener::Nobody);
+
+        let ours = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours_port = ours.local_addr().unwrap().port();
+        let head: &'static str =
+            Box::leak(format!("HTTP/1.1 200 OK\r\n{NONCE_HEADER}: {nonce}\r\n").into_boxed_str());
+        answer_with(ours, head);
+        assert_eq!(to(ours_port).listener(&nonce).await, Listener::Ours);
+
+        let stranger = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stranger_port = stranger.local_addr().unwrap().port();
+        answer_with(stranger, "HTTP/1.1 404 Not Found\r\n");
+        assert_eq!(to(stranger_port).listener(&nonce).await, Listener::Stranger);
+
+        let wrong = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let wrong_port = wrong.local_addr().unwrap().port();
+        answer_with(wrong, "HTTP/1.1 200 OK\r\nYAPP-Dev-Nonce: guessed\r\n");
+        assert_eq!(to(wrong_port).listener(&nonce).await, Listener::Stranger);
     }
 
     #[test]

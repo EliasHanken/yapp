@@ -7,7 +7,6 @@
 //! stand-in is caught the same way. `press <custom_id>` presses the newest stand-in
 //! with that button.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use time::OffsetDateTime;
@@ -16,6 +15,7 @@ use yapp_protocol::bot::{BotAuthorDto, BotEditRequest, BotMessageDto};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse, ComponentDto};
 
 use super::Output;
+use super::recent::Recent;
 
 /// What a caught request is answered with: a status and a JSON body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,12 +44,13 @@ struct Replayed {
     answered: bool,
 }
 
+/// Each forgets after ten minutes or a thousand entries ([`Recent`]).
 #[derive(Debug, Default)]
 struct State {
-    interactions: HashMap<InteractionId, Replayed>,
-    stand_ins: HashMap<MessageId, ChannelId>,
+    interactions: Recent<InteractionId, Replayed>,
+    stand_ins: Recent<MessageId, ChannelId>,
     /// The newest stand-in carrying each button.
-    buttons: HashMap<String, MessageId>,
+    buttons: Recent<String, MessageId>,
 }
 
 /// The replayed interactions and the stand-in messages their answers made.

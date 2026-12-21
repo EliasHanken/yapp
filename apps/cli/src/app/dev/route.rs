@@ -17,8 +17,10 @@ const ROUTES: &[&str] = &[
     "/v1/bot/channels/:id/widgets/:widget_id",
 ];
 
-/// `path` as its route's template. A path no known route matches keeps only its plain
-/// lowercase words; every other segment (an id, an emoji, a name) is `:id`.
+/// `path` as its route's template. A path no known route matches keeps the bot API's
+/// own words (`v1`, `bot`, `channels`…) only until the first segment that isn't one;
+/// that segment and every one after it is `:id`, so a name, a slug or an id never
+/// prints.
 pub fn template(path: &str) -> String {
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     for route in ROUTES {
@@ -35,29 +37,30 @@ pub fn template(path: &str) -> String {
             return (*route).to_owned();
         }
     }
+    let known = segments
+        .iter()
+        .take_while(|s| s.is_empty() || route_word(s))
+        .count();
     let generic: Vec<&str> = segments
         .iter()
-        .map(|s| {
-            if s.is_empty() || plain_word(s) {
-                s
-            } else {
-                ":id"
-            }
-        })
+        .enumerate()
+        .map(|(i, s)| if i < known { s } else { ":id" })
         .collect();
     format!("/{}", generic.join("/"))
 }
 
-/// A route's own word, such as `messages` or `v1`: short, lowercase ASCII letters with
-/// at most a digit after the first. Ids, emoji and percent-encoded names aren't.
-fn plain_word(s: &str) -> bool {
-    let mut bytes = s.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
-        && s.len() <= 24
-        && s.bytes().filter(u8::is_ascii_digit).count() <= 1
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+/// A literal word of one of the bot API's routes.
+fn route_word(s: &str) -> bool {
+    ROUTES
+        .iter()
+        .flat_map(|r| r.split('/'))
+        .any(|w| !w.is_empty() && !w.starts_with(':') && w == s)
 }
+
+/// The methods printed as they are; anything else is `OTHER`.
+const METHODS: &[&str] = &[
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
+];
 
 /// The server's error code from an answer's body (`{"error":{"code":"missing_scope"}}`),
 /// if it has one that looks like a code. Nothing else from the body is kept.
@@ -75,6 +78,7 @@ pub fn error_code(body: &[u8]) -> Option<String> {
 /// The line for one request: `method`, `path` (templated here), the answer's `status`
 /// and the server's error `code`, if any, and a `note` of the pass-through's own.
 pub fn line(method: &str, path: &str, status: u16, code: Option<&str>, note: &str) -> String {
+    let method = METHODS.iter().find(|m| **m == method).unwrap_or(&"OTHER");
     let mut line = format!("[api] {method} {} {status}", template(path));
     if let Some(code) = code {
         line.push(' ');
@@ -127,14 +131,28 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_route_keeps_its_words_and_hides_the_rest() {
+    fn an_unknown_route_keeps_the_apis_words_until_the_first_other() {
         assert_eq!(
             template(&format!("/v1/bot/threads/{MESSAGE}/replies")),
-            "/v1/bot/threads/:id/replies"
+            "/v1/bot/:id/:id/:id"
         );
-        assert_eq!(template("/v2/bot/x/alice.dice"), "/v2/bot/x/:id");
-        assert_eq!(template("/v1/bot/x/12345"), "/v1/bot/x/:id");
+        assert_eq!(
+            template("/v1/bot/channels/general-chat/messages/x/y"),
+            "/v1/bot/channels/:id/:id/:id/:id"
+        );
+        assert_eq!(template("/v2/bot/x/alice.dice"), "/:id/:id/:id/:id");
+        assert_eq!(template("/v1/bot/users/alice"), "/v1/bot/:id/:id");
         assert_eq!(template("/"), "/");
+    }
+
+    #[test]
+    fn an_unknown_method_prints_as_other() {
+        assert_eq!(
+            line("PATCH", "/v1/bot/me", 405, None, ""),
+            "[api] PATCH /v1/bot/me 405"
+        );
+        let odd = line("YAPP_B_SECRETMETHOD", "/v1/bot/me", 400, None, "");
+        assert_eq!(odd, "[api] OTHER /v1/bot/me 400");
     }
 
     #[test]

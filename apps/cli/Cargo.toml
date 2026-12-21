@@ -37,6 +37,13 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+# Randomness for `app dev`'s check that the webhook bot it forwards to is its own.
+ring = "0.17"
+
+[target.'cfg(unix)'.dependencies]
+# `app dev` stops the bot's whole process group (`cargo run` and the bot it runs). In
+# the tree already (through os_info); a safe wrapper, so the CLI needs no `unsafe`.
+nix = { version = "0.31", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
 # AGPL server used only to run end-to-end tests, as client-core does.

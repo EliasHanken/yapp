@@ -85,6 +85,8 @@ pub struct Webhook {
     /// `None`: it's in `YAPP_WEBHOOK_SECRET` already, inherited as it is.
     pub secret_file: Option<PathBuf>,
     pub port: u16,
+    /// What it answers `app dev`'s check with ([`super::forwarder::Forwarder::listener`]).
+    pub nonce: String,
 }
 
 /// The command that starts `template`'s bot in `project`, talking to the bot API at
@@ -114,7 +116,8 @@ pub fn command(
                 .env_remove(WEBHOOK_SECRET_ENV);
         }
         cmd.env("HOST", "127.0.0.1")
-            .env("PORT", webhook.port.to_string());
+            .env("PORT", webhook.port.to_string())
+            .env(super::forwarder::NONCE_ENV, &webhook.nonce);
     }
     if template == Template::Rust && std::env::var_os("RUST_LOG").is_none() {
         cmd.env("RUST_LOG", "info");
@@ -184,6 +187,7 @@ mod tests {
         let webhook = Webhook {
             secret_file: Some(PathBuf::from("/p/.yapp/webhook-secret")),
             port: 50124,
+            nonce: "n0nce".into(),
         };
         let token = TokenSource::File(PathBuf::from("/p/.yapp/bot-token"));
         for template in [Template::TypeScript, Template::Python] {
@@ -198,6 +202,7 @@ mod tests {
                 ("YAPP_WEBHOOK_SECRET_FILE", "/p/.yapp/webhook-secret"),
                 ("HOST", "127.0.0.1"),
                 ("PORT", "50124"),
+                ("YAPP_DEV_NONCE", "n0nce"),
             ] {
                 assert!(
                     env.contains(&(want.0.to_owned(), Some(want.1.to_owned()))),
@@ -217,6 +222,7 @@ mod tests {
         let webhook = Webhook {
             secret_file: None,
             port: 1,
+            nonce: "n".into(),
         };
         let cmd = command(
             Template::Python,

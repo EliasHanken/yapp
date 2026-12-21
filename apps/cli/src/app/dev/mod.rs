@@ -21,6 +21,8 @@
 pub mod caught;
 pub mod forwarder;
 pub mod passthrough;
+mod process;
+mod recent;
 pub mod replay;
 pub mod route;
 pub mod template;
@@ -48,8 +50,9 @@ use yapp_protocol::events::{Event, EventEnvelope};
 use yapp_protocol::interactions::InteractionAction;
 
 use self::caught::{Place, Replays};
-use self::forwarder::Forwarder;
+use self::forwarder::{Forwarder, Listener};
 use self::passthrough::{Gateway, NotConnected, PassThrough};
+use self::process::{BotProcess, Interrupts};
 use self::replay::Command;
 use self::template::{Template, WEBHOOK_SECRET_ENV, WEBHOOK_SECRET_FILE_ENV, Webhook};
 use super::{install::MANIFEST, secrets};
@@ -60,12 +63,20 @@ pub type Output = Arc<dyn Fn(String) + Send + Sync>;
 /// A client for plain requests, with TLS as the SDK does it, following no redirects
 /// (the pass-through passes them on as they are).
 pub fn http_client(timeout: Duration) -> Result<reqwest::Client> {
+    Ok(http_builder(timeout)?.build()?)
+}
+
+/// [`http_client`] for this machine alone: never through a proxy.
+pub fn local_http_client(timeout: Duration) -> Result<reqwest::Client> {
+    Ok(http_builder(timeout)?.no_proxy().build()?)
+}
+
+fn http_builder(timeout: Duration) -> Result<reqwest::ClientBuilder> {
     let tls = yapp_bot::tls::client_config()?;
     Ok(reqwest::Client::builder()
         .tls_backend_preconfigured((*tls).clone())
         .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?)
+        .redirect(reqwest::redirect::Policy::none()))
 }
 
 /// Where the bot will find its token.
@@ -183,7 +194,15 @@ pub async fn run(
         let (secret_file, secret) =
             webhook_secret(project, env_secret.as_deref(), env_file.as_deref())?;
         let port = free_port().await?;
-        Some((Webhook { secret_file, port }, secret))
+        let nonce = forwarder::nonce()?;
+        Some((
+            Webhook {
+                secret_file,
+                port,
+                nonce,
+            },
+            secret,
+        ))
     } else {
         None
     };
@@ -208,15 +227,17 @@ pub async fn run(
         "[api] its calls to the bot API pass through {}, a line each",
         shown(&pass.url())
     );
-    let mut child = template::command(
+    // From here on Ctrl-C stops the bot (its own process group doesn't get it).
+    let mut interrupts = Interrupts::new().context("catching Ctrl-C")?;
+    let mut command = template::command(
         template,
         project,
         &pass.url(),
         &token,
         webhook.as_ref().map(|(w, _)| w),
-    )
-    .spawn()
-    .with_context(|| format!("starting the bot: is {} installed?", template.runtime()))?;
+    );
+    let mut child = BotProcess::spawn(&mut command)
+        .with_context(|| format!("starting the bot: is {} installed?", template.runtime()))?;
 
     let (target, mut gateway_task) = match webhook {
         None => {
@@ -231,11 +252,21 @@ pub async fn run(
                  {{\"url\": null}})",
                 w.port
             );
+            let forwarder = Arc::new(Forwarder::new(w.port, secret)?);
             tokio::select! {
                 status = child.wait() => return Ok(exit_code(status?)),
-                () = listening(w.port) => {}
+                () = interrupts.next() => return Ok(exit_code(child.stop(&mut interrupts).await?)),
+                ours = our_bot_listening(&forwarder, &w.nonce) => if !ours {
+                    out(format!(
+                        "[event] something else answers on 127.0.0.1:{}, not the bot app dev \
+                         started, so it gets no events. (A project made before app dev ran \
+                         it lacks the GET /yapp-dev answer: compare with a new `app new`.)",
+                        w.port
+                    ));
+                    child.stop(&mut interrupts).await?;
+                    return Ok(ExitCode::FAILURE);
+                },
             }
-            let forwarder = Arc::new(Forwarder::new(w.port, secret)?);
             let task = tokio::spawn(forwarder::run(
                 server.clone(),
                 bot_token,
@@ -246,15 +277,19 @@ pub async fn run(
         }
     };
 
-    let mut prompt = Prompt::new(directory.await, bot, target, replays, Arc::clone(&out));
+    let directory = tokio::select! {
+        directory = directory => directory,
+        () = interrupts.next() => return Ok(exit_code(child.stop(&mut interrupts).await?)),
+    };
+    let mut prompt = Prompt::new(directory, bot, target, replays, Arc::clone(&out));
     eprintln!("[replay] {}", prompt.greeting());
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     let mut reading = true;
     let status = loop {
         tokio::select! {
             status = child.wait() => break status?,
-            // The bot gets the Ctrl-C too; wait for it to finish.
-            _ = tokio::signal::ctrl_c() => break child.wait().await?,
+            // Stop it gently; a second Ctrl-C stops it at once.
+            () = interrupts.next() => break child.stop(&mut interrupts).await?,
             end = async {
                 match gateway_task.as_mut() {
                     Some(task) => task.await,
@@ -265,16 +300,12 @@ pub async fn run(
                     Ok(Err(e)) => out(format!("[event] the gateway stopped: {e}")),
                     _ => out("[event] the gateway stopped".to_owned()),
                 }
-                let _ = child.start_kill();
-                child.wait().await?;
+                child.stop(&mut interrupts).await?;
                 return Ok(ExitCode::FAILURE);
             }
             line = lines.next_line(), if reading => match line {
                 Ok(Some(line)) => match replay::parse(&line) {
-                    Ok(Some(Command::Quit)) => {
-                        let _ = child.start_kill();
-                        break child.wait().await?;
-                    }
+                    Ok(Some(Command::Quit)) => break child.stop(&mut interrupts).await?,
                     Ok(Some(command)) => prompt.run(command),
                     Ok(None) => {}
                     Err(e) => out(format!("[replay] {e}")),
@@ -303,13 +334,16 @@ async fn free_port() -> Result<u16> {
     Ok(probe.local_addr()?.port())
 }
 
-/// Until something listens on `127.0.0.1:port`.
-async fn listening(port: u16) {
-    while tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-        .await
-        .is_err()
-    {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+/// Wait until the bot's port answers; whether it's the bot `app dev` started (it
+/// answers with `nonce`). The port was free a moment before the bot was started, but
+/// another process could take it first: that one gets no events.
+async fn our_bot_listening(forwarder: &Forwarder, nonce: &str) -> bool {
+    loop {
+        match forwarder.listener(nonce).await {
+            Listener::Ours => return true,
+            Listener::Stranger => return false,
+            Listener::Nobody => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
     }
 }
 
@@ -476,9 +510,8 @@ impl Prompt {
                 }
             }
             Command::File(path) => {
-                let read = std::fs::read_to_string(&path)
-                    .with_context(|| format!("reading {}", path.display()))
-                    .and_then(|json| replay::from_file(&ctx, &json, now));
+                let read =
+                    replay::read_file(&path).and_then(|json| replay::from_file(&ctx, &json, now));
                 match read {
                     Ok(event) => {
                         if let Event::Interaction(d) = &event.event {

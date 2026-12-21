@@ -1,6 +1,7 @@
 //! `app dev` against a real server (the sqlx test harness, as client-core's tests run
-//! it): the pass-through's lines, a caught answer, and the forwarder carrying a real
-//! interaction to a webhook bot and back.
+//! it): the pass-through's lines, a caught answer, real edits, deletes and acks passing
+//! through, and the forwarder carrying a real interaction to a webhook bot and back
+//! (or not acking it when the bot fails).
 
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
@@ -462,5 +463,187 @@ async fn a_real_interaction_reaches_a_webhook_bot_signed_and_is_acked(pool: PgPo
         .count();
     assert_eq!(hellos, 1, "only bob's real one");
     gateway.abort();
+    env.stop().await;
+}
+
+/// The interaction events the server still holds for a bot (not acked, not dead).
+async fn unacked(pool: &PgPool) -> i64 {
+    let (left,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM app_events WHERE dead_at IS NULL AND type = 'interaction'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    left
+}
+
+/// bob uses `/hello` in #general until `done` (the gateway may still be opening).
+async fn bob_uses_hello_until(env: &Env, done: impl Fn() -> bool) {
+    let bob = env.login("bob").await;
+    let path = format!("/v1/channels/{}/interactions", env.s.a_general);
+    for _ in 0..5 {
+        let use_hello = json!({
+            "type": "command",
+            "installation_id": env.installed.installation.id,
+            "name": "hello",
+            "text": "",
+        });
+        env.post(&bob, &path, use_hello).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    panic!("bob's /hello never got through");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_real_events_ack_goes_through_the_relay_to_the_server(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (out, lines) = lines();
+    let replays = Replays::new(env.installed.installation.bot.id, Arc::clone(&out));
+    let pass = PassThrough::start(env.origin(), replays, out)
+        .await
+        .unwrap();
+    let bot = hello_bot(Client::new(pass.url().as_str(), env.token()).unwrap());
+    let running = tokio::spawn(bot.run());
+    eventually("the bot's gateway opens", || {
+        said(&lines, "[api] GET /v1/bot/gateway 101")
+    })
+    .await;
+
+    bob_uses_hello_until(&env, || {
+        said(&lines, "[api] POST /v1/bot/interactions/:id/answer 200")
+    })
+    .await;
+    assert!(env.general().await.iter().any(|b| b == "Hello, Bob!"));
+    let deadline = tokio::time::Instant::now() + T;
+    while unacked(&env.pool).await > 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the ack never arrived"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !said(&lines, "[replay]"),
+        "a real event is never taken for a replay"
+    );
+    running.abort();
+    env.stop().await;
+}
+
+/// A webhook bot that answers every webhook with `status`, after `delay`.
+async fn failing_webhook_bot(status: u16, delay: Duration) -> u16 {
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let service =
+                    hyper::service::service_fn(move |_req: Request<Incoming>| async move {
+                        tokio::time::sleep(delay).await;
+                        let mut answer = Response::new(Full::new(Bytes::new()));
+                        *answer.status_mut() = hyper::StatusCode::from_u16(status).unwrap();
+                        Ok::<_, std::convert::Infallible>(answer)
+                    });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    port
+}
+
+async fn an_event_the_webhook_bot_fails_stays_unacked(
+    pool: PgPool,
+    forwarder: impl FnOnce(&Env, u16) -> Forwarder,
+    status: u16,
+    delay: Duration,
+    line: &str,
+) {
+    let env = Env::new(pool).await;
+    let (out, lines) = lines();
+    let port = failing_webhook_bot(status, delay).await;
+    let forwarder = Arc::new(forwarder(&env, port));
+    let gateway = tokio::spawn(forwarder::run(env.origin(), env.token(), forwarder, out));
+
+    bob_uses_hello_until(&env, || said(&lines, line)).await;
+    // Had the bot taken it, its ack would be in long before this.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(unacked(&env.pool).await >= 1, "{:?}", lines.lock().unwrap());
+    gateway.abort();
+    env.stop().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_event_the_webhook_bot_refuses_stays_unacked(pool: PgPool) {
+    an_event_the_webhook_bot_fails_stays_unacked(
+        pool,
+        |env, port| Forwarder::new(port, env.secret.clone()).unwrap(),
+        500,
+        Duration::ZERO,
+        "[event] interaction: the bot answered 500",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_event_the_webhook_bot_is_too_slow_for_stays_unacked(pool: PgPool) {
+    an_event_the_webhook_bot_fails_stays_unacked(
+        pool,
+        |env, port| {
+            Forwarder::with_timeout(port, env.secret.clone(), Duration::from_millis(300)).unwrap()
+        },
+        200,
+        Duration::from_secs(3),
+        "the server will send it again",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn editing_and_deleting_a_real_message_pass_through(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (out, lines) = lines();
+    let replays = Replays::new(env.installed.installation.bot.id, Arc::clone(&out));
+    let pass = PassThrough::start(env.origin(), replays, out)
+        .await
+        .unwrap();
+    let bot = Client::new(pass.url().as_str(), env.token()).unwrap();
+
+    let posted = bot
+        .post(env.s.a_general, Message::text("first draft"))
+        .await
+        .unwrap();
+    // The server allows an app one write a second in a channel.
+    let pace = Duration::from_millis(1100);
+    tokio::time::sleep(pace).await;
+    bot.edit(env.s.a_general, posted.id, Message::text("second draft"))
+        .await
+        .unwrap();
+    assert!(env.general().await.iter().any(|b| b == "second draft"));
+    tokio::time::sleep(pace).await;
+    bot.delete(env.s.a_general, posted.id).await.unwrap();
+    assert!(!env.general().await.iter().any(|b| b.ends_with("draft")));
+
+    let all = lines.lock().unwrap().clone();
+    assert_eq!(all[0], "[api] POST /v1/bot/channels/:id/messages 201");
+    assert_eq!(
+        all[1],
+        "[api] PATCH /v1/bot/channels/:id/messages/:message_id 200"
+    );
+    assert!(
+        all[2].starts_with("[api] DELETE /v1/bot/channels/:id/messages/:message_id 20"),
+        "{all:?}"
+    );
+    assert!(!all.join("\n").contains("caught"), "{all:?}");
     env.stop().await;
 }

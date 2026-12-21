@@ -17,7 +17,8 @@ needs no public address. It prints a line for each of the bot's API calls (never
 or a token), and reads a prompt: `/hello` sends the bot that command as you, `press
 wave` presses the button, `?` lists the rest. The answers to those are caught and
 printed, never sent. Then type `/hello` in any channel of that workspace for the real
-thing.
+thing. Keep `do_GET` in the bot: `app dev` asks `GET /yapp-dev` first, and sends events
+only to the bot that answers with the `YAPP_DEV_NONCE` it was given.
 
 On a real server, run `python3 bot.py` (it listens on `HOST` and `PORT`, by default
 127.0.0.1:8787) and point the app's webhook at it (`PUT /v1/apps/{id}/webhook`; the

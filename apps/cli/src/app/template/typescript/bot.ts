@@ -12,6 +12,8 @@
 //                            YAPP_WEBHOOK_SECRET_FILE (default .yapp/webhook-secret)
 //   YAPP_WEBHOOK_SECRET_OLD  the previous secret, during a rotation (optional)
 //   HOST, PORT               where to listen (default 127.0.0.1 and 8787)
+//   YAPP_DEV_NONCE           set by `yapp-cli app dev`, which checks with it that the bot
+//                            on this port is the one it started (see devCheck)
 
 import { readFileSync, statSync } from "node:fs";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
@@ -37,12 +39,21 @@ type Interaction = {
 createServer((req, res) => {
   // A client that goes away mid-request is its own problem, never a crash of the bot.
   req.on("error", (e) => console.warn(`a request failed: ${e.message}`));
+  if (req.method === "GET") return devCheck(req, res);
   webhook(req, res).catch((e) => {
     console.warn(`couldn't take a request: ${e instanceof Error ? e.message : e}`);
     if (!res.headersSent) res.writeHead(400);
     res.end();
   });
 }).listen(port, host, () => console.log(`{{name}} is listening on ${host}:${port}: type /hello in a channel. Ctrl-C stops it.`));
+
+/** `yapp-cli app dev` asks this before it sends the bot any event: only the bot it
+ * started knows YAPP_DEV_NONCE, so nothing else that took the port gets events. */
+function devCheck(req: IncomingMessage, res: ServerResponse): void {
+  const nonce = process.env.YAPP_DEV_NONCE;
+  if (nonce && req.url === "/yapp-dev") res.writeHead(200, { "YAPP-Dev-Nonce": nonce }).end();
+  else res.writeHead(404).end();
+}
 
 /** One webhook: read it, check it, handle it once. */
 async function webhook(req: IncomingMessage, res: ServerResponse): Promise<void> {

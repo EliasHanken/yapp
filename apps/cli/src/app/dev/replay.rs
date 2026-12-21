@@ -10,7 +10,7 @@
 //! you as the person who did it. Nothing real is ever recorded to replay later: in a
 //! shared test workspace that would put other people's messages on your disk.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use time::OffsetDateTime;
@@ -250,6 +250,23 @@ pub fn sample(
     Ok(envelope(ctx, event, now))
 }
 
+/// The most `send <file>` reads: an event is far smaller.
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+
+/// The text of the event file at `path`, refused past [`MAX_FILE_BYTES`].
+pub fn read_file(path: &Path) -> Result<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut text = String::new();
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_string(&mut text)
+        .with_context(|| format!("reading {}", path.display()))?;
+    if text.len() as u64 > MAX_FILE_BYTES {
+        bail!("{} is over 1 MiB; an event is far smaller", path.display());
+    }
+    Ok(text)
+}
+
 /// Your own event from a file's `json`: its `type` and `data` as written (an
 /// interaction's id and deadline made fresh); the envelope's ids and time are always
 /// this replay's.
@@ -446,6 +463,21 @@ mod tests {
         assert_eq!(d.user, ctx.me);
         assert_eq!(d.expires_at, now + ANSWER_WINDOW);
         assert_eq!(d.interaction_id.as_uuid().get_version_num(), 7);
+    }
+
+    #[test]
+    fn an_event_file_is_read_up_to_one_mib() {
+        let dir = std::env::temp_dir().join(format!("yapp-cli-replay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let small = dir.join("small.json");
+        std::fs::write(&small, r#"{"type":"app.uninstalled"}"#).unwrap();
+        assert!(read_file(&small).unwrap().contains("app.uninstalled"));
+        let big = dir.join("big.json");
+        std::fs::write(&big, vec![b' '; MAX_FILE_BYTES as usize + 1]).unwrap();
+        let err = read_file(&big).unwrap_err().to_string();
+        assert!(err.contains("over 1 MiB"), "{err}");
+        assert!(read_file(&dir.join("none.json")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
