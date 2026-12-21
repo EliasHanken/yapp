@@ -214,7 +214,7 @@ impl AiToolsPage {
                     )
                     .child(
                         ghost_button("ai-token-cancel", "Cancel", &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.close_form(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_form(cx))),
                     ),
             )
             .into_any_element()

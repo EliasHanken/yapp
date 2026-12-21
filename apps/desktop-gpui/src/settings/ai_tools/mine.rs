@@ -365,6 +365,13 @@ impl AiToolsPage {
         cx.notify();
     }
 
+    /// Cancel: the form closes, and its complaint (a missing name, a wrong password)
+    /// goes with it.
+    pub(in crate::settings) fn cancel_form(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.close_form(cx);
+    }
+
     /// Close the form and forget what was typed in it.
     pub(in crate::settings) fn close_form(&mut self, cx: &mut Context<Self>) {
         self.form_open = false;

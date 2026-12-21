@@ -856,3 +856,16 @@ fn a_new_token_needs_a_workspace_a_short_name_and_the_password() {
         "Pick the workspace it reads."
     );
 }
+
+#[gpui::test]
+fn cancel_takes_the_forms_complaint_with_it(cx: &mut TestAppContext) {
+    let mut m = mine(cx);
+    m.form_open();
+    m.press_enter_in_name();
+    assert_eq!(m.alert().as_deref(), Some("Give the token a name."));
+
+    m.view.update(m.cx, |p, cx| p.cancel_form(cx));
+    m.cx.run_until_parked();
+    assert!(!m.read(|p| p.form_open));
+    assert_eq!(m.alert(), None, "no complaint about a form that's gone");
+}
