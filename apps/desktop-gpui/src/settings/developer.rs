@@ -14,7 +14,9 @@ use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{AppId, InstallationId, WorkspaceId};
-use yapp_protocol::apps::{AppDto, AppLogEntryDto, AppLogResponse, DeveloperInstallationDto};
+use yapp_protocol::apps::{
+    AppDto, AppLogEntryDto, AppLogResponse, DeveloperInstallationDto, WebhookSecretResponse,
+};
 
 use super::apps::handover::Handover;
 use super::apps::review::Review;
@@ -99,7 +101,14 @@ pub struct DeveloperPage {
     reloads: u64,
     /// The same for the open app's workspaces.
     app_loads: u64,
+    /// Counts visits to an app's page: opening one, leaving it, or leaving the tab. An
+    /// action's answer acts on the page only on the visit it was asked on.
+    visit: u64,
+    /// The open app's fetches (its workspaces and log), cancelled on leaving its page.
+    app_tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
+    /// The list's fetch, and actions: an action runs to its answer even after you leave,
+    /// so a token or secret the server made is never lost without a word.
     _tasks: Vec<Task<()>>,
 }
 
@@ -141,6 +150,8 @@ impl DeveloperPage {
             busy: false,
             reloads: 0,
             app_loads: 0,
+            visit: 0,
+            app_tasks: Vec::new(),
             _subs: subs,
             _tasks: Vec::new(),
         }
@@ -204,10 +215,9 @@ impl DeveloperPage {
     /// The app `id`'s page: where it's installed and its log, fetched now.
     fn open_app(&mut self, id: AppId, cx: &mut Context<Self>) {
         if self.open != Some(id) {
-            self.forget_secrets();
-            self.adding.review = None;
-            self.notice = None;
+            self.leave_app_page();
             self.installations = Remote::Loading;
+            self.log = Log::new();
         }
         self.open = Some(id);
         self.reload_app(cx);
@@ -217,10 +227,30 @@ impl DeveloperPage {
     /// Back to the list. The app's secrets, if still on screen, are forgotten.
     fn close_app(&mut self, cx: &mut Context<Self>) {
         self.open = None;
+        self.leave_app_page();
+        cx.notify();
+    }
+
+    /// Settings showed another tab: secrets on screen and a review are forgotten, and
+    /// the open app's fetches stop. Its page is fetched again on coming back.
+    pub fn left(&mut self, cx: &mut Context<Self>) {
+        self.leave_app_page();
+        cx.notify();
+    }
+
+    /// What leaving an app's page, or the tab, forgets.
+    fn leave_app_page(&mut self) {
+        self.visit += 1;
+        self.app_tasks.clear();
         self.forget_secrets();
         self.adding.review = None;
         self.notice = None;
-        cx.notify();
+    }
+
+    /// Whether an answer to an action asked about `app` on `visit` belongs on the page
+    /// shown now.
+    fn here(&self, app: AppId, visit: u64) -> bool {
+        self.open == Some(app) && self.visit == visit
     }
 
     fn forget_secrets(&mut self) {
@@ -238,6 +268,12 @@ impl DeveloperPage {
 
     /// Fetch the open app's workspaces and the newest page of its log.
     fn reload_app(&mut self, cx: &mut Context<Self>) {
+        self.reload_installations(cx);
+        self.load_log(cx);
+    }
+
+    /// Fetch where the open app is installed.
+    fn reload_installations(&mut self, cx: &mut Context<Self>) {
         let Some(app) = self.open else {
             return;
         };
@@ -248,7 +284,7 @@ impl DeveloperPage {
         let job = self
             .rt
             .spawn(async move { client.app_installations(app).await });
-        self._tasks.push(cx.spawn(async move |this, cx| {
+        self.app_tasks.push(cx.spawn(async move |this, cx| {
             let list = job.await;
             let _ = this.update(cx, |this, cx| {
                 if this_load != this.app_loads || this.open != Some(app) {
@@ -259,7 +295,6 @@ impl DeveloperPage {
                 cx.notify();
             });
         }));
-        self.load_log(cx);
     }
 
     /// The workspaces you run that don't have the open app yet, from what this app
@@ -338,7 +373,7 @@ impl DeveloperPage {
         let job = self
             .rt
             .spawn(async move { client.app_log(app, before, errors_only).await });
-        self._tasks.push(cx.spawn(async move |this, cx| {
+        self.app_tasks.push(cx.spawn(async move |this, cx| {
             let page = job.await;
             let _ = this.update(cx, |this, cx| {
                 if this_load != this.log.loads || this.open != Some(app) {
@@ -379,7 +414,7 @@ impl DeveloperPage {
         let job = self
             .rt
             .spawn(async move { client.set_app_paused(app, paused).await });
-        self.after_change(job, cx);
+        self.after_change(app, job, cx);
     }
 
     fn set_shared(&mut self, app: AppId, shared: bool, cx: &mut Context<Self>) {
@@ -391,31 +426,55 @@ impl DeveloperPage {
         let job = self
             .rt
             .spawn(async move { client.set_app_shared(app, shared).await });
-        self.after_change(job, cx);
+        self.after_change(app, job, cx);
     }
 
-    /// When `job` (a change to the open app) ends, show the app as it is now, or what
-    /// went wrong.
+    /// When `job` (a change to `app`) ends, show the app as it is now, or what went
+    /// wrong.
     fn after_change(
         &mut self,
+        app: AppId,
         job: tokio::task::JoinHandle<Result<AppDto, ClientError>>,
         cx: &mut Context<Self>,
     ) {
         self.busy = true;
         self.notice = None;
+        let visit = self.visit;
         self._tasks.push(cx.spawn(async move |this, cx| {
             let changed = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                match changed {
-                    Ok(Ok(app)) => this.changed(app, cx),
-                    Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
-                    Err(e) => this.notice = Some(Err(e.to_string())),
-                }
-                cx.notify();
+                this.change_answered(app, visit, answer(changed), cx);
             });
         }));
         cx.notify();
+    }
+
+    /// The answer to a change to `app` asked on `visit`. The list always takes the app
+    /// as it is now; the page says so only if it's still that app's, on that visit.
+    fn change_answered(
+        &mut self,
+        app: AppId,
+        visit: u64,
+        changed: Result<AppDto, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match changed {
+            Ok(dto) if self.here(app, visit) => self.changed(dto, cx),
+            Ok(dto) => self.keep_listed(dto),
+            Err(why) if self.here(app, visit) => self.notice = Some(Err(why)),
+            Err(_) => {}
+        }
+        cx.notify();
+    }
+
+    /// `app` as the server has it now, in the list.
+    fn keep_listed(&mut self, app: AppDto) {
+        if let Remote::Loaded(list) = &mut self.apps
+            && let Some(held) = list.iter_mut().find(|a| a.id == app.id)
+        {
+            *held = app;
+        }
     }
 
     /// The server's answer to a change: the app as it is now, said in a line.
@@ -437,14 +496,10 @@ impl DeveloperPage {
             ),
             _ => format!("{name} is saved."),
         };
-        if let Remote::Loaded(list) = &mut self.apps
-            && let Some(held) = list.iter_mut().find(|a| a.id == app.id)
-        {
-            *held = app;
-        }
+        self.keep_listed(app);
         self.notice = Some(Ok(said));
-        // Each workspace's copy shows the pause too.
-        self.reload_app(cx);
+        // Each workspace's copy shows the pause too; the log stays as paged in.
+        self.reload_installations(cx);
     }
 
     // ---- a test event ---------------------------------------------------------------
@@ -455,9 +510,10 @@ impl DeveloperPage {
         workspace: String,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        let Some(app) = self.open.filter(|_| !self.busy) else {
             return;
-        }
+        };
+        let visit = self.visit;
         self.busy = true;
         self.notice = None;
         let client = self.client.clone();
@@ -468,6 +524,9 @@ impl DeveloperPage {
             let sent = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                if !this.here(app, visit) {
+                    return;
+                }
                 this.notice = Some(match sent {
                     Ok(Ok(())) => Ok(format!(
                         "Test event sent to {workspace}. It shows under Deliveries once it's \
@@ -512,32 +571,60 @@ impl DeveloperPage {
         let Some(app) = self.open else {
             return;
         };
+        let place = self
+            .workspaces
+            .iter()
+            .find(|(id, _)| *id == workspace)
+            .map_or_else(|| "the workspace".to_owned(), |(_, name)| name.clone());
         let client = self.client.clone();
         let approval = review.approval();
-        let job = self
-            .rt
-            .spawn(async move { client.install_app(workspace, app, approval).await });
+        let job = self.rt.spawn(async move {
+            let done = client.install_app(workspace, app, approval).await?;
+            Ok::<_, ClientError>((done.installation.bot.display_name, done.token))
+        });
         self.busy = true;
         self.notice = None;
+        let visit = self.visit;
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                match done {
-                    Ok(Ok(installed)) => {
-                        let bot = installed.installation.bot.display_name;
-                        this.adding.review = None;
-                        this.notice = Some(Ok(format!(
-                            "{bot} is added. Copy its token below for whoever runs it."
-                        )));
-                        this.handover = Some(Handover::new(bot, Some(installed.token), None));
-                    }
-                    Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
-                    Err(e) => this.notice = Some(Err(e.to_string())),
-                }
-                this.reload_app(cx);
+                this.install_answered(app, visit, place, answer(done), cx);
             });
         }));
+        cx.notify();
+    }
+
+    /// The answer to adding `app` to `place`, asked on `visit`: its bot's name and token.
+    /// The token is shown only on that visit to that app's page; otherwise it's dropped,
+    /// and the page says where to make another.
+    fn install_answered(
+        &mut self,
+        app: AppId,
+        visit: u64,
+        place: String,
+        done: Result<(String, String), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let here = self.here(app, visit);
+        match done {
+            Ok((bot, token)) if here => {
+                self.adding.review = None;
+                self.notice = Some(Ok(format!(
+                    "{bot} is added. Copy its token below for whoever runs it."
+                )));
+                self.handover = Some(Handover::new(bot, Some(token), None));
+                self.reload_installations(cx);
+            }
+            Ok((bot, _)) => {
+                self.notice = Some(Err(format!(
+                    "{bot} was added to {place} after you left its page, so its token \
+                     isn't shown. Make a new one in that workspace's Settings › Apps."
+                )));
+            }
+            Err(why) if here => self.notice = Some(Err(why)),
+            Err(_) => {}
+        }
         cx.notify();
     }
 
@@ -562,6 +649,7 @@ impl DeveloperPage {
         }
         self.busy = true;
         self.notice = None;
+        let visit = self.visit;
         let client = self.client.clone();
         let job = self
             .rt
@@ -570,28 +658,48 @@ impl DeveloperPage {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                match done {
-                    Ok(Ok(fresh)) => this.rotated(app, name, fresh, cx),
-                    Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
-                    Err(e) => this.notice = Some(Err(e.to_string())),
-                }
-                cx.notify();
+                this.rotate_answered(app, visit, name, answer(done), cx);
             });
         }));
         cx.notify();
     }
 
-    /// A new webhook secret for `app` (called `name`) came: offer it to copy, this once.
+    /// The answer to a new webhook secret for `app` (called `name`), asked on `visit`.
+    /// Shown only on that visit to that app's page; otherwise the page says one was made,
+    /// since the old one now stops working within a day.
+    fn rotate_answered(
+        &mut self,
+        app: AppId,
+        visit: u64,
+        name: String,
+        done: Result<WebhookSecretResponse, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let here = self.here(app, visit);
+        match done {
+            Ok(fresh) if here => self.rotated(app, name, fresh, cx),
+            Ok(fresh) => {
+                let until = self.local_time(fresh.previous_until, false);
+                self.notice = Some(Err(format!(
+                    "A new webhook secret was made for {name} after you left its page, so \
+                     it isn't shown. The old one works until {until}: make another to see it."
+                )));
+            }
+            Err(why) if here => self.notice = Some(Err(why)),
+            Err(_) => {}
+        }
+        cx.notify();
+    }
+
+    /// A new webhook secret for the open app `app` (called `name`): offer it to copy,
+    /// this once.
     fn rotated(
         &mut self,
         app: AppId,
         name: String,
-        fresh: yapp_protocol::apps::WebhookSecretResponse,
+        fresh: WebhookSecretResponse,
         cx: &mut Context<Self>,
     ) {
-        if self.open != Some(app) {
-            return;
-        }
         self.notice = Some(Ok(format!(
             "{name} has a new webhook secret. Copy it now: it's shown only once."
         )));
@@ -604,6 +712,7 @@ impl DeveloperPage {
         let Some((app, _)) = self.overlap.filter(|_| !self.busy) else {
             return;
         };
+        let visit = self.visit;
         self.busy = true;
         self.notice = None;
         let client = self.client.clone();
@@ -614,6 +723,9 @@ impl DeveloperPage {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                if !this.here(app, visit) {
+                    return;
+                }
                 this.notice = Some(match done {
                     Ok(Ok(())) => {
                         this.overlap = None;
@@ -667,4 +779,29 @@ impl DeveloperPage {
             .map(|ts| ts.to_zoned(self.tz.clone()).strftime(format).to_string())
             .unwrap_or_default()
     }
+}
+
+/// A client call's outcome from the runtime, with a failure in words.
+fn answer<T>(r: Result<Result<T, ClientError>, tokio::task::JoinError>) -> Result<T, String> {
+    match r {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// For Settings' tests: Dice's page open, with a new webhook secret on screen.
+#[cfg(test)]
+pub(super) fn show_a_secret(page: &mut DeveloperPage, cx: &mut Context<DeveloperPage>) {
+    let app = tests::dice(false, false, false);
+    let id = app.id;
+    page.apps = Remote::Loaded(vec![app]);
+    page.open = Some(id);
+    page.installations = Remote::Loaded(Vec::new());
+    page.log.rows = Remote::Loaded(Vec::new());
+    let fresh = WebhookSecretResponse {
+        webhook_secret: tests::SECRET.into(),
+        previous_until: OffsetDateTime::UNIX_EPOCH,
+    };
+    page.rotated(id, "Dice".into(), fresh, cx);
 }

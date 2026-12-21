@@ -438,6 +438,7 @@ impl DeveloperPage {
                     )
                     .children(words::takes_test_events(i).then(|| {
                         secondary_button(("developer-test", ix), "Send test event", &t)
+                            .aria_label(SharedString::from(format!("Send test event to {to}")))
                             .debug_selector(move || format!("developer-test-{ix}"))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| {
@@ -462,6 +463,10 @@ impl DeveloperPage {
                 |this, cx| this.cancel_review(cx),
             )
             .into_any_element();
+        }
+        // Which workspaces already have it isn't known until the list is.
+        if !matches!(self.installations, Remote::Loaded(_)) {
+            return div().into_any_element();
         }
         let why_not = match state {
             AppState::SwitchedOff => Some("It can't be added while it's switched off."),

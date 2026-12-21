@@ -26,7 +26,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 
 /// A stand-in shaped like the real thing, never a real secret.
-const SECRET: &str = "yapp_whsec_test-secret-not-real";
+pub(super) const SECRET: &str = "yapp_whsec_test-secret-not-real";
 
 /// A client with an empty cache and no network, on a runtime with no threads: its jobs
 /// wait for [`run_jobs_until`]. Keep all three for the length of the test.
@@ -62,7 +62,7 @@ fn run_jobs_until(
     false
 }
 
-fn dice(paused: bool, killed: bool, shared: bool) -> AppDto {
+pub(super) fn dice(paused: bool, killed: bool, shared: bool) -> AppDto {
     AppDto {
         id: AppId::new(),
         manifest: json!({"manifest": 1, "id": "alice.dice", "name": "Dice",
@@ -307,11 +307,18 @@ fn an_apps_page_comes_in_named_cards_with_its_controls(cx: &mut TestAppContext) 
         places[2].ends_with(", Friends, message.created delivered in 120 ms"),
         "{places:?}"
     );
-    let tests = labels(&tree, "Button")
+    let tests: Vec<_> = labels(&tree, "Button")
         .into_iter()
-        .filter(|l| l == "Send test event")
-        .count();
-    assert_eq!(tests, 2, "one per workspace it's in");
+        .filter(|l| l.starts_with("Send test event"))
+        .collect();
+    assert_eq!(
+        tests,
+        [
+            "Send test event to Friends",
+            "Send test event to Another workspace"
+        ],
+        "one per workspace it's in, named by it"
+    );
 }
 
 #[gpui::test]
@@ -472,7 +479,7 @@ fn tab_walks_through_an_apps_page(cx: &mut TestAppContext) {
         "Pause",
         "Private",
         "Shared",
-        "Send test event",
+        "Send test event to Friends",
         "Workspace",
         "Review",
         "All",
@@ -492,4 +499,110 @@ fn tab_walks_through_an_apps_page(cx: &mut TestAppContext) {
         };
         at += found + 1;
     }
+}
+
+/// Two apps, A (Dice) and B (Poll), with A's page open on the visit returned.
+fn two_apps(cx: &mut TestAppContext) -> (Page<'_>, AppId, AppId, u64) {
+    let a = dice(false, false, false);
+    let mut b = dice(false, false, false);
+    b.manifest["id"] = json!("alice.poll");
+    b.manifest["name"] = json!("Poll");
+    let (a_id, b_id) = (a.id, b.id);
+    let p = page(cx, move |pg, cx| {
+        pg.apps = Remote::Loaded(vec![a, b]);
+        pg.open_app(a_id, cx);
+    });
+    let visit = p.view.read_with(p.cx, |pg, _| pg.visit);
+    (p, a_id, b_id, visit)
+}
+
+/// B's page, as loaded.
+fn on_b(p: &mut Page<'_>, b: AppId) {
+    p.view.update(p.cx, |pg, cx| {
+        pg.open_app(b, cx);
+        pg.installations = Remote::Loaded(Vec::new());
+        pg.log.rows = Remote::Loaded(Vec::new());
+        cx.notify();
+    });
+}
+
+#[gpui::test]
+fn a_late_pause_answer_for_one_app_shows_nothing_on_another(cx: &mut TestAppContext) {
+    let (mut p, a, b, visit) = two_apps(cx);
+    on_b(&mut p, b);
+    let paused_a = p.view.read_with(p.cx, |pg, _| match &pg.apps {
+        Remote::Loaded(list) => AppDto {
+            paused: true,
+            ..list.iter().find(|x| x.id == a).cloned().unwrap()
+        },
+        _ => unreachable!("listed"),
+    });
+    p.view.update(p.cx, |pg, cx| {
+        pg.change_answered(a, visit, Ok(paused_a), cx)
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert!(
+        tree.with_role("Status")
+            .iter()
+            .all(|n| { !n.label.as_deref().unwrap_or_default().contains("paused") })
+    );
+    assert!(has_label(&tree, "Pause"), "B is as it was");
+    assert!(tree.with_role("Alert").is_empty());
+    let listed = p.view.read_with(p.cx, |pg, _| match &pg.apps {
+        Remote::Loaded(list) => list.iter().find(|x| x.id == a).map(|x| x.paused),
+        _ => None,
+    });
+    assert_eq!(listed, Some(true), "the list still learns A is paused");
+}
+
+#[gpui::test]
+fn a_late_token_for_one_app_is_never_shown_on_another(cx: &mut TestAppContext) {
+    let (mut p, a, b, visit) = two_apps(cx);
+    on_b(&mut p, b);
+    p.view.update(p.cx, |pg, cx| {
+        let token = ("Dice".to_owned(), "yapp_b_test-token-not-real".to_owned());
+        pg.install_answered(a, visit, "Dice test".into(), Ok(token), cx)
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert!(!has_label(&tree, "Copy token"));
+    assert!(p.view.read_with(p.cx, |pg, _| pg.handover.is_none()));
+    let alert = tree.one("Alert").label.clone().unwrap_or_default();
+    assert!(
+        alert.starts_with("Dice was added to Dice test after you left its page"),
+        "{alert}"
+    );
+}
+
+#[gpui::test]
+fn a_late_secret_for_one_app_is_never_shown_but_is_mentioned(cx: &mut TestAppContext) {
+    let (mut p, a, b, visit) = two_apps(cx);
+    on_b(&mut p, b);
+    p.view.update(p.cx, |pg, cx| {
+        let fresh = WebhookSecretResponse {
+            webhook_secret: SECRET.into(),
+            previous_until: datetime!(2026-12-22 10:00:00 UTC),
+        };
+        pg.rotate_answered(a, visit, "Dice".into(), Ok(fresh), cx)
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert!(!has_label(&tree, "Copy webhook secret"));
+    assert!(!has_label(&tree, "End overlap now"), "not B's overlap");
+    assert!(p.view.read_with(p.cx, |pg, _| pg.handover.is_none()));
+    let alert = tree.one("Alert").label.clone().unwrap_or_default();
+    assert!(
+        alert.starts_with("A new webhook secret was made for Dice after you left its page"),
+        "{alert}"
+    );
+}
+
+#[gpui::test]
+fn add_to_a_workspace_waits_for_the_workspaces_it_is_in(cx: &mut TestAppContext) {
+    let p = page(cx, dice_page(dice(false, false, false)));
+    p.view.update(p.cx, |pg, cx| {
+        pg.installations = Remote::Loading;
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert!(!has_label(&tree, "Review"));
+    assert!(!has_label(&tree, "Workspace"));
 }

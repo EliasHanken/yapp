@@ -175,3 +175,25 @@ async fn a_server_without_the_developer_page_is_asked_nothing() {
     assert!(outdated(client.rotate_webhook_secret(app).await.map(drop)));
     assert!(outdated(client.end_webhook_secret_overlap(app).await));
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_server_without_the_feature_is_refused_here_not_there(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let (app, installation) = dice(&env, &alice).await;
+    // Online, to a server that would accept every call: only the gate refuses.
+    alice.pretend_server_lacks_apps_dev_for_tests();
+    let outdated = |r: Result<(), ClientError>| matches!(r, Err(ClientError::ServerOutdated));
+    assert!(outdated(alice.set_app_paused(app, true).await.map(drop)));
+    assert!(outdated(alice.set_app_shared(app, true).await.map(drop)));
+    assert!(outdated(alice.app_installations(app).await.map(drop)));
+    assert!(outdated(alice.app_log(app, None, false).await.map(drop)));
+    assert!(outdated(alice.send_test_event(installation).await));
+    assert!(outdated(alice.rotate_webhook_secret(app).await.map(drop)));
+    assert!(outdated(alice.end_webhook_secret_overlap(app).await));
+    // Nothing reached the server: the app is neither paused nor shared.
+    let seen = alice.app(app).await.unwrap();
+    assert!(!seen.paused && !seen.shared);
+    alice.shutdown().await;
+}

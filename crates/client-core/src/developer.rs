@@ -25,6 +25,13 @@ impl ClientHandle {
         self.shared.server_apps_dev.load(Ordering::Relaxed)
     }
 
+    /// Act as if the server lacked `apps.dev.v1` until the next `ready`, to test that
+    /// the calls are refused here, before anything is sent.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_lacks_apps_dev_for_tests(&self) {
+        self.shared.server_apps_dev.store(false, Ordering::Relaxed);
+    }
+
     /// Asked of a server without them, nothing is sent.
     fn need_apps_dev(&self) -> Result<()> {
         match self.server_has_apps_dev() {
@@ -34,7 +41,8 @@ impl ClientHandle {
     }
 
     /// The app `app` as the server has it: for its developer and those who may install
-    /// it; to anyone else it isn't there.
+    /// it; to anyone else it isn't there. Not gated on `apps.dev.v1`: the route is
+    /// M3's, older than the Developer page, so every server with apps has it.
     pub async fn app(&self, app: AppId) -> Result<AppDto> {
         Ok(self.shared.api.get_json(&format!("/v1/apps/{app}")).await?)
     }

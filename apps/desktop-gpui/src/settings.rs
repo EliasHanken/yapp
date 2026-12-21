@@ -423,6 +423,8 @@ impl SettingsPanel {
             ));
         }
         // Only where the server has its routes (`apps.dev.v1`); it checks every call again.
+        // Settings is made anew each time it opens, so a server that gains them shows the
+        // tab the next time; watching for `ready` while it's open isn't worth the plumbing.
         let developer = client.server_has_apps_dev().then(|| {
             cx.new(|cx| developer::DeveloperPage::new(rt.clone(), client.clone(), theme, cx))
         });
@@ -1171,6 +1173,10 @@ impl SettingsPanel {
         }
         if let (SettingsTab::WorkspaceAiTools, Some(page)) = (self.tab, &self.workspace_ai) {
             page.update(cx, |p, _| p.left());
+        }
+        // Leaving Developer forgets any secret it had on screen.
+        if let (SettingsTab::Developer, Some(developer)) = (self.tab, &self.developer) {
+            developer.update(cx, |d, cx| d.left(cx));
         }
         self.tab = tab;
         if tab == SettingsTab::Voice {
@@ -2118,6 +2124,31 @@ mod tests {
         assert_eq!(
             SettingsTab::groups(false, false, true, vec![]),
             vec![you_making, device]
+        );
+    }
+
+    #[gpui::test]
+    fn leaving_developer_forgets_a_secret_on_screen(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
+        let handle = rt.handle().clone();
+        view.update(cx, |p, cx| {
+            let page = cx.new(|cx| {
+                let mut d = developer::DeveloperPage::new(handle, client, Theme::load(false), cx);
+                developer::show_a_secret(&mut d, cx);
+                d
+            });
+            p.developer = Some(page);
+            p.select_tab(SettingsTab::Developer, cx);
+        });
+        cx.run_until_parked();
+        assert!(has_label(cx, "Copy webhook secret"), "shown while there");
+
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::Profile, cx));
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::Developer, cx));
+        cx.run_until_parked();
+        assert!(
+            !has_label(cx, "Copy webhook secret"),
+            "gone after a tab switch"
         );
     }
 
