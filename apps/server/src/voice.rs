@@ -22,6 +22,9 @@ pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
 /// How long round trips reported in a room are gathered before they go out together
 /// (`voice.pings`): one frame per seat holder per this, instead of one per report.
 pub const PING_BATCH: Duration = Duration::from_secs(2);
+/// A round trip older than this isn't sent any more: its device stopped reporting (apps
+/// report every 5 s, so this is three missed reports).
+pub const PING_STALE: Duration = Duration::from_secs(15);
 
 /// Join `channel`'s voice room from `session`, leaving any other. In a conversation
 /// that starts or answers its call.
@@ -137,8 +140,9 @@ pub async fn start_share(
 
 /// `session`'s device reports its round trip to the media server (`voice.ping.v1`):
 /// kept on its seat, clamped to [`MAX_RTT_MS`], and sent with the room's others to the
-/// devices holding its seats a moment later ([`PING_BATCH`]). Not found without a seat
-/// on this device; limited per user, since each report reaches everyone in the call.
+/// devices holding its seats a moment later ([`PING_BATCH`]), until it is older than
+/// [`PING_STALE`]. Not found without a seat on this device; limited per person (across
+/// their devices), since each report reaches everyone in the call.
 pub fn report_ping(
     state: &AppState,
     user: UserId,
@@ -147,14 +151,18 @@ pub fn report_ping(
 ) -> Result<(), AppError> {
     state.limit(RateLimitKind::VoicePings, user)?;
     let rtt_ms = req.rtt_ms.min(MAX_RTT_MS);
-    match state.hub.report_ping(user, session, rtt_ms) {
+    match state
+        .hub
+        .report_ping(user, session, rtt_ms, std::time::Instant::now())
+    {
         PingReported::NotSeated => Err(AppError::NotFound),
         PingReported::Kept => Ok(()),
         PingReported::First(channel) => {
-            let (hub, wait) = (state.hub.clone(), state.config.voice_ping_batch);
+            let hub = state.hub.clone();
+            let (wait, max_age) = (state.config.voice_ping_batch, state.config.voice_ping_stale);
             tokio::spawn(async move {
                 tokio::time::sleep(wait).await;
-                hub.send_pings(channel);
+                hub.send_pings(channel, std::time::Instant::now(), max_age);
             });
             Ok(())
         }

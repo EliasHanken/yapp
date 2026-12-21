@@ -2332,3 +2332,90 @@ async fn others_figures_count_only_for_your_own_call_and_only_in_range(pool: PgP
         .counted(yapp_protocol::http::RateLimitKind::VoicePings, env.s.alice);
     assert_eq!(reports, 0, "nothing to report without a round trip");
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn no_round_trip_is_reported_while_the_call_reconnects(pool: PgPool) {
+    let env = env_with_pings(pool, ms(100)).await;
+    let engine = Arc::new(FakeEngine::default());
+    *engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, Some(30));
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let reports = || {
+        env.state
+            .counted(yapp_protocol::http::RateLimitKind::VoicePings, env.s.alice)
+    };
+    alice.join_voice(lounge).await.unwrap();
+    assert!(eventually(T, || async { reports() == 1 }).await);
+    engine.report(0, CallEvent::Reconnecting);
+    assert!(state_becomes(&alice, CallState::Reconnecting).await);
+    tokio::time::sleep(ms(6_500)).await;
+    assert_eq!(reports(), 1, "a stale round trip isn't reported");
+    engine.report(0, CallEvent::Reconnected);
+    assert!(
+        eventually(T, || async { reports() == 2 }).await,
+        "back to reporting once connected"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn figures_go_with_the_call_and_with_whoever_leaves(pool: PgPool) {
+    let env = env_with_pings(pool, ms(100)).await;
+    let engine = Arc::new(FakeEngine::default());
+    *engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, Some(30));
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let bob = env.client("bob").await;
+    assert!(eventually(T, || async { bob.connection() == ConnectionState::Online }).await);
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    bob.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let pings = |rtt_ms| yapp_protocol::gateway::ServerFrame::VoicePings {
+        channel_id: lounge,
+        pings: vec![yapp_protocol::ping::VoicePingDto {
+            user_id: env.s.bob,
+            rtt_ms,
+        }],
+    };
+    env.hub.send_to_user(env.s.alice, &pings(60));
+    assert!(
+        eventually(T, || async {
+            delay_for(&alice, env.s.bob).and_then(|p| p.delay) == Some(ms(80))
+        })
+        .await
+    );
+
+    // Bob leaves and comes back: his old figure and buffer aren't his any more.
+    bob.leave_voice().await.unwrap();
+    assert!(eventually(T, || async { delay_for(&alice, env.s.bob).is_none() }).await);
+    *engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, None);
+    bob.join_voice(lounge).await.unwrap();
+    assert!(eventually(T, || async { delay_for(&alice, env.s.bob).is_some() }).await);
+    tokio::time::sleep(ms(1_500)).await;
+    assert_eq!(
+        delay_for(&alice, env.s.bob),
+        Some(PersonDelay {
+            user: env.s.bob,
+            delay: None,
+            their_round_trip: None,
+            jitter_buffer: None,
+        }),
+        "a rejoiner starts without figures"
+    );
+
+    // Seated again, but no call up yet: a frame now isn't kept for the call to come.
+    alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&alice, CallState::Idle).await);
+    engine.hold.store(true, Ordering::SeqCst);
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connecting).await);
+    env.hub.send_to_user(env.s.alice, &pings(70));
+    tokio::time::sleep(ms(300)).await;
+    engine.release();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    tokio::time::sleep(ms(300)).await;
+    assert_eq!(
+        delay_for(&alice, env.s.bob).and_then(|p| p.their_round_trip),
+        None,
+        "nothing kept from before this call"
+    );
+}

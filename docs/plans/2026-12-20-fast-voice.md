@@ -577,3 +577,11 @@ Chosen, why, the self-critique, and when to look again.
 13. **Threat model: T81** (T80 is taken by the friends PRs).
 14. **Not done here**: the OS's device delay (`media-playout`'s `totalPlayoutDelay`) for
     Call details; whether our build emits it is still to verify (slice 2b or 3).
+15. **After review** (#345): a figure older than 15 s stops going out
+    (`Config::voice_ping_stale`; a dead network shouldn't keep a number on someone's tile);
+    the route answers `unknown_endpoint` to an app that doesn't name `voice.ping.v1`, as
+    DM safety's routes do; the app keeps others' figures only while its call is up, drops
+    what it held of someone who leaves (a rejoiner starts fresh), and works the delays out
+    again only when something they read changes. A dropped device's figure stays through
+    the grace period until it is stale; blocks don't filter pings in a shared room, as
+    they don't filter voice states there.

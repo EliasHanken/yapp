@@ -14,6 +14,7 @@
 //! room, to the devices holding that room's seats only ([`Hub::send_pings`]).
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, MAX_VOICE_PARTICIPANTS, SessionId, UserId};
@@ -37,8 +38,8 @@ pub(super) struct Seat {
     /// What the owning device shares, as it told us.
     sharing: Option<ShareDto>,
     /// The owning device's latest round trip to the media server, in milliseconds, as it
-    /// told us (already clamped).
-    rtt_ms: Option<u32>,
+    /// told us (already clamped), and when it did.
+    rtt_ms: Option<(u32, Instant)>,
     /// Set while the owning device has no connection: the grace timer that may end the
     /// seat carries this number, so a timer from an earlier drop does nothing.
     dropped: Option<u64>,
@@ -353,10 +354,16 @@ impl Hub {
         changed
     }
 
-    /// Keep `rtt_ms` (clamped by the caller) as the round trip of `user`'s seat, if
-    /// `session` holds it. A seat taken again (rejoining, moving, another device) starts
-    /// without one.
-    pub fn report_ping(&self, user: UserId, session: SessionId, rtt_ms: u32) -> PingReported {
+    /// Keep `rtt_ms` (clamped by the caller) as the round trip of `user`'s seat, reported
+    /// `now`, if `session` holds it. A seat taken again (rejoining, moving, another
+    /// device) starts without one.
+    pub fn report_ping(
+        &self,
+        user: UserId,
+        session: SessionId,
+        rtt_ms: u32,
+        now: Instant,
+    ) -> PingReported {
         let mut inner = self.write();
         let Some(seat) = inner.seats.by_user.get_mut(&user) else {
             return PingReported::NotSeated;
@@ -364,7 +371,7 @@ impl Hub {
         if seat.session != session {
             return PingReported::NotSeated;
         }
-        seat.rtt_ms = Some(rtt_ms);
+        seat.rtt_ms = Some((rtt_ms, now));
         let channel = seat.channel;
         if inner.seats.pings_waiting.insert(channel) {
             PingReported::First(channel)
@@ -376,8 +383,10 @@ impl Hub {
     /// Send `channel`'s latest round trips (`voice.pings`) to the devices holding its
     /// seats, on their connections that speak `voice.ping.v1`: never to anyone else who
     /// can read the channel, nor to their other devices. Everyone seated there gets the
-    /// same list, sorted by user. Nothing goes when nobody seated there has reported.
-    pub fn send_pings(&self, channel: ChannelId) {
+    /// same list, sorted by user. A figure reported more than `max_age` before `now` is
+    /// left out: its device went quiet (a dead network), and the number no longer says
+    /// anything. Nothing goes when no figure is left.
+    pub fn send_pings(&self, channel: ChannelId, now: Instant, max_age: Duration) {
         let mut out = Outbox::default();
         {
             let mut inner = self.write();
@@ -393,7 +402,8 @@ impl Hub {
             let pings: Vec<VoicePingDto> = seated
                 .iter()
                 .filter_map(|(user, seat)| {
-                    seat.rtt_ms.map(|rtt_ms| VoicePingDto {
+                    let (rtt_ms, at) = seat.rtt_ms?;
+                    (now.saturating_duration_since(at) <= max_age).then_some(VoicePingDto {
                         user_id: *user,
                         rtt_ms,
                     })

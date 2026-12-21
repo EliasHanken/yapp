@@ -102,6 +102,8 @@ pub struct Config {
     pub voice_pings_per_user: (usize, Duration),
     /// How long reported round trips are gathered before a room's go out together.
     pub voice_ping_batch: Duration,
+    /// How old a reported round trip may be and still go out.
+    pub voice_ping_stale: Duration,
     /// Forum posts a user may start (replies count as messages only): each lands at the
     /// top of a forum's list for everyone.
     pub forum_posts_per_user: (usize, Duration),
@@ -194,6 +196,7 @@ impl Default for Config {
             voice_changes_per_user: (20, Duration::from_secs(10)),
             voice_pings_per_user: (6, Duration::from_secs(20)),
             voice_ping_batch: crate::voice::PING_BATCH,
+            voice_ping_stale: crate::voice::PING_STALE,
             forum_posts_per_user: (10, Duration::from_secs(60 * 60)),
             reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),

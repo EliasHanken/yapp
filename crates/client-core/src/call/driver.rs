@@ -192,8 +192,6 @@ impl Driver {
             self.follow_watching();
             self.follow_preview();
             self.announce();
-            // Someone may have joined or left the call.
-            delay::refresh(&self.sh);
         }
         next
     }
@@ -243,6 +241,7 @@ impl Driver {
                             self.retry.reset();
                             set_state(sh, CallState::Connected);
                             stats::began(sh);
+                            delay::refresh(sh);
                         }
                         // The frame saying where the seat went is on its way; it wakes us.
                         Err(NoCall::Moved) => self.retry.back_off(),
@@ -296,13 +295,15 @@ impl Driver {
                 },
                 () = sleep_until(self.announcer.wake_at()) => return Next::Continue,
                 woke = self.wake.recv() => match woke {
-                    Ok(
-                        ClientEvent::VoiceChanged
-                        | ClientEvent::Connection(_)
-                        | ClientEvent::AudioDevicesChanged
-                        | ClientEvent::NoiseSuppressionChanged,
-                    )
-                    | Err(broadcast::error::RecvError::Lagged(_)) => return Next::Continue,
+                    Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
+                    | Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // Someone may have joined or left the call.
+                        delay::refresh(&self.sh);
+                        return Next::Continue;
+                    }
+                    Ok(ClientEvent::AudioDevicesChanged | ClientEvent::NoiseSuppressionChanged) => {
+                        return Next::Continue;
+                    }
                     // Messages and the like: nothing for the call.
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Closed) => return Next::Stop,

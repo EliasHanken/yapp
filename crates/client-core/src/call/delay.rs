@@ -109,10 +109,12 @@ impl Delays {
     }
 }
 
-/// The server sent the latest round trips in `channel`: kept if that's this device's
-/// call, in place of what was held.
+/// The server sent the latest round trips in `channel`: kept if that's the room of this
+/// device's call and the call is up, in place of what was held. One that comes before
+/// the call is up, or after it ended, is dropped: the next comes within seconds.
 pub(crate) fn received_pings(sh: &Shared, channel: ChannelId, pings: Vec<VoicePingDto>) {
-    if sh.voice.here() != Some(channel) {
+    let call_up = sh.calls.stats().is_some();
+    if !call_up || sh.voice.here() != Some(channel) {
         tracing::debug!("round trips for a call this device isn't in; ignored");
         return;
     }
@@ -167,7 +169,10 @@ pub(super) fn ended(sh: &Shared) {
 }
 
 /// Work the delays out again from what is held, and say so if they changed. Who is in
-/// the call comes from voice states, so someone who left drops out here at once.
+/// the call comes from voice states, so someone who left drops out here at once, and
+/// what was held of them goes: back again, they start without figures. Called when
+/// something it reads changes: a sample, a `voice.pings`, voice states, the call
+/// starting or ending.
 pub(super) fn refresh(sh: &Shared) {
     let now = current(sh);
     let changed = {
@@ -192,7 +197,9 @@ fn current(sh: &Shared) -> Option<VoiceDelays> {
         .map(|s| s.user_id)
         .filter(|user| *user != sh.user.id)
         .collect();
-    let held = sh.calls.delays.lock();
+    let mut held = sh.calls.delays.lock();
+    held.theirs.retain(|user, _| others.contains(user));
+    held.buffers.retain(|user, _| others.contains(user));
     let theirs_here = held.room == Some(room);
     let people = others
         .into_iter()
