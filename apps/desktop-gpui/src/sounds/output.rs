@@ -193,6 +193,11 @@ impl Speakers {
 /// them from `mixer`. `None` when there is no output to be had; that is logged once
 /// per attempt and the sound is skipped.
 fn open(name: Option<&str>, mixer: &Arc<Mutex<Mixer>>) -> Option<Speakers> {
+    // Tests never open the speakers of the machine running them: a view test that
+    // plays a cue (joining a call, a ring) would otherwise reach real hardware.
+    if cfg!(test) {
+        return None;
+    }
     let host = cpal::default_host();
     let named = name.and_then(|name| {
         host.output_devices()
@@ -299,5 +304,14 @@ mod tests {
         let out = rx.recv_timeout(Duration::from_millis(500));
         drop(held);
         assert_eq!(out.expect("didn't wait for the lock"), [0_i16; 64]);
+    }
+}
+
+#[cfg(test)]
+mod no_speakers_in_tests {
+    #[test]
+    fn tests_never_open_speakers() {
+        let mixer = std::sync::Arc::new(std::sync::Mutex::new(super::Mixer::new(48_000)));
+        assert!(super::open(None, &mixer).is_none());
     }
 }
