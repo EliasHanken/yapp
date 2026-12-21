@@ -100,6 +100,9 @@ pub mod ffi {
 
         fn zero_playout_delay_enabled(self: &PeerConnectionFactory) -> bool;
 
+        // YAPP patch: the value this factory's field trials give `key` ("" if none).
+        fn field_trial(self: &PeerConnectionFactory, key: &str) -> String;
+
         fn capture_processor(self: &PeerConnectionFactory) -> SharedPtr<CaptureProcessorSlot>;
 
         fn create_peer_connection(

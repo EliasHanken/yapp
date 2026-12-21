@@ -109,6 +109,11 @@ impl PeerConnectionFactory {
         CapturePostProcessor::new(self.sys_handle.capture_processor())
     }
 
+    /// YAPP patch: the value this factory's field trials give `key` (empty if none).
+    pub fn field_trial(&self, key: &str) -> String {
+        self.sys_handle.field_trial(key)
+    }
+
     #[cfg(test)]
     pub(crate) fn zero_playout_delay_enabled(&self) -> bool {
         self.sys_handle.zero_playout_delay_enabled()

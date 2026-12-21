@@ -3,15 +3,17 @@
 //! Choosing a preset sets libwebrtc's part of the chain (its suppressor and gain
 //! control, on the microphone track) and ours (the processor), without republishing
 //! anything. A watch every [`EVERY`] follows what the processor does: when it gave up,
-//! libwebrtc's suppressor takes over, and the call hears what runs whenever that
-//! changes. The watch also sums up DFN3's late frames in the log while they happen.
+//! libwebrtc's suppressor takes over, and the call hears what runs, and why it's a
+//! fallback, whenever that changes. The log says so too, at info (no names, no
+//! devices), as it does each time the processor tries Strong again after a cool-down.
+//! The watch also sums up DFN3's late frames in the log while they happen.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
-use yapp_client_core::call::{CallEvent, CallEvents, NoiseSuppression};
+use yapp_client_core::call::{CallEvent, CallEvents, NoiseFallback, NoiseSuppression};
 
 use super::frames::{FrameCounts, LateLog};
 use super::{Chain, NoiseControl, active, chain, chain_running};
@@ -37,8 +39,10 @@ struct State {
     preset: NoiseSuppression,
     /// libwebrtc's part as last set.
     chain: Option<Chain>,
-    /// What the call was last told runs.
-    told: Option<NoiseSuppression>,
+    /// What the call was last told runs, and why it's a fallback.
+    told: Option<(NoiseSuppression, Option<NoiseFallback>)>,
+    /// The processor's tries at Strong again, as last logged.
+    retries: u32,
     late_log: LateLog,
 }
 
@@ -59,6 +63,7 @@ impl CallNoise {
                 preset,
                 chain: None,
                 told: None,
+                retries: 0,
                 late_log: LateLog::default(),
             }),
         }));
@@ -99,19 +104,45 @@ impl CallNoise {
     }
 
     /// Brings libwebrtc's part in line with what the processor does, and tells the call
-    /// what runs if that changed.
+    /// what runs (and why, if it's a fallback) if that changed.
     pub(crate) fn check(&self) {
-        let running = self.0.control.running();
+        let (running, why) = self.0.control.running_and_why();
+        let retries = self.0.control.retries();
         let mut state = self.lock();
         let wanted = chain_running(state.preset, running);
         if state.chain != Some(wanted) {
             (self.0.set_chain)(wanted);
             state.chain = Some(wanted);
         }
+        if retries != state.retries {
+            tracing::info!(
+                retries,
+                "noise suppression: trying Strong again after a cool-down"
+            );
+            state.retries = retries;
+        }
         let now = active(state.preset, running);
-        if state.told != Some(now) {
-            self.0.events.send(CallEvent::NoiseSuppression(now));
-            state.told = Some(now);
+        // The processor always says why it falls back; never leave the app without one.
+        let fallback = (now != state.preset).then(|| why.unwrap_or(NoiseFallback::Unavailable));
+        if state.told != Some((now, fallback)) {
+            let fell_back = state.told.is_some_and(|(_, why)| why.is_some());
+            match fallback {
+                Some(why) => tracing::info!(
+                    chosen = ?state.preset,
+                    running = ?now,
+                    ?why,
+                    "noise suppression fell back"
+                ),
+                None if fell_back => {
+                    tracing::info!(running = ?now, "noise suppression runs as chosen again");
+                }
+                None => {}
+            }
+            self.0.events.send(CallEvent::NoiseSuppression {
+                running: now,
+                fallback,
+            });
+            state.told = Some((now, fallback));
         }
     }
 
@@ -154,10 +185,16 @@ mod tests {
     }
 
     fn told(events: &mut UnboundedReceiver<CallEvent>) -> Vec<NoiseSuppression> {
+        told_why(events).into_iter().map(|(n, _)| n).collect()
+    }
+
+    fn told_why(
+        events: &mut UnboundedReceiver<CallEvent>,
+    ) -> Vec<(NoiseSuppression, Option<NoiseFallback>)> {
         let mut told = vec![];
         while let Ok(event) = events.try_recv() {
-            if let CallEvent::NoiseSuppression(n) = event {
-                told.push(n);
+            if let CallEvent::NoiseSuppression { running, fallback } = event {
+                told.push((running, fallback));
             }
         }
         told
@@ -180,6 +217,49 @@ mod tests {
             ]
         );
         assert_eq!(told(&mut f.events), [NoiseSuppression::Standard]);
+    }
+
+    #[test]
+    fn strong_too_slow_tells_the_call_why_and_strong_again_once_it_keeps_up() {
+        use std::time::Duration;
+
+        use super::super::clock::TestClock;
+        use super::super::offload::Offloaded;
+        use super::super::processor::COOL_DOWN;
+        use super::super::tests::stuck;
+
+        // DFN3 stuck, on a clock whose every look moves it on, so each wait ends.
+        let clock = TestClock::stepping(Duration::from_micros(50));
+        let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+        let (model, release) = stuck();
+        control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(model))));
+        let (events, mut rx) = CallEvents::channel();
+        let noise = CallNoise::new(control, Box::new(|_| {}), NoiseSuppression::Strong, events);
+        let mut frames = |n: usize| {
+            for _ in 0..n {
+                clock.advance(Duration::from_millis(10));
+                processor.process_frame(&mut [0.0; FRAME]);
+            }
+            noise.check();
+        };
+        frames(12);
+        assert_eq!(
+            told_why(&mut rx),
+            [
+                (NoiseSuppression::Strong, None),
+                (NoiseSuppression::Standard, Some(NoiseFallback::TooSlow))
+            ],
+            "Strong, then the fallback and why"
+        );
+
+        // The machine has time again; after the cool-down Strong is tried, and stays.
+        release.open(true);
+        clock.set_step(Duration::ZERO);
+        std::thread::sleep(Duration::from_millis(100));
+        clock.advance(COOL_DOWN);
+        frames(10);
+        assert_eq!(told_why(&mut rx), [(NoiseSuppression::Strong, None)]);
+        drop(release);
     }
 
     #[test]

@@ -22,8 +22,10 @@ use super::clock::{self, SharedClock, TestClock};
 use super::dfn3::Dfn3;
 use super::frames::FrameCounts;
 use super::offload::Offloaded;
+use super::processor::{COOL_DOWN, COOL_DOWN_MAX};
 use super::rnnoise::Rnnoise;
 use super::{CaptureNoise, FRAME, NoiseControl, Running, Suppressor};
+use yapp_client_core::call::NoiseFallback;
 
 pub(super) fn fixture(name: &str) -> Vec<f32> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -229,13 +231,20 @@ fn off_and_standard_leave_the_audio_as_it_is() {
     assert_eq!(control.running(), Running::Bypass);
 }
 
-/// Never gives a result back until its [`Release`] is dropped: a model far too slow for
-/// the machine. It waits by sleeping, not on a channel: that would park its thread, and
-/// could take the wake-up meant to stop it.
-struct Stuck(Arc<AtomicBool>);
+/// Never gives a result back until its [`Release`] is dropped (or opens it): a model far
+/// too slow for the machine. It waits by sleeping, not on a channel: that would park its
+/// thread, and could take the wake-up meant to stop it.
+pub(super) struct Stuck(Arc<AtomicBool>);
 
-/// Lets its [`Stuck`] go, when dropped.
-struct Release(Arc<AtomicBool>);
+/// Lets its [`Stuck`] go, when dropped; or for a while, as the test says.
+pub(super) struct Release(Arc<AtomicBool>);
+
+impl Release {
+    /// The model keeps up from now on (`true`), or is stuck again.
+    pub(super) fn open(&self, open: bool) {
+        self.0.store(open, Ordering::SeqCst);
+    }
+}
 
 impl Drop for Release {
     fn drop(&mut self) {
@@ -243,7 +252,7 @@ impl Drop for Release {
     }
 }
 
-fn stuck() -> (Stuck, Release) {
+pub(super) fn stuck() -> (Stuck, Release) {
     let released = Arc::new(AtomicBool::new(false));
     (Stuck(released.clone()), Release(released))
 }
@@ -303,15 +312,15 @@ fn dfn3_too_slow_for_the_machine_falls_back_to_rnnoise_then_to_standard() {
             seen.push((n, control.running()));
         }
     }
-    // DFN3: frames 1 to 3 are its start, whose results may come late; 4 to 7 are late,
+    // DFN3: frames 0 to 2 are its start, whose results may come late; 3 to 6 are late,
     // and the fourth in a second is one too many. Then RNNoise is over its 3 ms each
     // frame: four times, and it gives up.
     assert_eq!(
         seen,
         [
             (0, Running::Dfn3),
-            (8, Running::Rnnoise),
-            (12, Running::GaveUp)
+            (7, Running::Rnnoise),
+            (11, Running::GaveUp)
         ],
         "DFN3 came back late too often; then the light one ran over its budget too"
     );
@@ -331,8 +340,8 @@ fn dfn3_too_slow_for_the_machine_falls_back_to_rnnoise_then_to_standard() {
 
 #[test]
 fn late_and_burst_frames_are_counted_for_the_call() {
-    // As above: DFN3 never answers. Frame 0 has nothing due; 1 to 3 are its start (a
-    // burst each, its wait running out); 4 to 7 are late; then RNNoise runs.
+    // As above: DFN3 never answers. Frames 0 to 2 are its start (excused, each wait
+    // running out); 3 to 6 are late; then RNNoise runs.
     let clock = TestClock::stepping(Duration::from_micros(50));
     let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
     let (stuck, release) = stuck();
@@ -349,13 +358,131 @@ fn late_and_burst_frames_are_counted_for_the_call() {
     assert_eq!(
         control.frames(),
         FrameCounts {
-            frames: 8,
+            frames: 7,
             late: 4,
             bursts: 3,
             stood_in: 7,
         }
     );
     drop(release);
+}
+
+/// Feeds `frames` frames of silence a frame each 10 ms of `clock`'s time; what runs
+/// after, and why if it's a fallback.
+fn frames_of_silence(
+    processor: &mut CaptureNoise,
+    control: &NoiseControl,
+    clock: &TestClock,
+    frames: usize,
+) -> (Running, Option<NoiseFallback>) {
+    for _ in 0..frames {
+        clock.advance(Duration::from_millis(10));
+        processor.process_frame(&mut [0.0; FRAME]);
+    }
+    control.running_and_why()
+}
+
+#[test]
+fn dfn3_too_slow_says_why_and_is_tried_again_after_a_cool_down_that_grows() {
+    // DFN3 stuck, on a clock whose every look moves it on: each wait for a result ends.
+    let clock = TestClock::stepping(Duration::from_micros(50));
+    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (stuck, model) = stuck();
+    control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
+    control.want(true);
+    let slow = (Running::Rnnoise, Some(NoiseFallback::TooSlow));
+    let mut run = |frames| frames_of_silence(&mut processor, &control, &clock, frames);
+    assert_eq!(run(12), slow, "late too often: RNNoise, and why");
+
+    // Not before the cool-down; then DFN3 again, still too slow: back to RNNoise.
+    clock.advance(COOL_DOWN - Duration::from_millis(500));
+    assert_eq!(run(1), slow);
+    assert_eq!(control.retries(), 0);
+    clock.advance(Duration::from_millis(500));
+    assert_eq!(run(1), (Running::Dfn3, None), "tried again");
+    assert_eq!(control.retries(), 1);
+    assert_eq!(run(12), slow);
+
+    // The next try waits twice as long. Meanwhile the machine has time again: the
+    // model answers at once, and every result is waited for.
+    model.open(true);
+    clock.set_step(Duration::ZERO);
+    // It works through what queued up while it was stuck (well under a millisecond), so
+    // the next frames find room.
+    thread::sleep(Duration::from_millis(100));
+    clock.advance(2 * COOL_DOWN - Duration::from_millis(500));
+    assert_eq!(run(1), slow, "not yet: the cool-down doubled");
+    clock.advance(Duration::from_millis(500));
+    assert_eq!(
+        run(30),
+        (Running::Dfn3, None),
+        "it keeps up now: Strong stays"
+    );
+    assert_eq!(control.retries(), 2);
+    assert!(2 * COOL_DOWN <= COOL_DOWN_MAX);
+    drop(model);
+}
+
+#[test]
+fn choosing_strong_again_resets_the_cool_down() {
+    let clock = TestClock::stepping(Duration::from_micros(50));
+    let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+    let (stuck, model) = stuck();
+    control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(stuck))));
+    control.want(true);
+    let mut run = |frames| frames_of_silence(&mut processor, &control, &clock, frames);
+    assert_eq!(run(12).0, Running::Rnnoise);
+    clock.advance(COOL_DOWN);
+    assert_eq!(run(12).0, Running::Rnnoise, "tried again, too slow again");
+    // Chosen anew: a try at once, and the first cool-down after it.
+    control.want(false);
+    control.want(true);
+    assert_eq!(run(1).0, Running::Dfn3);
+    assert_eq!(run(12).0, Running::Rnnoise);
+    clock.advance(COOL_DOWN);
+    assert_eq!(
+        run(1).0,
+        Running::Dfn3,
+        "after the first cool-down, not the doubled one"
+    );
+    assert_eq!(control.retries(), 2);
+    drop(model);
+}
+
+#[test]
+fn each_fallback_says_why() {
+    // A 16 kHz headset: RNNoise through resampling.
+    let (mut processor, control, clock) = processor(false);
+    control.offer_dfn3(Ok(offloaded_dfn3(clock.clone())));
+    control.want(true);
+    processor.initialize(16_000, 1);
+    processor.process_frame(&mut [0.0; 160]);
+    assert_eq!(
+        control.running_and_why(),
+        (Running::Rnnoise, Some(NoiseFallback::LowRateMicrophone))
+    );
+    // A rate it can't resample: given up.
+    processor.initialize(11_025, 1);
+    processor.process_frame(&mut [0.0; 110]);
+    assert_eq!(
+        control.running_and_why(),
+        (Running::GaveUp, Some(NoiseFallback::Unavailable))
+    );
+    // A model that didn't load: RNNoise in its place.
+    let (mut processor, control, _clock) = super::tests::processor(false);
+    control.offer_dfn3(Err("no model".into()));
+    control.want(true);
+    processor.process_frame(&mut [0.0; FRAME]);
+    assert_eq!(
+        control.running_and_why(),
+        (Running::Rnnoise, Some(NoiseFallback::Unavailable))
+    );
+    // DFN3 running: no fallback, nothing to say.
+    let (mut processor, control, clock) = super::tests::processor(false);
+    control.offer_dfn3(Ok(offloaded_dfn3(clock)));
+    control.want(true);
+    processor.process_frame(&mut [0.0; FRAME]);
+    assert_eq!(control.running_and_why(), (Running::Dfn3, None));
 }
 
 /// The fixture at 16 kHz (every third sample: it has little above 8 kHz), through

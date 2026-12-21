@@ -92,7 +92,7 @@ is an estimate until slice 1.
 |---|---|---|---|
 | Microphone buffer (OS and ADM) | ~20 ms | Estimate; the 20 ms capture cadence on macOS is seen in code comments | 10–20 ms (to verify if reachable) |
 | Echo cancellation, AGC (APM) | ~0 ms added | Estimate: works in place on each 10 ms frame | 0 |
-| Strong noise suppression (DFN3) | **40 ms** | Code: `noise/dfn3.rs` `delay()` = 3 frames (window overlap + 2 look-ahead), plus one frame of hand-over (`noise/mod.rs`) | 30 ms (same-frame hand-over); Standard 0, RNNoise 10 |
+| Strong noise suppression (DFN3) | **40 ms**; **30 ms** since slice 4 (measured: `noise/delay_tests.rs`) | Code: `noise/dfn3.rs` `delay()` = 3 frames (window overlap + 2 look-ahead), plus one frame of hand-over (`noise/mod.rs`) until slice 4 | 30 ms (same-frame hand-over); Standard 0, RNNoise 10 |
 | Opus framing and look-ahead | 22.5 ms | 20 ms packets (code) + Opus's 2.5 ms look-ahead (codec spec) | 12.5 ms (10 ms frames) |
 | Network, both legs through the SFU | ~1–2 ms on a LAN | Measured 0–1 ms round trip on loopback | ~1 ms, one leg (direct) |
 | SFU forwarding | <1 ms | Estimate | 0 (direct) |

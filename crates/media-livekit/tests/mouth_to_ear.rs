@@ -86,7 +86,8 @@ use time::OffsetDateTime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
-    CallControls, CallEngine, CallEvent, CallEvents, DeviceSelection, MediaPass, NoiseSuppression,
+    CallControls, CallEngine, CallEvent, CallEvents, DeviceSelection, MediaPass, NoiseFallback,
+    NoiseSuppression,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_media_livekit::{Headless, LiveKitEngine, Pace, SAMPLE_RATE};
@@ -335,8 +336,9 @@ struct Run {
     path: Path,
     preset: NoiseSuppression,
     network: &'static str,
-    /// What the talker's engine said ran, last.
+    /// What the talker's engine said ran, last, and why if it fell back.
     noise_ran: Option<NoiseSuppression>,
+    noise_why: Option<NoiseFallback>,
     /// DFN3's frames and stand-ins over the measured bursts.
     dfn3_frames: u64,
     dfn3_stood_in: u64,
@@ -411,10 +413,10 @@ async fn run(rooms: &Rooms, preset: NoiseSuppression, network: &'static str) -> 
     let noise_after = connected.call.stats().await.unwrap().noise_frames;
     connected.call.hang_up().await;
 
-    let mut noise_ran = None;
+    let (mut noise_ran, mut noise_why) = (None, None);
     while let Ok(event) = heard_events.try_recv() {
-        if let CallEvent::NoiseSuppression(ran) = event {
-            noise_ran = Some(ran);
+        if let CallEvent::NoiseSuppression { running, fallback } = event {
+            (noise_ran, noise_why) = (Some(running), fallback);
         }
     }
     let (dfn3_frames, dfn3_stood_in) = match (noise_before, noise_after) {
@@ -451,6 +453,7 @@ async fn run(rooms: &Rooms, preset: NoiseSuppression, network: &'static str) -> 
         preset,
         network,
         noise_ran,
+        noise_why,
         dfn3_frames,
         dfn3_stood_in,
         connect_ms,
@@ -508,7 +511,11 @@ async fn mouth_to_ear_per_noise_preset() {
         println!(
             "{:<28} {:>9} {:>8} {:>15} {:>6} {:>7} {:>8.1} {:>8.1} {:>8.1}% {:>15} {:>7.0}ms",
             r.key(),
-            r.noise_ran.map_or_else(|| "-".into(), |n| format!("{n:?}")),
+            match (r.noise_ran, r.noise_why) {
+                (Some(n), Some(why)) => format!("{n:?} ({why:?})"),
+                (Some(n), None) => format!("{n:?}"),
+                (None, _) => "-".into(),
+            },
             median,
             range,
             p90,
@@ -522,7 +529,8 @@ async fn mouth_to_ear_per_noise_preset() {
     }
     println!(
         "(ms; ran: the noise suppression the talker's engine said ran, Standard if Strong \
-         fell back; jb: the listener's jitter buffer, its average delay and target delay)"
+         fell back, and why; jb: the listener's jitter buffer, its average delay and target \
+         delay)"
     );
     let json = preset_json(&runs);
     report("mouth_to_ear", &json);
@@ -533,6 +541,10 @@ async fn mouth_to_ear_per_noise_preset() {
         // says so: as long as it says Strong, DFN3 is what ran.
         if r.noise_ran == Some(NoiseSuppression::Strong) {
             assert!(r.dfn3_frames > 0, "{}: DFN3 ran", r.key());
+        }
+        // And a fallback is never silent: the engine says why.
+        if r.fell_back().is_some() {
+            assert!(r.noise_why.is_some(), "{}: says why it fell back", r.key());
         }
     }
     if let Some(path) = std::env::var_os("YAPP_RIG_BASELINE") {
@@ -750,7 +762,7 @@ fn preset_json(runs: &[Run]) -> String {
             let s = Summary::of(&r.delays_ms);
             format!(
                 concat!(
-                    r#"{{"key":{},"path":"{}","network":{},"preset":"{:?}","noise_ran":{},"#,
+                    r#"{{"key":{},"path":"{}","network":{},"preset":"{:?}","noise_ran":{},"noise_fallback":{},"#,
                     r#""median_ms":{},"min_ms":{},"p90_ms":{},"max_ms":{},"delays_ms":[{}],"missed":{},"#,
                     r#""jitter_buffer_delay_ms":{},"jitter_buffer_target_ms":{},"jitter_buffer_minimum_ms":{},"concealed":{},"#,
                     r#""dfn3_frames":{},"dfn3_stood_in":{},"connect_ms":{}}}"#
@@ -761,6 +773,8 @@ fn preset_json(runs: &[Run]) -> String {
                 r.preset,
                 r.noise_ran
                     .map_or_else(|| "null".into(), |n| format!("\"{n:?}\"")),
+                r.noise_why
+                    .map_or_else(|| "null".into(), |why| format!("\"{why:?}\"")),
                 json_opt(s.map(|s| s.median)),
                 json_opt(s.map(|s| s.min)),
                 json_opt(s.map(|s| s.p90)),

@@ -61,7 +61,7 @@ mod welcome;
 mod word_filter;
 
 pub use appearance::Appearance;
-pub use call::NoiseSuppression;
+pub use call::{NoiseFallback, NoiseSuppression};
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
     NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,

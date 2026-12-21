@@ -30,8 +30,8 @@ use yapp_client_core::call::{
     NoiseFrames, PersonStats, Reception, Speaker,
 };
 use yapp_client_core::{
-    ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseSuppression,
-    VoiceChoice, VoiceInput,
+    ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
+    NoiseSuppression, VoiceChoice, VoiceInput,
 };
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium};
 use yapp_protocol::http::MediaEngine;
@@ -2025,12 +2025,13 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
         "until the engine says"
     );
 
-    engine.report(0, CallEvent::NoiseSuppression(NoiseSuppression::Strong));
+    engine.report(0, runs(NoiseSuppression::Strong, None));
     told(&mut events, ClientEvent::NoiseSuppressionChanged).await;
     assert_eq!(
         alice.noise_suppression_active(),
         Some(NoiseSuppression::Strong)
     );
+    assert_eq!(alice.noise_suppression_fallback(), None);
 
     alice.set_noise_suppression(NoiseSuppression::Off);
     let off = CallControls {
@@ -2041,7 +2042,7 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
         eventually(T, || async { engine.call(0).unwrap().1 == off }).await,
         "applied to the call"
     );
-    engine.report(0, CallEvent::NoiseSuppression(NoiseSuppression::Off));
+    engine.report(0, runs(NoiseSuppression::Off, None));
     assert!(
         eventually(T, || async {
             alice.noise_suppression_active() == Some(NoiseSuppression::Off)
@@ -2052,7 +2053,13 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
     // Strong again, but this headset captures at 16 kHz: the engine falls back.
     alice.set_noise_suppression(NoiseSuppression::Strong);
     assert!(eventually(T, || async { engine.call(0).unwrap().1 == OPEN }).await);
-    engine.report(0, CallEvent::NoiseSuppression(NoiseSuppression::Standard));
+    engine.report(
+        0,
+        runs(
+            NoiseSuppression::Standard,
+            Some(NoiseFallback::LowRateMicrophone),
+        ),
+    );
     assert!(
         eventually(T, || async {
             alice.noise_suppression_active() == Some(NoiseSuppression::Standard)
@@ -2060,8 +2067,37 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
         .await,
         "what runs, not what was asked for"
     );
+    assert_eq!(
+        alice.noise_suppression_fallback(),
+        Some(NoiseFallback::LowRateMicrophone),
+        "and why"
+    );
     assert_eq!(alice.noise_suppression(), NoiseSuppression::Strong);
     assert_eq!(engine.placed(), 1, "all on the same call");
+
+    // Another reason, the same lighter preset: news too, for the app's line.
+    let mut events = alice.events();
+    engine.report(
+        0,
+        runs(NoiseSuppression::Standard, Some(NoiseFallback::TooSlow)),
+    );
+    told(&mut events, ClientEvent::NoiseSuppressionChanged).await;
+    assert_eq!(
+        alice.noise_suppression_fallback(),
+        Some(NoiseFallback::TooSlow)
+    );
+    // Tried again after its cool-down, and it keeps up now.
+    engine.report(0, runs(NoiseSuppression::Strong, None));
+    told(&mut events, ClientEvent::NoiseSuppressionChanged).await;
+    assert_eq!(
+        alice.noise_suppression_active(),
+        Some(NoiseSuppression::Strong)
+    );
+    assert_eq!(alice.noise_suppression_fallback(), None);
+    engine.report(
+        0,
+        runs(NoiseSuppression::Standard, Some(NoiseFallback::TooSlow)),
+    );
 
     alice.leave_voice().await.unwrap();
     assert!(state_becomes(&alice, CallState::Idle).await);
@@ -2070,4 +2106,10 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
         None,
         "no call, nothing runs"
     );
+    assert_eq!(alice.noise_suppression_fallback(), None, "nor falls back");
+}
+
+/// The engine says `running` runs, a fallback for `fallback` if that's given.
+fn runs(running: NoiseSuppression, fallback: Option<NoiseFallback>) -> CallEvent {
+    CallEvent::NoiseSuppression { running, fallback }
 }

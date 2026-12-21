@@ -153,9 +153,7 @@ impl LiveKitCall {
         if !controls.send {
             track.mute();
         }
-        let mut options = RoomOptions::default();
-        // Others' screen shares only when watched: see `crate::share::watch`.
-        options.auto_subscribe = false;
+        let mut options = room_options();
         options.publish_tracks = vec![(
             LocalTrack::Audio(track.clone()),
             microphone_publish_options(),
@@ -509,6 +507,20 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
     }
 }
 
+/// A call's room, before its microphone track goes in:
+/// - others' screen shares only when watched (see `crate::share::watch`);
+/// - the jitter buffer for what we hear may time-stretch harder when it's far over its
+///   target, so it drains quickly after a spike of jitter (libwebrtc's fast accelerate:
+///   Fast voice slice 4, docs/benchmarks/voice.md). Audio only. The buffer's other
+///   tuning is the field trial our libwebrtc glue sets on every factory
+///   (`YappAudioFieldTrials`, third_party/README.md).
+fn room_options() -> RoomOptions {
+    let mut options = RoomOptions::default();
+    options.auto_subscribe = false;
+    options.rtc_config.audio_jitter_buffer_fast_accelerate = true;
+    options
+}
+
 /// How the microphone track is published: with [`VOICE_BITRATE`], and the SDK's DTX
 /// (next to nothing sent in pauses) and RED (each packet also carries the one before,
 /// so a single lost packet is recovered).
@@ -633,6 +645,39 @@ mod tests {
         );
         assert!(options.dtx, "pauses still cost next to nothing");
         assert!(options.red, "a single lost packet is still recovered");
+    }
+
+    #[test]
+    fn a_call_drains_its_jitter_buffer_fast_after_a_spike_and_watches_shares_by_choice() {
+        let options = room_options();
+        assert!(options.rtc_config.audio_jitter_buffer_fast_accelerate);
+        assert!(!options.auto_subscribe);
+    }
+
+    #[test]
+    fn the_factory_calls_use_carries_our_jitter_buffer_trial_and_no_other() {
+        // Making the factory opens no device (the platform's audio module comes later,
+        // with the first call that uses devices).
+        let runtime = LkRuntime::instance();
+        let factory = runtime.pc_factory();
+        assert_eq!(
+            factory.field_trial("WebRTC-Audio-NetEqDelayManagerConfig"),
+            "forget_factor:0.98,resample_interval_ms:200",
+            "the glue's (third_party/webrtc-sys/src/peer_connection_factory.cpp)"
+        );
+        // Nothing for NetEq's other trials (no parser behind them in this libwebrtc),
+        // nor anything for video.
+        for unset in [
+            "WebRTC-Audio-NetEqDecisionLogicConfig",
+            "WebRTC-Audio-NetEqSmartFlushing",
+            "WebRTC-Video-BalancedDegradation",
+            "WebRTC-ForcePlayoutDelay",
+        ] {
+            assert_eq!(factory.field_trial(unset), "", "{unset}");
+        }
+        // The SDK's own trials are as they were.
+        assert_eq!(factory.field_trial("WebRTC-IceHandshakeDtls"), "Enabled");
+        assert_eq!(factory.field_trial("WebRTC-FlexFEC-03"), "Enabled");
     }
 
     #[test]

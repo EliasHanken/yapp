@@ -38,6 +38,17 @@ webrtc-sys (C++ glue and its cxx bridges):
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.
 - `build.rs`, `lib.rs`: the new files.
+- The audio jitter buffer's tuning (Fast voice slice 4): `peer_connection_factory.cpp`'s
+  `YappAudioFieldTrials` answers `WebRTC-Audio-NetEqDelayManagerConfig` with
+  `forget_factor:0.98,resample_interval_ms:200` in every factory's environment, the one
+  place YAPP sets a field trial. NetEq buffers received audio only: video, screen share
+  and sending are untouched, and every other trial answers as before. The why and the
+  numbers are in the code's comment and `docs/benchmarks/voice.md`. The factory also
+  says what its trials give a key (`field_trial`), so a test checks it
+  (`crates/media-livekit/src/call.rs`).
+- `peer_connection.{rs,cpp}`: `RtcConfiguration::audio_jitter_buffer_fast_accelerate`,
+  passed to libwebrtc's RTCConfiguration field of that name (NetEq time-stretches
+  harder when far over its target). Off unless set; our calls set it.
 
 libwebrtc (safe Rust API):
 - `native::capture_processing`: `CaptureProcessor` (the trait) and
@@ -45,8 +56,12 @@ libwebrtc (safe Rust API):
 - `PeerConnectionFactoryExt::capture_post_processor()` and
   `AudioProcessingModule::capture_post_processor()`.
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
+- `RtcConfiguration::audio_jitter_buffer_fast_accelerate` (default false, as
+  upstream) and `PeerConnectionFactoryExt::field_trial(key)`.
 
 Nothing changes for code that doesn't use these: an empty slot leaves audio as it is.
+The jitter buffer trial is the exception: it applies to every factory, so to all
+received audio.
 
 A fix to upstream code, to offer to LiveKit as its own PR:
 - `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the

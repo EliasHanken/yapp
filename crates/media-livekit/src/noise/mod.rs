@@ -15,12 +15,17 @@
 //! can't run well: capture below 48 kHz (a Bluetooth headset in call mode), or frames that
 //! keep coming back late ([`budget`]). If even RNNoise keeps running over its budget, the
 //! processor stops and libwebrtc's suppressor takes over: Standard proper. Either
-//! way the call reports Standard as what runs.
+//! way the call reports Standard as what runs, and why
+//! ([`yapp_client_core::call::NoiseFallback`]); the log says so at info. Too slow is the
+//! one fallback that can pass (a busy moment, a build), so after it the processor tries
+//! DFN3 again after a cool-down: 30 s, doubling each time it falls back again, up to five
+//! minutes (`processor::COOL_DOWN`).
 //!
 //! Real time: DFN3 (tract allocates as it infers) runs on a thread of its own
-//! ([`offload`]), one frame behind: that adds 10 ms to its 30 ms. A frame whose result
-//! isn't back in time goes out as a stand-in at the suppressor's level, never as the
-//! raw microphone; the call counts those ([`frames`]) for its report. That thread runs at
+//! ([`offload`]); the audio thread waits for each frame's own result, spinning for at
+//! most 4 ms (DFN3 takes about half a millisecond), so nothing is added to DFN3's 30 ms.
+//! A frame whose result isn't back in time goes out as a stand-in at the suppressor's
+//! level, never as the raw microphone; the call counts those ([`frames`]) for its report. That thread runs at
 //! the highest priority a program gets without privileges (time-critical on Windows, as
 //! libwebrtc's audio threads; the top of the normal range on macOS; on Linux, normal):
 //! at normal priority, every core busy (a game) kept it from its frame. RNNoise, the
@@ -30,8 +35,8 @@
 //!   elsewhere is only held to swap a processor in or out;
 //! - wakes DFN3's thread (`unpark`: a non-blocking syscall when that thread sleeps,
 //!   as it does between frames);
-//! - spins for at most 4 ms when capture hands over several frames at once (on macOS,
-//!   two each 20 ms), so a burst doesn't need a stand-in;
+//! - spins for at most 4 ms a frame, waiting for DFN3's result (about half a
+//!   millisecond as a rule: an estimated 5% of a core during a call);
 //! - allocates when the capture format changes (the resamplers, buffers, and in C++ the
 //!   gain's audio processing module, on its first frame and at a new rate).
 //!

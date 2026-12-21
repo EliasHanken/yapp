@@ -507,6 +507,10 @@ first-use are not built.
   - DFN3 not loaded yet (the first 80 ms or so of a call or a switch): RNNoise stands
     in, reported as Strong. A model that fails to load leaves RNNoise.
   - Choosing Strong again gives DFN3 another chance.
+  - Since Fast voice slice 4, the app is told why (`NoiseFallback`: too slow, a low-rate
+    microphone, unavailable) and says so; after "too slow" the processor tries DFN3
+    again by itself after 30 s, doubling to at most 5 minutes each time it falls back
+    again. The log says so at info.
 - Headless calls (bots, tests) put what they send through the same processor.
 - Strong takes a steady sine tone for noise (-62 dB on 440 Hz), so the call tests that
   listen for tones run with Off.
@@ -522,7 +526,7 @@ cost_per_frame -- --ignored --nocapture` and the tests named):
 | DFN3 per 10 ms frame, on its thread | median 0.28 ms, p99 0.59 ms, max 0.84 ms |
 | Strong on the audio thread (hand-over, gain) | median 0.06 ms, p99 0.28 ms |
 | RNNoise per frame | median 0.03 ms, p99 0.05 ms |
-| Delay added: Strong | **40 ms** (DFN3's 30 ms and the frame it runs behind) |
+| Delay added: Strong | **40 ms** (DFN3's 30 ms and the frame it runs behind); **30 ms** since Fast voice slice 4, which waits for each frame's own result |
 | Delay added: RNNoise fallback | 10 ms (+1.5 ms resampling at 8/16/32 kHz) |
 | Delay added: Standard | about 7 ms, as before |
 | DFN3 set-up, off the audio path | 76 ms |

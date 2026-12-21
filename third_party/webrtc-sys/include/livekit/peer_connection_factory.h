@@ -86,6 +86,8 @@ class PeerConnectionFactory {
   // microphone captured, after echo cancellation, before encoding.
   std::shared_ptr<CaptureProcessorSlot> capture_processor() const;
   bool zero_playout_delay_enabled() const;
+  // YAPP patch: the value this factory's field trials give `key` ("" if none).
+  rust::String field_trial(rust::Str key) const;
 
  private:
   // Declaration order matters: rtc_runtime_ must be declared before

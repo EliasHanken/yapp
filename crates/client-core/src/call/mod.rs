@@ -36,7 +36,7 @@ pub use devices::{
     DeviceKind, DeviceSelection, find_device,
 };
 pub(crate) use driver::run;
-pub use noise::NoiseSuppression;
+pub use noise::{NoiseFallback, NoiseSuppression};
 pub use share::{
     PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareEnd, ShareError, ShareFrame, ShareFrames,
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
@@ -225,8 +225,11 @@ pub enum CallEvent {
     /// that changes what it should use.
     DevicesChanged(AudioDeviceLists),
     /// What suppresses noise in the call now: the preset asked for, or a lighter one the
-    /// engine fell back to (a headset capturing at a low rate, or a machine too slow).
-    NoiseSuppression(NoiseSuppression),
+    /// engine fell back to, and why (`fallback`; `None` while the preset runs).
+    NoiseSuppression {
+        running: NoiseSuppression,
+        fallback: Option<NoiseFallback>,
+    },
     /// Your share stopped by itself: the window closed, or capture failed. Client-core
     /// stops it ([`Call::stop_sharing`]) and tells the server.
     ShareEnded(ShareEnd),
@@ -349,6 +352,8 @@ struct CallsInner {
     noise_choice: Option<NoiseSuppression>,
     /// What suppresses noise in the call, as its engine says; `None` without one.
     noise_active: Option<NoiseSuppression>,
+    /// Why that isn't what was chosen, as its engine says; `None` while it is.
+    noise_fallback: Option<NoiseFallback>,
     /// Your own share.
     share: ScreenShare,
     /// Whose shares you asked to watch (see [`share::still_watchable`]).
@@ -427,9 +432,22 @@ impl Calls {
         self.lock().noise_active
     }
 
-    /// Returns whether it changed.
-    pub(crate) fn set_noise_active(&self, active: Option<NoiseSuppression>) -> bool {
-        std::mem::replace(&mut self.lock().noise_active, active) != active
+    pub(crate) fn noise_fallback(&self) -> Option<NoiseFallback> {
+        self.lock().noise_fallback
+    }
+
+    /// What runs (`None`: no call) and why it's a fallback, if it is. Returns whether
+    /// either changed.
+    pub(crate) fn set_noise_active(
+        &self,
+        active: Option<NoiseSuppression>,
+        fallback: Option<NoiseFallback>,
+    ) -> bool {
+        let mut inner = self.lock();
+        let changed = (inner.noise_active, inner.noise_fallback) != (active, fallback);
+        inner.noise_active = active;
+        inner.noise_fallback = fallback;
+        changed
     }
 
     /// The engine, and where the driver hears about sharing from now on.

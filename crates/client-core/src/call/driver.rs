@@ -356,8 +356,8 @@ impl Driver {
                             }
                         }
                         Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
-                        Some(CallEvent::NoiseSuppression(active)) => {
-                            noise::set_active(&self.sh, Some(active));
+                        Some(CallEvent::NoiseSuppression { running, fallback }) => {
+                            noise::set_active(&self.sh, Some(running), fallback);
                         }
                         Some(CallEvent::Reconnecting) => {
                             set_state(&self.sh, CallState::Reconnecting);
@@ -757,7 +757,7 @@ async fn hang_up(sh: &Shared, live: Option<Live>, why: ShareStop) {
         }
     }
     set_speakers(sh, Vec::new());
-    noise::set_active(sh, None);
+    noise::set_active(sh, None, None);
     stats::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);

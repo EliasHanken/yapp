@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::native::capture_processing::CaptureProcessor;
+use yapp_client_core::call::NoiseFallback;
 
 use super::budget::Budget;
 use super::clock::{self, Clock, SharedClock};
@@ -31,6 +32,13 @@ const RNNOISE_BUDGET: Duration = Duration::from_millis(3);
 /// No frame for this long is a gap in capture (muted, a device switch): what the
 /// suppressors hold from before it is stale.
 const GAP: Duration = Duration::from_millis(100);
+/// How long after falling back for being too slow the processor tries again (Fast voice
+/// slice 4b: once, on a busy machine, Strong fell back for a whole call). Each time it
+/// falls back again it waits twice as long, up to [`COOL_DOWN_MAX`]: a machine that
+/// really is too slow pays for a failed try (a few stand-ins, then a fresh start: about
+/// 70 ms of quiet) at most once each five minutes.
+pub(super) const COOL_DOWN: Duration = Duration::from_secs(30);
+pub(super) const COOL_DOWN_MAX: Duration = Duration::from_secs(300);
 
 /// Which suppressor the last frame went through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,13 +76,38 @@ impl Running {
     }
 }
 
+/// What the processor runs and, while that's a fallback, why: in one byte, so the call
+/// never reads one without the other (running in the low four bits, the reason above).
+fn pack(running: Running, why: Option<NoiseFallback>) -> u8 {
+    let why = match why {
+        None => 0,
+        Some(NoiseFallback::TooSlow) => 1,
+        Some(NoiseFallback::LowRateMicrophone) => 2,
+        Some(NoiseFallback::Unavailable) => 3,
+    };
+    running as u8 | why << 4
+}
+
+fn unpack(n: u8) -> (Running, Option<NoiseFallback>) {
+    let why = match n >> 4 {
+        1 => Some(NoiseFallback::TooSlow),
+        2 => Some(NoiseFallback::LowRateMicrophone),
+        3 => Some(NoiseFallback::Unavailable),
+        _ => None,
+    };
+    (Running::from_u8(n & 0x0f), why)
+}
+
 /// Between the call and its processor.
 struct Shared {
     /// Whether Strong's suppressor should run.
     wanted: AtomicBool,
     /// Counts the times it was asked for anew: each is a fresh chance after a fallback.
     asked: AtomicU32,
+    /// What runs, and why while it's a fallback ([`pack`]).
     running: AtomicU8,
+    /// Counts the times DFN3 was tried again after a cool-down ([`COOL_DOWN`]).
+    retries: AtomicU32,
     /// DFN3, loaded off the audio thread, waiting to be picked up.
     offer: Mutex<Option<Offloaded>>,
     /// Where DFN3 is: a [`Model`].
@@ -109,7 +142,7 @@ impl NoiseControl {
         if was != ml {
             self.0
                 .running
-                .store(Running::Starting as u8, Ordering::SeqCst);
+                .store(pack(Running::Starting, None), Ordering::SeqCst);
         }
     }
 
@@ -161,8 +194,21 @@ impl NoiseControl {
         }
     }
 
+    /// What runs. The call reads it with why ([`Self::running_and_why`]); tests alone.
+    #[cfg(test)]
     pub(crate) fn running(&self) -> Running {
-        Running::from_u8(self.0.running.load(Ordering::SeqCst))
+        self.running_and_why().0
+    }
+
+    /// What runs and, while that's a fallback (RNNoise standing in for DFN3, or the
+    /// processor given up), why: read together.
+    pub(crate) fn running_and_why(&self) -> (Running, Option<NoiseFallback>) {
+        unpack(self.0.running.load(Ordering::SeqCst))
+    }
+
+    /// How many times DFN3 was tried again after falling back for being too slow.
+    pub(crate) fn retries(&self) -> u32 {
+        self.0.retries.load(Ordering::SeqCst)
     }
 
     /// What became of the frames handed to DFN3 so far: late, in a burst, stood in for.
@@ -180,9 +226,16 @@ pub(crate) struct CaptureNoise {
     gain: Option<Gain>,
     dfn3_budget: Budget,
     rnnoise_budget: Budget,
-    /// Too slow this time round; reset when Strong is asked for again.
+    /// Too slow this time round; reset when Strong is asked for again, or tried again
+    /// after a cool-down.
     dfn3_too_slow: bool,
+    /// Too slow even for RNNoise (or a format it can't take, with `unsupported`); reset
+    /// as `dfn3_too_slow` is.
     gave_up: bool,
+    /// When a suppressor too slow for the machine gets another chance, and how long the
+    /// next fallback waits for one.
+    retry_at: Option<Instant>,
+    cool_down: Duration,
     /// It panicked: for good, as its state can't be trusted.
     broken: bool,
     used: Used,
@@ -216,7 +269,8 @@ impl CaptureNoise {
         let shared = Arc::new(Shared {
             wanted: AtomicBool::new(false),
             asked: AtomicU32::new(0),
-            running: AtomicU8::new(Running::Starting as u8),
+            running: AtomicU8::new(pack(Running::Starting, None)),
+            retries: AtomicU32::new(0),
             offer: Mutex::new(None),
             model: AtomicU8::new(Model::NotLoaded as u8),
             clock,
@@ -231,6 +285,8 @@ impl CaptureNoise {
             rnnoise_budget: Budget::default(),
             dfn3_too_slow: false,
             gave_up: false,
+            retry_at: None,
+            cool_down: COOL_DOWN,
             broken: false,
             used: Used::Neither,
             last_frame: None,
@@ -292,7 +348,40 @@ impl CaptureNoise {
             }
             Running::GaveUp
         });
-        self.shared.running.store(running as u8, Ordering::SeqCst);
+        let why = self.why(running);
+        self.shared
+            .running
+            .store(pack(running, why), Ordering::SeqCst);
+    }
+
+    /// Why `running` isn't what was asked for, if it's a fallback.
+    fn why(&self, running: Running) -> Option<NoiseFallback> {
+        match running {
+            Running::Rnnoise if self.dfn3_too_slow => Some(NoiseFallback::TooSlow),
+            Running::Rnnoise if self.resamplers.is_some() => Some(NoiseFallback::LowRateMicrophone),
+            // No model: it didn't load.
+            Running::Rnnoise => Some(NoiseFallback::Unavailable),
+            Running::GaveUp if self.gave_up && !self.broken => Some(NoiseFallback::TooSlow),
+            Running::GaveUp => Some(NoiseFallback::Unavailable),
+            Running::Starting | Running::Bypass | Running::Dfn3 => None,
+        }
+    }
+
+    /// A suppressor turned out too slow at `now`: another chance after the cool-down,
+    /// unless one is already coming.
+    fn too_slow(&mut self, now: Instant) {
+        if self.retry_at.is_none() {
+            self.retry_at = Some(now + self.cool_down);
+            self.cool_down = (self.cool_down * 2).min(COOL_DOWN_MAX);
+        }
+    }
+
+    /// Each suppressor too slow for the machine gets another chance.
+    fn another_chance(&mut self) {
+        self.dfn3_too_slow = false;
+        self.gave_up = false;
+        self.dfn3_budget = Budget::default();
+        self.rnnoise_budget = Budget::default();
     }
 
     fn broken(&mut self) {
@@ -306,10 +395,9 @@ impl CaptureNoise {
         if asked != self.asked {
             // Asked for anew: give each suppressor another chance.
             self.asked = asked;
-            self.dfn3_too_slow = false;
-            self.gave_up = false;
-            self.dfn3_budget = Budget::default();
-            self.rnnoise_budget = Budget::default();
+            self.retry_at = None;
+            self.cool_down = COOL_DOWN;
+            self.another_chance();
         }
         let now = self.shared.clock.now();
         let gap = self
@@ -322,6 +410,12 @@ impl CaptureNoise {
         if !wanted {
             self.used = Used::Neither;
             return Running::Bypass;
+        }
+        if self.retry_at.is_some_and(|at| now >= at) {
+            // The cool-down is over: DFN3 again (a fresh start, as after any pause).
+            self.retry_at = None;
+            self.another_chance();
+            self.shared.retries.fetch_add(1, Ordering::SeqCst);
         }
         if self.broken
             || self.gave_up
@@ -350,6 +444,7 @@ impl CaptureNoise {
                 // A missed frame in a burst isn't the model's fault: it had no time.
                 if self.dfn3_budget.record(handed.timely == Timely::Late) {
                     self.dfn3_too_slow = true;
+                    self.too_slow(now);
                 }
                 Running::Dfn3
             }
@@ -377,6 +472,7 @@ impl CaptureNoise {
                 let took = self.shared.clock.now().duration_since(started);
                 if self.rnnoise_budget.record(took > RNNOISE_BUDGET) {
                     self.gave_up = true;
+                    self.too_slow(now);
                 }
                 let loading = self.shared.model.load(Ordering::SeqCst) == Model::Loading as u8;
                 if loading && self.dfn3.is_none() && self.resamplers.is_none() {
