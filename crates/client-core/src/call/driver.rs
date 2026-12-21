@@ -372,6 +372,11 @@ impl Driver {
                             }
                         }
                         Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
+                        // Shown where a failed switch is: either way the device isn't
+                        // as it should be.
+                        Some(CallEvent::DeviceRestarted(kind, restarted)) => {
+                            switch_failed(&self.sh, kind, restarted.err());
+                        }
                         Some(CallEvent::NoiseSuppression { running, fallback }) => {
                             // Only while the call is up: hanging up says nothing runs.
                             if self.live.is_some() {
@@ -740,10 +745,11 @@ fn start_switch(live: &mut Live, wanted: DeviceSelection) {
     }
 }
 
-/// Note why a switch of `kind` didn't work (`None`: it did), and say so if that's news.
+/// Note why a switch of `kind`, or the engine's own restart of it, didn't work (`None`:
+/// it did), and say so if that's news.
 fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
     if let Some(why) = &why {
-        tracing::warn!(?kind, why, "couldn't switch the call's device");
+        tracing::warn!(?kind, why, "couldn't switch or restart the call's device");
     }
     if sh.calls.set_switch_failed(kind, why) {
         let _ = sh.events.send(ClientEvent::AudioDevicesChanged);

@@ -124,6 +124,8 @@ pub struct DeviceChoice {
     /// the app can show. Cleared when a later switch works or the call ends. One case is
     /// known ahead: with LiveKit on Windows, going back to the system default after
     /// picking a device takes a restart of the app ([`super::CallError::RestartNeeded`]).
+    /// Also set when the engine had to restart the device by itself and couldn't
+    /// ([`super::CallEvent::DeviceRestarted`]), until it could.
     pub switch_failed: Option<String>,
 }
 

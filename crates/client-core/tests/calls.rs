@@ -1660,6 +1660,32 @@ async fn a_switch_that_fails_is_shown_and_not_retried_until_the_pick_changes(poo
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_device_the_engine_couldnt_restart_is_shown_until_it_works_again(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+
+    // As when a headset changes profile under the call and playout won't start again.
+    let stopped = Err("the speakers didn't start again".to_owned());
+    engine.report(0, CallEvent::DeviceRestarted(DeviceKind::Output, stopped));
+    let shown = || async { alice.audio_devices().output.switch_failed.is_some() };
+    assert!(eventually(T, shown).await, "the app can say why");
+    assert!(alice.audio_devices().input.switch_failed.is_none());
+    assert_eq!(
+        alice.call_state(),
+        CallState::Connected,
+        "the call stays up"
+    );
+
+    engine.report(0, CallEvent::DeviceRestarted(DeviceKind::Output, Ok(())));
+    let cleared = || async { alice.audio_devices().output.switch_failed.is_none() };
+    assert!(eventually(T, cleared).await, "it works again");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_slow_switch_doesnt_hold_up_muting_or_leaving(pool: PgPool) {
     let (env, _) = env_with_media(pool).await;
     let engine = Arc::new(FakeEngine::default());

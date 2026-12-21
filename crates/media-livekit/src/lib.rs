@@ -27,6 +27,10 @@
 //! none there), the connect fails with [`CallError::Devices`] and the call waits in
 //! `CallState::NoDevices` instead of reopening them every few seconds.
 //!
+//! Playout (`playout`): on macOS, started again when an output's channel count or
+//! sample rate changes under a call (a Bluetooth headset moving between its music and
+//! call profiles), which libwebrtc's device module mostly doesn't follow by itself.
+//!
 //! "Test my mic" ([`monitor`]): the microphone through a call's own noise suppression
 //! chain, played back live, outside a call.
 //!
@@ -57,6 +61,7 @@ mod headless;
 mod meter;
 pub mod neteq;
 mod noise;
+mod playout;
 mod share;
 mod stats;
 

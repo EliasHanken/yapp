@@ -230,6 +230,11 @@ pub enum CallEvent {
     /// the system's default moved): all of them now. Client-core switches the call if
     /// that changes what it should use.
     DevicesChanged(AudioDeviceLists),
+    /// The engine restarted a device by itself (its format changed under the call), and
+    /// that failed: why, in words the app can show. `Ok` only after an `Err`, once the
+    /// device works again. Client-core shows it like a switch that failed
+    /// ([`DeviceChoice::switch_failed`]); the call stays up.
+    DeviceRestarted(DeviceKind, Result<(), String>),
     /// What suppresses noise in the call now: the preset asked for, or a lighter one the
     /// engine fell back to, and why (`fallback`; `None` while the preset runs).
     NoiseSuppression {
