@@ -104,6 +104,10 @@ pub struct Config {
     pub voice_ping_batch: Duration,
     /// How old a reported round trip may be and still go out.
     pub voice_ping_stale: Duration,
+    /// Signals a user may send for direct calls (`calls.direct.v1`): each is relayed to
+    /// the other device in the call. A call needs an offer and an answer; this leaves
+    /// room for retries and a rejoin or two.
+    pub call_signals_per_user: (usize, Duration),
     /// Forum posts a user may start (replies count as messages only): each lands at the
     /// top of a forum's list for everyone.
     pub forum_posts_per_user: (usize, Duration),
@@ -205,6 +209,10 @@ impl Default for Config {
             voice_pings_per_user: (6, Duration::from_secs(20)),
             voice_ping_batch: crate::voice::PING_BATCH,
             voice_ping_stale: crate::voice::PING_STALE,
+            call_signals_per_user: (
+                yapp_protocol::direct_calls::SIGNALS_PER_MINUTE,
+                Duration::from_secs(60),
+            ),
             forum_posts_per_user: (10, Duration::from_secs(60 * 60)),
             reports_per_user: (10, Duration::from_secs(60 * 60)),
             friend_requests_per_user: (10, Duration::from_secs(60 * 60)),
@@ -261,6 +269,7 @@ pub struct AppState {
     pub call_limiter: Arc<LoginLimiter>,
     pub voice_limiter: Arc<LoginLimiter>,
     pub voice_ping_limiter: Arc<LoginLimiter>,
+    pub call_signal_limiter: Arc<LoginLimiter>,
     pub forum_post_limiter: Arc<LoginLimiter>,
     pub report_limiter: Arc<LoginLimiter>,
     pub friend_request_limiter: Arc<LoginLimiter>,
@@ -366,6 +375,10 @@ impl AppState {
             voice_ping_limiter: Arc::new(LoginLimiter::new(
                 config.voice_pings_per_user.0,
                 config.voice_pings_per_user.1,
+            )),
+            call_signal_limiter: Arc::new(LoginLimiter::new(
+                config.call_signals_per_user.0,
+                config.call_signals_per_user.1,
             )),
             forum_post_limiter: Arc::new(LoginLimiter::new(
                 config.forum_posts_per_user.0,
@@ -526,6 +539,7 @@ impl AppState {
             RateLimitKind::Calls => &self.call_limiter,
             RateLimitKind::Voice => &self.voice_limiter,
             RateLimitKind::VoicePings => &self.voice_ping_limiter,
+            RateLimitKind::CallSignals => &self.call_signal_limiter,
             RateLimitKind::ForumPosts => &self.forum_post_limiter,
             RateLimitKind::Reports => &self.report_limiter,
             RateLimitKind::FriendRequests => &self.friend_request_limiter,
@@ -921,6 +935,14 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::report_voice_ping),
         )
         .route("/v1/channels/{id}/call/decline", post(http::decline_call))
+        .route(
+            "/v1/calls/{conversation}/signal",
+            post(crate::direct_calls::http::signal),
+        )
+        .route(
+            "/v1/account/direct-settings",
+            get(crate::direct_calls::http::settings).put(crate::direct_calls::http::set_settings),
+        )
         .route(
             "/v1/channels/{id}/members/{user_id}",
             axum::routing::put(http::add_channel_member).delete(http::remove_channel_member),

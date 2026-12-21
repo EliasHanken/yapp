@@ -369,6 +369,9 @@ up for presence, screen share and fallback; muted, it carries almost nothing.
 
 ### Threat-model row draft (T8x, number at merge)
 
+Voice pings became T81 (slice 2a) and direct calls T82 (slice 6, server side); this draft
+stays for what the later slices add to those rows.
+
 | T8x | Fast voice and direct calls (`calls.direct.v1`, `voice.ping`, docs/plans/2026-12-20-fast-voice.md): a caller learning the other's IP addresses (public, local, VPN, IPv6); signalling used to flood or reach someone outside the call; crafted SDP or candidates aimed at libwebrtc's parsers or at hosts on the victim's LAN; the STUN responder used for reflection or to fingerprint the server; the server putting itself in the middle of a direct call; a hidden warm connection used to listen in; hover spam loading the media server; spoofed ping numbers |
 |---|---|
 | **Planned** | Direct only in a one-to-one call with both joined, no block or pending request, each having written in the conversation (or friends), and neither on "Never"; both apps re-check their own setting before gathering. Signals relayed only between the two seats of that call, ≤ 8 KB, ≤ 30 a minute, ≤ 20 candidates; feature-gated. No TURN; our own STUN, binding only, rate limited per address. Link-local and loopback not gathered. Warm passes: hidden, no subscribe, no publish, one per device, 10 a minute, a server-wide cap, known to the room check. Pings clamped and sent only to seat holders of that room. No E2EE claim. |
@@ -480,6 +483,64 @@ direct. 9 and 10 can swap.
   after 10 minutes of Strong without trouble, and the app hears of a try only once it
   has held for a second.
 
+### Slice 6 notes
+
+Built, server side only: the setting, the rule, the offer, signalling, `calls.direct.v1`
+(`apps/server/src/direct_calls/`, `apps/server/src/hub/direct.rs`,
+`crates/protocol/src/direct_calls.rs`, threat model T82). Chosen, why, the self-critique,
+and when to look again:
+
+1. **The setting**: `users.direct_connections` (`talk` by default, `friends`, `never`;
+   migration 0063), read and written at `GET`/`PUT /v1/account/direct-settings`
+   (`{"connections": …}`), shaped like `dm-settings`. Named for connections, not calls,
+   so Send directly can use the same choice. In the export, reset on deletion.
+2. **"You already talk"**: each of the two has a message of their own still standing in
+   this conversation. A call's record (written under the caller's name) and a deleted
+   message don't count; a reply in a thread does. *Critique:* the check scans the
+   conversation for one message by each person, with no index of its own; fine at one
+   read per join and per signal. *Revisit* if a long one-sided conversation shows up in
+   slow queries.
+3. **The rule is one function**, `direct_calls::eligible`, a query for the facts and a
+   small table over them (unit-tested). Friends may connect without having written; if
+   either chose "friends only", friendship is the only way; "never" on either side wins.
+4. **The offer**: `direct: offered` in the join's answer for whoever joins second, and
+   a new frame, `call.direct {channel_id, direct: "offered"}`, to the device holding the
+   other seat. *Why a frame of its own, not the voice state:* `voice.joined` goes to
+   every reader's every device as one encoded frame, and an offer is for one device.
+   Each time a seat is taken again (rejoining, another device) the offer is made again;
+   the app treats that as "the old direct connection is over, start again".
+5. **Both apps must speak it**: an offer is made only when both seats' devices have a
+   gateway connection that named `calls.direct.v1` (and the joining request named it
+   too), since signals arrive over the gateway. Otherwise one side would offer into
+   nothing.
+6. **Signals**: `POST /v1/calls/{conversation}/signal {"signal": "<string>"}`, relayed as
+   `call.signal {channel_id, from, signal}`. A string rather than JSON, so "opaque" and
+   "8 KB" mean something exact; the apps choose what goes in it. The rule is read again
+   at every signal, rather than remembering that an offer was made: a block, "never" or
+   an ended friendship stops signals at once, and a setting eased during a call lets
+   them pass without a new offer (the app still checks its own setting). *Revisit* in 7b
+   if the app wants an offer to be the only way in.
+7. **One answer for every refusal**: `404 not_found`, the same bytes for not in the
+   call, the other only being rung, a group, an old app, never, friends only, a request
+   and a block.
+8. **Limit: its own kind, `RateLimitKind::CallSignals`, 30 a minute per person** across
+   their devices, counted before anything is looked up. *Why per person, not per call
+   and sender:* a person holds one seat, so it is at least as strict, and leaving and
+   rejoining doesn't refill it. *Critique:* a new limit kind needed two words in the
+   desktop app (`errors.rs`, `settings/safety.rs`).
+9. **The 20-candidate cap is not on the server.** A signal is opaque here, and counting
+   `a=candidate` lines would be guessing at a format slice 7 owns. The receiving app
+   counts (`direct_calls::MAX_CANDIDATES`); slice 7a must.
+10. **The app doesn't name the feature yet.** The app sends every name in
+    `version::FEATURES`, so adding `calls.direct.v1` there would have made today's app
+    claim it. `version::SERVER_ONLY_FEATURES` holds it back (`app_features()` is what
+    client-core sends now); slice 7b removes it from that list when the app can go
+    direct. Client-core ignores the two new frames until then.
+11. **Not built here**: the server doesn't tell the other side when the rule stops
+    holding during a call (the next signal is refused; a block ends the call; "never" is
+    the changing app's own to act on), and doesn't tie signals to one call's id (a late
+    signal from an earlier call in the same conversation is the app's to drop).
+
 ## Open questions for the founder
 
 1. **Strong costs about 40 ms (30 after slice 4).** Keep it as the default and show its
@@ -573,7 +634,8 @@ back). The setting covers it; the default can change after the soft launch.
    - Bug found by the rig: once in 14 runs Strong silently fell back to RNNoise for the
      whole call (probably the "too slow" fallback on a busy machine). Fix before any
      tuning claims (new slice 4b: the fallback is visible, and retried).
-2. Direct calls: open (recommended: "friends and people I already talk to").
+2. Direct calls: **friends and people I already talk to** is the default (decided
+   2026-12-21; "friends only" and "never" are the other choices). Slice 6 is built on it.
 
 ## Decided while building 2a
 

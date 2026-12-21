@@ -21,6 +21,7 @@ pub mod crash_reports;
 pub mod custom_emoji;
 pub mod db;
 pub mod direct;
+pub mod direct_calls;
 pub mod dm_requests;
 pub mod error;
 pub mod features;

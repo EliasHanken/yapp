@@ -340,3 +340,36 @@ fn friends_choices_and_outcomes_from_a_newer_server_are_unknown() {
     ));
     assert_eq!(sent.outcome, FriendRequestOutcome::Unknown);
 }
+
+#[test]
+fn direct_call_choices_and_offers_from_a_newer_server_are_unknown() {
+    use yapp_protocol::direct_calls::{DirectOffer, DirectSettingsDto};
+    use yapp_protocol::http::JoinVoiceResponse;
+    let settings: DirectSettingsDto = decode(golden_with(
+        "direct_settings",
+        "/connections",
+        "same_network".into(),
+    ));
+    assert_eq!(
+        settings.connections,
+        yapp_domain::DirectConnections::Unknown
+    );
+    let joined: JoinVoiceResponse = decode(golden_with(
+        "join_voice_response_direct",
+        "/direct",
+        "withdrawn".into(),
+    ));
+    assert_eq!(joined.direct, Some(DirectOffer::Unknown));
+    let offer = frame(golden_with(
+        "frame_call_direct",
+        "/d/direct",
+        "withdrawn".into(),
+    ));
+    assert!(matches!(
+        offer,
+        ServerFrame::CallDirect {
+            direct: DirectOffer::Unknown,
+            ..
+        }
+    ));
+}

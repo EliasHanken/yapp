@@ -475,7 +475,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::FRIENDS),
+        Some(&yapp_protocol::version::CALLS_DIRECT),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -484,6 +484,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::VOICE_PING, "voice.ping.v1");
     assert_eq!(yapp_protocol::version::APPS_DEV, "apps.dev.v1");
     assert_eq!(yapp_protocol::version::FRIENDS, "friends.v1");
+    assert_eq!(yapp_protocol::version::CALLS_DIRECT, "calls.direct.v1");
 }
 
 #[test]
@@ -1351,6 +1352,7 @@ fn voice_types() {
         &JoinVoiceResponse {
             states: vec![muted],
             media: None,
+            direct: None,
         },
     );
     check(
@@ -1365,6 +1367,7 @@ fn voice_types() {
                 expires_at: time::macros::datetime!(2026-12-14 12:10 UTC),
                 sources: vec![yapp_protocol::share::MediaSource::Microphone],
             }),
+            direct: None,
         },
     );
     check(
@@ -3288,4 +3291,140 @@ fn friend_requests_refuse_choices_and_fields_they_dont_know() {
         serde_json::from_str::<SendFriendRequest>(r#"{"username":"mira","note":"hi"}"#).is_err(),
         "a request is a name and nothing more"
     );
+}
+
+// Direct one-to-one calls (fast voice slice 6, `calls.direct.v1`).
+
+#[test]
+fn direct_call_types() {
+    use yapp_domain::DirectConnections;
+    use yapp_protocol::direct_calls::{
+        CallSignalRequest, DirectOffer, DirectSettingsDto, UpdateDirectSettingsRequest,
+    };
+    check(
+        "direct_settings",
+        &DirectSettingsDto {
+            connections: DirectConnections::Talk,
+        },
+    );
+    check(
+        "update_direct_settings_request",
+        &UpdateDirectSettingsRequest {
+            connections: DirectConnections::Never,
+        },
+    );
+    check(
+        "join_voice_response_direct",
+        &JoinVoiceResponse {
+            states: Vec::new(),
+            media: None,
+            direct: Some(DirectOffer::Offered),
+        },
+    );
+    check(
+        "call_signal_request",
+        &CallSignalRequest {
+            signal: "v=0".into(),
+        },
+    );
+    check(
+        "frame_call_direct",
+        &ServerFrame::CallDirect {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            direct: DirectOffer::Offered,
+        },
+    );
+    check(
+        "frame_call_signal",
+        &ServerFrame::CallSignal {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            from: UserId::from_uuid(uid(6)),
+            signal: "v=0".into(),
+        },
+    );
+    check("rate_limit_call_signals", &RateLimitKind::CallSignals);
+}
+
+#[test]
+fn the_app_doesnt_name_direct_calls_before_it_speaks_them() {
+    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    let named = app_features();
+    assert!(!named.contains(&CALLS_DIRECT));
+    let rest: Vec<&str> = FEATURES
+        .iter()
+        .copied()
+        .filter(|f| *f != CALLS_DIRECT)
+        .collect();
+    assert_eq!(named, rest, "everything else, in the same order");
+}
+
+#[test]
+fn direct_call_requests_are_strict() {
+    use yapp_protocol::direct_calls::{CallSignalRequest, UpdateDirectSettingsRequest};
+    for bad in [
+        r#"{"connections":"everyone"}"#,
+        r#"{"connections":"unknown"}"#,
+        r#"{"connections":"talk","until":"tomorrow"}"#,
+        r#"{}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<UpdateDirectSettingsRequest>(bad).is_err(),
+            "{bad} is refused"
+        );
+    }
+    for bad in [
+        r#"{"signal":{"sdp":"v=0"}}"#,
+        r#"{"signal":"v=0","to":"01900000-0000-7000-8000-000000000006"}"#,
+        r#"{}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<CallSignalRequest>(bad).is_err(),
+            "{bad} is refused"
+        );
+    }
+}
+
+#[test]
+fn an_older_app_reads_a_direct_offer_as_a_plain_join_and_skips_its_frames() {
+    use yapp_protocol::direct_calls::DirectOffer;
+    /// A join's answer as an app from before direct calls reads it.
+    #[derive(serde::Deserialize)]
+    struct OldJoinVoiceResponse {
+        states: Vec<VoiceStateDto>,
+    }
+    let offered = JoinVoiceResponse {
+        states: Vec::new(),
+        media: None,
+        direct: Some(DirectOffer::Offered),
+    };
+    let text = serde_json::to_string(&offered).unwrap();
+    assert!(
+        serde_json::from_str::<OldJoinVoiceResponse>(&text)
+            .unwrap()
+            .states
+            .is_empty()
+    );
+    // And an answer from a server before direct calls offers nothing.
+    let old: JoinVoiceResponse = serde_json::from_str(r#"{"states":[]}"#).unwrap();
+    assert_eq!(old.direct, None);
+
+    for frame in [
+        ServerFrame::CallDirect {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            direct: DirectOffer::Offered,
+        },
+        ServerFrame::CallSignal {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            from: UserId::from_uuid(uid(6)),
+            signal: String::new(),
+        },
+    ] {
+        let text = serde_json::to_string(&frame).unwrap();
+        assert_eq!(
+            ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap(),
+            None
+        );
+        assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
+    }
 }

@@ -260,6 +260,16 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+    let r = c
+        .http
+        .put(c.url("/v1/account/direct-settings"))
+        .bearer_auth(&bob)
+        .header("yapp-features", "calls.direct.v1")
+        .json(&json!({ "connections": "never" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(3, || c.deleted(c.s.bob)).await;
@@ -301,6 +311,10 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         (
             "who can send them friend requests",
             "SELECT count(*) FROM users WHERE id = $1 AND friend_requests_from <> 'everyone'",
+        ),
+        (
+            "who their calls connect to directly",
+            "SELECT count(*) FROM users WHERE id = $1 AND direct_connections <> 'talk'",
         ),
     ] {
         assert_eq!(c.count(sql, c.s.bob).await, 0, "{what}");

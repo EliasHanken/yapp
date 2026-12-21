@@ -33,7 +33,7 @@ use yapp_protocol::http::{
     WorkspaceDto,
 };
 use yapp_protocol::share::StartShareRequest;
-use yapp_protocol::version::{FEATURES, FEATURES_HEADER};
+use yapp_protocol::version::{FEATURES_HEADER, app_features};
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
 #[derive(Clone)]
@@ -165,7 +165,7 @@ pub(crate) fn http_client(
     // answer with what older apps can't read (replies only in a thread, ADR-0015).
     let mut headers = reqwest::header::HeaderMap::new();
     // Feature names are ASCII tokens, always a valid header value.
-    if let Ok(features) = reqwest::header::HeaderValue::from_str(&FEATURES.join(", ")) {
+    if let Ok(features) = reqwest::header::HeaderValue::from_str(&app_features().join(", ")) {
         headers.insert(FEATURES_HEADER, features);
     }
     let client = reqwest::Client::builder()

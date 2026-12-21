@@ -267,6 +267,17 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+    // Who his calls may connect to directly.
+    let r = c
+        .http
+        .put(c.url("/v1/account/direct-settings"))
+        .bearer_auth(&bob)
+        .header("yapp-features", "calls.direct.v1")
+        .json(&json!({ "connections": "friends" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
     yapp_server::testing::add_member(&c.pool, c.s.ws_a, c.s.carol, "member").await;
     let carol = c.login("carol").await;
     let request = c.dm(&carol, &[c.s.bob]).await;
@@ -277,6 +288,7 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
     assert_eq!(account["format"], "yapp-export-1");
     assert_eq!(account["account"]["username"], "bob");
     assert_eq!(account["account"]["dm_from"], "requests");
+    assert_eq!(account["account"]["direct_connections"], "friends");
     assert_eq!(
         account["account"]["message_requests"],
         json!([{ "conversation_id": request, "state": "pending", "with": ["carol"] }])

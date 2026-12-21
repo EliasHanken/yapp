@@ -17,9 +17,9 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FEATURES, FORUM, FORWARD, FRIENDS, MCP, MODERATION,
-    MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME,
+    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, MCP, MODERATION, MUTE_TIMED,
+    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
+    THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -372,7 +372,7 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     let hello = ClientFrame::Hello(Hello {
         protocol: PROTOCOL_VERSION,
         token: sh.api.token().expose().to_owned(),
-        features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+        features: app_features().into_iter().map(str::to_owned).collect(),
         resume,
         revisions,
     });
@@ -919,6 +919,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::voice::learn_unknown(sh, [user_id]);
             crate::declines::declined(sh, channel_id, user_id);
         }
+        // Direct calls (`calls.direct.v1`): this app doesn't name the feature yet
+        // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
+        // these; one that did is ignored, and the call stays on the relay.
+        ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
     }
     None
 }

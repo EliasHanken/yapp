@@ -10,11 +10,13 @@
 //! negotiated `presence.v1`, and the sentence in them only to those that negotiated
 //! `profile_extras.v1`.
 //!
-//! And it knows who is in which voice channel ([`voice`]), and which calls in
-//! conversations ring whom ([`calls`]).
+//! And it knows who is in which voice channel ([`voice`]), which calls in
+//! conversations ring whom ([`calls`]), and between which two devices a one-to-one
+//! call's signals travel ([`direct`]).
 
 mod blocks;
 mod calls;
+mod direct;
 mod friends;
 mod typing;
 mod voice;
@@ -121,6 +123,8 @@ struct Conn {
     voice_pings: bool,
     /// Negotiated `friends.v1`.
     friends: bool,
+    /// Negotiated `calls.direct.v1`: may be offered a direct call and sent its signals.
+    direct_calls: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -207,6 +211,7 @@ pub struct Registration {
     pub wants_dm_requests: bool,
     pub wants_voice_pings: bool,
     pub wants_friends: bool,
+    pub wants_direct_calls: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -474,6 +479,7 @@ impl Hub {
             wants_dm_requests,
             wants_voice_pings,
             wants_friends,
+            wants_direct_calls,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -493,6 +499,7 @@ impl Hub {
             dm_requests: wants_dm_requests,
             voice_pings: wants_voice_pings,
             friends: wants_friends,
+            direct_calls: wants_direct_calls,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();
