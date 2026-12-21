@@ -143,6 +143,15 @@ pub enum ServerFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel_id: Option<ChannelId>,
     },
+    /// The latest round trips people in your call reported (`voice.ping.v1`, see
+    /// [`crate::ping`]), sent only to the device holding your seat there, a moment after
+    /// one came in. It replaces what you held for that call: someone missing has none.
+    /// Untrusted numbers, each at most [`crate::ping::MAX_RTT_MS`].
+    #[serde(rename = "voice.pings")]
+    VoicePings {
+        channel_id: ChannelId,
+        pings: Vec<crate::ping::VoicePingDto>,
+    },
     /// Someone added or removed a reaction (M1.5). `reactions` is the message's full
     /// set at `rev`, without `me`; `user_id`, `emoji` and `added` say what changed, so
     /// your devices can update your own. Apply it only if `rev` is newer than the
@@ -381,6 +390,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.joined",
     "voice.left",
     "voice.seat",
+    "voice.pings",
     "typing.started",
     "directory.changed",
     "reaction.changed",

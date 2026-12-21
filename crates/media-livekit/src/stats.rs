@@ -4,8 +4,10 @@
 //! - Round trip: the ICE candidate pair in use (`currentRoundTripTime`, from STUN
 //!   consent checks), else RTCP's (`remote-inbound-rtp`'s `roundTripTime`).
 //! - What you hear: each `inbound-rtp` audio stream, put to a person by the track it
-//!   feeds (`trackIdentifier` is that track's id). Jitter as RTP reports it; loss and
-//!   bitrate from how the totals moved since the last sample.
+//!   feeds (`trackIdentifier` is that track's id). Jitter as RTP reports it; loss,
+//!   bitrate and the jitter buffer's delay (`jitterBufferDelay` over
+//!   `jitterBufferEmittedCount`) from how the totals moved since the last sample.
+//! - The path: always the media server's (a LiveKit room has no other).
 //! - What you send: the `outbound-rtp` audio streams' bytes, and their codec.
 //! - Screen shares' video, sent and received: [`share`].
 //!
@@ -20,7 +22,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::stats::RtcStats;
-use yapp_client_core::call::{MeasuredPerson, MeasuredStats, Reception};
+use yapp_client_core::call::{CallPath, MeasuredPerson, MeasuredStats, Reception};
 
 /// Totals from the last sample, which the next one's rates are taken against.
 #[derive(Debug, Clone, Default)]
@@ -39,6 +41,10 @@ struct Heard {
     packets: u64,
     /// RTP's cumulative count, which duplicates can make go down.
     lost: i64,
+    /// Seconds audio waited in the jitter buffer, summed over every sample it emitted,
+    /// and how many samples that was.
+    buffered: f64,
+    emitted: u64,
 }
 
 /// One sample from each peer connection's stats (`lists`, publisher first), with
@@ -71,6 +77,8 @@ pub(crate) fn measure(
                     bytes: heard.inbound.bytes_received,
                     packets: heard.received.packets_received,
                     lost: heard.received.packets_lost,
+                    buffered: heard.inbound.jitter_buffer_delay,
+                    emitted: heard.inbound.jitter_buffer_emitted_count,
                 };
                 totals.heard.insert(heard.stream.ssrc, now_heard);
                 let was = before.heard.get(&heard.stream.ssrc);
@@ -101,6 +109,7 @@ pub(crate) fn measure(
     totals.video = video;
     let measured = MeasuredStats {
         round_trip: lists.iter().find_map(|list| round_trip(list)),
+        path: Some(CallPath::Relay),
         sent_bitrate,
         received: everyone.reception(),
         codec: lists.iter().find_map(|list| codec(list)),
@@ -120,6 +129,9 @@ struct Stream {
     bytes: Option<(u64, Duration)>,
     /// Packets lost and expected; `None` without a sample before.
     packets: Option<(u64, u64)>,
+    /// Seconds waited in the jitter buffer, summed over the samples emitted, and how
+    /// many; `None` without a sample before.
+    buffered: Option<(f64, u64)>,
 }
 
 impl Stream {
@@ -131,10 +143,14 @@ impl Stream {
             let lost = u64::try_from(now.lost - was.lost).unwrap_or(0);
             (lost, lost + (now.packets - was.packets))
         });
+        let buffered = was
+            .filter(|was| now.emitted >= was.emitted && now.buffered >= was.buffered)
+            .map(|was| (now.buffered - was.buffered, now.emitted - was.emitted));
         Stream {
             jitter: (now.packets > 0).then_some(jitter),
             bytes,
             packets,
+            buffered,
         }
     }
 }
@@ -146,6 +162,8 @@ struct Tally {
     bits_per_second: Option<f64>,
     /// Packets lost and expected.
     packets: Option<(u64, u64)>,
+    /// Seconds waited in the jitter buffer, summed over the samples emitted, and how many.
+    buffered: Option<(f64, u64)>,
 }
 
 impl Tally {
@@ -161,6 +179,10 @@ impl Tally {
             let sum = self.packets.get_or_insert((0, 0));
             *sum = (sum.0 + lost, sum.1 + expected);
         }
+        if let Some((waited, emitted)) = stream.buffered {
+            let sum = self.buffered.get_or_insert((0.0, 0));
+            *sum = (sum.0 + waited, sum.1 + emitted);
+        }
     }
 
     fn reception(&self) -> Reception {
@@ -171,6 +193,11 @@ impl Tally {
                 .filter(|(_, expected)| *expected > 0)
                 .map(|(lost, expected)| (lost as f64 / expected as f64) as f32),
             bitrate: self.bits_per_second.map(|b| b.round() as u32),
+            // Nothing played since the last sample (someone muted): nothing to say.
+            jitter_buffer: self
+                .buffered
+                .filter(|(_, emitted)| *emitted > 0)
+                .and_then(|(waited, emitted)| seconds(waited / emitted as f64)),
         }
     }
 }
@@ -277,6 +304,18 @@ mod tests {
                 ..Default::default()
             },
         })
+    }
+
+    /// [`heard`], with the jitter buffer's running totals: seconds waited, summed over
+    /// the samples emitted, and how many.
+    fn heard_buffered(ssrc: u32, track: &str, packets: u64, waited: f64, emitted: u64) -> RtcStats {
+        let RtcStats::InboundRtp(mut stats) = heard(ssrc, track, packets * 100, packets, 0, 0.0)
+        else {
+            unreachable!()
+        };
+        stats.inbound.jitter_buffer_delay = waited;
+        stats.inbound.jitter_buffer_emitted_count = emitted;
+        RtcStats::InboundRtp(stats)
     }
 
     fn sent(bytes: u64) -> RtcStats {
@@ -407,7 +446,14 @@ mod tests {
     #[test]
     fn what_isnt_measured_is_none_not_zero() {
         let (empty, _) = measure(&[&[]], &HashMap::new(), &Totals::default(), Instant::now());
-        assert_eq!(empty, MeasuredStats::default());
+        assert_eq!(
+            empty,
+            MeasuredStats {
+                path: Some(CallPath::Relay),
+                ..MeasuredStats::default()
+            },
+            "only the path, which a LiveKit room always has"
+        );
 
         // Fields libwebrtc left out read as zero: no consent check answered yet, no
         // RTCP round trip yet, no packet received yet.
@@ -480,6 +526,57 @@ mod tests {
         assert_eq!(stats.received.jitter, ms(20), "the worst");
         // 10 lost of the 100 sent since (40 + 40 + 10 received).
         assert_eq!(stats.received.loss, Some(0.1));
+    }
+
+    #[test]
+    fn the_jitter_buffer_is_how_long_audio_waited_since_the_last_sample() {
+        let start = Instant::now();
+        let owners = owners(&[("TR_bob", "bob"), ("TR_carol", "carol")]);
+        // 48 kHz: one second of audio is 48 000 samples.
+        let (first, totals) = measure(
+            &[&[
+                heard_buffered(7, "TR_bob", 50, 1_000.0, 48_000),
+                heard_buffered(8, "TR_carol", 50, 500.0, 48_000),
+            ]],
+            &owners,
+            &Totals::default(),
+            start,
+        );
+        assert_eq!(
+            first.people[0].reception.jitter_buffer, None,
+            "no sample before"
+        );
+        assert_eq!(first.path, Some(CallPath::Relay), "LiveKit always relays");
+        let (stats, totals) = measure(
+            &[&[
+                // A second more, which waited 30 ms on average.
+                heard_buffered(7, "TR_bob", 100, 1_000.0 + 0.030 * 48_000.0, 96_000),
+                // Muted: nothing came out of the buffer.
+                heard_buffered(8, "TR_carol", 50, 500.0, 48_000),
+            ]],
+            &owners,
+            &totals,
+            start + Duration::from_secs(1),
+        );
+        let buffer = |who: &str| {
+            let person = stats.people.iter().find(|p| p.identity == who).unwrap();
+            person.reception.jitter_buffer
+        };
+        assert_eq!(buffer("bob").map(|d| d.as_micros()), Some(30_000));
+        assert_eq!(buffer("carol"), None, "silent: nothing to measure");
+        assert_eq!(
+            stats.received.jitter_buffer.map(|d| d.as_micros()),
+            Some(30_000),
+            "everyone together"
+        );
+        // A stream whose totals went down started over: no reading this time.
+        let (restarted, _) = measure(
+            &[&[heard_buffered(7, "TR_bob", 101, 1.0, 960)]],
+            &owners,
+            &totals,
+            start + Duration::from_secs(2),
+        );
+        assert_eq!(restarted.people[0].reception.jitter_buffer, None);
     }
 
     #[test]

@@ -9,12 +9,18 @@
 //! the order they were decided.
 //!
 //! A seat also says what its device is sharing (M2b), which ends with the seat: when it
-//! ends, moves to another channel or moves to another device.
+//! ends, moves to another channel or moves to another device. So does the round trip its
+//! device last reported (`voice.ping.v1`, fast voice slice 2a): those go, gathered per
+//! room, to the devices holding that room's seats only ([`Hub::send_pings`]).
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, MAX_VOICE_PARTICIPANTS, SessionId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::ping::VoicePingDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
 
 use super::calls::CallEnded;
@@ -31,6 +37,9 @@ pub(super) struct Seat {
     self_deaf: bool,
     /// What the owning device shares, as it told us.
     sharing: Option<ShareDto>,
+    /// The owning device's latest round trip to the media server, in milliseconds, as it
+    /// told us (already clamped), and when it did.
+    rtt_ms: Option<(u32, Instant)>,
     /// Set while the owning device has no connection: the grace timer that may end the
     /// seat carries this number, so a timer from an earlier drop does nothing.
     dropped: Option<u64>,
@@ -60,10 +69,24 @@ pub enum JoinRefused {
     Limited { retry_after_s: u64 },
 }
 
+/// What became of a round trip reported ([`Hub::report_ping`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PingReported {
+    /// The reporting device doesn't hold a seat.
+    NotSeated,
+    /// Kept; it goes out with the room's next `voice.pings`, already on its way.
+    Kept,
+    /// Kept, and the first for `channel` since its last `voice.pings`: call
+    /// [`Hub::send_pings`] for it after a moment, gathering what else comes in meanwhile.
+    First(ChannelId),
+}
+
 #[derive(Default)]
 pub(super) struct Seats {
     by_user: std::collections::HashMap<UserId, Seat>,
     next_drop: u64,
+    /// Rooms with a round trip reported since their last `voice.pings`.
+    pings_waiting: HashSet<ChannelId>,
 }
 
 impl Seats {
@@ -229,6 +252,7 @@ impl Hub {
                 self_mute,
                 self_deaf,
                 sharing: None,
+                rtt_ms: None,
                 dropped: None,
             };
             inner.seats.by_user.insert(user, seat);
@@ -328,6 +352,90 @@ impl Hub {
         };
         self.finish_voice(out);
         changed
+    }
+
+    /// Keep `rtt_ms` (clamped by the caller) as the round trip of `user`'s seat, reported
+    /// `now`, if `session` holds it. A seat taken again (rejoining, moving, another
+    /// device) starts without one.
+    pub fn report_ping(
+        &self,
+        user: UserId,
+        session: SessionId,
+        rtt_ms: u32,
+        now: Instant,
+    ) -> PingReported {
+        let mut inner = self.write();
+        let Some(seat) = inner.seats.by_user.get_mut(&user) else {
+            return PingReported::NotSeated;
+        };
+        if seat.session != session {
+            return PingReported::NotSeated;
+        }
+        seat.rtt_ms = Some((rtt_ms, now));
+        let channel = seat.channel;
+        if inner.seats.pings_waiting.insert(channel) {
+            PingReported::First(channel)
+        } else {
+            PingReported::Kept
+        }
+    }
+
+    /// Send `channel`'s latest round trips (`voice.pings`) to the devices holding its
+    /// seats, on their connections that speak `voice.ping.v1`: never to anyone else who
+    /// can read the channel, nor to their other devices. Everyone seated there gets the
+    /// same list, sorted by user. A figure reported more than `max_age` before `now` is
+    /// left out: its device went quiet (a dead network), and the number no longer says
+    /// anything. Nothing goes when no figure is left.
+    pub fn send_pings(&self, channel: ChannelId, now: Instant, max_age: Duration) {
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            inner.seats.pings_waiting.remove(&channel);
+            let mut seated: Vec<(UserId, Seat)> = inner
+                .seats
+                .by_user
+                .iter()
+                .filter(|(_, s)| s.channel == channel)
+                .map(|(u, s)| (*u, *s))
+                .collect();
+            seated.sort_by_key(|(u, _)| *u);
+            let pings: Vec<VoicePingDto> = seated
+                .iter()
+                .filter_map(|(user, seat)| {
+                    let (rtt_ms, at) = seat.rtt_ms?;
+                    (now.saturating_duration_since(at) <= max_age).then_some(VoicePingDto {
+                        user_id: *user,
+                        rtt_ms,
+                    })
+                })
+                .collect();
+            if pings.is_empty() {
+                return;
+            }
+            let frame = ServerFrame::VoicePings {
+                channel_id: channel,
+                pings,
+            };
+            let Some(text) = encode(&frame) else { return };
+            for (user, seat) in &seated {
+                let Some(conns) = inner.by_user.get(user) else {
+                    continue;
+                };
+                let on_seat_device = |id: &ConnId| {
+                    inner
+                        .conns
+                        .get(id)
+                        .is_some_and(|e| e.session == seat.session)
+                };
+                out.deliver(
+                    conns
+                        .iter()
+                        .filter(|(id, c)| c.voice_pings && on_seat_device(id)),
+                    &text,
+                );
+            }
+        }
+        self.finish_voice(out);
     }
 
     /// Tell `ended` of every seat that ends from now on, (who, where).

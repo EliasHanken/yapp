@@ -123,6 +123,11 @@ pub const DM_REQUESTS: &str = "dm_requests.v1";
 /// started with `--mcp`; without it, making a token or turning a workspace's AI tools
 /// on answers `503`.
 pub const MCP: &str = "mcp.v1";
+/// Voice pings (fast voice slice 2a, docs/plans/2026-12-20-fast-voice.md, see
+/// [`crate::ping`]): `PUT /v1/voice/ping` and the `voice.pings` frame, which reaches only
+/// the devices holding seats in that call, and only connections that name this. A server
+/// without it has no such route; an app reports only to a server that lists it.
+pub const VOICE_PING: &str = "voice.ping.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -151,6 +156,7 @@ pub const FEATURES: &[&str] = &[
     WEBHOOKS,
     DM_REQUESTS,
     MCP,
+    VOICE_PING,
 ];
 
 /// The HTTP request header naming the features a client supports, comma-separated (HTTP

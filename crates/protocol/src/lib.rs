@@ -26,6 +26,7 @@ pub mod http;
 pub mod interactions;
 pub mod invite;
 pub mod peace;
+pub mod ping;
 pub mod polls;
 pub mod profile;
 pub mod recovery;

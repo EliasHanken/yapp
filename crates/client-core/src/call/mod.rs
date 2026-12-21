@@ -12,8 +12,12 @@
 //! Screen sharing (M2b) rides on the call ([`share`]): you share a window or a screen
 //! into it, and watch others' shares on demand. What the server shows others of your
 //! share is kept in step with it ([`announce`]).
+//!
+//! Each person's delay (fast voice slice 2a) comes from the call's samples and the round
+//! trips the others' apps report through the server ([`delay`]).
 
 mod announce;
+mod delay;
 mod devices;
 mod driver;
 mod noise;
@@ -31,6 +35,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use yapp_domain::UserId;
 use yapp_protocol::http::MediaEngine;
 
+pub(crate) use delay::received_pings;
+pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
     DeviceKind, DeviceSelection, find_device,
@@ -328,6 +334,8 @@ pub(crate) struct Calls {
     share_commands: OnceLock<mpsc::UnboundedSender<ShareCommand>>,
     /// The newest frame of each share watched.
     pub(crate) frames: Arc<share::FrameSlots>,
+    /// Each person's delay in the call, and what it's worked out from.
+    pub(crate) delays: delay::Delays,
 }
 
 /// What the app asks of the driver about sharing.

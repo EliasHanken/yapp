@@ -843,6 +843,8 @@ impl Shell {
                     self.call_details.close();
                 }
             }
+            // Nothing shows each person's delay yet (fast voice slice 2b).
+            Some(ClientEvent::VoiceDelaysChanged) => {}
             // Incoming calls (their cards, the stage) and who declined your call are
             // read while rendering; the ring itself is a sound.
             Some(ClientEvent::RingChanged { .. } | ClientEvent::DeclinesChanged { .. }) => {

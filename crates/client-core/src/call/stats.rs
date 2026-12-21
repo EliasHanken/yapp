@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use yapp_domain::UserId;
 
-use super::{BoxFuture, Call, CallError};
+use super::{BoxFuture, Call, CallError, CallPath};
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 
@@ -49,6 +49,10 @@ pub struct Reception {
     pub loss: Option<f32>,
     /// Audio received, in bits per second, since the last sample.
     pub bitrate: Option<u32>,
+    /// How long audio played since the last sample waited in this device's jitter
+    /// buffer, on average (webrtc-stats' `jitterBufferDelay` over
+    /// `jitterBufferEmittedCount`). `None` when nothing played since: someone muted.
+    pub jitter_buffer: Option<Duration>,
 }
 
 /// What became of the frames your microphone sent through a neural network noise
@@ -117,8 +121,10 @@ pub struct ShareRecovery {
 /// never zero.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeasuredStats {
-    /// To the media server and back.
+    /// To the media server and back; in a direct call, to the other person and back.
     pub round_trip: Option<Duration>,
+    /// Which way the audio goes, if the engine knows.
+    pub path: Option<CallPath>,
     /// Audio sent, in bits per second, since the last sample.
     pub sent_bitrate: Option<u32>,
     /// What you hear, from everyone together.
@@ -155,8 +161,10 @@ pub struct MeasuredPerson {
 /// are `None`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CallStats {
-    /// To the media server and back.
+    /// To the media server and back; in a direct call, to the other person and back.
     pub round_trip: Option<Duration>,
+    /// Which way the audio goes, if known.
+    pub path: Option<CallPath>,
     /// Audio sent, in bits per second.
     pub sent_bitrate: Option<u32>,
     /// What you hear, from everyone together.
@@ -239,6 +247,7 @@ impl CallStats {
         shares.sort_by_key(|s| s.user);
         CallStats {
             round_trip: measured.round_trip,
+            path: measured.path,
             sent_bitrate: measured.sent_bitrate,
             received: measured.received,
             codec: measured.codec,
@@ -360,6 +369,7 @@ mod tests {
                 jitter,
                 loss,
                 bitrate: None,
+                jitter_buffer: None,
             },
             ..CallStats::default()
         }

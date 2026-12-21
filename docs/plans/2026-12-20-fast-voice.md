@@ -525,3 +525,63 @@ direct. 9 and 10 can swap.
      whole call (probably the "too slow" fallback on a busy machine). Fix before any
      tuning claims (new slice 4b: the fallback is visible, and retried).
 2. Direct calls: open (recommended: "friends and people I already talk to").
+
+## Decided while building 2a
+
+Chosen, why, the self-critique, and when to look again.
+
+1. **What a report carries: `{rtt_ms}` only.** The tile's formula needs nothing else of
+   theirs (path and buffer are this device's own), and every extra figure is more about
+   someone's connection told to the room. *Critique:* "their connection or yours" in Call
+   details would like their loss too. *Revisit* in 2b if Call details needs it.
+2. **Feature `voice.ping.v1`** (the draft row said `voice.ping`; every feature has a
+   version). Frame `voice.pings`, route `PUT /v1/voice/ping`, as the plan says.
+3. **Batching: per room, armed by the first report.** The first report in a room since its
+   last frame starts a 2 s timer (`Config::voice_ping_batch`); whatever else arrives
+   meanwhile goes in the same frame. No global ticker. Every seat holder gets the same
+   list (their own figure included, harmless and one encode per room), and a frame
+   replaces what the app held, so someone who left is simply missing. *Critique:* up to
+   2 s staler than per-report fan-out; at a 5 s cadence that doesn't show. *Revisit* if a
+   room of 30 shows frames bunching.
+4. **Recipients: the seat-holding device only**, and only its connections that named the
+   feature. Not the person's other devices, not other readers of the channel. Stricter
+   than voice states (which every reader sees): a round trip says more about someone than
+   being in a room does.
+5. **Where it lives: on the hub's seat, in memory.** It ends with the seat, and a seat
+   taken again (rejoin, move, other device) starts without one. No migration.
+6. **Limit: its own kind, `RateLimitKind::VoicePings`, 6 in 20 s per person**, counted
+   before the seat check (a stranger hammering the route is counted too). Apps report every
+   5 s, so a rejoin or two fits. *Critique:* a new limit kind is a protocol addition
+   (older apps read it as `unknown`) and needs a desktop string; sharing `Voice` would
+   have mixed two unrelated budgets.
+7. **Clamped twice**: the server keeps 0–5000 ms; the app clamps again on receipt and only
+   ever shows numbers. A non-integer, negative or missing value is `400`.
+8. **The app's cadence rides the call's 1 s sampler**: the first report as soon as a round
+   trip is measured, then every 5 s, only while the call is `Connected` (not while
+   reconnecting, when the figure is stale), one at a time, rounded to the nearest
+   millisecond. `Retry-After` is honoured; a server without the route stops reports for
+   that call. The reporter is owned by the call, so hanging up drops it and any report on
+   its way.
+9. **Each person's delay needs all three parts** (their round trip, yours, your buffer for
+   them); until then `delay` is `None` and the parts are shown separately. The buffer is
+   the last reading while they were heard: someone muted keeps theirs rather than losing
+   their number. Who is listed comes from voice states, so someone who leaves drops out
+   at once. The direct formula (pair round trip / 2 + buffer) is in already for slice 7.
+10. **Path**: `CallPath::{Relay, Direct { same_network }}` in client-core; the LiveKit engine
+    always says `Relay` (a LiveKit room has no other path).
+11. **Jitter buffer per person in the real engine**: `media-livekit`'s stats now read
+    `jitterBufferDelay` / `jitterBufferEmittedCount` per stream, as the rig (#330) does,
+    over the time since the last sample; `None` when nothing played (muted).
+12. **API for 2b**: `ClientHandle::voice_delays() -> Option<VoiceDelays>`,
+    `ClientEvent::VoiceDelaysChanged`, `ClientHandle::server_has_voice_pings()`. No UI.
+13. **Threat model: T81** (T80 is taken by the friends PRs).
+14. **Not done here**: the OS's device delay (`media-playout`'s `totalPlayoutDelay`) for
+    Call details; whether our build emits it is still to verify (slice 2b or 3).
+15. **After review** (#345): a figure older than 15 s stops going out
+    (`Config::voice_ping_stale`; a dead network shouldn't keep a number on someone's tile);
+    the route answers `unknown_endpoint` to an app that doesn't name `voice.ping.v1`, as
+    DM safety's routes do; the app keeps others' figures only while its call is up, drops
+    what it held of someone who leaves (a rejoiner starts fresh), and works the delays out
+    again only when something they read changes. A dropped device's figure stays through
+    the grace period until it is stale; blocks don't filter pings in a shared room, as
+    they don't filter voice states there.

@@ -19,7 +19,7 @@ use yapp_protocol::http::{
 use yapp_protocol::version::{
     CRASH_REPORTS, DM_REQUESTS, FEATURES, FORUM, FORWARD, MODERATION, MUTE_TIMED, PROFILE_EXTRAS,
     PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR,
-    WEBHOOKS, WELCOME,
+    VOICE_PING, WEBHOOKS, WELCOME,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -119,6 +119,8 @@ pub(crate) struct Shared {
     pub(crate) server_webhooks: std::sync::atomic::AtomicBool,
     /// Whether it has message requests (`dm_requests.v1`).
     pub(crate) server_dm_requests: std::sync::atomic::AtomicBool,
+    /// Whether it passes round trips between people in a call (`voice.ping.v1`).
+    pub(crate) server_voice_ping: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Thread states that came while the followed list was being fetched.
@@ -513,6 +515,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == WEBHOOKS),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_voice_ping.store(
+                ready.features.iter().any(|f| f == VOICE_PING),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);
             sh.server_reminders
                 .store(reminders, std::sync::atomic::Ordering::Relaxed);
@@ -872,6 +878,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::VoiceSeat { channel_id } => {
             sh.voice.set_here(channel_id);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
+        }
+        ServerFrame::VoicePings { channel_id, pings } => {
+            crate::call::received_pings(sh, channel_id, pings);
         }
         ServerFrame::CallRings { rings } => {
             crate::voice::learn_unknown(sh, rings.iter().map(|r| r.from));

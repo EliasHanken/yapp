@@ -475,12 +475,13 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::MCP),
+        Some(&yapp_protocol::version::VOICE_PING),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
     assert_eq!(yapp_protocol::version::DM_REQUESTS, "dm_requests.v1");
     assert_eq!(yapp_protocol::version::MCP, "mcp.v1");
+    assert_eq!(yapp_protocol::version::VOICE_PING, "voice.ping.v1");
 }
 
 #[test]
@@ -1470,6 +1471,62 @@ fn share_types() {
 #[test]
 fn voice_rate_limit() {
     check("rate_limit_voice", &RateLimitKind::Voice);
+}
+
+// Voice pings (fast voice slice 2a, `voice.ping.v1`).
+
+#[test]
+fn voice_ping_types() {
+    use yapp_protocol::ping::{VoicePingDto, VoicePingRequest};
+    check("voice_ping_request", &VoicePingRequest { rtt_ms: 42 });
+    check(
+        "frame_voice_pings",
+        &ServerFrame::VoicePings {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            pings: vec![
+                VoicePingDto {
+                    user_id: UserId::from_uuid(uid(1)),
+                    rtt_ms: 12,
+                },
+                VoicePingDto {
+                    user_id: UserId::from_uuid(uid(6)),
+                    rtt_ms: 5_000,
+                },
+            ],
+        },
+    );
+    check("rate_limit_voice_pings", &RateLimitKind::VoicePings);
+}
+
+#[test]
+fn a_voice_ping_must_be_a_whole_number_of_milliseconds() {
+    use yapp_protocol::ping::VoicePingRequest;
+    for bad in [
+        r#"{"rtt_ms":-1}"#,
+        r#"{"rtt_ms":12.5}"#,
+        r#"{"rtt_ms":"12"}"#,
+        r#"{"rtt_ms":4294967296}"#,
+        r#"{}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<VoicePingRequest>(bad).is_err(),
+            "{bad} is refused"
+        );
+    }
+}
+
+#[test]
+fn an_older_decoder_ignores_voice_pings() {
+    let frame = ServerFrame::VoicePings {
+        channel_id: ChannelId::from_uuid(uid(3)),
+        pings: Vec::new(),
+    };
+    let text = serde_json::to_string(&frame).unwrap();
+    assert_eq!(
+        ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap(),
+        None
+    );
+    assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
 }
 
 #[test]

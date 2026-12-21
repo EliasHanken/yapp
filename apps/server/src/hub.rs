@@ -39,7 +39,7 @@ pub type EncodedFrame = Utf8Bytes;
 
 pub use blocks::Blocks;
 pub use calls::CallEnded;
-pub use voice::JoinRefused;
+pub use voice::{JoinRefused, PingReported};
 
 /// Why the hub cancelled a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +116,8 @@ struct Conn {
     profile_extras: bool,
     /// Negotiated `dm_requests.v1`.
     dm_requests: bool,
+    /// Negotiated `voice.ping.v1`: told the round trips in its call.
+    voice_pings: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -197,6 +199,7 @@ pub struct Registration {
     pub wants_account: bool,
     pub wants_profile_extras: bool,
     pub wants_dm_requests: bool,
+    pub wants_voice_pings: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -398,6 +401,7 @@ impl Hub {
             wants_account,
             wants_profile_extras,
             wants_dm_requests,
+            wants_voice_pings,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -415,6 +419,7 @@ impl Hub {
             account: wants_account,
             profile_extras: wants_profile_extras,
             dm_requests: wants_dm_requests,
+            voice_pings: wants_voice_pings,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();

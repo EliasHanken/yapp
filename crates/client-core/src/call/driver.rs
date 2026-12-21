@@ -25,7 +25,7 @@ use super::{
     BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState,
     DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, NoiseSuppressionState, PICK_WAIT,
     PreviewSize, ScreenShare, ShareCommand, ShareError, ShareFrames, ShareStarted, ShareStop,
-    ShareTarget, Speaker, devices, noise, share, stats,
+    ShareTarget, Speaker, delay, devices, noise, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -76,6 +76,8 @@ struct Live {
     switching: Option<Switching>,
     /// Samples how the call is doing; goes with it.
     sampler: stats::Sampler,
+    /// Reports your round trip to the server; goes with it.
+    reporter: delay::Reporter,
     /// Who shows as speaking in it.
     speaking: Speaking,
     /// Your share in it.
@@ -113,6 +115,8 @@ enum FromCall {
     HoldOver,
     /// Starting a share ended, either way.
     ShareStarted(Result<ShareStarted, CallError>),
+    /// The server answered a report of your round trip.
+    Reported(delay::Reported),
 }
 
 /// Why no call came up this time.
@@ -237,6 +241,7 @@ impl Driver {
                             self.retry.reset();
                             set_state(sh, CallState::Connected);
                             stats::began(sh);
+                            delay::refresh(sh);
                         }
                         // The frame saying where the seat went is on its way; it wakes us.
                         Err(NoCall::Moved) => self.retry.back_off(),
@@ -290,13 +295,15 @@ impl Driver {
                 },
                 () = sleep_until(self.announcer.wake_at()) => return Next::Continue,
                 woke = self.wake.recv() => match woke {
-                    Ok(
-                        ClientEvent::VoiceChanged
-                        | ClientEvent::Connection(_)
-                        | ClientEvent::AudioDevicesChanged
-                        | ClientEvent::NoiseSuppressionChanged,
-                    )
-                    | Err(broadcast::error::RecvError::Lagged(_)) => return Next::Continue,
+                    Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
+                    | Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // Someone may have joined or left the call.
+                        delay::refresh(&self.sh);
+                        return Next::Continue;
+                    }
+                    Ok(ClientEvent::AudioDevicesChanged | ClientEvent::NoiseSuppressionChanged) => {
+                        return Next::Continue;
+                    }
                     // Messages and the like: nothing for the call.
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Closed) => return Next::Stop,
@@ -312,6 +319,15 @@ impl Driver {
                         }
                         FromCall::Sample(stats::Sampling::Done(sample)) => {
                             stats::sampled(&self.sh, *sample);
+                            if let Some(live) = self.live.as_mut() {
+                                delay::sampled(&self.sh, &mut live.reporter);
+                            }
+                            continue;
+                        }
+                        FromCall::Reported(answer) => {
+                            if let Some(live) = self.live.as_mut() {
+                                live.reporter.answered(answer, Instant::now());
+                            }
                             continue;
                         }
                         FromCall::HoldOver => {
@@ -679,6 +695,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 asked: devices,
                 switching: None,
                 sampler: stats::Sampler::new(),
+                reporter: delay::Reporter::new(),
                 speaking: Speaking::default(),
                 share: LiveShare::Off,
                 watching: HashMap::new(),
@@ -763,6 +780,7 @@ async fn hang_up(sh: &Shared, live: Option<Live>, why: ShareStop) {
     set_speakers(sh, Vec::new());
     noise::set_active(sh, None);
     stats::ended(sh);
+    delay::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);
     }
@@ -790,6 +808,7 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
         events,
         switching,
         sampler,
+        reporter,
         speaking,
         share,
         ..
@@ -824,6 +843,7 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
         sampling = sampler.next() => FromCall::Sample(sampling),
         () = hold_over => FromCall::HoldOver,
         started = share_started => started,
+        answer = reporter.answer() => FromCall::Reported(answer),
     }
 }
 
