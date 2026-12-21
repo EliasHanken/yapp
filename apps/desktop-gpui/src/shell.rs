@@ -212,8 +212,9 @@ pub struct Shell {
     pub(crate) call_details: crate::popover::PopoverToggle,
     /// The call's report was just copied (cleared when the details open again).
     pub(crate) call_report_copied: bool,
-    /// What's drawn of each person's delay, so a new figure redraws only if it shows.
-    pub(crate) delays_on_screen: crate::call_delay::OnScreen,
+    /// What's drawn from the call's numbers, made once per draw: a new sample redraws
+    /// only if it changes this.
+    pub(crate) call_figures: crate::call_delay::CallFigures,
     /// Why the last status change failed, shown in the menu.
     pub(crate) presence_error: Option<String>,
     /// Decides when this device has been left alone.
@@ -504,7 +505,7 @@ impl Shell {
             toasts: Default::default(),
             call_details: Default::default(),
             call_report_copied: false,
-            delays_on_screen: Default::default(),
+            call_figures: Default::default(),
             presence_error: None,
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
@@ -840,16 +841,20 @@ impl Shell {
                 self.redraw_modal(cx);
             }
             // The call details go with the connection bars: a call that ends or loses its
-            // numbers closes them, so they don't come back by themselves next call.
+            // numbers closes them, so they don't come back by themselves next call. A
+            // sample comes every second: redrawn only if what's drawn from it changed
+            // (the bars, the stage's figures), or for the open details' raw numbers.
             Some(ClientEvent::CallStatsChanged) => {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
+                if !self.call_details.is_open() && !self.call_figures_changed() {
+                    return;
+                }
             }
-            // Each person's delay, on the stage's tiles and in Call details: about once
-            // a second, so redrawn only when what's on screen of it changed.
+            // Each person's delay, on the stage's tiles and in Call details.
             Some(ClientEvent::VoiceDelaysChanged) => {
-                if !self.delays_changed() {
+                if !self.call_figures_changed() {
                     return;
                 }
             }
@@ -2573,7 +2578,7 @@ impl Render for Shell {
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
-        self.note_delays_on_screen();
+        self.make_call_figures();
         let t = self.theme;
         let c = t.colors;
         let root = div()

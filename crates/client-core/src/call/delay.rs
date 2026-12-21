@@ -360,8 +360,8 @@ impl ClientHandle {
 #[cfg(feature = "testing")]
 impl ClientHandle {
     /// Pretend this device's call in `channel` is up, with `seats` in it (yours among
-    /// them) and `stats` as its latest sample. Again with new `stats`: the next sample.
-    /// The delays follow as in a real call, announced the same way.
+    /// them; again with fewer: someone left) and `stats` as its latest sample. The
+    /// delays follow as in a real call, announced the same way.
     pub fn pretend_call_up(
         &self,
         channel: ChannelId,
@@ -372,14 +372,20 @@ impl ClientHandle {
         sh.voice.replace(sh.user.id, seats);
         sh.voice.set_here(Some(channel));
         sh.calls.set_state(CallState::Connected);
-        keep_buffers(sh, &stats);
-        sh.calls.set_stats(Some(stats));
-        for event in [
-            ClientEvent::VoiceChanged,
-            ClientEvent::CallChanged,
-            ClientEvent::CallStatsChanged,
-        ] {
+        for event in [ClientEvent::VoiceChanged, ClientEvent::CallChanged] {
             let _ = sh.events.send(event);
+        }
+        self.pretend_call_sample(stats);
+    }
+
+    /// Pretend the call up ([`Self::pretend_call_up`]) was sampled again: what a real
+    /// call does every second, with the same announcements (the stats, then the delays,
+    /// each only if they changed).
+    pub fn pretend_call_sample(&self, stats: super::CallStats) {
+        let sh = &self.shared;
+        keep_buffers(sh, &stats);
+        if sh.calls.set_stats(Some(stats)) {
+            let _ = sh.events.send(ClientEvent::CallStatsChanged);
         }
         refresh(sh);
     }

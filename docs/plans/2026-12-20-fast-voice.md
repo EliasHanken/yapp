@@ -595,7 +595,9 @@ Chosen, why, the self-critique, and when to look again.
    its figure comes, so a figure that arrives doesn't move the tiles. Not in a corner (at
    small faces it runs into the speaking ring) and not after the status ("Speaking" comes
    and goes, so the number would slide about). *Critique:* tiles are about 24 px taller in
-   a call. *Revisit* if busy rooms feel crowded.
+   a call. *Revisit* if busy rooms feel crowded. A row of tiles taller than a short stage
+   starts at the top and scrolls (after review: centring it had pushed its top out of
+   reach).
 2. **Rounded on tiles, exact in Call details.** To the millisecond under 20 ms, to 5 ms up
    to a second, to a tenth of a second past that ("<1 ms" under half a millisecond, a call
    on one machine): the buffer moves every second, and a number that ticks every second
@@ -604,8 +606,9 @@ Chosen, why, the self-critique, and when to look again.
    can differ by a few milliseconds (70 against 72).
 3. **Colours: `CallQuality`'s round-trip lines (150/400 ms)** through a new
    `CallQuality::of_delay`, for your round trip and for others' delay alike; G.114's lines
-   are about one-way delay, so they fit the second even better. Only the dot is coloured;
-   the words say "good", "fair" or "poor".
+   are about one-way delay, so they fit the second even better. Read from the exact figure,
+   not the rounded one (152 ms shows "150 ms" and is fair). Only the dot is coloured; the
+   words say "good", "fair" or "poor".
 4. **Nothing on tiles without `voice.ping.v1`**, not even your own round trip: a number on
    your tile alone invites "why not theirs?". Your round trip stays in Call details, from
    the call report, as before. *Revisit* if people on older servers ask for it.
@@ -621,16 +624,22 @@ Chosen, why, the self-critique, and when to look again.
    it; slice 9 makes it vary), the OS's device delay (still to verify, 2a decision 14), and
    the Direct badge on tiles (slice 8; the LiveKit engine always says Relay). The hover and
    the Path row already say Direct when the path is.
-8. **Redraws**: a new figure redraws the shell only when what's drawn of the delays
-   changes (the tiles' figures, and the rows while Call details is open; noted on every
-   draw). The tiles aren't views of their own: GPUI 0.3 draws a window from its root
-   unless views are cached, so the saving is in not redrawing at all. *Critique:* the
-   call's stats still redraw the shell every second, as before. *Revisit* with a stage
-   view and cached views if profiling shows the stage costs.
+8. **Redraws** (reworked after review): what the shell draws from the call's numbers is
+   one snapshot made once per draw (the connection bars' quality, the stage's figures,
+   Call details' rows while open; compared without strings), read by the stage and Call
+   details. A sample (`CallStatsChanged`, then `VoiceDelaysChanged`, every second)
+   redraws the shell only if it changes that snapshot, so a call on a steady network no
+   longer redraws the shell every second; Call details, while open, shows raw numbers and
+   still redraws with each sample. The tiles aren't views of their own: GPUI 0.3 draws a
+   window from its root unless views are cached. *Critique:* anything new drawn from the
+   call's stats must go into the snapshot, or it goes stale. *Revisit* with a stage view
+   and cached views if profiling shows the stage costs.
 9. **Test hooks** behind client-core's `testing` feature: `pretend_call_up`,
-   `pretend_voice_pings` and `pretend_server_has_voice_pings`. The delays are worked out
+   `pretend_call_sample`, `pretend_voice_pings` and `pretend_server_has_voice_pings`. The delays are worked out
    by the real code from what's pretended, so the view tests cover the path from a
    `voice.pings` frame to a tile.
 10. **Accessibility**: a tile's name ends with "delay about 70 milliseconds, good" (yours:
     "round trip 12 milliseconds, good"); Delay to you is a list, a row's name its person,
-    figure and parts.
+    figure and parts with units ("Mira, 72 ms: half their round trip 50 ms, half your
+    round trip 6 ms, buffer 16 ms"; the parts are halves, so they say so). A figure still
+    waiting says what for, plainly: "no round trip from their app yet", "not heard yet".

@@ -270,7 +270,7 @@ fn a_new_figure_updates_the_tile_and_its_colour_line(cx: &mut TestAppContext) {
     let mut call = in_call(cx, true);
     call.pings(100, 40);
     let redraws = call.count_redraws();
-    // Mira's network gets slow: 900 / 2 + 6 + 16 = 472 ms, past G.114's 150 ms line.
+    // Mira's network gets slow: 900 / 2 + 6 + 16 = 472 ms, past G.114's 400 ms line.
     call.pings(900, 40);
     assert!(redraws.get() > 0, "redrawn for it");
     assert_eq!(
@@ -286,18 +286,36 @@ fn a_new_figure_updates_the_tile_and_its_colour_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_change_nobody_sees_redraws_nothing(cx: &mut TestAppContext) {
+fn a_sample_that_changes_nothing_drawn_redraws_nothing(cx: &mut TestAppContext) {
     let mut call = in_call(cx, true);
     call.pings(100, 40);
+    let (mira, tom) = (call.mira.id, call.tom.id);
+    // As in a real call each second: a new sample (the stats change), then the delays.
+    // 12.3 ms still shows 12, and Mira's 72.2 ms still shows 70.
     let redraws = call.count_redraws();
-    // 96 ms gives 70 ms: still 70 on the tile.
-    call.pings(96, 40);
-    assert_eq!(redraws.get(), 0, "the same figures on screen");
+    let mut next = sample(None, &[(mira, Some(16)), (tom, None)]);
+    next.round_trip = Some(Duration::from_micros(12_300));
+    next.received.bitrate = Some(31_000);
+    next.people[0].reception.jitter_buffer = Some(Duration::from_micros(16_050));
+    call.client.pretend_call_sample(next.clone());
+    call.cx.run_until_parked();
+    assert!(call.client.voice_delays().is_some());
+    assert_eq!(redraws.get(), 0, "the same bars and figures on screen");
     // Folded, the stage shows faces only.
     call.fold_stage();
     let redraws = call.count_redraws();
     call.pings(400, 40);
+    next.round_trip = Some(ms(14));
+    call.client.pretend_call_sample(next.clone());
+    call.cx.run_until_parked();
     assert_eq!(redraws.get(), 0, "no figures on screen");
+    // Call details shows the raw numbers: each sample redraws while it's open.
+    call.open_call_details();
+    let redraws = call.count_redraws();
+    next.received.bitrate = Some(32_000);
+    call.client.pretend_call_sample(next);
+    call.cx.run_until_parked();
+    assert!(redraws.get() > 0);
 }
 
 #[gpui::test]
@@ -308,24 +326,130 @@ fn call_details_show_what_each_delay_is_made_of(cx: &mut TestAppContext) {
     assert_eq!(
         call.delay_rows(),
         Some(labels(&[
-            "Mira, 72 ms, Theirs 50, yours 6, buffer 16 ms",
-            "Tom, Not measured yet, Once you've heard them",
+            "Mira, 72 ms: half their round trip 50 ms, half your round trip 6 ms, buffer 16 ms",
+            "Tom, not measured yet: not heard yet",
         ]))
     );
     // Tom is heard: his figure comes, live.
+    let (mira, tom) = (call.mira.id, call.tom.id);
+    let redraws = call.count_redraws();
+    let heard = sample(Some(12), &[(mira, Some(16)), (tom, Some(24))]);
+    call.client.pretend_call_sample(heard);
+    call.cx.run_until_parked();
+    assert!(redraws.get() > 0);
+    assert_eq!(
+        call.delay_rows().expect("still open")[1],
+        "Tom, 50 ms: half their round trip 20 ms, half your round trip 6 ms, buffer 24 ms"
+    );
+}
+
+#[gpui::test]
+fn someone_who_leaves_takes_their_figure_and_row(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    call.pings(100, 40);
+    call.open_call_details();
+    assert_eq!(call.delay_rows().map(|r| r.len()), Some(2));
+    let (me, mira) = (call.me, call.mira.id);
+    let seats = vec![seat(me, call.channel), seat(mira, call.channel)];
+    call.client
+        .pretend_call_up(call.channel, seats, sample(Some(12), &[(mira, Some(16))]));
+    call.cx.run_until_parked();
+    // Tom isn't in the call any more: a faded tile that says so, no figure, no row.
+    let tiles = call.tiles();
+    let toms: Vec<_> = tiles.iter().filter(|t| t.starts_with("Tom")).collect();
+    assert_eq!(toms.len(), 1, "{tiles:?}");
+    assert!(!toms[0].contains("delay"), "{tiles:?}");
+    assert_eq!(
+        call.delay_rows(),
+        Some(labels(&[
+            "Mira, 72 ms: half their round trip 50 ms, half your round trip 6 ms, buffer 16 ms",
+        ]))
+    );
+}
+
+#[gpui::test]
+fn a_direct_call_says_so_in_call_details(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    let (mira, tom) = (call.mira.id, call.tom.id);
+    let mut direct = sample(Some(12), &[(mira, Some(16)), (tom, None)]);
+    direct.path = Some(CallPath::Direct { same_network: true });
+    call.client.pretend_call_sample(direct);
+    call.pings(100, 40);
+    // 12 / 2 + 16 = 22 (20 on the tile): their figure to the media server doesn't count.
+    assert!(
+        call.tiles()
+            .contains(&"Mira, delay about 20 milliseconds, good".to_owned())
+    );
+    call.open_call_details();
+    let rows = call.delay_rows().expect("open");
+    assert_eq!(
+        rows[0],
+        "Mira, 22 ms, direct: half the round trip 6 ms, buffer 16 ms"
+    );
+}
+
+#[gpui::test]
+fn a_stage_you_only_preview_shows_no_figures(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    call.pings(100, 40);
+    // Carol's call in another conversation, going without you.
+    let carol = person("Carol");
+    let other = ChannelId::new();
     let (me, mira, tom) = (call.me, call.mira.id, call.tom.id);
     let seats = vec![
         seat(me, call.channel),
         seat(mira, call.channel),
         seat(tom, call.channel),
+        seat(carol.id, other),
     ];
-    let heard = sample(Some(12), &[(mira, Some(16)), (tom, Some(24))]);
-    let redraws = call.count_redraws();
-    call.client.pretend_call_up(call.channel, seats, heard);
+    call.client.pretend_call_up(
+        call.channel,
+        seats,
+        sample(Some(12), &[(mira, Some(16)), (tom, None)]),
+    );
+    let conversation = DirectView {
+        id: other,
+        others: vec![carol],
+        latest_seq: Seq::ZERO,
+        unread: 0,
+        muted: false,
+        muted_until: None,
+    };
+    call.cx.update(|_, cx| {
+        call.shell.update(cx, |s, cx| {
+            s.directs.push(conversation);
+            s.channel = Some(other);
+            cx.notify();
+        })
+    });
     call.cx.run_until_parked();
-    assert!(redraws.get() > 0);
-    assert_eq!(
-        call.delay_rows().expect("still open")[1],
-        "Tom, 50 ms, Theirs 20, yours 6, buffer 24 ms"
+    assert!(
+        call.client.voice_delays().is_some(),
+        "your call is still up"
+    );
+    assert_eq!(call.tiles(), labels(&["Someone"]));
+    let drawn = call
+        .cx
+        .update(|_, cx| call.shell.read(cx).call_figures.stage.clone());
+    assert_eq!(drawn, None, "nothing worked out for a previewed stage");
+}
+
+#[gpui::test]
+fn a_row_taller_than_a_short_stage_scrolls_from_its_top(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    call.pings(100, 40);
+    call.cx
+        .simulate_resize(gpui::size(gpui::px(900.0), gpui::px(320.0)));
+    call.cx.run_until_parked();
+    let _ = call.tree();
+    let viewport = call.cx.debug_bounds("stage-tiles").expect("drawn");
+    let list = call.cx.debug_bounds("stage-tile-list").expect("drawn");
+    assert!(
+        list.size.height > viewport.size.height,
+        "the tiles overflow a short stage: {list:?} in {viewport:?}"
+    );
+    assert!(
+        list.origin.y >= viewport.origin.y,
+        "their top isn't pushed out of reach: {list:?} in {viewport:?}"
     );
 }

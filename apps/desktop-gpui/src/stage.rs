@@ -16,11 +16,10 @@ use gpui::{
 };
 use std::time::Instant;
 
-use yapp_client_core::call::VoiceDelays;
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
-use crate::call_delay::{TileDelay, render_tile_delay, tile_delay};
+use crate::call_delay::{Figure, StageFigures, render_figure};
 use crate::calls::declined_line;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -98,8 +97,9 @@ struct Tile {
     label: String,
     /// Not in the call: faded.
     ghost: bool,
-    /// Their delay, or your round trip on your tile (`call_delay.rs`).
-    delay: Option<TileDelay>,
+    /// Their delay, or your round trip on your tile, and the call's path for its hover
+    /// (`call_delay.rs`).
+    delay: Option<(Figure, Option<yapp_client_core::call::CallPath>)>,
     /// Keep a line for the delay even without one, so a figure that arrives doesn't
     /// move the tiles.
     delay_line: bool,
@@ -124,14 +124,14 @@ pub(crate) fn tile_caption(state: &VoiceStateDto, speaking: bool) -> Option<&'st
 
 /// What a screen reader says for someone in the call: who they are and how they're
 /// heard (`described`), speaking, then their delay.
-pub(crate) fn tile_label(described: &str, speaking: bool, delay: Option<&TileDelay>) -> String {
+pub(crate) fn tile_label(described: &str, speaking: bool, delay: Option<Figure>) -> String {
     let mut label = described.to_owned();
     if speaking {
         label.push_str(", speaking");
     }
     if let Some(delay) = delay {
         label.push_str(", ");
-        label.push_str(&delay.words);
+        label.push_str(&delay.words());
     }
     label
 }
@@ -167,9 +167,13 @@ impl Shell {
         let here = self.client.voice_here() == Some(channel);
         let people = self.client.voice_in(channel);
         let mode = stage_mode(voice_room, here, !people.is_empty())?;
-        // Others' shares are watched from inside the call only.
-        let (shares, delays) = match mode {
-            StageMode::Live => (self.share_tiles_in(&people), self.shown_delays()),
+        // Others' shares are watched, and figures shown, from inside the call only (the
+        // figures were worked out for this draw, `call_delay.rs`).
+        let (shares, figures) = match mode {
+            StageMode::Live => (
+                self.share_tiles_in(&people),
+                self.call_figures.stage.clone(),
+            ),
             StageMode::Preview => (Vec::new(), None),
         };
         let t = self.theme;
@@ -276,7 +280,7 @@ impl Shell {
                 )
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
-                .child(self.render_stage_tiles(&people, shares, &ghosts, delays.as_ref(), cx))
+                .child(self.render_stage_tiles(&people, shares, &ghosts, figures.as_ref(), cx))
                 .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
                     self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx),
@@ -315,14 +319,18 @@ impl Shell {
     }
 
     /// The tiles, centred and wrapping: shares first, then who's in the call, then who
-    /// isn't yet (`ghosts`). An empty room says so. In your call, `delays` puts each
+    /// isn't yet (`ghosts`). An empty room says so. In your call, `figures` puts each
     /// person's figure on their tile.
+    ///
+    /// A row taller than the stage starts at the top and scrolls: the tiles sit in a list
+    /// at least as tall as the stage that centres them, so only spare room is shared out
+    /// (centring the overflowing row itself would push its top out of reach).
     fn render_stage_tiles(
         &mut self,
         people: &[VoiceStateDto],
         shares: Vec<ShareTile>,
         ghosts: &[(UserId, Ghost)],
-        delays: Option<&VoiceDelays>,
+        figures: Option<&StageFigures>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -342,16 +350,15 @@ impl Shell {
             .into_iter()
             .map(|tile| self.render_share_tile(tile, cx))
             .collect();
-        let me = self.client.user_id();
         for state in people {
             let person = self.stage_person(state);
             let level = self.speaking_level(state.user_id);
             let caption = tile_caption(state, level.is_some());
-            let delay = delays.and_then(|d| tile_delay(d, state.user_id, me));
+            let delay = figures.and_then(|f| Some((f.of(state.user_id)?, f.path)));
             let label = tile_label(
                 &describe(&person.display_name, state),
                 level.is_some(),
-                delay.as_ref(),
+                delay.map(|(f, _)| f),
             );
             let tile = Tile {
                 person,
@@ -360,7 +367,7 @@ impl Shell {
                 label,
                 ghost: false,
                 delay,
-                delay_line: delays.is_some(),
+                delay_line: figures.is_some(),
             };
             tiles.push(self.render_stage_tile(tile, face, cx));
         }
@@ -374,23 +381,30 @@ impl Shell {
                 label,
                 ghost: true,
                 delay: None,
-                delay_line: delays.is_some(),
+                delay_line: figures.is_some(),
             };
             tiles.push(self.render_stage_tile(tile, face, cx));
         }
         div()
             .id("stage-tiles")
-            .role(Role::List)
-            .aria_label("In the call")
+            .debug_selector(|| "stage-tiles".into())
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .flex()
-            .flex_wrap()
-            .content_center()
-            .justify_center()
-            .gap(Theme::space(3))
-            .children(tiles)
+            .child(
+                div()
+                    .id("stage-tile-list")
+                    .debug_selector(|| "stage-tile-list".into())
+                    .role(Role::List)
+                    .aria_label("In the call")
+                    .min_h(relative(1.0))
+                    .flex()
+                    .flex_wrap()
+                    .content_center()
+                    .justify_center()
+                    .gap(Theme::space(3))
+                    .children(tiles),
+            )
             .into_any_element()
     }
 
@@ -421,7 +435,7 @@ impl Shell {
             false => c.line,
         };
         let menu_for = tile.person.clone();
-        let delay = (tile.delay.as_ref()).map(|d| render_tile_delay(tile.person.id, d, &t));
+        let delay = (tile.delay).map(|(f, path)| render_figure(tile.person.id, f, path, &t));
         div()
             .id(SharedString::from(format!("stage-{}", tile.person.id)))
             .on_mouse_down(
@@ -618,6 +632,23 @@ mod tests {
             STAGE_MIN,
             "a tiny window: the minimum wins"
         );
+    }
+
+    #[test]
+    fn a_tile_says_speaking_then_its_delay() {
+        use crate::call_delay::FigureKind;
+        use yapp_client_core::call::CallQuality;
+        let figure = Figure {
+            kind: FigureKind::TheirDelay,
+            shown: std::time::Duration::from_millis(70),
+            quality: CallQuality::Good,
+        };
+        assert_eq!(
+            tile_label("Mira, muted", true, Some(figure)),
+            "Mira, muted, speaking, delay about 70 milliseconds, good"
+        );
+        assert_eq!(tile_label("Mira", true, None), "Mira, speaking");
+        assert_eq!(tile_label("Mira", false, None), "Mira");
     }
 
     #[test]
