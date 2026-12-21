@@ -585,3 +585,51 @@ Chosen, why, the self-critique, and when to look again.
     again only when something they read changes. A dropped device's figure stays through
     the grace period until it is stale; blocks don't filter pings in a shared room, as
     they don't filter voice states there.
+
+## Decided while building 2b
+
+Chosen, why, the self-critique, and when to look again.
+
+1. **Where the figure sits: a line of its own under the tile's status**, with a 6 px dot in
+   its colour and the number muted. In your call every tile keeps the line even before
+   its figure comes, so a figure that arrives doesn't move the tiles. Not in a corner (at
+   small faces it runs into the speaking ring) and not after the status ("Speaking" comes
+   and goes, so the number would slide about). *Critique:* tiles are about 24 px taller in
+   a call. *Revisit* if busy rooms feel crowded.
+2. **Rounded on tiles, exact in Call details.** To the millisecond under 20 ms, to 5 ms up
+   to a second, to a tenth of a second past that: the buffer moves every second, and a
+   number that ticks every second shouts. Call details shows whole milliseconds, and its
+   total is the sum of the parts as shown, so they add up. *Critique:* a tile and its row
+   can differ by a few milliseconds (70 against 72).
+3. **Colours: `CallQuality`'s round-trip lines (150/400 ms)** through a new
+   `CallQuality::of_delay`, for your round trip and for others' delay alike; G.114's lines
+   are about one-way delay, so they fit the second even better. Only the dot is coloured;
+   the words say "good", "fair" or "poor".
+4. **Nothing on tiles without `voice.ping.v1`**, not even your own round trip: a number on
+   your tile alone invites "why not theirs?". Your round trip stays in Call details, from
+   the call report, as before. *Revisit* if people on older servers ask for it.
+5. **Only on your call's stage on this device**: not on a stage you're previewing, not on
+   the folded strip of small faces, not for people who aren't in the call yet.
+6. **Call details**: a **Path** row (Relay, Direct, Direct · same network) read from the
+   call report, which gains the line, and each person's round trip, buffer and delay on
+   their numbered line; then **Delay to you**, a row per person by name, read from the
+   client (the report numbers people, the panel names them). A figure not measured yet
+   says what it waits for: their round trip (an older app never sends one), hearing them,
+   or yours. A note under it: network and buffer only, devices add more.
+7. **Not done here**: the frame size row (20 ms on the SFU path, and no engine reports
+   it; slice 9 makes it vary), the OS's device delay (still to verify, 2a decision 14), and
+   the Direct badge on tiles (slice 8; the LiveKit engine always says Relay). The hover and
+   the Path row already say Direct when the path is.
+8. **Redraws**: a new figure redraws the shell only when what's drawn of the delays
+   changes (the tiles' figures, and the rows while Call details is open; noted on every
+   draw). The tiles aren't views of their own: GPUI 0.3 draws a window from its root
+   unless views are cached, so the saving is in not redrawing at all. *Critique:* the
+   call's stats still redraw the shell every second, as before. *Revisit* with a stage
+   view and cached views if profiling shows the stage costs.
+9. **Test hooks** behind client-core's `testing` feature: `pretend_call_up`,
+   `pretend_voice_pings` and `pretend_server_has_voice_pings`. The delays are worked out
+   by the real code from what's pretended, so the view tests cover the path from a
+   `voice.pings` frame to a tile.
+10. **Accessibility**: a tile's name ends with "delay about 70 milliseconds, good" (yours:
+    "round trip 12 milliseconds, good"); Delay to you is a list, a row's name its person,
+    figure and parts.

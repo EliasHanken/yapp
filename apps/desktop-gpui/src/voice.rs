@@ -161,7 +161,7 @@ fn not_told_line(
     })
 }
 
-fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
+pub(crate) fn tone_color(tone: Tone, c: &crate::theme::ThemeColors) -> gpui::Hsla {
     match tone {
         Tone::Good => c.success,
         Tone::Quiet => c.muted,

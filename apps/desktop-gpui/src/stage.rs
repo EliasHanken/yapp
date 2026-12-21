@@ -4,7 +4,8 @@
 //! in the conversation who isn't in the call yet (`ringing`), and the call's controls
 //! under them (`call_controls.rs`); before you join, who's in it and Join. It folds down
 //! to a strip of faces. In your call, others' screen shares come first as tiles of their
-//! own (`watching.rs`). The voice bar by your card stays as the small marker for when
+//! own (`watching.rs`). In your call, each tile carries a quiet figure for that person's
+//! delay (`call_delay.rs`). The voice bar by your card stays as the small marker for when
 //! you're looking elsewhere.
 
 use gpui::{
@@ -15,9 +16,11 @@ use gpui::{
 };
 use std::time::Instant;
 
+use yapp_client_core::call::VoiceDelays;
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
+use crate::call_delay::{TileDelay, render_tile_delay, tile_delay};
 use crate::calls::declined_line;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -95,6 +98,11 @@ struct Tile {
     label: String,
     /// Not in the call: faded.
     ghost: bool,
+    /// Their delay, or your round trip on your tile (`call_delay.rs`).
+    delay: Option<TileDelay>,
+    /// Keep a line for the delay even without one, so a figure that arrives doesn't
+    /// move the tiles.
+    delay_line: bool,
 }
 
 /// The status line under a name in the call: deafened, else muted, else sharing,
@@ -112,6 +120,20 @@ pub(crate) fn tile_caption(state: &VoiceStateDto, speaking: bool) -> Option<&'st
         (_, _, _, true) => Some("Speaking"),
         _ => None,
     }
+}
+
+/// What a screen reader says for someone in the call: who they are and how they're
+/// heard (`described`), speaking, then their delay.
+pub(crate) fn tile_label(described: &str, speaking: bool, delay: Option<&TileDelay>) -> String {
+    let mut label = described.to_owned();
+    if speaking {
+        label.push_str(", speaking");
+    }
+    if let Some(delay) = delay {
+        label.push_str(", ");
+        label.push_str(&delay.words);
+    }
+    label
 }
 
 /// How big a face is on a stage of `count` people: large for a call between two, smaller
@@ -146,9 +168,9 @@ impl Shell {
         let people = self.client.voice_in(channel);
         let mode = stage_mode(voice_room, here, !people.is_empty())?;
         // Others' shares are watched from inside the call only.
-        let shares = match mode {
-            StageMode::Live => self.share_tiles_in(&people),
-            StageMode::Preview => Vec::new(),
+        let (shares, delays) = match mode {
+            StageMode::Live => (self.share_tiles_in(&people), self.shown_delays()),
+            StageMode::Preview => (Vec::new(), None),
         };
         let t = self.theme;
         let c = t.colors;
@@ -254,7 +276,7 @@ impl Shell {
                 )
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
-                .child(self.render_stage_tiles(&people, shares, &ghosts, cx))
+                .child(self.render_stage_tiles(&people, shares, &ghosts, delays.as_ref(), cx))
                 .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
                     self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx),
@@ -293,12 +315,14 @@ impl Shell {
     }
 
     /// The tiles, centred and wrapping: shares first, then who's in the call, then who
-    /// isn't yet (`ghosts`). An empty room says so.
+    /// isn't yet (`ghosts`). An empty room says so. In your call, `delays` puts each
+    /// person's figure on their tile.
     fn render_stage_tiles(
         &mut self,
         people: &[VoiceStateDto],
         shares: Vec<ShareTile>,
         ghosts: &[(UserId, Ghost)],
+        delays: Option<&VoiceDelays>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -318,20 +342,25 @@ impl Shell {
             .into_iter()
             .map(|tile| self.render_share_tile(tile, cx))
             .collect();
+        let me = self.client.user_id();
         for state in people {
             let person = self.stage_person(state);
             let level = self.speaking_level(state.user_id);
             let caption = tile_caption(state, level.is_some());
-            let label = match level.is_some() {
-                true => format!("{}, speaking", describe(&person.display_name, state)),
-                false => describe(&person.display_name, state),
-            };
+            let delay = delays.and_then(|d| tile_delay(d, state.user_id, me));
+            let label = tile_label(
+                &describe(&person.display_name, state),
+                level.is_some(),
+                delay.as_ref(),
+            );
             let tile = Tile {
                 person,
                 level,
                 caption,
                 label,
                 ghost: false,
+                delay,
+                delay_line: delays.is_some(),
             };
             tiles.push(self.render_stage_tile(tile, face, cx));
         }
@@ -344,6 +373,8 @@ impl Shell {
                 caption: Some(ghost.line()),
                 label,
                 ghost: true,
+                delay: None,
+                delay_line: delays.is_some(),
             };
             tiles.push(self.render_stage_tile(tile, face, cx));
         }
@@ -377,9 +408,9 @@ impl Shell {
         })
     }
 
-    /// A quiet tile: their face (ringed while they speak), their name, and a line of
-    /// status; faded for someone who isn't in the call. A right-click opens their menu
-    /// (#144).
+    /// A quiet tile: their face (ringed while they speak), their name, a line of status,
+    /// and in your call their delay; faded for someone who isn't in the call. A
+    /// right-click opens their menu (#144).
     fn render_stage_tile(&mut self, tile: Tile, face: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
@@ -390,6 +421,7 @@ impl Shell {
             false => c.line,
         };
         let menu_for = tile.person.clone();
+        let delay = (tile.delay.as_ref()).map(|d| render_tile_delay(tile.person.id, d, &t));
         div()
             .id(SharedString::from(format!("stage-{}", tile.person.id)))
             .on_mouse_down(
@@ -430,6 +462,9 @@ impl Shell {
                     .text_color(c.muted)
                     .children(tile.caption),
             )
+            .when(tile.delay_line, |d| {
+                d.child(div().h(px(t.size.caption * 1.4)).children(delay))
+            })
             .into_any_element()
     }
 

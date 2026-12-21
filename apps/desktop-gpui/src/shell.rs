@@ -212,6 +212,8 @@ pub struct Shell {
     pub(crate) call_details: crate::popover::PopoverToggle,
     /// The call's report was just copied (cleared when the details open again).
     pub(crate) call_report_copied: bool,
+    /// What's drawn of each person's delay, so a new figure redraws only if it shows.
+    pub(crate) delays_on_screen: crate::call_delay::OnScreen,
     /// Why the last status change failed, shown in the menu.
     pub(crate) presence_error: Option<String>,
     /// Decides when this device has been left alone.
@@ -502,6 +504,7 @@ impl Shell {
             toasts: Default::default(),
             call_details: Default::default(),
             call_report_copied: false,
+            delays_on_screen: Default::default(),
             presence_error: None,
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
@@ -843,8 +846,13 @@ impl Shell {
                     self.call_details.close();
                 }
             }
-            // Nothing shows each person's delay yet (fast voice slice 2b).
-            Some(ClientEvent::VoiceDelaysChanged) => {}
+            // Each person's delay, on the stage's tiles and in Call details: about once
+            // a second, so redrawn only when what's on screen of it changed.
+            Some(ClientEvent::VoiceDelaysChanged) => {
+                if !self.delays_changed() {
+                    return;
+                }
+            }
             // Incoming calls (their cards, the stage) and who declined your call are
             // read while rendering; the ring itself is a sound.
             Some(ClientEvent::RingChanged { .. } | ClientEvent::DeclinesChanged { .. }) => {
@@ -2565,6 +2573,7 @@ impl Render for Shell {
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
+        self.note_delays_on_screen();
         let t = self.theme;
         let c = t.colors;
         let root = div()

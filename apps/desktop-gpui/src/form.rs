@@ -352,16 +352,24 @@ pub(crate) mod testing {
     /// ended after its task started waiting would wake that task from there, which
     /// GPUI's test scheduler fails the test for as non-determinism (on slow runners).
     pub(crate) fn offline_client() -> (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir) {
+        offline_client_with(|_| async {})
+    }
+
+    /// [`offline_client`], with its cache first filled by `prepare` (given the cache,
+    /// as last time's run would have left it).
+    pub(crate) fn offline_client_with<F: std::future::Future<Output = ()>>(
+        prepare: impl FnOnce(yapp_client_core::cache::Cache) -> F,
+    ) -> (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("a runtime");
         let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("cache.db");
+        let cache = yapp_client_core::cache::Cache::open(&path).expect("a cache");
+        rt.block_on(prepare(cache));
         let client = rt
-            .block_on(ClientHandle::open_offline(
-                &dir.path().join("cache.db"),
-                UserId::new(),
-            ))
+            .block_on(ClientHandle::open_offline(&path, UserId::new()))
             .expect("an offline client");
         (rt, client, dir)
     }
