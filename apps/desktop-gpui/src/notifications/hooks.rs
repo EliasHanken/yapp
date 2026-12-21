@@ -201,7 +201,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn notice_situation(&self) -> Situation {
+    pub(crate) fn notice_situation(&self) -> Situation {
         Situation {
             me: self.client.user_id(),
             focused: self.window_active,

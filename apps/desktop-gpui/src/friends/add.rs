@@ -16,7 +16,6 @@ use gpui::{
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_protocol::friends::FriendRequestOutcome;
 
-use crate::errors;
 use crate::form;
 use crate::icons::Icon;
 use crate::shell::input_colors;
@@ -32,6 +31,9 @@ pub(crate) const NOW_FRIENDS: &str = "You're friends now: they had already asked
 
 pub(crate) enum AddFriendEvent {
     Dismiss,
+    /// A send came back, with what the dialog says about it (for the shell, when the
+    /// dialog was closed while it was on its way).
+    Answered(Said),
 }
 
 impl EventEmitter<AddFriendEvent> for AddFriendDialog {}
@@ -47,13 +49,24 @@ pub(crate) enum Said {
 
 impl Said {
     /// What to say for `result`. A sent request reads the same whatever became of it;
-    /// a refusal reads as client-core wrote it, word for word.
-    pub(crate) fn of(result: &Result<FriendRequestOutcome, ClientError>) -> Said {
+    /// a refusal reads as client-core wrote it, word for word; anything else as
+    /// [`super::why`] says it (offline, [`super::OFFLINE`]).
+    pub(crate) fn of(
+        result: &Result<FriendRequestOutcome, ClientError>,
+        client: &ClientHandle,
+    ) -> Said {
         match result {
             Ok(FriendRequestOutcome::Sent | FriendRequestOutcome::Unknown) => Said::Done(SENT),
             Ok(FriendRequestOutcome::Friends) => Said::Done(NOW_FRIENDS),
             Err(ClientError::Refused(why)) => Said::Problem(why.clone()),
-            Err(e) => Said::Problem(errors::user_message(e, "the server")),
+            Err(e) => Said::Problem(super::why(e, client)),
+        }
+    }
+
+    pub(crate) fn words(&self) -> &str {
+        match self {
+            Said::Done(words) => words,
+            Said::Problem(why) => why,
         }
     }
 }
@@ -137,11 +150,12 @@ impl AddFriendDialog {
         cx: &mut Context<Self>,
     ) {
         self.busy = false;
-        let said = Said::of(&result);
+        let said = Said::of(&result, &self.client);
         if matches!(said, Said::Done(_)) {
             self.name.update(cx, |n, cx| n.set_text("", cx));
         }
-        self.said = Some(said);
+        self.said = Some(said.clone());
+        cx.emit(AddFriendEvent::Answered(said));
         cx.notify();
     }
 
@@ -154,9 +168,10 @@ impl AddFriendDialog {
     fn render_said(&self) -> Option<impl IntoElement + use<>> {
         let c = self.theme.colors;
         self.said.as_ref().map(|said| {
-            let (role, words, colour) = match said {
-                Said::Done(words) => (Role::Status, (*words).to_owned(), c.text),
-                Said::Problem(why) => (Role::Alert, why.clone(), c.danger),
+            let words = said.words().to_owned();
+            let (role, colour) = match said {
+                Said::Done(_) => (Role::Status, c.text),
+                Said::Problem(_) => (Role::Alert, c.danger),
             };
             div()
                 .id("add-friend-said")
@@ -251,34 +266,55 @@ mod tests {
 
     #[test]
     fn a_request_the_server_took_reads_the_same_whatever_became_of_it() {
+        let (_rt, c, _dir) = offline_client();
         // The server says only "sent", for a request that waits on them and for one held
         // back (they blocked you, declined lately, or have too many waiting).
-        assert_eq!(Said::of(&Ok(FriendRequestOutcome::Sent)), Said::Done(SENT));
         assert_eq!(
-            Said::of(&Ok(FriendRequestOutcome::Unknown)),
+            Said::of(&Ok(FriendRequestOutcome::Sent), &c),
+            Said::Done(SENT)
+        );
+        assert_eq!(
+            Said::of(&Ok(FriendRequestOutcome::Unknown), &c),
             Said::Done(SENT)
         );
         // Every refusal is client-core's one sentence, shown as it is.
         assert_eq!(
-            Said::of(&Err(ClientError::Refused(REFUSED.into()))),
+            Said::of(&Err(ClientError::Refused(REFUSED.into())), &c),
             Said::Problem(REFUSED.into())
         );
         assert_eq!(
-            Said::of(&Ok(FriendRequestOutcome::Friends)),
+            Said::of(&Ok(FriendRequestOutcome::Friends), &c),
             Said::Done(NOW_FRIENDS)
         );
     }
 
     #[test]
     fn the_limit_says_when_to_try_again() {
+        let (_rt, c, _dir) = offline_client();
         let limited = ClientError::RateLimited {
             retry_after_s: 754,
             limit: Some(RateLimitKind::FriendRequests),
         };
         assert_eq!(
-            Said::of(&Err(limited)),
+            Said::of(&Err(limited), &c),
             Said::Problem("Too many friend requests for now. Try again in 12:34.".into())
         );
+    }
+
+    #[test]
+    fn offline_it_says_so_not_that_the_server_is_old() {
+        // Before this run has connected, client-core can't tell "not yet connected" from
+        // "a server without friends".
+        let (_rt, c, _dir) = offline_client();
+        for e in [
+            ClientError::ServerOutdated,
+            ClientError::Network("connection refused".into()),
+        ] {
+            assert_eq!(
+                Said::of(&Err(e), &c),
+                Said::Problem(crate::friends::OFFLINE.into())
+            );
+        }
     }
 
     struct Opened<'a> {
@@ -367,10 +403,29 @@ mod tests {
             cx.update(|_, cx| view.read(cx).said.is_some())
         });
         assert!(done, "client-core answered");
-        // Offline, with no server that has friends, client-core sends nothing.
-        let (role, words) = said(&mut o);
-        assert_eq!(role, "Alert");
-        assert!(words.contains("doesn't support this yet"), "{words}");
+        // Offline, client-core sends nothing; the dialog says why, calmly.
+        assert_eq!(
+            said(&mut o),
+            ("Alert".to_owned(), crate::friends::OFFLINE.to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn a_refusal_from_client_core_reads_word_for_word(cx: &mut TestAppContext) {
+        let mut o = open(cx);
+        // Only an `@`: client-core refuses it before anything else.
+        type_name(&mut o, " @ ");
+        o.cx.update(|_, cx| o.view.update(cx, |d, cx| d.send(cx)));
+        let view = o.view.clone();
+        let done = run_jobs_until(&o.rt, o.cx, |cx| {
+            cx.update(|_, cx| view.read(cx).said.is_some())
+        });
+        assert!(done, "client-core answered");
+        assert_eq!(
+            said(&mut o),
+            ("Alert".to_owned(), "Type their username.".to_owned())
+        );
+        assert_eq!(o.cx.update(|_, cx| o.view.read(cx).typed(cx)), " @ ");
     }
 
     #[gpui::test]

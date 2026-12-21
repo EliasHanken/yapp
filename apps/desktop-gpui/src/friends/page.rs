@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
 use jiff::tz::TimeZone;
-use yapp_client_core::{ClientHandle, ConnectionState};
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::{FriendRequestId, UserId};
 use yapp_protocol::friends::{FriendsResponse, IncomingFriendRequestDto, OutgoingFriendRequestDto};
 use yapp_protocol::http::UserDto;
@@ -21,7 +21,6 @@ use super::{by_name, is_online};
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
-use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::message_list::now_ms;
 use crate::theme::Theme;
@@ -82,6 +81,9 @@ pub struct FriendsPage {
     images: ProfileImages,
     focus: FocusHandle,
     task: Option<Task<()>>,
+    /// Statuses to show instead of client-core's, which an offline client can't be told.
+    #[cfg(test)]
+    pub(super) statuses: std::collections::HashMap<UserId, yapp_domain::Status>,
 }
 
 impl FriendsPage {
@@ -103,6 +105,8 @@ impl FriendsPage {
             images: ProfileImages::default(),
             focus: cx.focus_handle(),
             task: None,
+            #[cfg(test)]
+            statuses: Default::default(),
         };
         page.set_lists(lists, cx);
         page
@@ -136,25 +140,34 @@ impl FriendsPage {
         }
     }
 
+    /// What `user` shows as.
+    fn status_of(&self, user: UserId) -> yapp_domain::Status {
+        #[cfg(test)]
+        if let Some(status) = self.statuses.get(&user) {
+            return *status;
+        }
+        self.client.status_of(user)
+    }
+
     /// Do `action`; removing a friend asks first.
-    pub(super) fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+    pub(super) fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self.acting.is_some() {
             return;
         }
         if let Action::Remove(user) = &action {
             let ask = asks::remove_friend(shown_name(user));
-            let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
-                this.send(action.clone(), cx)
+            let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, window, cx| {
+                this.send(action.clone(), window, cx)
             });
             cx.emit(FriendsEvent::Confirm(confirmation));
             return;
         }
-        self.send(action, cx);
+        self.send(action, window, cx);
     }
 
     /// Ask client-core to do `action`. Each call reads the lists again before it
     /// returns, so the page shows the change at once.
-    fn send(&mut self, action: Action, cx: &mut Context<Self>) {
+    fn send(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self.acting.is_some() {
             return;
         }
@@ -170,25 +183,40 @@ impl FriendsPage {
                 Action::Remove(u) => client.remove_friend(u.id).await,
             }
         });
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let done = job.await;
-            let _ = this.update(cx, |this, cx| {
-                this.acting = None;
-                let why = match done {
-                    Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
-                    Err(e) => Some(e.to_string()),
-                };
-                match why {
-                    Some(why) => this.error = Some(format!("{}: {why}", action.failed())),
-                    None => {
-                        let lists = this.client.friend_lists();
-                        this.set_lists(lists, cx);
-                    }
-                }
-                cx.notify();
-            });
+        self.task = Some(cx.spawn_in(window, async move |this, cx| {
+            let done = match job.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(e),
+                Err(e) => Err(ClientError::Network(e.to_string())),
+            };
+            let _ = this.update_in(cx, |this, window, cx| this.done(&action, done, window, cx));
         }));
+        cx.notify();
+    }
+
+    /// `action` came back. Done, its row is gone or has moved, and the button that had
+    /// the keys with it: the page takes them, so Tab goes on from its first button.
+    pub(super) fn done(
+        &mut self,
+        action: &Action,
+        result: Result<(), ClientError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.acting = None;
+        match result {
+            Err(e) => {
+                let why = super::why(&e, &self.client);
+                self.error = Some(format!("{}: {why}", action.failed()));
+            }
+            Ok(()) => {
+                let lists = self.client.friend_lists();
+                self.set_lists(lists, cx);
+                if self.focus.contains_focused(window, cx) {
+                    window.focus(&self.focus, cx);
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -201,7 +229,7 @@ impl FriendsPage {
             true => crate::status::with_status(
                 picture,
                 PICTURE,
-                self.client.status_of(user.id),
+                self.status_of(user.id),
                 self.theme.colors.bg,
                 &self.theme,
             ),
@@ -374,7 +402,9 @@ impl FriendsPage {
                     "Accept {name}'s friend request"
                 )))
                 .debug_selector(move || format!("friend-accept-{ix}"))
-                .on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
+                )
         };
         let decline = {
             let action = Action::Decline(user.clone());
@@ -383,7 +413,9 @@ impl FriendsPage {
                     "Decline {name}'s friend request"
                 )))
                 .debug_selector(move || format!("friend-decline-{ix}"))
-                .on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
+                )
         };
         let label = format!(
             "{name} (@{}) asked to be friends, {}",
@@ -405,7 +437,7 @@ impl FriendsPage {
     fn render_friend(&self, ix: usize, user: &UserDto, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let name = shown_name(user).to_owned();
-        let status = self.client.status_of(user.id);
+        let status = self.status_of(user.id);
         let sentence = self.client.status_text_of(user.id).map(|s| s.text);
         let detail = crate::status_sentence::shown(sentence.as_deref(), status);
         let id = user.id;
@@ -427,14 +459,14 @@ impl FriendsPage {
             )
             .aria_label(SharedString::from(format!("Remove {name} as a friend")))
             .debug_selector(move || format!("friend-remove-{ix}"))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.act(action.clone(), cx)
+                this.act(action.clone(), window, cx)
             }))
         };
         let label = format!("{name} (@{}), {detail}", user.username);
         self.person_row(
-            format!("friend-{ix}").into(),
+            format!("page-friend-{ix}").into(),
             label,
             self.picture(user, true),
             name,
@@ -468,7 +500,9 @@ impl FriendsPage {
             button::secondary_button(("friend-cancel", ix), "Cancel", &t)
                 .aria_label(SharedString::from(format!("Cancel your request to {to}")))
                 .debug_selector(move || format!("friend-cancel-{ix}"))
-                .on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
+                )
         };
         // Someone you can't otherwise see shows only as the name you typed.
         let picture = match &r.user {
@@ -530,7 +564,7 @@ impl FriendsPage {
             let title = format!("Friend requests · {}", lists.incoming.len());
             sections.push(self.section("friends-incoming", &title, rows));
         }
-        let (online, offline) = split_by_presence(lists, |u| self.client.status_of(u));
+        let (online, offline) = split_by_presence(lists, |u| self.status_of(u));
         if !lists.friends.is_empty() {
             let mut rows: Vec<AnyElement> = online
                 .iter()
@@ -784,6 +818,81 @@ mod tests {
     }
 
     #[gpui::test]
+    fn friends_who_are_around_show_under_online_with_their_status(cx: &mut TestAppContext) {
+        let o = open(cx, everyone());
+        let (ida, tom) = o.cx.update(|_, cx| {
+            let lists = &o.view.read(cx).lists;
+            (lists.friends[1].user.id, lists.friends[0].user.id)
+        });
+        o.cx.update(|_, cx| {
+            o.view.update(cx, |p, cx| {
+                p.statuses.insert(ida, yapp_domain::Status::DoNotDisturb);
+                p.statuses.insert(tom, yapp_domain::Status::Offline);
+                cx.notify()
+            })
+        });
+        o.cx.run_until_parked();
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(
+            labels(&tree, "List"),
+            [
+                "Friend requests · 1",
+                "Online · 1",
+                "Offline · 1",
+                "Sent · 2"
+            ]
+        );
+        let items = labels(&tree, "ListItem");
+        assert_eq!(items[1], "Ida (@ida), Do not disturb");
+        assert_eq!(items[2], "Tom (@tom), Offline");
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|n| n.label.as_deref() == Some("None of your friends are online right now.")),
+            "someone is"
+        );
+    }
+
+    #[gpui::test]
+    fn after_an_action_goes_through_the_page_has_the_keys(cx: &mut TestAppContext) {
+        cx.update(crate::form::bind_keys);
+        let o = open(cx, everyone());
+        let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
+        o.cx.update(|window, cx| window.focus(&focus, cx));
+        // To Remove Ida, as a keyboard user would (Add, Accept, Decline, Message, Remove).
+        for _ in 0..5 {
+            o.cx.simulate_keystrokes("tab");
+        }
+        let tree = a11y_tree::tree(o.cx);
+        let on = tree
+            .nodes
+            .iter()
+            .find(|n| Some(&n.key) == tree.focus.as_ref());
+        assert_eq!(
+            on.and_then(|n| n.label.as_deref()),
+            Some("Remove Ida as a friend")
+        );
+        // Removed (the offline client's lists are empty): her row and its button go.
+        let ida =
+            o.cx.update(|_, cx| o.view.read(cx).lists.friends[1].user.clone());
+        o.cx.update(|window, cx| {
+            o.view
+                .update(cx, |p, cx| p.done(&Action::Remove(ida), Ok(()), window, cx))
+        });
+        o.cx.run_until_parked();
+        let page_has_it = o.cx.update(|window, _| focus.is_focused(window));
+        assert!(page_has_it, "the page took the keys");
+        o.cx.simulate_keystrokes("tab");
+        let tree = a11y_tree::tree(o.cx);
+        let on = tree
+            .nodes
+            .iter()
+            .find(|n| Some(&n.key) == tree.focus.as_ref());
+        assert_eq!(on.and_then(|n| n.label.as_deref()), Some("Add friend"));
+    }
+
+    #[gpui::test]
     fn requests_alone_show_without_friends_sections(cx: &mut TestAppContext) {
         let mut only = lists(&[]);
         only.incoming.push(incoming(&person("Mira")));
@@ -815,8 +924,14 @@ mod tests {
             Some(Action::Accept(u)) if u.username == "mira"
         ));
         settle(&mut o);
-        let e = error(&mut o).expect("without the feature, client-core says no");
-        assert!(e.starts_with("Couldn't accept Mira's request: "), "{e}");
+        let e = error(&mut o).expect("offline, it can't");
+        assert_eq!(
+            e,
+            format!(
+                "Couldn't accept Mira's request: {}",
+                crate::friends::OFFLINE
+            )
+        );
     }
 
     #[gpui::test]

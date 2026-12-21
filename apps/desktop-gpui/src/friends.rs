@@ -14,6 +14,8 @@
 
 mod add;
 mod page;
+#[cfg(test)]
+mod shell_tests;
 
 pub(crate) use add::{AddFriendDialog, AddFriendEvent};
 pub(crate) use page::{FriendsEvent, FriendsPage};
@@ -23,6 +25,7 @@ use gpui::{
     IntoElement as _, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::{Status, UserId};
 use yapp_protocol::friends::FriendsResponse;
 use yapp_protocol::http::UserDto;
@@ -63,6 +66,20 @@ pub(crate) fn nobody(lists: &FriendsResponse) -> bool {
 /// connected, when the cache holds lists (a server without friends empties them).
 pub(crate) fn shown(server_has_friends: bool, lists: &FriendsResponse) -> bool {
     server_has_friends || !nobody(lists)
+}
+
+/// What a friends action says when it can't reach the server: before this run has
+/// connected, client-core doesn't know yet that the server has friends.
+pub(crate) const OFFLINE: &str = "You're offline. Try again once you're connected.";
+
+/// Why a friends action failed, in words: offline, [`OFFLINE`], whatever client-core
+/// said (it can't tell "not connected yet" from "no friends here" before connecting).
+pub(crate) fn why(e: &ClientError, client: &ClientHandle) -> String {
+    let online = client.connection() == ConnectionState::Online;
+    match e {
+        ClientError::ServerOutdated | ClientError::Network(_) if !online => OFFLINE.to_owned(),
+        e => crate::errors::user_message(e, "the server"),
+    }
 }
 
 /// How people are put in order: by the name shown, any case, then username.
@@ -142,7 +159,7 @@ pub(crate) fn friend_row(
     row.build(t)
         .role(Role::Button)
         .aria_label(SharedString::from(friend_label(user, status, sentence)))
-        .debug_selector(move || format!("friend-{ix}"))
+        .debug_selector(move || format!("sidebar-friend-{ix}"))
 }
 
 /// The quiet row under the online friends that opens the Friends page: "All friends ·
@@ -198,8 +215,19 @@ impl Shell {
     /// The lists (may) have changed, or whether this server has friends: read them again
     /// and tell the open page. On a server without them the page closes.
     pub(crate) fn friends_changed(&mut self, cx: &mut Context<Self>) {
-        self.friend_lists = self.client.friend_lists();
-        self.friends_shown = shown(self.client.server_has_friends(), &self.friend_lists);
+        let (has, lists) = (self.client.server_has_friends(), self.client.friend_lists());
+        self.show_friends(has, lists, cx);
+    }
+
+    /// Show `lists`, from a server that has friends or not (`has`).
+    pub(crate) fn show_friends(
+        &mut self,
+        has: bool,
+        lists: FriendsResponse,
+        cx: &mut Context<Self>,
+    ) {
+        self.friend_lists = lists;
+        self.friends_shown = shown(has, &self.friend_lists);
         if !self.friends_shown {
             self.friends = None;
             return;
@@ -252,8 +280,41 @@ impl Shell {
         let dialog = cx.new(|cx| AddFriendDialog::new(rt, client, theme, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |this, _, event, window, cx| match event {
             AddFriendEvent::Dismiss => this.close_modal(window, cx),
+            // Open, it says the answer itself.
+            AddFriendEvent::Answered(_) => {}
         });
         self.open_modal(ModalKind::AddFriend, dialog, sub, window, cx);
+    }
+
+    /// The modal is closing: if it's Add friend with a send on its way, keep the dialog
+    /// until the answer comes, and say it as a toast then, so it isn't lost.
+    pub(crate) fn keep_add_friend_answer(
+        &mut self,
+        dialog: Entity<AddFriendDialog>,
+        cx: &mut Context<Self>,
+    ) {
+        if !dialog.read(cx).busy {
+            return;
+        }
+        let sub = cx.subscribe(&dialog, |this, _, event, cx| {
+            if let AddFriendEvent::Answered(said) = event {
+                this.show_toast(said.words().to_owned(), None, cx);
+                this.add_friend_sending = None;
+            }
+        });
+        self.add_friend_sending = Some((dialog, sub));
+    }
+
+    /// Give the keys back to the page covering the channel, if one is open. Says whether
+    /// one was.
+    pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let scope = match (&self.friends, &self.requests) {
+            (Some(open), _) => open.page.focus_handle(cx),
+            (None, Some(open)) => open.page.focus_handle(cx),
+            (None, None) => return false,
+        };
+        window.focus(&scope, cx);
+        true
     }
 
     /// Redraw the open page in `theme`.
@@ -298,6 +359,7 @@ impl Shell {
                 .id("friends")
                 .role(Role::Group)
                 .aria_label("Friends")
+                .pb(Theme::space(2))
                 .flex()
                 .flex_col()
                 .gap(px(1.0))

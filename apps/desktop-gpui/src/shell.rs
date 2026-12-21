@@ -230,6 +230,9 @@ pub struct Shell {
     pub(crate) friend_lists: yapp_protocol::friends::FriendsResponse,
     /// Whether friends show at all (see `friends::shown`).
     pub(crate) friends_shown: bool,
+    /// An Add friend dialog closed while its send was on its way: kept until the answer,
+    /// which shows as a toast.
+    pub(crate) add_friend_sending: Option<(Entity<crate::friends::AddFriendDialog>, Subscription)>,
     /// The conversation whose call stage you folded down to a strip of faces: only that
     /// one, so another call (or this one, once you've moved on) starts unfolded.
     pub(crate) stage_folded: Option<ChannelId>,
@@ -517,6 +520,7 @@ impl Shell {
             friends: None,
             friend_lists: crate::friends::no_lists(),
             friends_shown: false,
+            add_friend_sending: None,
             requests_waiting: 0,
             stage_folded: None,
             stage_height: None,
@@ -1257,9 +1261,16 @@ impl Shell {
         if self.modal_is(ModalKind::CrashReport) {
             self.crash_answered(crate::crash_sheet::CrashSheetEvent::DontSend, cx);
         }
-        self.modal = None;
-        // Back to the composer you were writing in.
-        self.focus_composer_of(self.writing_in, window, cx);
+        if let Some(modal) = self.modal.take()
+            && modal.kind == ModalKind::AddFriend
+            && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
+        {
+            self.keep_add_friend_answer(dialog, cx);
+        }
+        // Back to the page you were on, or the composer you were writing in.
+        if !self.focus_page(window, cx) {
+            self.focus_composer_of(self.writing_in, window, cx);
+        }
         cx.notify();
     }
 
@@ -2115,8 +2126,6 @@ impl Shell {
                             ))
                             .children(channels),
                     )
-                    // Friends head the Direct messages part of the list.
-                    .children(friends)
                     .child(
                         group()
                             .child(label("Direct messages").when(!self.fixture, |d| {
@@ -2128,6 +2137,8 @@ impl Shell {
                                         })),
                                 )
                             }))
+                            // Friends head Direct messages.
+                            .children(friends)
                             .children(
                                 crate::dm_requests::requests_row(
                                     self.requests_waiting(),
