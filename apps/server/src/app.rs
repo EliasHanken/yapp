@@ -104,9 +104,9 @@ pub struct Config {
     pub voice_ping_batch: Duration,
     /// How old a reported round trip may be and still go out.
     pub voice_ping_stale: Duration,
-    /// Signals a user may send for direct calls (`calls.direct.v1`): each is relayed to
-    /// the other device in the call. A call needs an offer and an answer; this leaves
-    /// room for retries and a rejoin or two.
+    /// Signals a user may send for direct calls (`calls.direct.v1`), and offers their
+    /// joins may cause: each reaches the other device in the call. A call needs a join
+    /// and an offer or an answer; this leaves room for retries and a few rejoins.
     pub call_signals_per_user: (usize, Duration),
     /// Forum posts a user may start (replies count as messages only): each lands at the
     /// top of a forum's list for everyone.

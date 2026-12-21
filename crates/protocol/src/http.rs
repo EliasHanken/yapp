@@ -1380,8 +1380,8 @@ pub enum RateLimitKind {
     /// Reporting your round trip in a call (`voice.ping.v1`) more often than about
     /// every 5 s.
     VoicePings,
-    /// Signalling for a direct call (`calls.direct.v1`): more than a call's offer,
-    /// answer and a few retries need.
+    /// Signalling for a direct call (`calls.direct.v1`), rejoining it included: more
+    /// than a call's offer, answer and a few retries need.
     CallSignals,
     /// Using apps' commands and buttons (M3).
     Interactions,

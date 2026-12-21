@@ -524,7 +524,10 @@ and when to look again:
    call, the other only being rung, a group, an old app, never, friends only, a request
    and a block.
 8. **Limit: its own kind, `RateLimitKind::CallSignals`, 30 a minute per person** across
-   their devices, counted before anything is looked up. *Why per person, not per call
+   their devices, counted before anything is looked up. An offer a join causes counts
+   against the joiner's same limit (review fix: joining a call going on isn't limited,
+   and each offer tells the other app to start again); over it the join still works, on
+   the relay, and nothing is offered. *Why per person, not per call
    and sender:* a person holds one seat, so it is at least as strict, and leaving and
    rejoining doesn't refill it. *Critique:* a new limit kind needed two words in the
    desktop app (`errors.rs`, `settings/safety.rs`).
@@ -540,6 +543,18 @@ and when to look again:
     holding during a call (the next signal is refused; a block ends the call; "never" is
     the changing app's own to act on), and doesn't tie signals to one call's id (a late
     signal from an earlier call in the same conversation is the app's to drop).
+
+**What slice 7b must do because of this slice:**
+
+- (a) Send or handle a `call.direct` "withdrawn" value when a setting flips to "never"
+  or a friends-only friendship ends during a call. Today the server only refuses the
+  next signal, so a direct path already up would last until the call ends. Older apps
+  read a value they don't know as "stay on the relay".
+- (b) Never answer a `call.signal` on arrival without the app's own check (its setting,
+  and that it is in that call with that person): signals pass whenever the rule holds,
+  whether or not an offer was made.
+- (c) Enforce `MAX_CANDIDATES` on what the other side sends.
+- (d) Remove `CALLS_DIRECT` from `SERVER_ONLY_FEATURES`, so the app names the feature.
 
 ## Open questions for the founder
 
@@ -634,8 +649,10 @@ back). The setting covers it; the default can change after the soft launch.
    - Bug found by the rig: once in 14 runs Strong silently fell back to RNNoise for the
      whole call (probably the "too slow" fallback on a busy machine). Fix before any
      tuning claims (new slice 4b: the fallback is visible, and retried).
-2. Direct calls: **friends and people I already talk to** is the default (decided
-   2026-12-21; "friends only" and "never" are the other choices). Slice 6 is built on it.
+2. Direct calls: not the founder's own answer. The lead decided **friends and people I
+   already talk to** as the default on 2026-12-21, on the founder's delegation ("decide
+   for me and I can approve or disagree"); it stays open to the founder's veto. "Friends
+   only" and "never" are the other choices. Slice 6 is built on it.
 
 ## Decided while building 2a
 

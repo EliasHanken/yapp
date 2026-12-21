@@ -657,6 +657,43 @@ async fn signals_are_capped_in_size_and_rate(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn rejoining_in_a_loop_stops_offering(pool: PgPool) {
+    // Joining a call going on isn't limited, and every offer tells the other app to
+    // start its direct connection again: so offers count against the joiner's signals.
+    let config = Config {
+        call_signals_per_user: (3, Duration::from_secs(60)),
+        ..config()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+    assert_eq!(c.join(&alice, dm).await, None, "alone: nothing to count");
+    for nth in 1..=3 {
+        assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered), "{nth}");
+        offered(&mut alice_ws, dm, "within bob's limit").await;
+    }
+
+    // Over it: bob is in the call, on the relay, and alice's app hears nothing new.
+    let r = c.join_naming(&bob, dm, Some(HEADER)).await;
+    assert_eq!(r.status(), StatusCode::OK, "the join itself still works");
+    let answer: Value = r.json().await.unwrap();
+    assert!(answer.get("direct").is_none(), "{answer}");
+    assert_eq!(answer["states"].as_array().unwrap().len(), 2);
+    nothing_direct(&mut alice_ws, "bob is over his limit").await;
+    assert_eq!(
+        c.signal(&bob, dm, "x").await.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "offers and signals share one allowance"
+    );
+
+    // Alice's allowance is her own.
+    assert_eq!(
+        c.signal(&alice, dm, "from alice").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    signalled(&mut bob_ws, dm, c.s.alice, "from alice", "alice's own").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn an_app_without_the_feature_gets_no_offer(pool: PgPool) {
     let c = Ctx::with_config(pool, config()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);

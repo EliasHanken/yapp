@@ -39,7 +39,7 @@ use yapp_load::deliveries::Deliveries;
 use yapp_load::stats::Latencies;
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame};
 use yapp_protocol::http::{ListWorkspacesResponse, MessageDto, PostMessageRequest};
-use yapp_protocol::version::{FEATURES, PROTOCOL_VERSION};
+use yapp_protocol::version::{PROTOCOL_VERSION, app_features};
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -690,7 +690,7 @@ async fn client(
         let hello = ClientFrame::Hello(Hello {
             protocol: PROTOCOL_VERSION,
             token: user.token.clone(),
-            features: FEATURES.iter().map(|s| s.to_string()).collect(),
+            features: app_features().into_iter().map(str::to_owned).collect(),
             resume,
             revisions: Default::default(),
         });
@@ -1038,7 +1038,7 @@ async fn slow_consumer(base: &str, u: &User) -> Result<SlowConsumer> {
     let hello = ClientFrame::Hello(Hello {
         protocol: PROTOCOL_VERSION,
         token: u.token.clone(),
-        features: FEATURES.iter().map(|s| s.to_string()).collect(),
+        features: app_features().into_iter().map(str::to_owned).collect(),
         resume: u.start.clone(),
         revisions: Default::default(),
     });

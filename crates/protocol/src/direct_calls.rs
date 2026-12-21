@@ -16,6 +16,8 @@
 //!   and to nothing else. At most [`MAX_SIGNAL_BYTES`] each, and
 //!   [`SIGNALS_PER_MINUTE`] a minute. `404` whenever the call can't go direct right now,
 //!   with nothing said about why.
+//! - A join that is offered counts as one signal of the joiner's: over the limit, a
+//!   join still works, on the relay, and nothing is offered to either side.
 //!
 //! The rule, checked by the server at the offer and again at every signal: a one-to-one
 //! conversation with both of you in it and in its call, neither waiting on it as a
@@ -32,7 +34,8 @@ use yapp_domain::DirectConnections;
 /// The longest signal the server relays, in bytes.
 pub const MAX_SIGNAL_BYTES: usize = 8 * 1024;
 
-/// How many signals a person may send in a minute.
+/// How many signals a person may send in a minute, the offers their joins cause
+/// included.
 pub const SIGNALS_PER_MINUTE: usize = 30;
 
 /// The most addresses (ICE candidates) an app takes from the other side in one call:

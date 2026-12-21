@@ -8,7 +8,8 @@
 //! only once both people hold a seat in it ([`offer`]): ringing someone reveals nothing.
 //! It then carries the two devices' signals to each other and to nothing else
 //! ([`signal`]), reading the rule again each time, so a block, a changed setting or an
-//! ended friendship stops them at once. A signal is opaque here: never parsed, stored
+//! ended friendship stops them at once. Offers and signals count against one limit per
+//! person, so neither rejoining nor signalling can flood the other device. A signal is opaque here: never parsed, stored
 //! or logged.
 //!
 //! A refusal is the same `404` whatever the reason, so it never tells one person about
@@ -173,6 +174,11 @@ async fn may_connect(
 /// offer for the join's answer. Whoever joins first gets nothing, and neither does
 /// anyone while the other only rings.
 ///
+/// An offer tells the other app to start its direct connection again, and joining a
+/// call going on isn't limited: so each offer counts against the joiner's signal limit,
+/// and someone over it is offered nothing (nor is the other seat told), however often
+/// they rejoin. Only a join that would be offered counts.
+///
 /// The call is on the relay either way, so a failure here is logged and offers nothing.
 pub(crate) async fn offer(
     state: &AppState,
@@ -189,6 +195,8 @@ pub(crate) async fn offer(
             return None;
         }
     }
+    // Over the limit: the join stands, on the relay.
+    state.limit(RateLimitKind::CallSignals, user).ok()?;
     let frame = ServerFrame::CallDirect {
         channel_id: channel,
         direct: DirectOffer::Offered,
