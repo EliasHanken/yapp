@@ -4,7 +4,8 @@
 //!   ([`scaffold`]).
 //! - `app install <workspace>` registers and installs it, keeping its token in a file
 //!   only you can read ([`install`]).
-//! - `app dev` runs it against the server ([`dev`]).
+//! - `app dev` runs it against the server, whatever its language, with a line for each
+//!   API call and a prompt to replay events ([`dev`]).
 //!
 //! No command takes a token or secret as an argument, and none prints one.
 
@@ -55,8 +56,10 @@ pub enum AppCmd {
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
-    /// Run this folder's bot against the server. Its token comes from YAPP_BOT_TOKEN or
-    /// a file only you can read (.yapp/bot-token, or YAPP_BOT_TOKEN_FILE), never a flag.
+    /// Run this folder's bot (Rust, TypeScript or Python) against the server, printing a
+    /// line for each API call; type `?` at its prompt to replay events. Its token comes
+    /// from YAPP_BOT_TOKEN or a file only you can read (.yapp/bot-token, or
+    /// YAPP_BOT_TOKEN_FILE), never a flag.
     Dev {
         /// The bot project (default: this folder).
         #[arg(long, default_value = ".")]

@@ -10127,10 +10127,20 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs 7.0.0",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "nix 0.31.4",
+ "reqwest 0.13.5",
+ "ring",
  "rpassword",
  "serde",
  "serde_json",
+ "sqlx",
+ "time",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing-subscriber",
  "url",
  "yapp-app-manifest",
@@ -10139,6 +10149,7 @@ dependencies = [
  "yapp-domain",
  "yapp-fixtures",
  "yapp-protocol",
+ "yapp-server",
 ]
 
 [[package]]

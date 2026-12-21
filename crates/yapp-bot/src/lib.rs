@@ -13,6 +13,8 @@
 //! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
 //!   rotation, a five-minute replay window).
 //! - [`types`]: the event and widget types, from `yapp-protocol`.
+//! - [`tls`]: the TLS configuration the client uses, for tools that make their own
+//!   connections to the same server (as `yapp-cli app dev` does).
 //!
 //! **Secrets are never printed.** [`BotToken`] and [`WebhookSecret`] have a redacting
 //! `Debug` and no `Display`; errors never carry them. Read the token from an
@@ -31,7 +33,7 @@ pub mod gateway;
 pub mod interaction;
 pub mod message;
 pub mod secret;
-mod tls;
+pub mod tls;
 pub mod webhook;
 
 pub use api::{Client, Page};
