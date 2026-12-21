@@ -16,32 +16,30 @@ look. Proposed: a per-workspace tone setting, **Focus · Mixed · Play**, that t
 up or down (the [roadmap review](https://claude.ai/artifact/RqmBzE6MCVMNKubS7JY5s8) has the
 reasoning and the comparison with other apps).
 
-## Where we are, and what's next (updated 2026-12-19)
+## Where we are, and what's next (updated 2026-12-22)
 
-**The big picture.** The foundation is built: chat, threads, expression (GIFs, emoji,
-stickers), voice, screen share and the extension platform (bots, commands, widgets) all
-work and are merged (M0–M3). We're now in the **Community beta**, the step that lets
-people outside the team install YAPP, keep it updated, join from a link and be safe there.
-After the beta, the order is: connect YAPP to other tools, events, encryption, then
-Studio, phones and games.
+**The big picture.** Chat, threads, voice, screen share and the extension platform (M0–M3)
+are built, and so is the community beta's code (slices 0–9b). The public server is live
+with nightly off-site backups, and 0.0.2 is out as a pre-release. We're now on the features
+planned for after the beta, while the last beta steps wait on testing by hand.
 
-**2026-12-19: the beta's code is done.** Slices 0–9 are merged; what's left needs the
-founder (signing keys, `notarytool` credentials, the server and a domain), then slice 10
-on the box and the go. Friends can test today on the shared server over Tailscale.
+**Done since 2026-12-19:** DM safety; Connect (webhooks, the Developer page, bot templates,
+AI tools over a read-only MCP server); Friends; half of Fast voice (the rig, a smaller
+jitter buffer, voice pings, the server half of direct calls); CI's stalled tests (#357).
 
-**2026-12-19, evening.** Also merged today: two-step sign-in with an authenticator app
-(#297, #298); the identity pass: the profile card as a scene, the user bar as a pill,
-Settings › Profile edited in place, Settings pages that preview what they change (#300–#302);
-fixes for the card's More menu (#305) and for Test my mic on 44.1 kHz headphones (#306).
-Merging now: status sentences, a personal colour and local time on the card (#303, #304),
-the server serving app updates itself under `/desktop/` (#307), and a screen-share bug a
-flaky test found (#309: a share unwatched and watched again at once could stay black).
-In progress: incoming webhooks (Connect's first slice) and the identity follow-ups (the
-rest of Settings in the new style, your colour on your name and voice ring, a Bluetooth
-note on the Voice page, the status ring as its own button for screen readers).
-First beta measurements on the Mac were taken under Low Power Mode, which caps frames at
-30 Hz, so they're not comparable with M0's; they're rerun once it's off. Idle CPU (0.002 %)
-and memory (132 MiB) are within their targets either way.
+**Being built:** the camera with blur and backgrounds ([plan](plans/2026-12-21-camera.md)):
+the server, receiving, publishing and macOS capture are merged; blur, the desktop UI and
+Windows capture are next.
+
+**Next, in order** (founder 2026-12-22):
+
+1. Finish the camera, make CI faster, and audit the code and its security before strangers
+   join.
+2. **Everyone equally loud**, **quick capture**, **terminal sharing**, **temporary rooms**,
+   **roles and permissions**, and the **Who's in?** bot (see
+   [the picks](#the-founders-picks-2026-12-22)).
+3. **0.0.3** to friends, and beta slice 10: measure on the server and rehearse a restore.
+4. The rest of the picks, direct calls, events and Send a file directly.
 
 The beta has **two gates**, so friends can test long before strangers arrive:
 
@@ -55,7 +53,7 @@ The beta has **two gates**, so friends can test long before strangers arrive:
 | | # | Slice | Status |
 |---|---|---|---|
 | ✅ | 0 | Threat-model review for a public server, ADR-0017, Settings › About | Merged (#214) |
-| ✅ | 1 | The Hetzner server as reviewable files (provision, deploy, backups, playbook) | Merged (#215). **Live 2026-12-21**: `yapp-1` (CX23, Helsinki) runs server-v0.0.1 at a temporary `sslip.io` address with HTTPS, the team's data copied from the Mac server, and a Windows download page. **Founder:** the domain (Cloudflare, grey cloud), a Storage Box for off-site backups, the switch from the Mac server |
+| ✅ | 1 | The Hetzner server as reviewable files (provision, deploy, backups, playbook) | Merged (#215). **Live 2026-12-21**: `yapp-1` (CX23, Helsinki) runs server-v0.0.2 at a temporary `sslip.io` address with HTTPS, the team's data copied from the Mac server, and a Windows download page. Nightly encrypted backups go to a Storage Box; a restore is still to be rehearsed. **Founder:** the domain, the switch from the Mac server |
 | ✅ | 2 | Signed builds: notarized macOS, Windows and Linux releases, size gate | Merged (#222). **Founder:** `notarytool` credentials |
 | ✅ | 3 | Auto-updater, stable and beta | Merged (#231–#236). **Founder:** the update signing keys |
 | ✅ | 4 | Invite links that work for a newcomer | Merged (#239, #242, #244, #247, #250); the single-instance hand-over (#259) |
@@ -101,6 +99,35 @@ real pace is known.
 Items 3, 5 and 7 moved up on 2026-12-18, with the founder's yes; E2EE moved from 6th to
 8th as a result. The Play spec (sandbox, SDK, first game) is written during the beta so
 building can start right after it.
+
+### The founder's picks (2026-12-22)
+
+From a brainstorm on what would be most useful. Sizes are rough guesses (S = a day or two,
+M = a slice, L = a milestone).
+
+**Bot or built in?** It's a bot if it only posts messages and reacts to buttons. It's built
+in if it needs your mic, screen, keyboard or permissions. Official bots run on our server
+and are added with one click.
+
+| Order | Feature | How it works, and why | Size |
+|---|---|---|---|
+| First | **Everyone equally loud** | Your app evens out each person's voice. Felt in every call | S |
+| First | **Quick capture** | A shortcut anywhere on the computer: drag over part of the screen, pick a chat, send. Drawing on it, clips and text notes come later | M |
+| First | **Terminal sharing** | A terminal in a call as live text: sharp, light, and you can copy from it. A viewer can suggest a command that only the sharer's Enter runs; live typing comes after, for one allowed person at a time | M + M |
+| First | **Temporary rooms** | Any member makes a room for tonight, and it goes away once empty. Admins can limit it | S |
+| First | **Roles and permissions** | Who may see, join and speak in each channel, channel bans, and moving people between voice rooms by drag and drop | L |
+| First | **Who's in?** (bot) | "Valorant at 21, need 5": friends tap to join, everyone is pinged when it's full, and a voice room opens. Opening a room needs a new app permission | S–M |
+| Then | **Activity inbox**, **voice messages** | One list of what needs you; hold to record | M + M |
+| Then | **Live GitHub cards** (bot) | A PR link shows checks and merge state as they change | S–M |
+| Then | **Side talk** | Hold a key to speak to one person in the room | M |
+| Then | **Passkeys** | Sign in with Touch ID or Windows Hello. Needs the permanent domain | M |
+| Then | **Soundboard** | Short sounds in a call, with limits and a mute | S–M |
+| Then | **LAN mode**, **host from your own computer** | Calls and files without the internet; a server in one click | L + L |
+| Then | **AI agents as teammates** (bot) | A task in a thread, a draft you approve | L |
+| Then | **"Clip that"**, **game-grade screen share** | The last 30 seconds of a share, with consent for voices; 1440p at 120 fps | M + M |
+| Later | Shared notes and whiteboard, private live captions, Decisions, search by meaning | All liked; written down | L, L, S, M–L |
+| Maybe | Copying a Discord server's setup, a Discord bridge, live translation | Discord's rules need checking first; translation models are large | M, M, L |
+| With Play | Rollback netcode | Hides lag in games; waits until there are games | L |
 
 ### Founder steps before the friends beta
 
@@ -150,6 +177,10 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 
 | Decision | Chosen | Why | Self-critique: what could be better or go wrong | Revisit when |
 |---|---|---|---|---|
+| The next features (founder 2026-12-22) | The order in [the picks](#the-founders-picks-2026-12-22): useful every day first, big technical bets after | People feel these in every call or every day, and terminal sharing is something we haven't seen rivals do | Direct calls, events and Send a file directly move back; much is unreleased, so 0.0.3 comes before the second group | Friends have used 0.0.3 for a week |
+| Bot or built in (founder 2026-12-22) | A bot if it only posts and reacts to buttons; built in if it needs the mic, screen, keyboard or permissions. We run the official bots, added with one click | Keeps the app small and proves our own bot platform | Our server carries the bots; a bot can't look as polished as built-in UI, and Who's in? needs a new app permission to open a room | The first official bot has been used by friends |
+| Typing in a shared terminal (founder 2026-12-22) | Suggest first (only the sharer's Enter runs it), live typing later for one allowed person | Someone who can type in your terminal can do anything you can on that computer | Suggesting is slower for real pair programming | The suggest version is in friends' hands |
+| Temporary rooms (founder 2026-12-22) | Every member may make one at a time; admins can turn it off or limit it | Friends shouldn't have to ask | Big communities may see clutter until an admin limits it | A community asks for the opposite default |
 | DM requests (2026-12-20, [plan](plans/2026-12-20-dm-safety.md)) | A per-person choice (`users.dm_from`: anyone in my workspaces, the default; ask me first; only people I already talk to) and a request state on the membership (`channel_members.request`: pending, ignored). A pending member isn't a reader: the one read rule (`authz::readable_predicate`) leaves the conversation out of their gateway, list, counts and actions; they may read its history to decide. Routes under `/v1/account/dm-settings` and `/v1/dms/…`, gated on `dm_requests.v1` | One rule instead of a filter per path, so every list, frame and action built on reading leaves a request out without being touched, and anything added later does too; the enum leaves room for friends without changing what the old values mean | A pending member can't open files in the request or see it in search, which may surprise; an ignored request is gone for good with no way back except the sender writing from a new group; the request list needs a message, so a call started in an empty conversation rings nobody and shows nothing | When friends (2b) land, or if people ask to see ignored requests again |
 | DM safety and friends (2026-12-20) | **DM safety in the beta** (slice 9b, before the soft launch), then Connect, then **Friends** (2b) | Today anyone sharing a workspace can DM you: fine among friends, not with strangers in a community; Discord added the same controls for that reason. A friends system matters once groups mix, and Connect is already in flight | Friends after Connect means people who meet in a community can't stay in touch outside it for a few weeks; message requests may annoy people in small trusted groups, so the default for "Who can message me" stays "people in my workspaces" | After the soft launch's first reports, or if testers ask for friends sooner |
 | Connect, parts 2 and 3 (2026-12-20, [plan](plans/2026-12-20-connect.md), [friends](plans/2026-12-20-friends.md)) | **Anyone may make apps** (private to their maker until shared, with limits and an operator switch back to admins only); signed `yapp-cli` with each release; a read-only MCP server with personal AI tokens per workspace, switched on by admins, **never DMs**; public only after a security review and a week of the founder's use | Bots for anyone was the M3+ promise; TypeScript and Python developers need a CLI they can download; DMs were written to people, not their AI tools | More apps means more outbound webhook calls (the SSRF guard carries more); an owner-visible log keeps search words for 7 days | If junk apps or webhook abuse show up, or AI-tool users ask for writes |
