@@ -25,7 +25,7 @@ use super::{
     BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents, CallState,
     DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, PICK_WAIT, PreviewSize, ScreenShare,
     ShareCommand, ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, Speaker, devices,
-    noise, share, stats,
+    noise, prewarm, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -630,8 +630,21 @@ fn set_share(sh: &Shared, share: ScreenShare) {
 /// Fetch a pass for `room` and connect with it.
 async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Result<Live, NoCall> {
     if sh.voice.joining() == Some(room) {
+        // What the join gets ready meanwhile is for the connect its answer starts.
         return Err(NoCall::Joining);
     }
+    let joins = prewarm::joins(sh);
+    let connected = connect_with_pass(sh, engine, room).await;
+    // Over, either way: a call that came up holds what it needs itself.
+    prewarm::let_go_after(sh, joins);
+    connected
+}
+
+async fn connect_with_pass(
+    sh: &Shared,
+    engine: &dyn CallEngine,
+    room: ChannelId,
+) -> Result<Live, NoCall> {
     let pass = match voice::media_grant(sh).await {
         Ok(Some(pass)) => pass,
         // No seat here any more (the frame saying so is on its way), or no media service.
@@ -649,8 +662,10 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
         tracing::warn!(engine = ?pass.engine, "the server's media service isn't one this app speaks");
         return Err(NoCall::Unavailable);
     }
-    // A fresh list, so that a pick unplugged since isn't asked for.
-    devices::refresh(sh, engine).await;
+    prewarm::remember_media_url(&sh.cache, &pass.url);
+    // A fresh list, so that a pick unplugged since isn't asked for: the one the join
+    // started while its request was on its way, or a new one.
+    prewarm::fresh_devices(sh, engine).await;
     let devices = devices::selection(sh);
     let controls = controls(sh);
     let (events, receiver) = CallEvents::channel();

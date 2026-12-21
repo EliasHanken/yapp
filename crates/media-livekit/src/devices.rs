@@ -28,10 +28,12 @@
 //!   on macOS and Windows), but the SDK doesn't pass that on. So a call lists again every
 //!   [`POLL`] and reports what changed.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use livekit::prelude::{AudioError, PlatformAudio};
+use livekit::rtc_engine::lk_runtime::LkRuntime;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, CallError, CallEvent, CallEvents, ChosenDevice,
@@ -56,6 +58,26 @@ pub(crate) const POLL: Duration = Duration::from_secs(2);
 pub(crate) fn list() -> Result<AudioDeviceLists, CallError> {
     let platform = PlatformAudio::new().map_err(devices_error)?;
     Ok(list_with(&platform))
+}
+
+/// Starts libwebrtc and its device module ahead of a call (instant join, tier 0), and
+/// keeps libwebrtc running until the returned handle is dropped; a call's
+/// `PlatformAudio::new` then takes about nothing (124 ms otherwise, the first time).
+///
+/// Holds no device: the device module comes up as for [`list`] (no capture, no
+/// permission prompt; see the module's notes), and is let go of at once. The SDK keeps
+/// it, initialized, for as long as libwebrtc runs, but with nobody holding it, it
+/// neither plays nor records: libwebrtc routes recording to it only while a
+/// `PlatformAudio` is held (webrtc-sys `AdmProxy::RecordingAdm`). So a call's hang-up
+/// still releases the microphone and speakers while this is held. Blocks: not on an
+/// async worker.
+pub(crate) fn warm_up() -> Arc<LkRuntime> {
+    let runtime = LkRuntime::instance();
+    match PlatformAudio::new() {
+        Ok(platform) => drop(platform),
+        Err(e) => tracing::debug!(error = %e, "the device module didn't start ahead of the call"),
+    }
+    runtime
 }
 
 /// [`list`], with the device module already open.

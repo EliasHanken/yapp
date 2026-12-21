@@ -497,3 +497,68 @@ direct. 9 and 10 can swap.
      whole call (probably the "too slow" fallback on a busy machine). Fix before any
      tuning claims (new slice 4b: the fallback is visible, and retried).
 2. Direct calls: open (recommended: "friends and people I already talk to").
+
+## Decided while building 5
+
+Instant join, tiers 0 and 1 (`perf(client-core): pre-warm on hover and join in parallel`,
+2026-12-21). Numbers: docs/benchmarks/voice.md, "Instant join, tiers 0 and 1".
+
+- **What a hover triggers.** The sidebar's voice room rows, the stage's Join button and a
+  ring's Accept button call `prepare_voice` when the pointer enters them. No visual
+  change. Keyboard focus isn't wired: GPUI 0.3 gives these rows no focus callback of their
+  own, and a keyboard join still gets tier 1.
+- **No dwell.** Tier 0 costs no server anything, and asks coalesce: however often the
+  pointer comes back, there's one warm-up per 15 s. A sweep across the sidebar costs one
+  warm-up: a background thread for about 60–124 ms, and DFN3's 50 MB, kept 15 s.
+- **Kept 15 s after the last ask** (the plan's number for the warm room), and let go at
+  once when a connect is over, either way, or when a join fails. Not done while you're in
+  voice on this device: the call already holds what it would warm. A move to another
+  room gets tier 1 at its click.
+- **What the warm-up holds: libwebrtc, not the devices.** It starts libwebrtc and its
+  device module (`PlatformAudio::new`, then let go of at once), and holds only
+  libwebrtc (`LkRuntime`). With no `PlatformAudio` held, libwebrtc routes no recording
+  to the device module (`AdmProxy::RecordingAdm` in webrtc-sys). A hang-up still releases
+  the microphone when the call's last handle goes, which a late device switch relies on
+  (`call.rs` `use_device`). Holding a `PlatformAudio` would have broken that.
+- **No permission prompt, by reading the code.** `PlatformAudio::new` creates and
+  `Init()`s the device module. On macOS that sets up buffers and a device-change listener
+  (devices.rs notes, from libwebrtc a6e4448). The SDK then enables recording and playout,
+  which start nothing unless a stream is already recording or playing
+  (`SwitchRecordingAdm` and `SwitchPlayoutMode` return early), and outside a call none
+  is. Settings › Voice already makes the same call each time it lists devices. Not
+  checked on screen: no computer use in this slice. The by-hand check is: hover a voice
+  room in a fresh run, with no orange dot and no prompt.
+- **libwebrtc's costly start is once per process.** Headless, the first start took
+  93–100 ms, and later ones under 1 ms (benchmarks). So tier 0 helps the first join of a
+  run, unless something started libwebrtc before (Settings › Voice listing devices).
+  Holding it in the warm-up also keeps the call's own `PlatformAudio::new` from starting
+  the device module again.
+- **DFN3 is preloaded as a parked thread.** tract's model can't move between threads
+  once set up (its state holds `Rc`s). So the warm-up starts DFN3's own thread
+  (`Offloaded`) with the model in it. The call's processor takes that thread, and only
+  when it goes by the system clock as the warm-up's does. The call claims the model as
+  it connects, before the warm-up is let go, and takes it on its loading thread, waiting
+  if it's still loading: a quick join never loads two, and a late loading thread still
+  gets it.
+- **Opening devices stays inside the engine's connect.** Tier 1 overlaps the join
+  request with the device listing, the audio system's start and DFN3's load. It doesn't
+  open the devices before the pass, which would split `CallEngine::connect` in two and
+  change where device errors surface. Once the audio system is started, what's left of
+  opening is selecting the two devices (milliseconds). Error handling is unchanged: a
+  device that won't open fails the connect (`NoDevices`), and a failed join lets go of
+  everything at once.
+- **Looking up the media server.** client-core resolves the media server's host with
+  the system's resolver, on a blocking thread, and only for names, never addresses. At
+  most one lookup runs at a time. After 2 s it's abandoned, not called off (the
+  resolver can't be), and no other starts until it ends. This helps only where the system keeps lookups (macOS, Windows, Linux with
+  a caching resolver). The last media server's URL is kept on the device
+  (`voice.media_url`), so the first join of a run is looked up ahead too. It's kept in
+  the cache of one account on one server, which signing out deletes, so it's never
+  another account's. It's not a secret: the pass that goes with it is never kept.
+- **What a join's end lets go of is that join's.** Each join gets a number. A connect,
+  or a failed join, lets go of the warm-up and the device listing only if no join began
+  after it. An already-warm hover reads nothing and starts nothing: it only moves the
+  15 s on.
+- **Not done:** warming while a call rings (the plan's "DM calls get warm time for free").
+  For now, the Accept button's hover is the trigger. Tier 2 (the warm room) isn't built,
+  as planned.

@@ -208,6 +208,76 @@ quiet for about 17 ms. That's probably its jitter buffer filling, but it's a gue
 adds to the connect: the app's log lines above show it for real joins. The plan's tier-2
 pre-warming waits on those numbers from the shared server.
 
+### Instant join, tiers 0 and 1 (slice 5)
+
+The plan's "Instant join": the app gets ready when a join looks likely (the pointer on a
+voice room or its Join button), and a join lists the devices and gets ready while its
+request is on its way. Raw output:
+[raw/mac-m5pro/2026-12-21-voice-prewarm.txt](raw/mac-m5pro/2026-12-21-voice-prewarm.txt).
+Same machine and LiveKit as above, debug build, 2026-12-21 04:25–04:38 UTC, with another
+agent building (load averages 2.5 to 5).
+
+**What the rig can show.** Its joins are headless: there's no device module, and the
+media server is on loopback, an address with no name to look up. So of what tier 0 does,
+the rig sees DFN3 loaded ahead, and libwebrtc started. Tier 1's overlap is in
+client-core, before the pass exists. The rig starts at the pass, and the client-core
+tests check the overlap with fakes, not by timing it.
+
+**Off, before and after** (`join_timeline`, 5 runs of 5 joins each; median of the run
+medians, then run medians lowest to highest):
+
+| Step | Before (main) | After (this branch) |
+|---|---|---|
+| Call connected | 24.3 ms (23.3–24.6) | 23.5 ms (22.6–29.0) |
+| Listener: track subscribed | 43.7 (41.9–44.6) | 42.0 (40.8–51.1) |
+| Listener: first frame | 49.6 (45.0–53.5) | 46.3 (44.1–52.1) |
+| Listener: first loud sample | 70.8 (69.8–71.1) | 70.5 (63.5–78.6) |
+
+Nothing that tier 0 or tier 1 changes is in these joins. The rows match within the run-to-run
+spread, as they should: the change doesn't slow the path it doesn't touch. After's run 2
+was slower on every step (connected 29.0, heard 78.6). Load was higher then (4.5).
+
+**Strong, cold and prepared** (`join_timeline_strong`, new: 3 runs of 5 cold and 5
+prepared joins, alternately; cold takes main's path, as nothing is loaded ahead):
+
+| Step | Cold (as main) | Prepared |
+|---|---|---|
+| Call connected | 23.1 ms (23.1–24.2) | 25.3 ms (23.5–26.0) |
+| Listener: track subscribed | 43.6 (43.0–46.3) | 48.1 (44.9–50.6) |
+| Listener: first frame | 47.5 (45.5–52.5) | 53.8 (53.2–56.8) |
+| Listener: first loud sample | 81.3 (80.3–81.4) | 107.7 (107.6–111.6) |
+| Audio sent before DFN3 took over | **270 ms** (260–270; single joins 250–300) | **0 ms** (single joins 0–10) |
+| Getting ready, ahead of the join | — | 272.9 ms (270.0–273.2; single 252–322) |
+
+What it shows:
+- **Prepared, Strong runs from the first word.** Cold, a join's first quarter second
+  went out through RNNoise while DFN3 loaded. In this debug build that took 250–300 ms.
+  The code's estimate for a release build is about 60 ms. Not measured here.
+- **The first word is heard 26.4 ms later** (107.7 against 81.3), with no single
+  cause. Most of it fits Strong's own delay running from the start (40 ms against
+  RNNoise's 10: what every later word of a cold join costs too, once DFN3 takes over).
+  The rest isn't explained. The connect reads 2.2 ms later and the subscription 4.5 ms
+  later, and from subscription to first sound the gap is 21.9 ms (59.6 against 37.7),
+  less than the 30 ms that delay alone predicts. Unmeasured. One possibility is DFN3's
+  raised-priority thread competing for the CPU in a debug build from the first frame,
+  which cold joins don't run then. Tier 0 doesn't make a Strong join heard sooner. It
+  makes it sound as Strong does from the start.
+- **Starting libwebrtc with nothing holding it took 92.8, 93.4 and 99.6 ms** the first
+  time in each process, then under 1 ms (0.6–0.9) for the next two. The costly part is
+  once per process. Tier 0 moves it off the first join of a run, and so does anything
+  else that starts libwebrtc first (Settings › Voice listing devices). The device
+  module's own start (124 ms the first time, on the reference Mac, `devices.rs`) needs
+  real devices, so the rig can't time it. Nor can it time the media server's name
+  lookup.
+
+**By hand, for what the rig can't see.** Start the app from a terminal with
+`RUST_LOG=warn,yapp_media_livekit=info,livekit=info,yapp_client_core=debug`. On the first
+join of a run, with and without resting the pointer on the room for a second first,
+compare `call connected` (`devices_ms`, `room_ms`) and "connection setup took". Keep an
+eye on the menu bar while hovering: no orange microphone dot and no permission prompt
+should appear. That's the one thing this slice checked only by reading the code (plan,
+"Decided while building 5").
+
 ## For the plan's latency budget
 
 These rows can replace estimates in the plan's "Latency budget" table. All were
@@ -231,7 +301,7 @@ Then, from the repository root:
 # Each preset's processing alone (no LiveKit needed; also part of every `cargo test`)
 cargo test -p yapp-media-livekit --lib delay_tests -- --nocapture
 
-# The rig and the join timeline (about 30 s)
+# The rig and the join timelines (about 45 s)
 YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey \
   YAPP_TEST_LIVEKIT_SECRET=secret YAPP_RIG_MACHINE=mac-m5pro \
   cargo test -p yapp-media-livekit --test mouth_to_ear -- --ignored --nocapture \
@@ -261,7 +331,8 @@ The JSON has one object per test. For the preset run:
 - DFN3's frames and stand-ins;
 - the engine's connect time.
 
-The join timeline has each step's readings, in ms. Later slices compare against these:
+The join timeline has each step's readings, in ms; `join_timeline_strong` has each
+step's cold and prepared readings, and libwebrtc's start. Later slices compare against these:
 slice 4 (jitter buffer and Strong's hand-over), slice 5 (join), and slice 7 (the direct
 path, a second `path` in the same report).
 

@@ -12,16 +12,21 @@
 //! Screen sharing (M2b) rides on the call ([`share`]): you share a window or a screen
 //! into it, and watch others' shares on demand. What the server shows others of your
 //! share is kept in step with it ([`announce`]).
+//!
+//! Joining is made quicker by getting ready ahead ([`prewarm`]): when a join looks
+//! likely ([`ClientHandle::prepare_voice`]), and while a join's request is on its way.
 
 mod announce;
 mod devices;
 mod driver;
 mod noise;
+pub(crate) mod prewarm;
 mod report;
 mod share;
 mod speaking;
 mod stats;
 
+use std::any::Any;
 use std::collections::HashSet;
 use std::fmt;
 use std::pin::Pin;
@@ -77,6 +82,18 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    /// Get ready for a call that may come soon, with `noise_suppression`, so that
+    /// connecting it takes less time: start what joining needs on this device, and keep
+    /// it until the returned [`Warm`] is dropped. Must never open a microphone, start
+    /// capture, ask for a permission, or reach any server: it runs when the pointer
+    /// merely rests on a voice room. May be called again while an earlier [`Warm`] is
+    /// held, and while a call connects or is up. Engines with nothing to warm leave it
+    /// (the default).
+    fn prepare(&self, noise_suppression: NoiseSuppression) -> BoxFuture<'_, Warm> {
+        let _ = noise_suppression;
+        Box::pin(async { Warm::nothing() })
+    }
+
     /// Join the room `pass` lets you into, publish the microphone, and play what others
     /// send. `controls` and `devices` hold from the first moment: a muted join never
     /// sends a sound, and a picked microphone is the first one opened. A device that
@@ -93,6 +110,32 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>>;
+}
+
+/// What an engine got ready ahead of a call ([`CallEngine::prepare`]). Holding it keeps
+/// that ready; dropping it lets it go.
+pub struct Warm(Option<Box<dyn Any + Send>>);
+
+impl Warm {
+    /// Keeps `held` until dropped.
+    pub fn new(held: impl Send + 'static) -> Self {
+        Warm(Some(Box::new(held)))
+    }
+
+    /// Nothing was got ready.
+    pub fn nothing() -> Self {
+        Warm(None)
+    }
+}
+
+impl fmt::Debug for Warm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Warm"
+        } else {
+            "Warm(nothing)"
+        })
+    }
 }
 
 /// A call that came up, and whether each of the devices asked for is the one it uses.
@@ -325,6 +368,8 @@ pub(crate) struct Calls {
     share_commands: OnceLock<mpsc::UnboundedSender<ShareCommand>>,
     /// The newest frame of each share watched.
     pub(crate) frames: Arc<share::FrameSlots>,
+    /// What was got ready for a join ([`prewarm`]).
+    pub(crate) prewarm: Arc<prewarm::Prewarm>,
 }
 
 /// What the app asks of the driver about sharing.
@@ -518,6 +563,21 @@ impl ClientHandle {
     /// [`crate::ClientEvent::SpeakingChanged`].
     pub fn speakers(&self) -> Vec<Speaker> {
         self.shared.calls.lock().speakers.clone()
+    }
+
+    /// Get ready to join voice soon, so that joining takes less time. Call it when a join
+    /// looks likely: the pointer resting on a voice room or its Join button, or a call
+    /// ringing. On this device it starts what a call needs (the call engine's audio
+    /// system, the noise suppression model) and looks up the media server's address; it
+    /// never opens the microphone, never asks for a permission, and sends nothing to any
+    /// server. What it got ready is let go 15 s after the last call, or once a call has
+    /// connected with it. Cheap to call often; does nothing while you're in voice on this
+    /// device, or without a call engine. Returns once ready.
+    pub async fn prepare_voice(&self) {
+        if self.shared.voice.here().is_some() {
+            return;
+        }
+        prewarm::prepare(&self.shared).await;
     }
 
     /// Try connecting the call again now: after the microphone couldn't be opened

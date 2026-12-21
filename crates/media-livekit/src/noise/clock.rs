@@ -7,6 +7,11 @@ use std::time::Instant;
 
 pub(crate) trait Clock {
     fn now(&self) -> Instant;
+
+    /// The system's: any two of those go alike.
+    fn is_system(&self) -> bool {
+        false
+    }
 }
 
 /// A clock the processor, its control and DFN3's thread share.
@@ -18,11 +23,19 @@ impl Clock for SystemClock {
     fn now(&self) -> Instant {
         Instant::now()
     }
+
+    fn is_system(&self) -> bool {
+        true
+    }
 }
 
 impl<C: Clock + ?Sized> Clock for Arc<C> {
     fn now(&self) -> Instant {
         (**self).now()
+    }
+
+    fn is_system(&self) -> bool {
+        (**self).is_system()
     }
 }
 

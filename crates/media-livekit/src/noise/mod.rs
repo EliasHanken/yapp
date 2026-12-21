@@ -62,6 +62,7 @@ mod frames;
 mod gain;
 pub(crate) mod monitor;
 mod offload;
+pub(crate) mod preload;
 mod processor;
 mod resample;
 mod rnnoise;
