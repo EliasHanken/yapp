@@ -191,7 +191,7 @@ async fn clients_that_did_not_ask_get_no_presence_frames(pool: PgPool) {
 /// the old one back (it would show an invisible person as online).
 #[test]
 fn an_older_status_never_replaces_a_newer_one() {
-    use yapp_server::hub::{Hub, KillSwitch, Registration};
+    use yapp_server::hub::{Hub, KillSwitch, Registration, Watchers};
     let hub = Hub::new(4);
     let (alice, bob) = (UserId::new(), UserId::new());
     let register = |user, presence: Presence, presence_rev| {
@@ -228,23 +228,25 @@ fn an_older_status_never_replaces_a_newer_one() {
     let _bob = register(bob, Presence::Online, 0);
     let _laptop = register(alice, Presence::Invisible, 2);
     let _phone = register(alice, Presence::Online, 1);
-    hub.announce_presence(alice, &[bob]);
+    hub.announce_presence(alice, &Watchers::now(vec![bob]));
     assert!(
-        hub.statuses(bob, &[alice], false).is_empty(),
+        hub.statuses(bob, &Watchers::now(vec![alice]), false)
+            .is_empty(),
         "still invisible"
     );
 
     hub.set_presence(alice, Presence::Online.into(), 1);
-    hub.announce_presence(alice, &[bob]);
+    hub.announce_presence(alice, &Watchers::now(vec![bob]));
     assert!(
-        hub.statuses(bob, &[alice], false).is_empty(),
+        hub.statuses(bob, &Watchers::now(vec![alice]), false)
+            .is_empty(),
         "an older choice is ignored"
     );
 
     hub.set_presence(alice, Presence::Idle.into(), 3);
-    hub.announce_presence(alice, &[bob]);
+    hub.announce_presence(alice, &Watchers::now(vec![bob]));
     assert_eq!(
-        hub.statuses(bob, &[alice], false),
+        hub.statuses(bob, &Watchers::now(vec![alice]), false),
         vec![PresenceEntry {
             user_id: alice,
             status: Status::Idle,

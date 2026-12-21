@@ -325,18 +325,20 @@ macro_rules! visible {
             " OR EXISTS (SELECT 1 FROM channel_members va JOIN channel_members vb ON vb.channel_id = va.channel_id \
                WHERE va.user_id = ", $v, " AND vb.user_id = ", $u, " AND vb.request IS NULL)",
             " OR EXISTS (SELECT 1 FROM friend_requests vr WHERE vr.from_id = ", $u, " AND vr.to_id = ", $v,
-            " AND vr.state = 'pending' AND ", crate::friends::live_request!("vr"), "))"
+            " AND vr.state = 'pending' AND ", crate::friends::live_request!("vr"), ")",
+            " OR ", crate::friends::friends!($v, $u), ")"
         )
     };
 }
 pub(crate) use visible;
 
-/// May `viewer` know `user` exists? Themselves, or someone they share a workspace or a
-/// conversation with, or who has a friend request waiting on them. A conversation counts
-/// once `user` is in it, not while it waits on them as a request: someone deciding sees
-/// who asks, but strangers in a group don't see them until they accept. A friend request
-/// works the same way: its recipient sees who asks (to decide, block or report them), its
-/// sender doesn't see the recipient.
+/// May `viewer` know `user` exists? Themselves, someone they share a workspace or a
+/// conversation with, their friend (with no block between them), or someone who has a
+/// friend request waiting on them. A conversation counts once `user` is in it, not while
+/// it waits on them as a request: someone deciding sees who asks, but strangers in a
+/// group don't see them until they accept. A friend request works the same way: its
+/// recipient sees who asks (to decide, block or report them), its sender doesn't see the
+/// recipient.
 pub(crate) async fn can_see(
     conn: &mut PgConnection,
     viewer: UserId,
@@ -357,8 +359,6 @@ async fn announce(
 ) -> Result<(), AppError> {
     let sharers = crate::presence::sharers(conn, user.id).await?;
     let frame = ServerFrame::UserUpdated { user: user.clone() };
-    for sharer in sharers.into_iter().chain([user.id]) {
-        state.hub.send_to_user(sharer, &frame);
-    }
+    state.hub.send_to_sharers(user.id, &sharers, &frame);
     Ok(())
 }

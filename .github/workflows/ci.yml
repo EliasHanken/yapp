@@ -35,6 +35,12 @@ env:
   # Same throwaway dev credentials as deployment/compose.dev.yaml; the database exists
   # only inside the job.
   DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
+  # Three tests at a time, not one per core (four). Every database test's pool draws on
+  # one shared limit of 20 connections in sqlx's test harness, and a server under test
+  # holds its 5: at four at once there are none left for setting up and cleaning up,
+  # and each then waits 30 seconds for its timeout. One file's tests took 5 seconds at
+  # three at a time and 33 at four (2026-12-21).
+  RUST_TEST_THREADS: 3
   # LiveKit's prebuilt libwebrtc is fetched and checked by scripts/libwebrtc.sh; this
   # names it for the cache key. Keep it equal to TAG in that script.
   LIBWEBRTC_TAG: webrtc-a6e4448
@@ -74,8 +80,9 @@ jobs:
     # Drafts are checked locally (`scripts/check.sh`); marking one ready runs this.
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    # A full run took 57 min on 2026-12-19; the limit only stops a hung job.
-    timeout-minutes: 80
+    # A full run took 57 min on 2026-12-19 and 71 to 100 on 2026-12-21, slowest when many
+    # runs go at once (three were cut off at 80); the limit only stops a hung job.
+    timeout-minutes: 140
     services:
       postgres:
         image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
@@ -188,8 +195,9 @@ jobs:
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
     # Tests took 67 min and saving the cache 2 more on 2026-12-19 (#284 was cancelled
-    # at 77); the limit only stops a hung job.
-    timeout-minutes: 100
+    # at 77), and 85 to over 95 on 2026-12-21 (four runs were cut off at 100); the limit
+    # only stops a hung job.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

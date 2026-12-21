@@ -8,10 +8,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use time::OffsetDateTime;
-use yapp_domain::{Status, UserId};
-use yapp_protocol::gateway::{PresenceEntry, ServerFrame};
+use yapp_domain::UserId;
 
-use super::{Hub, PublishStats, REVOCATION_MEMORY, deliver, encode, merge};
+use super::{Hub, PublishStats, REVOCATION_MEMORY, merge};
 
 /// The blocks one person is party to, either way: as read when their first device
 /// connects ([`super::Registration`]).
@@ -130,40 +129,10 @@ impl Hub {
             if !share || was == hidden {
                 return PublishStats::default();
             }
-            let mut all = (PublishStats::default(), Vec::new());
-            for (user, to) in [(blocker, blocked), (blocked, blocker)] {
-                let Some(shown) = inner.shown.get(&user) else {
-                    continue;
-                };
-                let entry = |with_text| {
-                    if hidden {
-                        PresenceEntry {
-                            user_id: user,
-                            status: Status::Offline,
-                            status_text: None,
-                        }
-                    } else {
-                        shown.entry(user, with_text, at)
-                    }
-                };
-                let full = ServerFrame::PresenceUpdated(entry(true));
-                let bare = ServerFrame::PresenceUpdated(entry(false));
-                let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
-                    continue;
-                };
-                let conns = || {
-                    inner
-                        .by_user
-                        .get(&to)
-                        .into_iter()
-                        .flatten()
-                        .filter(|(_, c)| c.presence)
-                };
-                let with = deliver(conns().filter(|(_, c)| c.profile_extras), &full);
-                let without = deliver(conns().filter(|(_, c)| !c.profile_extras), &bare);
-                all = merge(all, merge(with, without));
-            }
-            all
+            merge(
+                inner.show_to(blocker, blocked, hidden, at),
+                inner.show_to(blocked, blocker, hidden, at),
+            )
         };
         self.finish(stats, dead)
     }

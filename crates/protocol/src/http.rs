@@ -1210,6 +1210,9 @@ pub enum ErrorCode {
     /// You, or they, have as many friends as anyone may (`friends.v1`); the message says
     /// which. `409`.
     FriendsFull,
+    /// You blocked the person you asked to be friends with (`friends.v1`): unblock them
+    /// first. Only your own block: one against you is never told. `403`.
+    YouBlockedThem,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

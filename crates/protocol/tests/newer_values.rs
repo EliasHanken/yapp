@@ -294,7 +294,7 @@ fn a_profile_colour_from_a_newer_server_is_unknown_and_a_request_refuses_it() {
 #[test]
 fn a_dm_choice_from_a_newer_server_is_unknown() {
     use yapp_protocol::dm_requests::DmSettingsDto;
-    let settings: DmSettingsDto = decode(golden_with("dm_settings", "/from", "friends".into()));
+    let settings: DmSettingsDto = decode(golden_with("dm_settings", "/from", "mutuals".into()));
     assert_eq!(settings.from, yapp_domain::DmFrom::Unknown);
 }
 

@@ -2,11 +2,14 @@
 //! conversation from someone you don't talk to yet waits here while you ask first. The
 //! sidebar shows **Requests** under Direct messages while any wait; it opens the
 //! requests page ([`page`]) in the main area, where each one can be read before you
-//! accept, ignore or block. Nothing here shows on a server without them.
+//! accept, ignore or block. Friend requests waiting on you (Friends slice 4) share the
+//! row, its count and the page, in their own section ([`friend_rows`]): one place for
+//! people who want in. Nothing here shows on a server with neither.
 //!
 //! The channel you were in stays chosen underneath while the page is open (its draft
 //! and place are kept), but isn't read, marked read or counted as on screen.
 
+mod friend_rows;
 mod page;
 
 pub(crate) use page::{RequestsEvent, RequestsPage};
@@ -105,17 +108,37 @@ pub(crate) fn block_target(request: &DmRequestDto, me: UserId) -> Option<&UserDt
         .or_else(|| others(request, me).into_iter().next())
 }
 
-/// What a screen reader says for the sidebar's Requests row.
-pub(crate) fn requests_label(waiting: usize) -> String {
-    match waiting {
-        1 => "Message requests, 1 waiting".to_owned(),
-        n => format!("Message requests, {n} waiting"),
+/// "1 friend request", "2 message requests".
+fn counted(n: usize, what: &str) -> String {
+    match n {
+        1 => format!("1 {what}"),
+        n => format!("{n} {what}s"),
     }
 }
 
-/// The sidebar's Requests row with how many wait, or nothing while none do. `open`:
-/// the requests page is showing.
-pub(crate) fn requests_row(waiting: usize, open: bool, t: &Theme) -> Option<Stateful<Div>> {
+/// What a screen reader says for the sidebar's Requests row, with `friends` friend
+/// requests and `messages` message requests waiting.
+pub(crate) fn requests_label(friends: usize, messages: usize) -> String {
+    match (friends, messages) {
+        (0, n) => format!("Message requests, {n} waiting"),
+        (n, 0) => format!("Friend requests, {n} waiting"),
+        (f, m) => format!(
+            "Requests, {} and {} waiting",
+            counted(f, "friend request"),
+            counted(m, "message request")
+        ),
+    }
+}
+
+/// The sidebar's Requests row with how many wait (friend and message requests), or
+/// nothing while none do. `open`: the requests page is showing.
+pub(crate) fn requests_row(
+    friends: usize,
+    messages: usize,
+    open: bool,
+    t: &Theme,
+) -> Option<Stateful<Div>> {
+    let waiting = friends + messages;
     if waiting == 0 {
         return None;
     }
@@ -133,7 +156,7 @@ pub(crate) fn requests_row(waiting: usize, open: bool, t: &Theme) -> Option<Stat
             .end(pill::count(count, pill::Count::Unread, t))
             .build(t)
             .role(Role::Button)
-            .aria_label(SharedString::from(requests_label(waiting)))
+            .aria_label(SharedString::from(requests_label(friends, messages)))
             .debug_selector(|| "open-requests".to_owned()),
     )
 }
@@ -150,9 +173,18 @@ impl Shell {
         self.requests.is_some()
     }
 
-    /// How many requests wait, for the sidebar (none on a server without them).
+    /// How many message requests wait, for the sidebar (none on a server without them).
     pub(crate) fn requests_waiting(&self) -> usize {
         self.requests_waiting
+    }
+
+    /// How many friend requests wait on you, for the sidebar (none where friends
+    /// aren't shown).
+    pub(crate) fn friend_requests_waiting(&self) -> usize {
+        match self.friends_shown {
+            true => self.friend_lists.incoming.len(),
+            false => 0,
+        }
     }
 
     /// The requests changed (or may have): count them again, and tell the open page.
@@ -177,10 +209,16 @@ impl Shell {
         let sub = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
             RequestsEvent::Accepted(channel) => this.request_accepted(*channel, cx),
             RequestsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
+            RequestsEvent::Report(subject) => this.open_report(subject.clone(), window, cx),
         });
-        // Menus belong to the channel being covered; its thread waits hidden.
+        // Menus belong to the channel being covered; its thread waits hidden. The
+        // Friends page gives way.
         self.person_menu.dismiss();
         self.row_menu = None;
+        self.friends = None;
+        // The keys go to the page, as the Friends page takes them: Tab walks its answers.
+        let focus = page.read(cx).focus.clone();
+        window.focus(&focus, cx);
         self.requests = Some(OpenRequests { page, _sub: sub });
         cx.notify();
     }
@@ -276,23 +314,25 @@ mod tests {
         assert_eq!(block_target(&group, me.id).map(|u| u.id), Some(mira.id));
     }
 
-    struct Sidebar(usize);
+    /// Friend requests and message requests waiting.
+    struct Sidebar(usize, usize);
 
     impl Render for Sidebar {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let t = Theme::load(false);
-            gpui::div().children(requests_row(self.0, false, &t).map(|r| r.on_click(|_, _, _| {})))
+            gpui::div()
+                .children(requests_row(self.0, self.1, false, &t).map(|r| r.on_click(|_, _, _| {})))
         }
     }
 
-    fn sidebar(cx: &mut TestAppContext, waiting: usize) -> &mut VisualTestContext {
-        let (_, cx) = cx.add_window_view(move |_, _| Sidebar(waiting));
+    fn sidebar(cx: &mut TestAppContext, friends: usize, messages: usize) -> &mut VisualTestContext {
+        let (_, cx) = cx.add_window_view(move |_, _| Sidebar(friends, messages));
         cx
     }
 
     #[gpui::test]
     fn the_requests_row_shows_how_many_wait(cx: &mut TestAppContext) {
-        let cx = sidebar(cx, 2);
+        let cx = sidebar(cx, 0, 2);
         let tree = a11y_tree::tree(cx);
         let row = tree.labelled("Message requests, 2 waiting");
         assert_eq!(row.role, "Button");
@@ -300,14 +340,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn friend_requests_count_on_the_same_row(cx: &mut TestAppContext) {
+        let cx = sidebar(cx, 1, 2);
+        let tree = a11y_tree::tree(cx);
+        tree.labelled("Requests, 1 friend request and 2 message requests waiting");
+        assert_eq!(requests_label(2, 0), "Friend requests, 2 waiting");
+        assert_eq!(
+            requests_label(3, 1),
+            "Requests, 3 friend requests and 1 message request waiting"
+        );
+    }
+
+    #[gpui::test]
     fn the_requests_row_hides_while_none_wait(cx: &mut TestAppContext) {
-        let cx = sidebar(cx, 0);
+        let cx = sidebar(cx, 0, 0);
         let tree = a11y_tree::tree(cx);
         assert!(
-            !tree.nodes.iter().any(|n| n
-                .label
-                .as_deref()
-                .is_some_and(|l| l.starts_with("Message requests"))),
+            !tree
+                .nodes
+                .iter()
+                .any(|n| n.label.as_deref().is_some_and(|l| l.contains("requests"))),
             "no row"
         );
     }

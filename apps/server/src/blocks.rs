@@ -22,14 +22,19 @@ use crate::profiles::{self, user_dto};
 /// Block (`on`) or unblock `target`. Both are idempotent. A block hides each one's
 /// presence from the other, at once; lifting the last one between them shows it again
 /// ([`crate::hub::Hub::block_changed`], which decides under the hub's lock).
+///
+/// A block also ends a friendship between the two, with their friend requests
+/// ([`crate::friends::blocked`]), in the same transaction: no friendship outlives a
+/// block. Lifting a block does the same, so a friendship left under it anyway (by
+/// hand, or from before) can't come back with it.
 pub async fn set(state: &AppState, me: UserId, target: UserId, on: bool) -> Result<(), AppError> {
     if target == me {
         return Err(AppError::InvalidRequest("you can't block yourself".into()));
     }
-    let mut conn = state.pool.acquire().await?;
+    let mut tx = state.pool.begin().await?;
     let sql = if on {
         // Only people you could know exist: blocking mustn't tell you whether an id is taken.
-        if !profiles::can_see(&mut conn, me, target).await? {
+        if !profiles::can_see(&mut tx, me, target).await? {
             return Err(AppError::NotFound);
         }
         "INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING"
@@ -39,15 +44,30 @@ pub async fn set(state: &AppState, me: UserId, target: UserId, on: bool) -> Resu
     let changed = sqlx::query(sql)
         .bind(me.as_uuid())
         .bind(target.as_uuid())
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await?
         .rows_affected()
         > 0;
+    // Whether they saw each other with the friendship still counted: a block between
+    // friends who share nothing else hides them, and the hub says so.
+    let share = if changed {
+        Some(presence::shares(&mut tx, me, target).await?)
+    } else {
+        None
+    };
+    // Only a block, or a block really lifted: unblocking someone you never blocked
+    // mustn't touch your requests to each other.
+    let friends = if on || changed {
+        crate::friends::blocked(&mut tx, me, target).await?
+    } else {
+        crate::friends::Changed::default()
+    };
+    tx.commit().await?;
     // Only a real change reaches the hub: an id you never blocked stays untouched.
-    if changed {
-        let share = presence::shares(&mut conn, me, target).await?;
+    if let Some(share) = share {
         state.hub.block_changed(me, target, on, share);
     }
+    friends.announce(state);
     Ok(())
 }
 

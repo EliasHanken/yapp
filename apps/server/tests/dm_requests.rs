@@ -642,7 +642,7 @@ async fn your_choice_is_yours_and_must_be_one_the_server_knows(pool: PgPool) {
         "bob's is his own"
     );
     for bad in [
-        json!({ "from": "friends" }),
+        json!({ "from": "mutuals" }),
         json!({}),
         json!({ "from": 3 }),
     ] {

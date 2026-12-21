@@ -11,6 +11,10 @@
 //!
 //! "Already talking": there's a conversation with both people in it where the person
 //! asking first is accepted. Sharing a workspace doesn't count; that's the point.
+//!
+//! Friends always come in, under every choice: accepting a friend request was the yes a
+//! message request asks for. "Only friends and people I already talk to" refuses
+//! everyone else ([`AppError::DmFriendsOnly`]).
 
 pub mod http;
 
@@ -60,32 +64,36 @@ fn stored(from: &str) -> Result<DmFrom, AppError> {
 }
 
 /// For `me` starting a new conversation with `others`: those of them it waits on (they
-/// ask first and don't already talk with `me`), or refused, naming the first who takes
-/// messages only from people they already talk to.
+/// ask first, and neither already talk with `me` nor are `me`'s friend), or refused,
+/// naming the first who takes messages only from people they already talk to (and
+/// friends).
 pub(crate) async fn waits_on(
     tx: &mut PgConnection,
     me: UserId,
     others: &[Uuid],
 ) -> Result<Vec<Uuid>, AppError> {
-    let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(concat!(
         "SELECT u.id, u.dm_from, u.display_name, EXISTS ( \
              SELECT 1 FROM channel_members mine \
              JOIN channels c ON c.id = mine.channel_id AND c.kind = 'direct' \
              JOIN channel_members theirs ON theirs.channel_id = mine.channel_id \
                  AND theirs.user_id = u.id AND theirs.request IS NULL \
-             WHERE mine.user_id = $1) \
-         FROM users u WHERE u.id = ANY($2) ORDER BY lower(u.username)",
-    )
+             WHERE mine.user_id = $1) OR ",
+        crate::friends::friends!("$1", "u.id"),
+        " FROM users u WHERE u.id = ANY($2) ORDER BY lower(u.username)"
+    ))
     .bind(me.as_uuid())
     .bind(others)
     .fetch_all(&mut *tx)
     .await?;
     let mut waiting = Vec::new();
-    for (id, from, name, talking) in rows {
+    for (id, from, name, welcome) in rows {
         match stored(&from)? {
-            _ if talking => {}
+            // They already talk, or are friends.
+            _ if welcome => {}
             DmFrom::Workspaces => {}
             DmFrom::Existing => return Err(AppError::DmClosed(name)),
+            DmFrom::Friends => return Err(AppError::DmFriendsOnly(name)),
             // Not stored (see `stored`); asking first is the careful reading.
             DmFrom::Requests | DmFrom::Unknown => waiting.push(id),
         }

@@ -583,6 +583,11 @@ async fn blocking_ends_a_friendship_and_hides_requests(pool: PgPool) {
     assert_eq!(changes(&mut alices).await, 0, "she isn't told");
     let r = c.ask(&alice, "bob").await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        error_code(r).await,
+        "you_blocked_them",
+        "a code of its own: only this 403 says it's your block"
+    );
     // Unblocking restores nothing.
     c.block(&alice, c.s.bob, false).await;
     assert!(c.friend_ids(&alice).await.is_empty());

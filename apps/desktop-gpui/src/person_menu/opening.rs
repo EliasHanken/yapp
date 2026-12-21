@@ -1,9 +1,10 @@
 //! The shell's side of the person menu (#144): a right-click on a message's author (name
-//! or picture, in the channel or a thread), a one-to-one conversation in the sidebar, or
-//! a face in a call opens it at the pointer; the Menu key or ⇧F10 on the conversation's
+//! or picture, in the channel or a thread), a one-to-one conversation in the sidebar, a
+//! face in a call, or a friend on the Friends page opens it at the pointer; the Menu key or ⇧F10 on the conversation's
 //! sidebar row opens it under the row. It's the shared `ui::menu::ContextMenu`, as the
 //! members panel's and a channel's are. It runs the everyday actions; Block asks first,
-//! as the conversation's Block button does.
+//! as the conversation's Block button does, and so does Remove friend
+//! (`crate::friends::FriendAction`).
 
 use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window};
 use yapp_domain::ChannelId;
@@ -55,6 +56,24 @@ impl Shell {
         cx.notify();
     }
 
+    /// A right-click on `user` somewhere that isn't a sidebar row (a friend on the
+    /// Friends page): their menu at `at`, over the window.
+    pub(crate) fn open_person_menu_at(
+        &mut self,
+        user: UserDto,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = PersonMenuTarget {
+            user,
+            row: None,
+            from_card: false,
+        };
+        self.person_menu.open_at(target, at, window, cx);
+        cx.notify();
+    }
+
     /// `user`'s profile card's More button: their menu at `at`, over the window.
     pub(crate) fn open_card_more(
         &mut self,
@@ -90,9 +109,10 @@ impl Shell {
     }
 
     /// Whether Mention has somewhere to put the name: a channel or conversation is open
-    /// and its composer is shown.
+    /// and its composer is shown (not covered by the Friends or Requests page).
     fn can_mention(&self) -> bool {
         !self.fixture
+            && !self.page_open()
             && self.channel.is_some()
             && self
                 .one_to_one()
@@ -123,6 +143,7 @@ impl Shell {
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
             }
+            PersonAction::Friend(friend) => self.friend_action(friend, user, window, cx),
             PersonAction::Block => self.ask_to_block(&user, window, cx),
             PersonAction::Unblock => self.toggle_block(user.id, cx),
             // Only the members panel offers these: it knows each person's role and
@@ -164,9 +185,10 @@ impl Shell {
         let user = &target.user;
         let blocked = self.client.is_blocked(user.id);
         let (me, can_mention) = (self.client.user_id(), self.can_mention());
+        let friend = self.friend_state_for(user);
         let actions = match target.from_card {
-            true => card_more_actions(me, user, blocked, can_mention),
-            false => everyday_actions(me, user, blocked, can_mention),
+            true => card_more_actions(me, user, blocked, can_mention, friend),
+            false => everyday_actions(me, user, blocked, can_mention, friend),
         };
         self.person_menu.render(
             person_menu(user, &actions),

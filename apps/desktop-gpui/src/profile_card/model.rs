@@ -4,11 +4,13 @@
 
 use gpui::{Anchor, Pixels, Point, point, px};
 use time::OffsetDateTime;
+use yapp_client_core::friends::FriendState;
 use yapp_domain::{ProfileColour, UserId};
 use yapp_protocol::http::ProfileDto;
 use yapp_protocol::profile::StatusTextDto;
 
 use super::Fetched;
+use crate::friends::FriendAction;
 
 /// What a card's buttons do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,25 +27,41 @@ pub enum CardAction {
     More,
     /// Show or hide the names of the workspaces you share (the card stays open).
     ShowInCommon,
+    /// The one friend action the card shows for where you stand
+    /// ([`FriendAction::on_card`]); the card stays open and follows the change.
+    Friend(FriendAction),
 }
 
 impl CardAction {
     /// Whether the card closes first: it does when the action takes you somewhere else,
     /// not for More (its menu opens over the card) or the shared workspaces.
     pub fn closes_card(self) -> bool {
-        !matches!(self, CardAction::More | CardAction::ShowInCommon)
+        !matches!(
+            self,
+            CardAction::More | CardAction::ShowInCommon | CardAction::Friend(_)
+        )
     }
 }
 
 /// The buttons on `person`'s card, seen by `viewer`. Calls are offered only when
 /// `can_call` (connected, not the offline fixture); Join voice only when they're in a
-/// voice room you can open and aren't in (`joinable`).
-pub fn actions(viewer: UserId, person: UserId, can_call: bool, joinable: bool) -> Vec<CardAction> {
+/// voice room you can open and aren't in (`joinable`); Add friend beside them when
+/// you aren't friends and neither has asked (`friend`, `None` where friends aren't
+/// offered). The card's friend line has the other states' action.
+pub fn actions(
+    viewer: UserId,
+    person: UserId,
+    can_call: bool,
+    joinable: bool,
+    friend: Option<FriendState>,
+) -> Vec<CardAction> {
     if viewer == person {
         return vec![CardAction::EditProfile];
     }
     let mut actions = vec![CardAction::Message];
     actions.extend(joinable.then_some(CardAction::JoinVoice));
+    let add = friend == Some(FriendState::None);
+    actions.extend(add.then_some(CardAction::Friend(FriendAction::Add)));
     actions.extend(can_call.then_some(CardAction::Call));
     actions.push(CardAction::More);
     actions
@@ -266,18 +284,18 @@ mod tests {
     #[test]
     fn your_own_card_offers_edit_profile_only() {
         let me = UserId::new();
-        assert_eq!(actions(me, me, true, true), [CardAction::EditProfile]);
+        assert_eq!(actions(me, me, true, true, None), [CardAction::EditProfile]);
     }
 
     #[test]
     fn someone_elses_card_offers_message_call_when_calls_work_and_more() {
         let (me, them) = (UserId::new(), UserId::new());
         assert_eq!(
-            actions(me, them, true, false),
+            actions(me, them, true, false, None),
             [CardAction::Message, CardAction::Call, CardAction::More]
         );
         assert_eq!(
-            actions(me, them, false, false),
+            actions(me, them, false, false, None),
             [CardAction::Message, CardAction::More]
         );
     }
@@ -286,7 +304,7 @@ mod tests {
     fn join_voice_comes_with_message_while_they_are_in_a_room_you_can_open() {
         let (me, them) = (UserId::new(), UserId::new());
         assert_eq!(
-            actions(me, them, true, true),
+            actions(me, them, true, true, None),
             [
                 CardAction::Message,
                 CardAction::JoinVoice,
@@ -294,6 +312,25 @@ mod tests {
                 CardAction::More
             ]
         );
+    }
+
+    #[test]
+    fn add_friend_sits_beside_message_only_while_neither_has_asked() {
+        let (me, them) = (UserId::new(), UserId::new());
+        let add = CardAction::Friend(FriendAction::Add);
+        assert_eq!(
+            actions(me, them, true, false, Some(FriendState::None)),
+            [CardAction::Message, add, CardAction::Call, CardAction::More]
+        );
+        let asked = FriendState::Asked(yapp_domain::FriendRequestId::new());
+        for state in [FriendState::Friends, FriendState::AsksYou, asked] {
+            assert!(
+                !actions(me, them, true, false, Some(state)).contains(&add),
+                "{state:?}: the friend line has its action"
+            );
+        }
+        assert!(!actions(me, me, true, false, Some(FriendState::None)).contains(&add));
+        assert!(!add.closes_card(), "the card stays and follows the change");
     }
 
     #[test]

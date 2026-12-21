@@ -1,7 +1,8 @@
 //! The secrets an install or a new token makes: the bot's token, and when the app was
-//! just registered, its webhook secret (alone, if installing it then failed). The server shows them once; the page keeps them
-//! only so the admin can copy them, never draws them, and drops them on Done or when
-//! Settings closes.
+//! just registered, its webhook secret (alone, if installing it then failed, or when its
+//! developer made a new one on the Developer page). The server shows them once; the page
+//! keeps them only so they can be copied, never draws them, and drops them on Done or
+//! when Settings closes.
 
 use std::fmt;
 

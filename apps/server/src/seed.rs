@@ -129,8 +129,9 @@ pub async fn seed_demo(pool: &PgPool) -> anyhow::Result<SeedOutcome> {
 
 /// Load profile: `users` accounts `load00000…` in workspace "Load" with 100 private
 /// channels of `users/100` members each (user i in channel i % 100) and one public
-/// `hot` channel. Writes one session token per line (user order) to `tokens_out`
-/// with mode 0600. Accounts have unusable passwords. Dev only.
+/// `hot` channel; `load00000` is friends with everyone else (the `presence_friends`
+/// scenario). Writes one session token per line (user order) to `tokens_out` with mode
+/// 0600. Accounts have unusable passwords. Dev only.
 pub async fn seed_load(
     pool: &PgPool,
     users: usize,
@@ -146,9 +147,11 @@ pub async fn seed_load(
     }
     insert_channel(pool, ws, "hot", "public").await?;
     let mut tokens = String::new();
+    let mut ids = Vec::with_capacity(users);
     for i in 0..users {
         let name = format!("load{i:05}");
         let id = insert_user(pool, &name, &name, "!").await?;
+        ids.push(id.as_uuid());
         add_member(pool, ws, id, "member").await?;
         add_channel_member(pool, channels[i % 100], id).await?;
         let (token, _) = auth::create_session(pool, id, Some("seed"))
@@ -156,6 +159,16 @@ pub async fn seed_load(
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         tokens.push_str(&token);
         tokens.push('\n');
+    }
+    if let Some((first, rest)) = ids.split_first() {
+        sqlx::query(
+            "INSERT INTO friendships (user_lo, user_hi) \
+             SELECT least($1, f), greatest($1, f) FROM unnest($2::uuid[]) f",
+        )
+        .bind(first)
+        .bind(rest)
+        .execute(pool)
+        .await?;
     }
     write_private(tokens_out, tokens.as_bytes())?;
     Ok(SeedOutcome::Seeded)

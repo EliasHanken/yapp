@@ -74,6 +74,8 @@ pub enum MembersEvent {
     Report(crate::report_sheet::ReportSubject),
     /// Show the workspace's welcome page (beta slice 6).
     OpenWelcome,
+    /// Do this about a friendship with them (from a person's menu).
+    Friend(crate::friends::FriendAction, yapp_protocol::http::UserDto),
 }
 
 impl EventEmitter<MembersEvent> for MembersPanel {}

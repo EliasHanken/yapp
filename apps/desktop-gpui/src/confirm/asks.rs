@@ -82,6 +82,17 @@ pub fn block(name: &str) -> Ask {
     }
 }
 
+/// Ending your friendship with `name`. They aren't told beyond their list changing.
+pub fn remove_friend(name: &str) -> Ask {
+    Ask {
+        title: format!("Remove {name} as a friend?"),
+        detail: "You'll stop seeing each other's status unless you share a workspace or a \
+                 conversation. Your messages stay."
+            .into(),
+        action: "Remove",
+    }
+}
+
 /// Revoking an invite to `place` (a workspace's name, or none for a server invite).
 pub fn revoke_invite(place: Option<&str>, uses: u32, max_uses: u32) -> Ask {
     let title = match place {
@@ -117,6 +128,17 @@ pub fn new_bot_token(name: &str) -> Ask {
                  whoever runs it has the new one."
             .into(),
         action: "Make new token",
+    }
+}
+
+/// Giving the app `name` a new webhook secret (its developer, Settings › Developer).
+pub fn new_app_webhook_secret(name: &str) -> Ask {
+    Ask {
+        title: format!("Make a new webhook secret for {name}?"),
+        detail: "The old one keeps working for a day beside it, so the bot can switch \
+                 without missing events. End the overlap sooner once it has the new one."
+            .into(),
+        action: "Make new secret",
     }
 }
 

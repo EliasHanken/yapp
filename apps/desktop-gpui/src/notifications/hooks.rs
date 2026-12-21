@@ -201,12 +201,12 @@ impl Shell {
         cx.notify();
     }
 
-    fn notice_situation(&self) -> Situation {
+    pub(crate) fn notice_situation(&self) -> Situation {
         Situation {
             me: self.client.user_id(),
             focused: self.window_active,
-            // Under the requests page, the channel isn't on screen.
-            open: self.channel.filter(|_| !self.requests_open()),
+            // Under the requests or Friends page, the channel isn't on screen.
+            open: self.channel.filter(|_| !self.page_open()),
             dnd: self.client.my_status() == Status::DoNotDisturb,
             prefs: self.client.notification_prefs(),
         }

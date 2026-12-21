@@ -2958,8 +2958,10 @@ fn a_dm_settings_request_refuses_choices_and_fields_it_doesnt_know() {
     use yapp_protocol::dm_requests::UpdateDmSettingsRequest;
     let ok: UpdateDmSettingsRequest = serde_json::from_str(r#"{"from":"requests"}"#).unwrap();
     assert_eq!(ok.from, yapp_domain::DmFrom::Requests);
+    let friends: UpdateDmSettingsRequest = serde_json::from_str(r#"{"from":"friends"}"#).unwrap();
+    assert_eq!(friends.from, yapp_domain::DmFrom::Friends);
     for bad in [
-        r#"{"from":"friends"}"#,
+        r#"{"from":"mutuals"}"#,
         r#"{"from":"unknown"}"#,
         r#"{"from":"requests","also":true}"#,
         r#"{}"#,
@@ -3127,7 +3129,8 @@ fn write_scopes_dont_parse() {
 
 #[test]
 fn friends_types_are_frozen() {
-    use yapp_domain::{FriendRequestId, FriendRequestsFrom};
+    use yapp_domain::{DmFrom, FriendRequestId, FriendRequestsFrom};
+    use yapp_protocol::dm_requests::DmSettingsDto;
     use yapp_protocol::friends::{
         FriendDto, FriendRequestOutcome, FriendSettingsDto, FriendsResponse,
         IncomingFriendRequestDto, OutgoingFriendRequestDto, SendFriendRequest,
@@ -3204,6 +3207,12 @@ fn friends_types_are_frozen() {
     );
     check("frame_friends_changed", &ServerFrame::FriendsChanged);
     check(
+        "dm_settings_friends_only",
+        &DmSettingsDto {
+            from: DmFrom::Friends,
+        },
+    );
+    check(
         "rate_limit_kind_friend_requests",
         &RateLimitKind::FriendRequests,
     );
@@ -3238,6 +3247,11 @@ fn friends_types_are_frozen() {
             "error_friends_full",
             ErrorCode::FriendsFull,
             "they have as many friends as anyone may",
+        ),
+        (
+            "error_you_blocked_them",
+            ErrorCode::YouBlockedThem,
+            "you blocked them: unblock them to send a friend request",
         ),
     ] {
         check(

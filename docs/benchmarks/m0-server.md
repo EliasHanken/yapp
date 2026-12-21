@@ -115,6 +115,38 @@ none were rate-limited.
 | Small channels, hot channel, reconnect burst, slow consumer, process restart | All run | — |
 | Permission revoke under load | **Run 2026-12-14 (M1)**, `revoke` scenario, 30 s, same machine | 1000 connections at 200 msg/s; halfway through, 10 users leave their private channel (the server path an admin's removal takes too). Leaving → their socket closed (delivery stops): p50 70 ms, max 81 ms (n = 10; includes the leave request under load). Leaving → `channel_unavailable` after reconnecting: p50 343 ms, max 440 ms, most of it the load client's reconnect wait (random 0–250 ms). 10 of 10 told, 0 messages from the channel after that, 0 lost, 0 duplicates. Raw: `raw/mac-m5pro/2026-12-14-load-revoke.json` (with a `small` run from the same session for comparison). n = 10 is too few for a stable p95 |
 
+## Friends: presence with 1,000 friends (2026-12-21)
+
+The `presence_friends` scenario was added with Friends slice 1c (docs/plans/2026-12-20-friends.md, "Fan-out and performance"). It ran once, for 30 s, on the same machine, with a release build, using `scripts/bench-server.sh`'s steps minus `docker compose up`.
+
+**Setup.** The seed is unchanged otherwise, but `load00000` is now friends with the other 999 users. All of them also share the `Load` workspace. So user 0's watcher query covers 999 workspace members and 999 friends, deduplicated: the plan's worst case. User 0 changes status every second, alternating online and do-not-disturb, during `small`-rate traffic.
+
+**Result (200 connections).** All 1,000 users were seeded, so the watcher query runs at full size; only 200 of them connected.
+
+| Measure | Result |
+|---|---|
+| Changes | 31, each reaching all 199 other sockets: 6,169 deliveries, 0 missing |
+| Change ack (reads the watcher list, then fans out) | p50 3.9 ms, p95 5.9 ms, max 62 ms |
+| Change → `presence.updated` | p50 3.8 ms, p95 5.7 ms, p99 128 ms |
+| Messages | 0 lost, 0 duplicates; post→ack p95 8.6 ms |
+| Server | CPU mean 22 %, RSS 68 MiB |
+
+The 101 extra frames are user 0's device going idle and active on its own. They are reported, not failed.
+
+Raw: `raw/mac-m5pro/2026-12-21-load-presence_friends.json`.
+
+**1,000 connections: not a result.** The machine was at load average 12–19, with other builds running. Both `presence_friends` and plain `small` hit a reconnect storm:
+
+- 5,231 and 3,191 gateway connects for 1,000 clients;
+- server CPU around 400 %;
+- post→ack p50 around 120 ms.
+
+`presence_friends` then reported 1,800 changes missing. Those changes went out while sockets were reconnecting, and presence is only replayed through the snapshot.
+
+The server log shows slow-consumer evictions. Each eviction's reconnect announces offline and online to the other 999 people in the workspace, so the evictions feed each other. That happens without friends too, and the plain `small` run is kept as evidence of it. It should be re-run on a quiet machine, and the per-connection presence fan-out in a 1,000-member workspace looked at.
+
+Raw: `raw/mac-m5pro/2026-12-21-load-presence_friends-1000.json` and `raw/mac-m5pro/2026-12-21-load-small-1000-storm.json`.
+
 ## Caveats
 
 - **One host.** The load generator (1000 sockets plus JSON decoding), the server and

@@ -1,6 +1,6 @@
-//! Reporting from the chat (beta slice 5a): Report… on a message's More, or on a
-//! person's menu in the members panel, opens the report sheet (`report_sheet.rs`);
-//! once it's sent, a toast says so.
+//! Reporting from the chat (beta slice 5a): Report… on a message's More, on a person's
+//! menu in the members panel, or on a friend request's ⋯ on the Requests page opens the
+//! report sheet (`report_sheet.rs`); once it's sent, a toast says so.
 
 use gpui::{AppContext as _, Context, Window};
 use yapp_client_core::cache::MessageView;
@@ -36,14 +36,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let sent = subject.sent();
         let sheet = cx.new(|cx| ReportSheet::new(rt, client, theme, subject, window, cx));
         let sub = cx.subscribe_in(
             &sheet,
             window,
-            |this, _, event: &ReportSheetEvent, window, cx| {
+            move |this, _, event: &ReportSheetEvent, window, cx| {
                 this.close_modal(window, cx);
                 if let ReportSheetEvent::Sent = event {
-                    this.show_toast("Reported. The moderators will look at it.", None, cx);
+                    this.show_toast(sent, None, cx);
                 }
             },
         );

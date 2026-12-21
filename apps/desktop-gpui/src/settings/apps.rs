@@ -20,15 +20,16 @@ use crate::errors;
 use crate::remote::Remote;
 use crate::theme::Theme;
 
-mod handover;
-mod review;
-mod status;
+pub(super) mod handover;
+pub(super) mod review;
+pub(super) mod status;
 #[cfg(test)]
 mod tests;
 mod view;
 
 use handover::Handover;
 use review::{Review, Target};
+pub(super) use view::{card, handover_box, review_card, scope_list};
 
 /// What the page asks of the settings panel around it.
 pub enum AppsEvent {

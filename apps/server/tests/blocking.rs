@@ -532,8 +532,9 @@ async fn invisible_with_a_sentence_stays_hidden_under_a_block(pool: PgPool) {
     );
 }
 
-/// The hub's side: it holds the blocks of everyone connected and checks every presence
-/// frame against them under its lock, so a watcher list read before a block can't leak.
+/// The hub's side: it holds the blocks of everyone connected, and the friendships begun
+/// or ended in the last minute, and checks every presence frame against them under its
+/// lock, so a watcher list read before a block or an unfriending can't leak.
 mod hub {
     use std::collections::HashSet;
     use std::time::Instant;
@@ -541,7 +542,7 @@ mod hub {
     use tokio::sync::mpsc::Receiver;
     use yapp_domain::{Presence, Status, UserId};
     use yapp_protocol::gateway::{PresenceEntry, ServerFrame};
-    use yapp_server::hub::{Blocks, EncodedFrame, Hub, KillSwitch, Registration};
+    use yapp_server::hub::{Blocks, EncodedFrame, Hub, KillSwitch, Registration, Watchers};
 
     fn connect(hub: &Hub, user: UserId, blocks: Blocks, as_of: Instant) -> Receiver<EncodedFrame> {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
@@ -613,15 +614,15 @@ mod hub {
         let mut carol_rx = connect(&hub, carol, Blocks::default(), now);
         let mut alice_rx = connect(&hub, alice, made(bob), now);
         // As if read from the database before the block: bob is still on it.
-        hub.announce_presence(alice, &[bob, carol]);
-        hub.announce_presence(bob, &[alice, carol]);
+        hub.announce_presence(alice, &Watchers::now(vec![bob, carol]));
+        hub.announce_presence(bob, &Watchers::now(vec![alice, carol]));
         assert!(told(&mut bob_rx).is_empty(), "bob hears nothing of alice");
         assert!(told(&mut alice_rx).is_empty(), "nor alice of bob");
         assert_eq!(who(told(&mut carol_rx)), vec![alice, bob]);
-        assert!(who(hub.statuses(bob, &[alice, carol], true)).is_empty());
-        assert!(!who(hub.statuses(alice, &[bob], true)).contains(&bob));
+        assert!(who(hub.statuses(bob, &Watchers::now(vec![alice, carol]), true)).is_empty());
+        assert!(!who(hub.statuses(alice, &Watchers::now(vec![bob]), true)).contains(&bob));
         assert_eq!(
-            who(hub.statuses(carol, &[alice, bob], true)),
+            who(hub.statuses(carol, &Watchers::now(vec![alice, bob]), true)),
             vec![alice, bob]
         );
     }
@@ -635,9 +636,12 @@ mod hub {
         hub.block_changed(alice, bob, true, true);
         let mut bob_rx = connect(&hub, bob, Blocks::default(), read_at);
         let _alice_rx = connect(&hub, alice, Blocks::default(), read_at);
-        hub.announce_presence(alice, &[bob]);
+        hub.announce_presence(alice, &Watchers::now(vec![bob]));
         assert!(told(&mut bob_rx).is_empty());
-        assert!(hub.statuses(bob, &[alice], true).is_empty());
+        assert!(
+            hub.statuses(bob, &Watchers::now(vec![alice]), true)
+                .is_empty()
+        );
 
         // And an unblock that lands while connecting shows them again: carol read
         // "alice blocked me" before it.
@@ -645,9 +649,12 @@ mod hub {
         let read_at = Instant::now();
         hub.block_changed(alice, carol, false, true);
         let mut carol_rx = connect(&hub, carol, against(alice), read_at);
-        assert_eq!(who(hub.statuses(carol, &[alice], true)), vec![alice]);
+        assert_eq!(
+            who(hub.statuses(carol, &Watchers::now(vec![alice]), true)),
+            vec![alice]
+        );
         hub.set_presence(alice, Presence::DoNotDisturb.into(), 1);
-        hub.announce_presence(alice, &[bob, carol]);
+        hub.announce_presence(alice, &Watchers::now(vec![bob, carol]));
         assert_eq!(who(told(&mut carol_rx)), vec![alice]);
         assert!(told(&mut bob_rx).is_empty(), "bob is still blocked");
     }
@@ -659,14 +666,17 @@ mod hub {
         let now = Instant::now();
         let mut bob_rx = connect(&hub, bob, against(alice), now);
         let mut alice_rx = connect(&hub, alice, made(bob), now);
-        hub.announce_presence(alice, &[]);
-        hub.announce_presence(bob, &[]);
+        hub.announce_presence(alice, &Watchers::now(vec![]));
+        hub.announce_presence(bob, &Watchers::now(vec![]));
         // Bob blocks back, then alice's unblock lands: one block is left.
         hub.block_changed(bob, alice, true, true);
         hub.block_changed(alice, bob, false, true);
         assert!(told(&mut bob_rx).is_empty(), "still blocked by bob");
         assert!(told(&mut alice_rx).is_empty());
-        assert!(hub.statuses(bob, &[alice], true).is_empty());
+        assert!(
+            hub.statuses(bob, &Watchers::now(vec![alice]), true)
+                .is_empty()
+        );
 
         // The other order: shown, then hidden again, so offline is the last word.
         hub.block_changed(bob, alice, false, true);
@@ -677,5 +687,49 @@ mod hub {
         hub.block_changed(alice, bob, true, true);
         let last = told(&mut bob_rx).pop().unwrap();
         assert_eq!((last.user_id, last.status), (alice, Status::Offline));
+    }
+
+    #[test]
+    fn a_stale_watcher_list_doesnt_reach_an_ex_friend() {
+        let hub = Hub::new(8);
+        let (alice, bob, carol) = (UserId::new(), UserId::new(), UserId::new());
+        let now = Instant::now();
+        let mut bob_rx = connect(&hub, bob, Blocks::default(), now);
+        let mut carol_rx = connect(&hub, carol, Blocks::default(), now);
+        let _alice_rx = connect(&hub, alice, Blocks::default(), now);
+        hub.announce_presence(alice, &Watchers::now(vec![bob]));
+        told(&mut bob_rx);
+        // Read while alice and bob were friends; the unfriending lands before it's used.
+        let stale = Watchers::now(vec![bob]);
+        hub.friendship_changed(alice, bob, false, false);
+        let ended = told(&mut bob_rx);
+        assert_eq!(
+            (ended.len(), ended[0].status),
+            (1, Status::Offline),
+            "told once"
+        );
+        hub.set_presence(alice, Presence::DoNotDisturb.into(), 1);
+        hub.announce_presence(alice, &stale);
+        assert!(told(&mut bob_rx).is_empty(), "nothing after it ended");
+        assert!(
+            hub.statuses(bob, &read_with(alice, &stale), true)
+                .is_empty()
+        );
+
+        // And a friendship begun after the list was read reaches the new friend.
+        let stale = Watchers::now(vec![]);
+        hub.friendship_changed(alice, carol, true, false);
+        assert_eq!(who(told(&mut carol_rx)), vec![alice], "shown on accepting");
+        hub.set_presence(alice, Presence::Online.into(), 2);
+        hub.announce_presence(alice, &stale);
+        assert_eq!(who(told(&mut carol_rx)), vec![alice], "and kept up to date");
+    }
+
+    /// A list holding `user`, read when `stale` was.
+    fn read_with(user: UserId, stale: &Watchers) -> Watchers {
+        Watchers {
+            users: vec![user],
+            read_at: stale.read_at,
+        }
     }
 }

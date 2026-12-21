@@ -1,8 +1,11 @@
-//! The requests page: the list of conversations waiting on you (the people, the newest
-//! message, when, and Accept · Ignore · Block), and one of them read-only, with a bar in
-//! place of the composer saying who wants to message you and the same three answers.
-//! Files and links in a request don't open until it's accepted (the server keeps its
-//! files closed anyway): nothing unsolicited comes to you by a click.
+//! The requests page, the one place for people who want in: on a server with friends,
+//! **Friend requests** first ([`super::friend_rows`]: Accept · Decline · ⋯ with Block
+//! and Report), then **Message requests**: the conversations waiting on you (the people,
+//! the newest message, when, and Accept · Ignore · Block), and one of them read-only,
+//! with a bar in place of the composer saying who wants to message you and the same
+//! three answers. Each section shows only while someone is in it. Files and links in a
+//! request don't open until it's accepted (the server keeps its files closed anyway):
+//! nothing unsolicited comes to you by a click.
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -14,8 +17,10 @@ use jiff::tz::TimeZone;
 use yapp_client_core::{ClientHandle, format};
 use yapp_domain::{ChannelId, Seq, UserId};
 use yapp_protocol::dm_requests::DmRequestDto;
+use yapp_protocol::friends::IncomingFriendRequestDto;
 use yapp_protocol::http::{MessageDto, UserDto};
 
+use super::friend_rows::FriendAnswer;
 use super::{asking, block_target, names, others, preview_line};
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
@@ -24,6 +29,7 @@ use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::message_list::now_ms;
 use crate::remote::Remote;
+use crate::report_sheet::ReportSubject;
 use crate::selectable_text::SelectableText;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
@@ -33,6 +39,8 @@ use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::menu::ContextMenu;
+use crate::ui::section_label::section_label;
 
 /// A picture beside a message or a request, in points.
 const PICTURE: f32 = AvatarSize::Message.px();
@@ -43,6 +51,8 @@ pub(crate) enum RequestsEvent {
     Accepted(ChannelId),
     /// Ask this before doing it (blocking).
     Confirm(Confirmation),
+    /// Open the report sheet for this (Report… on a friend request).
+    Report(ReportSubject),
 }
 
 impl EventEmitter<RequestsEvent> for RequestsPage {}
@@ -85,22 +95,31 @@ struct Reading {
 }
 
 pub struct RequestsPage {
-    theme: Theme,
-    rt: tokio::runtime::Handle,
-    client: ClientHandle,
-    tz: TimeZone,
+    pub(super) theme: Theme,
+    pub(super) rt: tokio::runtime::Handle,
+    pub(super) client: ClientHandle,
+    pub(super) tz: TimeZone,
     /// As client-core last held them, newest first.
     pub(super) requests: Vec<DmRequestDto>,
+    /// The friend requests waiting on you, as client-core last held them, newest first.
+    pub(super) friend_requests: Vec<IncomingFriendRequestDto>,
+    /// Whether friends are offered (a server with them, or lists kept from one): the
+    /// page is "Requests", in sections, rather than message requests alone.
+    pub(super) friends_offered: bool,
     reading: Option<Reading>,
     /// The request an answer is on its way for, and which: its buttons wait.
     pub(super) answering: Option<(ChannelId, Answer)>,
+    /// The friend request an answer is on its way for: every answer waits.
+    pub(super) friend_answering: Option<(UserId, FriendAnswer)>,
+    /// A friend request's ⋯ menu.
+    pub(super) friend_menu: ContextMenu<UserDto>,
     /// Why the last answer didn't go through.
     pub(super) error: Option<String>,
     images: ProfileImages,
     scroll: ScrollHandle,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     load: Option<Task<()>>,
-    answer: Option<Task<()>>,
+    pub(super) answer: Option<Task<()>>,
 }
 
 impl RequestsPage {
@@ -116,8 +135,12 @@ impl RequestsPage {
             client,
             tz: TimeZone::system(),
             requests: Vec::new(),
+            friend_requests: Vec::new(),
+            friends_offered: false,
             reading: None,
             answering: None,
+            friend_answering: None,
+            friend_menu: ContextMenu::new(cx),
             error: None,
             images: ProfileImages::default(),
             scroll: ScrollHandle::new(),
@@ -139,6 +162,13 @@ impl RequestsPage {
     /// message in it fetches its messages again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.requests = self.client.dm_requests();
+        self.friend_requests = self.client.friend_lists().incoming;
+        self.friends_offered = crate::friends::offered(&self.client);
+        // A menu for a request that's gone (answered elsewhere) goes with it.
+        let asking = |id| self.friend_requests.iter().any(|r| r.user.id == id);
+        if self.friend_menu.target().is_some_and(|u| !asking(u.id)) {
+            self.friend_menu.dismiss();
+        }
         self.fetch_pictures(cx);
         if let Some(reading) = &self.reading {
             let answering_it = self.answering.is_some_and(|(id, _)| id == reading.id);
@@ -163,11 +193,17 @@ impl RequestsPage {
         self.requests.iter().find(|r| r.id == id)
     }
 
+    /// Whether an answer (to any request) is on its way: the answers wait.
+    pub(super) fn busy(&self) -> bool {
+        self.answering.is_some() || self.friend_answering.is_some()
+    }
+
     fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
         let mut ids: std::collections::HashSet<_> = self
             .requests
             .iter()
             .flat_map(|r| r.members.iter().filter_map(|u| u.avatar))
+            .chain(self.friend_requests.iter().filter_map(|r| r.user.avatar))
             .collect();
         if let Some(Reading {
             messages: Remote::Loaded(list),
@@ -218,7 +254,7 @@ impl RequestsPage {
 
     /// Answer the request `id`. Block asks first.
     pub(super) fn answer(&mut self, id: ChannelId, answer: Answer, cx: &mut Context<Self>) {
-        if self.answering.is_some() {
+        if self.busy() {
             return;
         }
         match answer {
@@ -246,7 +282,7 @@ impl RequestsPage {
         blocking: Option<UserId>,
         cx: &mut Context<Self>,
     ) {
-        if self.answering.is_some() {
+        if self.busy() {
             return;
         }
         self.answering = Some((id, answer));
@@ -286,7 +322,7 @@ impl RequestsPage {
         cx.notify();
     }
 
-    fn picture(&self, user: &UserDto) -> AnyElement {
+    pub(super) fn picture(&self, user: &UserDto) -> AnyElement {
         let ready = user
             .avatar
             .and_then(|id| self.images.ready_picture(id, PICTURE));
@@ -296,7 +332,7 @@ impl RequestsPage {
     /// Accept · Ignore · Block for `id`; `place` tells the list's buttons from the bar's.
     fn answers(&self, id: ChannelId, place: &'static str, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme;
-        let waiting = self.answering.is_some();
+        let waiting = self.busy();
         div()
             .flex_none()
             .flex()
@@ -328,7 +364,12 @@ impl RequestsPage {
             .as_ref()
             .and_then(|r| self.request(r.id))
             .map(|r| names(r, me));
-        let title = reading.clone().unwrap_or_else(|| "Message requests".into());
+        let title = reading
+            .clone()
+            .unwrap_or_else(|| match self.friends_offered {
+                true => "Requests".into(),
+                false => "Message requests".into(),
+            });
         div()
             .flex_none()
             .h(px(t.layout.header_height))
@@ -385,41 +426,85 @@ impl RequestsPage {
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        if self.requests.is_empty() {
-            return empty_state(
-                Icon::Message,
-                "No message requests",
-                Some(
-                    "While you ask first, someone new who writes to you waits here until \
-                     you accept."
-                        .into(),
+        if self.requests.is_empty() && self.friend_requests.is_empty() {
+            let (title, detail) = match self.friends_offered {
+                true => (
+                    "No requests",
+                    "When someone asks to be your friend, or someone new writes to you while \
+                     you ask first, it waits here.",
                 ),
-                &t,
-            )
-            .id("requests-empty")
-            .role(Role::Status)
-            .aria_label("No message requests")
-            .into_any_element();
+                false => (
+                    "No message requests",
+                    "While you ask first, someone new who writes to you waits here until you \
+                     accept.",
+                ),
+            };
+            return empty_state(Icon::Message, title, Some(detail.into()), &t)
+                .id("requests-empty")
+                .role(Role::Status)
+                .aria_label(title)
+                .into_any_element();
         }
         let me = self.client.user_id();
         let now = now_ms();
-        let rows: Vec<AnyElement> = self
-            .requests
-            .iter()
-            .enumerate()
-            .map(|(i, r)| self.render_request(i, r, me, now, cx))
-            .collect();
+        let mut sections = Vec::new();
+        if !self.friend_requests.is_empty() {
+            let rows = self
+                .friend_requests
+                .iter()
+                .enumerate()
+                .map(|(i, r)| self.render_friend_request(i, r, now, cx))
+                .collect();
+            let title = format!("Friend requests · {}", self.friend_requests.len());
+            sections.push(self.section("friend-requests", title, true, rows));
+        }
+        if !self.requests.is_empty() {
+            let rows = self
+                .requests
+                .iter()
+                .enumerate()
+                .map(|(i, r)| self.render_request(i, r, me, now, cx))
+                .collect();
+            // With friends, one of two sections; without, the whole page.
+            let title = match self.friends_offered {
+                true => format!("Message requests · {}", self.requests.len()),
+                false => "Message requests".to_owned(),
+            };
+            sections.push(self.section("message-requests", title, self.friends_offered, rows));
+        }
         div()
             .id("requests")
-            .role(Role::List)
-            .aria_label("Message requests")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .p(Theme::space(3))
             .flex()
             .flex_col()
+            .gap(Theme::space(4))
+            .children(sections)
+            .into_any_element()
+    }
+
+    /// A list of requests named `title` for a screen reader, with it as a heading too
+    /// when `heading`.
+    fn section(
+        &self,
+        id: &'static str,
+        title: String,
+        heading: bool,
+        rows: Vec<AnyElement>,
+    ) -> AnyElement {
+        let t = self.theme;
+        div()
+            .id(id)
+            .role(Role::List)
+            .aria_label(SharedString::from(title.clone()))
+            .flex()
+            .flex_col()
             .gap(Theme::space(2))
+            .when(heading, |d| {
+                d.child(section_label(title, &t).px(Theme::space(1)).py(px(2.0)))
+            })
             .children(rows)
             .into_any_element()
     }
@@ -696,15 +781,16 @@ impl Focusable for RequestsPage {
 impl Render for RequestsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
+        self.friend_menu.settle(window, cx);
         let header = self.render_header(cx);
         let error = self.render_error();
         let body = match &self.reading {
             Some(reading) => self.render_reading(reading, cx),
             None => self.render_list(cx),
         };
-        div()
-            .id("requests-page")
-            .track_focus(&self.focus)
+        // Tab and Shift+Tab walk the page's buttons, going round inside it, as on the
+        // Friends page.
+        crate::form::trap_focus(div().id("requests-page"), &self.focus)
             .flex_1()
             .min_h_0()
             .size_full()
@@ -726,7 +812,7 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
     use crate::dm_requests::tests::{person, request};
-    use crate::form::testing::{offline_client, run_jobs_until};
+    use crate::form::testing::{offline_client, offline_client_with, run_jobs_until};
 
     type Heard = Rc<RefCell<Vec<String>>>;
 
@@ -742,7 +828,26 @@ mod tests {
     /// The page with one request from Mira, as an offline client (no server, so it
     /// has no requests feature: every answer is refused by the client itself).
     fn open(cx: &mut TestAppContext) -> Opened<'_> {
-        let (rt, client, dir) = offline_client();
+        open_with(cx, offline_client())
+    }
+
+    /// [`open`], for an offline client whose cache kept a friend request from Ola (so
+    /// friends are offered, from the lists kept).
+    fn open_with_friend_request(cx: &mut TestAppContext) -> Opened<'_> {
+        let mut kept = crate::friends::tests::lists(&[]);
+        kept.incoming
+            .push(crate::friends::tests::incoming(&person("Ola")));
+        let client = offline_client_with(move |cache| async move {
+            cache.store_friends(Some(&kept)).await.expect("kept");
+        });
+        open_with(cx, client)
+    }
+
+    fn open_with(
+        cx: &mut TestAppContext,
+        (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
+    ) -> Opened<'_> {
+        cx.update(crate::ui::menu::bind_keys);
         let handle = rt.handle().clone();
         let (mut me, mira) = (person("Me"), person("Mira"));
         me.id = client.user_id();
@@ -763,6 +868,7 @@ mod tests {
                         questions.borrow_mut().push(c.clone());
                         format!("confirm: {}", c.ask.title)
                     }
+                    RequestsEvent::Report(subject) => format!("report: {}", subject.title()),
                 });
             })
             .detach();
@@ -789,9 +895,7 @@ mod tests {
     /// Wait for the offline client's answer to reach the page.
     fn settle(o: &mut Opened<'_>) {
         let view = o.view.clone();
-        let answered = run_jobs_until(&o.rt, o.cx, |cx| {
-            cx.update(|_, cx| view.read(cx).answering.is_none())
-        });
+        let answered = run_jobs_until(&o.rt, o.cx, |cx| cx.update(|_, cx| !view.read(cx).busy()));
         assert!(answered, "the answer never came back");
     }
 
@@ -905,5 +1009,240 @@ mod tests {
         settle(&mut o);
         let e = error(&mut o).expect("offline, blocking fails");
         assert!(e.starts_with("Couldn't block them: "), "{e}");
+    }
+
+    fn list_labels(tree: &a11y_tree::A11yTree) -> Vec<String> {
+        tree.with_role("List")
+            .iter()
+            .filter_map(|n| n.label.clone())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn friend_requests_come_first_in_their_own_section(cx: &mut TestAppContext) {
+        let o = open_with_friend_request(cx);
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(tree.labelled("Requests").role, "Heading");
+        assert_eq!(
+            list_labels(&tree),
+            ["Friend requests · 1", "Message requests · 1"]
+        );
+        let ola = tree
+            .with_role("ListItem")
+            .into_iter()
+            .find(|n| {
+                n.label
+                    .as_deref()
+                    .is_some_and(|l| l.starts_with("Ola (@ola) asked to be friends, "))
+            })
+            .expect("Ola's request");
+        assert!(ola.label.is_some());
+        // Each answer names the person.
+        for button in [
+            "Accept Ola's friend request",
+            "Decline Ola's friend request",
+            "More for Ola's request",
+        ] {
+            assert_eq!(tree.labelled(button).role, "Button", "{button}");
+        }
+    }
+
+    #[gpui::test]
+    fn without_friends_the_page_is_message_requests_alone(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(tree.labelled("Message requests").role, "Heading");
+        assert_eq!(list_labels(&tree), ["Message requests"]);
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|n| n.label.as_deref().is_some_and(|l| l.contains("friend"))),
+            "nothing about friends"
+        );
+    }
+
+    #[gpui::test]
+    fn with_nobody_asking_it_says_what_waits_here(cx: &mut TestAppContext) {
+        let o = open_with_friend_request(cx);
+        o.cx.update(|_, cx| {
+            o.view.update(cx, |p, cx| {
+                p.requests.clear();
+                p.friend_requests.clear();
+                cx.notify()
+            })
+        });
+        o.cx.run_until_parked();
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(tree.labelled("No requests").role, "Status");
+    }
+
+    #[gpui::test]
+    fn accepting_a_friend_request_asks_client_core_and_offline_says_so(cx: &mut TestAppContext) {
+        let mut o = open_with_friend_request(cx);
+        click(&mut o, "friend-request-accept-0");
+        assert!(matches!(
+            o.cx.update(|_, cx| o.view.read(cx).friend_answering),
+            Some((_, FriendAnswer::Accept))
+        ));
+        settle(&mut o);
+        assert_eq!(
+            error(&mut o).as_deref(),
+            Some(format!("Couldn't accept Ola's request: {}", crate::friends::OFFLINE).as_str())
+        );
+    }
+
+    #[gpui::test]
+    fn declining_a_friend_request_asks_client_core(cx: &mut TestAppContext) {
+        let mut o = open_with_friend_request(cx);
+        click(&mut o, "friend-request-decline-0");
+        settle(&mut o);
+        let e = error(&mut o).expect("offline, it can't");
+        assert!(e.starts_with("Couldn't decline Ola's request: "), "{e}");
+        assert!(o.heard.borrow().is_empty(), "nothing asked first");
+    }
+
+    #[gpui::test]
+    fn block_from_a_friend_request_s_menu_asks_first(cx: &mut TestAppContext) {
+        let mut o = open_with_friend_request(cx);
+        click(&mut o, "friend-request-more-0");
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(tree.one("Menu").label.as_deref(), Some("Ola"));
+        // This offline client's server takes no reports: Block alone.
+        let items: Vec<_> = tree
+            .with_role("MenuItem")
+            .iter()
+            .filter_map(|n| n.label.clone())
+            .collect();
+        assert_eq!(items, ["Block"]);
+        o.cx.simulate_keystrokes("down enter");
+        assert_eq!(*o.heard.borrow(), ["confirm: Block Ola?"]);
+        // The question gives the keys back to the page once it's answered.
+        let view = o.view.clone();
+        assert!(
+            o.cx.update(|window, cx| view.read(cx).focus.contains_focused(window, cx)),
+            "the page has the keys as it asks"
+        );
+        assert!(
+            !o.cx.update(|_, cx| o.view.read(cx).busy()),
+            "nothing sent before yes"
+        );
+        let yes = o.asked.borrow_mut().pop().expect("the question");
+        o.cx.update(|window, cx| (yes.on_yes)(window, cx));
+        assert!(matches!(
+            o.cx.update(|_, cx| o.view.read(cx).friend_answering),
+            Some((_, FriendAnswer::Block))
+        ));
+        settle(&mut o);
+        let e = error(&mut o).expect("offline, blocking fails");
+        assert!(e.starts_with("Couldn't block Ola: "), "{e}");
+    }
+
+    #[gpui::test]
+    fn report_on_a_friend_request_opens_the_report_sheet_for_it(cx: &mut TestAppContext) {
+        let o = open_with_friend_request(cx);
+        let ola =
+            o.cx.update(|_, cx| o.view.read(cx).friend_requests[0].user.clone());
+        o.cx.update(|window, cx| {
+            o.view.update(cx, |p, cx| {
+                p.friend_menu.open_at(
+                    ola.clone(),
+                    gpui::point(gpui::px(10.0), gpui::px(10.0)),
+                    window,
+                    cx,
+                );
+                p.friend_more_chose(
+                    crate::ui::menu::MenuEvent::Chose(
+                        super::super::friend_rows::FriendMore::Report,
+                    ),
+                    window,
+                    cx,
+                );
+            })
+        });
+        assert_eq!(*o.heard.borrow(), ["report: Report Ola's friend request"]);
+    }
+
+    #[gpui::test]
+    fn a_block_confirmed_while_another_answer_is_on_its_way_says_so(cx: &mut TestAppContext) {
+        let mut o = open_with_friend_request(cx);
+        click(&mut o, "friend-request-more-0");
+        o.cx.simulate_keystrokes("down enter");
+        let yes = o.asked.borrow_mut().pop().expect("the question");
+        // Meanwhile, Accept: then yes to the block.
+        click(&mut o, "friend-request-accept-0");
+        o.cx.update(|window, cx| (yes.on_yes)(window, cx));
+        assert!(
+            matches!(
+                o.cx.update(|_, cx| o.view.read(cx).friend_answering),
+                Some((_, FriendAnswer::Accept))
+            ),
+            "the accept goes on"
+        );
+        assert_eq!(
+            error(&mut o).as_deref(),
+            Some("Couldn't block Ola: another answer is still on its way. Try again in a moment.")
+        );
+    }
+
+    #[gpui::test]
+    fn an_answer_that_went_through_reads_the_lists_again_and_keeps_the_keys_here(
+        cx: &mut TestAppContext,
+    ) {
+        let o = open_with_friend_request(cx);
+        let view = o.view.clone();
+        let ola =
+            o.cx.update(|_, cx| view.read(cx).friend_requests[0].user.clone());
+        o.cx.update(|window, cx| {
+            view.update(cx, |p, cx| {
+                window.focus(&p.focus, cx);
+                p.friend_answering = Some((ola.id, FriendAnswer::Accept));
+                // As the server's yes would come back.
+                p.friend_answered(&ola, FriendAnswer::Accept, Ok(()), window, cx);
+            })
+        });
+        o.cx.run_until_parked();
+        let (answering, error, focused) = o.cx.update(|window, cx| {
+            let p = view.read(cx);
+            (
+                p.friend_answering,
+                p.error.clone(),
+                p.focus.contains_focused(window, cx),
+            )
+        });
+        assert_eq!(answering, None);
+        assert_eq!(error, None);
+        assert!(focused, "the page keeps the keys");
+        assert!(!o.cx.update(|_, cx| view.read(cx).busy()));
+    }
+
+    #[gpui::test]
+    fn tab_walks_each_friend_request_s_answers_then_the_messages(cx: &mut TestAppContext) {
+        cx.update(crate::form::bind_keys);
+        let o = open_with_friend_request(cx);
+        let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
+        o.cx.update(|window, cx| window.focus(&focus, cx));
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            o.cx.simulate_keystrokes("tab");
+            let tree = a11y_tree::tree(o.cx);
+            seen.push(
+                tree.nodes
+                    .iter()
+                    .find(|n| Some(&n.key) == tree.focus.as_ref())
+                    .and_then(|n| n.label.clone()),
+            );
+        }
+        let seen: Vec<_> = seen.iter().map(|l| l.as_deref()).collect();
+        assert_eq!(
+            seen,
+            [
+                Some("Accept Ola's friend request"),
+                Some("Decline Ola's friend request"),
+                Some("More for Ola's request"),
+                // Then on to the message requests below.
+                Some("Request from Mira: are you coming tonight?, just now"),
+            ]
+        );
     }
 }

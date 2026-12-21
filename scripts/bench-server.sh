@@ -93,10 +93,10 @@ run() { # scenario extra-args...
   ./target/release/yapp-load --server "$SERVER" --tokens "$WORK/tokens" --scenario "$s" \
     --duration "$DURATION" --server-pid-file "$PIDFILE" --out "$OUT/$DATE-load-$s.json" "$@" >/dev/null \
     || { log "  FAILED (exit $?; see the error above)"; [ "${KEEP_GOING:-1}" = 1 ] || exit 1; return; }
-  log "  $(jq -c '{throughput_msg_s, deliveries_per_s, lost, duplicates, post_ack_p95: .post_ack.p95_ms, delivery_p95: .send_to_delivery.p95_ms, revoke_leaks, revoke_close_p95: .revoke_to_close.p95_ms, revoke_p95: .revoke_to_unavailable.p95_ms}' "$OUT/$DATE-load-$s.json")"
+  log "  $(jq -c '{throughput_msg_s, deliveries_per_s, lost, duplicates, post_ack_p95: .post_ack.p95_ms, delivery_p95: .send_to_delivery.p95_ms, revoke_leaks, revoke_close_p95: .revoke_to_close.p95_ms, revoke_p95: .revoke_to_unavailable.p95_ms, presence_missing, presence_ack_p95: .presence_ack.p95_ms, presence_p95: .presence_to_delivery.p95_ms}' "$OUT/$DATE-load-$s.json")"
 }
 
-SCENARIOS="${SCENARIOS:-small hot slow_consumer reconnect_burst restart revoke}"
+SCENARIOS="${SCENARIOS:-small hot slow_consumer reconnect_burst restart revoke presence_friends}"
 for s in $SCENARIOS; do
   case "$s" in
     slow_consumer) run "$s" --baseline "$OUT/$DATE-load-small.json" ;;

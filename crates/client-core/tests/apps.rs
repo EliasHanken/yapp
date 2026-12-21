@@ -95,6 +95,11 @@ async fn an_admin_finds_disables_enables_and_uninstalls_an_app(pool: PgPool) {
         .unwrap();
 
     let found = alice.app_by_manifest_id("com.example.cli").await.unwrap();
+    // Every route names its maker: looked up to install, and its developer's own copy.
+    assert_eq!(
+        found.developer.as_ref().map(|u| u.username.as_str()),
+        Some("alice")
+    );
     assert_eq!(found, registered.app);
     assert!(alice.app_by_manifest_id("com.example.none").await.is_err());
     assert!(

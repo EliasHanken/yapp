@@ -16,14 +16,21 @@ pub enum DmFrom {
     Requests,
     /// Only people they already talk to: anyone else is refused, and told why.
     Existing,
-    /// A choice a newer server knows (such as friends only): shown as unknown, never
-    /// sent back.
+    /// Only friends and people they already talk to (Friends): anyone else is refused,
+    /// and told why. Friends come in under every choice; this one lets nobody else.
+    Friends,
+    /// A choice a newer server knows: shown as unknown, never sent back.
     #[serde(other)]
     Unknown,
 }
 
 impl DmFrom {
-    pub const ALL: [DmFrom; 3] = [DmFrom::Workspaces, DmFrom::Requests, DmFrom::Existing];
+    pub const ALL: [DmFrom; 4] = [
+        DmFrom::Workspaces,
+        DmFrom::Requests,
+        DmFrom::Existing,
+        DmFrom::Friends,
+    ];
 
     /// The stored and wire spelling.
     pub fn as_str(self) -> &'static str {
@@ -31,6 +38,7 @@ impl DmFrom {
             DmFrom::Workspaces => "workspaces",
             DmFrom::Requests => "requests",
             DmFrom::Existing => "existing",
+            DmFrom::Friends => "friends",
             DmFrom::Unknown => "unknown",
         }
     }

@@ -1,0 +1,449 @@
+//! Friends inside the shell: what the Friends page covers, where the keys go after a
+//! dialog over it, the gate, an Add friend answer that comes after its dialog closed,
+//! and (slice 4) friendship from a person's menu and card, and friend requests on the
+//! Requests row.
+
+use std::rc::Rc;
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use yapp_domain::ChannelId;
+
+use super::tests::{incoming, lists, person};
+use super::{FriendAction, OFFLINE};
+use crate::a11y_tree;
+use crate::form::testing::{offline_client_with, run_jobs_until};
+use crate::shell::{ModalKind, Shell};
+use yapp_client_core::friends::FriendState;
+use yapp_protocol::friends::FriendsResponse;
+use yapp_protocol::http::UserDto;
+
+struct Opened<'a> {
+    shell: Entity<Shell>,
+    cx: &'a mut VisualTestContext,
+    rt: tokio::runtime::Runtime,
+    _dir: tempfile::TempDir,
+}
+
+/// The shell for an offline client whose cache kept two friends from last time.
+fn open(cx: &mut TestAppContext) -> Opened<'_> {
+    let (mira, tom) = (person("Mira"), person("Tom"));
+    open_kept(cx, lists(&[&mira, &tom]))
+}
+
+/// The shell for an offline client whose cache kept `kept`.
+fn open_kept(cx: &mut TestAppContext, kept: FriendsResponse) -> Opened<'_> {
+    cx.update(|cx| {
+        crate::form::bind_keys(cx);
+        crate::text_input::bind_keys(cx);
+        crate::confirm::bind_keys(cx);
+        crate::ui::menu::bind_keys(cx);
+    });
+    let (rt, client, dir) = offline_client_with(move |cache| async move {
+        cache.store_friends(Some(&kept)).await.expect("kept");
+    });
+    let handle = rt.handle().clone();
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(handle, client, false, None, Rc::default(), window, cx)
+    });
+    cx.run_until_parked();
+    Opened {
+        shell,
+        cx,
+        rt,
+        _dir: dir,
+    }
+}
+
+fn open_page(o: &mut Opened<'_>) {
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_friends(window, cx)));
+    o.cx.run_until_parked();
+}
+
+fn focused_label(cx: &mut VisualTestContext) -> Option<String> {
+    let tree = a11y_tree::tree(cx);
+    let key = tree.focus.clone()?;
+    tree.nodes
+        .iter()
+        .find(|n| n.key == key)
+        .and_then(|n| n.label.clone())
+}
+
+#[gpui::test]
+fn the_page_covers_the_channel_so_nothing_there_counts_as_seen(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    assert!(
+        o.cx.update(|_, cx| o.shell.read(cx).friends_shown),
+        "kept lists show before connecting"
+    );
+    let channel = ChannelId::new();
+    o.cx.update(|_, cx| o.shell.update(cx, |s, _| s.channel = Some(channel)));
+    open_page(&mut o);
+    // Read marks (`mark_seen_if_watching`) and notifications ask the same question.
+    let (covered, open) = o.cx.update(|_, cx| {
+        let s = o.shell.read(cx);
+        (s.page_open(), s.notice_situation().open)
+    });
+    assert!(covered);
+    assert_eq!(open, None, "the channel under the page isn't on screen");
+    o.cx.update(|_, cx| o.shell.update(cx, |s, _| s.close_pages()));
+    let open =
+        o.cx.update(|_, cx| o.shell.read(cx).notice_situation().open);
+    assert_eq!(open, Some(channel), "back on screen once the page goes");
+}
+
+#[gpui::test]
+fn after_add_friend_closes_the_keys_go_back_to_the_page(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    open_page(&mut o);
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.add_friend(window, cx)));
+    o.cx.run_until_parked();
+    assert!(o.cx.update(|_, cx| o.shell.read(cx).modal_is(ModalKind::AddFriend)));
+    o.cx.simulate_keystrokes("escape");
+    assert!(!o.cx.update(|_, cx| o.shell.read(cx).has_modal()), "closed");
+    // Tab walks the page's buttons, not the hidden composer.
+    o.cx.simulate_keystrokes("tab");
+    assert_eq!(focused_label(o.cx).as_deref(), Some("Add friend"));
+    o.cx.simulate_keystrokes("tab");
+    assert_eq!(focused_label(o.cx).as_deref(), Some("Message Mira"));
+}
+
+#[gpui::test]
+fn a_server_without_friends_closes_the_page_and_hides_them(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    open_page(&mut o);
+    assert!(o.cx.update(|_, cx| o.shell.read(cx).friends_open()));
+    o.cx.update(|_, cx| {
+        o.shell
+            .update(cx, |s, cx| s.show_friends(false, super::no_lists(), cx))
+    });
+    o.cx.run_until_parked();
+    let (shown, open) = o.cx.update(|_, cx| {
+        let s = o.shell.read(cx);
+        (s.friends_shown, s.friends_open())
+    });
+    assert!(!shown && !open);
+    let tree = a11y_tree::tree(o.cx);
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|n| n.label.as_deref() == Some("Add friend")),
+        "no way in"
+    );
+}
+
+#[gpui::test]
+fn an_answer_after_add_friend_closed_shows_as_a_toast(cx: &mut TestAppContext) {
+    let o = open(cx);
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.add_friend(window, cx)));
+    o.cx.run_until_parked();
+    // Send to bob, then close the dialog before the answer.
+    o.cx.simulate_keystrokes("b o b enter");
+    o.cx.simulate_keystrokes("escape");
+    let kept =
+        o.cx.update(|_, cx| o.shell.read(cx).add_friend_sending.is_some());
+    assert!(kept, "the dialog waits for its answer");
+    let shell = o.shell.clone();
+    let came = run_jobs_until(&o.rt, o.cx, |cx| {
+        cx.update(|_, cx| shell.read(cx).add_friend_sending.is_none())
+    });
+    assert!(came, "the answer came");
+    let toast = o.cx.update(|_, cx| o.shell.read(cx).toasts.showing());
+    assert_eq!(
+        toast.map(|(text, _)| text.to_string()).as_deref(),
+        Some(super::OFFLINE)
+    );
+}
+
+/// Mira, the first friend kept.
+fn mira(o: &mut Opened<'_>) -> UserDto {
+    o.cx.update(|_, cx| o.shell.read(cx).friend_lists.friends[0].user.clone())
+}
+
+fn toast(o: &mut Opened<'_>) -> Option<String> {
+    o.cx.update(|_, cx| o.shell.read(cx).toasts.showing())
+        .map(|(text, _)| text.to_string())
+}
+
+#[gpui::test]
+fn friends_are_offered_for_people_but_not_you_bots_or_without_the_feature(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let mira = mira(&mut o);
+    let stranger = person("Zed");
+    let mut bot = person("Helper");
+    bot.bot = true;
+    let me = o.cx.update(|_, cx| o.shell.read(cx).client.user());
+    let state =
+        |o: &mut Opened<'_>, u: &UserDto| o.cx.update(|_, cx| o.shell.read(cx).friend_state_for(u));
+    assert_eq!(state(&mut o, &mira), Some(FriendState::Friends));
+    assert_eq!(state(&mut o, &stranger), Some(FriendState::None));
+    assert_eq!(state(&mut o, &bot), None, "an app's bot");
+    assert_eq!(state(&mut o, &me), None, "yourself");
+    // Someone you blocked: a block ended it, and there's nothing to offer.
+    o.cx.update(|_, cx| o.shell.read(cx).client.pretend_blocked(stranger.id));
+    assert_eq!(state(&mut o, &stranger), None, "someone you blocked");
+    // A server without friends: none of it.
+    o.cx.update(|_, cx| {
+        o.shell
+            .update(cx, |s, cx| s.show_friends(false, super::no_lists(), cx))
+    });
+    assert_eq!(state(&mut o, &mira), None);
+}
+
+#[gpui::test]
+fn a_friends_card_says_so_and_its_more_menu_offers_remove(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let mira = mira(&mut o);
+    let shell = o.shell.clone();
+    let at = gpui::point(gpui::px(40.0), gpui::px(40.0));
+    o.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.open_profile_card(
+                mira.clone(),
+                crate::profile_card::Opener::Author,
+                at,
+                window,
+                cx,
+            )
+        })
+    });
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    assert_eq!(tree.labelled("You and Mira are friends").role, "Group");
+    // More: what the card has no button for, Remove friend among it.
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_card_more(mira, at, window, cx)));
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    let items: Vec<_> = tree
+        .with_role("MenuItem")
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    assert!(items.contains(&"Remove friend".to_owned()), "{items:?}");
+}
+
+#[gpui::test]
+fn remove_friend_asks_first_and_sends_nothing_before_yes(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let mira = mira(&mut o);
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.friend_action(FriendAction::Remove, mira, window, cx)
+        })
+    });
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    assert_eq!(
+        tree.labelled("Remove Mira as a friend?").role,
+        "AlertDialog"
+    );
+    let _ = run_jobs_until(&o.rt, o.cx, |_| false);
+    assert_eq!(toast(&mut o), None, "nothing sent");
+    // No: still nothing.
+    o.cx.simulate_keystrokes("escape");
+    let _ = run_jobs_until(&o.rt, o.cx, |_| false);
+    assert_eq!(toast(&mut o), None);
+}
+
+#[gpui::test]
+fn add_friend_from_a_menu_says_how_it_went_offline_too(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let zed = person("Zed");
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.friend_action(FriendAction::Add, zed, window, cx)
+        })
+    });
+    let shell = o.shell.clone();
+    let came = run_jobs_until(&o.rt, o.cx, |cx| {
+        cx.update(|_, cx| shell.read(cx).toasts.showing().is_some())
+    });
+    assert!(came, "the answer came");
+    assert_eq!(
+        toast(&mut o),
+        Some(format!("Couldn't send Zed a friend request: {OFFLINE}"))
+    );
+}
+
+#[gpui::test]
+fn friend_requests_count_on_the_requests_row_not_all_friends(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let mut kept = lists(&[&mira]);
+    kept.incoming.push(incoming(&person("Ola")));
+    let mut o = open_kept(cx, kept);
+    assert_eq!(
+        o.cx.update(|_, cx| o.shell.read(cx).friend_requests_waiting()),
+        1
+    );
+    let tree = a11y_tree::tree(o.cx);
+    let row = tree.labelled("Friend requests, 1 waiting");
+    assert!(row.accepts("Click"));
+    tree.labelled("All friends, 1");
+    // It opens the Requests page, with Ola's request on it.
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_requests(window, cx)));
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    tree.labelled("Accept Ola's friend request");
+    let _ = &mut o;
+}
+
+#[gpui::test]
+fn a_second_click_while_the_first_is_on_its_way_sends_nothing(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let zed = person("Zed");
+    let send = |o: &mut Opened<'_>, action: FriendAction, user: &UserDto| {
+        let shell = o.shell.clone();
+        let user = user.clone();
+        o.cx.update(|_, cx| shell.update(cx, |s, cx| s.send_friend_action(action, user, cx)))
+    };
+    assert!(send(&mut o, FriendAction::Add, &zed), "the first goes");
+    assert!(
+        !send(&mut o, FriendAction::Add, &zed),
+        "the repeat is ignored"
+    );
+    let mira = mira(&mut o);
+    assert!(
+        send(&mut o, FriendAction::Remove, &mira),
+        "someone else, or another action, isn't held up"
+    );
+    let shell = o.shell.clone();
+    let came = run_jobs_until(&o.rt, o.cx, |cx| {
+        cx.update(|_, cx| shell.read(cx).friend_acting.is_empty())
+    });
+    assert!(came, "both answered");
+    assert!(
+        send(&mut o, FriendAction::Add, &zed),
+        "once answered, it can go again"
+    );
+}
+
+#[gpui::test]
+fn on_the_requests_page_tab_walks_each_friend_request_s_answers(cx: &mut TestAppContext) {
+    let mut kept = lists(&[]);
+    kept.incoming.push(incoming(&person("Ola")));
+    let o = open_kept(cx, kept);
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_requests(window, cx)));
+    o.cx.run_until_parked();
+    // Opening it gives the page the keys, as the Friends page takes them.
+    let on_page = o.cx.update(|window, cx| {
+        let page = &o.shell.read(cx).requests.as_ref().expect("open").page;
+        gpui::Focusable::focus_handle(page.read(cx), cx).is_focused(window)
+    });
+    assert!(on_page, "the page has the keys");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        o.cx.simulate_keystrokes("tab");
+        seen.push(focused_label(o.cx));
+    }
+    let seen: Vec<_> = seen.iter().map(|l| l.as_deref()).collect();
+    assert_eq!(
+        seen,
+        [
+            Some("Accept Ola's friend request"),
+            Some("Decline Ola's friend request"),
+            Some("More for Ola's request"),
+            Some("Accept Ola's friend request"),
+        ],
+        "round inside the page, never into the sidebar"
+    );
+}
+
+/// The person menu's items for `user`, opened and then put away.
+fn person_menu_items(o: &mut Opened<'_>, user: &UserDto) -> Vec<String> {
+    let (shell, user) = (o.shell.clone(), user.clone());
+    let at = gpui::point(gpui::px(40.0), gpui::px(40.0));
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_person_menu_at(user, at, window, cx)));
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    let items = tree
+        .with_role("MenuItem")
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    o.cx.update(|_, cx| shell.update(cx, |s, _| s.person_menu.dismiss()));
+    o.cx.run_until_parked();
+    items
+}
+
+#[gpui::test]
+fn mention_isnt_offered_while_a_page_covers_the_composer(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let mira = mira(&mut o);
+    o.cx.update(|_, cx| {
+        o.shell
+            .update(cx, |s, _| s.channel = Some(ChannelId::new()))
+    });
+    let items = person_menu_items(&mut o, &mira);
+    assert!(items.contains(&"Mention".to_owned()), "{items:?}");
+    open_page(&mut o);
+    let items = person_menu_items(&mut o, &mira);
+    assert!(!items.contains(&"Mention".to_owned()), "{items:?}");
+    assert!(items.contains(&"Remove friend".to_owned()), "{items:?}");
+}
+
+#[gpui::test]
+fn a_friend_action_from_the_members_panel_closes_it_so_its_answer_shows(cx: &mut TestAppContext) {
+    use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
+    use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, WorkspaceId};
+    let mut o = open(cx);
+    let (workspace, channel) = (WorkspaceId::new(), ChannelId::new());
+    let general = ChannelSummary {
+        id: channel,
+        workspace_id: workspace,
+        name: "general".into(),
+        kind: ChannelKind::Public,
+        medium: ChannelMedium::Text,
+        latest_seq: Seq::ZERO,
+        contiguous_seq: Seq::ZERO,
+        unread: 0,
+        mentions: 0,
+        topic: String::new(),
+        muted: false,
+        muted_until: None,
+    };
+    o.cx.update(|_, cx| {
+        o.shell.update(cx, |s, _| {
+            s.workspaces = vec![WorkspaceView {
+                id: workspace,
+                name: "W".into(),
+                role: Role::Member,
+                channels: vec![general],
+            }]
+        })
+    });
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| s.open_members_for(channel, false, window, cx))
+    });
+    o.cx.run_until_parked();
+    let panel =
+        o.cx.update(|_, cx| o.shell.read(cx).members_panel())
+            .expect("the members panel");
+    let zed = person("Zed");
+    o.cx.update(|_, cx| {
+        panel.update(cx, |_, cx| {
+            cx.emit(crate::members::MembersEvent::Friend(FriendAction::Add, zed))
+        })
+    });
+    o.cx.run_until_parked();
+    assert!(
+        !o.cx.update(|_, cx| o.shell.read(cx).has_modal()),
+        "the panel gave way"
+    );
+    let came = run_jobs_until(&o.rt, o.cx, |cx| {
+        cx.update(|_, cx| shell.read(cx).toasts.showing().is_some())
+    });
+    assert!(came, "the answer came");
+    assert!(
+        toast(&mut o).is_some_and(|t| t.starts_with("Couldn't send Zed a friend request")),
+        "{:?}",
+        toast(&mut o)
+    );
+}

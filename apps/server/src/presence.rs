@@ -1,9 +1,11 @@
 //! Presence (M1 slice 7b). The status a person chose is stored; whether they are
 //! connected is known only to the hub, which decides what others see (see hub.rs). Only
-//! people who share a workspace or conversation with someone see their status, the same
-//! people who see their profile, less anyone with a block between the two either way
-//! (they still see the profile). Their status sentence (`profile_extras.v1`) goes with
+//! people who share a workspace or conversation with someone, or are their friend, see
+//! their status, the same people who see their profile, less anyone with a block between
+//! the two either way (they still see the profile). Their status sentence (`profile_extras.v1`) goes with
 //! the status: it shows while they do, and a change to it counts as a change of choice.
+
+use std::time::Instant;
 
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
@@ -13,7 +15,7 @@ use yapp_protocol::profile::StatusTextDto;
 
 use crate::app::AppState;
 use crate::error::AppError;
-use crate::hub::Chosen;
+use crate::hub::{Chosen, Watchers};
 
 /// The status and sentence `user` chose, and their change counter.
 pub async fn chosen(pool: &PgPool, user: UserId) -> Result<(Chosen, i64), AppError> {
@@ -58,14 +60,16 @@ pub async fn changed(
     Ok(())
 }
 
-/// Who shares something with `$1`, as rows `s(user_id)`: a workspace, or a conversation
-/// both are accepted in (a request, DM safety, shares nothing yet).
+/// Who shares something with `$1`, as rows `s(user_id)`: a workspace, a conversation
+/// both are accepted in (a request, DM safety, shares nothing yet), or a friendship.
 macro_rules! sharers {
     () => {
         "(SELECT b.user_id FROM memberships a JOIN memberships b ON b.workspace_id = a.workspace_id \
           WHERE a.user_id = $1 AND b.user_id <> $1 \
           UNION SELECT b.user_id FROM channel_members a JOIN channel_members b ON b.channel_id = a.channel_id \
-          WHERE a.user_id = $1 AND b.user_id <> $1 AND a.request IS NULL AND b.request IS NULL) s "
+          WHERE a.user_id = $1 AND b.user_id <> $1 AND a.request IS NULL AND b.request IS NULL \
+          UNION SELECT f.user_hi FROM friendships f WHERE f.user_lo = $1 \
+          UNION SELECT f.user_lo FROM friendships f WHERE f.user_hi = $1) s "
     };
 }
 
@@ -79,9 +83,10 @@ macro_rules! unblocked {
 
 /// Everyone who sees `user`'s presence, not `user`: who shares something with them, but
 /// no one with a block between them either way. Symmetric, so it's also whose presence
-/// `user` sees. The first line only: the hub checks blocks again as it sends, since a
-/// list read just before a block is stale (hub/blocks.rs).
-pub async fn watchers(conn: &mut PgConnection, user: UserId) -> Result<Vec<UserId>, AppError> {
+/// `user` sees. The first line only: the hub checks blocks and friendships again as it
+/// sends, since a list read just before a block or a friendship change is stale
+/// (hub/blocks.rs, hub/friends.rs).
+pub async fn watchers(conn: &mut PgConnection, user: UserId) -> Result<Watchers, AppError> {
     users(
         conn,
         user,
@@ -92,7 +97,7 @@ pub async fn watchers(conn: &mut PgConnection, user: UserId) -> Result<Vec<UserI
 
 /// Everyone who shares something with `user`, block or not: the people told when their
 /// name or picture changes. A block hides presence, not that someone exists.
-pub async fn sharers(conn: &mut PgConnection, user: UserId) -> Result<Vec<UserId>, AppError> {
+pub async fn sharers(conn: &mut PgConnection, user: UserId) -> Result<Watchers, AppError> {
     users(conn, user, concat!("SELECT s.user_id FROM ", sharers!())).await
 }
 
@@ -100,12 +105,16 @@ async fn users(
     conn: &mut PgConnection,
     user: UserId,
     sql: &'static str,
-) -> Result<Vec<UserId>, AppError> {
+) -> Result<Watchers, AppError> {
+    let read_at = Instant::now();
     let ids: Vec<Uuid> = sqlx::query_scalar(sql)
         .bind(user.as_uuid())
         .fetch_all(&mut *conn)
         .await?;
-    Ok(ids.into_iter().map(UserId::from_uuid).collect())
+    Ok(Watchers {
+        users: ids.into_iter().map(UserId::from_uuid).collect(),
+        read_at,
+    })
 }
 
 /// Do `a` and `b` share something, block or not? [`sharers`] for one pair.
@@ -122,7 +131,7 @@ pub async fn shares(conn: &mut PgConnection, a: UserId, b: UserId) -> Result<boo
 }
 
 /// [`watchers`] on a connection of its own.
-pub async fn watchers_of(pool: &PgPool, user: UserId) -> Result<Vec<UserId>, AppError> {
+pub async fn watchers_of(pool: &PgPool, user: UserId) -> Result<Watchers, AppError> {
     let mut conn = pool.acquire().await?;
     watchers(&mut conn, user).await
 }

@@ -166,12 +166,45 @@ impl From<crate::api::ApiError> for ClientError {
                 message,
                 ..
             } => ClientError::Refused(message),
+            // An app switched off, paused or disabled: the server's words say which.
+            ApiError::Status {
+                code: ErrorCode::AppKilled | ErrorCode::AppPaused | ErrorCode::AppDisabled,
+                message,
+                ..
+            } => ClientError::Refused(message),
             // Names who takes messages only from people they already talk to (DM safety).
             ApiError::Status {
                 code: ErrorCode::DmClosed,
                 message,
                 ..
             } => ClientError::Refused(message),
+            // Friends: in this app's words, so a refused name reads the same whatever
+            // the server said (it may not say why, and mustn't seem to).
+            ApiError::Status {
+                code: ErrorCode::FriendRequestRefused,
+                ..
+            } => ClientError::Refused(crate::friends::REFUSED.into()),
+            ApiError::Status {
+                code: ErrorCode::AlreadyFriends,
+                ..
+            } => ClientError::Refused("You're friends already.".into()),
+            ApiError::Status {
+                code: ErrorCode::YouBlockedThem,
+                ..
+            } => ClientError::Refused("You've blocked them. Unblock them to send a request.".into()),
+            ApiError::Status {
+                code: ErrorCode::TooManyRequestsOut,
+                ..
+            } => ClientError::Refused(format!(
+                "You have {} friend requests waiting. Cancel some first.",
+                yapp_domain::MAX_OUTGOING_FRIEND_REQUESTS
+            )),
+            // Which of you is full matters, and only the server knows.
+            ApiError::Status {
+                code: ErrorCode::FriendsFull,
+                message,
+                ..
+            } => ClientError::Refused(sentence(&message)),
             ApiError::Status {
                 code: ErrorCode::InvalidInvite,
                 ..
@@ -221,6 +254,20 @@ impl From<crate::api::ApiError> for ClientError {
     }
 }
 
+/// `message` as a sentence: a capital first letter and a full stop.
+fn sentence(message: &str) -> String {
+    let message = message.trim();
+    let mut chars = message.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out: String = first.to_uppercase().chain(chars).collect();
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
 /// What signing in came back with: a code needed or a wrong code, as everywhere; any
 /// other `401` is a wrong username or password.
 pub(crate) fn login_error(e: crate::api::ApiError) -> ClientError {
@@ -267,6 +314,51 @@ mod tests {
             retry_after_s,
             limit,
         }
+    }
+
+    fn status(status: u16, code: ErrorCode, message: &str) -> ApiError {
+        ApiError::Status {
+            status,
+            code,
+            message: message.into(),
+            retry_after_s: None,
+            limit: None,
+        }
+    }
+
+    fn refusal(e: ApiError) -> String {
+        match ClientError::from(e) {
+            ClientError::Refused(why) => why,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn friends_refusals_are_said_calmly_and_a_refused_name_always_the_same_way() {
+        let refused = [
+            "couldn't send a request to that name: check the spelling",
+            "no user named mira",
+            "",
+        ]
+        .map(|m| refusal(status(404, ErrorCode::FriendRequestRefused, m)));
+        assert!(refused.iter().all(|r| r == crate::friends::REFUSED));
+        assert!(!refused[1].contains("mira"), "never the name typed");
+        assert_eq!(
+            refusal(status(409, ErrorCode::AlreadyFriends, "x")),
+            "You're friends already."
+        );
+        assert_eq!(
+            refusal(status(409, ErrorCode::TooManyRequestsOut, "x")),
+            "You have 100 friend requests waiting. Cancel some first."
+        );
+        assert_eq!(
+            refusal(status(
+                409,
+                ErrorCode::FriendsFull,
+                "they have as many friends as anyone may"
+            )),
+            "They have as many friends as anyone may."
+        );
     }
 
     fn unauthorized(code: ErrorCode) -> ApiError {

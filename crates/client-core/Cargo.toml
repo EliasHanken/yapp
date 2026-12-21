@@ -65,6 +65,8 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 # Signing test manifests, as the release side does (beta slice 3).
 ring = "0.17"
 base64 = "0.23"
+# Capturing logs, to check what's never in them (the server uses it already).
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
 
 [lints]
 workspace = true

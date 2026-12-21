@@ -10183,6 +10183,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "windows-native-keyring-store",
@@ -10261,7 +10262,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-gpui"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "cpal",
  "dirs 7.0.0",
@@ -10373,7 +10374,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-server"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "argon2",

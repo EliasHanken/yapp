@@ -15,6 +15,7 @@
 
 mod blocks;
 mod calls;
+mod friends;
 mod typing;
 mod voice;
 
@@ -277,6 +278,8 @@ struct Inner {
     shown: HashMap<UserId, Shown>,
     /// The blocks of everyone connected: no presence passes between a blocked pair.
     blocks: blocks::Held,
+    /// The friendships begun or ended in the last minute, to correct watcher lists.
+    friends: friends::Recent,
     /// Connected sessions (devices) whose person has left them alone. Someone who
     /// chose Online shows as idle when every device they have connected is idle.
     idle: HashSet<SessionId>,
@@ -287,6 +290,47 @@ struct Inner {
 }
 
 impl Inner {
+    /// Tell `to`'s presence connections how `user` shows to them: as offline if
+    /// `hidden`, otherwise as `user` shows now (the sentence only to those that
+    /// negotiated `profile_extras.v1`). Nothing is said of someone shown offline anyway.
+    fn show_to(
+        &self,
+        user: UserId,
+        to: UserId,
+        hidden: bool,
+        at: OffsetDateTime,
+    ) -> (PublishStats, Vec<ConnId>) {
+        let Some(shown) = self.shown.get(&user) else {
+            return Default::default();
+        };
+        let entry = |with_text| {
+            if hidden {
+                PresenceEntry {
+                    user_id: user,
+                    status: Status::Offline,
+                    status_text: None,
+                }
+            } else {
+                shown.entry(user, with_text, at)
+            }
+        };
+        let full = ServerFrame::PresenceUpdated(entry(true));
+        let bare = ServerFrame::PresenceUpdated(entry(false));
+        let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
+            return Default::default();
+        };
+        let conns = || {
+            self.by_user
+                .get(&to)
+                .into_iter()
+                .flatten()
+                .filter(|(_, c)| c.presence)
+        };
+        let with = deliver(conns().filter(|(_, c)| c.profile_extras), &full);
+        let without = deliver(conns().filter(|(_, c)| !c.profile_extras), &bare);
+        merge(with, without)
+    }
+
     /// What others should see of `user` at `now`.
     fn shown_of(&self, user: UserId, now: OffsetDateTime) -> Shown {
         let chosen = self.chosen.get(&user).map(|(c, _)| c);
@@ -343,6 +387,27 @@ impl Inner {
 
 /// How long a revocation is remembered for the authenticate→register window.
 const REVOCATION_MEMORY: Duration = Duration::from_secs(60);
+
+/// Who shares something with someone, as read from the database
+/// ([`crate::presence::watchers`]). A list read just before a friendship began or
+/// ended is stale; the hub corrects it as it sends, from the changes it heard of since
+/// `read_at`.
+#[derive(Debug, Clone)]
+pub struct Watchers {
+    pub users: Vec<UserId>,
+    /// Taken before the read began.
+    pub read_at: Instant,
+}
+
+impl Watchers {
+    /// `users`, as read just now.
+    pub fn now(users: Vec<UserId>) -> Self {
+        Self {
+            users,
+            read_at: Instant::now(),
+        }
+    }
+}
 
 /// Delivery counters returned by [`Hub::publish`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -528,6 +593,32 @@ impl Hub {
         self.send_to_user_as(user, frame, Audience::Everyone)
     }
 
+    /// [`Hub::send_to_user`] to each of `user`'s `sharers` (corrected as in
+    /// [`Hub::announce_presence`], blocks or not) and to `user`: what follows a change
+    /// to who they are, their name or picture.
+    pub fn send_to_sharers(
+        &self,
+        user: UserId,
+        sharers: &Watchers,
+        frame: &ServerFrame,
+    ) -> PublishStats {
+        let Some(text) = encode(frame) else {
+            return PublishStats::default();
+        };
+        let (stats, dead) = {
+            let inner = self.read();
+            let sharers = inner.friends.correct(user, sharers);
+            let conns = sharers
+                .iter()
+                .filter(|s| **s != user)
+                .chain([&user])
+                .filter_map(|s| inner.by_user.get(s))
+                .flatten();
+            deliver(conns, &text)
+        };
+        self.finish(stats, dead)
+    }
+
     /// [`Hub::send_to_user`] to those of `user`'s connections `audience` admits.
     pub fn send_to_user_as(
         &self,
@@ -604,14 +695,14 @@ impl Hub {
     }
 
     /// If what others see of `user` changed since they were last told, tell `watchers`
-    /// (the people who share something with `user`), less anyone with a block between
-    /// them as the hub holds it now: the list may have been read before a block.
-    /// Deciding and queueing happen under one lock, so two changes racing are delivered
-    /// in the order they were decided.
+    /// (the people who share something with `user`), as the hub holds them now: less
+    /// anyone with a block between them, and corrected for friendships begun or ended
+    /// since the list was read. Deciding and queueing happen under one lock, so two
+    /// changes racing are delivered in the order they were decided.
     ///
     /// Connections that negotiated `profile_extras.v1` are told the sentence too; the
     /// others hear only of a changed status.
-    pub fn announce_presence(&self, user: UserId, watchers: &[UserId]) -> PublishStats {
+    pub fn announce_presence(&self, user: UserId, watchers: &Watchers) -> PublishStats {
         let at = OffsetDateTime::now_utc();
         let (stats, dead) = {
             let mut inner = self.write();
@@ -630,6 +721,7 @@ impl Hub {
             let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
                 return PublishStats::default();
             };
+            let watchers = inner.friends.correct(user, watchers);
             let conns = || {
                 watchers
                     .iter()
@@ -649,18 +741,21 @@ impl Hub {
         self.finish(stats, dead)
     }
 
-    /// Who among `users` `viewer` currently sees as connected, and how (no one with a
-    /// block between them); with their sentences when `with_text` (a connection that
-    /// negotiated `profile_extras.v1`).
+    /// Who among `viewer`'s watchers (whose presence they see) `viewer` currently sees
+    /// as connected, and how: no one with a block between them, and the list corrected
+    /// as in [`Hub::announce_presence`]. With their sentences when `with_text` (a
+    /// connection that negotiated `profile_extras.v1`).
     pub fn statuses(
         &self,
         viewer: UserId,
-        users: &[UserId],
+        watchers: &Watchers,
         with_text: bool,
     ) -> Vec<PresenceEntry> {
         let now = OffsetDateTime::now_utc();
         let inner = self.read();
-        users
+        inner
+            .friends
+            .correct(viewer, watchers)
             .iter()
             .filter(|u| !inner.blocks.hidden(viewer, **u))
             .filter_map(|u| inner.shown.get(u).map(|s| s.entry(*u, with_text, now)))

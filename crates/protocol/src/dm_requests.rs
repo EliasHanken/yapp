@@ -16,6 +16,10 @@
 //! Whoever wrote is never told whether you accepted, ignored or haven't looked, except
 //! when you take messages only from people you already talk to: then starting a
 //! conversation with you is refused at once (`dm_closed`).
+//!
+//! Friends (`friends.v1`) always come in, whatever you chose. `friends` lets in only
+//! friends and people you already talk to, and refuses anyone else at once (`dm_closed`,
+//! with its own sentence). An app without it reads that choice as `unknown`.
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;

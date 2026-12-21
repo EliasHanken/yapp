@@ -1,7 +1,8 @@
 //! Privacy: who can message you (DM safety, for your account on every device; only on a
-//! server with message requests), and on this device (beta slice 8) whether crash
-//! reports are sent, the reports waiting and exactly what they hold, with Send and
-//! Delete. The switch is the same
+//! server with message requests; with friends, a fourth choice, friends only) and who
+//! can send you friend requests (`friend_requests`), each with a live preview of what
+//! happens to whom; and on this device (beta slice 8) whether crash reports are sent,
+//! the reports waiting and exactly what they hold, with Send and Delete. The switch is the same
 //! setting as the after-crash sheet's "Always send crash reports": on is "always", off
 //! is "never" (and the sheet stops asking). Development builds also get "Crash now
 //! (dev)" to try it out.
@@ -9,15 +10,15 @@
 use std::time::SystemTime;
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::crash_reports::Delivery;
 use yapp_crash::store::{Consent, Pending, Store};
-use yapp_domain::DmFrom;
+use yapp_domain::{DmFrom, FriendRequestsFrom};
 
 use super::check::Check;
-use super::{SettingsPanel, helper_text, section};
+use super::{SettingsPanel, helper_text, preview_frame, section};
 use crate::crash_sheet::{WHATS_IN_A_REPORT, sent_text};
 use crate::errors;
 use crate::form;
@@ -28,35 +29,134 @@ use crate::ui::button;
 use crate::ui::load_failed::{load_failed, retry_button};
 
 /// What each "Who can message me" choice is called, what it means, its icon, and its
-/// element id.
-pub(crate) fn dm_from_text(from: DmFrom) -> (&'static str, &'static str, Icon, &'static str) {
-    match from {
-        DmFrom::Workspaces => (
+/// element id. With `friends` (a server with them), each says what friends get: they
+/// always come in, so the two closed choices differ only in what someone new is told.
+pub(crate) fn dm_from_text(
+    from: DmFrom,
+    friends: bool,
+) -> (&'static str, &'static str, Icon, &'static str) {
+    match (from, friends) {
+        (DmFrom::Workspaces, false) => (
             "Anyone in my workspaces",
             "Everyone who shares a workspace with you can start a conversation.",
             Icon::Members,
             "dm-from-workspaces",
         ),
-        DmFrom::Requests => (
+        (DmFrom::Workspaces, true) => (
+            "Anyone in my workspaces",
+            "Everyone who shares a workspace with you, and your friends, can start a \
+             conversation.",
+            Icon::Members,
+            "dm-from-workspaces",
+        ),
+        (DmFrom::Requests, false) => (
             "Ask me first",
             "People you don't already talk to send a request; you choose to accept it.",
             Icon::Message,
             "dm-from-requests",
         ),
-        DmFrom::Existing => (
+        (DmFrom::Requests, true) => (
+            "Ask me first",
+            "Friends and people you talk to come straight in; anyone else in your \
+             workspaces asks first.",
+            Icon::Message,
+            "dm-from-requests",
+        ),
+        (DmFrom::Existing, false) => (
             "Only people I already talk to",
             "Nobody new can start a conversation with you.",
             Icon::PrivateChannel,
             "dm-from-existing",
         ),
+        (DmFrom::Existing, true) => (
+            "Only people I already talk to",
+            "Friends come in too. Anyone new is told you only take messages from people \
+             you already talk to.",
+            Icon::PrivateChannel,
+            "dm-from-existing",
+        ),
+        (DmFrom::Friends, _) => (
+            "Only friends and people I already talk to",
+            "Anyone new is told you take messages from friends, so they know a friend \
+             request is the way in.",
+            Icon::AddFriend,
+            "dm-from-friends",
+        ),
         // A newer server's choice: none of these is picked, and it isn't sent back.
-        DmFrom::Unknown => (
+        (DmFrom::Unknown, _) => (
             "Set by a newer version",
             "Your choice was made in a newer version of YAPP.",
             Icon::Info,
             "dm-from-unknown",
         ),
     }
+}
+
+/// Coming in at once.
+const COMES_IN: &str = "Comes straight in";
+
+/// The preview under "Who can message me": what happens, under `from`, to a friend
+/// (with `friends`), to someone you already talk to, and to someone new in your
+/// workspaces, who under a closed choice reads the server's own sentence about `me`.
+/// Nothing for a newer version's choice.
+pub(crate) fn dm_from_preview(
+    from: DmFrom,
+    friends: bool,
+    me: &str,
+) -> Vec<(&'static str, String)> {
+    let someone_new = match from {
+        DmFrom::Workspaces => COMES_IN.to_owned(),
+        DmFrom::Requests => "Waits in your Requests until you accept".to_owned(),
+        DmFrom::Existing => {
+            format!("Told “{me} only takes messages from people they already talk to”")
+        }
+        DmFrom::Friends => {
+            format!("Told “{me} only takes messages from friends and people they already talk to”")
+        }
+        DmFrom::Unknown => return Vec::new(),
+    };
+    let mut rows = Vec::new();
+    if friends {
+        rows.push(("A friend", COMES_IN.to_owned()));
+    }
+    rows.push(("Someone you already talk to", COMES_IN.to_owned()));
+    rows.push(("Someone new in your workspaces", someone_new));
+    rows
+}
+
+/// A live preview of who gets what under a choice: each `(who, what)` on its line, and
+/// a quieter `note` under them. `label` names it for a screen reader.
+pub(super) fn preview_rows(
+    id: &'static str,
+    label: &'static str,
+    rows: impl IntoIterator<Item = (&'static str, String)>,
+    note: Option<&'static str>,
+    t: &Theme,
+) -> Stateful<gpui::Div> {
+    let c = t.colors;
+    let lines = rows.into_iter().map(|(who, what)| {
+        div()
+            .id(SharedString::from(format!("{id}-{who}")))
+            .role(Role::Label)
+            .aria_label(SharedString::from(format!("{who}: {what}")))
+            .flex()
+            .items_baseline()
+            .gap(Theme::space(3))
+            .text_size(px(t.size.small))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(210.0))
+                    .text_color(c.muted)
+                    .child(who),
+            )
+            .child(div().flex_1().min_w_0().text_color(c.text).child(what))
+    });
+    preview_frame(id, label, t)
+        .p(Theme::space(3))
+        .gap(Theme::space(2))
+        .children(lines)
+        .children(note.map(|note| helper_text(note, t)))
 }
 
 /// Whether the switch shows on: only once the person chose "always".
@@ -91,6 +191,17 @@ pub(super) struct PrivacyPage {
     pub(super) dm_from: Option<Remote<DmFrom>>,
     /// Why the last choice didn't save.
     pub(super) dm_from_error: Option<String>,
+    /// Who can message you as the server last confirmed it (loaded, or saved), what a
+    /// choice that fails goes back to: not the one shown before it, which may itself
+    /// still be on its way.
+    pub(super) dm_from_saved: Option<DmFrom>,
+    /// Who can send you friend requests; `None` on a server without friends (which is
+    /// also when "Who can message me" doesn't offer friends only).
+    pub(super) requests_from: Option<Remote<FriendRequestsFrom>>,
+    /// Why the last choice didn't save.
+    pub(super) requests_from_error: Option<String>,
+    /// [`Self::dm_from_saved`] for who can send you friend requests.
+    pub(super) requests_from_saved: Option<FriendRequestsFrom>,
 }
 
 impl PrivacyPage {
@@ -116,6 +227,21 @@ impl PrivacyPage {
 }
 
 impl SettingsPanel {
+    /// Connected: what the server offers is known now, so a card left out for want of
+    /// it (Settings opened before the first connection) or that failed to load, loads.
+    pub(crate) fn connected(&mut self, cx: &mut Context<Self>) {
+        fn settled<T>(card: &Option<Remote<T>>) -> bool {
+            matches!(card, Some(Remote::Loading | Remote::Loaded(_)))
+        }
+        if !settled(&self.privacy.dm_from) {
+            self.load_dm_from(cx);
+        }
+        if !settled(&self.privacy.requests_from) {
+            self.load_requests_from(cx);
+        }
+        cx.notify();
+    }
+
     /// Fetch who can message you, if the server has message requests.
     pub(super) fn load_dm_from(&mut self, cx: &mut Context<Self>) {
         if !self.client.server_has_dm_requests() {
@@ -128,13 +254,15 @@ impl SettingsPanel {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let from = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
+                this.privacy.dm_from_saved = from.loaded().copied();
                 this.privacy.dm_from = Some(from);
                 cx.notify();
             });
         }));
     }
 
-    /// Pick `from`: shown at once, saved to the server, and put back if that fails.
+    /// Pick `from`: shown at once, saved to the server, and if that fails put back to
+    /// what the server last confirmed (choices made quickly can overlap).
     pub(super) fn choose_dm_from(&mut self, from: DmFrom, cx: &mut Context<Self>) {
         let Some(Remote::Loaded(before)) = self.privacy.dm_from else {
             return;
@@ -142,6 +270,7 @@ impl SettingsPanel {
         if before == from {
             return;
         }
+        self.privacy.dm_from_saved.get_or_insert(before);
         self.privacy.dm_from = Some(Remote::Loaded(from));
         self.privacy.dm_from_error = None;
         let client = self.client.clone();
@@ -150,13 +279,18 @@ impl SettingsPanel {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 let why = match done {
-                    Ok(Ok(())) => return,
+                    Ok(Ok(())) => {
+                        this.privacy.dm_from_saved = Some(from);
+                        return;
+                    }
                     Ok(Err(e)) => errors::user_message(&e, "the server"),
                     Err(e) => e.to_string(),
                 };
-                // Unless another choice came since, the one that saved stays shown.
-                if matches!(this.privacy.dm_from, Some(Remote::Loaded(now)) if now == from) {
-                    this.privacy.dm_from = Some(Remote::Loaded(before));
+                // Unless another choice came since (its own answer settles it), go back.
+                if matches!(this.privacy.dm_from, Some(Remote::Loaded(now)) if now == from)
+                    && let Some(saved) = this.privacy.dm_from_saved
+                {
+                    this.privacy.dm_from = Some(Remote::Loaded(saved));
                 }
                 this.privacy.dm_from_error = Some(format!("Couldn't save that: {why}"));
                 cx.notify();
@@ -180,8 +314,14 @@ impl SettingsPanel {
             )),
             Remote::Loaded(current) => {
                 let current = *current;
-                let options = DmFrom::ALL.map(|from| {
-                    let (title, hint, glyph, id) = dm_from_text(from);
+                // Friends only is offered on a server with friends; chosen there and
+                // seen from one without, it shows as picked.
+                let friends = self.privacy.requests_from.is_some();
+                let offered = DmFrom::ALL
+                    .into_iter()
+                    .filter(move |f| friends || *f != DmFrom::Friends || *f == current);
+                let options = offered.map(|from| {
+                    let (title, hint, glyph, id) = dm_from_text(from, friends);
                     form::choice_card(id, glyph, title, hint.into(), from == current, &t)
                         .debug_selector(move || id.to_owned())
                         .on_click(cx.listener(move |this, _, _, cx| this.choose_dm_from(from, cx)))
@@ -197,7 +337,21 @@ impl SettingsPanel {
                         .children(options),
                 )
                 .when(current == DmFrom::Unknown, |d| {
-                    d.child(helper_text(dm_from_text(DmFrom::Unknown).1, &t))
+                    d.child(helper_text(dm_from_text(DmFrom::Unknown, friends).1, &t))
+                })
+                .map(|d| {
+                    let me = crate::blocking::shown_name(&self.client.user()).to_owned();
+                    let preview = dm_from_preview(current, friends, &me);
+                    match preview.is_empty() {
+                        true => d,
+                        false => d.child(preview_rows(
+                            "dm-from-preview",
+                            "Preview: who can message you",
+                            preview,
+                            None,
+                            &t,
+                        )),
+                    }
                 })
                 .child(helper_text(
                     "For your account, on every device. Conversations you already have stay \
@@ -363,6 +517,7 @@ impl SettingsPanel {
             .flex_col()
             .gap(Theme::space(4))
             .children(self.render_dm_from(cx))
+            .children(self.render_requests_from(cx))
             .child(reports)
             .map(|d| dev_crash_now(d, &t))
     }

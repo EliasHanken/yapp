@@ -1,6 +1,6 @@
 [package]
 name = "yapp-gpui"
-version = "0.0.1"
+version = "0.0.2"
 description = "The YAPP desktop app, on GPUI (ADR-0008)."
 edition.workspace = true
 rust-version.workspace = true
@@ -55,6 +55,8 @@ url = "2"
 uuid = "1"
 
 [dev-dependencies]
+# Its test hooks (`pretend_server_has`), for views over an offline client.
+yapp-client-core = { path = "../../crates/client-core", features = ["testing"] }
 # GPUI's headless test platform, for tests that drive real elements.
 gpui = { version = "0.3", features = ["test-support"] }
 # Dates written as literals in tests.

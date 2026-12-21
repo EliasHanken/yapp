@@ -30,10 +30,13 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::section_label::section_label;
 
 mod about;
+mod ai_tools;
 mod appearance;
 mod apps;
 mod check;
 mod delete_account;
+mod developer;
+mod friend_requests;
 mod messages;
 mod notifications;
 pub(crate) mod privacy;
@@ -55,6 +58,9 @@ pub enum SettingsTab {
     Account,
     Devices,
     Blocked,
+    /// Your personal AI tokens (`mcp.v1`).
+    AiTools,
+    Developer,
     Appearance,
     Messages,
     Voice,
@@ -64,6 +70,8 @@ pub enum SettingsTab {
     Privacy,
     Apps,
     Webhooks,
+    /// The open workspace's AI tools switch and members' tokens (`mcp.v1`).
+    WorkspaceAiTools,
     Invites,
     RateLimits,
     About,
@@ -77,18 +85,32 @@ pub struct TabGroup {
 }
 
 impl SettingsTab {
-    /// The menu's sections for this person, without empty ones: `workspace` holds the
-    /// open workspace's pages they may manage (none unless they own or administer it).
-    pub fn groups(instance_admin: bool, workspace: Vec<SettingsTab>) -> Vec<TabGroup> {
+    /// The menu's sections for this person, without empty ones: `ai_tools` adds your AI
+    /// tokens' page, `developer` the Developer page (where the server has it), and
+    /// `workspace` holds the open workspace's pages they may manage (none unless they own
+    /// or administer it).
+    pub fn groups(
+        instance_admin: bool,
+        ai_tools: bool,
+        developer: bool,
+        workspace: Vec<SettingsTab>,
+    ) -> Vec<TabGroup> {
+        let mut you = vec![
+            SettingsTab::Profile,
+            SettingsTab::Account,
+            SettingsTab::Devices,
+            SettingsTab::Blocked,
+        ];
+        if ai_tools {
+            you.push(SettingsTab::AiTools);
+        }
+        if developer {
+            you.push(SettingsTab::Developer);
+        }
         let groups = [
             TabGroup {
                 title: "You",
-                tabs: vec![
-                    SettingsTab::Profile,
-                    SettingsTab::Account,
-                    SettingsTab::Devices,
-                    SettingsTab::Blocked,
-                ],
+                tabs: you,
             },
             TabGroup {
                 title: "This device",
@@ -125,6 +147,8 @@ impl SettingsTab {
             SettingsTab::Account => Icon::Account,
             SettingsTab::Devices => Icon::Devices,
             SettingsTab::Blocked => Icon::Block,
+            SettingsTab::AiTools | SettingsTab::WorkspaceAiTools => Icon::Actions,
+            SettingsTab::Developer => Icon::Code,
             SettingsTab::Appearance => Icon::Appearance,
             SettingsTab::Messages => Icon::Message,
             SettingsTab::Voice => Icon::Mic,
@@ -147,15 +171,20 @@ impl SettingsTab {
             SettingsTab::Account => "Your password, recovery codes, your data and your account.",
             SettingsTab::Devices => "Where you're signed in, and signing a device out.",
             SettingsTab::Blocked => "People you've blocked, and unblocking them.",
+            SettingsTab::AiTools => "Tokens that let your own AI tools read a workspace.",
+            SettingsTab::Developer => {
+                "Bots you make: their secrets, where they run, and what they got."
+            }
             SettingsTab::Appearance => "How YAPP looks on this device.",
             SettingsTab::Messages => "How your messages go from this device.",
             SettingsTab::Voice => "Your microphone and speakers, and how you talk in calls.",
             SettingsTab::Sharing => "What sharing your screen can do on this device.",
             SettingsTab::Sounds => "Which sounds play on this device, and how loud.",
             SettingsTab::Notifications => "What notifies you on this device, and what it shows.",
-            SettingsTab::Privacy => "Who can message you, and this device's crash reports.",
+            SettingsTab::Privacy => "Who can message you or ask to be friends, and crash reports.",
             SettingsTab::Apps => "The apps in this workspace, and adding new ones.",
             SettingsTab::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
+            SettingsTab::WorkspaceAiTools => "Whether members' AI tools may read this workspace.",
             SettingsTab::Invites => "Invite links that let people join this server.",
             SettingsTab::RateLimits => "Who ran into this server's limits lately.",
             SettingsTab::About => "This version of YAPP, the server it talks to, and updates.",
@@ -168,6 +197,8 @@ impl SettingsTab {
             SettingsTab::Account => "Account",
             SettingsTab::Devices => "Devices",
             SettingsTab::Blocked => "Blocked",
+            SettingsTab::AiTools | SettingsTab::WorkspaceAiTools => "AI tools",
+            SettingsTab::Developer => "Developer",
             SettingsTab::Appearance => "Appearance",
             SettingsTab::Messages => "Messages",
             SettingsTab::Voice => "Voice",
@@ -256,11 +287,20 @@ pub struct SettingsPanel {
     undo_send_result: Option<String>,
     tab: SettingsTab,
     profile: Entity<ProfileEditor>,
+    /// The apps you made; `None` unless the server has the Developer page.
+    developer: Option<Entity<developer::DeveloperPage>>,
     /// The open workspace's apps; `None` unless you own or administer it.
     apps: Option<Entity<apps::AppsPage>>,
     /// The open workspace's webhooks; `None` unless you own or administer it and the
     /// server has them.
     webhooks: Option<Entity<webhooks::WebhooksPage>>,
+    /// Your AI tokens (`None` only in tests that leave it out). Its tab shows once the
+    /// server has something to show ([`ai_tools::mine::AiToolsPage::offered`]).
+    ai_tools: Option<Entity<ai_tools::mine::AiToolsPage>>,
+    /// The open workspace's AI tools; `None` unless you own or administer it. Its tab
+    /// shows once the server has something to show
+    /// ([`ai_tools::workspace::WorkspaceAiToolsPage::offered`]).
+    workspace_ai: Option<Entity<ai_tools::workspace::WorkspaceAiToolsPage>>,
     /// The app's updater, for About (none in tests).
     updates: Option<Entity<crate::updates::Updates>>,
     focus: FocusHandle,
@@ -382,6 +422,70 @@ impl SettingsPanel {
                 },
             ));
         }
+        // Only where the server has its routes (`apps.dev.v1`); it checks every call again.
+        // Settings is made anew each time it opens, so a server that gains them shows the
+        // tab the next time; watching for `ready` while it's open isn't worth the plumbing.
+        let developer = client.server_has_apps_dev().then(|| {
+            cx.new(|cx| developer::DeveloperPage::new(rt.clone(), client.clone(), theme, cx))
+        });
+        if let Some(developer) = &developer {
+            subs.push(
+                cx.subscribe(
+                    developer,
+                    |_, _, event: &developer::DeveloperEvent, cx| match event {
+                        developer::DeveloperEvent::Confirm(c) => {
+                            cx.emit(SettingsEvent::Confirm(c.clone()))
+                        }
+                    },
+                ),
+            );
+        }
+        // Made for everyone, and shown once the server says there's something to show:
+        // without `mcp.v1` your tokens can still be listed and revoked (and an admin can
+        // turn AI tools off), so none is stranded when the operator switches them off. The
+        // server checks every call again. Settings is made anew each time it opens.
+        let ai_tools =
+            cx.new(|cx| ai_tools::mine::AiToolsPage::new(rt.clone(), client.clone(), theme, cx));
+        {
+            let page = &ai_tools;
+            subs.push(
+                cx.subscribe(
+                    page,
+                    |_, _, event: &ai_tools::mine::AiToolsEvent, cx| match event {
+                        ai_tools::mine::AiToolsEvent::Confirm(c) => {
+                            cx.emit(SettingsEvent::Confirm(c.clone()))
+                        }
+                    },
+                ),
+            );
+            // Its tab shows once the page knows a workspace allows AI tools.
+            subs.push(cx.observe(page, |_, _, cx| cx.notify()));
+        }
+        let workspace_ai = workspace
+            .clone()
+            .filter(|_| ai_tools::workspace::manages(role))
+            .map(|ws| {
+                cx.new(|_| {
+                    ai_tools::workspace::WorkspaceAiToolsPage::new(
+                        rt.clone(),
+                        client.clone(),
+                        theme,
+                        ws,
+                    )
+                })
+            });
+        if let Some(page) = &workspace_ai {
+            // Its tab shows once the page knows the server has something to show.
+            subs.push(cx.observe(page, |_, _, cx| cx.notify()));
+            subs.push(cx.subscribe(
+                page,
+                |_, _, event: &ai_tools::workspace::WorkspaceAiToolsEvent, cx| match event {
+                    ai_tools::workspace::WorkspaceAiToolsEvent::Confirm(c) => {
+                        cx.emit(SettingsEvent::Confirm(c.clone()))
+                    }
+                },
+            ));
+        }
         let voice = voice::VoicePage::new(theme, cx);
         let recovery = recovery::RecoveryCodesState::new(&theme, cx);
         subs.push(cx.subscribe_in(
@@ -457,8 +561,11 @@ impl SettingsPanel {
             privacy: privacy::PrivacyPage::new(),
             tab: SettingsTab::Profile,
             profile,
+            developer,
             apps,
             webhooks,
+            ai_tools: Some(ai_tools),
+            workspace_ai,
             focus: cx.focus_handle(),
             updates,
             _subs: subs,
@@ -470,8 +577,15 @@ impl SettingsPanel {
         panel.load_invites_if_admin(cx);
         panel.load_blocked(cx);
         panel.load_dm_from(cx);
+        panel.load_requests_from(cx);
         panel.load_export(cx);
         panel.listen_for_export(cx);
+        if let Some(page) = &panel.ai_tools {
+            page.update(cx, |p, cx| p.reload(cx));
+        }
+        if let Some(page) = &panel.workspace_ai {
+            page.update(cx, |p, cx| p.reload(cx));
+        }
         panel
     }
 
@@ -495,11 +609,20 @@ impl SettingsPanel {
         }
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
+        if let Some(developer) = &self.developer {
+            developer.update(cx, |d, cx| d.set_theme(theme, cx));
+        }
         if let Some(apps) = &self.apps {
             apps.update(cx, |a, cx| a.set_theme(theme, cx));
         }
         if let Some(webhooks) = &self.webhooks {
             webhooks.update(cx, |w, cx| w.set_theme(theme, cx));
+        }
+        if let Some(page) = &self.ai_tools {
+            page.update(cx, |p, cx| p.set_theme(theme, cx));
+        }
+        if let Some(page) = &self.workspace_ai {
+            page.update(cx, |p, cx| p.set_theme(theme, cx));
         }
         cx.notify();
     }
@@ -1008,13 +1131,21 @@ impl SettingsPanel {
     }
 
     /// The open workspace's pages this person manages, in the menu's order.
-    fn workspace_tabs(&self) -> Vec<SettingsTab> {
+    fn workspace_tabs(&self, cx: &App) -> Vec<SettingsTab> {
         let mut tabs = Vec::new();
         if self.apps.is_some() {
             tabs.push(SettingsTab::Apps);
         }
         if self.webhooks.is_some() {
             tabs.push(SettingsTab::Webhooks);
+        }
+        // Once the server has something to show there.
+        if self
+            .workspace_ai
+            .as_ref()
+            .is_some_and(|p| p.read(cx).offered())
+        {
+            tabs.push(SettingsTab::WorkspaceAiTools);
         }
         tabs
     }
@@ -1036,6 +1167,17 @@ impl SettingsPanel {
         if self.tab == SettingsTab::Voice {
             self.voice.closed();
         }
+        // Leaving AI tools forgets a token on screen and what was typed.
+        if let (SettingsTab::AiTools, Some(page)) = (self.tab, &self.ai_tools) {
+            page.update(cx, |p, cx| p.left(cx));
+        }
+        if let (SettingsTab::WorkspaceAiTools, Some(page)) = (self.tab, &self.workspace_ai) {
+            page.update(cx, |p, _| p.left());
+        }
+        // Leaving Developer forgets any secret it had on screen.
+        if let (SettingsTab::Developer, Some(developer)) = (self.tab, &self.developer) {
+            developer.update(cx, |d, cx| d.left(cx));
+        }
         self.tab = tab;
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
@@ -1043,11 +1185,20 @@ impl SettingsPanel {
         if tab == SettingsTab::Privacy {
             self.privacy.reload();
         }
+        if let (SettingsTab::Developer, Some(developer)) = (tab, &self.developer) {
+            developer.update(cx, |d, cx| d.reload(cx));
+        }
         if let (SettingsTab::Apps, Some(apps)) = (tab, &self.apps) {
             apps.update(cx, |a, cx| a.reload(cx));
         }
         if let (SettingsTab::Webhooks, Some(webhooks)) = (tab, &self.webhooks) {
             webhooks.update(cx, |w, cx| w.reload(cx));
+        }
+        if let (SettingsTab::AiTools, Some(page)) = (tab, &self.ai_tools) {
+            page.update(cx, |p, cx| p.reload(cx));
+        }
+        if let (SettingsTab::WorkspaceAiTools, Some(page)) = (tab, &self.workspace_ai) {
+            page.update(cx, |p, cx| p.reload(cx));
         }
         // Coming back to a page that couldn't load tries again: the server may be back.
         self.retry_if_failed(tab, cx);
@@ -1078,6 +1229,7 @@ impl SettingsPanel {
                 }
             }
             SettingsTab::Account
+            | SettingsTab::Developer
             | SettingsTab::Appearance
             | SettingsTab::Messages
             | SettingsTab::Voice
@@ -1087,6 +1239,8 @@ impl SettingsPanel {
             | SettingsTab::Privacy
             | SettingsTab::Apps
             | SettingsTab::Webhooks
+            | SettingsTab::AiTools
+            | SettingsTab::WorkspaceAiTools
             | SettingsTab::About => {}
         }
         cx.notify();
@@ -1098,8 +1252,11 @@ impl SettingsPanel {
         let c = t.colors;
         let selected = tab == self.tab;
         div()
-            .id(SharedString::from(format!("settings-tab-{}", tab.label())))
+            // By its name in code: two tabs may share a label ("AI tools").
+            .id(SharedString::from(format!("settings-tab-{tab:?}")))
             .role(Role::Tab)
+            .aria_label(tab.label())
+            .aria_selected(selected)
             .focusable()
             .tab_stop(true)
             .px(Theme::space(2))
@@ -1150,7 +1307,13 @@ impl SettingsPanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let groups = SettingsTab::groups(self.invites.is_some(), self.workspace_tabs());
+        let ai_tools = self.ai_tools.as_ref().is_some_and(|p| p.read(cx).offered());
+        let groups = SettingsTab::groups(
+            self.invites.is_some(),
+            ai_tools,
+            self.developer.is_some(),
+            self.workspace_tabs(cx),
+        );
         div()
             .flex_none()
             .w(px(168.0))
@@ -1267,12 +1430,24 @@ impl Render for SettingsPanel {
             SettingsTab::Privacy => self.render_privacy(cx).into_any_element(),
             SettingsTab::RateLimits => self.render_rate_limits(cx).into_any_element(),
             SettingsTab::About => self.render_about(cx).into_any_element(),
+            SettingsTab::Developer => match &self.developer {
+                Some(developer) => developer.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             SettingsTab::Apps => match &self.apps {
                 Some(apps) => apps.clone().into_any_element(),
                 None => div().into_any_element(),
             },
             SettingsTab::Webhooks => match &self.webhooks {
                 Some(webhooks) => webhooks.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            SettingsTab::AiTools => match &self.ai_tools {
+                Some(page) => page.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            SettingsTab::WorkspaceAiTools => match &self.workspace_ai {
+                Some(page) => page.clone().into_any_element(),
                 None => div().into_any_element(),
             },
             SettingsTab::Invites => match self.render_invites(cx) {
@@ -1360,11 +1535,13 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
 
-    const ALL_TABS: [SettingsTab; 16] = [
+    const ALL_TABS: [SettingsTab; 19] = [
         SettingsTab::Profile,
         SettingsTab::Account,
         SettingsTab::Devices,
         SettingsTab::Blocked,
+        SettingsTab::AiTools,
+        SettingsTab::Developer,
         SettingsTab::Appearance,
         SettingsTab::Messages,
         SettingsTab::Voice,
@@ -1374,6 +1551,7 @@ mod tests {
         SettingsTab::Privacy,
         SettingsTab::Apps,
         SettingsTab::Webhooks,
+        SettingsTab::WorkspaceAiTools,
         SettingsTab::Invites,
         SettingsTab::RateLimits,
         SettingsTab::About,
@@ -1404,6 +1582,21 @@ mod tests {
         tokio::runtime::Runtime,
         ClientHandle,
     ) {
+        panel_in(cx, tab, None, None)
+    }
+
+    /// [`panel`], opened from `workspace` where you have `role`.
+    fn panel_in(
+        cx: &mut TestAppContext,
+        tab: SettingsTab,
+        workspace: Option<(WorkspaceId, String)>,
+        role: Option<WorkspaceRole>,
+    ) -> (
+        Entity<SettingsPanel>,
+        &mut VisualTestContext,
+        tokio::runtime::Runtime,
+        ClientHandle,
+    ) {
         cx.update(|cx| {
             form::bind_keys(cx);
             crate::text_input::bind_keys(cx);
@@ -1425,8 +1618,8 @@ mod tests {
                 handle,
                 panel_client,
                 Theme::load(false),
-                None,
-                None,
+                workspace,
+                role,
                 window,
                 cx,
             )
@@ -1615,6 +1808,217 @@ mod tests {
         assert_eq!(dm_from_shown(&view, cx), Some(DmFrom::Requests));
     }
 
+    /// Privacy as on a server with friends: who can send you requests loaded as
+    /// `requests`, and who can message you as `dm`.
+    fn privacy_with_friends(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        requests: yapp_domain::FriendRequestsFrom,
+        dm: yapp_domain::DmFrom,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.privacy.requests_from = Some(Remote::Loaded(requests));
+                p.privacy.dm_from = Some(Remote::Loaded(dm));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    /// The options of the radio group named `name`, in order.
+    fn options_of(cx: &mut VisualTestContext, name: &str) -> Vec<String> {
+        let tree = a11y_tree::tree(cx);
+        let group = tree
+            .with_role("RadioGroup")
+            .into_iter()
+            .find(|n| n.label.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("{name}"));
+        tree.children_of(group)
+            .iter()
+            .filter_map(|n| n.label.clone())
+            .collect()
+    }
+
+    fn requests_from_shown(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+    ) -> Option<yapp_domain::FriendRequestsFrom> {
+        cx.update(|_, cx| match view.read(cx).privacy.requests_from {
+            Some(Remote::Loaded(from)) => Some(from),
+            _ => None,
+        })
+    }
+
+    fn pick_requests_from(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        from: yapp_domain::FriendRequestsFrom,
+    ) {
+        assert!(
+            cx.debug_bounds(super::friend_requests::requests_from_text(from).3)
+                .is_some(),
+            "its card is drawn"
+        );
+        cx.update(|_, cx| view.update(cx, |p, cx| p.choose_requests_from(from, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn friend_settings_hide_on_a_server_without_friends(cx: &mut TestAppContext) {
+        use yapp_domain::DmFrom;
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Privacy);
+        assert!(!has_label(cx, "Who can send me friend requests"));
+        privacy_choosing(&view, cx, DmFrom::Requests);
+        let options = options_of(cx, "Who can message me");
+        assert!(
+            !options.iter().any(|o| o.contains("friends")),
+            "{options:?}"
+        );
+        // The old wording: there are no friends to mention.
+        assert!(has_label(
+            cx,
+            "Someone new in your workspaces: Waits in your Requests until you accept"
+        ));
+        assert!(!has_label(cx, "A friend: Comes straight in"));
+    }
+
+    #[gpui::test]
+    fn settings_opened_before_connecting_show_the_cards_once_connected(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Privacy);
+        assert!(!has_card(cx, "Who can send me friend requests"));
+        assert!(!has_card(cx, "Who can message me"));
+        // The first connection says the server has both.
+        client.pretend_server_has(true, true);
+        cx.update(|_, cx| view.update(cx, |p, cx| p.connected(cx)));
+        cx.run_until_parked();
+        assert!(has_card(cx, "Who can send me friend requests"));
+        assert!(has_card(cx, "Who can message me"));
+    }
+
+    #[gpui::test]
+    fn who_can_send_me_friend_requests_offers_three_choices_with_a_live_preview(
+        cx: &mut TestAppContext,
+    ) {
+        use yapp_domain::{DmFrom, FriendRequestsFrom};
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Privacy);
+        privacy_with_friends(&view, cx, FriendRequestsFrom::Everyone, DmFrom::Workspaces);
+        assert!(has_card(cx, "Who can send me friend requests"));
+        assert_eq!(
+            options_of(cx, "Who can send me friend requests"),
+            [
+                "Anyone who knows my username",
+                "People in my workspaces",
+                "Nobody"
+            ]
+        );
+        assert!(has_label(
+            cx,
+            "Anyone else who knows your username: Their request reaches you, unless you've blocked or declined them"
+        ));
+        // The runtime isn't driven: the pick shows at once, and the preview follows.
+        // (Picked as its card's click does: the card is below the test window's fold.)
+        pick_requests_from(&view, cx, FriendRequestsFrom::Workspaces);
+        assert_eq!(
+            requests_from_shown(&view, cx),
+            Some(FriendRequestsFrom::Workspaces)
+        );
+        assert!(has_label(
+            cx,
+            "Anyone else who knows your username: Told no request went to that username"
+        ));
+        assert!(has_label(
+            cx,
+            "Someone in your workspaces: Their request reaches you, unless you've blocked or declined them"
+        ));
+    }
+
+    #[gpui::test]
+    fn a_friend_requests_choice_goes_through_client_core_and_offline_goes_back(
+        cx: &mut TestAppContext,
+    ) {
+        use yapp_domain::{DmFrom, FriendRequestsFrom};
+        let (view, cx, rt, _client) = panel(cx, SettingsTab::Privacy);
+        privacy_with_friends(&view, cx, FriendRequestsFrom::Everyone, DmFrom::Workspaces);
+        pick_requests_from(&view, cx, FriendRequestsFrom::Nobody);
+        assert_eq!(
+            requests_from_shown(&view, cx),
+            Some(FriendRequestsFrom::Nobody)
+        );
+        // Client-core can't reach a server: the choice goes back, and says why.
+        let refused = crate::form::testing::run_jobs_until(&rt, cx, |cx| {
+            cx.update(|_, cx| view.read(cx).privacy.requests_from_error.is_some())
+        });
+        assert!(refused, "client-core answered");
+        assert_eq!(
+            requests_from_shown(&view, cx),
+            Some(FriendRequestsFrom::Everyone)
+        );
+        let want = format!("Couldn't save that: {}", crate::friends::OFFLINE);
+        let tree = a11y_tree::tree(cx);
+        assert_eq!(tree.labelled(&want).role, "Alert");
+    }
+
+    #[gpui::test]
+    fn two_quick_choices_that_both_fail_go_back_to_what_the_server_had(cx: &mut TestAppContext) {
+        use yapp_domain::{DmFrom, FriendRequestsFrom};
+        let (view, cx, rt, _client) = panel(cx, SettingsTab::Privacy);
+        privacy_with_friends(&view, cx, FriendRequestsFrom::Everyone, DmFrom::Workspaces);
+        // Nobody, then Workspaces before Nobody's answer: neither saves (offline).
+        pick_requests_from(&view, cx, FriendRequestsFrom::Nobody);
+        pick_requests_from(&view, cx, FriendRequestsFrom::Workspaces);
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.choose_dm_from(DmFrom::Existing, cx);
+                p.choose_dm_from(DmFrom::Requests, cx);
+            })
+        });
+        let settled = crate::form::testing::run_jobs_until(&rt, cx, |cx| {
+            cx.update(|_, cx| {
+                let p = &view.read(cx).privacy;
+                matches!(
+                    p.requests_from,
+                    Some(Remote::Loaded(FriendRequestsFrom::Everyone))
+                ) && matches!(p.dm_from, Some(Remote::Loaded(DmFrom::Workspaces)))
+            })
+        });
+        assert!(
+            settled,
+            "back to what was loaded, not to the first choice that never saved: {:?} {:?}",
+            requests_from_shown(&view, cx),
+            dm_from_shown(&view, cx)
+        );
+    }
+
+    #[gpui::test]
+    fn with_friends_who_can_message_me_offers_friends_only_and_shows_what_it_says(
+        cx: &mut TestAppContext,
+    ) {
+        use yapp_domain::{DmFrom, FriendRequestsFrom};
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Privacy);
+        privacy_with_friends(&view, cx, FriendRequestsFrom::Everyone, DmFrom::Requests);
+        assert_eq!(
+            options_of(cx, "Who can message me"),
+            [
+                "Anyone in my workspaces",
+                "Ask me first",
+                "Only people I already talk to",
+                "Only friends and people I already talk to"
+            ]
+        );
+        assert!(has_label(cx, "A friend: Comes straight in"));
+        click_at(cx, "dm-from-friends");
+        assert_eq!(dm_from_shown(&view, cx), Some(DmFrom::Friends));
+        let me = crate::blocking::shown_name(&client.user()).to_owned();
+        assert!(has_label(
+            cx,
+            &format!(
+                "Someone new in your workspaces: Told “{me} only takes messages from friends \
+                 and people they already talk to”"
+            )
+        ));
+    }
+
     #[gpui::test]
     fn a_choice_that_doesnt_save_goes_back_and_says_why(cx: &mut TestAppContext) {
         use yapp_domain::DmFrom;
@@ -1687,25 +2091,82 @@ mod tests {
             tabs: vec![Invites, RateLimits],
         };
         assert_eq!(
-            SettingsTab::groups(false, vec![]),
+            SettingsTab::groups(false, false, false, vec![]),
             vec![you.clone(), device.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(false, vec![Apps, Webhooks]),
+            SettingsTab::groups(false, false, false, vec![Apps, Webhooks]),
             vec![you.clone(), device.clone(), workspace.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true, vec![]),
+            SettingsTab::groups(true, false, false, vec![]),
             vec![you.clone(), device.clone(), server.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true, vec![Apps, Webhooks]),
-            vec![you, device, workspace, server]
+            SettingsTab::groups(true, false, false, vec![Apps, Webhooks]),
+            vec![you.clone(), device.clone(), workspace, server]
+        );
+        let you_with_ai = TabGroup {
+            title: "You",
+            tabs: vec![Profile, Account, Devices, Blocked, AiTools],
+        };
+        let workspace_with_ai = TabGroup {
+            title: "This workspace",
+            tabs: vec![Apps, Webhooks, WorkspaceAiTools],
+        };
+        assert_eq!(
+            SettingsTab::groups(false, true, false, vec![Apps, Webhooks, WorkspaceAiTools]),
+            vec![you_with_ai, device.clone(), workspace_with_ai]
+        );
+        // Developer is the last of "You", where the server has it.
+        let mut you_making = you;
+        you_making.tabs.push(Developer);
+        assert_eq!(
+            SettingsTab::groups(false, false, true, vec![]),
+            vec![you_making, device]
         );
     }
 
+    #[gpui::test]
+    fn leaving_developer_forgets_a_secret_on_screen(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
+        let handle = rt.handle().clone();
+        view.update(cx, |p, cx| {
+            let page = cx.new(|cx| {
+                let mut d = developer::DeveloperPage::new(handle, client, Theme::load(false), cx);
+                developer::show_a_secret(&mut d, cx);
+                d
+            });
+            p.developer = Some(page);
+            p.select_tab(SettingsTab::Developer, cx);
+        });
+        cx.run_until_parked();
+        assert!(has_label(cx, "Copy webhook secret"), "shown while there");
+
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::Profile, cx));
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::Developer, cx));
+        cx.run_until_parked();
+        assert!(
+            !has_label(cx, "Copy webhook secret"),
+            "gone after a tab switch"
+        );
+    }
+
+    #[gpui::test]
+    fn developer_hides_on_a_server_without_its_routes(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Profile);
+        let tree = a11y_tree::tree(cx);
+        let tabs: Vec<_> = tree
+            .with_role("Tab")
+            .iter()
+            .filter_map(|n| n.label.clone())
+            .collect();
+        assert!(tabs.iter().any(|t| t == "Blocked"), "{tabs:?}");
+        assert!(!tabs.iter().any(|t| t == "Developer"), "{tabs:?}");
+    }
+
     fn server_groups(invites: &Option<Remote<Vec<InviteDto>>>) -> usize {
-        SettingsTab::groups(invites.is_some(), vec![])
+        SettingsTab::groups(invites.is_some(), false, false, vec![])
             .iter()
             .filter(|g| g.title == "This server")
             .count()
@@ -1789,5 +2250,235 @@ mod tests {
         assert_eq!(server_groups(&invites), 1, "still an admin's pages");
         assert!(matches!(&invites, Some(Remote::Failed(why)) if why.starts_with("Still")));
         assert!(matches!(&rate_limits, Some(Remote::Failed(why)) if why.starts_with("Still")));
+    }
+
+    // ---- AI tools ----------------------------------------------------------------------
+
+    /// How many menu entries are called `label`.
+    fn tabs_called(cx: &mut VisualTestContext, label: &str) -> usize {
+        a11y_tree::tree(cx)
+            .with_role("Tab")
+            .iter()
+            .filter(|n| n.label.as_deref() == Some(label))
+            .count()
+    }
+
+    /// Your AI tools page, as the panel makes it on a server that has them, with a
+    /// workspace that allows them.
+    fn offer_ai_tools(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        rt: &tokio::runtime::Runtime,
+        client: &ClientHandle,
+    ) -> Entity<ai_tools::mine::AiToolsPage> {
+        let (handle, client) = (rt.handle().clone(), client.clone());
+        let page = view.update(cx, |p, cx| {
+            let page = cx.new(|cx| {
+                let mut page =
+                    ai_tools::mine::AiToolsPage::new(handle, client, Theme::load(false), cx);
+                page.can_make = true;
+                page
+            });
+            page.update(cx, |page, cx| {
+                page.loaded(
+                    Remote::Loaded(yapp_protocol::ai_tokens::AiTokensResponse {
+                        tokens: Vec::new(),
+                        workspaces: vec![WorkspaceId::new()],
+                    }),
+                    cx,
+                )
+            });
+            p.ai_tools = Some(page.clone());
+            cx.notify();
+            page
+        });
+        cx.run_until_parked();
+        page
+    }
+
+    /// A token as just made, with a stand-in shaped like one, never a real one.
+    fn made_token() -> yapp_client_core::ai_tokens::NewAiToken {
+        yapp_client_core::ai_tokens::NewAiToken::new(
+            yapp_protocol::ai_tokens::AiTokenDto {
+                id: yapp_domain::AccessTokenId::new(),
+                workspace_id: WorkspaceId::new(),
+                name: "Claude".into(),
+                scopes: vec![yapp_protocol::ai_tokens::AiScope::ChannelsRead],
+                private_channels: false,
+                created_at: time::OffsetDateTime::UNIX_EPOCH,
+                expires_at: time::OffsetDateTime::UNIX_EPOCH,
+                last_used_at: None,
+            },
+            "yapp_mcp_test-not-a-real-token".into(),
+            "https://chat.example",
+        )
+    }
+
+    #[gpui::test]
+    fn ai_tools_tabs_wait_for_the_server_to_have_something_to_show(cx: &mut TestAppContext) {
+        let ws = Some((WorkspaceId::new(), "Friends".to_owned()));
+        let (view, cx, _rt, _client) =
+            panel_in(cx, SettingsTab::Profile, ws, Some(WorkspaceRole::Owner));
+        // Both pages are made, to list and revoke whatever tokens exist; nothing is
+        // known yet (the runtime isn't driven), so neither tab shows.
+        assert!(view.read_with(cx, |p, _| p.ai_tools.is_some() && p.workspace_ai.is_some()));
+        assert_eq!(tabs_called(cx, "AI tools"), 0);
+    }
+
+    #[gpui::test]
+    fn the_ai_tools_tab_shows_once_offered_and_leaving_it_forgets_the_token(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
+        assert_eq!(tabs_called(cx, "AI tools"), 0);
+        let page = offer_ai_tools(&view, cx, &rt, &client);
+        assert_eq!(tabs_called(cx, "AI tools"), 1, "under You");
+
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::AiTools, cx));
+        let visit = page.read_with(cx, |p, _| p.visit);
+        page.update(cx, |p, cx| {
+            p.token_answered(visit, "Friends".into(), Ok(made_token()), cx)
+        });
+        cx.run_until_parked();
+        assert!(has_label(cx, "Copy token"), "shown while there");
+
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::Profile, cx));
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::AiTools, cx));
+        cx.run_until_parked();
+        assert!(!has_label(cx, "Copy token"), "gone after a tab switch");
+        assert!(page.read_with(cx, |p, _| p.shown.is_none()));
+    }
+
+    /// What a screen reader hears focused now.
+    fn heard(cx: &mut VisualTestContext) -> String {
+        let tree = a11y_tree::tree(cx);
+        tree.focus
+            .as_ref()
+            .and_then(|key| tree.nodes.iter().find(|n| &n.key == key))
+            .and_then(|n| n.label.clone())
+            .unwrap_or_default()
+    }
+
+    /// Press Tab `presses` times inside Settings, and say what was heard after each.
+    fn tab_walk(cx: &mut VisualTestContext, dialog: &FocusHandle, presses: usize) -> Vec<String> {
+        (0..presses)
+            .map(|_| {
+                cx.simulate_keystrokes("tab");
+                assert!(
+                    cx.update(|window, cx| dialog.contains_focused(window, cx)),
+                    "Tab stays inside Settings"
+                );
+                heard(cx)
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn tab_walks_the_new_token_form_and_the_token_box_inside_settings(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
+        let page = offer_ai_tools(&view, cx, &rt, &client);
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::AiTools, cx));
+        page.update(cx, |p, cx| p.open_form(cx));
+        let dialog = view.read_with(cx, |p, _| p.focus.clone());
+        cx.update(|window, cx| window.focus(&dialog, cx));
+        cx.run_until_parked();
+
+        let walk = tab_walk(cx, &dialog, 50);
+        let at = |label: &str| {
+            walk.iter()
+                .position(|h| h == label)
+                .unwrap_or_else(|| panic!("Tab reaches {label:?}: {walk:?}"))
+        };
+        let order = [
+            "Name",
+            "Messages: search and read them",
+            "Members: who's in the workspace",
+            "Private channels I'm in",
+            "7 days",
+            "30 days",
+            "90 days",
+            "Password",
+            "Make token",
+        ];
+        let places: Vec<usize> = order.iter().map(|l| at(l)).collect();
+        assert!(
+            places.windows(2).all(|w| w[0] < w[1]),
+            "in the form's order: {walk:?}"
+        );
+
+        // Space on the private-channels box flips that choice alone.
+        for _ in 0..50 {
+            if heard(cx) == "Private channels I'm in" {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        // GPUI presses a control on the key up.
+        let space = gpui::Keystroke::parse("space").expect("a key");
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: space.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: space });
+        cx.run_until_parked();
+        assert_eq!(
+            page.read_with(cx, |p, _| (p.messages, p.members, p.private_channels)),
+            (true, false, true)
+        );
+
+        // The token's box: each copy button and Done.
+        let visit = page.read_with(cx, |p, _| p.visit);
+        page.update(cx, |p, cx| {
+            p.token_answered(visit, "Friends".into(), Ok(made_token()), cx)
+        });
+        cx.update(|window, cx| window.focus(&dialog, cx));
+        cx.run_until_parked();
+        let walk = tab_walk(cx, &dialog, 50);
+        for button in [
+            "Copy HTTP config",
+            "Copy stdio config",
+            "Copy token",
+            "Done",
+        ] {
+            assert!(
+                walk.iter().any(|h| h == button),
+                "Tab reaches {button}: {walk:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_workspace_ai_tools_tab_sits_with_the_workspaces_pages(cx: &mut TestAppContext) {
+        let ws = (WorkspaceId::new(), "Friends".to_owned());
+        let (view, cx, rt, client) = panel_in(
+            cx,
+            SettingsTab::Profile,
+            Some(ws.clone()),
+            Some(WorkspaceRole::Owner),
+        );
+        let handle = rt.handle().clone();
+        view.update(cx, |p, cx| {
+            p.workspace_ai = Some(cx.new(|_| {
+                let mut page = ai_tools::workspace::WorkspaceAiToolsPage::new(
+                    handle,
+                    client,
+                    Theme::load(false),
+                    ws,
+                );
+                page.can_switch_on = true;
+                page
+            }));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |p, cx| p.workspace_tabs(cx))
+                .contains(&SettingsTab::WorkspaceAiTools)
+        );
+        assert_eq!(tabs_called(cx, "AI tools"), 1, "under This workspace");
+        view.update(cx, |p, cx| p.select_tab(SettingsTab::WorkspaceAiTools, cx));
+        cx.run_until_parked();
+        assert!(has_label(cx, ai_tools::workspace::WHAT_IT_ALLOWS));
     }
 }

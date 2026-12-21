@@ -4,6 +4,7 @@
 //! sync engine. UIs consume typed state and commands from here and never touch the
 //! wire protocol or storage directly.
 
+pub mod ai_tokens;
 mod api;
 mod appearance;
 mod apps;
@@ -16,6 +17,7 @@ pub mod composer;
 pub mod crash_reports;
 mod custom_emoji;
 mod declines;
+mod developer;
 mod directory;
 mod dm_requests;
 pub mod emoji;
@@ -26,6 +28,7 @@ mod follows;
 pub mod format;
 mod forums;
 mod forwards;
+pub mod friends;
 pub mod gifs;
 mod input_sensitivity;
 pub mod interactions;

@@ -1,6 +1,7 @@
 //! The report sheet (beta slice 5a): tell a workspace's moderators about a message or a
 //! person, with a reason and, if you like, a note. The server keeps what the message
-//! says now, so deleting it later doesn't hide it from them.
+//! says now, so deleting it later doesn't hide it from them. A friend request waiting on
+//! you (Friends slice 4) goes to the server's admins instead, and is declined.
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -36,6 +37,8 @@ pub enum ReportSubject {
         user: UserId,
         name: String,
     },
+    /// The friend request `user` (shown as `name`) sent you.
+    FriendRequest { user: UserId, name: String },
 }
 
 impl ReportSubject {
@@ -43,6 +46,36 @@ impl ReportSubject {
         match self {
             ReportSubject::Message { author, .. } => format!("Report {author}'s message"),
             ReportSubject::Person { name, .. } => format!("Report {name}"),
+            ReportSubject::FriendRequest { name, .. } => format!("Report {name}'s friend request"),
+        }
+    }
+
+    /// Who sees it, under the title.
+    pub fn who_sees(&self) -> &'static str {
+        match self {
+            ReportSubject::FriendRequest { .. } => {
+                "The server's admins see it, and that it came from you. Reporting also \
+                 declines the request; they aren't told."
+            }
+            _ => "The workspace's moderators see it, and that it came from you.",
+        }
+    }
+
+    /// The toast once it's sent.
+    pub fn sent(&self) -> &'static str {
+        match self {
+            ReportSubject::FriendRequest { .. } => {
+                "Reported, and the request declined. The server's admins will look at it."
+            }
+            _ => "Reported. The moderators will look at it.",
+        }
+    }
+
+    /// Who the note is for, as its placeholder.
+    fn note_hint(&self) -> &'static str {
+        match self {
+            ReportSubject::FriendRequest { .. } => "Anything the admins should know",
+            _ => "Anything the moderators should know",
         }
     }
 }
@@ -97,14 +130,8 @@ impl ReportSheet {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let note = cx.new(|cx| {
-            TextInput::new(
-                "Anything the moderators should know",
-                input_colors(&theme),
-                cx,
-            )
-            .multiline(4)
-        });
+        let note =
+            cx.new(|cx| TextInput::new(subject.note_hint(), input_colors(&theme), cx).multiline(4));
         let subs = vec![
             cx.subscribe_in(&note, window, |this, _, _: &Submit, window, cx| {
                 this.submit(window, cx)
@@ -166,25 +193,37 @@ impl ReportSheet {
                         .report_person(workspace, user, reason, &note, false)
                         .await
                 }
+                ReportSubject::FriendRequest { user, .. } => {
+                    client.report_friend_request(user, reason, &note).await
+                }
             }
         });
         self.busy = true;
         self.error = None;
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = match job.await {
-                Ok(r) => r.map_err(|e| errors::user_message(&e, "the server")),
-                Err(e) => Err(e.to_string()),
-            };
+            let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(()) => cx.emit(ReportSheetEvent::Sent),
-                    Err(e) => this.error = Some(e),
+                    Ok(Ok(())) => cx.emit(ReportSheetEvent::Sent),
+                    Ok(Err(e)) => this.error = Some(this.why(&e)),
+                    Err(e) => this.error = Some(e.to_string()),
                 }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+}
+
+impl ReportSheet {
+    /// Why sending failed, in words. A friend request's report is a friends action:
+    /// offline before connecting reads as offline, as every one does.
+    fn why(&self, e: &yapp_client_core::ClientError) -> String {
+        match self.subject {
+            ReportSubject::FriendRequest { .. } => crate::friends::why(e, &self.client),
+            _ => errors::user_message(e, "the server"),
+        }
     }
 }
 
@@ -223,7 +262,7 @@ impl Render for ReportSheet {
             .text_size(px(t.size.small))
             .child(form::dialog_header(
                 title,
-                Some("The workspace's moderators see it, and that it came from you.".into()),
+                Some(self.subject.who_sees().into()),
                 icon_button("report-close", Icon::Close, "Close (Esc)", &t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ReportSheetEvent::Dismiss))),
                 &t,
@@ -310,5 +349,13 @@ mod tests {
             name: "Markus".into(),
         };
         assert_eq!(person.title(), "Report Markus");
+        let request = ReportSubject::FriendRequest {
+            user: UserId::new(),
+            name: "Markus".into(),
+        };
+        assert_eq!(request.title(), "Report Markus's friend request");
+        assert!(request.who_sees().contains("admins"));
+        assert!(request.sent().contains("declined"));
+        assert!(person.who_sees().contains("moderators"));
     }
 }

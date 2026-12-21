@@ -383,6 +383,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::ScheduledChanged { .. }
                         | ClientEvent::RemindersChanged { .. }
                         | ClientEvent::DmRequestsChanged
+                        | ClientEvent::FriendsChanged
                         | ClientEvent::ExportChanged(_)
                         | ClientEvent::RingChanged { .. }
                         | ClientEvent::DeclinesChanged { .. }

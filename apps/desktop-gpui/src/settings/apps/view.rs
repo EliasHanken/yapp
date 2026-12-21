@@ -4,12 +4,13 @@
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use yapp_protocol::apps::InstallationDto;
 
 use super::AppsPage;
+use super::handover::Handover;
 use super::review::{Review, Target};
 use super::status::{State, delivery_line};
 use crate::app_scopes::scope_meaning;
@@ -88,127 +89,28 @@ impl AppsPage {
     }
 
     fn render_review(&self, review: &Review, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        let title = match review.target {
-            Target::Upgrade(_) => format!("Upgrade {} to {}?", review.name, review.version),
-            _ => format!("Install {} {}?", review.name, review.version),
-        };
-        let scopes = review.scopes.iter().map(|scope| {
-            let new = review.new_scopes.contains(scope);
-            div()
-                .flex()
-                .items_center()
-                .gap(Theme::space(2))
-                .child(div().text_color(c.muted).child("•"))
-                .child(div().child(scope_meaning(scope).to_owned()))
-                .when(new, |d| d.child(pill::tag("New", &t)))
-        });
-        let label = if self.busy {
-            "Working…"
-        } else {
-            review.action()
-        };
-        card(&t)
-            .id("apps-review")
-            .role(Role::Group)
-            .aria_label(SharedString::from(title.clone()))
-            .child(
-                div()
-                    .text_size(px(t.size.body))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(div().text_color(c.muted).child(match &review.description {
-                Some(d) => format!("{} · {d}", review.manifest_id),
-                None => review.manifest_id.clone(),
-            }))
-            .child(section_label("It will be able to", &t))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(1))
-                    .when(review.scopes.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_color(c.muted)
-                                .child("Nothing beyond being a member."),
-                        )
-                    })
-                    .children(scopes),
-            )
-            .children(
-                review
-                    .note
-                    .clone()
-                    .map(|n| div().text_color(c.muted).child(n)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(Theme::space(2))
-                    .child(
-                        primary_button("apps-approve", label, !self.busy, &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
-                    )
-                    .child(
-                        secondary_button("apps-cancel", "Cancel", &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_review(cx))),
-                    ),
-            )
+        review_card(
+            review,
+            self.busy,
+            "apps",
+            &self.theme,
+            cx,
+            |this, cx| this.approve(cx),
+            |this, cx| this.cancel_review(cx),
+        )
     }
 
     fn render_handover(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let h = self.handover.as_ref()?;
-        let t = self.theme;
-        let c = t.colors;
-        let secret = h.webhook_secret().is_some();
-        let token = h.token().is_some();
-        let title = match token {
-            true => format!("Token for {}", h.bot),
-            false => format!("Webhook secret for {}", h.bot),
-        };
-        Some(
-            card(&t)
-                .id("apps-handover")
-                .role(Role::Group)
-                .aria_label(SharedString::from(title.clone()))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_color(c.muted).child(if !token {
-                    "Give it to whoever runs the bot, for checking webhooks. It's shown only \
-                     now."
-                } else if secret {
-                    "Give these to whoever runs the bot: the token as YAPP_BOT_TOKEN, and the \
-                     webhook secret if it takes events by webhook. They're shown only now."
-                } else {
-                    "Give it to whoever runs the bot, as YAPP_BOT_TOKEN. It's shown only now; \
-                     New token makes another."
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .gap(Theme::space(2))
-                        .when(token, |d| {
-                            d.child(
-                                primary_button("apps-copy-token", "Copy token", true, &t)
-                                    .on_click(cx.listener(|this, _, _, cx| this.copy_token(cx))),
-                            )
-                        })
-                        .when(secret, |d| {
-                            d.child(
-                                secondary_button("apps-copy-secret", "Copy webhook secret", &t)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.copy_webhook_secret(cx)),
-                                    ),
-                            )
-                        })
-                        .child(
-                            ghost_button("apps-handover-done", "Done", &t)
-                                .on_click(cx.listener(|this, _, _, cx| this.forget_handover(cx))),
-                        ),
-                ),
-        )
+        Some(handover_box(
+            h,
+            "apps",
+            &self.theme,
+            cx,
+            |this, cx| this.copy_token(cx),
+            |this, cx| this.copy_webhook_secret(cx),
+            |this, cx| this.forget_handover(cx),
+        ))
     }
 
     fn render_installed(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -384,8 +286,152 @@ impl AppsPage {
     }
 }
 
+/// What an admin approves, as a card: the app's name, version and id, everything it
+/// will be able to do (what an upgrade adds marked New), a note, and the approve and
+/// Cancel buttons, which call `approve` and `cancel` on the page `V`. `prefix` keeps its
+/// controls' ids apart from another page's.
+pub(in crate::settings) fn review_card<V: 'static>(
+    review: &Review,
+    busy: bool,
+    prefix: &'static str,
+    t: &Theme,
+    cx: &mut Context<V>,
+    approve: fn(&mut V, &mut Context<V>),
+    cancel: fn(&mut V, &mut Context<V>),
+) -> Stateful<Div> {
+    let c = t.colors;
+    let title = match review.target {
+        Target::Upgrade(_) => format!("Upgrade {} to {}?", review.name, review.version),
+        _ => format!("Install {} {}?", review.name, review.version),
+    };
+    let label = if busy { "Working…" } else { review.action() };
+    card(t)
+        .id(SharedString::from(format!("{prefix}-review")))
+        .role(Role::Group)
+        .aria_label(SharedString::from(title.clone()))
+        .child(
+            div()
+                .text_size(px(t.size.body))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(div().text_color(c.muted).child(match &review.description {
+            Some(d) => format!("{} · {d}", review.manifest_id),
+            None => review.manifest_id.clone(),
+        }))
+        .child(section_label("It will be able to", t))
+        .child(scope_list(&review.scopes, &review.new_scopes, t))
+        .children(
+            review
+                .note
+                .clone()
+                .map(|n| div().text_color(c.muted).child(n)),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(Theme::space(2))
+                .child(
+                    primary_button(
+                        SharedString::from(format!("{prefix}-approve")),
+                        label,
+                        !busy,
+                        t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| approve(this, cx))),
+                )
+                .child(
+                    secondary_button(SharedString::from(format!("{prefix}-cancel")), "Cancel", t)
+                        .on_click(cx.listener(move |this, _, _, cx| cancel(this, cx))),
+                ),
+        )
+}
+
+/// What `scopes` let an app do, a line each in plain words, those in `new` marked New;
+/// a line saying so when there are none.
+pub(in crate::settings) fn scope_list(scopes: &[String], new: &[String], t: &Theme) -> Div {
+    let c = t.colors;
+    div()
+        .flex()
+        .flex_col()
+        .gap(Theme::space(1))
+        .when(scopes.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_color(c.muted)
+                    .child("Nothing beyond being a member."),
+            )
+        })
+        .children(scopes.iter().map(|scope| {
+            div()
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .child(div().text_color(c.muted).child("•"))
+                .child(div().child(scope_meaning(scope).to_owned()))
+                .when(new.contains(scope), |d| d.child(pill::tag("New", t)))
+        }))
+}
+
+/// The secrets just made, to copy and never drawn: Copy token and Copy webhook secret
+/// (whichever `h` holds) and Done, calling `copy_token`, `copy_secret` and `done` on the
+/// page `V`. `prefix` keeps its controls' ids apart from another page's.
+pub(in crate::settings) fn handover_box<V: 'static>(
+    h: &Handover,
+    prefix: &'static str,
+    t: &Theme,
+    cx: &mut Context<V>,
+    copy_token: fn(&mut V, &mut Context<V>),
+    copy_secret: fn(&mut V, &mut Context<V>),
+    done: fn(&mut V, &mut Context<V>),
+) -> Stateful<Div> {
+    let c = t.colors;
+    let secret = h.webhook_secret().is_some();
+    let token = h.token().is_some();
+    let title = match token {
+        true => format!("Token for {}", h.bot),
+        false => format!("Webhook secret for {}", h.bot),
+    };
+    let id = |what: &str| SharedString::from(format!("{prefix}-{what}"));
+    card(t)
+        .id(id("handover"))
+        .role(Role::Group)
+        .aria_label(SharedString::from(title.clone()))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().text_color(c.muted).child(if !token {
+            "Give it to whoever runs the bot, for checking webhooks. It's shown only now."
+        } else if secret {
+            "Give these to whoever runs the bot: the token as YAPP_BOT_TOKEN, and the \
+             webhook secret if it takes events by webhook. They're shown only now."
+        } else {
+            "Give it to whoever runs the bot, as YAPP_BOT_TOKEN or saved as \
+             .yapp/bot-token. It's shown only now; New token makes another."
+        }))
+        .child(
+            div()
+                .flex()
+                .gap(Theme::space(2))
+                .when(token, |d| {
+                    d.child(
+                        primary_button(id("copy-token"), "Copy token", true, t)
+                            .on_click(cx.listener(move |this, _, _, cx| copy_token(this, cx))),
+                    )
+                })
+                .when(secret, |d| {
+                    d.child(
+                        secondary_button(id("copy-secret"), "Copy webhook secret", t)
+                            .on_click(cx.listener(move |this, _, _, cx| copy_secret(this, cx))),
+                    )
+                })
+                .child(
+                    ghost_button(id("handover-done"), "Done", t)
+                        .on_click(cx.listener(move |this, _, _, cx| done(this, cx))),
+                ),
+        )
+}
+
 /// A framed block for one thing: an app, a review, a token.
-fn card(t: &Theme) -> Div {
+pub(in crate::settings) fn card(t: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
