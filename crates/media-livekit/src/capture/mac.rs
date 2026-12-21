@@ -40,7 +40,7 @@ use objc2_screen_capture_kit::{
     SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode,
     SCStreamOutput, SCStreamOutputType,
 };
-use yapp_client_core::call::{PICK_WAIT, ShareEnd, SharePicking, ShareSupport, ShareTarget};
+use yapp_client_core::call::{CaptureEnd, PICK_WAIT, SharePicking, ShareSupport, ShareTarget};
 
 use super::{
     Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource,
@@ -437,7 +437,7 @@ fn watch_window(id: u32, out: FrameOut) -> mpsc::Sender<()> {
         .spawn(move || {
             while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(WINDOW_CHECK) {
                 if !window_exists(id) {
-                    out.ended(ShareEnd::SourceClosed);
+                    out.ended(CaptureEnd::SourceClosed);
                     return;
                 }
             }
@@ -732,11 +732,11 @@ define_class!(
             tracing::info!(code = code.0, "ScreenCaptureKit stopped the share");
             let why = if code == SCStreamErrorCode::UserStopped {
                 // From the system's own sharing control in the menu bar.
-                ShareEnd::Stopped
+                CaptureEnd::Stopped
             } else if code == SCStreamErrorCode::NoCaptureSource {
-                ShareEnd::SourceClosed
+                CaptureEnd::SourceClosed
             } else {
-                ShareEnd::Failed(error.localizedDescription().to_string())
+                CaptureEnd::Failed(error.localizedDescription().to_string())
             };
             self.ivars().out.ended(why);
         }

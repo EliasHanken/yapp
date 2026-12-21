@@ -170,9 +170,9 @@ pub enum ShareError {
     Failed(String),
 }
 
-/// Why an engine ended a share by itself.
+/// Why an engine ended a capture (a share, later a camera) by itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShareEnd {
+pub enum CaptureEnd {
     /// The window closed, or the screen went away.
     SourceClosed,
     /// The person stopped it outside the app (macOS's own sharing control in the menu
@@ -182,12 +182,12 @@ pub enum ShareEnd {
     Failed(String),
 }
 
-impl From<ShareEnd> for ShareStop {
-    fn from(end: ShareEnd) -> Self {
+impl From<CaptureEnd> for ShareStop {
+    fn from(end: CaptureEnd) -> Self {
         match end {
-            ShareEnd::SourceClosed => ShareStop::SourceClosed,
-            ShareEnd::Stopped => ShareStop::You,
-            ShareEnd::Failed(why) => ShareStop::Failed(why),
+            CaptureEnd::SourceClosed => ShareStop::SourceClosed,
+            CaptureEnd::Stopped => ShareStop::You,
+            CaptureEnd::Failed(why) => ShareStop::Failed(why),
         }
     }
 }

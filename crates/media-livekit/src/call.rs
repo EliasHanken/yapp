@@ -365,11 +365,13 @@ impl Call for LiveKitCall {
     }
 
     fn watch(&self, identity: &str, frames: ShareFrames) {
-        self.watchers.watch(&self.room, identity, frames);
+        self.watchers
+            .watch(&self.room, identity, TrackSource::Screenshare, frames);
     }
 
     fn unwatch(&self, identity: &str) {
-        self.watchers.unwatch(&self.room, identity);
+        self.watchers
+            .unwatch(&self.room, identity, TrackSource::Screenshare);
     }
 
     fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
@@ -407,7 +409,7 @@ fn owners(room: &Room, watchers: &Watchers) -> HashMap<String, String> {
     for person in room.remote_participants().values() {
         for publication in person.track_publications().values() {
             if publication.source() == TrackSource::Screenshare
-                && !watchers.watches(person.identity().as_str())
+                && !watchers.watches(person.identity().as_str(), TrackSource::Screenshare)
             {
                 continue;
             }

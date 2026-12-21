@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::I420Buffer;
-use yapp_client_core::call::{ShareEnd, SharePicking, ShareSource, ShareSupport, ShareTarget};
+use yapp_client_core::call::{CaptureEnd, SharePicking, ShareSource, ShareSupport, ShareTarget};
 
 use super::{
     Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within, stamp,
@@ -60,7 +60,7 @@ impl TestPattern {
         let running = std::mem::take(&mut *self.lock());
         for capture in running {
             capture.stop.store(true, Ordering::SeqCst);
-            capture.out.ended(ShareEnd::SourceClosed);
+            capture.out.ended(CaptureEnd::SourceClosed);
         }
     }
 

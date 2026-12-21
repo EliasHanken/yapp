@@ -146,7 +146,7 @@ async fn publish(
     screens: Arc<dyn ScreenSource>,
     target: ShareTarget,
     preview: Preview,
-    ended: impl Fn(yapp_client_core::call::ShareEnd) + Send + Sync + 'static,
+    ended: impl Fn(yapp_client_core::call::CaptureEnd) + Send + Sync + 'static,
     wanted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<(Published, ShareStarted), CallError> {
     // Finding a window asks the window server: not on an async worker.

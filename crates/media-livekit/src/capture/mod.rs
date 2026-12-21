@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use livekit::webrtc::prelude::{VideoBuffer, VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use yapp_client_core::call::{ShareEnd, ShareSource, ShareSupport, ShareTarget};
+use yapp_client_core::call::{CaptureEnd, ShareSource, ShareSupport, ShareTarget};
 
 pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
@@ -152,7 +152,7 @@ pub enum CaptureError {
 pub struct FrameOut {
     source: NativeVideoSource,
     size: FrameSize,
-    ended: Arc<dyn Fn(ShareEnd) + Send + Sync>,
+    ended: Arc<dyn Fn(CaptureEnd) + Send + Sync>,
     said_ended: Arc<AtomicBool>,
     preview: Preview,
 }
@@ -163,7 +163,7 @@ impl FrameOut {
     pub fn new(
         source: NativeVideoSource,
         size: FrameSize,
-        ended: impl Fn(ShareEnd) + Send + Sync + 'static,
+        ended: impl Fn(CaptureEnd) + Send + Sync + 'static,
     ) -> Self {
         FrameOut {
             source,
@@ -199,7 +199,7 @@ impl FrameOut {
     }
 
     /// Capture stopped by itself. Said once, however often called.
-    pub fn ended(&self, why: ShareEnd) {
+    pub fn ended(&self, why: CaptureEnd) {
         if !self.said_ended.swap(true, Ordering::SeqCst) {
             (self.ended)(why);
         }

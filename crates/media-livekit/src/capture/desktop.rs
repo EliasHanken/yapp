@@ -32,7 +32,7 @@ use livekit::webrtc::desktop_capturer::{
 use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::prelude::I420Buffer;
 use yapp_client_core::call::{
-    PICK_WAIT, ShareEnd, SharePicking, ShareSource, ShareSupport, ShareTarget,
+    CaptureEnd, PICK_WAIT, SharePicking, ShareSource, ShareSupport, ShareTarget,
 };
 
 use super::{
@@ -373,7 +373,7 @@ fn captured(shared: &mut Shared, result: Result<DesktopFrame, SdkError>) {
         Err(SdkError::Permanent) => {
             shared.gone = true;
             if let Some(out) = &shared.out {
-                out.ended(ShareEnd::SourceClosed);
+                out.ended(CaptureEnd::SourceClosed);
             }
             return;
         }

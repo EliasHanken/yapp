@@ -51,10 +51,37 @@ const REPAIRS: FecProtection = FecProtection::minimum(FecProtectionLevel::Medium
 /// the media server ask the sharer for a keyframe.
 const PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// The shares watched in one call, by their sharer's identity.
+/// The video watched in one call, by who sends it and from which source.
 #[derive(Default)]
 pub(crate) struct Watchers {
-    watched: Mutex<HashMap<String, Watch>>,
+    watched: Mutex<HashMap<Key, Watch>>,
+}
+
+/// What is watched: someone's video of one source (their share, or their camera), so a
+/// camera and a share from the same person are watched, and read, apart.
+type Key = (String, Slot);
+
+/// The sources whose video is received only while watched (LiveKit's `TrackSource` has
+/// no `Hash`, so it is mapped to this to be a key).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Slot {
+    Share,
+    Camera,
+}
+
+impl Slot {
+    fn of(source: TrackSource) -> Option<Slot> {
+        match source {
+            TrackSource::Screenshare => Some(Slot::Share),
+            TrackSource::Camera => Some(Slot::Camera),
+            _ => None,
+        }
+    }
+}
+
+/// `identity`'s key for `source`, if its video is watchable.
+fn key(identity: &str, source: TrackSource) -> Option<Key> {
+    Slot::of(source).map(|slot| (identity.to_owned(), slot))
 }
 
 struct Watch {
@@ -77,15 +104,21 @@ impl Drop for Reader {
 }
 
 impl Watchers {
-    /// Receive `identity`'s share, now if they share and whenever they do next: resumed
-    /// if it was watched before, subscribed to if not.
-    pub(crate) fn watch(&self, room: &Room, identity: &str, frames: ShareFrames) {
+    /// Receive `identity`'s video from `source`, now if they send it and whenever they
+    /// do next: resumed if it was watched before, subscribed to if not.
+    pub(crate) fn watch(
+        &self,
+        room: &Room,
+        identity: &str,
+        source: TrackSource,
+        frames: ShareFrames,
+    ) {
         let mut watched = self.lock();
         let mut watch = Watch {
             frames,
             reader: None,
         };
-        for share in shares_of(room, identity) {
+        for share in tracks_of(room, identity, source) {
             match share.track() {
                 Some(RemoteTrack::Video(video)) => {
                     watch.reader = Some(read(&video, &share, watch.frames.clone()));
@@ -93,49 +126,52 @@ impl Watchers {
                 _ => share.set_subscribed(true),
             }
         }
-        watched.insert(identity.to_owned(), watch);
+        if let Some(key) = key(identity, source) {
+            watched.insert(key, watch);
+        }
     }
 
-    /// Stop receiving `identity`'s share: paused, still subscribed (see the top).
-    pub(crate) fn unwatch(&self, room: &Room, identity: &str) {
-        let watch = self.lock().remove(identity);
+    /// Stop receiving `identity`'s video from `source`: paused, still subscribed (see
+    /// the top).
+    pub(crate) fn unwatch(&self, room: &Room, identity: &str, source: TrackSource) {
+        let watch = key(identity, source).and_then(|key| self.lock().remove(&key));
         if let Some(reader) = watch.as_ref().and_then(|w| w.reader.as_ref()) {
             reader.watched.store(false, Ordering::SeqCst);
         }
         drop(watch);
-        for share in shares_of(room, identity) {
+        for share in tracks_of(room, identity, source) {
             share.set_enabled(false);
         }
     }
 
-    /// Whether `identity`'s share is watched.
-    pub(crate) fn watches(&self, identity: &str) -> bool {
-        self.lock().contains_key(identity)
+    /// Whether `identity`'s video from `source` is watched.
+    pub(crate) fn watches(&self, identity: &str, source: TrackSource) -> bool {
+        key(identity, source).is_some_and(|key| self.lock().contains_key(&key))
     }
 
-    /// Someone published a track: audio is always heard, a share only when watched.
+    /// Someone published a track: audio is always heard, video only when watched.
     pub(crate) fn published(&self, publication: &RemoteTrackPublication, by: &RemoteParticipant) {
         if publication.kind() == TrackKind::Audio
-            || (publication.source() == TrackSource::Screenshare
-                && self.lock().contains_key(by.identity().as_str()))
+            || self.watches(by.identity().as_str(), publication.source())
         {
             publication.set_subscribed(true);
         }
     }
 
-    /// A track arrived: a watched share's frames go to whoever watches it.
+    /// A track arrived: watched video's frames go to whoever watches it.
     pub(crate) fn subscribed(
         &self,
         track: &RemoteTrack,
         publication: &RemoteTrackPublication,
         by: &RemoteParticipant,
     ) {
-        let (RemoteTrack::Video(video), TrackSource::Screenshare) = (track, publication.source())
+        let (RemoteTrack::Video(video), Some(key)) =
+            (track, key(by.identity().as_str(), publication.source()))
         else {
             return;
         };
         let mut watched = self.lock();
-        match watched.get_mut(by.identity().as_str()) {
+        match watched.get_mut(&key) {
             // A track that replaces one being read drops (stops) the old reader.
             Some(watch) => watch.reader = Some(read(video, publication, watch.frames.clone())),
             // Unwatched while it was on its way.
@@ -143,16 +179,16 @@ impl Watchers {
         }
     }
 
-    /// A share stopped arriving (unpublished, or unsubscribed).
+    /// Watched video stopped arriving (unpublished, or unsubscribed).
     pub(crate) fn unsubscribed(
         &self,
         publication: &RemoteTrackPublication,
         by: &RemoteParticipant,
     ) {
-        if publication.source() != TrackSource::Screenshare {
+        let Some(key) = key(by.identity().as_str(), publication.source()) else {
             return;
-        }
-        if let Some(watch) = self.lock().get_mut(by.identity().as_str()) {
+        };
+        if let Some(watch) = self.lock().get_mut(&key) {
             watch.reader = None;
         }
     }
@@ -162,7 +198,7 @@ impl Watchers {
         self.lock().clear();
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Watch>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Watch>> {
         self.watched.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -178,13 +214,13 @@ pub(crate) fn hear_everyone(room: &Room) {
     }
 }
 
-/// `identity`'s screen shares in `room`.
-fn shares_of(room: &Room, identity: &str) -> Vec<RemoteTrackPublication> {
+/// `identity`'s tracks from `source` in `room`.
+fn tracks_of(room: &Room, identity: &str, source: TrackSource) -> Vec<RemoteTrackPublication> {
     room.remote_participants()
         .values()
         .filter(|p| p.identity().as_str() == identity)
         .flat_map(|p| p.track_publications().into_values())
-        .filter(|p| p.source() == TrackSource::Screenshare)
+        .filter(|p| p.source() == source)
         .collect()
 }
 
@@ -428,6 +464,33 @@ mod tests {
             frame_metadata: None,
             buffer: Box::new(buffer),
         }
+    }
+
+    #[test]
+    fn a_camera_and_a_share_from_one_person_are_watched_apart() {
+        let watchers = Watchers::default();
+        let watch = || Watch {
+            frames: ShareFrames::new(|_| {}),
+            reader: None,
+        };
+        let bob = "bob";
+        {
+            let mut watched = watchers.lock();
+            for source in [TrackSource::Screenshare, TrackSource::Camera] {
+                watched.insert(key("ann", source).unwrap(), watch());
+            }
+        }
+        assert!(watchers.watches("ann", TrackSource::Screenshare));
+        assert!(watchers.watches("ann", TrackSource::Camera));
+        assert!(!watchers.watches(bob, TrackSource::Camera));
+        watchers
+            .lock()
+            .remove(&key("ann", TrackSource::Screenshare).unwrap());
+        assert!(!watchers.watches("ann", TrackSource::Screenshare));
+        assert!(
+            watchers.watches("ann", TrackSource::Camera),
+            "the camera stays"
+        );
     }
 
     #[test]
