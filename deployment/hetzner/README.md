@@ -73,7 +73,11 @@ Names used below: server `yapp-1`, firewall `yapp-public`, SSH key `yapp-ops`, s
 
    and allow only the operators' devices to reach `tag:yapp-server`.
 2. Create an auth key: **one-off (not reusable), pre-approved, tagged `tag:yapp-server`,
-   expiring in 1 day**. It reaches the server inside cloud-init's user-data, which stays
+   expiring in 1 day**. The tag matters: cloud-init runs `tailscale up
+   --advertise-tags=tag:yapp-server`, and with a key that doesn't carry the tag (or no
+   tag owner in the policy) the server never joins, and there's no other way in. Seen on
+   the first setup (2026-12-21): delete the server and create it again with a tagged
+   key. It reaches the server inside cloud-init's user-data, which stays
    readable on the server (threat model T50), so it must be worthless once used.
 3. Save it in a file only you can read:
 
@@ -177,7 +181,16 @@ database. The team's data must go in **before** that, while the database is stil
    (then delete `/tmp/two-factor.key`).
 
    `restore.sh` refuses a database that already has tables, which is why this comes
-   first. If the server was started by mistake, drop and recreate the database
+   first.
+
+   **Postgres versions.** `restore.sh` uses `pg_restore`, which can't read a dump made
+   by a newer Postgres. The Mac's dev container runs Postgres 18 and the server 16, so
+   on the first setup (2026-12-21) the data went over as plain SQL instead:
+   `docker exec yapp-dev-postgres-1 pg_dump -U yapp -d yapp_shared -Fp --no-owner
+   --no-privileges`, with the 18-only lines removed (`SET transaction_timeout`,
+   `\restrict`, `\unrestrict`), restored with `psql -v ON_ERROR_STOP=1 -1` as `yapp`
+   into the empty database; the files from `data/objects` as a tarball, then the
+   ownership commands above. If the server was started by mistake, drop and recreate the database
    (`sudo -u postgres dropdb yapp && sudo -u postgres createdb --owner yapp yapp`),
    empty `/var/lib/yapp/data`, and restore again.
 2. **The release.** GitHub → Actions → **server-release** → Run workflow, with a version
