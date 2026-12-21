@@ -176,10 +176,11 @@ async fn reporting_a_request_cancelled_meanwhile_says_its_gone_and_drops_it(pool
         })
         .await
     );
-    let FriendState::Asked(id) = alice.friend_state(env.s.carol) else {
-        panic!("alice's request is listed");
-    };
-    alice.cancel_friend_request(id).await.unwrap();
+    // Alice and carol share nothing, so alice's list shows the request by the name she
+    // typed, not by who carol is: cancel it by its id from the sent list.
+    let sent = alice.friend_lists().outgoing;
+    assert_eq!(sent.len(), 1, "alice's request is listed");
+    alice.cancel_friend_request(sent[0].id).await.unwrap();
     // Whether or not carol has heard yet, the report finds nothing and says so.
     assert!(matches!(
         carol
