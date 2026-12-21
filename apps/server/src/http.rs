@@ -36,6 +36,7 @@ use yapp_protocol::http::{
     SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
     ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
+use yapp_protocol::ping::VoicePingRequest;
 use yapp_protocol::share::StartShareRequest;
 
 use crate::account;
@@ -2009,6 +2010,17 @@ pub async fn start_share(
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
     voice::start_share(&state, session.user.id, session.session_id, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/voice/ping`: this device's round trip in its call (fast voice slice 2a).
+pub async fn report_voice_ping(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    body: Result<Json<VoicePingRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    voice::report_ping(&state, session.user.id, session.session_id, req)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

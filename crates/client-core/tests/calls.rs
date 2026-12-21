@@ -25,9 +25,10 @@ use tokio::sync::Notify;
 use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
-    CallEngine, CallError, CallEvent, CallEvents, CallQuality, CallState, CallStats, ChosenDevice,
-    Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass,
-    NoiseFrames, PersonStats, Reception, Speaker,
+    CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallState, CallStats,
+    ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
+    MeasuredStats, MediaPass, NoiseFrames, PersonDelay, PersonStats, Reception, Speaker,
+    VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -1719,6 +1720,7 @@ fn going_well(bob: yapp_domain::UserId) -> MeasuredStats {
         jitter: Some(ms(4)),
         loss: Some(0.002),
         bitrate: Some(32_000),
+        jitter_buffer: None,
     };
     MeasuredStats {
         round_trip: Some(ms(40)),
@@ -2137,4 +2139,196 @@ fn fallback(client: &ClientHandle) -> Option<NoiseFallback> {
 /// The engine says `running` runs, a fallback for `fallback` if that's given.
 fn runs(running: NoiseSuppression, fallback: Option<NoiseFallback>) -> CallEvent {
     CallEvent::NoiseSuppression { running, fallback }
+}
+
+// Each person's delay (fast voice slice 2a, `voice.ping.v1`).
+
+/// A server with a media service that sends round trips out `batch` after they come.
+async fn env_with_pings(pool: PgPool, batch: Duration) -> Env {
+    let config = yapp_server::app::Config {
+        media: Some(Arc::new(FakeMediaServer::default())),
+        voice_ping_batch: batch,
+        ..support::server_config()
+    };
+    Env::with_config(pool, config).await
+}
+
+/// What a call through the media server measures: `round_trip` to it, and `buffer` in
+/// the jitter buffer for `heard` (`None`: they're silent).
+fn relayed(round_trip: u64, heard: yapp_domain::UserId, buffer: Option<u64>) -> MeasuredStats {
+    MeasuredStats {
+        round_trip: Some(ms(round_trip)),
+        path: Some(CallPath::Relay),
+        people: vec![MeasuredPerson {
+            identity: heard.to_string(),
+            reception: Reception {
+                jitter_buffer: buffer.map(ms),
+                ..Reception::default()
+            },
+        }],
+        ..MeasuredStats::default()
+    }
+}
+
+/// `c`'s delay for `user` in its call, if it has one.
+fn delay_for(c: &ClientHandle, user: yapp_domain::UserId) -> Option<PersonDelay> {
+    c.voice_delays()?
+        .people
+        .into_iter()
+        .find(|p| p.user == user)
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
+    let env = env_with_pings(pool, ms(100)).await;
+    let (alice_engine, bob_engine) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    *alice_engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, Some(30));
+    *bob_engine.stats.now.lock().unwrap() = relayed(60, env.s.alice, Some(20));
+    let alice = device(&env, "alice", "alice", &alice_engine).await;
+    let bob = device(&env, "bob", "bob", &bob_engine).await;
+    assert!(alice.server_has_voice_pings());
+    assert_eq!(alice.voice_delays(), None, "no call, no delays");
+    let lounge = voice_channel(&env, &alice).await;
+    let mut events = alice.events();
+    alice.join_voice(lounge).await.unwrap();
+    bob.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(state_becomes(&bob, CallState::Connected).await);
+
+    // 60 / 2 + 40 / 2 + 30: bob's half, alice's half, alice's buffer for him.
+    let heard_bob = PersonDelay {
+        user: env.s.bob,
+        delay: Some(ms(80)),
+        their_round_trip: Some(ms(60)),
+        jitter_buffer: Some(ms(30)),
+    };
+    assert!(
+        eventually(T, || async {
+            delay_for(&alice, env.s.bob) == Some(heard_bob)
+        })
+        .await,
+        "got {:?}",
+        alice.voice_delays()
+    );
+    assert_eq!(
+        alice.voice_delays().unwrap(),
+        VoiceDelays {
+            round_trip: Some(ms(40)),
+            path: Some(CallPath::Relay),
+            people: vec![heard_bob],
+        },
+        "only the others, and your own round trip"
+    );
+    told(&mut events, ClientEvent::VoiceDelaysChanged).await;
+    assert!(
+        eventually(T, || async {
+            delay_for(&bob, env.s.alice).and_then(|p| p.delay) == Some(ms(70))
+        })
+        .await,
+        "and the other way: 40 / 2 + 60 / 2 + 20"
+    );
+
+    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds.
+    *alice_engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, None);
+    let samples = alice_engine.stats.samples.load(Ordering::SeqCst);
+    assert!(
+        eventually(T, || async {
+            alice_engine.stats.samples.load(Ordering::SeqCst) > samples + 1
+        })
+        .await
+    );
+    assert_eq!(delay_for(&alice, env.s.bob), Some(heard_bob));
+
+    bob.leave_voice().await.unwrap();
+    assert!(
+        eventually(T, || async {
+            alice.voice_delays().is_some_and(|d| d.people.is_empty())
+        })
+        .await,
+        "someone who left drops out at once"
+    );
+    alice.leave_voice().await.unwrap();
+    assert!(eventually(T, || async { alice.voice_delays().is_none() }).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn your_round_trip_is_reported_only_while_a_call_is_up(pool: PgPool) {
+    let env = env_with_pings(pool, ms(100)).await;
+    let engine = Arc::new(FakeEngine::default());
+    *engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, Some(30));
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let reports = || {
+        env.state
+            .counted(yapp_protocol::http::RateLimitKind::VoicePings, env.s.alice)
+    };
+    tokio::time::sleep(ms(1_500)).await;
+    assert_eq!(reports(), 0, "nothing before a call");
+
+    alice.join_voice(lounge).await.unwrap();
+    assert!(
+        eventually(T, || async { reports() == 1 }).await,
+        "reported once a round trip was measured"
+    );
+    alice.leave_voice().await.unwrap();
+    assert!(state_becomes(&alice, CallState::Idle).await);
+    tokio::time::sleep(ms(6_000)).await;
+    assert_eq!(reports(), 1, "the reports ended with the call");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn others_figures_count_only_for_your_own_call_and_only_in_range(pool: PgPool) {
+    let env = env_with_pings(pool, ms(100)).await;
+    let engine = Arc::new(FakeEngine::default());
+    // No round trip measured: this device reports nothing of its own.
+    *engine.stats.now.lock().unwrap() = MeasuredStats {
+        people: relayed(0, env.s.bob, Some(30)).people,
+        ..MeasuredStats::default()
+    };
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let bob = env.client("bob").await;
+    assert!(eventually(T, || async { bob.connection() == ConnectionState::Online }).await);
+    let lounge = voice_channel(&env, &alice).await;
+    let den = alice
+        .create_channel(env.s.ws_a, "den", ChannelKind::Public, ChannelMedium::Voice)
+        .await
+        .unwrap();
+    alice.join_voice(lounge).await.unwrap();
+    bob.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(
+        eventually(T, || async { delay_for(&alice, env.s.bob).is_some() }).await,
+        "bob shows, without figures yet"
+    );
+
+    let pings = |channel_id, rtt_ms| yapp_protocol::gateway::ServerFrame::VoicePings {
+        channel_id,
+        pings: vec![yapp_protocol::ping::VoicePingDto {
+            user_id: env.s.bob,
+            rtt_ms,
+        }],
+    };
+    env.hub.send_to_user(env.s.alice, &pings(den, 100));
+    env.hub.send_to_user(env.s.alice, &pings(lounge, 4_000_000));
+    assert!(
+        eventually(T, || async {
+            delay_for(&alice, env.s.bob).and_then(|p| p.their_round_trip)
+                == Some(Duration::from_secs(5))
+        })
+        .await,
+        "another room's figure is ignored, and one out of range is held to 5 s: {:?}",
+        alice.voice_delays()
+    );
+    assert_eq!(
+        delay_for(&alice, env.s.bob).unwrap().delay,
+        None,
+        "without your own round trip, no delay"
+    );
+    let reports = env
+        .state
+        .counted(yapp_protocol::http::RateLimitKind::VoicePings, env.s.alice);
+    assert_eq!(reports, 0, "nothing to report without a round trip");
 }

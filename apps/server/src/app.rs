@@ -97,6 +97,11 @@ pub struct Config {
     /// starting or switching a share. Each tells every reader of the channel. Going
     /// quieter is never limited.
     pub voice_changes_per_user: (usize, Duration),
+    /// Round trips a user may report in calls (`voice.ping.v1`): each reaches everyone
+    /// in the call. Apps report every 5 s; this leaves room for a rejoin or two.
+    pub voice_pings_per_user: (usize, Duration),
+    /// How long reported round trips are gathered before a room's go out together.
+    pub voice_ping_batch: Duration,
     /// Forum posts a user may start (replies count as messages only): each lands at the
     /// top of a forum's list for everyone.
     pub forum_posts_per_user: (usize, Duration),
@@ -187,6 +192,8 @@ impl Default for Config {
             // stays free, while ringing anyone over and over is held to one a minute.
             calls_per_user: (5, Duration::from_secs(5 * 60)),
             voice_changes_per_user: (20, Duration::from_secs(10)),
+            voice_pings_per_user: (6, Duration::from_secs(20)),
+            voice_ping_batch: crate::voice::PING_BATCH,
             forum_posts_per_user: (10, Duration::from_secs(60 * 60)),
             reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
@@ -239,6 +246,7 @@ pub struct AppState {
     pub gif_limiter: Arc<LoginLimiter>,
     pub call_limiter: Arc<LoginLimiter>,
     pub voice_limiter: Arc<LoginLimiter>,
+    pub voice_ping_limiter: Arc<LoginLimiter>,
     pub forum_post_limiter: Arc<LoginLimiter>,
     pub report_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
@@ -335,6 +343,10 @@ impl AppState {
             voice_limiter: Arc::new(LoginLimiter::new(
                 config.voice_changes_per_user.0,
                 config.voice_changes_per_user.1,
+            )),
+            voice_ping_limiter: Arc::new(LoginLimiter::new(
+                config.voice_pings_per_user.0,
+                config.voice_pings_per_user.1,
             )),
             forum_post_limiter: Arc::new(LoginLimiter::new(
                 config.forum_posts_per_user.0,
@@ -482,6 +494,7 @@ impl AppState {
             RateLimitKind::Gifs => &self.gif_limiter,
             RateLimitKind::Calls => &self.call_limiter,
             RateLimitKind::Voice => &self.voice_limiter,
+            RateLimitKind::VoicePings => &self.voice_ping_limiter,
             RateLimitKind::ForumPosts => &self.forum_post_limiter,
             RateLimitKind::Reports => &self.report_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
@@ -857,6 +870,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/voice/share",
             axum::routing::put(http::start_share).delete(http::stop_share),
+        )
+        .route(
+            "/v1/voice/ping",
+            axum::routing::put(http::report_voice_ping),
         )
         .route("/v1/channels/{id}/call/decline", post(http::decline_call))
         .route(

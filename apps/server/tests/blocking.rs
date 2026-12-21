@@ -569,6 +569,7 @@ mod hub {
             wants_account: false,
             wants_profile_extras: true,
             wants_dm_requests: false,
+            wants_voice_pings: false,
         });
         rx
     }

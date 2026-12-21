@@ -8,16 +8,20 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ChannelMedium, SessionId, UserId};
 use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::http::{JoinVoiceRequest, JoinVoiceResponse, MediaGrantDto, UpdateVoiceRequest};
+use yapp_protocol::ping::{MAX_RTT_MS, VoicePingRequest};
 use yapp_protocol::share::StartShareRequest;
 
 use crate::app::AppState;
 use crate::authz;
 use crate::calls;
 use crate::error::AppError;
-use crate::hub::JoinRefused;
+use crate::hub::{JoinRefused, PingReported};
 
 /// How long a seat is held after its device's last connection drops.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
+/// How long round trips reported in a room are gathered before they go out together
+/// (`voice.pings`): one frame per seat holder per this, instead of one per report.
+pub const PING_BATCH: Duration = Duration::from_secs(2);
 
 /// Join `channel`'s voice room from `session`, leaving any other. In a conversation
 /// that starts or answers its call.
@@ -128,6 +132,32 @@ pub async fn start_share(
         Ok(())
     } else {
         Err(AppError::NotFound)
+    }
+}
+
+/// `session`'s device reports its round trip to the media server (`voice.ping.v1`):
+/// kept on its seat, clamped to [`MAX_RTT_MS`], and sent with the room's others to the
+/// devices holding its seats a moment later ([`PING_BATCH`]). Not found without a seat
+/// on this device; limited per user, since each report reaches everyone in the call.
+pub fn report_ping(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    req: VoicePingRequest,
+) -> Result<(), AppError> {
+    state.limit(RateLimitKind::VoicePings, user)?;
+    let rtt_ms = req.rtt_ms.min(MAX_RTT_MS);
+    match state.hub.report_ping(user, session, rtt_ms) {
+        PingReported::NotSeated => Err(AppError::NotFound),
+        PingReported::Kept => Ok(()),
+        PingReported::First(channel) => {
+            let (hub, wait) = (state.hub.clone(), state.config.voice_ping_batch);
+            tokio::spawn(async move {
+                tokio::time::sleep(wait).await;
+                hub.send_pings(channel);
+            });
+            Ok(())
+        }
     }
 }
 

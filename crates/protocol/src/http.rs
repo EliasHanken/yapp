@@ -1362,6 +1362,9 @@ pub enum RateLimitKind {
     /// Showing yourself louder in voice (M2b): unmuting, undeafening, starting or
     /// switching a share.
     Voice,
+    /// Reporting your round trip in a call (`voice.ping.v1`) more often than about
+    /// every 5 s.
+    VoicePings,
     /// Using apps' commands and buttons (M3).
     Interactions,
     /// Voting in polls, and taking votes back (#161).

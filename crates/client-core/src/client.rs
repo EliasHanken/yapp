@@ -246,6 +246,10 @@ pub enum ClientEvent {
     /// How your call is doing changed (see [`ClientHandle::call_stats`]): at most about
     /// once a second while a call is up, and once when it ends.
     CallStatsChanged,
+    /// The delays in your call changed (see [`ClientHandle::voice_delays`]): with its
+    /// samples (at most about once a second), when someone's figures arrive, when
+    /// someone joins or leaves it, and once when it ends.
+    VoiceDelaysChanged,
     /// The microphones and speakers there are changed, or your pick, or whether your
     /// pick is missing (see [`ClientHandle::audio_devices`]).
     AudioDevicesChanged,
@@ -724,6 +728,7 @@ impl ClientHandle {
             server_two_factor: Default::default(),
             server_webhooks: Default::default(),
             server_dm_requests: Default::default(),
+            server_voice_ping: Default::default(),
             dm_requests: Default::default(),
             follow_fetch: Default::default(),
             public_origin: Default::default(),

@@ -777,6 +777,16 @@ impl Api {
             .map(drop)
     }
 
+    /// Your round trip in your call, from the device holding the seat.
+    pub(crate) async fn voice_ping(
+        &self,
+        req: &yapp_protocol::ping::VoicePingRequest,
+    ) -> Result<(), ApiError> {
+        self.send_json(reqwest::Method::PUT, "/v1/voice/ping", req)
+            .await
+            .map(drop)
+    }
+
     pub(crate) async fn stop_share(&self) -> Result<(), ApiError> {
         self.send(reqwest::Method::DELETE, "/v1/voice/share").await
     }

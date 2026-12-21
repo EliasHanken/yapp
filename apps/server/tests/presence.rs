@@ -220,6 +220,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_account: false,
             wants_profile_extras: false,
             wants_dm_requests: false,
+            wants_voice_pings: false,
         });
         rx
     };

@@ -21,6 +21,8 @@ pub struct Env {
     pub srv: Option<RunningServer>,
     /// The running server's hub, to send its connections what a test needs.
     pub hub: Arc<Hub>,
+    /// The running server's state, to look at what it counted.
+    pub state: AppState,
     pub addr: SocketAddr,
     pub pool: PgPool,
     pub s: Seeded,
@@ -44,9 +46,12 @@ impl Env {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
         let state = AppState::with_config(pool.clone(), config);
         let hub = state.hub.clone();
-        let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let srv = spawn(state.clone(), "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
         Env {
             hub,
+            state,
             addr: srv.addr,
             srv: Some(srv),
             pool,
@@ -102,6 +107,7 @@ impl Env {
     pub async fn start_server(&mut self) {
         let state = AppState::with_config(self.pool.clone(), server_config());
         self.hub = state.hub.clone();
+        self.state = state.clone();
         let srv = spawn(state, self.addr).await.unwrap();
         self.srv = Some(srv);
     }

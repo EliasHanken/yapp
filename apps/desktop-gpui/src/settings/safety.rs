@@ -172,6 +172,7 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Gifs => "GIF search",
         RateLimitKind::Calls => "call",
         RateLimitKind::Voice => "voice change",
+        RateLimitKind::VoicePings => "delay report",
         RateLimitKind::Interactions => "app use",
         RateLimitKind::SlowMode => "slow mode",
         RateLimitKind::Webhooks => "webhook",
