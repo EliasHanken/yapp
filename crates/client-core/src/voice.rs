@@ -220,12 +220,13 @@ impl ClientHandle {
         // try again.
         self.shared.calls.want_retry();
         // The call gets ready, and lists the devices, while the request is on its way.
-        prewarm::joining(&self.shared);
+        let join = prewarm::joining(&self.shared);
         let joined = match self.shared.api.join_voice(channel, &req).await {
             Ok(joined) => joined,
             Err(e) => {
-                // No call is coming: what was got ready for it goes.
-                prewarm::let_go(&self.shared);
+                // No call is coming: what was got ready for it goes (unless a later
+                // join began meanwhile).
+                prewarm::let_go_after(&self.shared, join);
                 return Err(e.into());
             }
         };

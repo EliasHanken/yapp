@@ -253,14 +253,15 @@ What it shows:
 - **Prepared, Strong runs from the first word.** Cold, a join's first quarter second
   went out through RNNoise while DFN3 loaded. In this debug build that took 250–300 ms.
   The code's estimate for a release build is about 60 ms. Not measured here.
-- **So the first word is heard about 26 ms later** (107.7 against 81.3). That's Strong's
-  own delay from the start, 40 ms against RNNoise's 10. It's what every later word of a
-  cold join costs too, once DFN3 takes over. Tier 0 doesn't make a Strong join heard
-  sooner. It makes it sound as Strong does from the start.
-- **The connect and the listener's first frame read 2–6 ms later when prepared.**
-  The cause isn't measured. One possibility is DFN3's thread, at raised priority,
-  running from the first frame of a debug build and competing for the CPU during the
-  connect. Cold joins don't run it then.
+- **The first word is heard 26.4 ms later** (107.7 against 81.3), with no single
+  cause. Most of it fits Strong's own delay running from the start (40 ms against
+  RNNoise's 10: what every later word of a cold join costs too, once DFN3 takes over).
+  The rest isn't explained. The connect reads 2.2 ms later and the subscription 4.5 ms
+  later, and from subscription to first sound the gap is 21.9 ms (59.6 against 37.7),
+  less than the 30 ms that delay alone predicts. Unmeasured. One possibility is DFN3's
+  raised-priority thread competing for the CPU in a debug build from the first frame,
+  which cold joins don't run then. Tier 0 doesn't make a Strong join heard sooner. It
+  makes it sound as Strong does from the start.
 - **Starting libwebrtc with nothing holding it took 92.8, 93.4 and 99.6 ms** the first
   time in each process, then under 1 ms (0.6–0.9) for the next two. The costly part is
   once per process. Tier 0 moves it off the first join of a run, and so does anything

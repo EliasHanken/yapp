@@ -536,8 +536,10 @@ Instant join, tiers 0 and 1 (`perf(client-core): pre-warm on hover and join in p
 - **DFN3 is preloaded as a parked thread.** tract's model can't move between threads
   once set up (its state holds `Rc`s). So the warm-up starts DFN3's own thread
   (`Offloaded`) with the model in it. The call's processor takes that thread, and only
-  when it goes by the system clock as the warm-up's does. A call that asks while it's
-  still loading waits for it, on the loading thread, so a quick join never loads two.
+  when it goes by the system clock as the warm-up's does. The call claims the model as
+  it connects, before the warm-up is let go, and takes it on its loading thread, waiting
+  if it's still loading: a quick join never loads two, and a late loading thread still
+  gets it.
 - **Opening devices stays inside the engine's connect.** Tier 1 overlaps the join
   request with the device listing, the audio system's start and DFN3's load. It doesn't
   open the devices before the pass, which would split `CallEngine::connect` in two and
@@ -546,11 +548,17 @@ Instant join, tiers 0 and 1 (`perf(client-core): pre-warm on hover and join in p
   device that won't open fails the connect (`NoDevices`), and a failed join lets go of
   everything at once.
 - **Looking up the media server.** client-core resolves the media server's host with
-  the system's resolver, on a blocking thread, capped at 2 s, and only for names, never
-  addresses. This helps only where the system keeps lookups (macOS, Windows, Linux with
+  the system's resolver, on a blocking thread, and only for names, never addresses. At
+  most one lookup runs at a time. After 2 s it's abandoned, not called off (the
+  resolver can't be), and no other starts until it ends. This helps only where the system keeps lookups (macOS, Windows, Linux with
   a caching resolver). The last media server's URL is kept on the device
-  (`voice.media_url`), so the first join of a run is looked up ahead too. It's not a
-  secret: the pass that goes with it is never kept.
+  (`voice.media_url`), so the first join of a run is looked up ahead too. It's kept in
+  the cache of one account on one server, which signing out deletes, so it's never
+  another account's. It's not a secret: the pass that goes with it is never kept.
+- **What a join's end lets go of is that join's.** Each join gets a number. A connect,
+  or a failed join, lets go of the warm-up and the device listing only if no join began
+  after it. An already-warm hover reads nothing and starts nothing: it only moves the
+  15 s on.
 - **Not done:** warming while a call rings (the plan's "DM calls get warm time for free").
   For now, the Accept button's hover is the trigger. Tier 2 (the warm room) isn't built,
   as planned.

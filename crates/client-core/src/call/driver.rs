@@ -633,9 +633,10 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
         // What the join gets ready meanwhile is for the connect its answer starts.
         return Err(NoCall::Joining);
     }
+    let joins = prewarm::joins(sh);
     let connected = connect_with_pass(sh, engine, room).await;
     // Over, either way: a call that came up holds what it needs itself.
-    prewarm::let_go(sh);
+    prewarm::let_go_after(sh, joins);
     connected
 }
 
@@ -661,7 +662,7 @@ async fn connect_with_pass(
         tracing::warn!(engine = ?pass.engine, "the server's media service isn't one this app speaks");
         return Err(NoCall::Unavailable);
     }
-    prewarm::remember_media_url(sh, &pass.url);
+    prewarm::remember_media_url(&sh.cache, &pass.url);
     // A fresh list, so that a pick unplugged since isn't asked for: the one the join
     // started while its request was on its way, or a new one.
     prewarm::fresh_devices(sh, engine).await;

@@ -117,11 +117,13 @@ impl NoiseControl {
     /// was done already. Meanwhile the processor runs RNNoise, and reports
     /// [`Running::Starting`]. Returns at once. A model loaded ahead of the call
     /// ([`super::preload`]) is taken instead, when this processor goes by the system's
-    /// clock as that one does.
+    /// clock as that one does: claimed here, before the connect returns and what got it
+    /// ready is let go, and taken on the loading thread.
     pub(crate) fn load_dfn3(&self) {
-        let preloaded = self.0.clock.is_system();
+        // Dropped at once if it was loaded already, and the model with it unless held.
+        let preloaded = self.0.clock.is_system().then(super::preload::claim);
         self.start_loading(move |clock| {
-            if let Some(dfn3) = preloaded.then(super::preload::take).flatten() {
+            if let Some(dfn3) = preloaded.and_then(|claim| claim.take()) {
                 return Ok(dfn3);
             }
             Offloaded::start(clock, || Ok(Box::new(Dfn3::load()?)))

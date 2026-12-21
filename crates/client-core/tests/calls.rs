@@ -2152,6 +2152,34 @@ async fn getting_ready_to_join_opens_nothing_and_the_call_lets_it_go(pool: PgPoo
     assert_eq!(engine.placed(), 1);
 }
 
+/// A hover while the call connects starts nothing more, and doesn't keep what the join
+/// got ready past its connect.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_hover_while_connecting_starts_nothing(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.hold.store(true, Ordering::SeqCst);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(eventually(T, || async { engine.attempts() == 1 }).await);
+    assert_eq!(alice.call_state(), CallState::Connecting);
+    let (prepared, listed) = (engine.prepared(), engine.listings());
+
+    for _ in 0..3 {
+        alice.prepare_voice().await;
+    }
+    assert_eq!(engine.prepared(), prepared, "nothing more got ready");
+    assert_eq!(engine.listings(), listed, "nothing listed");
+
+    engine.release();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(
+        eventually(T, || async { engine.warm() == 0 }).await,
+        "let go once the call is up, hover or not"
+    );
+}
+
 /// A join gets ready and lists the devices while its request is on its way (tier 1);
 /// the call then connects with that list, not another, and as it would have.
 #[sqlx::test(migrations = "../../apps/server/migrations")]

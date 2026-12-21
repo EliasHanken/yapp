@@ -5,10 +5,11 @@
 //! instead of starting with RNNoise while it loads. (tract's model can't move between
 //! threads once set up, so it's the thread with the model in it that waits.)
 //!
-//! One model at most, kept while anyone holds a [`Preloaded`] and dropped with the last
-//! one, unless a call took it first. A call that asks while it's still loading waits
-//! for it (on the processor's loading thread, never the audio thread), so a join that
-//! comes quickly doesn't load a second one.
+//! One model at most, kept while anyone holds a [`Preloaded`] or a [`Claim`] and dropped
+//! with the last of them, unless a call took it first. A call claims it as it starts,
+//! before what got it ready is let go, then takes it on the processor's loading thread
+//! (never the audio thread), waiting if it's still loading: so a join that comes quickly
+//! doesn't load a second one, and one whose loading thread runs late still gets it.
 
 use std::sync::{Condvar, Mutex, MutexGuard};
 
@@ -26,10 +27,10 @@ pub(crate) fn dfn3() -> Preloaded<'static, Offloaded> {
     DFN3.preload(|| Offloaded::start(clock::system(), || Ok(Box::new(Dfn3::load()?))))
 }
 
-/// The model loaded ahead, if there is one (waiting for one that is loading), on its
-/// thread and going by the system's clock. Blocks: not on the audio thread.
-pub(crate) fn take() -> Option<Offloaded> {
-    DFN3.take()
+/// Keeps the model loaded ahead (or loading) for the caller to take, on its thread and
+/// going by the system's clock. Returns at once.
+pub(crate) fn claim() -> Claim<'static, Offloaded> {
+    DFN3.claim()
 }
 
 /// A model loaded ahead.
@@ -43,7 +44,7 @@ struct Inner<M> {
     state: State<M>,
     /// [`Preloaded`]s alive.
     holders: usize,
-    /// Calls waiting in [`Slot::take`] for a model being loaded.
+    /// [`Claim`]s alive: calls about to take the model.
     waiting: usize,
 }
 
@@ -55,6 +56,12 @@ enum State<M> {
 
 /// Keeps the model loaded ahead until dropped (with the last holder).
 pub(crate) struct Preloaded<'a, M> {
+    slot: &'a Slot<M>,
+}
+
+/// A call's claim on the model loaded ahead: kept for it until it [takes](Claim::take)
+/// it or drops the claim.
+pub(crate) struct Claim<'a, M> {
     slot: &'a Slot<M>,
 }
 
@@ -111,21 +118,27 @@ impl<M> Slot<M> {
         preloaded
     }
 
+    /// Keeps the model, loaded or loading, for the caller to take. Returns at once.
+    pub(crate) fn claim(&self) -> Claim<'_, M> {
+        self.lock().waiting += 1;
+        Claim { slot: self }
+    }
+
     /// The model, if one was loaded ahead (waiting while one loads).
-    pub(crate) fn take(&self) -> Option<M> {
-        let mut inner = self.lock();
-        inner.waiting += 1;
-        while matches!(inner.state, State::Loading) {
-            inner = self.loaded.wait(inner).unwrap_or_else(|p| p.into_inner());
+    #[cfg(test)]
+    fn take(&self) -> Option<M> {
+        self.claim().take()
+    }
+
+    /// Lets go of the model unless someone still holds or claims it.
+    fn let_go_if_unwanted(&self, mut inner: MutexGuard<'_, Inner<M>>) {
+        if inner.holders > 0 || inner.waiting > 0 || !matches!(inner.state, State::Ready(_)) {
+            return;
         }
-        inner.waiting -= 1;
-        match std::mem::replace(&mut inner.state, State::Empty) {
-            State::Ready(model) => Some(model),
-            other => {
-                inner.state = other;
-                None
-            }
-        }
+        let unused = std::mem::replace(&mut inner.state, State::Empty);
+        drop(inner);
+        // 50 MB freed outside the lock.
+        drop(unused);
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner<M>> {
@@ -135,17 +148,41 @@ impl<M> Slot<M> {
 
 impl<M> Drop for Preloaded<'_, M> {
     fn drop(&mut self) {
-        let unused = {
-            let mut inner = self.slot.lock();
-            inner.holders -= 1;
-            // A call waiting for it takes it.
-            if inner.holders > 0 || inner.waiting > 0 || !matches!(inner.state, State::Ready(_)) {
-                return;
+        let mut inner = self.slot.lock();
+        inner.holders -= 1;
+        // A call that claimed it takes it.
+        self.slot.let_go_if_unwanted(inner);
+    }
+}
+
+impl<M> Claim<'_, M> {
+    /// The model, if one was loaded ahead (waiting while one loads). Blocks: not on the
+    /// audio thread.
+    pub(crate) fn take(self) -> Option<M> {
+        let mut inner = self.slot.lock();
+        while matches!(inner.state, State::Loading) {
+            inner = self
+                .slot
+                .loaded
+                .wait(inner)
+                .unwrap_or_else(|p| p.into_inner());
+        }
+        match std::mem::replace(&mut inner.state, State::Empty) {
+            State::Ready(model) => Some(model),
+            other => {
+                inner.state = other;
+                None
             }
-            std::mem::replace(&mut inner.state, State::Empty)
-        };
-        // 50 MB freed outside the lock.
-        drop(unused);
+        }
+        // The claim drops here, after the lock is let go.
+    }
+}
+
+impl<M> Drop for Claim<'_, M> {
+    fn drop(&mut self) {
+        let mut inner = self.slot.lock();
+        inner.waiting -= 1;
+        self.slot.let_go_if_unwanted(inner);
     }
 }
 
@@ -232,6 +269,34 @@ mod tests {
             "waited for it, and it was kept for the call"
         );
         assert_eq!(alive.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_call_that_claimed_it_gets_it_however_late_its_loader_runs() {
+        let slot: &'static Slot<Model> = Box::leak(Box::new(Slot::new()));
+        let alive = Arc::new(AtomicU32::new(0));
+        let held = slot.preload(|| Model::load(&alive));
+        // The call claims it as it starts, then hands the claim to its loading thread.
+        let claim = slot.claim();
+        // What got it ready is let go once the connect returns, before that thread runs.
+        drop(held);
+        assert_eq!(alive.load(Ordering::SeqCst), 1, "kept for the claim");
+        let taken = thread::spawn(move || claim.take()).join().unwrap();
+        assert!(taken.is_some(), "the call took it, no second load");
+        assert_eq!(alive.load(Ordering::SeqCst), 1);
+        drop(taken);
+        assert_eq!(alive.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_claim_given_up_lets_the_model_go_with_it() {
+        let (slot, alive) = (Slot::new(), Arc::new(AtomicU32::new(0)));
+        let held = slot.preload(|| Model::load(&alive));
+        let claim = slot.claim();
+        drop(held);
+        drop(claim);
+        assert_eq!(alive.load(Ordering::SeqCst), 0, "nobody wants it");
+        assert!(slot.take().is_none());
     }
 
     #[test]
