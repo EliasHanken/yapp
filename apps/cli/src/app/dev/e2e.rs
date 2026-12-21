@@ -24,7 +24,7 @@ use yapp_protocol::http::HistoryResponse;
 use yapp_protocol::interactions::InteractionAction;
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
-use yapp_server::testing::{Seeded, seed_basic_with_hash};
+use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 
 use super::caught::{Place, Replays};
 use super::forwarder::{self, Forwarder};
@@ -54,7 +54,7 @@ impl Env {
     /// A server, and alice's hello app installed in her workspace.
     async fn new(pool: PgPool) -> Env {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
-        let state = AppState::with_config(pool.clone(), Config::default());
+        let state = AppState::with_config(server_pool(&pool), Config::default());
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
         let origin = Url::parse(&format!("http://{}", srv.addr)).unwrap();
         let http = http_client(T).unwrap();

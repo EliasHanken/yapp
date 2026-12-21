@@ -21,6 +21,7 @@ use yapp_protocol::http::{
 use yapp_protocol::version::{FEATURES_HEADER, ONBOARDING};
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::invites;
+use yapp_server::testing::server_pool;
 
 const NEW_PW: &str = "dana's long password";
 
@@ -169,7 +170,7 @@ async fn a_workspace_sign_up_link_needs_the_instance_setting(pool: PgPool) {
 
     // Made while on, then the operator turns it off: the link stops at once.
     let on = spawn(
-        AppState::with_config(pool.clone(), allowing()),
+        AppState::with_config(server_pool(&pool), allowing()),
         "127.0.0.1:0".parse().unwrap(),
     )
     .await
@@ -722,9 +723,12 @@ async fn the_workspace_list_says_where_the_owner_may_make_sign_up_links(pool: Pg
         [(c.s.ws_b, false)],
         "B isn't allowed"
     );
-    let off = spawn(AppState::new(pool), "127.0.0.1:0".parse().unwrap())
-        .await
-        .unwrap();
+    let off = spawn(
+        AppState::new(server_pool(&pool)),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         sign_up_allowed(&c, off.addr, &alice, true).await,
         [(c.s.ws_a, false)],

@@ -35,12 +35,6 @@ env:
   # Same throwaway dev credentials as deployment/compose.dev.yaml; the database exists
   # only inside the job.
   DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
-  # Three tests at a time, not one per core (four). Every database test's pool draws on
-  # one shared limit of 20 connections in sqlx's test harness, and a server under test
-  # holds its 5: at four at once there are none left for setting up and cleaning up,
-  # and each then waits 30 seconds for its timeout. One file's tests took 5 seconds at
-  # three at a time and 33 at four (2026-12-21).
-  RUST_TEST_THREADS: 3
   # LiveKit's prebuilt libwebrtc is fetched and checked by scripts/libwebrtc.sh; this
   # names it for the cache key. Keep it equal to TAG in that script.
   LIBWEBRTC_TAG: webrtc-a6e4448

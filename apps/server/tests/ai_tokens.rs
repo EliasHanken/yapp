@@ -37,6 +37,7 @@ use yapp_protocol::http::{AuditAction, AuditLogResponse, RecoveryCodesResponse};
 use yapp_protocol::version::{ACCOUNT, FEATURES_HEADER, MCP, TWO_FACTOR};
 use yapp_server::ai_tokens::AiTokenCaller;
 use yapp_server::app::{AppState, Config};
+use yapp_server::testing::server_pool;
 use yapp_server::two_factor::totp;
 
 /// A server with `--mcp`.
@@ -1111,7 +1112,7 @@ async fn the_operators_switch_stops_every_token(pool: PgPool) {
     let (_bob, made) = c.token_for("bob").await;
     assert!(c.works(&made.secret).await);
     // The same database, served by a server started without `--mcp`.
-    let state = AppState::with_config(pool, Config::default());
+    let state = AppState::with_config(server_pool(&pool), Config::default());
     let off = serve_with_probe(state).await;
     let r = c
         .http

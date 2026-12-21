@@ -92,6 +92,11 @@ Wrap at 72 columns.
 - **Real dependencies over mocks.** Server tests run against a real Postgres
   (`DATABASE_URL`, see docs/running.md); client tests drive a real server. Fake only what's
   outside our control (a GIF provider, LiveKit) behind its port.
+- **A server under test gets a pool of its own:** start it on
+  `yapp_server::testing::server_pool(&pool)`, not on the pool `#[sqlx::test]` hands the
+  test. Those pools share 20 connections a test binary and a server takes its whole
+  share, which once made tests finish in 30-second waves (`.cargo/config.toml` has the
+  arithmetic).
 - **No sleeps.** Wait for a condition with the `eventually` helper; a fixed sleep is slow on
   fast machines and flaky on slow ones.
 - **Where they live:** unit tests in the module (`#[cfg(test)] mod tests`), integration tests

@@ -17,7 +17,7 @@ use yapp_protocol::ai_tokens::AiTokenCreatedResponse;
 use yapp_protocol::http::LoginResponse;
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::auth::hash_password;
-use yapp_server::testing::seed_basic_with_hash;
+use yapp_server::testing::{seed_basic_with_hash, server_pool};
 
 const PW: &str = "pw-e2e-123";
 
@@ -104,7 +104,7 @@ async fn an_ai_tool_reads_through_the_bridge_until_its_token_is_revoked(pool: Pg
         ..Config::default()
     };
     let srv = spawn(
-        AppState::with_config(pool.clone(), config),
+        AppState::with_config(server_pool(&pool), config),
         "127.0.0.1:0".parse().unwrap(),
     )
     .await

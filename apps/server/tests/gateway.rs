@@ -17,7 +17,7 @@ use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame, close};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::create_session;
 use yapp_server::messaging::post_message;
-use yapp_server::testing::{Seeded, seed_basic};
+use yapp_server::testing::{Seeded, seed_basic, server_pool};
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -40,6 +40,7 @@ impl Ctx {
         Self::with_config(pool, test_config()).await
     }
     async fn with_config(pool: PgPool, config: Config) -> Ctx {
+        let pool = server_pool(&pool);
         let s = seed_basic(&pool).await;
         let srv = spawn(
             AppState::with_config(pool.clone(), config),

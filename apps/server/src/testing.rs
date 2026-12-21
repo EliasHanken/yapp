@@ -22,6 +22,40 @@ pub struct Seeded {
 
 use crate::seed;
 
+/// The most connections a server under test opens: as many as sqlx's pool for a test.
+const SERVER_CONNECTIONS: u32 = 5;
+
+/// A pool for a server under test: its own connections to the database of `pool`, the
+/// pool `#[sqlx::test]` gave the test.
+///
+/// sqlx's pools for tests all draw on one budget of 20 connections for the whole test
+/// binary. A test's pool takes up to 5 of them, one more whenever all it has are busy
+/// (often two for a single task querying in a row: a connection is pinged after use
+/// before it's free again), and gives none back until the test's database has been
+/// deleted, which takes one from the budget too. A server takes all 5 at once: its
+/// periodic jobs alone are a dozen, each with a first pass at start-up, and two look for
+/// work every second. So from four tests at a time nothing was left to set a test up or
+/// clean one up, each waited 30 s for the budget's timeout, and tests finished in
+/// 30-second waves (2026-12-21). Having the periodic jobs take turns was tried and didn't
+/// help: a server still opened 5 connections as it started, and one file's tests still
+/// took a minute at four at a time. With a pool of its own a server takes nothing from
+/// the budget, however many tests run at once.
+///
+/// It closes when `pool` does, which the harness sees to before it deletes the database
+/// (Postgres deletes none that has connections open). Call it inside a Tokio runtime.
+pub fn server_pool(pool: &PgPool) -> PgPool {
+    let own = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(SERVER_CONNECTIONS)
+        .connect_lazy_with((*pool.connect_options()).clone());
+    let (theirs, ours) = (pool.clone(), own.clone());
+    // Detached on purpose: it ends when the test's pool closes, at the test's end.
+    tokio::spawn(async move {
+        theirs.close_event().await;
+        ours.close().await;
+    });
+    own
+}
+
 /// Insert a user with the given password hash (use `"!"` for an unusable password).
 pub async fn insert_user(pool: &PgPool, username: &str, password_hash: &str) -> UserId {
     seed::insert_user(pool, username, &capitalize(username), password_hash)
