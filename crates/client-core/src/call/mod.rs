@@ -14,6 +14,7 @@
 //! share is kept in step with it ([`announce`]).
 
 mod announce;
+mod bluetooth;
 mod devices;
 mod driver;
 mod noise;
@@ -31,6 +32,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use yapp_domain::UserId;
 use yapp_protocol::http::MediaEngine;
 
+pub use bluetooth::{Bluetooth, CALL_MODE_RATE};
 pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
     DeviceKind, DeviceSelection, find_device,
@@ -230,6 +232,10 @@ pub enum CallEvent {
         running: NoiseSuppression,
         fallback: Option<NoiseFallback>,
     },
+    /// What the microphone records at in the call now, in Hz: told once it's known, and
+    /// again if it changes (a headset switching to its call mode records at 16 kHz or
+    /// below, [`CALL_MODE_RATE`]).
+    MicrophoneRate(u32),
     /// Your share stopped by itself: the window closed, or capture failed. Client-core
     /// stops it ([`Call::stop_sharing`]) and tells the server.
     ShareEnded(ShareEnd),
@@ -352,6 +358,8 @@ struct CallsInner {
     noise_choice: Option<NoiseSuppression>,
     /// What suppresses noise in the call and why, as its engine says; `None` without one.
     noise: Option<NoiseSuppressionState>,
+    /// What the call's microphone records at, as its engine says; `None` without one.
+    microphone_rate: Option<u32>,
     /// Your own share.
     share: ScreenShare,
     /// Whose shares you asked to watch (see [`share::still_watchable`]).
@@ -437,6 +445,15 @@ impl Calls {
         let changed = inner.noise != state;
         inner.noise = state;
         changed
+    }
+
+    pub(crate) fn microphone_rate(&self) -> Option<u32> {
+        self.lock().microphone_rate
+    }
+
+    /// Returns whether it changed.
+    pub(crate) fn set_microphone_rate(&self, rate: Option<u32>) -> bool {
+        std::mem::replace(&mut self.lock().microphone_rate, rate) != rate
     }
 
     /// The engine, and where the driver hears about sharing from now on.

@@ -11,9 +11,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{CallState, NoiseSuppression};
@@ -42,6 +42,9 @@ struct Shown {
     manual: bool,
 }
 
+/// The microphone the check opened records at this rate, in Hz: told once, as it opens.
+pub(in crate::settings) struct MicRate(pub u32);
+
 pub(in crate::settings) struct MicCheck {
     theme: Theme,
     client: ClientHandle,
@@ -55,9 +58,13 @@ pub(in crate::settings) struct MicCheck {
     /// The preset the running test was last given.
     preset: NoiseSuppression,
     shown: Shown,
+    /// Whether [`MicRate`] was told.
+    rate_told: bool,
     _frames: Task<()>,
     _observe: Subscription,
 }
+
+impl EventEmitter<MicRate> for MicCheck {}
 
 impl MicCheck {
     /// Opens the microphone `input` (by name; `None`: the system default), to play the
@@ -103,6 +110,7 @@ impl MicCheck {
                 note: None,
                 manual: false,
             },
+            rate_told: false,
             _frames: frames,
             _observe: observe,
         };
@@ -125,6 +133,10 @@ impl MicCheck {
         let status = self.test.status();
         if stop_for_call(&status, self.in_call()) {
             self.test.send(Event::CallStarted);
+        }
+        if let Some(rate) = self.test.mic_rate().filter(|_| !self.rate_told) {
+            self.rate_told = true;
+            cx.emit(MicRate(rate));
         }
         let preset = self.client.noise_suppression();
         if preset != self.preset {

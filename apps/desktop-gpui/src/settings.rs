@@ -1501,12 +1501,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_voice_page_explains_bluetooth_headsets_on_macos_only(cx: &mut TestAppContext) {
-        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Voice);
-        assert_eq!(
-            has_label(cx, voice::BLUETOOTH_NOTE),
-            cfg!(target_os = "macos")
-        );
+    fn the_voice_page_says_when_the_microphone_is_in_a_headsets_call_mode(cx: &mut TestAppContext) {
+        use crate::bluetooth_note::{MICROPHONE, SPEAKERS};
+        // Tests never open a microphone: the page's check stands in, saying what its
+        // microphone records at as a real one would once open.
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Voice);
+        assert!(!has_label(cx, MICROPHONE), "nothing to say yet");
+        assert!(!has_label(cx, SPEAKERS));
+        let check = cx
+            .update(|_, cx| view.read(cx).voice_check())
+            .expect("the meter's check, with the page open");
+        let heard = |rate: u32, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| check.update(cx, |_, cx| cx.emit(voice::MicRate(rate))));
+            cx.run_until_parked();
+        };
+        heard(48_000, cx);
+        assert!(!has_label(cx, MICROPHONE), "a microphone made for voice");
+        heard(16_000, cx);
+        assert!(has_label(cx, MICROPHONE), "a headset in its call mode");
+        assert!(!has_label(cx, SPEAKERS), "says nothing about the speakers");
     }
 
     /// Whether the page has a card named `title`, as a screen reader finds it.

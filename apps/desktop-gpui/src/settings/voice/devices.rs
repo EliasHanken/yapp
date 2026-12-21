@@ -91,6 +91,7 @@ mod tests {
             id: AudioDeviceId::new(id),
             name: name.into(),
             is_default,
+            bluetooth: false,
         }
     }
 

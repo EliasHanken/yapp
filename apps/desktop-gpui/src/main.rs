@@ -20,6 +20,7 @@ mod attachments;
 mod avatar;
 mod bench;
 mod blocking;
+mod bluetooth_note;
 mod bridge;
 mod call_controls;
 mod call_details;

@@ -70,6 +70,8 @@ struct Shared {
     /// Whether the microphone is the one asked for (`false`: not found by name, and
     /// the system default stands in).
     as_asked: AtomicBool,
+    /// What the microphone records at, in Hz, once open (0 until then).
+    rate: AtomicU32,
     /// Set by the thread, read by the page; never by the audio callbacks.
     status: Mutex<Option<Status>>,
 }
@@ -131,6 +133,12 @@ impl MicTest {
         self.shared.as_asked.load(Ordering::Relaxed)
     }
 
+    /// What the microphone records at, in Hz, once it's open: 16 kHz or below is a
+    /// headset in its call mode (client-core's `Bluetooth`).
+    pub fn mic_rate(&self) -> Option<u32> {
+        Some(self.shared.rate.load(Ordering::Relaxed)).filter(|&rate| rate > 0)
+    }
+
     pub fn status(&self) -> Status {
         // Cheap: the messages are shared, not copied.
         lock(&self.shared.status)
@@ -177,6 +185,7 @@ fn run(
         Err(e) => return failed(shared, &e),
     };
     shared.as_asked.store(mic.as_asked, Ordering::Relaxed);
+    shared.rate.store(mic.rate, Ordering::Relaxed);
     let mut open = match listen(&mic, preset, shared) {
         Ok(open) => open,
         Err(e) => return failed(shared, &e),

@@ -59,6 +59,7 @@ pub mod neteq;
 mod noise;
 mod share;
 mod stats;
+mod transport;
 
 use std::fmt;
 use std::sync::Arc;

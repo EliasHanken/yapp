@@ -48,6 +48,9 @@ pub struct AudioDevice {
     /// The system's default now. Not every engine can tell on every system (LiveKit's
     /// can't on Windows); then none is.
     pub is_default: bool,
+    /// Connected over Bluetooth, as the system says. Not every system tells (Linux
+    /// doesn't); then it's false. See [`super::Bluetooth`].
+    pub bluetooth: bool,
 }
 
 /// The microphones and speakers there are, as an engine lists them.
@@ -295,6 +298,14 @@ pub(crate) async fn refresh(sh: &Shared, engine: &dyn super::CallEngine) {
     }
 }
 
+/// Keep `rate` as what the call's microphone records at (`None`: no call), and say so
+/// if that's news: what [`super::Bluetooth`] says may change with it.
+pub(crate) fn set_microphone_rate(sh: &Shared, rate: Option<u32>) {
+    if sh.calls.set_microphone_rate(rate) {
+        let _ = sh.events.send(ClientEvent::AudioDevicesChanged);
+    }
+}
+
 /// Keep `lists` as the devices there are, and say so if that's news.
 pub(crate) fn listed(sh: &Shared, lists: AudioDeviceLists) {
     if sh.calls.set_device_lists(lists) {
@@ -327,6 +338,7 @@ mod tests {
             id: AudioDeviceId::new(id),
             name: name.into(),
             is_default: false,
+            bluetooth: false,
         }
     }
 

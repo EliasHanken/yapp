@@ -3,7 +3,8 @@
 //! suppression, devices), and Copy report for the full report a bug needs.
 //!
 //! The rows are read from the call report (`ClientHandle::call_report`), so what the
-//! panel shows and what gets copied can't disagree; [`rows`] picks and words them.
+//! panel shows and what gets copied can't disagree; [`rows`] picks and words them. A
+//! Bluetooth device in the call gets one calm line under them ([`bluetooth_note::call`]).
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement as _,
@@ -12,6 +13,7 @@ use gpui::{
 };
 use yapp_client_core::{NoiseFallback, NoiseSuppression};
 
+use crate::bluetooth_note;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::ghost_button;
@@ -151,6 +153,15 @@ impl Shell {
                     ),
             )
             .child(list)
+            .children(bluetooth_note::call(self.client.bluetooth()).map(|note| {
+                div()
+                    .id("call-details-bluetooth")
+                    .role(Role::Label)
+                    .aria_label(note)
+                    .text_size(px(t.size.caption))
+                    .text_color(c.muted)
+                    .child(note)
+            }))
             .into_any_element()
     }
 }
