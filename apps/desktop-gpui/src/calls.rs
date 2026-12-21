@@ -227,9 +227,15 @@ impl Shell {
                         .gap(Theme::space(2))
                         .child(
                             // Ids are scoped by the card's own id.
-                            button::primary_button("ring-accept", accept, true, &t).on_click(
-                                cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)),
-                            ),
+                            button::primary_button("ring-accept", accept, true, &t)
+                                .on_hover(cx.listener(|this, over: &bool, _, _| {
+                                    if *over {
+                                        this.prepare_voice();
+                                    }
+                                }))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)),
+                                ),
                         )
                         .child(
                             button::secondary_button("ring-decline", "Decline", &t).on_click(

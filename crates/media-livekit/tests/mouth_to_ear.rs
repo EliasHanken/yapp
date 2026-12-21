@@ -43,7 +43,16 @@
 //! logs its own split at info (`call connected`), and the SDK its "connection setup
 //! took", for real joins.
 //!
-//! Both print a table and one line of JSON each (`RIG-JSON {...}`), also written to
+//! **Strong from the first word** (`join_timeline_strong`, Fast voice slice 5): the same
+//! joins with Strong, each done twice, alternately: cold, as a click with nothing got
+//! ready, and prepared, after the engine got ready ahead (`CallEngine::prepare`, what
+//! hovering a voice room does in the app: DFN3 loaded on its thread, libwebrtc started).
+//! Beside the steps above: how much audio went out before DFN3 took over (RNNoise
+//! stands in while it loads; frames said minus frames DFN3 had), and how long getting
+//! ready took. What headless joins can't show of getting ready: the device module
+//! (there are no devices) and looking up the media server (loopback is an address).
+//!
+//! All print a table and one line of JSON each (`RIG-JSON {...}`), also written to
 //! `$YAPP_RIG_OUT` (a directory) if set, for later slices to compare against. With
 //! `YAPP_RIG_BASELINE` set to an earlier JSON file of the preset run (such as
 //! docs/benchmarks/raw/mac-m5pro/2026-12-21-voice-baseline.json; paths are from the
@@ -72,6 +81,7 @@ mod support;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -666,6 +676,197 @@ async fn join_timeline() {
 
     for (i, join) in joins.iter().enumerate() {
         assert!(join.first_heard.is_some(), "join {i}: the talker is heard");
+    }
+}
+
+/// A Strong join, cold or prepared, timed as [`Timeline`] is, and when DFN3 took over.
+#[derive(Debug, Default, Clone)]
+struct StrongJoin {
+    timeline: Timeline,
+    /// Audio sent before DFN3 took over (RNNoise standing in meanwhile).
+    before_dfn3: Option<Duration>,
+    /// How long getting ready took, ahead of the join (prepared joins only).
+    prepare: Option<Duration>,
+}
+
+/// One join with Strong, as [`join_once`], `prepared` ahead or not.
+async fn join_strong(rooms: &Rooms, prepared: bool) -> StrongJoin {
+    let room = ChannelId::new();
+    let listener = Listener::join(&rooms.pass(room)).await;
+    let vowel = Bursts {
+        every: 100,
+        length: 100,
+    };
+    let said = Arc::new(AtomicU64::new(0));
+    let engine = LiveKitEngine::headless(Headless {
+        say: Arc::new({
+            let said = said.clone();
+            move |n, frame| {
+                said.fetch_max(n + 1, Ordering::SeqCst);
+                vowel.fill(n, frame)
+            }
+        }),
+        hear: None,
+        pace: Pace::Live,
+    });
+    let controls = CallControls {
+        send: true,
+        deafened: true,
+        noise_suppression: NoiseSuppression::Strong,
+    };
+    let (warm, prepare) = if prepared {
+        let started = Instant::now();
+        let warm = engine.prepare(NoiseSuppression::Strong).await;
+        (Some(warm), Some(started.elapsed()))
+    } else {
+        (None, None)
+    };
+
+    let join = Instant::now();
+    let pass = rooms.pass(room);
+    let pass_minted = join.elapsed();
+    let connected = engine
+        .connect(
+            pass,
+            controls,
+            DeviceSelection::default(),
+            CallEvents::channel().0,
+        )
+        .await
+        .unwrap();
+    let call_connected = join.elapsed();
+    // As client-core does: the call holds what it needs now.
+    drop(warm);
+
+    let deadline = Instant::now() + T;
+    let first_heard = loop {
+        if let Some(&at) = listener.onsets.lock().unwrap().first() {
+            break Some(at);
+        }
+        if Instant::now() > deadline {
+            break None;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    // Once DFN3 has frames, frames said minus frames it had is what went before it.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let before_dfn3 = loop {
+        let dfn3 = connected
+            .call
+            .stats()
+            .await
+            .ok()
+            .and_then(|s| s.noise_frames)
+            .map_or(0, |f| f.frames);
+        if dfn3 > 0 {
+            let before = said.load(Ordering::SeqCst).saturating_sub(dfn3);
+            break Some(Duration::from_millis(before * 10));
+        }
+        if Instant::now() > deadline {
+            break None;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let since = |at: Option<Instant>| at.map(|at| at.saturating_duration_since(join));
+    let timeline = Timeline {
+        pass: Some(pass_minted),
+        connected: Some(call_connected),
+        subscribed: since(*listener.subscribed.lock().unwrap()),
+        first_frame: since(*listener.first_frame.lock().unwrap()),
+        first_heard: since(first_heard),
+    };
+    connected.call.hang_up().await;
+    listener.leave().await;
+    StrongJoin {
+        timeline,
+        before_dfn3,
+        prepare,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement: run by hand or in CI's rig step, against a LiveKit (see the header)"]
+async fn join_timeline_strong() {
+    let lk = livekit().expect("a LiveKit (see the header)");
+    // What starting libwebrtc takes when nothing in the process holds it (getting ready
+    // keeps it started): timed before anything here starts it, each one let go again.
+    let starts: Vec<f64> = (0..3)
+        .map(|_| {
+            let started = Instant::now();
+            let runtime = livekit::rtc_engine::lk_runtime::LkRuntime::instance();
+            let took = started.elapsed();
+            drop(runtime);
+            ms(took)
+        })
+        .collect();
+    let rooms = Rooms::new(&lk);
+    let (mut cold, mut prepared) = (vec![], vec![]);
+    for _ in 0..JOINS {
+        cold.push(join_strong(&rooms, false).await);
+        prepared.push(join_strong(&rooms, true).await);
+    }
+
+    println!("\nStrong joins, {JOINS} cold and {JOINS} prepared, alternately (ms):");
+    println!(
+        "{:<26} {:>8} {:>15} {:>8} {:>15}",
+        "step", "cold", "range", "prepared", "range"
+    );
+    type StrongStep = (&'static str, fn(&StrongJoin) -> Option<Duration>);
+    let steps: [StrongStep; 7] = [
+        ("pass minted", |j| j.timeline.pass),
+        ("call connected", |j| j.timeline.connected),
+        ("listener: subscribed", |j| j.timeline.subscribed),
+        ("listener: first frame", |j| j.timeline.first_frame),
+        ("listener: first heard", |j| j.timeline.first_heard),
+        ("audio before DFN3", |j| j.before_dfn3),
+        ("getting ready (ahead)", |j| j.prepare),
+    ];
+    let cell = |joins: &[StrongJoin], step: fn(&StrongJoin) -> Option<Duration>| {
+        let readings: Vec<f64> = joins.iter().filter_map(step).map(ms).collect();
+        match Summary::of(&readings) {
+            Some(s) => (
+                format!("{:.1}", s.median),
+                format!("{:.1}–{:.1}", s.min, s.max),
+            ),
+            None => ("-".into(), String::new()),
+        }
+    };
+    let mut json = vec![];
+    for (name, step) in &steps {
+        let ((c, cr), (p, pr)) = (cell(&cold, *step), cell(&prepared, *step));
+        println!("{name:<26} {c:>8} {cr:>15} {p:>8} {pr:>15}");
+        let readings = |joins: &[StrongJoin]| {
+            joins
+                .iter()
+                .map(|j| json_opt(step(j).map(ms)))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        json.push(format!(
+            r#"{}:{{"cold":[{}],"prepared":[{}]}}"#,
+            json_str(name),
+            readings(&cold),
+            readings(&prepared)
+        ));
+    }
+    let starts_ms: Vec<String> = starts.iter().map(|ms| json_num(*ms)).collect();
+    println!(
+        "starting libwebrtc with nothing holding it: {} ms",
+        starts_ms.join(", ")
+    );
+    report(
+        "join_timeline_strong",
+        &format!(
+            r#"{{"test":"join_timeline_strong",{},"joins":{JOINS},"libwebrtc_start_ms":[{}],"steps_ms":{{{}}}}}"#,
+            conditions(),
+            starts_ms.join(","),
+            json.join(",")
+        ),
+    );
+
+    for (i, join) in cold.iter().chain(&prepared).enumerate() {
+        assert!(join.timeline.first_heard.is_some(), "join {i}: heard");
+        assert!(join.before_dfn3.is_some(), "join {i}: DFN3 ran");
     }
 }
 

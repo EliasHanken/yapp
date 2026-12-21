@@ -27,6 +27,10 @@
 //! none there), the connect fails with [`CallError::Devices`] and the call waits in
 //! `CallState::NoDevices` instead of reopening them every few seconds.
 //!
+//! Getting ready ahead of a call (`CallEngine::prepare`, the Fast voice plan's instant
+//! join): libwebrtc and its device module started, and DFN3 loaded for a Strong call,
+//! without opening a device ([`devices`], [`noise`]).
+//!
 //! "Test my mic" ([`monitor`]): the microphone through a call's own noise suppression
 //! chain, played back live, outside a call.
 //!
@@ -64,7 +68,7 @@ use std::sync::Arc;
 
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Connected,
-    DeviceSelection, MediaPass, ShareSource, ShareSupport,
+    DeviceSelection, MediaPass, NoiseSuppression, ShareSource, ShareSupport, Warm,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -143,6 +147,31 @@ impl CallEngine for LiveKitEngine {
             tokio::task::spawn_blocking(devices::list)
                 .await
                 .map_err(|e| CallError::Devices(format!("listing them stopped: {e}")))?
+        })
+    }
+
+    /// Starts libwebrtc (and, with devices, its device module) and loads DFN3 if the
+    /// call would use it, at the same time, each on a blocking thread. Opens no device;
+    /// see `devices::warm_up` and `noise::preload`.
+    fn prepare(&self, noise_suppression: NoiseSuppression) -> BoxFuture<'_, Warm> {
+        let devices = matches!(self.audio, Audio::Devices);
+        Box::pin(async move {
+            let runtime = tokio::task::spawn_blocking(move || {
+                if devices {
+                    devices::warm_up()
+                } else {
+                    livekit::rtc_engine::lk_runtime::LkRuntime::instance()
+                }
+            });
+            let model = noise::chain(noise_suppression)
+                .ml
+                .then(|| tokio::task::spawn_blocking(noise::preload::dfn3));
+            let runtime = runtime.await.ok();
+            let model = match model {
+                Some(loading) => loading.await.ok(),
+                None => None,
+            };
+            Warm::new((runtime, model))
         })
     }
 

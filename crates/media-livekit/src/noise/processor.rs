@@ -115,15 +115,33 @@ impl NoiseControl {
 
     /// Loads DFN3 on a thread of its own and hands it to the processor, unless that
     /// was done already. Meanwhile the processor runs RNNoise, and reports
-    /// [`Running::Starting`]. Returns at once.
+    /// [`Running::Starting`]. Returns at once. A model loaded ahead of the call
+    /// ([`super::preload`]) is taken instead, when this processor goes by the system's
+    /// clock as that one does.
     pub(crate) fn load_dfn3(&self) {
-        self.load(|| Ok(Box::new(Dfn3::load()?)));
+        let preloaded = self.0.clock.is_system();
+        self.start_loading(move |clock| {
+            if let Some(dfn3) = preloaded.then(super::preload::take).flatten() {
+                return Ok(dfn3);
+            }
+            Offloaded::start(clock, || Ok(Box::new(Dfn3::load()?)))
+        });
     }
 
     /// [`Self::load_dfn3`], with the model made by `make`.
+    #[cfg(test)]
     pub(super) fn load<F>(&self, make: F)
     where
         F: FnOnce() -> Result<Box<dyn Suppressor>, String> + Send + 'static,
+    {
+        self.start_loading(move |clock| Offloaded::start(clock, make));
+    }
+
+    /// Unless that was done already, starts DFN3 on its thread with `start` (on a thread
+    /// of its own, given the processor's clock) and offers it to the processor.
+    fn start_loading<F>(&self, start: F)
+    where
+        F: FnOnce(SharedClock) -> Result<Offloaded, String> + Send + 'static,
     {
         let claimed = self.0.model.compare_exchange(
             Model::NotLoaded as u8,
@@ -138,7 +156,7 @@ impl NoiseControl {
         let loading = thread::Builder::new()
             .name("yapp-noise-load".into())
             .spawn(move || {
-                let started = Offloaded::start(control.0.clock.clone(), make);
+                let started = start(control.0.clock.clone());
                 control.offer_dfn3(started);
             });
         if let Err(e) = loading {

@@ -1971,6 +1971,7 @@ impl Shell {
                         muted: ch.muted,
                         // A voice room lists who's in it instead.
                         in_call: false,
+                        voice_room: ch.medium == ChannelMedium::Voice,
                         person: None,
                     },
                     cx,
@@ -2031,6 +2032,7 @@ impl Shell {
                         mentions: 0,
                         muted: d.muted,
                         in_call: !self.client.voice_in(d.id).is_empty(),
+                        voice_room: false,
                         person: match d.others.as_slice() {
                             [one] => Some(one.clone()),
                             _ => None,
@@ -2230,6 +2232,7 @@ impl Shell {
             mentions,
             muted,
             in_call,
+            voice_room,
             person,
         } = item;
         let t = self.theme;
@@ -2280,6 +2283,13 @@ impl Shell {
             .role(Role::ListItem)
             .aria_label(SharedString::from(aria))
             .on_click(cx.listener(move |this, _, _, cx| this.select_channel(channel, cx)))
+            .when(voice_room, |row| {
+                row.on_hover(cx.listener(|this, over: &bool, _, _| {
+                    if *over {
+                        this.prepare_voice();
+                    }
+                }))
+            })
             .when_some(person, |row, person| {
                 // The other person's menu: a right-click, or the Menu key or ⇧F10.
                 let for_keys = person.clone();
@@ -2803,6 +2813,8 @@ struct SidebarItem {
     muted: bool,
     /// A conversation with a call going: a phone mark after its name.
     in_call: bool,
+    /// A voice room: the pointer on it gets a join ready ([`Shell::prepare_voice`]).
+    voice_room: bool,
     /// The other person in a one-to-one conversation: a right-click opens their menu.
     person: Option<yapp_protocol::http::UserDto>,
 }

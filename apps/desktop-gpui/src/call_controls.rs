@@ -139,63 +139,70 @@ impl Shell {
             }));
         let divider = || div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(c.line);
         let row = div().flex().items_center().gap(Theme::space(2));
-        let row =
-            match mode {
-                StageMode::Live => {
-                    let share = share_button(
-                        self.client.call_state() == CallState::Connected,
-                        &self.client.screen_share(),
-                        &self.client.share_support().picking,
-                    )
-                    .map(|(action, label)| {
-                        let (glyph, on) = match action {
-                            ShareAction::Stop => (Icon::StopSharing, true),
-                            _ => (Icon::Share, false),
-                        };
-                        IconButton::new("stage-share", glyph, label)
-                            .toggled(on)
-                            .build(&t)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.press_share(action, window, cx)
+        let row = match mode {
+            StageMode::Live => {
+                let share = share_button(
+                    self.client.call_state() == CallState::Connected,
+                    &self.client.screen_share(),
+                    &self.client.share_support().picking,
+                )
+                .map(|(action, label)| {
+                    let (glyph, on) = match action {
+                        ShareAction::Stop => (Icon::StopSharing, true),
+                        _ => (Icon::Share, false),
+                    };
+                    IconButton::new("stage-share", glyph, label)
+                        .toggled(on)
+                        .build(&t)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.press_share(action, window, cx)
+                        }))
+                });
+                let dock = div()
+                    .id("call-controls")
+                    .role(Role::Toolbar)
+                    .aria_label("Call controls")
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .p(px(3.0))
+                    .rounded(px(t.radius.md))
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(c.panel)
+                    .children(self.render_mic_and_ears("stage-voice", cx))
+                    .children(share)
+                    .when(!empty, |d| d.child(divider()).child(fold));
+                row.child(dock).child(
+                    danger_button("stage-leave", "Leave", &t)
+                        .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
+                )
+            }
+            StageMode::Preview => {
+                let mine = self.client.my_voice_channel();
+                let label = join_label(channel, mine, voice_room);
+                // In it on another device: say so, so "Join here" makes sense.
+                let elsewhere = (mine == Some(channel)).then(|| {
+                    div()
+                        .text_size(px(t.size.small))
+                        .text_color(c.muted)
+                        .child("You're in this call on another device")
+                });
+                row.children(elsewhere)
+                    .child(
+                        primary_button("stage-join", label, true, &t)
+                            .on_hover(cx.listener(|this, over: &bool, _, _| {
+                                if *over {
+                                    this.prepare_voice();
+                                }
                             }))
-                    });
-                    let dock = div()
-                        .id("call-controls")
-                        .role(Role::Toolbar)
-                        .aria_label("Call controls")
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .p(px(3.0))
-                        .rounded(px(t.radius.md))
-                        .border_1()
-                        .border_color(c.line)
-                        .bg(c.panel)
-                        .children(self.render_mic_and_ears("stage-voice", cx))
-                        .children(share)
-                        .when(!empty, |d| d.child(divider()).child(fold));
-                    row.child(dock).child(
-                        danger_button("stage-leave", "Leave", &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)),
+                            ),
                     )
-                }
-                StageMode::Preview => {
-                    let mine = self.client.my_voice_channel();
-                    let label = join_label(channel, mine, voice_room);
-                    // In it on another device: say so, so "Join here" makes sense.
-                    let elsewhere = (mine == Some(channel)).then(|| {
-                        div()
-                            .text_size(px(t.size.small))
-                            .text_color(c.muted)
-                            .child("You're in this call on another device")
-                    });
-                    row.children(elsewhere)
-                        .child(primary_button("stage-join", label, true, &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)),
-                        ))
-                        .when(!empty, |d| d.child(fold))
-                }
-            };
+                    .when(!empty, |d| d.child(fold))
+            }
+        };
         row.into_any_element()
     }
 }

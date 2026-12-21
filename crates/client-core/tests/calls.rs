@@ -27,7 +27,7 @@ use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallQuality, CallState, CallStats, ChosenDevice,
     Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass,
-    NoiseFrames, PersonStats, Reception, Speaker,
+    NoiseFrames, PersonStats, Reception, Speaker, Warm,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseSuppression,
@@ -116,6 +116,22 @@ struct FakeEngine {
     switches_finish: Arc<Notify>,
     /// What calls measure; see [`Stats`].
     stats: Arc<Stats>,
+    /// Times the engine was asked to get ready ahead of a call.
+    prepared: AtomicU32,
+    /// What it got ready and is still held ([`Warm`]s not dropped yet).
+    warm: Arc<AtomicU32>,
+    /// While set, listings wait for [`FakeEngine::finish_listing`].
+    slow_listing: AtomicBool,
+    listing_finishes: Notify,
+}
+
+/// Counts down what an engine got ready when client-core lets it go.
+struct Held(Arc<AtomicU32>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// What the fake's calls measure, and how often they were asked.
@@ -155,14 +171,27 @@ impl CallEngine for FakeEngine {
 
     fn audio_devices(&self) -> BoxFuture<'_, Result<AudioDeviceLists, CallError>> {
         self.listings.fetch_add(1, Ordering::SeqCst);
-        let plugged = self.plugged.lock().unwrap().clone();
         let unlistable = self.unlistable.load(Ordering::SeqCst);
         Box::pin(async move {
+            while self.slow_listing.load(Ordering::SeqCst) {
+                let finished = self.listing_finishes.notified();
+                if !self.slow_listing.load(Ordering::SeqCst) {
+                    break;
+                }
+                finished.await;
+            }
             if unlistable {
                 return Err(CallError::Devices("the fake can't list today".into()));
             }
-            Ok(plugged)
+            Ok(self.plugged.lock().unwrap().clone())
         })
+    }
+
+    fn prepare(&self, _: NoiseSuppression) -> BoxFuture<'_, Warm> {
+        self.prepared.fetch_add(1, Ordering::SeqCst);
+        self.warm.fetch_add(1, Ordering::SeqCst);
+        let held = Held(self.warm.clone());
+        Box::pin(async move { Warm::new(held) })
     }
 
     fn connect(
@@ -319,6 +348,24 @@ impl FakeEngine {
 
     fn report(&self, i: usize, event: CallEvent) {
         self.calls.lock().unwrap()[i].events.send(event);
+    }
+
+    fn finish_listing(&self) {
+        self.slow_listing.store(false, Ordering::SeqCst);
+        self.listing_finishes.notify_waiters();
+    }
+
+    fn listings(&self) -> u32 {
+        self.listings.load(Ordering::SeqCst)
+    }
+
+    fn prepared(&self) -> u32 {
+        self.prepared.load(Ordering::SeqCst)
+    }
+
+    /// What it got ready that client-core still holds.
+    fn warm(&self) -> u32 {
+        self.warm.load(Ordering::SeqCst)
     }
 
     fn finish_switches(&self) {
@@ -2070,4 +2117,142 @@ async fn changing_noise_suppression_in_a_call_applies_live_and_shows_what_runs(p
         None,
         "no call, nothing runs"
     );
+}
+
+/// Getting ready for a join (instant join, tier 0) gets the engine ready once however
+/// often it's asked, and touches nothing of a call: no device opened or listed, no call
+/// connected, nothing for the microphone to send. A join then uses it, and the call
+/// that comes up lets it go; in voice, it isn't asked for again.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn getting_ready_to_join_opens_nothing_and_the_call_lets_it_go(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(Some("usb-1"), true));
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+
+    for _ in 0..5 {
+        alice.prepare_voice().await;
+    }
+    assert_eq!(engine.prepared(), 1, "once, however often asked");
+    assert_eq!(engine.warm(), 1, "held");
+    assert_eq!(engine.attempts(), 0, "no call");
+    assert_eq!(engine.listings(), 0, "no device touched");
+    assert_eq!(alice.call_state(), CallState::Idle);
+
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.prepared(), 1, "the join used what was ready");
+    assert!(
+        eventually(T, || async { engine.warm() == 0 }).await,
+        "let go once the call is up: it holds what it needs"
+    );
+    alice.prepare_voice().await;
+    assert_eq!(engine.prepared(), 1, "not while in voice");
+    assert_eq!(engine.placed(), 1);
+}
+
+/// A join gets ready and lists the devices while its request is on its way (tier 1);
+/// the call then connects with that list, not another, and as it would have.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_join_lists_the_devices_while_its_request_is_on_its_way(pool: PgPool) {
+    let (env, proxy, engine, alice, _bob) = held_back(pool).await;
+    engine.plug_quietly(laptop(Some("usb-1"), true));
+    let lounge = voice_channel(&env, &alice).await;
+    alice.refresh_audio_devices().await;
+    alice
+        .set_input_device(Some(&AudioDeviceId::new("usb-1")))
+        .await
+        .unwrap();
+    let listed_before = engine.listings();
+
+    proxy.set_holding_downstream(true);
+    let joining = join_soon(&alice, lounge);
+    let ready = || async { engine.listings() == listed_before + 1 && engine.prepared() == 1 };
+    assert!(eventually(T, ready).await, "ready while the answer is held");
+    assert_eq!(engine.attempts(), 0, "no call before the answer");
+    proxy.set_holding_downstream(false);
+    joining.await.unwrap().unwrap();
+
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(
+        engine.listings(),
+        listed_before + 1,
+        "listed once for the join"
+    );
+    assert_eq!(
+        engine.calls.lock().unwrap()[0].devices,
+        vec![selection(Some("usb-1"), None)],
+        "the picked microphone from the start"
+    );
+    assert!(eventually(T, || async { engine.warm() == 0 }).await);
+}
+
+/// The other order: the join's answer comes before its device listing is done. The call
+/// waits for the listing, and comes up as it would have: a pick unplugged meanwhile
+/// isn't asked for.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_join_answered_before_its_devices_are_listed_waits_for_the_list(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.plug_quietly(laptop(Some("usb-1"), true));
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.refresh_audio_devices().await;
+    alice
+        .set_input_device(Some(&AudioDeviceId::new("usb-1")))
+        .await
+        .unwrap();
+    let listed_before = engine.listings();
+    engine.plug_quietly(laptop(None, true));
+
+    engine.slow_listing.store(true, Ordering::SeqCst);
+    alice.join_voice(lounge).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(engine.attempts(), 0, "waits for the devices");
+    assert_eq!(alice.call_state(), CallState::Connecting);
+    engine.finish_listing();
+
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(
+        engine.listings(),
+        listed_before + 1,
+        "listed once for the join"
+    );
+    assert_eq!(
+        engine.calls.lock().unwrap()[0].devices,
+        vec![selection(None, None)],
+        "the unplugged microphone isn't asked for"
+    );
+    assert!(alice.audio_devices().input.missing);
+}
+
+/// A join that fails lets go of what was got ready for it, at once, and no call is
+/// tried.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_join_that_fails_lets_go_of_what_it_got_ready(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    alice.prepare_voice().await;
+    assert_eq!(engine.warm(), 1);
+
+    assert!(
+        alice.join_voice(ChannelId::new()).await.is_err(),
+        "no such room"
+    );
+    assert!(
+        eventually(T, || async { engine.warm() == 0 }).await,
+        "let go"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(engine.warm(), 0, "and nothing comes back by itself");
+    assert_eq!(engine.attempts(), 0, "no call tried");
+
+    // A failed join with nothing ready ahead lets go of what it got ready itself.
+    let lounge = voice_channel(&env, &alice).await;
+    assert!(alice.join_voice(ChannelId::new()).await.is_err());
+    assert!(eventually(T, || async { engine.warm() == 0 }).await);
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
 }

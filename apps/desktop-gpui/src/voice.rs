@@ -572,6 +572,13 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The pointer rests on a way into a call: get ready to join it (the Fast voice
+    /// plan's instant join). Opens nothing and changes nothing on screen.
+    pub(crate) fn prepare_voice(&self) {
+        let client = self.client.clone();
+        drop(self.rt.spawn(async move { client.prepare_voice().await }));
+    }
+
     pub(crate) fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         self.voice_job(async move { client.join_voice(channel).await }, cx);
