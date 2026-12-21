@@ -19,10 +19,12 @@ use yapp_protocol::ai_tokens::{
 };
 use yapp_protocol::http::UserDto;
 
-use super::mine::{AiToolsEvent, AiToolsPage, Copyable, TokenForm, new_token};
-use super::mine_view::{INTRO, NONE_ALLOWED};
+use super::mine::{AiToolsEvent, AiToolsPage, Copyable, SWITCHED_OFF_OR_OLD, TokenForm, new_token};
+use super::mine_view::{INTRO, NO_MAKING, NONE_ALLOWED};
 use super::what_it_reads;
-use super::workspace::{self, WHAT_IT_ALLOWS, WorkspaceAiToolsEvent, WorkspaceAiToolsPage};
+use super::workspace::{
+    self, NO_SWITCHING_ON, WHAT_IT_ALLOWS, WorkspaceAiToolsEvent, WorkspaceAiToolsPage,
+};
 use crate::a11y_tree::{self, A11yTree};
 use crate::confirm::Ask;
 use crate::form::testing::{offline_client, run_jobs_until};
@@ -89,6 +91,7 @@ fn mine(cx: &mut TestAppContext) -> Mine<'_> {
     let (view, cx) = cx.add_window_view(move |_, cx| {
         let mut p = AiToolsPage::new(handle, client, Theme::load(false), cx);
         p.tz = TimeZone::UTC;
+        p.can_make = true;
         p
     });
     let asked = Rc::new(RefCell::new(Vec::new()));
@@ -199,13 +202,10 @@ fn the_page_says_what_ai_tools_read_and_loads(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_list_that_doesnt_load_says_why_with_try_again(cx: &mut TestAppContext) {
+fn a_list_that_doesnt_load_says_why_with_try_again_in_a_tab_shown(cx: &mut TestAppContext) {
     let mut m = mine(cx);
     m.view.update(m.cx, |p, cx| {
-        p.loaded(
-            Remote::Failed("Can't reach the server. Is the server running?".into()),
-            cx,
-        )
+        p.list_answered(Err(ClientError::Network("refused".into())), cx)
     });
     let tree = m.tree();
     assert_eq!(
@@ -214,7 +214,44 @@ fn a_list_that_doesnt_load_says_why_with_try_again(cx: &mut TestAppContext) {
         "Alert"
     );
     assert_eq!(tree.labelled("Try again").role, "Button");
-    assert!(!m.read(|p| p.offered()), "no tab for what isn't known");
+    assert!(
+        m.read(|p| p.offered()),
+        "the tab shows, so Try again is in reach"
+    );
+
+    // Without `mcp.v1`, a failure alone says nothing is in use: no tab.
+    m.view.update(m.cx, |p, _| p.can_make = false);
+    assert!(!m.read(|p| p.offered()));
+}
+
+#[gpui::test]
+fn a_server_without_the_routes_never_shows_the_tab(cx: &mut TestAppContext) {
+    let mut m = mine(cx);
+    m.view.update(m.cx, |p, cx| {
+        p.list_answered(Err(ClientError::ServerOutdated), cx)
+    });
+    assert!(!m.read(|p| p.offered()));
+}
+
+#[gpui::test]
+fn without_ai_tools_on_the_server_your_tokens_can_still_be_revoked(cx: &mut TestAppContext) {
+    let mut m = mine(cx);
+    m.view.update(m.cx, |p, _| p.can_make = false);
+    let ws = WorkspaceId::new();
+    m.loaded(Vec::new(), vec![token("Claude", ws)]);
+    assert!(m.read(|p| p.offered()), "a token held shows the tab");
+    let tree = m.tree();
+    assert_eq!(tree.labelled(NO_MAKING).role, "Note");
+    assert!(!has_label(&tree, "Make a token"));
+    for action in ["Revoke", "Revoke all"] {
+        assert_eq!(tree.labelled(action).role, "Button", "{action}");
+    }
+    // Nothing is sent from a form that isn't offered.
+    m.view.update(m.cx, |p, cx| {
+        p.form_open = true;
+        p.create(cx);
+    });
+    assert!(!m.read(|p| p.busy));
 }
 
 #[gpui::test]
@@ -314,9 +351,70 @@ fn make_token_runs_its_job_and_says_why_it_failed(cx: &mut TestAppContext) {
     assert!(run_jobs_until(rt, m.cx, |cx| view.read_with(cx, |p, _| !p.busy)));
     assert_eq!(
         m.alert().as_deref(),
-        Some("The server doesn't support this yet. Is it running the latest version?")
+        Some(SWITCHED_OFF_OR_OLD),
+        "a stale mcp.v1 says AI tools may be off, not only an old server"
     );
     assert!(m.read(|p| p.shown.is_none()));
+}
+
+#[gpui::test]
+fn a_lost_answer_clears_the_password_and_checks_the_list(cx: &mut TestAppContext) {
+    let mut m = mine(cx);
+    m.form_open();
+    m.type_in(Field::Password, "a password");
+    let (visit, before) = (m.visit(), m.read(|p| p.reloads));
+    m.answered(visit, Err(ClientError::Network("timed out".into())));
+    let view = m.view.clone();
+    assert!(m.cx.update(|_, cx| view.read(cx).password.read(cx).text().is_empty()));
+    assert_eq!(
+        m.alert().as_deref(),
+        Some(
+            "Can't reach the server. Is the server running? It may have been made anyway: \
+             check Your tokens below."
+        )
+    );
+    assert!(m.read(|p| p.reloads) > before, "the list is fetched again");
+
+    // A plain no clears the password too, and fetches nothing.
+    m.type_in(Field::Password, "a password");
+    let before = m.read(|p| p.reloads);
+    m.answered(visit, Err(ClientError::Refused("Not now.".into())));
+    assert!(m.cx.update(|_, cx| view.read(cx).password.read(cx).text().is_empty()));
+    assert_eq!(m.alert().as_deref(), Some("Not now."));
+    assert_eq!(m.read(|p| p.reloads), before);
+}
+
+#[gpui::test]
+fn a_failed_revoke_keeps_the_token_on_screen(cx: &mut TestAppContext) {
+    let mut m = mine(cx);
+    let ws = m.form_open();
+    let visit = m.visit();
+    m.answered(visit, Ok(made("Claude", ws)));
+    let shown_id = m
+        .read(|p| p.shown.as_ref().map(|s| s.new.token.id))
+        .unwrap();
+
+    m.view.update(m.cx, |p, cx| {
+        p.revoke_answered(None, visit, Err("Can't reach the server.".into()), cx)
+    });
+    assert!(
+        m.read(|p| p.shown.is_some()),
+        "a failed Revoke all keeps it"
+    );
+    m.view.update(m.cx, |p, cx| {
+        p.revoke_answered(Some(AccessTokenId::new()), visit, Ok(()), cx)
+    });
+    assert!(m.read(|p| p.shown.is_some()), "revoking another keeps it");
+    m.view.update(m.cx, |p, cx| {
+        p.revoke_answered(Some(shown_id), visit, Ok(()), cx)
+    });
+    assert!(m.read(|p| p.shown.is_none()), "revoking it forgets it");
+
+    m.answered(visit, Ok(made("Again", ws)));
+    assert!(m.read(|p| p.shown.is_some()));
+    m.view
+        .update(m.cx, |p, cx| p.revoke_answered(None, visit, Ok(()), cx));
+    assert!(m.read(|p| p.shown.is_none()), "so does Revoke all");
 }
 
 #[gpui::test]
@@ -476,6 +574,7 @@ fn admin(cx: &mut TestAppContext) -> Admin<'_> {
             (WorkspaceId::new(), "Friends".into()),
         );
         p.tz = TimeZone::UTC;
+        p.can_switch_on = true;
         p
     });
     let asked = Rc::new(RefCell::new(Vec::new()));
@@ -575,9 +674,71 @@ fn turning_on_from_an_old_server_says_it_cant(cx: &mut TestAppContext) {
     let tree = a.tree();
     assert_eq!(
         tree.with_role("Alert")[0].label.as_deref(),
-        Some("The server doesn't support this yet. Is it running the latest version?")
+        Some(SWITCHED_OFF_OR_OLD)
     );
     assert!(a.asked.borrow().is_empty(), "turning on isn't asked");
+}
+
+#[gpui::test]
+fn without_ai_tools_on_the_server_an_admin_can_still_switch_off_and_revoke(
+    cx: &mut TestAppContext,
+) {
+    let mut a = admin(cx);
+    a.view.update(a.cx, |p, _| p.can_switch_on = false);
+    let answer = |enabled, tokens| Ok(AiToolsResponse { enabled, tokens });
+    a.view.update(a.cx, |p, cx| {
+        p.tools_answered(answer(false, Vec::new()), None, cx)
+    });
+    assert!(
+        !a.view.read_with(a.cx, |p, _| p.offered()),
+        "never on: no tab"
+    );
+
+    let bobs = member_token("Claude");
+    a.view.update(a.cx, |p, cx| {
+        p.tools_answered(answer(true, vec![bobs.clone()]), None, cx)
+    });
+    assert!(
+        a.view.read_with(a.cx, |p, _| p.offered()),
+        "on: the tab shows"
+    );
+    let tree = a.tree();
+    assert_eq!(tree.labelled(NO_SWITCHING_ON).role, "Note");
+    assert_eq!(
+        tree.labelled("Let members' AI tools read Friends")
+            .toggled
+            .as_deref(),
+        Some("True"),
+        "on, it can still be turned off"
+    );
+    assert_eq!(tree.labelled("Revoke").role, "Button");
+    a.view.update(a.cx, |p, cx| p.flip(cx));
+    assert_eq!(a.asked.borrow().len(), 1, "turning off asks first");
+
+    a.view.update(a.cx, |p, cx| {
+        p.tools_answered(answer(false, Vec::new()), Some("Off.".into()), cx)
+    });
+    let tree = a.tree();
+    assert!(
+        !has_label(&tree, "Let members' AI tools read Friends"),
+        "off, there's nothing to press"
+    );
+    assert_eq!(tree.labelled(NO_SWITCHING_ON).role, "Note");
+    assert!(a.view.read_with(a.cx, |p, _| p.offered()), "the tab stays");
+    a.view.update(a.cx, |p, cx| p.flip(cx));
+    assert!(
+        !a.view.read_with(a.cx, |p, _| p.busy),
+        "and turning on isn't tried"
+    );
+}
+
+#[gpui::test]
+fn a_server_without_the_routes_never_shows_the_workspace_tab(cx: &mut TestAppContext) {
+    let a = admin(cx);
+    a.view.update(a.cx, |p, cx| {
+        p.tools_answered(Err(ClientError::ServerOutdated), None, cx)
+    });
+    assert!(!a.view.read_with(a.cx, |p, _| p.offered()));
 }
 
 #[gpui::test]
@@ -623,19 +784,15 @@ fn switched_on_it_lists_members_tokens_without_them_and_asks_before_ending_any(
 // ---- rules ---------------------------------------------------------------------------
 
 #[test]
-fn only_owners_and_admins_get_the_workspace_page_and_only_with_ai_tools() {
+fn only_owners_and_admins_manage_a_workspaces_ai_tools() {
     use WorkspaceRole::*;
     for role in [Owner, Admin] {
-        assert!(workspace::offered(Some(role), true), "{role:?}");
-        assert!(
-            !workspace::offered(Some(role), false),
-            "{role:?} on an older server"
-        );
+        assert!(workspace::manages(Some(role)), "{role:?}");
     }
     for role in [Moderator, Member] {
-        assert!(!workspace::offered(Some(role), true), "{role:?}");
+        assert!(!workspace::manages(Some(role)), "{role:?}");
     }
-    assert!(!workspace::offered(None, true), "no workspace open");
+    assert!(!workspace::manages(None), "no workspace open");
 }
 
 #[test]

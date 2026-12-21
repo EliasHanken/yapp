@@ -27,6 +27,11 @@ use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 
+/// What making a token says when a server that listed `mcp.v1` no longer takes it, or a
+/// change is refused as by a server without AI tools.
+pub const SWITCHED_OFF_OR_OLD: &str = "This server's AI tools may have been switched off \
+    since you connected, or it may be older than this app.";
+
 /// What the page asks of the settings panel around it.
 pub enum AiToolsEvent {
     /// Ask this before doing it.
@@ -113,10 +118,16 @@ pub struct AiToolsPage {
     pub(in crate::settings) tz: TimeZone,
     /// Your tokens, and the workspaces where you may make one.
     pub(in crate::settings) tokens: Remote<AiTokensResponse>,
-    /// Whether Settings shows the tab: once a workspace allows AI tools or you hold a
-    /// token. It stays while Settings is open, so revoking your last token doesn't take
+    /// A workspace allowed AI tools or you held a token, as last fetched: Settings shows
+    /// the tab. It stays while Settings is open, so revoking your last token doesn't take
     /// the page away from under you.
-    offered: bool,
+    seen_in_use: bool,
+    /// The server lists `mcp.v1`: making a token is offered. Without it, your tokens can
+    /// still be listed and revoked, so none is stranded when the operator switches AI
+    /// tools off.
+    pub(in crate::settings) can_make: bool,
+    /// The server has no AI token routes at all: the page is never shown.
+    unsupported: bool,
     /// Two-step sign-in is on (or the server asked for a code): the form asks for one.
     pub(in crate::settings) needs_code: bool,
     /// The New token form is open.
@@ -140,13 +151,15 @@ pub struct AiToolsPage {
     /// An action is under way: others wait for it.
     pub(in crate::settings) busy: bool,
     /// Counts fetches, so an older answer never replaces a newer one.
-    reloads: u64,
+    pub(in crate::settings) reloads: u64,
     /// Counts visits to the tab. An action's answer acts on the page only on the visit
     /// it was asked on.
     pub(in crate::settings) visit: u64,
     _subs: Vec<Subscription>,
-    /// Fetches and actions. An action runs to its answer even after you leave, so a
-    /// token the server made is never lost without a word.
+    /// Fetches and actions. An action runs to its answer even after you leave the tab,
+    /// so while Settings is open a token the server made is never lost without a word.
+    /// Settings closing drops the page and these with it: an answer still on its way is
+    /// dropped unseen, and its token shows in the list the next time.
     _tasks: Vec<Task<()>>,
 }
 
@@ -182,13 +195,16 @@ impl AiToolsPage {
                 cx.notify();
             }),
         );
+        let can_make = client.server_has_ai_tools();
         AiToolsPage {
             theme,
             rt,
             client,
             tz: TimeZone::system(),
             tokens: Remote::Loading,
-            offered: false,
+            seen_in_use: false,
+            can_make,
+            unsupported: false,
             needs_code: false,
             form_open: false,
             name,
@@ -222,9 +238,12 @@ impl AiToolsPage {
         cx.notify();
     }
 
-    /// Whether Settings shows the tab ([`Self::offered`]'s rule).
+    /// Whether Settings shows the tab: once a workspace allows AI tools or you hold a
+    /// token; and on a server with `mcp.v1` while the list couldn't be fetched, so its
+    /// Try again is in reach. Never on a server without the routes.
     pub fn offered(&self) -> bool {
-        self.offered
+        let failed = matches!(self.tokens, Remote::Failed(_));
+        !self.unsupported && (self.seen_in_use || (self.can_make && failed))
     }
 
     /// Fetch your tokens, and whether two-step sign-in is on.
@@ -237,7 +256,8 @@ impl AiToolsPage {
             let list = job.await;
             let _ = this.update(cx, |this, cx| {
                 if this_reload == this.reloads {
-                    this.loaded(Remote::from_result(list), cx);
+                    let list = list.unwrap_or_else(|e| Err(ClientError::Server(e.to_string())));
+                    this.list_answered(list, cx);
                 }
             });
         }));
@@ -258,6 +278,21 @@ impl AiToolsPage {
         }
     }
 
+    /// The server's answer to fetching the list. One without the routes hides the page.
+    pub(in crate::settings) fn list_answered(
+        &mut self,
+        list: Result<AiTokensResponse, ClientError>,
+        cx: &mut Context<Self>,
+    ) {
+        match list {
+            Ok(r) => self.loaded(Remote::Loaded(r), cx),
+            Err(e) => {
+                self.unsupported = matches!(e, ClientError::ServerOutdated);
+                self.loaded(Remote::Failed(errors::user_message(&e, "the server")), cx);
+            }
+        }
+    }
+
     /// The list as fetched.
     pub(in crate::settings) fn loaded(
         &mut self,
@@ -265,7 +300,8 @@ impl AiToolsPage {
         cx: &mut Context<Self>,
     ) {
         if let Remote::Loaded(r) = &tokens {
-            self.offered |= !r.workspaces.is_empty() || !r.tokens.is_empty();
+            self.unsupported = false;
+            self.seen_in_use |= !r.workspaces.is_empty() || !r.tokens.is_empty();
             let allowed = r.workspaces.clone();
             self.set_choices(&allowed, cx);
         }
@@ -343,7 +379,7 @@ impl AiToolsPage {
     }
 
     pub(in crate::settings) fn create(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.form_open {
+        if self.busy || !self.form_open || !self.can_make {
             return;
         }
         let req = {
@@ -415,18 +451,28 @@ impl AiToolsPage {
                 self.reload(cx);
             }
             Err(e) if here => {
-                // The code is used up or wrong either way; a wrong password goes too.
-                self.code.update(cx, |i, cx| i.set_text("", cx));
-                match e {
-                    ClientError::TwoFactorRequired => self.needs_code = true,
-                    ClientError::WrongPassword => {
-                        self.password.update(cx, |i, cx| i.set_text("", cx));
-                    }
-                    _ => {}
+                // Typed again for each try: the code is used up or wrong either way.
+                for input in [&self.password, &self.code] {
+                    input.update(cx, |i, cx| i.set_text("", cx));
                 }
-                self.notice = Some(Err(failure(&e)));
+                if matches!(e, ClientError::TwoFactorRequired) {
+                    self.needs_code = true;
+                }
+                let why = failure(&e);
+                self.notice = Some(Err(match refused(&e) {
+                    true => why,
+                    false => {
+                        // The answer was lost, not a no: the token may exist.
+                        self.reload(cx);
+                        format!("{why} It may have been made anyway: check Your tokens below.")
+                    }
+                }));
             }
-            Err(_) => {}
+            Err(e) => {
+                if !refused(&e) {
+                    self.reload(cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -485,23 +531,39 @@ impl AiToolsPage {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                // A token on screen that was just revoked is no use now.
-                if id.is_none() || this.shown.as_ref().map(|s| s.new.token.id) == id {
-                    this.shown = None;
-                }
-                if visit == this.visit {
-                    this.notice = Some(match done {
-                        Ok(Ok(())) if id.is_some() => Ok("Revoked.".into()),
-                        Ok(Ok(())) => Ok("All your AI tokens are revoked.".into()),
-                        Ok(Err(e)) => Err(failure(&e)),
-                        Err(e) => Err(e.to_string()),
-                    });
-                }
-                this.reload(cx);
+                let done = match done {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(e)) => Err(failure(&e)),
+                    Err(e) => Err(e.to_string()),
+                };
+                this.revoke_answered(id, visit, done, cx);
             });
         }));
         cx.notify();
+    }
+
+    /// The answer to revoking `id` (all of yours when `None`), asked on `visit`.
+    pub(in crate::settings) fn revoke_answered(
+        &mut self,
+        id: Option<AccessTokenId>,
+        visit: u64,
+        done: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        // A token on screen that was just revoked is no use now; one that wasn't stays.
+        let gone = id.is_none() || self.shown.as_ref().map(|s| s.new.token.id) == id;
+        if done.is_ok() && gone {
+            self.shown = None;
+        }
+        if visit == self.visit {
+            self.notice = Some(match done {
+                Ok(()) if id.is_some() => Ok("Revoked.".into()),
+                Ok(()) => Ok("All your AI tokens are revoked.".into()),
+                Err(why) => Err(why),
+            });
+        }
+        self.reload(cx);
     }
 
     // ---- the token -------------------------------------------------------------------
@@ -545,10 +607,27 @@ pub enum Flip {
     PrivateChannels,
 }
 
+/// Whether `e` is the server (or this app) saying no, so nothing was made; otherwise the
+/// answer was lost on the way and a token may exist.
+fn refused(e: &ClientError) -> bool {
+    matches!(
+        e,
+        ClientError::WrongPassword
+            | ClientError::TwoFactorRequired
+            | ClientError::Refused(_)
+            | ClientError::Forbidden
+            | ClientError::NotFound
+            | ClientError::RateLimited { .. }
+            | ClientError::ServerOutdated
+            | ClientError::InvalidName(_)
+    )
+}
+
 /// Why making or revoking a token failed, in the page's words.
 fn failure(e: &ClientError) -> String {
     match e {
         ClientError::WrongPassword => "That password is wrong.".into(),
+        ClientError::ServerOutdated => SWITCHED_OFF_OR_OLD.into(),
         ClientError::Forbidden => {
             "That workspace doesn't let AI tools read any more. Its owner or admins turned \
              them off."

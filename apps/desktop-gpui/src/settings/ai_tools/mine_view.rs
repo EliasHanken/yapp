@@ -37,6 +37,10 @@ pub const INTRO: &str = "An AI tool you use, such as an assistant on your comput
 pub const NONE_ALLOWED: &str = "None of your workspaces lets AI tools read right now. A \
     workspace's owner or admins can turn them on in Settings › This workspace › AI tools.";
 
+/// What the page says on a server whose operator hasn't switched AI tools on.
+pub const NO_MAKING: &str = "Making a token needs this server's AI tools, which whoever runs \
+    it hasn't switched on. Your tokens below can still be revoked.";
+
 impl Render for AiToolsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -60,14 +64,10 @@ impl Render for AiToolsPage {
                     .flex()
                     .flex_col()
                     .gap(Theme::space(5))
-                    .child(match allowed {
-                        true => self.render_make(window, cx),
-                        false => div()
-                            .id("ai-tools-none-allowed")
-                            .role(Role::Note)
-                            .aria_label(NONE_ALLOWED)
-                            .child(helper_text(NONE_ALLOWED, &t))
-                            .into_any_element(),
+                    .child(match (self.can_make, allowed) {
+                        (true, true) => self.render_make(window, cx),
+                        (true, false) => note("ai-tools-none-allowed", NONE_ALLOWED, &t),
+                        (false, _) => note("ai-tools-no-making", NO_MAKING, &t),
                     })
                     .children(notice_line("ai-tokens-notice", self.notice.clone(), &t))
                     .children(self.render_shown(cx))
@@ -378,4 +378,14 @@ impl AiToolsPage {
                 ),
             )
     }
+}
+
+/// A calm line of explanation, read out as a note.
+fn note(id: &'static str, said: &'static str, t: &Theme) -> AnyElement {
+    div()
+        .id(id)
+        .role(Role::Note)
+        .aria_label(said)
+        .child(helper_text(said, t))
+        .into_any_element()
 }

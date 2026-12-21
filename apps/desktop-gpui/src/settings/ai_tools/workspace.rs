@@ -15,6 +15,7 @@ use yapp_protocol::ai_tokens::{AiToolsResponse, MemberAiTokenDto};
 
 use super::{card, day, last_used, loading, notice_line, what_it_reads, when};
 use crate::confirm::{Ask, Confirmation};
+use crate::errors;
 use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::settings::helper_text;
@@ -33,10 +34,15 @@ pub const WHAT_IT_ALLOWS: &str = "Members can let their own AI tools read channe
 /// What the list says while no member has a token.
 const NO_TOKENS: &str = "No member has made a token yet";
 
-/// Whether this person gets the page: owners and admins (`ManageSettings`), on a server
-/// that has AI tools. The server checks again.
-pub fn offered(role: Option<WorkspaceRole>, server_has_ai_tools: bool) -> bool {
-    server_has_ai_tools && role.is_some_and(|r| r.may(Power::ManageSettings))
+/// What the page says while turning AI tools on can't be offered.
+pub const NO_SWITCHING_ON: &str = "Turning AI tools on needs this server's AI tools, which \
+    whoever runs it hasn't switched on. Turning them off and revoking tokens still work.";
+
+/// Whether this person may manage the workspace's AI tools: owners and admins
+/// (`ManageSettings`). The server checks again; [`WorkspaceAiToolsPage::offered`] says
+/// whether the server has anything to show.
+pub fn manages(role: Option<WorkspaceRole>) -> bool {
+    role.is_some_and(|r| r.may(Power::ManageSettings))
 }
 
 /// What the page asks of the settings panel around it.
@@ -56,10 +62,17 @@ pub struct WorkspaceAiToolsPage {
     workspace_name: String,
     /// The switch and members' tokens.
     pub(super) tools: Remote<AiToolsResponse>,
+    /// The server lists `mcp.v1`: turning AI tools on is offered. Without it, turning
+    /// them off and revoking stay, so no token is stranded.
+    pub(in crate::settings) can_switch_on: bool,
+    /// The switch was seen on while Settings is open: the tab stays.
+    seen_on: bool,
+    /// The server has no AI tools routes at all: the page is never shown.
+    unsupported: bool,
     /// The outcome of the last action.
     pub(super) notice: Option<Result<String, String>>,
     /// An action is under way: others wait for it.
-    busy: bool,
+    pub(super) busy: bool,
     /// Counts fetches and changes, so an older answer never replaces a newer one.
     reloads: u64,
     _tasks: Vec<Task<()>>,
@@ -74,13 +87,16 @@ impl WorkspaceAiToolsPage {
         workspace: (WorkspaceId, String),
     ) -> Self {
         WorkspaceAiToolsPage {
+            client: client.clone(),
             theme,
             rt,
-            client,
             tz: TimeZone::system(),
             workspace: workspace.0,
             workspace_name: workspace.1,
             tools: Remote::Loading,
+            can_switch_on: client.server_has_ai_tools(),
+            seen_on: false,
+            unsupported: false,
             notice: None,
             busy: false,
             reloads: 0,
@@ -100,6 +116,13 @@ impl WorkspaceAiToolsPage {
             .rt
             .spawn(async move { client.workspace_ai_tools(workspace).await });
         self.after(job, None, cx);
+    }
+
+    /// Whether Settings shows the tab: on a server with `mcp.v1`, or once the switch was
+    /// seen on (so it can be turned off and tokens revoked without it). Never on a
+    /// server without the routes.
+    pub fn offered(&self) -> bool {
+        !self.unsupported && (self.can_switch_on || self.seen_on)
     }
 
     /// Settings showed another tab: the last notice goes.
@@ -127,18 +150,37 @@ impl WorkspaceAiToolsPage {
                 if this_reload != this.reloads {
                     return;
                 }
-                match (Remote::from_result(answer), changing) {
-                    (Remote::Failed(why), true) => this.notice = Some(Err(why)),
-                    (page, _) => {
-                        if matches!(page, Remote::Loaded(_)) && changing {
-                            this.notice = said.map(Ok);
-                        }
-                        this.tools = page;
-                    }
-                }
-                cx.notify();
+                let answer = answer.unwrap_or_else(|e| Err(ClientError::Server(e.to_string())));
+                this.tools_answered(answer, said, cx);
             });
         }));
+    }
+
+    /// The page as the server has it now, after a fetch or after a change that says
+    /// `said`; or why not.
+    pub(super) fn tools_answered(
+        &mut self,
+        answer: Result<AiToolsResponse, ClientError>,
+        said: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let changing = said.is_some();
+        match answer {
+            Ok(tools) => {
+                self.unsupported = false;
+                self.seen_on |= tools.enabled;
+                if changing {
+                    self.notice = said.map(Ok);
+                }
+                self.tools = Remote::Loaded(tools);
+            }
+            Err(e) if changing => self.notice = Some(Err(failure(&e))),
+            Err(e) => {
+                self.unsupported = matches!(e, ClientError::ServerOutdated);
+                self.tools = Remote::Failed(errors::user_message(&e, "the server"));
+            }
+        }
+        cx.notify();
     }
 
     // ---- the switch ----------------------------------------------------------------
@@ -148,6 +190,7 @@ impl WorkspaceAiToolsPage {
             return;
         };
         match tools.enabled {
+            false if !self.can_switch_on => {}
             false => self.set_enabled(true, cx),
             true => {
                 let ask = Ask {
@@ -273,15 +316,24 @@ impl WorkspaceAiToolsPage {
             true => "On. Turning it off ends every member's token here.".to_owned(),
             false => format!("Off: no member's AI tool can read {}.", self.workspace_name),
         };
+        // Off without `mcp.v1`, there's nothing to press: it says why instead.
+        let offer = enabled || self.can_switch_on;
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(1))
-            .child(
+            .children(offer.then(|| {
                 check_row("workspace-ai-switch", label, enabled, &t)
-                    .on_click(cx.listener(|this, _, _, cx| this.flip(cx))),
-            )
+                    .on_click(cx.listener(|this, _, _, cx| this.flip(cx)))
+            }))
             .child(helper_text(state, &t))
+            .children((!self.can_switch_on).then(|| {
+                div()
+                    .id("workspace-ai-no-switching-on")
+                    .role(Role::Note)
+                    .aria_label(NO_SWITCHING_ON)
+                    .child(helper_text(NO_SWITCHING_ON, &t))
+            }))
     }
 
     fn render_tokens(&self, tokens: &[MemberAiTokenDto], cx: &mut Context<Self>) -> Div {
@@ -379,5 +431,14 @@ impl WorkspaceAiToolsPage {
                     ),
                 ),
             )
+    }
+}
+
+/// Why a change failed, in the page's words: a server that stopped taking AI tools says
+/// so rather than only "older".
+fn failure(e: &ClientError) -> String {
+    match e {
+        ClientError::ServerOutdated => super::mine::SWITCHED_OFF_OR_OLD.into(),
+        other => errors::user_message(other, "the server"),
     }
 }

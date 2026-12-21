@@ -280,11 +280,12 @@ pub struct SettingsPanel {
     /// The open workspace's webhooks; `None` unless you own or administer it and the
     /// server has them.
     webhooks: Option<Entity<webhooks::WebhooksPage>>,
-    /// Your AI tokens; `None` on a server without AI tools. Its tab shows once a
-    /// workspace of yours allows them ([`ai_tools::mine::AiToolsPage::offered`]).
+    /// Your AI tokens (`None` only in tests that leave it out). Its tab shows once the
+    /// server has something to show ([`ai_tools::mine::AiToolsPage::offered`]).
     ai_tools: Option<Entity<ai_tools::mine::AiToolsPage>>,
-    /// The open workspace's AI tools; `None` unless you own or administer it and the
-    /// server has them.
+    /// The open workspace's AI tools; `None` unless you own or administer it. Its tab
+    /// shows once the server has something to show
+    /// ([`ai_tools::workspace::WorkspaceAiToolsPage::offered`]).
     workspace_ai: Option<Entity<ai_tools::workspace::WorkspaceAiToolsPage>>,
     /// The app's updater, for About (none in tests).
     updates: Option<Entity<crate::updates::Updates>>,
@@ -407,13 +408,14 @@ impl SettingsPanel {
                 },
             ));
         }
-        // Only where the server has them (`mcp.v1`); it checks every call again. Settings
-        // is made anew each time it opens, so a server that gains them shows the tabs the
-        // next time.
-        let ai_tools = client.server_has_ai_tools().then(|| {
-            cx.new(|cx| ai_tools::mine::AiToolsPage::new(rt.clone(), client.clone(), theme, cx))
-        });
-        if let Some(page) = &ai_tools {
+        // Made for everyone, and shown once the server says there's something to show:
+        // without `mcp.v1` your tokens can still be listed and revoked (and an admin can
+        // turn AI tools off), so none is stranded when the operator switches them off. The
+        // server checks every call again. Settings is made anew each time it opens.
+        let ai_tools =
+            cx.new(|cx| ai_tools::mine::AiToolsPage::new(rt.clone(), client.clone(), theme, cx));
+        {
+            let page = &ai_tools;
             subs.push(
                 cx.subscribe(
                     page,
@@ -429,7 +431,7 @@ impl SettingsPanel {
         }
         let workspace_ai = workspace
             .clone()
-            .filter(|_| ai_tools::workspace::offered(role, client.server_has_ai_tools()))
+            .filter(|_| ai_tools::workspace::manages(role))
             .map(|ws| {
                 cx.new(|_| {
                     ai_tools::workspace::WorkspaceAiToolsPage::new(
@@ -441,6 +443,8 @@ impl SettingsPanel {
                 })
             });
         if let Some(page) = &workspace_ai {
+            // Its tab shows once the page knows the server has something to show.
+            subs.push(cx.observe(page, |_, _, cx| cx.notify()));
             subs.push(cx.subscribe(
                 page,
                 |_, _, event: &ai_tools::workspace::WorkspaceAiToolsEvent, cx| match event {
@@ -527,7 +531,7 @@ impl SettingsPanel {
             profile,
             apps,
             webhooks,
-            ai_tools,
+            ai_tools: Some(ai_tools),
             workspace_ai,
             focus: cx.focus_handle(),
             updates,
@@ -544,6 +548,9 @@ impl SettingsPanel {
         panel.load_export(cx);
         panel.listen_for_export(cx);
         if let Some(page) = &panel.ai_tools {
+            page.update(cx, |p, cx| p.reload(cx));
+        }
+        if let Some(page) = &panel.workspace_ai {
             page.update(cx, |p, cx| p.reload(cx));
         }
         panel
@@ -1088,7 +1095,7 @@ impl SettingsPanel {
     }
 
     /// The open workspace's pages this person manages, in the menu's order.
-    fn workspace_tabs(&self) -> Vec<SettingsTab> {
+    fn workspace_tabs(&self, cx: &App) -> Vec<SettingsTab> {
         let mut tabs = Vec::new();
         if self.apps.is_some() {
             tabs.push(SettingsTab::Apps);
@@ -1096,7 +1103,12 @@ impl SettingsPanel {
         if self.webhooks.is_some() {
             tabs.push(SettingsTab::Webhooks);
         }
-        if self.workspace_ai.is_some() {
+        // Once the server has something to show there.
+        if self
+            .workspace_ai
+            .as_ref()
+            .is_some_and(|p| p.read(cx).offered())
+        {
             tabs.push(SettingsTab::WorkspaceAiTools);
         }
         tabs
@@ -1252,7 +1264,7 @@ impl SettingsPanel {
         let t = self.theme;
         let c = t.colors;
         let ai_tools = self.ai_tools.as_ref().is_some_and(|p| p.read(cx).offered());
-        let groups = SettingsTab::groups(self.invites.is_some(), ai_tools, self.workspace_tabs());
+        let groups = SettingsTab::groups(self.invites.is_some(), ai_tools, self.workspace_tabs(cx));
         div()
             .flex_none()
             .w(px(168.0))
@@ -2162,8 +2174,12 @@ mod tests {
     ) -> Entity<ai_tools::mine::AiToolsPage> {
         let (handle, client) = (rt.handle().clone(), client.clone());
         let page = view.update(cx, |p, cx| {
-            let page = cx
-                .new(|cx| ai_tools::mine::AiToolsPage::new(handle, client, Theme::load(false), cx));
+            let page = cx.new(|cx| {
+                let mut page =
+                    ai_tools::mine::AiToolsPage::new(handle, client, Theme::load(false), cx);
+                page.can_make = true;
+                page
+            });
             page.update(cx, |page, cx| {
                 page.loaded(
                     Remote::Loaded(yapp_protocol::ai_tokens::AiTokensResponse {
@@ -2181,12 +2197,32 @@ mod tests {
         page
     }
 
+    /// A token as just made, with a stand-in shaped like one, never a real one.
+    fn made_token() -> yapp_client_core::ai_tokens::NewAiToken {
+        yapp_client_core::ai_tokens::NewAiToken::new(
+            yapp_protocol::ai_tokens::AiTokenDto {
+                id: yapp_domain::AccessTokenId::new(),
+                workspace_id: WorkspaceId::new(),
+                name: "Claude".into(),
+                scopes: vec![yapp_protocol::ai_tokens::AiScope::ChannelsRead],
+                private_channels: false,
+                created_at: time::OffsetDateTime::UNIX_EPOCH,
+                expires_at: time::OffsetDateTime::UNIX_EPOCH,
+                last_used_at: None,
+            },
+            "yapp_mcp_test-not-a-real-token".into(),
+            "https://chat.example",
+        )
+    }
+
     #[gpui::test]
-    fn ai_tools_hide_on_a_server_without_them_even_for_an_owner(cx: &mut TestAppContext) {
+    fn ai_tools_tabs_wait_for_the_server_to_have_something_to_show(cx: &mut TestAppContext) {
         let ws = Some((WorkspaceId::new(), "Friends".to_owned()));
         let (view, cx, _rt, _client) =
             panel_in(cx, SettingsTab::Profile, ws, Some(WorkspaceRole::Owner));
-        assert!(view.read_with(cx, |p, _| p.ai_tools.is_none() && p.workspace_ai.is_none()));
+        // Both pages are made, to list and revoke whatever tokens exist; nothing is
+        // known yet (the runtime isn't driven), so neither tab shows.
+        assert!(view.read_with(cx, |p, _| p.ai_tools.is_some() && p.workspace_ai.is_some()));
         assert_eq!(tabs_called(cx, "AI tools"), 0);
     }
 
@@ -2201,22 +2237,8 @@ mod tests {
 
         view.update(cx, |p, cx| p.select_tab(SettingsTab::AiTools, cx));
         let visit = page.read_with(cx, |p, _| p.visit);
-        let made = yapp_client_core::ai_tokens::NewAiToken::new(
-            yapp_protocol::ai_tokens::AiTokenDto {
-                id: yapp_domain::AccessTokenId::new(),
-                workspace_id: WorkspaceId::new(),
-                name: "Claude".into(),
-                scopes: vec![yapp_protocol::ai_tokens::AiScope::ChannelsRead],
-                private_channels: false,
-                created_at: time::OffsetDateTime::UNIX_EPOCH,
-                expires_at: time::OffsetDateTime::UNIX_EPOCH,
-                last_used_at: None,
-            },
-            "yapp_mcp_test-not-a-real-token".into(),
-            "https://chat.example",
-        );
         page.update(cx, |p, cx| {
-            p.token_answered(visit, "Friends".into(), Ok(made), cx)
+            p.token_answered(visit, "Friends".into(), Ok(made_token()), cx)
         });
         cx.run_until_parked();
         assert!(has_label(cx, "Copy token"), "shown while there");
@@ -2228,8 +2250,32 @@ mod tests {
         assert!(page.read_with(cx, |p, _| p.shown.is_none()));
     }
 
+    /// What a screen reader hears focused now.
+    fn heard(cx: &mut VisualTestContext) -> String {
+        let tree = a11y_tree::tree(cx);
+        tree.focus
+            .as_ref()
+            .and_then(|key| tree.nodes.iter().find(|n| &n.key == key))
+            .and_then(|n| n.label.clone())
+            .unwrap_or_default()
+    }
+
+    /// Press Tab `presses` times inside Settings, and say what was heard after each.
+    fn tab_walk(cx: &mut VisualTestContext, dialog: &FocusHandle, presses: usize) -> Vec<String> {
+        (0..presses)
+            .map(|_| {
+                cx.simulate_keystrokes("tab");
+                assert!(
+                    cx.update(|window, cx| dialog.contains_focused(window, cx)),
+                    "Tab stays inside Settings"
+                );
+                heard(cx)
+            })
+            .collect()
+    }
+
     #[gpui::test]
-    fn tab_walks_the_new_token_form_inside_settings(cx: &mut TestAppContext) {
+    fn tab_walks_the_new_token_form_and_the_token_box_inside_settings(cx: &mut TestAppContext) {
         let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
         let page = offer_ai_tools(&view, cx, &rt, &client);
         view.update(cx, |p, cx| p.select_tab(SettingsTab::AiTools, cx));
@@ -2238,15 +2284,69 @@ mod tests {
         cx.update(|window, cx| window.focus(&dialog, cx));
         cx.run_until_parked();
 
-        let stops = form::testing::tab_stops(cx, &dialog, 60);
-        let (name, password) = cx.update(|_, cx| {
-            let p = page.read(cx);
-            (p.name.focus_handle(cx), p.password.focus_handle(cx))
+        let walk = tab_walk(cx, &dialog, 50);
+        let at = |label: &str| {
+            walk.iter()
+                .position(|h| h == label)
+                .unwrap_or_else(|| panic!("Tab reaches {label:?}: {walk:?}"))
+        };
+        let order = [
+            "Name",
+            "Messages: search and read them",
+            "Members: who's in the workspace",
+            "Private channels I'm in",
+            "7 days",
+            "30 days",
+            "90 days",
+            "Password",
+            "Make token",
+        ];
+        let places: Vec<usize> = order.iter().map(|l| at(l)).collect();
+        assert!(
+            places.windows(2).all(|w| w[0] < w[1]),
+            "in the form's order: {walk:?}"
+        );
+
+        // Space on the private-channels box flips that choice alone.
+        for _ in 0..50 {
+            if heard(cx) == "Private channels I'm in" {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        // GPUI presses a control on the key up.
+        let space = gpui::Keystroke::parse("space").expect("a key");
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: space.clone(),
+            is_held: false,
+            prefer_character_input: false,
         });
-        assert!(stops.contains(&name), "Tab reaches the name");
-        assert!(stops.contains(&password), "and the password");
-        let at = |h: &FocusHandle| stops.iter().position(|s| s == h);
-        assert!(at(&name) < at(&password), "in the form's order");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: space });
+        cx.run_until_parked();
+        assert_eq!(
+            page.read_with(cx, |p, _| (p.messages, p.members, p.private_channels)),
+            (true, false, true)
+        );
+
+        // The token's box: each copy button and Done.
+        let visit = page.read_with(cx, |p, _| p.visit);
+        page.update(cx, |p, cx| {
+            p.token_answered(visit, "Friends".into(), Ok(made_token()), cx)
+        });
+        cx.update(|window, cx| window.focus(&dialog, cx));
+        cx.run_until_parked();
+        let walk = tab_walk(cx, &dialog, 50);
+        for button in [
+            "Copy HTTP config",
+            "Copy stdio config",
+            "Copy token",
+            "Done",
+        ] {
+            assert!(
+                walk.iter().any(|h| h == button),
+                "Tab reaches {button}: {walk:?}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -2261,18 +2361,20 @@ mod tests {
         let handle = rt.handle().clone();
         view.update(cx, |p, cx| {
             p.workspace_ai = Some(cx.new(|_| {
-                ai_tools::workspace::WorkspaceAiToolsPage::new(
+                let mut page = ai_tools::workspace::WorkspaceAiToolsPage::new(
                     handle,
                     client,
                     Theme::load(false),
                     ws,
-                )
+                );
+                page.can_switch_on = true;
+                page
             }));
             cx.notify();
         });
         cx.run_until_parked();
         assert!(
-            view.read_with(cx, |p, _| p.workspace_tabs())
+            view.read_with(cx, |p, cx| p.workspace_tabs(cx))
                 .contains(&SettingsTab::WorkspaceAiTools)
         );
         assert_eq!(tabs_called(cx, "AI tools"), 1, "under This workspace");
