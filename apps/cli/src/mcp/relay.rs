@@ -22,6 +22,12 @@ use super::token::McpToken;
 
 /// The largest answer relayed, whole or as one event stream.
 pub const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
+/// How long one request may take, answer and any stream included.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(5 * 60);
+/// The longest protocol version put in a header (they look like `2026-07-28`).
+const MAX_VERSION_BYTES: usize = 32;
+/// The longest value mirrored into `Mcp-Method` or `Mcp-Name`.
+const MAX_MIRRORED_BYTES: usize = 1024;
 
 const SESSION_HEADER: &str = "mcp-session-id";
 const VERSION_HEADER: &str = "mcp-protocol-version";
@@ -49,6 +55,7 @@ pub struct Bridge {
     /// The version a 2025-11-25 `initialize` agreed on, which that revision's transport
     /// sends as `MCP-Protocol-Version` on every later request.
     version: Option<HeaderValue>,
+    deadline: Duration,
 }
 
 /// What a line sent asks back.
@@ -85,12 +92,17 @@ impl Sent {
 /// Why a request got the bridge's own error.
 enum Failure {
     Unauthorized,
+    /// The server's own `503`: it runs without `--mcp`.
+    AiToolsOff,
+    /// A `503` without the server's body: switched off, or down behind a proxy.
     Unavailable,
     Redirect(StatusCode),
     TooLarge,
     Unreachable(&'static str),
     StreamEnded,
     NoAnswer,
+    MismatchedId,
+    Timeout,
     Http(StatusCode, Option<u64>),
 }
 
@@ -100,7 +112,10 @@ impl Failure {
             Failure::Unauthorized => "The AI token is invalid, expired or revoked. Make a new one \
                  in YAPP: Settings › You › AI tools."
                 .into(),
-            Failure::Unavailable => "AI tools are off on this server or in this workspace.".into(),
+            Failure::AiToolsOff => "AI tools are off on this server (HTTP 503).".into(),
+            Failure::Unavailable => "AI tools are off on this server or workspace, or the server \
+                 is unavailable (HTTP 503)."
+                .into(),
             Failure::Redirect(_) => "The server answered with a redirect, which yapp-cli mcp \
                  doesn't follow. Check YAPP_SERVER: it should be the server's own address."
                 .into(),
@@ -110,6 +125,8 @@ impl Failure {
             Failure::Unreachable(what) => format!("Couldn't reach the YAPP server: {what}."),
             Failure::StreamEnded => "The server's event stream ended before it answered.".into(),
             Failure::NoAnswer => "The server sent no answer.".into(),
+            Failure::MismatchedId => "The server's answer was for another request.".into(),
+            Failure::Timeout => "The YAPP server didn't answer in time.".into(),
             Failure::Http(StatusCode::FORBIDDEN, _) => {
                 "The server refused the request (HTTP 403).".into()
             }
@@ -129,11 +146,14 @@ impl Failure {
     fn data(&self) -> Value {
         let (reason, status) = match self {
             Failure::Unauthorized => ("unauthorized", Some(StatusCode::UNAUTHORIZED)),
+            Failure::AiToolsOff => ("ai_tools_off", Some(StatusCode::SERVICE_UNAVAILABLE)),
             Failure::Unavailable => ("unavailable", Some(StatusCode::SERVICE_UNAVAILABLE)),
             Failure::Redirect(s) => ("redirect", Some(*s)),
             Failure::TooLarge => ("too_large", None),
             Failure::Unreachable(_) | Failure::StreamEnded => ("unreachable", None),
             Failure::NoAnswer => ("no_answer", None),
+            Failure::MismatchedId => ("mismatched_id", None),
+            Failure::Timeout => ("timeout", None),
             Failure::Http(s, _) => ("http", Some(*s)),
         };
         let mut data = json!({ "reason": reason });
@@ -149,26 +169,31 @@ impl Failure {
 
 impl Bridge {
     /// A bridge posting to `endpoint` (checked by [`super::endpoint::of`]) with `token`.
-    /// Follows no redirects; plain HTTP (loopback only) also skips any proxy, so the
-    /// token never crosses the network in the clear.
+    /// Follows no redirects and uses no proxy, whatever the environment says: the token
+    /// goes to that server and nowhere else.
     pub fn new(endpoint: Url, token: McpToken) -> anyhow::Result<Bridge> {
         let tls = yapp_client_core::tls_client_config(&[])?;
-        let mut builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .tls_backend_preconfigured((*tls).clone())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(120))
+            .no_proxy()
             .user_agent(concat!("yapp-cli/", env!("CARGO_PKG_VERSION")));
-        if endpoint.scheme() == "http" {
-            builder = builder.no_proxy();
-        }
         Ok(Bridge {
             http: builder.build()?,
             endpoint,
             token,
             session: None,
             version: None,
+            deadline: REQUEST_DEADLINE,
         })
+    }
+
+    /// This bridge with a shorter deadline per request, for tests.
+    #[cfg(test)]
+    pub fn with_deadline(self, deadline: Duration) -> Bridge {
+        Bridge { deadline, ..self }
     }
 
     /// Relay one line: post it and write what comes back. Fails only when writing to
@@ -199,12 +224,19 @@ impl Bridge {
             .post(self.endpoint.clone())
             .headers(self.headers(&message))
             .body(line.to_vec());
-        match request.send().await {
-            Ok(response) => self.answer(&sent, response, out, diag).await,
-            Err(e) => {
-                self.fail(&sent, Failure::Unreachable(describe(&e)), out, diag)
-                    .await
+        let deadline = self.deadline;
+        let exchange = async {
+            match request.send().await {
+                Ok(response) => self.answer(&sent, response, out, diag).await,
+                Err(e) => {
+                    self.fail(&sent, Failure::Unreachable(describe(&e)), out, diag)
+                        .await
+                }
             }
+        };
+        match tokio::time::timeout(deadline, exchange).await {
+            Ok(written) => written,
+            Err(_) => self.fail(&sent, Failure::Timeout, out, diag).await,
         }
     }
 
@@ -221,11 +253,11 @@ impl Bridge {
             header::ACCEPT,
             HeaderValue::from_static("application/json, text/event-stream"),
         );
-        let version = message
-            .pointer(VERSION_POINTER)
-            .and_then(Value::as_str)
-            .and_then(|v| HeaderValue::from_str(v).ok())
-            .or_else(|| self.version.clone());
+        // A version in the body is the one sent, or none if it's odd: never another.
+        let version = match message.pointer(VERSION_POINTER) {
+            Some(v) => v.as_str().and_then(version_header),
+            None => self.version.clone(),
+        };
         if let Some(version) = version {
             headers.insert(VERSION_HEADER, version);
         }
@@ -271,7 +303,6 @@ impl Bridge {
         }
         let failure = match status {
             StatusCode::UNAUTHORIZED => Some(Failure::Unauthorized),
-            StatusCode::SERVICE_UNAVAILABLE => Some(Failure::Unavailable),
             s if s.is_redirection() => Some(Failure::Redirect(s)),
             _ => None,
         };
@@ -297,6 +328,7 @@ impl Bridge {
             .and_then(|v| v.trim().parse::<u64>().ok());
         let body = match read_capped(&mut response).await {
             Ok(body) => body,
+            Err(_) if status == StatusCode::SERVICE_UNAVAILABLE => Vec::new(),
             Err(Read::TooLarge) => return self.fail(sent, Failure::TooLarge, out, diag).await,
             Err(Read::Broken(e)) => {
                 return self
@@ -304,8 +336,20 @@ impl Bridge {
                     .await;
             }
         };
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            let failure = match serde_json::from_slice::<Value>(&body) {
+                Ok(v) if v.pointer("/error/code") == Some(&json!("unavailable")) => {
+                    Failure::AiToolsOff
+                }
+                _ => Failure::Unavailable,
+            };
+            return self.fail(sent, failure, out, diag).await;
+        }
         let rpc = one_line(&body).filter(|(_, value)| value.get("jsonrpc").is_some());
         match (&sent.id, rpc) {
+            (Some(id), Some((_, value))) if !answers(&value, id) => {
+                self.fail(sent, Failure::MismatchedId, out, diag).await
+            }
             (Some(_), Some((line, value))) => {
                 self.learn(sent, &value);
                 write_line(out, &line).await
@@ -366,6 +410,10 @@ impl Bridge {
                     continue;
                 };
                 let answered = sent.id.as_ref().is_some_and(|id| answers(&value, id));
+                if !answered && is_answer(&value) {
+                    note(diag, "dropped an answer meant for another request");
+                    continue;
+                }
                 if answered {
                     self.learn(sent, &value);
                 }
@@ -390,8 +438,7 @@ impl Bridge {
         self.version = answer
             .pointer("/result/protocolVersion")
             .and_then(Value::as_str)
-            .filter(|v| v.bytes().all(|b| b.is_ascii_graphic()))
-            .and_then(|v| HeaderValue::from_str(v).ok());
+            .and_then(version_header);
     }
 
     /// Say what went wrong on stderr and, for a request, answer it with the bridge's error.
@@ -441,9 +488,28 @@ pub fn note<E: Write>(diag: &mut E, what: &str) {
     let _ = writeln!(diag, "yapp-cli mcp: {what}");
 }
 
-/// Whether `value` is the answer to the request `id`.
+/// Whether `value` is an answer: a result or an error, not a request or notification.
+fn is_answer(value: &Value) -> bool {
+    value.get("method").is_none() && (value.get("result").is_some() || value.get("error").is_some())
+}
+
+/// Whether `value` is the answer to the request `id`: the same id, compared exactly (`1`
+/// isn't `1.0`), or a null one on an error, for an id the server couldn't read.
 fn answers(value: &Value, id: &Value) -> bool {
-    value.get("id") == Some(id) && (value.get("result").is_some() || value.get("error").is_some())
+    is_answer(value)
+        && match value.get("id") {
+            Some(Value::Null) => id.is_null() || value.get("error").is_some(),
+            Some(other) => other == id,
+            None => false,
+        }
+}
+
+/// A protocol version as a header: visible ASCII, at most [`MAX_VERSION_BYTES`].
+fn version_header(version: &str) -> Option<HeaderValue> {
+    let fits = !version.is_empty()
+        && version.len() <= MAX_VERSION_BYTES
+        && version.bytes().all(|b| b.is_ascii_graphic());
+    fits.then(|| HeaderValue::from_str(version).ok()).flatten()
 }
 
 /// `bytes` as JSON on one line: as sent when it already is one line, else re-encoded.
@@ -469,8 +535,12 @@ fn mirrored_name(message: &Value) -> Option<&str> {
 }
 
 /// A mirrored header's value: as is when it's plain visible ASCII, else in the
-/// `=?base64?…?=` form (2026-07-28 "Value Encoding").
+/// `=?base64?…?=` form (2026-07-28 "Value Encoding"). Nothing past
+/// [`MAX_MIRRORED_BYTES`]: the server then refuses the request for the missing header.
 pub fn mirrored(value: &str) -> Option<HeaderValue> {
+    if value.len() > MAX_MIRRORED_BYTES {
+        return None;
+    }
     let plain = value.bytes().all(|b| (0x20..0x7f).contains(&b))
         && !value.starts_with(' ')
         && !value.ends_with(' ')

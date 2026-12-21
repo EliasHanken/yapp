@@ -130,17 +130,27 @@ apps/cli`), or put its full path in `command`.
 
 - **The token** comes from `YAPP_MCP_TOKEN`, never from a flag (others on your computer
   can see flags). To keep it out of the AI tool's config file, put it in a file only you
-  can read (`chmod 600`) and set `YAPP_MCP_TOKEN_FILE` to that file's path in place of
-  `YAPP_MCP_TOKEN`. A file others can read is refused.
+  can read and set `YAPP_MCP_TOKEN_FILE` to that file's path in place of
+  `YAPP_MCP_TOKEN`. On macOS and Linux the file must be `chmod 600`: one others can
+  read is refused. Windows has no such mode to check, so there the file is as private
+  as its folder's permissions make it: keep it in a folder of your own, such as under
+  your user profile.
 - **The server** must be `https://`. Plain `http://` works only to this computer
   (`localhost`, `127.0.0.1`, `[::1]`), for a server you run yourself.
 - **It's a plain relay.** It has no tools or rules of its own and keeps nothing between
-  messages but what MCP's transport carries. It follows no redirects. Its standard
-  output carries only MCP's messages; a short note goes to standard error when
+  messages but what MCP's transport carries. It follows no redirects and uses no proxy,
+  whatever `HTTPS_PROXY` and the like say. Its standard output carries only MCP's
+  messages. Standard error gets one line when it starts (`yapp-cli mcp: relaying to
+  https://…/v1/mcp`, the server's address and nothing else) and a short note when
   something goes wrong, never the token or what was read.
+- **Limits:** a message of at most 64 KiB, as the server takes (a longer one is
+  answered with an error whose `id` is null, since it was never read); an answer of at
+  most 16 MiB; 5 minutes a request.
 - **When it can't get an answer** it answers your AI tool with an error saying why:
   the token is invalid, expired or revoked (make a new one); AI tools are off on the
-  server or in the workspace; or the server couldn't be reached.
+  server (a workspace whose AI tools were turned off ended its tokens, so that's the
+  token error); the server is unavailable; the server couldn't be reached; or it didn't
+  answer in time.
 
 ## Revoke a token
 
@@ -152,7 +162,9 @@ apps/cli`), or put its full path in `command`.
 - **On their own**, tokens end when they expire, when you change your password or use
   a recovery code, when you ask to delete your account, and when you leave the
   workspace or are removed or banned from it. Rejoining doesn't bring one back.
-- **The server's operator** stopping the server's `--mcp` stops every token at once.
+- **The server's operator** ends all your tokens when they turn off your two-step
+  sign-in for you (`admin two-factor-off`, for someone locked out). Restarting the
+  server without `--mcp` stops every token at once, without revoking them.
 
 Revoked and expired tokens are deleted after 30 days. If you think a token leaked,
 revoke it first, then make a new one.

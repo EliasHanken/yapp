@@ -14,7 +14,10 @@
 //!   ([`endpoint`]). No redirect is followed.
 //! - **stdout carries only JSON-RPC.** Diagnostics go to stderr, briefly: what happened,
 //!   never the token or a message's contents.
-//! - **Caps:** lines of 1 MiB in ([`framing`]), answers of 16 MiB back.
+//! - **No proxy, no redirect**, whatever the environment says.
+//! - **Caps:** lines of 64 KiB in, as the server takes ([`framing`]); a longer one is
+//!   answered with an error whose id is null. Answers of 16 MiB back, and 5 minutes a
+//!   request.
 
 pub mod endpoint;
 pub mod framing;
@@ -65,11 +68,11 @@ where
     while let Some(line) = framing::next_line(&mut input, MAX_LINE_BYTES).await? {
         match line {
             Line::TooLong => {
-                note(&mut diag, "skipped a line over 1 MiB");
+                note(&mut diag, "skipped a line over 64 KiB");
                 let answer = error(
                     &Value::Null,
                     code::INVALID_REQUEST,
-                    "Message too large: yapp-cli mcp reads lines up to 1 MiB",
+                    "Message too large: yapp-cli mcp reads lines up to 64 KiB",
                     None,
                 );
                 write_line(&mut out, &answer).await?;

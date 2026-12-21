@@ -6,6 +6,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -51,8 +53,14 @@ struct Ran {
 
 /// Run `yapp-cli mcp` with `input` on stdin until it ends.
 async fn bridge(base: &str, token: &str, input: &[Value]) -> Ran {
+    bridge_with(base, token, input, &[]).await
+}
+
+/// [`bridge`], with `env` added to its environment.
+async fn bridge_with(base: &str, token: &str, input: &[Value], env: &[(&str, &str)]) -> Ran {
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_yapp-cli"))
         .arg("mcp")
+        .envs(env.iter().copied())
         .env("YAPP_SERVER", base)
         .env("YAPP_MCP_TOKEN", token)
         .env_remove("YAPP_MCP_TOKEN_FILE")
@@ -227,4 +235,53 @@ async fn an_ai_tool_reads_through_the_bridge_until_its_token_is_revoked(pool: Pg
     );
 
     srv.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn proxies_in_the_environment_are_never_used() {
+    // A stand-in proxy that only counts who connects to it.
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let connected = Arc::new(AtomicUsize::new(0));
+    let counted = connected.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = proxy.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+    // And a stand-in server that answers every request.
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
+    let router = axum::Router::new().route(
+        "/v1/mcp",
+        axum::routing::post(|body: axum::body::Bytes| async move {
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            axum::Json(json!({ "jsonrpc": "2.0", "id": request["id"], "result": {} }))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(server, router).await.unwrap() });
+
+    let proxies = [
+        ("HTTP_PROXY", proxy_url.as_str()),
+        ("http_proxy", proxy_url.as_str()),
+        ("HTTPS_PROXY", proxy_url.as_str()),
+        ("https_proxy", proxy_url.as_str()),
+        ("ALL_PROXY", proxy_url.as_str()),
+        ("all_proxy", proxy_url.as_str()),
+        ("NO_PROXY", ""),
+        ("no_proxy", ""),
+    ];
+    let token = "yapp_mcp_T3st0nly-n0t-a-real-t0ken_q8Zr4VxW2mKp9LdYc";
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let ran = bridge_with(&base, token, &[list], &proxies).await;
+    assert_eq!(
+        ran.answers,
+        [json!({ "jsonrpc": "2.0", "id": 1, "result": {} })]
+    );
+    assert_eq!(
+        connected.load(Ordering::SeqCst),
+        0,
+        "nothing went through the proxy"
+    );
 }

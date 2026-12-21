@@ -5,17 +5,20 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use base64::Engine as _;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use url::Url;
 
 use super::framing::{self, Line};
-use super::relay::{Bridge, MAX_ANSWER_BYTES};
+use super::relay::{Bridge, MAX_ANSWER_BYTES, mirrored};
 use super::token::McpToken;
 use super::{endpoint, serve, sse};
 
@@ -170,7 +173,12 @@ async fn a_line_past_the_cap_is_dropped_whole_and_the_next_is_read() {
 }
 
 #[tokio::test]
-async fn a_line_over_1_mib_gets_an_error_and_the_bridge_goes_on() {
+async fn a_line_over_64_kib_gets_an_error_with_a_null_id_and_the_bridge_goes_on() {
+    assert_eq!(
+        framing::MAX_LINE_BYTES,
+        64 * 1024,
+        "the server's own request cap"
+    );
     let (addr, seen) = server(echo).await;
     let mut bridge = bridge_to(addr);
     let huge = format!(
@@ -183,7 +191,7 @@ async fn a_line_over_1_mib_gets_an_error_and_the_bridge_goes_on() {
     assert_eq!(out[0]["error"]["code"], -32600);
     assert_eq!(out[1], json!({ "jsonrpc": "2.0", "id": 2, "result": {} }));
     assert_eq!(seen.count(), 1, "the long line was never sent");
-    assert!(diag.contains("over 1 MiB"), "{diag}");
+    assert!(diag.contains("over 64 KiB"), "{diag}");
 }
 
 #[tokio::test]
@@ -410,13 +418,38 @@ async fn a_refused_token_says_its_invalid_expired_or_revoked() {
 }
 
 #[tokio::test]
-async fn ai_tools_switched_off_says_so() {
-    let (addr, _) = server(|_| StatusCode::SERVICE_UNAVAILABLE.into_response()).await;
+async fn ai_tools_switched_off_says_so_and_other_503s_say_what_they_might_be() {
+    let (addr, _) = server(|request| {
+        if request["id"] == 1 {
+            // The server's own body when it runs without `--mcp`.
+            let body = json!({ "error": { "code": "unavailable",
+                                          "message": "AI tools are switched off on this server" } });
+            return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(body)).into_response();
+        }
+        // A proxy in front of a server that's down, say.
+        (StatusCode::SERVICE_UNAVAILABLE, "<html>down</html>").into_response()
+    })
+    .await;
     let mut bridge = bridge_to(addr);
-    let (out, _) = run(&mut bridge, &lines(&[request(1, "tools/list")])).await;
-    let (message, reason) = bridge_error(&out[0]);
-    assert!(message.contains("AI tools are off"), "{message}");
-    assert_eq!(reason, "unavailable");
+    let input = lines(&[request(1, "tools/list"), request(2, "tools/list")]);
+    let (out, _) = run(&mut bridge, &input).await;
+    assert_eq!(
+        bridge_error(&out[0]),
+        (
+            "AI tools are off on this server (HTTP 503).".to_owned(),
+            "ai_tools_off".to_owned()
+        )
+    );
+    assert_eq!(
+        bridge_error(&out[1]),
+        (
+            "AI tools are off on this server or workspace, or the server is unavailable \
+             (HTTP 503)."
+                .to_owned(),
+            "unavailable".to_owned()
+        )
+    );
+    assert_eq!(out[1]["error"]["data"]["http_status"], 503);
 }
 
 #[tokio::test]
@@ -538,9 +571,16 @@ fn plain_http_goes_only_to_this_computer() {
         "http://127.8.9.10",
         "http://localhost:7171",
         "http://[::1]:7171",
+        "http://LOCALHOST:7171",
+        "http://127.1:7171",
     ] {
         assert!(endpoint(ok).is_ok(), "{ok}");
     }
+    assert_eq!(
+        endpoint("http://127.1:7171").unwrap().as_str(),
+        "http://127.0.0.1:7171/v1/mcp",
+        "short forms are the loopback address they stand for"
+    );
     assert_eq!(
         endpoint("https://chat.example.org/").unwrap().as_str(),
         "https://chat.example.org/v1/mcp"
@@ -556,6 +596,11 @@ fn plain_http_goes_only_to_this_computer() {
         "http://localhost.example.org",
         "http://[::ffff:127.0.0.1]",
         "ftp://chat.example.org",
+        "http://localhost.:7171",
+        "http://foo.localhost",
+        "http://0.0.0.0:7171",
+        "http://[::]:7171",
+        "http://me:secret@127.0.0.1:7171",
         "https://me:secret@chat.example.org",
         "https://chat.example.org/?x=1",
     ] {
@@ -599,4 +644,218 @@ fn the_token_comes_from_the_environment_or_a_private_file_and_is_never_shown() {
     let from_file = McpToken::from_sources(None, Some(file.into())).unwrap();
     assert!(from_file == token);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A server that answers every POST with an event stream of keep-alives and nothing else.
+async fn keep_alive_server() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut request = vec![0; 64 * 1024];
+                let _ = socket.read(&mut request).await;
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                            transfer-encoding: chunked\r\n\r\n";
+                if socket.write_all(head.as_bytes()).await.is_err() {
+                    return;
+                }
+                let ping = ": ping\n\n";
+                let chunk = format!("{:x}\r\n{ping}\r\n", ping.len());
+                while socket.write_all(chunk.as_bytes()).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_request_still_unanswered_at_the_deadline_gets_a_timeout_error() {
+    let addr = keep_alive_server().await;
+    let mut bridge = bridge_to(addr).with_deadline(Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let input = lines(&[request(1, "tools/call"), request(2, "tools/call")]);
+    let (out, diag) = run(&mut bridge, &input).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(out.len(), 2, "each request gets its own: {out:?}");
+    for (answer, id) in out.iter().zip([1, 2]) {
+        assert_eq!(answer["id"], id);
+        assert_eq!(bridge_error(answer).1, "timeout");
+    }
+    assert!(diag.contains("didn't answer in time"), "{diag}");
+}
+
+#[tokio::test]
+async fn an_odd_protocol_version_in_meta_isnt_put_in_a_header() {
+    let (addr, seen) = server(|request| {
+        if request["method"] == "initialize" {
+            let result = json!({ "protocolVersion": "2025-11-25" });
+            return axum::Json(json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))
+                .into_response();
+        }
+        echo(request)
+    })
+    .await;
+    let mut bridge = bridge_to(addr);
+    let with_version = |id: i64, version: &str| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {
+            "_meta": { "io.modelcontextprotocol/protocolVersion": version } } })
+        .to_string()
+    };
+    let input = lines(&[
+        request(1, "initialize"),
+        with_version(2, &"9".repeat(33)),
+        with_version(3, "2026-07-28 x"),
+        with_version(4, "2026-07-28\r\nx-evil: 1"),
+        with_version(5, "héllo"),
+        with_version(6, &"9".repeat(32)),
+    ]);
+    run(&mut bridge, &input).await;
+    for i in 1..=4 {
+        assert_eq!(
+            seen.header(i, "mcp-protocol-version"),
+            None,
+            "request {i}: the body's odd version is neither sent nor replaced"
+        );
+        assert_eq!(seen.header(i, "x-evil"), None);
+    }
+    assert_eq!(seen.header(5, "mcp-protocol-version"), Some("9".repeat(32)));
+}
+
+#[test]
+fn mirrored_values_go_base64_unless_plain_and_are_capped() {
+    let decode = |v: &str| {
+        let inner = v
+            .strip_prefix("=?base64?")
+            .unwrap()
+            .strip_suffix("?=")
+            .unwrap();
+        String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(inner)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(mirrored("tools/call").unwrap(), "tools/call");
+    for odd in [
+        "a\r\nb",
+        "a\tb",
+        " lead",
+        "trail ",
+        "=?base64?aGk=?=",
+        "héllo",
+    ] {
+        let value = mirrored(odd).unwrap();
+        let value = value.to_str().unwrap();
+        assert!(value.starts_with("=?base64?"), "{odd:?} went as {value:?}");
+        assert_eq!(decode(value), odd);
+    }
+    assert!(mirrored(&"a".repeat(1024)).is_some());
+    assert!(
+        mirrored(&"a".repeat(1025)).is_none(),
+        "past 1 KiB, not mirrored"
+    );
+}
+
+#[tokio::test]
+async fn a_null_id_and_a_batch_get_the_servers_answer() {
+    let (addr, _) = server(|request| {
+        if !request.is_object() {
+            let body = json!({ "jsonrpc": "2.0", "id": null,
+                               "error": { "code": -32600, "message": "Invalid Request" } });
+            return (StatusCode::BAD_REQUEST, axum::Json(body)).into_response();
+        }
+        echo(request)
+    })
+    .await;
+    let mut bridge = bridge_to(addr);
+    let null_id = json!({ "jsonrpc": "2.0", "id": null, "method": "ping" }).to_string();
+    let batch = format!("[{},{}]", request(1, "ping"), request(2, "ping"));
+    let (out, _) = run(&mut bridge, &lines(&[null_id, batch])).await;
+    assert_eq!(
+        out[0],
+        json!({ "jsonrpc": "2.0", "id": null, "result": {} })
+    );
+    assert_eq!(out[1]["id"], Value::Null);
+    assert_eq!(out[1]["error"]["code"], -32600);
+}
+
+#[tokio::test]
+async fn an_answer_for_another_id_is_refused() {
+    let (addr, _) = server(|request| {
+        let id = match request["id"].as_i64() {
+            Some(1) => json!(1.0),
+            Some(2) => json!(99),
+            // Null with an error: an id the server couldn't read, which JSON-RPC allows.
+            _ => Value::Null,
+        };
+        let body = match id {
+            Value::Null => json!({ "jsonrpc": "2.0", "id": id,
+                                   "error": { "code": -32600, "message": "Invalid Request" } }),
+            _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+        };
+        axum::Json(body).into_response()
+    })
+    .await;
+    let mut bridge = bridge_to(addr);
+    let input = lines(&[request(1, "a"), request(2, "b"), request(3, "c")]);
+    let (out, _) = run(&mut bridge, &input).await;
+    for (answer, id) in out[..2].iter().zip([1, 2]) {
+        assert_eq!(answer["id"], id, "{answer}");
+        assert_eq!(bridge_error(answer).1, "mismatched_id");
+    }
+    assert_eq!(out[2]["id"], Value::Null);
+    assert_eq!(out[2]["error"]["code"], -32600);
+}
+
+#[tokio::test]
+async fn an_answer_for_another_id_in_a_stream_is_dropped() {
+    let (addr, _) = server(|_| {
+        let body = "data: {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{}}\n\n";
+        ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+    })
+    .await;
+    let mut bridge = bridge_to(addr);
+    let (out, diag) = run(&mut bridge, &lines(&[request(1, "tools/call")])).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["id"], 1);
+    assert_eq!(
+        bridge_error(&out[0]).1,
+        "unreachable",
+        "the stream ended unanswered"
+    );
+    assert!(diag.contains("another request"), "{diag}");
+}
+
+#[tokio::test]
+async fn a_stream_of_many_events_stops_at_16_mib() {
+    let (addr, _) = server(|_| {
+        let progress = format!(
+            "data: {}\n\n",
+            json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": { "message": "p".repeat(64 * 1024) } })
+        );
+        let body = progress.repeat(MAX_ANSWER_BYTES / progress.len() + 2);
+        ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+    })
+    .await;
+    let mut bridge = bridge_to(addr);
+    let (out, _) = run(&mut bridge, &lines(&[request(1, "tools/call")])).await;
+    let (last, events) = out.split_last().unwrap();
+    assert!(
+        events.len() > 200,
+        "events went through until the cap: {}",
+        events.len()
+    );
+    assert!(
+        events
+            .iter()
+            .all(|e| e["method"] == "notifications/progress")
+    );
+    assert_eq!(last["id"], 1);
+    assert_eq!(bridge_error(last).1, "too_large");
 }

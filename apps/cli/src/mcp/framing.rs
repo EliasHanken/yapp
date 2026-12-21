@@ -3,8 +3,10 @@
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _};
 
-/// The longest line read; past it the line is skipped and answered with an error.
-pub const MAX_LINE_BYTES: usize = 1024 * 1024;
+/// The longest line read: the server's own cap on a request (`MAX_REQUEST_BYTES`). Past
+/// it the line is skipped and answered with an error whose id is null, since the id
+/// can't be read from a line that wasn't kept.
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// One line from stdin.
 #[derive(Debug, PartialEq, Eq)]
