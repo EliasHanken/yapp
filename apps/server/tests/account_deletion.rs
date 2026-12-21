@@ -626,15 +626,25 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     .execute(&c.pool)
     .await
     .unwrap();
-    // A personal AI token.
+    // A personal AI token, and a call its AI tool made (Recent use goes with it).
+    let ai_token = uuid::Uuid::now_v7();
     sqlx::query(
         "INSERT INTO access_tokens (id, user_id, workspace_id, name, scopes, token_hash, \
          expires_at) VALUES ($1, $2, $3, 'AI', '{channels:read}', '\\x01', \
          now() + interval '30 days')",
     )
-    .bind(uuid::Uuid::now_v7())
+    .bind(ai_token)
     .bind(c.s.bob.as_uuid())
     .bind(c.s.ws_a.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO access_token_calls (id, token_id, tool, result_count, search) \
+         VALUES ($1, $2, 'search_messages', 1, 'secret plans')",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(ai_token)
     .execute(&c.pool)
     .await
     .unwrap();
@@ -699,4 +709,10 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
             "{table}.{column} still holds the deleted account's rows"
         );
     }
+    // Recent use points at the token, not the account: it went with the token.
+    let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM access_token_calls")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(calls, 0, "AI tool calls go with the account's tokens");
 }

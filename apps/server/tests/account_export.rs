@@ -626,6 +626,30 @@ async fn an_export_holds_your_ai_tokens_but_never_one_itself(pool: sqlx::PgPool)
         .await
         .unwrap();
     let secret = made["secret"].as_str().unwrap().to_owned();
+    // A call its AI tool made, and one older than Recent use keeps.
+    for (tool, search, age) in [
+        ("search_messages", "venue", "1 hour"),
+        ("about", "", "8 days"),
+    ] {
+        sqlx::query(
+            "INSERT INTO access_token_calls (id, token_id, tool, result_count, search, ok, at) \
+             VALUES ($1, $2, $3, 2, NULLIF($4, ''), true, now() - $5::interval)",
+        )
+        .bind(uuid::Uuid::now_v7())
+        .bind(
+            made["token"]["id"]
+                .as_str()
+                .unwrap()
+                .parse::<uuid::Uuid>()
+                .unwrap(),
+        )
+        .bind(tool)
+        .bind(search)
+        .bind(age)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    }
     let zip = c.exported(&bob).await;
     let tokens = json_of(&zip, "ai_tokens.json");
     let tokens = tokens["ai_tokens"].as_array().unwrap();
@@ -634,6 +658,12 @@ async fn an_export_holds_your_ai_tokens_but_never_one_itself(pool: sqlx::PgPool)
     assert_eq!(tokens[0]["workspace"], "Workspace A");
     assert_eq!(tokens[0]["scopes"], json!(["channels:read"]));
     assert_eq!(tokens[0]["revoked_at"], Value::Null);
+    // With its Recent use: the last 7 days.
+    let used = tokens[0]["recent_use"].as_array().unwrap();
+    assert_eq!(used.len(), 1);
+    assert_eq!(used[0]["tool"], "search_messages");
+    assert_eq!(used[0]["search"], "venue");
+    assert_eq!(used[0]["result_count"], 2);
     let text = all_text(&zip);
     assert!(
         !text.contains(&secret["yapp_mcp_".len()..]),

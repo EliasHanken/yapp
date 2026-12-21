@@ -1698,6 +1698,7 @@ pub async fn search(
         author: q.author.as_deref().map(parse_id).transpose()?,
         thread_replies: features.threads,
         forums: features.forum,
+        mcp: None,
     };
     let before = q.before.as_deref().map(parse_id).transpose()?;
     state.limit(RateLimitKind::Search, session.user.id)?;

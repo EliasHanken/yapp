@@ -309,3 +309,12 @@ fn an_ai_scope_from_a_newer_server_is_unknown() {
         vec![AiScope::ChannelsRead, AiScope::Unknown]
     );
 }
+
+#[test]
+fn an_ai_tool_from_a_newer_server_is_unknown() {
+    use yapp_protocol::ai_tokens::{AiTokenActivityResponse, AiTool};
+    let mut v = golden("ai_token_activity_response");
+    v["calls"][0]["tool"] = serde_json::json!("list_events");
+    let activity: AiTokenActivityResponse = decode(v);
+    assert_eq!(activity.calls[0].tool, AiTool::Unknown);
+}

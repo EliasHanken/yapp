@@ -148,6 +148,12 @@ pub struct Config {
     pub mcp: bool,
     /// Failed AI token lookups per address (ADR-0020 §5): someone trying made-up tokens.
     pub ai_token_failures_per_address: (usize, Duration),
+    /// Requests to `/v1/mcp` per AI token, and per person across their tokens (ADR-0020
+    /// §5), in memory as the bot API's are.
+    pub mcp_calls_per_token: (usize, Duration),
+    pub mcp_calls_per_person: (usize, Duration),
+    /// The daily caps, counted from the activity table so a restart doesn't reset them.
+    pub mcp_daily: crate::mcp::DailyCaps,
 }
 
 impl Default for Config {
@@ -202,6 +208,9 @@ impl Default for Config {
             app_registration: Default::default(),
             mcp: false,
             ai_token_failures_per_address: (20, Duration::from_secs(60)),
+            mcp_calls_per_token: (30, Duration::from_secs(60)),
+            mcp_calls_per_person: (60, Duration::from_secs(60)),
+            mcp_daily: crate::mcp::DailyCaps::default(),
         }
     }
 }
@@ -271,6 +280,9 @@ pub struct AppState {
     pub webhook_workspace_limiter: Arc<LoginLimiter>,
     /// Failed AI token lookups, per address.
     pub ai_token_failures: Arc<LoginLimiter>,
+    /// Requests to `/v1/mcp`, per token and per person.
+    pub mcp_token_limiter: Arc<LoginLimiter>,
+    pub mcp_person_limiter: Arc<LoginLimiter>,
 }
 
 impl AppState {
@@ -357,6 +369,14 @@ impl AppState {
             ai_token_failures: Arc::new(LoginLimiter::new(
                 config.ai_token_failures_per_address.0,
                 config.ai_token_failures_per_address.1,
+            )),
+            mcp_token_limiter: Arc::new(LoginLimiter::new(
+                config.mcp_calls_per_token.0,
+                config.mcp_calls_per_token.1,
+            )),
+            mcp_person_limiter: Arc::new(LoginLimiter::new(
+                config.mcp_calls_per_person.0,
+                config.mcp_calls_per_person.1,
             )),
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
@@ -861,6 +881,16 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/account/ai-tokens/{id}",
             delete(crate::ai_tokens::http::revoke),
+        )
+        .route(
+            "/v1/account/ai-tokens/{id}/activity",
+            get(crate::mcp::http::activity),
+        )
+        // The MCP endpoint: an AI token, and nothing else, works here. Any other method
+        // is `405` (no event stream, no sessions to end).
+        .route(
+            "/v1/mcp",
+            post(crate::mcp::http::mcp).layer(DefaultBodyLimit::max(crate::mcp::MAX_REQUEST_BYTES)),
         )
         .route(
             "/v1/workspaces/{id}/ai-tools",

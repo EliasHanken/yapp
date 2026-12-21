@@ -6,6 +6,8 @@
 //! status sentence or local time ([`presence::watchers`], [`profiles`]), but both still
 //! see the other's profile: a block doesn't hide that someone exists.
 
+use std::collections::HashSet;
+
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{ChannelId, UserId};
@@ -81,6 +83,18 @@ pub async fn list(pool: &PgPool, me: UserId) -> Result<Vec<UserDto>, AppError> {
         .into_iter()
         .map(|(id, un, dn, av, bot)| user_dto(id, un, dn, av, bot))
         .collect())
+}
+
+/// Everyone `me` blocked or was blocked by: [`crate::authz::mcp_unblocked`] as a list.
+pub async fn either_way(pool: &PgPool, me: UserId) -> Result<HashSet<UserId>, AppError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT blocked_id FROM user_blocks WHERE blocker_id = $1 \
+         UNION SELECT blocker_id FROM user_blocks WHERE blocked_id = $1",
+    )
+    .bind(me.as_uuid())
+    .fetch_all(pool)
+    .await?;
+    Ok(ids.into_iter().map(UserId::from_uuid).collect())
 }
 
 /// Has `me` blocked, or been blocked by, any of `others`?

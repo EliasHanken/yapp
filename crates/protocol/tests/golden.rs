@@ -2994,6 +2994,43 @@ fn ai_token_types_are_frozen() {
 }
 
 #[test]
+fn ai_token_activity_is_frozen() {
+    use yapp_protocol::ai_tokens::{AiScope, AiTokenActivityResponse, AiTokenCallDto, AiTool};
+    check(
+        "ai_token_activity_response",
+        &AiTokenActivityResponse {
+            calls: vec![
+                AiTokenCallDto {
+                    tool: AiTool::SearchMessages,
+                    channel_id: None,
+                    result_count: 3,
+                    search: Some("venue plans".into()),
+                    ok: true,
+                    at: datetime!(2026-12-20 12:00:00 UTC),
+                },
+                AiTokenCallDto {
+                    tool: AiTool::ReadChannel,
+                    channel_id: Some(ChannelId::from_uuid(uid(10))),
+                    result_count: 0,
+                    search: None,
+                    ok: false,
+                    at: datetime!(2026-12-20 11:59:00 UTC),
+                },
+            ],
+        },
+    );
+    // A tool's name is the MCP tool's, and what it needs.
+    for tool in AiTool::ALL {
+        assert_eq!(serde_json::to_value(tool).unwrap(), tool.as_str());
+        assert_eq!(AiTool::named(tool.as_str()), Some(tool));
+    }
+    assert_eq!(AiTool::named("unknown"), None);
+    assert_eq!(AiTool::About.scope(), AiScope::ChannelsRead);
+    assert_eq!(AiTool::ListMembers.scope(), AiScope::MembersRead);
+    assert!(AiTool::ReadThread.returns_messages() && !AiTool::ListChannels.returns_messages());
+}
+
+#[test]
 fn write_scopes_dont_parse() {
     use yapp_protocol::ai_tokens::{AiScope, CreateAiTokenRequest, SetAiToolsRequest};
     let with = |scopes: &str| {

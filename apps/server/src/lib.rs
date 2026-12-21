@@ -34,6 +34,7 @@ pub mod hub;
 pub mod invite_page;
 pub mod invites;
 pub mod limits;
+pub mod mcp;
 pub mod media;
 pub mod messaging;
 pub mod moderation;

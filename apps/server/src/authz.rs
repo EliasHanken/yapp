@@ -26,6 +26,52 @@ macro_rules! readable_predicate {
 }
 pub(crate) use readable_predicate;
 
+/// What a personal AI token reaches (ADR-0020 §4): [`readable_predicate`] for the token's
+/// person `$u`, narrowed, never widened, to channels of the token's workspace `$w`
+/// (which leaves out every conversation: they have no workspace, 0006's CHECK), public
+/// ones always and private ones only when `$private` is true and the person is an
+/// accepted member (`request IS NULL`, so a later use of requests outside conversations
+/// can't widen it). Every MCP tool's SQL holds it, search's included.
+macro_rules! mcp_reach {
+    ($u:literal, $w:literal, $private:literal) => {
+        concat!(
+            "(",
+            $crate::authz::readable_predicate!($u),
+            " AND c.workspace_id = ",
+            $w,
+            " AND (c.kind = 'public' OR (",
+            $private,
+            " AND c.kind = 'private' ",
+            "AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id ",
+            "AND cm.user_id = ",
+            $u,
+            " AND cm.request IS NULL))))"
+        )
+    };
+}
+pub(crate) use mcp_reach;
+
+/// No block between `$u` and `$author`, either way (ADR-0020 §4): an AI token's answers
+/// leave out the words of anyone its person blocked or was blocked by, though the app
+/// still shows them folded. Search's SQL holds it; [`crate::blocks::either_way`] is the
+/// same rule as a list, for history and threads.
+macro_rules! mcp_unblocked {
+    ($u:literal, $author:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id = ",
+            $u,
+            " AND b.blocked_id = ",
+            $author,
+            ") OR (b.blocked_id = ",
+            $u,
+            " AND b.blocker_id = ",
+            $author,
+            "))"
+        )
+    };
+}
+pub(crate) use mcp_unblocked;
+
 /// May `user` read `channel`? False for nonexistent channels too.
 pub async fn can_read(
     conn: &mut PgConnection,

@@ -68,7 +68,17 @@ message per request, an `application/json` answer, no server-sent events, no
 `Mcp-Session-Id`; `GET` is `405`. Methods: `initialize`, `notifications/initialized`,
 `ping`, `tools/list`, `tools/call`, written by hand on `serde_json` (no MCP framework:
 five methods are less code to trust). The current spec version and the one before are
-accepted; the implementer reads the official spec first. Requests with an `Origin`
+accepted; the implementer reads the official spec first.
+
+*Amended in Connect slice 7 (2026-12-20), after reading the spec:* the current revision,
+**2026-07-28**, dropped the handshake: every request carries its version and the
+client's capabilities in `_meta`, the server must answer `server/discover`, `ping` is
+gone, results carry `resultType`, and the transport mirrors `method` and the tool's
+name into `Mcp-Method` and `Mcp-Name` headers that must match the body (`400`,
+`-32020` otherwise). The one before, **2025-11-25**, keeps `initialize`,
+`notifications/initialized` and `ping`. `/v1/mcp` speaks both, statelessly (no
+`Mcp-Session-Id` in either), and answers any other version with `400` and
+`UnsupportedProtocolVersion` (`-32022`) naming the two. Requests with an `Origin`
 header are refused (`403`), closing the browser cross-site and DNS-rebinding paths.
 `yapp-cli mcp` is a stdio bridge for clients that only speak stdio: it relays lines to
 `/v1/mcp` with the token from `YAPP_MCP_TOKEN` or a 0600 file, holds no rules, and
@@ -114,6 +124,12 @@ exist. Tools: `about`, `list_channels`, `search_messages`, `read_channel`,
 `read_thread`, `list_members`. A message comes back without file contents or download
 links, deleted messages are dropped, and an `author` filter matches only members of the
 workspace.
+
+*Added after slice 7's review (2026-12-20):* the words of anyone the token's person
+blocked, or was blocked by, are left out of every answer (`authz::mcp_unblocked!` in
+search's SQL, `blocks::either_way` in history and threads; a thread they started comes
+back with its root as `null`). The app still shows such messages folded, but a blocker
+shouldn't have a blocked person's words sent to a third-party AI.
 
 ### 5. Limits
 

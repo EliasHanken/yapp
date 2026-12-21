@@ -8,7 +8,8 @@ use sqlx::PgPool;
 use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 
-use crate::authz::{self, readable_predicate};
+use crate::ai_tokens::AiTokenCaller;
+use crate::authz::{self, mcp_reach, mcp_unblocked, readable_predicate};
 use crate::error::AppError;
 use crate::messaging::{MessageRow, select_messages};
 use crate::workspaces;
@@ -35,13 +36,42 @@ pub struct Scope {
     pub thread_replies: bool,
     /// Include forums' messages: only for apps that show forums (`forum.v1`).
     pub forums: bool,
+    /// A personal AI token's reach (ADR-0020 §4), filtered in the query; only
+    /// [`Scope::for_token`] makes one.
+    pub mcp: Option<McpReach>,
 }
 
-/// Turn what someone typed into a Postgres `tsquery`: its words (letters and digits;
-/// everything else separates them, so no query syntax gets through), lowercased, each
-/// matching as a prefix, all required. Single letters are dropped: as a prefix they'd
-/// match nearly everything.
-pub fn to_tsquery(input: &str) -> Result<String, AppError> {
+/// What an AI token's search is narrowed to, besides the read rule: its workspace (in
+/// [`Scope::workspace`]), and public channels only unless the token reads private ones.
+/// Its field is private, so only [`Scope::for_token`] makes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpReach {
+    public_only: bool,
+}
+
+impl Scope {
+    /// The scope of an MCP search for `caller`, built from the token alone: its
+    /// workspace, its private-channel setting, and every kind of message a reader of
+    /// the workspace can see (thread replies, forums). `authz::mcp_reach` and
+    /// `authz::mcp_unblocked` are in the query, so `limit` and `has_more` count only
+    /// what the token may read.
+    pub fn for_token(caller: &AiTokenCaller) -> Scope {
+        Scope {
+            workspace: Some(caller.workspace),
+            channel: None,
+            author: None,
+            thread_replies: true,
+            forums: true,
+            mcp: Some(McpReach {
+                public_only: !caller.private_channels,
+            }),
+        }
+    }
+}
+
+/// The words a search matches, as [`to_tsquery`] cleans them: what an AI token's Recent
+/// use shows, never the raw input.
+pub fn terms(input: &str) -> Result<Vec<String>, AppError> {
     if input.chars().count() > MAX_QUERY_CHARS {
         return Err(AppError::InvalidRequest(format!(
             "a search is at most {MAX_QUERY_CHARS} characters"
@@ -62,7 +92,15 @@ pub fn to_tsquery(input: &str) -> Result<String, AppError> {
             "a search is at most {MAX_TERMS} words"
         )));
     }
-    Ok(terms
+    Ok(terms)
+}
+
+/// Turn what someone typed into a Postgres `tsquery`: its words (letters and digits;
+/// everything else separates them, so no query syntax gets through), lowercased, each
+/// matching as a prefix, all required. Single letters are dropped: as a prefix they'd
+/// match nearly everything.
+pub fn to_tsquery(input: &str) -> Result<String, AppError> {
+    Ok(terms(input)?
         .iter()
         .map(|t| format!("{t}:*"))
         .collect::<Vec<_>>()
@@ -106,7 +144,11 @@ pub async fn search(
          AND ($7::uuid IS NULL OR m.author_id = $7) \
          AND ($8 OR m.seq IS NOT NULL) \
          AND ($9 OR c.medium <> 'forum') \
-         ORDER BY m.id DESC LIMIT $6"
+         AND ($10::boolean IS NULL OR ",
+        mcp_reach!("$2", "$4", "NOT $10"),
+        " AND ",
+        mcp_unblocked!("$2", "m.author_id"),
+        ") ORDER BY m.id DESC LIMIT $6"
     );
     let mut rows: Vec<MessageRow> = sqlx::query_as(SQL)
         .bind(&tsquery)
@@ -118,6 +160,7 @@ pub async fn search(
         .bind(scope.author.map(|u| u.as_uuid()))
         .bind(scope.thread_replies)
         .bind(scope.forums)
+        .bind(scope.mcp.map(|r| r.public_only))
         .fetch_all(&mut *conn)
         .await
         .map_err(timed_out)?;
