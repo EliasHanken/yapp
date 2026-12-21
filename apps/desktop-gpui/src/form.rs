@@ -337,7 +337,8 @@ pub fn with_dividers(sections: impl IntoIterator<Item = AnyElement>, t: &Theme) 
 
 #[cfg(test)]
 pub(crate) mod testing {
-    //! Helpers for testing a dialog's keyboard walk (#177).
+    //! Helpers for testing a view with an offline client, and a dialog's keyboard
+    //! walk (#177).
 
     use gpui::{FocusHandle, VisualTestContext};
     use yapp_client_core::ClientHandle;
@@ -345,9 +346,13 @@ pub(crate) mod testing {
 
     /// A client with an empty cache and no network, the runtime it runs on, and the
     /// folder its cache lives in. Keep all three for the length of the test.
+    ///
+    /// The runtime has no threads of its own: a view's jobs wait until the test runs
+    /// them ([`run_jobs_until`]), on the test's thread. On a worker thread, a job that
+    /// ended after its task started waiting would wake that task from there, which
+    /// GPUI's test scheduler fails the test for as non-determinism (on slow runners).
     pub(crate) fn offline_client() -> (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir) {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
+        let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("a runtime");
@@ -392,6 +397,53 @@ pub(crate) mod testing {
             }
         }
         seen.len()
+    }
+
+    /// Run `rt`'s jobs, then the tasks waiting on them, until `done` says so or about a
+    /// second has passed. Says whether `done` did. Both run here, on the test's thread.
+    pub(crate) fn run_jobs_until(
+        rt: &tokio::runtime::Runtime,
+        cx: &mut VisualTestContext,
+        mut done: impl FnMut(&mut VisualTestContext) -> bool,
+    ) -> bool {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if done(cx) {
+                return true;
+            }
+            rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(5)).await });
+        }
+        false
+    }
+
+    mod tests {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use gpui::TestAppContext;
+
+        use super::*;
+
+        /// A job that ends after the task awaiting it has started waits for the test to
+        /// run it, and then wakes that task on the test's own thread.
+        #[gpui::test]
+        fn a_job_wakes_its_task_on_the_tests_thread(cx: &mut TestAppContext) {
+            let (rt, _client, _dir) = offline_client();
+            let cx = cx.add_empty_window();
+            let job = rt.spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            });
+            let ended = Rc::new(Cell::new(false));
+            let seen = ended.clone();
+            cx.spawn(async move |_| {
+                job.await.expect("the job ran");
+                seen.set(true);
+            })
+            .detach();
+            cx.run_until_parked();
+            assert!(!ended.get(), "the task is waiting on the job");
+            assert!(run_jobs_until(&rt, cx, |_| ended.get()), "the job ended");
+        }
     }
 }
 

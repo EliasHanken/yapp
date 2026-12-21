@@ -726,7 +726,7 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
     use crate::dm_requests::tests::{person, request};
-    use crate::form::testing::offline_client;
+    use crate::form::testing::{offline_client, run_jobs_until};
 
     type Heard = Rc<RefCell<Vec<String>>>;
 
@@ -735,14 +735,13 @@ mod tests {
         cx: &'a mut VisualTestContext,
         heard: Heard,
         asked: Rc<RefCell<Vec<Confirmation>>>,
-        _keep: (tokio::runtime::Runtime, tempfile::TempDir),
+        rt: tokio::runtime::Runtime,
+        _dir: tempfile::TempDir,
     }
 
     /// The page with one request from Mira, as an offline client (no server, so it
     /// has no requests feature: every answer is refused by the client itself).
     fn open(cx: &mut TestAppContext) -> Opened<'_> {
-        // Answers await the client's tokio job (see status_editor's tests).
-        cx.executor().allow_parking();
         let (rt, client, dir) = offline_client();
         let handle = rt.handle().clone();
         let (mut me, mira) = (person("Me"), person("Mira"));
@@ -774,7 +773,8 @@ mod tests {
             cx,
             heard,
             asked,
-            _keep: (rt, dir),
+            rt,
+            _dir: dir,
         }
     }
 
@@ -788,15 +788,11 @@ mod tests {
 
     /// Wait for the offline client's answer to reach the page.
     fn settle(o: &mut Opened<'_>) {
-        for _ in 0..100 {
-            o.cx.run_until_parked();
-            let busy = o.cx.update(|_, cx| o.view.read(cx).answering.is_some());
-            if !busy {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!("the answer never came back");
+        let view = o.view.clone();
+        let answered = run_jobs_until(&o.rt, o.cx, |cx| {
+            cx.update(|_, cx| view.read(cx).answering.is_none())
+        });
+        assert!(answered, "the answer never came back");
     }
 
     fn error(o: &mut Opened<'_>) -> Option<String> {
@@ -846,6 +842,14 @@ mod tests {
     fn opening_a_request_shows_it_read_only_with_the_bar(cx: &mut TestAppContext) {
         let mut o = open(cx);
         click(&mut o, "request-0");
+        let view = o.view.clone();
+        let fetched = run_jobs_until(&o.rt, o.cx, |cx| {
+            cx.update(|_, cx| {
+                let reading = view.read(cx).reading.as_ref();
+                reading.is_some_and(|r| !matches!(r.messages, Remote::Loading))
+            })
+        });
+        assert!(fetched, "the fetch came back");
         let tree = a11y_tree::tree(o.cx);
         let bar = tree.labelled("Mira wants to message you");
         assert_eq!(bar.role, "Group");
