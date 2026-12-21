@@ -1,7 +1,8 @@
 //! The members panel's person menu (#144): right-click a member's row, press its ⋯
 //! button, or the Menu key or ⇧F10 on it, for what you can do with them
 //! (`crate::person_menu`, drawn by the shared `ui::menu::ContextMenu`). Blocking,
-//! removing and banning still ask first, in the confirm dialog.
+//! removing and banning still ask first, in the confirm dialog; friendship actions go
+//! to the shell, which asks before Remove friend.
 
 use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, MouseDownEvent, Window};
 use yapp_domain::UserId;
@@ -70,6 +71,8 @@ impl MembersPanel {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
             }
             PersonAction::Block | PersonAction::Unblock => self.toggle_block(&user, cx),
+            // The shell runs friendship actions (and asks before Remove).
+            PersonAction::Friend(friend) => cx.emit(MembersEvent::Friend(friend, user)),
             PersonAction::Report => cx.emit(MembersEvent::Report(ReportSubject::Person {
                 workspace: self.target.workspace,
                 user: user.id,
@@ -112,7 +115,16 @@ impl MembersPanel {
         let member = self.person_menu.target().filter(|m| m.user.id == user)?;
         let blocked = self.client.is_blocked(user);
         let moderation = self.client.server_has_moderation();
-        let actions = person_actions(self.me, self.target.my_role, member, blocked, moderation);
+        let friend = (crate::friends::offered(&self.client) && !blocked && !member.user.bot)
+            .then(|| self.client.friend_state(user));
+        let actions = person_actions(
+            self.me,
+            self.target.my_role,
+            member,
+            blocked,
+            moderation,
+            friend,
+        );
         self.person_menu.render(
             person_menu(&member.user, &actions),
             |this: &mut Self| &mut this.person_menu,

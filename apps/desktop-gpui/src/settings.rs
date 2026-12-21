@@ -34,6 +34,7 @@ mod appearance;
 mod apps;
 mod check;
 mod delete_account;
+mod friend_requests;
 mod messages;
 mod notifications;
 pub(crate) mod privacy;
@@ -153,7 +154,7 @@ impl SettingsTab {
             SettingsTab::Sharing => "What sharing your screen can do on this device.",
             SettingsTab::Sounds => "Which sounds play on this device, and how loud.",
             SettingsTab::Notifications => "What notifies you on this device, and what it shows.",
-            SettingsTab::Privacy => "Who can message you, and this device's crash reports.",
+            SettingsTab::Privacy => "Who can message you or ask to be friends, and crash reports.",
             SettingsTab::Apps => "The apps in this workspace, and adding new ones.",
             SettingsTab::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
             SettingsTab::Invites => "Invite links that let people join this server.",
@@ -470,6 +471,7 @@ impl SettingsPanel {
         panel.load_invites_if_admin(cx);
         panel.load_blocked(cx);
         panel.load_dm_from(cx);
+        panel.load_requests_from(cx);
         panel.load_export(cx);
         panel.listen_for_export(cx);
         panel
@@ -1613,6 +1615,173 @@ mod tests {
         // The runtime isn't driven: the pick shows at once while it's being saved.
         click_at(cx, "dm-from-requests");
         assert_eq!(dm_from_shown(&view, cx), Some(DmFrom::Requests));
+    }
+
+    /// Privacy as on a server with friends: who can send you requests loaded as
+    /// `requests`, and who can message you as `dm`.
+    fn privacy_with_friends(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        requests: yapp_domain::FriendRequestsFrom,
+        dm: yapp_domain::DmFrom,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.privacy.requests_from = Some(Remote::Loaded(requests));
+                p.privacy.dm_from = Some(Remote::Loaded(dm));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    /// The options of the radio group named `name`, in order.
+    fn options_of(cx: &mut VisualTestContext, name: &str) -> Vec<String> {
+        let tree = a11y_tree::tree(cx);
+        let group = tree
+            .with_role("RadioGroup")
+            .into_iter()
+            .find(|n| n.label.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("{name}"));
+        tree.children_of(group)
+            .iter()
+            .filter_map(|n| n.label.clone())
+            .collect()
+    }
+
+    fn requests_from_shown(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+    ) -> Option<yapp_domain::FriendRequestsFrom> {
+        cx.update(|_, cx| match view.read(cx).privacy.requests_from {
+            Some(Remote::Loaded(from)) => Some(from),
+            _ => None,
+        })
+    }
+
+    fn pick_requests_from(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        from: yapp_domain::FriendRequestsFrom,
+    ) {
+        assert!(
+            cx.debug_bounds(super::friend_requests::requests_from_text(from).3)
+                .is_some(),
+            "its card is drawn"
+        );
+        cx.update(|_, cx| view.update(cx, |p, cx| p.choose_requests_from(from, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn friend_settings_hide_on_a_server_without_friends(cx: &mut TestAppContext) {
+        use yapp_domain::DmFrom;
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Privacy);
+        assert!(!has_label(cx, "Who can send me friend requests"));
+        privacy_choosing(&view, cx, DmFrom::Requests);
+        let options = options_of(cx, "Who can message me");
+        assert!(
+            !options.iter().any(|o| o.contains("friends")),
+            "{options:?}"
+        );
+        // The old wording: there are no friends to mention.
+        assert!(has_label(
+            cx,
+            "Someone new in your workspaces: Waits in your Requests until you accept"
+        ));
+        assert!(!has_label(cx, "A friend: Comes straight in"));
+    }
+
+    #[gpui::test]
+    fn who_can_send_me_friend_requests_offers_three_choices_with_a_live_preview(
+        cx: &mut TestAppContext,
+    ) {
+        use yapp_domain::{DmFrom, FriendRequestsFrom};
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Privacy);
+        privacy_with_friends(&view, cx, FriendRequestsFrom::Everyone, DmFrom::Workspaces);
+        assert!(has_card(cx, "Who can send me friend requests"));
+        assert_eq!(
+            options_of(cx, "Who can send me friend requests"),
+            [
+                "Anyone who knows my username",
+                "People in my workspaces",
+                "Nobody"
+            ]
+        );
+        assert!(has_label(
+            cx,
+            "Anyone else who knows your username: Their request reaches you"
+        ));
+        // The runtime isn't driven: the pick shows at once, and the preview follows.
+        // (Picked as its card's click does: the card is below the test window's fold.)
+        pick_requests_from(&view, cx, FriendRequestsFrom::Workspaces);
+        assert_eq!(
+            requests_from_shown(&view, cx),
+            Some(FriendRequestsFrom::Workspaces)
+        );
+        assert!(has_label(
+            cx,
+            "Anyone else who knows your username: Told no request went to that username"
+        ));
+        assert!(has_label(
+            cx,
+            "Someone in your workspaces: Their request reaches you"
+        ));
+    }
+
+    #[gpui::test]
+    fn a_friend_requests_choice_goes_through_client_core_and_offline_goes_back(
+        cx: &mut TestAppContext,
+    ) {
+        use yapp_domain::{DmFrom, FriendRequestsFrom};
+        let (view, cx, rt, _client) = panel(cx, SettingsTab::Privacy);
+        privacy_with_friends(&view, cx, FriendRequestsFrom::Everyone, DmFrom::Workspaces);
+        pick_requests_from(&view, cx, FriendRequestsFrom::Nobody);
+        assert_eq!(
+            requests_from_shown(&view, cx),
+            Some(FriendRequestsFrom::Nobody)
+        );
+        // Client-core can't reach a server: the choice goes back, and says why.
+        let refused = crate::form::testing::run_jobs_until(&rt, cx, |cx| {
+            cx.update(|_, cx| view.read(cx).privacy.requests_from_error.is_some())
+        });
+        assert!(refused, "client-core answered");
+        assert_eq!(
+            requests_from_shown(&view, cx),
+            Some(FriendRequestsFrom::Everyone)
+        );
+        let want = format!("Couldn't save that: {}", crate::friends::OFFLINE);
+        let tree = a11y_tree::tree(cx);
+        assert_eq!(tree.labelled(&want).role, "Alert");
+    }
+
+    #[gpui::test]
+    fn with_friends_who_can_message_me_offers_friends_only_and_shows_what_it_says(
+        cx: &mut TestAppContext,
+    ) {
+        use yapp_domain::{DmFrom, FriendRequestsFrom};
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Privacy);
+        privacy_with_friends(&view, cx, FriendRequestsFrom::Everyone, DmFrom::Requests);
+        assert_eq!(
+            options_of(cx, "Who can message me"),
+            [
+                "Anyone in my workspaces",
+                "Ask me first",
+                "Only people I already talk to",
+                "Only friends and people I already talk to"
+            ]
+        );
+        assert!(has_label(cx, "A friend: Comes straight in"));
+        click_at(cx, "dm-from-friends");
+        assert_eq!(dm_from_shown(&view, cx), Some(DmFrom::Friends));
+        let me = crate::blocking::shown_name(&client.user()).to_owned();
+        assert!(has_label(
+            cx,
+            &format!(
+                "Someone new in your workspaces: Told “{me} only takes messages from friends \
+                 and people they already talk to”"
+            )
+        ));
     }
 
     #[gpui::test]

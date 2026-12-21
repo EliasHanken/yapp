@@ -1,7 +1,9 @@
-//! Friends (`friends.v1`, docs/plans/2026-12-20-friends.md, slice 3): a **Friends**
-//! group at the top of Direct messages with the friends who are online (up to
-//! [`SIDEBAR_ONLINE`]) and a row that opens the Friends page ([`page`]) in the main
-//! area; the **Add friend** dialog ([`add`]), by exact username.
+//! Friends (`friends.v1`, docs/plans/2026-12-20-friends.md, slices 3 and 4): a
+//! **Friends** group at the top of Direct messages with the friends who are online (up
+//! to [`SIDEBAR_ONLINE`]) and a row that opens the Friends page ([`page`]) in the main
+//! area; the **Add friend** dialog ([`add`]), by exact username; and friendship from a
+//! person's menu and card ([`acting`]). Friend requests waiting on you are answered on
+//! the Requests page (`crate::dm_requests`), with message requests.
 //!
 //! Everything shown comes from client-core's lists ([`ClientHandle::friend_lists`]),
 //! cached there, so the group and the page draw at once on launch, offline too. The
@@ -12,11 +14,13 @@
 //! As with the requests page, the channel you were in stays chosen underneath while the
 //! Friends page is open, but isn't read, marked read or counted as on screen.
 
+mod acting;
 mod add;
 mod page;
 #[cfg(test)]
 mod shell_tests;
 
+pub(crate) use acting::FriendAction;
 pub(crate) use add::{AddFriendDialog, AddFriendEvent};
 pub(crate) use page::{FriendsEvent, FriendsPage};
 
@@ -36,7 +40,6 @@ use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::icon_button::icon_button;
-use crate::ui::pill;
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;
 
@@ -66,6 +69,11 @@ pub(crate) fn nobody(lists: &FriendsResponse) -> bool {
 /// connected, when the cache holds lists (a server without friends empties them).
 pub(crate) fn shown(server_has_friends: bool, lists: &FriendsResponse) -> bool {
     server_has_friends || !nobody(lists)
+}
+
+/// Whether friends are offered by `client`: [`shown`], from what it holds.
+pub(crate) fn offered(client: &ClientHandle) -> bool {
+    client.server_has_friends() || !nobody(&client.friend_lists())
 }
 
 /// What a friends action says when it can't reach the server: before this run has
@@ -117,16 +125,12 @@ pub(crate) fn friend_label(user: &UserDto, status: Status, sentence: Option<&str
     label
 }
 
-/// What a screen reader says for the row that opens the Friends page.
-pub(crate) fn all_friends_label(total: usize, asking: usize) -> String {
-    let friends = match total {
+/// What a screen reader says for the row that opens the Friends page. Requests waiting
+/// on you are counted on the Requests row, not here.
+pub(crate) fn all_friends_label(total: usize) -> String {
+    match total {
         0 => "Friends".to_owned(),
         n => format!("All friends, {n}"),
-    };
-    match asking {
-        0 => friends,
-        1 => format!("{friends}, 1 request waiting"),
-        n => format!("{friends}, {n} requests waiting"),
     }
 }
 
@@ -163,28 +167,23 @@ pub(crate) fn friend_row(
 }
 
 /// The quiet row under the online friends that opens the Friends page: "All friends ·
-/// 42", with how many ask you. `open`: the page is showing.
-pub(crate) fn all_friends_row(total: usize, asking: usize, open: bool, t: &Theme) -> Stateful<Div> {
+/// 42". `open`: the page is showing.
+pub(crate) fn all_friends_row(total: usize, open: bool, t: &Theme) -> Stateful<Div> {
     let c = t.colors;
     let words = match total {
         0 => "Friends".to_owned(),
         n => format!("All friends · {n}"),
     };
-    let mut row = Row::new("open-friends", words)
+    Row::new("open-friends", words)
         .lead(icon(
             Icon::Members,
             t.layout.icon,
             if open { c.text } else { c.muted },
         ))
-        .selected(open);
-    if let Some(count) = crate::unread::badge(u32::try_from(asking).unwrap_or(u32::MAX)) {
-        row = row
-            .strong(true)
-            .end(pill::count(count, pill::Count::Unread, t));
-    }
-    row.build(t)
+        .selected(open)
+        .build(t)
         .role(Role::Button)
-        .aria_label(SharedString::from(all_friends_label(total, asking)))
+        .aria_label(SharedString::from(all_friends_label(total)))
         .debug_selector(|| "open-friends".to_owned())
 }
 
@@ -228,6 +227,10 @@ impl Shell {
     ) {
         self.friend_lists = lists;
         self.friends_shown = shown(has, &self.friend_lists);
+        // Friend requests waiting on you are answered there.
+        if let Some(open) = &self.requests {
+            open.page.update(cx, |p, cx| p.refresh(cx));
+        }
         if !self.friends_shown {
             self.friends = None;
             return;
@@ -249,6 +252,10 @@ impl Shell {
         let sub = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
             FriendsEvent::Message(user) => this.message_friend(*user, cx),
             FriendsEvent::AddFriend => this.add_friend(window, cx),
+            FriendsEvent::OpenRequests => this.open_requests(window, cx),
+            FriendsEvent::PersonMenu(user, at) => {
+                this.open_person_menu_at(user.clone(), *at, window, cx)
+            }
             FriendsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
         });
         // Menus belong to the channel being covered; the requests page gives way.
@@ -353,7 +360,6 @@ impl Shell {
             })
             .collect();
         let total = self.friend_lists.friends.len();
-        let asking = self.friend_lists.incoming.len();
         Some(
             div()
                 .id("friends")
@@ -377,7 +383,7 @@ impl Shell {
                 )
                 .children(rows)
                 .child(
-                    all_friends_row(total, asking, self.friends_open(), &t)
+                    all_friends_row(total, self.friends_open(), &t)
                         .on_click(cx.listener(|this, _, window, cx| this.open_friends(window, cx))),
                 ),
         )
@@ -483,11 +489,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_page_row_says_how_many_and_who_asks() {
-        assert_eq!(all_friends_label(0, 0), "Friends");
-        assert_eq!(all_friends_label(42, 0), "All friends, 42");
-        assert_eq!(all_friends_label(3, 1), "All friends, 3, 1 request waiting");
-        assert_eq!(all_friends_label(0, 2), "Friends, 2 requests waiting");
+    fn the_page_row_says_how_many() {
+        assert_eq!(all_friends_label(0), "Friends");
+        assert_eq!(all_friends_label(42), "All friends, 42");
         let mira = person("Mira");
         assert_eq!(
             friend_label(&mira, Status::Idle, Some("On a train")),
@@ -519,15 +523,9 @@ pub(crate) mod tests {
                         .into_any_element()
                 })
                 .collect();
-            div().children(rows).child(
-                all_friends_row(
-                    self.lists.friends.len(),
-                    self.lists.incoming.len(),
-                    false,
-                    &t,
-                )
-                .on_click(|_, _, _| {}),
-            )
+            div()
+                .children(rows)
+                .child(all_friends_row(self.lists.friends.len(), false, &t).on_click(|_, _, _| {}))
         }
     }
 
@@ -568,7 +566,8 @@ pub(crate) mod tests {
             "F0 is offline"
         );
         assert_eq!(friends[0], "F1, Online");
-        let row = tree.labelled("All friends, 10, 1 request waiting");
+        // Ida's request counts on the Requests row, not here.
+        let row = tree.labelled("All friends, 10");
         assert!(row.accepts("Click"));
     }
 

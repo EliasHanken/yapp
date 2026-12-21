@@ -1,9 +1,11 @@
 //! A person's profile card (#145), "A · Scene" (docs/plans/2026-12-19-identity-and-settings.md):
 //! their banner fills the top, with their picture in it wearing a presence ring and
 //! their name on a frosted plate beside it; then what they're doing now (in voice), their
-//! bio, the workspaces you share, and Edit profile on your own card or Message, Join
-//! voice, Call and More on someone else's. It floats beside what opened it: your
-//! profile bar, a person in the Details panel, or a mention in a message.
+//! bio, the workspaces you share, where you stand as friends (a quiet line with its one
+//! action: "Friends", "Asked to be your friend · Accept", "Friend request sent ·
+//! Cancel"), and Edit profile on your own card or Message, Join voice, Add friend, Call
+//! and More on someone else's. It floats beside what opened it: your profile bar, a
+//! person in the Details panel, or a mention in a message.
 //!
 //! [`card`] draws it from a [`CardContent`] and reports its buttons through a callback,
 //! so it can be drawn and tested without the shell; `opening` is the shell's side
@@ -22,6 +24,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::friends::FriendState;
 use yapp_domain::Status;
 use yapp_protocol::http::UserDto;
 
@@ -30,11 +33,12 @@ pub(crate) use opening::ProfileCards;
 
 use crate::avatar::{self, Paint};
 use crate::form::{self, FocusNextField, FocusPrevField};
+use crate::friends::FriendAction;
 use crate::icons::{Icon, icon};
 use crate::status;
 use crate::status_sentence;
 use crate::theme::Theme;
-use crate::ui::button::{ink_button, secondary_button};
+use crate::ui::button::{ghost_button, ink_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::tooltip::Tooltip;
@@ -77,6 +81,9 @@ pub struct CardContent {
     pub call_label: String,
     /// Their sentence, colour, local time and here since, on a server with them.
     pub extras: CardExtras,
+    /// Where you stand as friends; `None` where friends aren't offered (your own card,
+    /// an app's bot, someone you blocked, a server without them).
+    pub friend: Option<FriendState>,
 }
 
 type OnAction = Rc<dyn Fn(CardAction, &ClickEvent, &mut Window, &mut App)>;
@@ -120,6 +127,7 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                 .children(content.now.clone().map(|now| now_line(now, t)))
                 .children(bio(&content.bio, t))
                 .children(chips(&content, on.clone(), t))
+                .children(friend_line(&content, on.clone(), t))
                 .child(buttons(&content, on, t)),
         )
 }
@@ -459,8 +467,63 @@ fn in_common(
     Some((chip, opened))
 }
 
+/// Where you stand as friends, quietly, with the one thing to do about it: "Friends"
+/// (ending it is in More), "Asked to be your friend" with Accept (Decline is in More),
+/// "Friend request sent" with Cancel. Nothing while neither has asked: Add friend is
+/// a button beside Message.
+fn friend_line(content: &CardContent, on: OnAction, t: &Theme) -> Option<Stateful<Div>> {
+    let c = t.colors;
+    let state = content.friend?;
+    let name = shown_name(&content.user);
+    let (glyph, words, spoken) = match state {
+        FriendState::None => return None,
+        FriendState::Friends => (
+            Icon::Members,
+            "Friends".to_owned(),
+            format!("You and {name} are friends"),
+        ),
+        FriendState::AsksYou => (
+            Icon::AddFriend,
+            "Asked to be your friend".to_owned(),
+            format!("{name} asked to be your friend"),
+        ),
+        FriendState::Asked(_) => (
+            Icon::Pending,
+            "Friend request sent".to_owned(),
+            format!("You asked {name} to be friends"),
+        ),
+    };
+    let button = FriendAction::on_card(state).map(|action| {
+        let id = SharedString::from(format!("card-friend-{action:?}").to_lowercase());
+        let button = match action {
+            FriendAction::Accept => secondary_button(id, "Accept", t),
+            _ => ghost_button(id, "Cancel request", t),
+        };
+        let card_action = CardAction::Friend(action);
+        button
+            .aria_label(SharedString::from(action.spoken(&name)))
+            .debug_selector(move || format!("{card_action:?}"))
+            .on_click(move |click, window, cx| on(card_action, click, window, cx))
+    });
+    Some(
+        div()
+            .id("card-friend-line")
+            .role(Role::Group)
+            .aria_label(SharedString::from(spoken))
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .min_h(px(28.0))
+            .text_size(px(t.size.small))
+            .text_color(c.muted)
+            .child(icon(glyph, 14.0, c.muted))
+            .child(div().flex_1().min_w_0().truncate().child(words))
+            .children(button),
+    )
+}
+
 /// Edit profile across your own card; on someone else's, Message across it, then Join
-/// voice (while they're in a room), Call and More.
+/// voice (while they're in a room), Add friend (while neither has asked), Call and More.
 fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
     let name = shown_name(&content.user);
     let framed = |b: Stateful<Div>| b.border_1().border_color(t.colors.line);
@@ -485,8 +548,16 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
             CardAction::More => framed(
                 IconButton::new("card-more", Icon::More, format!("More for {name}")).build(t),
             ),
-            // The chip's own, not a button in this row.
-            CardAction::ShowInCommon => return row,
+            CardAction::Friend(FriendAction::Add) => framed(
+                IconButton::new(
+                    "card-add-friend",
+                    Icon::AddFriend,
+                    FriendAction::Add.spoken(&name),
+                )
+                .build(t),
+            ),
+            // The chip's and the friend line's own, not buttons in this row.
+            CardAction::ShowInCommon | CardAction::Friend(_) => return row,
         };
         row.child(
             button
@@ -525,6 +596,7 @@ mod tests {
         in_common_open: bool,
         now: Option<String>,
         extras: CardExtras,
+        friend: Option<FriendState>,
         dark: bool,
     }
 
@@ -537,6 +609,7 @@ mod tests {
                 in_common_open: false,
                 now: None,
                 extras: CardExtras::default(),
+                friend: None,
                 dark: false,
             }
         }
@@ -566,6 +639,7 @@ mod tests {
                 actions: shown.actions,
                 call_label: "Call Alice".into(),
                 extras: shown.extras,
+                friend: shown.friend,
             };
             div().size_full().child(card(
                 content,
@@ -792,5 +866,116 @@ mod tests {
         }
         assert_eq!(seen[0], seen[4], "round again after four: {seen:?}");
         assert_eq!(seen.len(), 5);
+    }
+
+    /// Someone else's card where you stand with them as `friend`, with the buttons the
+    /// model gives for it.
+    fn friends_card(friend: FriendState) -> Shown {
+        Shown {
+            actions: model::actions(UserId::new(), UserId::new(), true, false, Some(friend)),
+            friend: Some(friend),
+            ..Shown::default()
+        }
+    }
+
+    #[gpui::test]
+    fn neither_having_asked_add_friend_sits_beside_message(cx: &mut TestAppContext) {
+        let (cx, heard) = draw(cx, friends_card(FriendState::None));
+        assert_eq!(
+            button_names(cx),
+            [
+                "2 workspaces in common: Dev and Games",
+                "Message Alice",
+                "Add Alice as a friend",
+                "Call Alice",
+                "More for Alice"
+            ]
+        );
+        assert!(cx.debug_bounds("card-friend-line").is_none(), "no line yet");
+        let add = cx.debug_bounds("Friend(Add)").expect("drawn");
+        cx.simulate_click(add.center(), gpui::Modifiers::none());
+        assert_eq!(
+            heard.borrow().last(),
+            Some(&CardAction::Friend(FriendAction::Add))
+        );
+    }
+
+    #[gpui::test]
+    fn a_friend_shows_as_a_quiet_line_with_nothing_to_press(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, friends_card(FriendState::Friends));
+        let tree = a11y_tree::tree(cx);
+        assert_eq!(tree.labelled("You and Alice are friends").role, "Group");
+        let names = button_names(cx);
+        assert!(
+            !names.iter().any(|n| n.contains("friend")),
+            "ending it is in More: {names:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn someone_who_asks_you_gets_accept_on_the_card(cx: &mut TestAppContext) {
+        let (cx, heard) = draw(cx, friends_card(FriendState::AsksYou));
+        let tree = a11y_tree::tree(cx);
+        tree.labelled("Alice asked to be your friend");
+        assert_eq!(
+            tree.labelled("Accept Alice's friend request").role,
+            "Button"
+        );
+        let accept = cx.debug_bounds("Friend(Accept)").expect("drawn");
+        cx.simulate_click(accept.center(), gpui::Modifiers::none());
+        assert_eq!(
+            heard.borrow().last(),
+            Some(&CardAction::Friend(FriendAction::Accept))
+        );
+    }
+
+    #[gpui::test]
+    fn a_request_you_sent_says_so_with_cancel(cx: &mut TestAppContext) {
+        let asked = FriendState::Asked(yapp_domain::FriendRequestId::new());
+        let (cx, heard) = draw(cx, friends_card(asked));
+        let tree = a11y_tree::tree(cx);
+        tree.labelled("You asked Alice to be friends");
+        tree.labelled("Cancel your friend request to Alice");
+        let cancel = cx.debug_bounds("Friend(Cancel)").expect("drawn");
+        cx.simulate_click(cancel.center(), gpui::Modifiers::none());
+        assert_eq!(
+            heard.borrow().last(),
+            Some(&CardAction::Friend(FriendAction::Cancel))
+        );
+    }
+
+    #[gpui::test]
+    fn without_friends_offered_the_card_says_nothing_of_them(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, Shown::default());
+        assert!(cx.debug_bounds("card-friend-line").is_none());
+        let names = button_names(cx);
+        assert!(!names.iter().any(|n| n.contains("friend")), "{names:?}");
+    }
+
+    #[gpui::test]
+    fn tab_reaches_the_friend_action_before_message(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, friends_card(FriendState::AsksYou));
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            cx.simulate_keystrokes("tab");
+            let tree = a11y_tree::tree(cx);
+            let focused = tree.focus.clone().expect("something has the keys");
+            let node = tree
+                .nodes
+                .iter()
+                .find(|n| n.key == focused)
+                .expect("in tree");
+            seen.push(node.label.clone().unwrap_or_default());
+        }
+        assert_eq!(
+            seen,
+            [
+                "2 workspaces in common: Dev and Games",
+                "Accept Alice's friend request",
+                "Message Alice",
+                "Call Alice",
+                "More for Alice"
+            ]
+        );
     }
 }

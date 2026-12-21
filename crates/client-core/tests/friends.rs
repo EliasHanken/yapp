@@ -14,6 +14,7 @@ use yapp_client_core::friends::{FriendState, REFUSED};
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{DmFrom, FriendRequestsFrom};
 use yapp_protocol::friends::FriendRequestOutcome;
+use yapp_protocol::reports::ReportReason;
 
 const T: Duration = Duration::from_secs(10);
 
@@ -119,6 +120,44 @@ async fn declining_and_cancelling_reach_every_device_and_tell_the_sender_nothing
     assert!(alice.friend_lists().outgoing.is_empty());
     assert!(matches!(
         desk.accept_friend_request(env.s.alice).await,
+        Err(ClientError::NotFound)
+    ));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn reporting_a_request_declines_it_and_tells_the_sender_nothing(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let carol = env.client("carol").await;
+    online(&alice).await;
+    online(&carol).await;
+
+    alice.send_friend_request("carol").await.unwrap();
+    assert!(
+        eventually(T, || async {
+            carol.friend_state(env.s.alice) == FriendState::AsksYou
+        })
+        .await
+    );
+    carol
+        .report_friend_request(env.s.alice, ReportReason::Spam, " pestering ")
+        .await
+        .unwrap();
+    assert_eq!(
+        carol.friend_state(env.s.alice),
+        FriendState::None,
+        "declined when the report returns"
+    );
+    assert_eq!(
+        alice.friend_lists().outgoing.len(),
+        1,
+        "to alice it's still sent"
+    );
+    // Only a request waiting on you can be reported.
+    assert!(matches!(
+        carol
+            .report_friend_request(env.s.alice, ReportReason::Spam, "")
+            .await,
         Err(ClientError::NotFound)
     ));
 }

@@ -1628,6 +1628,12 @@ impl Shell {
                     this.close_modal(window, cx);
                     this.open_welcome(window, cx);
                 }
+                // As Message and Report do, the panel gives way: the answer is a toast,
+                // which it would cover.
+                MembersEvent::Friend(action, user) => {
+                    this.close_modal(window, cx);
+                    this.friend_action(*action, user.clone(), window, cx);
+                }
             },
         );
         self.open_modal(ModalKind::Members, panel, sub, window, cx);
@@ -2141,6 +2147,7 @@ impl Shell {
                             .children(friends)
                             .children(
                                 crate::dm_requests::requests_row(
+                                    self.friend_requests_waiting(),
                                     self.requests_waiting(),
                                     self.requests_open(),
                                     &t,

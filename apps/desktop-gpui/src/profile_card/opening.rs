@@ -341,10 +341,13 @@ impl Shell {
         self.profile_card.sentence_ends.follow(ends, cx);
         let turns = extras.local_time.as_ref().map(|_| next_minute(now));
         self.profile_card.minute_turns.follow(turns, cx);
+        let friend = self.friend_state_for(&latest);
+        let me = self.client.user_id();
         let content = CardContent {
             extras,
+            friend,
             status: self.client.status_of(latest.id),
-            actions: model::actions(self.client.user_id(), latest.id, can_call, joinable),
+            actions: model::actions(me, latest.id, can_call, joinable, friend),
             now: model::now_line(room.as_ref().map(|(_, name)| name.as_str())),
             call_label: model::call_label(
                 self.client.my_voice_channel().is_some(),
@@ -409,6 +412,7 @@ impl Shell {
             }
             CardAction::Call => self.call_person(user.id, cx),
             CardAction::More => self.open_card_more(user, menu_point(click), window, cx),
+            CardAction::Friend(friend) => self.friend_action(friend, user, window, cx),
             CardAction::ShowInCommon => {}
         }
     }

@@ -1,7 +1,8 @@
-//! The Friends page, in the main area: the friend requests waiting on you (Accept ·
-//! Decline), your friends online and then the rest (each with Message and Remove), and
-//! the requests you sent (Cancel). Sections, not tabs: one calm list, read top to
-//! bottom, with only the sections that have someone in them.
+//! The Friends page, in the main area: your friends online and then the rest (each with
+//! Message and Remove), and the requests you sent (Cancel). Sections, not tabs: one calm
+//! list, read top to bottom, with only the sections that have someone in them. Friend
+//! requests waiting on you are answered on the Requests page (slice 4); while any wait,
+//! a quiet line at the top says how many and opens it.
 //!
 //! A request you sent shows only that it went: whether it reached them is theirs
 //! (docs/plans/2026-12-20-friends.md, "Finding someone by username").
@@ -14,7 +15,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::{FriendRequestId, UserId};
-use yapp_protocol::friends::{FriendsResponse, IncomingFriendRequestDto, OutgoingFriendRequestDto};
+use yapp_protocol::friends::{FriendsResponse, OutgoingFriendRequestDto};
 use yapp_protocol::http::UserDto;
 
 use super::{by_name, is_online};
@@ -40,6 +41,10 @@ pub(crate) enum FriendsEvent {
     Message(UserId),
     /// Open the Add friend dialog.
     AddFriend,
+    /// Open the Requests page, where friend requests waiting on you are answered.
+    OpenRequests,
+    /// A right-click on a friend: their person menu, at this point in the window.
+    PersonMenu(UserDto, gpui::Point<gpui::Pixels>),
     /// Ask this before doing it (removing a friend).
     Confirm(Confirmation),
 }
@@ -49,8 +54,6 @@ impl EventEmitter<FriendsEvent> for FriendsPage {}
 /// What the page asks client-core to do, and to whom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Action {
-    Accept(UserDto),
-    Decline(UserDto),
     Cancel { id: FriendRequestId, to: String },
     Remove(UserDto),
 }
@@ -59,8 +62,6 @@ impl Action {
     /// What didn't happen, before the reason.
     fn failed(&self) -> String {
         match self {
-            Action::Accept(u) => format!("Couldn't accept {}'s request", shown_name(u)),
-            Action::Decline(u) => format!("Couldn't decline {}'s request", shown_name(u)),
             Action::Cancel { to, .. } => format!("Couldn't cancel your request to {to}"),
             Action::Remove(u) => format!("Couldn't remove {} as a friend", shown_name(u)),
         }
@@ -130,7 +131,6 @@ impl FriendsPage {
             .friends
             .iter()
             .map(|f| &f.user)
-            .chain(self.lists.incoming.iter().map(|r| &r.user))
             .chain(self.lists.outgoing.iter().filter_map(|r| r.user.as_ref()))
             .filter_map(|u| u.avatar)
             .collect();
@@ -177,8 +177,6 @@ impl FriendsPage {
         let call = action.clone();
         let job = self.rt.spawn(async move {
             match call {
-                Action::Accept(u) => client.accept_friend_request(u.id).await,
-                Action::Decline(u) => client.decline_friend_request(u.id).await,
                 Action::Cancel { id, .. } => client.cancel_friend_request(id).await,
                 Action::Remove(u) => client.remove_friend(u.id).await,
             }
@@ -383,55 +381,26 @@ impl FriendsPage {
             .into_any_element()
     }
 
-    fn render_incoming(
-        &self,
-        ix: usize,
-        r: &IncomingFriendRequestDto,
-        now: i64,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// While friend requests wait on you: how many, as a quiet button to the Requests
+    /// page, where they're answered.
+    fn render_waiting(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
-        let user = &r.user;
-        let name = shown_name(user).to_owned();
-        let sent = ms(r.sent_at);
-        let waiting = self.acting.is_some();
-        let accept = {
-            let action = Action::Accept(user.clone());
-            button::primary_button(("friend-accept", ix), "Accept", !waiting, &t)
-                .aria_label(SharedString::from(format!(
-                    "Accept {name}'s friend request"
-                )))
-                .debug_selector(move || format!("friend-accept-{ix}"))
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
-                )
+        let words = match self.lists.incoming.len() {
+            0 => return None,
+            1 => "1 friend request waiting".to_owned(),
+            n => format!("{n} friend requests waiting"),
         };
-        let decline = {
-            let action = Action::Decline(user.clone());
-            button::secondary_button(("friend-decline", ix), "Decline", &t)
-                .aria_label(SharedString::from(format!(
-                    "Decline {name}'s friend request"
-                )))
-                .debug_selector(move || format!("friend-decline-{ix}"))
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
+        Some(
+            div()
+                .flex()
+                .child(
+                    button::ghost_button("friends-requests-waiting", words.clone(), &t)
+                        .aria_label(SharedString::from(format!("{words}, open Requests")))
+                        .debug_selector(|| "friends-requests-waiting".to_owned())
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(FriendsEvent::OpenRequests))),
                 )
-        };
-        let label = format!(
-            "{name} (@{}) asked to be friends, {}",
-            user.username,
-            ago_spoken(sent, now, &self.tz)
-        );
-        let detail = format!("@{} · asked {}", user.username, ago(sent, now, &self.tz));
-        self.person_row(
-            format!("incoming-{ix}").into(),
-            label,
-            self.picture(user, false),
-            name,
-            detail,
-            vec![accept, decline],
+                .into_any_element(),
         )
-        .into_any_element()
     }
 
     fn render_friend(&self, ix: usize, user: &UserDto, cx: &mut Context<Self>) -> AnyElement {
@@ -474,7 +443,14 @@ impl FriendsPage {
             vec![message, remove],
         )
         .cursor_pointer()
+        .debug_selector(move || format!("page-friend-{ix}"))
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(FriendsEvent::Message(id))))
+        .on_mouse_down(gpui::MouseButton::Right, {
+            let user = user.clone();
+            cx.listener(move |_, press: &gpui::MouseDownEvent, _, cx| {
+                cx.emit(FriendsEvent::PersonMenu(user.clone(), press.position))
+            })
+        })
         .into_any_element()
     }
 
@@ -536,8 +512,9 @@ impl FriendsPage {
     fn render_lists(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let lists = &self.lists;
-        if super::nobody(lists) {
-            return empty_state(
+        let waiting = self.render_waiting(cx);
+        if lists.friends.is_empty() && lists.outgoing.is_empty() {
+            let empty = empty_state(
                 Icon::AddFriend,
                 "No friends yet",
                 Some(
@@ -549,21 +526,18 @@ impl FriendsPage {
             )
             .id("friends-empty")
             .role(Role::Status)
-            .aria_label("No friends yet")
-            .into_any_element();
+            .aria_label("No friends yet");
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(waiting.map(|w| div().p(Theme::space(3)).child(w)))
+                .child(empty)
+                .into_any_element();
         }
         let now = now_ms();
-        let mut sections = Vec::new();
-        if !lists.incoming.is_empty() {
-            let rows = lists
-                .incoming
-                .iter()
-                .enumerate()
-                .map(|(i, r)| self.render_incoming(i, r, now, cx))
-                .collect();
-            let title = format!("Friend requests · {}", lists.incoming.len());
-            sections.push(self.section("friends-incoming", &title, rows));
-        }
+        let mut sections: Vec<AnyElement> = waiting.into_iter().collect();
         let (online, offline) = split_by_presence(lists, |u| self.status_of(u));
         if !lists.friends.is_empty() {
             let mut rows: Vec<AnyElement> = online
@@ -705,6 +679,8 @@ mod tests {
                 log.borrow_mut().push(match event {
                     FriendsEvent::Message(_) => "message".to_owned(),
                     FriendsEvent::AddFriend => "add".to_owned(),
+                    FriendsEvent::OpenRequests => "requests".to_owned(),
+                    FriendsEvent::PersonMenu(u, _) => format!("menu: {}", u.username),
                     FriendsEvent::Confirm(c) => {
                         questions.borrow_mut().push(c.clone());
                         format!("confirm: {}", c.ask.title)
@@ -777,31 +753,33 @@ mod tests {
         let o = open(cx, everyone());
         let tree = a11y_tree::tree(o.cx);
         // Nobody is online for an offline client: Online says so, everyone's in Offline.
+        // Mira's request is answered on the Requests page: here, only how many wait.
         assert_eq!(
             labels(&tree, "List"),
-            [
-                "Friend requests · 1",
-                "Online · 0",
-                "Offline · 2",
-                "Sent · 2"
-            ]
+            ["Online · 0", "Offline · 2", "Sent · 2"]
         );
         tree.labelled("None of your friends are online right now.");
-        let items = labels(&tree, "ListItem");
-        assert!(
-            items[0].starts_with("Mira (@mira) asked to be friends, "),
-            "{items:?}"
+        assert_eq!(
+            tree.labelled("1 friend request waiting, open Requests")
+                .role,
+            "Button"
         );
+        let items = labels(&tree, "ListItem");
         // By name, with the status in words.
-        assert_eq!(items[1], "Ida (@ida), Offline");
-        assert_eq!(items[2], "Tom (@tom), Offline");
+        assert_eq!(items[0], "Ida (@ida), Offline");
+        assert_eq!(items[1], "Tom (@tom), Offline");
         // A stranger shows only as the name typed; someone you can see, by name.
-        assert!(items[3].starts_with("Request to @zed, sent "), "{items:?}");
-        assert!(items[4].starts_with("Request to Ola, sent "), "{items:?}");
-        // Each answer names the person.
+        assert!(items[2].starts_with("Request to @zed, sent "), "{items:?}");
+        assert!(items[3].starts_with("Request to Ola, sent "), "{items:?}");
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|n| n.label.as_deref() == Some("Accept Mira's friend request")),
+            "not answered here"
+        );
+        // Each button names the person.
         for button in [
-            "Accept Mira's friend request",
-            "Decline Mira's friend request",
             "Message Ida",
             "Remove Ida as a friend",
             "Cancel your request to @zed",
@@ -835,16 +813,11 @@ mod tests {
         let tree = a11y_tree::tree(o.cx);
         assert_eq!(
             labels(&tree, "List"),
-            [
-                "Friend requests · 1",
-                "Online · 1",
-                "Offline · 1",
-                "Sent · 2"
-            ]
+            ["Online · 1", "Offline · 1", "Sent · 2"]
         );
         let items = labels(&tree, "ListItem");
-        assert_eq!(items[1], "Ida (@ida), Do not disturb");
-        assert_eq!(items[2], "Tom (@tom), Offline");
+        assert_eq!(items[0], "Ida (@ida), Do not disturb");
+        assert_eq!(items[1], "Tom (@tom), Offline");
         assert!(
             !tree
                 .nodes
@@ -860,8 +833,8 @@ mod tests {
         let o = open(cx, everyone());
         let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
         o.cx.update(|window, cx| window.focus(&focus, cx));
-        // To Remove Ida, as a keyboard user would (Add, Accept, Decline, Message, Remove).
-        for _ in 0..5 {
+        // To Remove Ida, as a keyboard user would (Add, the requests line, Message, Remove).
+        for _ in 0..4 {
             o.cx.simulate_keystrokes("tab");
         }
         let tree = a11y_tree::tree(o.cx);
@@ -893,12 +866,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn requests_alone_show_without_friends_sections(cx: &mut TestAppContext) {
+    fn requests_alone_point_to_the_requests_page_over_the_empty_state(cx: &mut TestAppContext) {
         let mut only = lists(&[]);
         only.incoming.push(incoming(&person("Mira")));
-        let o = open(cx, only);
+        only.incoming.push(incoming(&person("Ola")));
+        let mut o = open(cx, only);
         let tree = a11y_tree::tree(o.cx);
-        assert_eq!(labels(&tree, "List"), ["Friend requests · 1"]);
+        assert!(labels(&tree, "List").is_empty());
+        tree.labelled("No friends yet");
+        tree.labelled("2 friend requests waiting, open Requests");
+        click(&mut o, "friends-requests-waiting");
+        assert_eq!(*o.heard.borrow(), ["requests"]);
     }
 
     #[test]
@@ -913,35 +891,6 @@ mod tests {
         let names = |v: &[UserDto]| v.iter().map(|u| u.username.clone()).collect::<Vec<_>>();
         assert_eq!(names(&online), ["ida", "tom"]);
         assert_eq!(names(&offline), ["ola"]);
-    }
-
-    #[gpui::test]
-    fn accept_asks_client_core_to_accept(cx: &mut TestAppContext) {
-        let mut o = open(cx, everyone());
-        click(&mut o, "friend-accept-0");
-        assert!(matches!(
-            o.cx.update(|_, cx| o.view.read(cx).acting.clone()),
-            Some(Action::Accept(u)) if u.username == "mira"
-        ));
-        settle(&mut o);
-        let e = error(&mut o).expect("offline, it can't");
-        assert_eq!(
-            e,
-            format!(
-                "Couldn't accept Mira's request: {}",
-                crate::friends::OFFLINE
-            )
-        );
-    }
-
-    #[gpui::test]
-    fn decline_asks_client_core_to_decline(cx: &mut TestAppContext) {
-        let mut o = open(cx, everyone());
-        click(&mut o, "friend-decline-0");
-        settle(&mut o);
-        let e = error(&mut o).expect("without the feature, client-core says no");
-        assert!(e.starts_with("Couldn't decline Mira's request: "), "{e}");
-        assert!(o.heard.borrow().is_empty(), "nothing asked first");
     }
 
     #[gpui::test]
@@ -997,11 +946,8 @@ mod tests {
         o.cx.update(|_, cx| o.view.update(cx, |p, cx| p.set_lists(now, cx)));
         o.cx.run_until_parked();
         let tree = a11y_tree::tree(o.cx);
-        assert_eq!(
-            labels(&tree, "List"),
-            ["Friend requests · 1", "Online · 0", "Offline · 1"]
-        );
-        tree.labelled("Accept Ola's friend request");
+        assert_eq!(labels(&tree, "List"), ["Online · 0", "Offline · 1"]);
+        tree.labelled("1 friend request waiting, open Requests");
         tree.labelled("Message Mira");
     }
 
@@ -1012,7 +958,7 @@ mod tests {
         let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
         o.cx.update(|window, cx| window.focus(&focus, cx));
         let mut seen = Vec::new();
-        for _ in 0..10 {
+        for _ in 0..9 {
             o.cx.simulate_keystrokes("tab");
             let tree = a11y_tree::tree(o.cx);
             let focused = tree.focus.clone().expect("something has the keys");
@@ -1027,8 +973,7 @@ mod tests {
             seen,
             [
                 "Add friend",
-                "Accept Mira's friend request",
-                "Decline Mira's friend request",
+                "1 friend request waiting, open Requests",
                 "Message Ida",
                 "Remove Ida as a friend",
                 "Message Tom",
@@ -1039,5 +984,18 @@ mod tests {
             ],
             "and round again"
         );
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_friend_asks_for_their_menu(cx: &mut TestAppContext) {
+        let o = open(cx, everyone());
+        let row = o.cx.debug_bounds("page-friend-0").expect("Ida's row");
+        o.cx.simulate_mouse_down(
+            row.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::none(),
+        );
+        o.cx.run_until_parked();
+        assert_eq!(*o.heard.borrow(), ["menu: ida"]);
     }
 }

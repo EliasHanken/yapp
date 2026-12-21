@@ -59,6 +59,13 @@ impl ClientHandle {
         if self.shared.blocks.set(user, true) {
             let _ = self.shared.events.send(ClientEvent::BlocksChanged);
         }
+        // A block ends a friendship and takes requests both ways off the lists: read
+        // them again now, as every friends change does, rather than wait to be told.
+        if self.server_has_friends()
+            && let Err(e) = self.shared.refresh_friends().await
+        {
+            tracing::debug!(error = %e, "fetching friends after a block failed");
+        }
         Ok(())
     }
 

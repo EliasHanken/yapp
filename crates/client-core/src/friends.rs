@@ -20,6 +20,7 @@ use yapp_protocol::friends::{
     FriendRequestOutcome, FriendSettingsDto, FriendsResponse, SendFriendRequest,
     SendFriendRequestResponse, UpdateFriendSettingsRequest,
 };
+use yapp_protocol::reports::{ReportReason, ReportRequest, ReportedFriendRequest};
 
 use crate::cache::Cache;
 use crate::client::{ClientEvent, ClientHandle};
@@ -331,6 +332,29 @@ impl ClientHandle {
         Ok(())
     }
 
+    /// Report `from`'s friend request waiting on you to the server's admins (there may
+    /// be no workspace in common for moderators to look at). Reporting declines it too:
+    /// like a decline, they're never told.
+    pub async fn report_friend_request(
+        &self,
+        from: UserId,
+        reason: ReportReason,
+        note: &str,
+    ) -> Result<()> {
+        self.need_friends()?;
+        let req = ReportRequest {
+            message: None,
+            user: None,
+            friend_request: Some(ReportedFriendRequest { user_id: from }),
+            reason,
+            note: note.trim().to_owned(),
+            // Always the server's admins: the server decides, whatever this says.
+            to_instance: false,
+        };
+        self.shared.api.report(&req).await?;
+        self.shared.refresh_friends().await
+    }
+
     /// Who can send you friend requests, from the server.
     pub async fn friend_requests_from(&self) -> Result<FriendRequestsFrom> {
         self.need_friends()?;
@@ -463,6 +487,11 @@ mod tests {
         ));
         assert!(matches!(
             c.friend_requests_from().await,
+            Err(ClientError::ServerOutdated)
+        ));
+        assert!(matches!(
+            c.report_friend_request(UserId::new(), ReportReason::Spam, "")
+                .await,
             Err(ClientError::ServerOutdated)
         ));
 

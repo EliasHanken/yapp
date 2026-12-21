@@ -1,8 +1,10 @@
 //! The menu for a person (#144): what you can do with someone from a right-click on their
-//! row, or from its ⋯ button. Everyone gets Message, Copy username, Block (or Unblock)
-//! and, where the server takes reports, Report; the owner, admins and moderators also
-//! get the role, remove and ban actions their role allows. The menu only offers what the
-//! server would allow: the server still checks.
+//! row, or from its ⋯ button. Everyone gets Message, Copy username, the friend actions
+//! that fit where you stand with them (on a server with friends: Add friend, Cancel
+//! friend request, Accept or Decline, or Remove friend), Block (or Unblock) and, where
+//! the server takes reports, Report; the owner, admins and moderators also get the role,
+//! remove and ban actions their role allows. The menu only offers what the server would
+//! allow: the server still checks.
 //!
 //! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
 //! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
@@ -12,9 +14,11 @@ mod opening;
 
 pub(crate) use opening::PersonMenuTarget;
 
+use yapp_client_core::friends::FriendState;
 use yapp_domain::{Role, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
 
+use crate::friends::FriendAction;
 use crate::icons::Icon;
 use crate::members::actions_for;
 use crate::ui::menu::{Menu, MenuItem};
@@ -30,6 +34,8 @@ pub enum PersonAction {
     Mention,
     /// Put their username on the clipboard.
     CopyUsername,
+    /// Add them as a friend, or answer, take back or end a request or friendship.
+    Friend(FriendAction),
     Block,
     Unblock,
     /// Tell the workspace's moderators about them.
@@ -44,28 +50,38 @@ pub enum PersonAction {
     Ban,
 }
 
+/// The friend actions for someone you stand with as `friend` (`None` where friends
+/// aren't offered for them), in menu order.
+fn friend_actions(friend: Option<FriendState>) -> impl Iterator<Item = PersonAction> {
+    friend
+        .map(FriendAction::offered)
+        .unwrap_or_default()
+        .into_iter()
+        .map(PersonAction::Friend)
+}
+
 /// What `viewer` (with `viewer_role` in the workspace) may do with `member`, in menu
 /// order; `blocked` says whether the viewer has them blocked now, `moderation` whether
-/// the server has moderators and reports. Your own row offers only Copy username.
+/// the server has moderators and reports, `friend` where you stand with them (`None`
+/// where friends aren't offered). Your own row offers only Copy username.
 pub fn person_actions(
     viewer: UserId,
     viewer_role: Role,
     member: &MemberDto,
     blocked: bool,
     moderation: bool,
+    friend: Option<FriendState>,
 ) -> Vec<PersonAction> {
     if member.user.id == viewer {
         return vec![PersonAction::CopyUsername];
     }
-    let mut actions = vec![
-        PersonAction::Message,
-        PersonAction::CopyUsername,
-        if blocked {
-            PersonAction::Unblock
-        } else {
-            PersonAction::Block
-        },
-    ];
+    let mut actions = vec![PersonAction::Message, PersonAction::CopyUsername];
+    actions.extend(friend_actions(friend));
+    actions.push(if blocked {
+        PersonAction::Unblock
+    } else {
+        PersonAction::Block
+    });
     if moderation && !member.user.bot {
         actions.push(PersonAction::Report);
     }
@@ -82,14 +98,16 @@ pub fn person_actions(
 
 /// What `viewer` may do with `user` from their name or picture outside the members
 /// panel, in menu order: View profile, Message, Mention (where there's a composer to
-/// put it in, `can_mention`), Copy username, then Block or Unblock (`blocked` says
-/// which). Your own name offers View profile and Copy username. The moderation actions
-/// stay in the members panel, which knows each person's role.
+/// put it in, `can_mention`), Copy username, the friend actions for where you stand
+/// (`friend`, `None` where friends aren't offered), then Block or Unblock (`blocked`
+/// says which). Your own name offers View profile and Copy username. The moderation
+/// actions stay in the members panel, which knows each person's role.
 pub fn everyday_actions(
     viewer: UserId,
     user: &UserDto,
     blocked: bool,
     can_mention: bool,
+    friend: Option<FriendState>,
 ) -> Vec<PersonAction> {
     if user.id == viewer {
         return vec![PersonAction::ViewProfile, PersonAction::CopyUsername];
@@ -99,6 +117,7 @@ pub fn everyday_actions(
         actions.push(PersonAction::Mention);
     }
     actions.push(PersonAction::CopyUsername);
+    actions.extend(friend_actions(friend));
     actions.push(match blocked {
         true => PersonAction::Unblock,
         false => PersonAction::Block,
@@ -107,16 +126,22 @@ pub fn everyday_actions(
 }
 
 /// What a profile card's More button offers for `user`: the everyday actions the card has
-/// no button of its own for (it already shows their profile and Message).
+/// no button of its own for (it already shows their profile, Message and the one friend
+/// action it shows for where you stand, [`FriendAction::on_card`]).
 pub fn card_more_actions(
     viewer: UserId,
     user: &UserDto,
     blocked: bool,
     can_mention: bool,
+    friend: Option<FriendState>,
 ) -> Vec<PersonAction> {
-    everyday_actions(viewer, user, blocked, can_mention)
+    let on_card = friend
+        .and_then(FriendAction::on_card)
+        .map(PersonAction::Friend);
+    everyday_actions(viewer, user, blocked, can_mention, friend)
         .into_iter()
         .filter(|a| !matches!(a, PersonAction::ViewProfile | PersonAction::Message))
+        .filter(|a| Some(*a) != on_card)
         .collect()
 }
 
@@ -160,6 +185,7 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Mention => (Icon::AtSign, "Mention"),
         PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
+        PersonAction::Friend(friend) => (friend.icon(), friend.label()),
         PersonAction::Block => (Icon::Block, "Block"),
         PersonAction::Unblock => (Icon::Unblock, "Unblock"),
         PersonAction::Report => (Icon::Report, "Report…"),
@@ -174,6 +200,7 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
     match action {
         PersonAction::CopyUsername => item.detail(format!("@{}", user.username)),
         PersonAction::Block | PersonAction::Remove | PersonAction::Ban => item.danger(),
+        PersonAction::Friend(friend) if friend.is_danger() => item.danger(),
         _ => item,
     }
 }
@@ -211,6 +238,7 @@ mod tests {
             &member(Role::Member),
             false,
             true,
+            None,
         );
         assert_eq!(
             actions,
@@ -227,6 +255,7 @@ mod tests {
             &member(Role::Member),
             false,
             false,
+            None,
         );
         assert!(
             !older.contains(&PersonAction::Report),
@@ -242,6 +271,7 @@ mod tests {
             &member(Role::Member),
             true,
             true,
+            None,
         );
         assert!(actions.contains(&PersonAction::Unblock));
         assert!(!actions.contains(&PersonAction::Block));
@@ -255,6 +285,7 @@ mod tests {
             &member(Role::Member),
             false,
             true,
+            None,
         );
         assert_eq!(
             &actions[4..],
@@ -272,6 +303,7 @@ mod tests {
             &member(Role::Admin),
             false,
             true,
+            None,
         );
         assert!(admin.contains(&PersonAction::SetRole(Role::Member)));
     }
@@ -280,7 +312,7 @@ mod tests {
     fn a_moderator_can_time_out_members_but_not_admins_and_only_on_a_server_that_has_it() {
         let me = UserId::new();
         let times_out = |role, on, moderation| {
-            person_actions(me, role, &member(on), false, moderation)
+            person_actions(me, role, &member(on), false, moderation, None)
                 .contains(&PersonAction::TimeOut)
         };
         assert!(times_out(Role::Moderator, Role::Member, true));
@@ -293,7 +325,7 @@ mod tests {
     #[test]
     fn an_admin_can_remove_and_ban_members_but_not_other_admins_or_the_owner() {
         let me = UserId::new();
-        let on_member = person_actions(me, Role::Admin, &member(Role::Member), false, true);
+        let on_member = person_actions(me, Role::Admin, &member(Role::Member), false, true, None);
         assert_eq!(
             &on_member[4..],
             [
@@ -304,7 +336,7 @@ mod tests {
         );
         for role in [Role::Admin, Role::Owner] {
             assert_eq!(
-                person_actions(me, Role::Admin, &member(role), false, true).len(),
+                person_actions(me, Role::Admin, &member(role), false, true, None).len(),
                 4
             );
         }
@@ -314,7 +346,7 @@ mod tests {
     fn a_name_in_a_message_offers_the_everyday_actions_and_no_moderation() {
         let markus = member(Role::Member).user;
         assert_eq!(
-            everyday_actions(UserId::new(), &markus, false, true),
+            everyday_actions(UserId::new(), &markus, false, true, None),
             [
                 PersonAction::ViewProfile,
                 PersonAction::Message,
@@ -328,7 +360,7 @@ mod tests {
     #[test]
     fn mention_is_left_out_where_there_is_no_composer_and_unblock_replaces_block() {
         let markus = member(Role::Member).user;
-        let actions = everyday_actions(UserId::new(), &markus, true, false);
+        let actions = everyday_actions(UserId::new(), &markus, true, false, None);
         assert!(!actions.contains(&PersonAction::Mention));
         assert!(actions.contains(&PersonAction::Unblock));
         assert!(!actions.contains(&PersonAction::Block));
@@ -338,7 +370,7 @@ mod tests {
     fn a_cards_more_button_offers_what_the_card_has_no_button_for() {
         let markus = member(Role::Member).user;
         assert_eq!(
-            card_more_actions(UserId::new(), &markus, false, true),
+            card_more_actions(UserId::new(), &markus, false, true, None),
             [
                 PersonAction::Mention,
                 PersonAction::CopyUsername,
@@ -351,7 +383,7 @@ mod tests {
     fn your_own_name_offers_your_profile_and_copy_username() {
         let me = member(Role::Member).user;
         assert_eq!(
-            everyday_actions(me.id, &me, false, true),
+            everyday_actions(me.id, &me, false, true, None),
             [PersonAction::ViewProfile, PersonAction::CopyUsername]
         );
     }
@@ -370,8 +402,102 @@ mod tests {
         let me = myself.user.id;
         myself.role = Role::Owner;
         assert_eq!(
-            person_actions(me, Role::Owner, &myself, false, true),
+            person_actions(me, Role::Owner, &myself, false, true, None),
             [PersonAction::CopyUsername]
+        );
+    }
+
+    /// The friend items a menu shows for `state`, by label.
+    fn friend_labels(actions: &[PersonAction]) -> Vec<&'static str> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                PersonAction::Friend(f) => Some(f.label()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_friend_state_gives_its_own_menu_items() {
+        let markus = member(Role::Member).user;
+        let me = UserId::new();
+        let asked = FriendState::Asked(yapp_domain::FriendRequestId::new());
+        for (state, want) in [
+            (FriendState::None, vec!["Add friend"]),
+            (asked, vec!["Cancel friend request"]),
+            (
+                FriendState::AsksYou,
+                vec!["Accept friend request", "Decline friend request"],
+            ),
+            (FriendState::Friends, vec!["Remove friend"]),
+        ] {
+            let everyday = everyday_actions(me, &markus, false, true, Some(state));
+            assert_eq!(friend_labels(&everyday), want, "{state:?}");
+            let panel = person_actions(
+                me,
+                Role::Member,
+                &member(Role::Member),
+                false,
+                true,
+                Some(state),
+            );
+            assert_eq!(
+                friend_labels(&panel),
+                want,
+                "{state:?} in the members panel"
+            );
+        }
+        // Before Block, after Copy username.
+        assert_eq!(
+            everyday_actions(me, &markus, false, false, Some(FriendState::None)),
+            [
+                PersonAction::ViewProfile,
+                PersonAction::Message,
+                PersonAction::CopyUsername,
+                PersonAction::Friend(FriendAction::Add),
+                PersonAction::Block,
+            ]
+        );
+    }
+
+    #[test]
+    fn without_friends_offered_the_menu_has_none_of_them() {
+        let markus = member(Role::Member).user;
+        let me = UserId::new();
+        assert!(friend_labels(&everyday_actions(me, &markus, false, true, None)).is_empty());
+        let panel = person_actions(me, Role::Member, &member(Role::Member), false, true, None);
+        assert!(friend_labels(&panel).is_empty());
+        // Your own name never offers them.
+        assert!(
+            friend_labels(&everyday_actions(
+                markus.id,
+                &markus,
+                false,
+                true,
+                Some(FriendState::None)
+            ))
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_card_s_more_leaves_out_the_friend_action_the_card_shows() {
+        let markus = member(Role::Member).user;
+        let me = UserId::new();
+        let more = |state| card_more_actions(me, &markus, false, true, Some(state));
+        assert!(
+            friend_labels(&more(FriendState::None)).is_empty(),
+            "Add is on the card"
+        );
+        assert_eq!(
+            friend_labels(&more(FriendState::AsksYou)),
+            ["Decline friend request"],
+            "Accept is on the card"
+        );
+        assert_eq!(
+            friend_labels(&more(FriendState::Friends)),
+            ["Remove friend"]
         );
     }
 
@@ -380,13 +506,21 @@ mod tests {
     struct Person {
         keys: MenuState,
         heard: Heard,
+        friend: Option<FriendState>,
     }
 
     impl Render for Person {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let t = Theme::load(false);
             let markus = member(Role::Member);
-            let actions = person_actions(UserId::new(), Role::Owner, &markus, false, true);
+            let actions = person_actions(
+                UserId::new(),
+                Role::Owner,
+                &markus,
+                false,
+                true,
+                self.friend,
+            );
             let heard = self.heard.clone();
             person_menu(&markus.user, &actions).build(
                 &self.keys,
@@ -398,13 +532,17 @@ mod tests {
         }
     }
 
-    fn open(cx: &mut TestAppContext) -> (&mut VisualTestContext, Heard) {
+    fn open(
+        cx: &mut TestAppContext,
+        friend: Option<FriendState>,
+    ) -> (&mut VisualTestContext, Heard) {
         cx.update(menu::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Person {
             keys: MenuState::new(cx),
             heard: log,
+            friend,
         });
         cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
         cx.run_until_parked();
@@ -413,7 +551,7 @@ mod tests {
 
     #[gpui::test]
     fn the_menu_is_named_for_the_person_and_lists_each_action(cx: &mut TestAppContext) {
-        let (cx, _) = open(cx);
+        let (cx, _) = open(cx, None);
         let tree = a11y_tree::tree(cx);
         assert_eq!(tree.one("Menu").label.as_deref(), Some("Markus"));
         let items: Vec<_> = tree
@@ -439,7 +577,7 @@ mod tests {
 
     #[gpui::test]
     fn the_arrows_and_enter_pick_an_action_and_escape_closes(cx: &mut TestAppContext) {
-        let (cx, heard) = open(cx);
+        let (cx, heard) = open(cx, None);
         cx.simulate_keystrokes("down enter end enter escape");
         assert_eq!(
             *heard.borrow(),
@@ -448,6 +586,42 @@ mod tests {
                 MenuEvent::Chose(PersonAction::Ban),
                 MenuEvent::Dismissed,
             ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_friend_s_menu_offers_remove_friend_and_choosing_it_says_so(cx: &mut TestAppContext) {
+        let (cx, heard) = open(cx, Some(FriendState::Friends));
+        let tree = a11y_tree::tree(cx);
+        let items: Vec<_> = tree
+            .with_role("MenuItem")
+            .iter()
+            .filter_map(|i| i.label.clone())
+            .collect();
+        assert_eq!(
+            &items[..4],
+            ["Message", "Copy username", "Remove friend", "Block"]
+        );
+        // Message, Copy username, Remove friend.
+        cx.simulate_keystrokes("down down down enter");
+        assert_eq!(
+            *heard.borrow(),
+            [MenuEvent::Chose(PersonAction::Friend(FriendAction::Remove))]
+        );
+    }
+
+    #[gpui::test]
+    fn someone_who_asks_you_gets_accept_and_decline(cx: &mut TestAppContext) {
+        let (cx, _) = open(cx, Some(FriendState::AsksYou));
+        let tree = a11y_tree::tree(cx);
+        tree.labelled("Accept friend request");
+        tree.labelled("Decline friend request");
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|n| n.label.as_deref() == Some("Add friend")),
+            "one state at a time"
         );
     }
 }
