@@ -373,11 +373,12 @@ pub struct ProfileDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banner: Option<ProfileImageId>,
     /// Their status sentence (`profile_extras.v1`, as are the fields below): missing
-    /// when they have none, it has passed its `clear_at`, or they show as invisible.
+    /// when they have none, it has passed its `clear_at`, they show as invisible, or
+    /// either of you blocked the other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_text: Option<StatusTextDto>,
-    /// How far their clock is from UTC, in minutes, when they share their local time;
-    /// an app shows the time for them from it.
+    /// How far their clock is from UTC, in minutes, when they share their local time
+    /// (not with someone either of them blocked); an app shows the time for them from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub utc_offset_minutes: Option<i16>,
     /// The day (midnight UTC) their account was made.

@@ -671,7 +671,7 @@ pub async fn block_user(
     Path(user): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
-    blocks::set(&state.pool, session.user.id, target, true).await?;
+    blocks::set(&state, session.user.id, target, true).await?;
     // Their requests to you go with the block (DM safety), for good.
     if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
         crate::dm_requests::requests_changed(&state, &[session.user.id]);
@@ -686,7 +686,7 @@ pub async fn unblock_user(
     Path(user): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
-    blocks::set(&state.pool, session.user.id, target, false).await?;
+    blocks::set(&state, session.user.id, target, false).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

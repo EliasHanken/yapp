@@ -206,7 +206,7 @@ pub async fn round(state: &AppState) -> Result<(), AppError> {
 /// What was removed with an account, for after its transaction commits.
 struct Purged {
     /// Who saw the account, told of its new name.
-    watchers: Vec<UserId>,
+    sharers: Vec<UserId>,
     /// Stored bytes of its pictures, stickers and unsent uploads.
     objects: Vec<Uuid>,
     /// Its export waiting to be downloaded, if any.
@@ -269,8 +269,8 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
     let frame = ServerFrame::UserUpdated {
         user: user_dto(user.as_uuid(), username, display_name, None, false),
     };
-    for watcher in &purged.watchers {
-        state.hub.send_to_user(*watcher, &frame);
+    for sharer in &purged.sharers {
+        state.hub.send_to_user(*sharer, &frame);
     }
     // It left every workspace: anything still held for it (a voice seat) goes. Others
     // only see a new name, so their connections stay.
@@ -280,7 +280,7 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
 
 /// Everything personal of `user` goes, in `tx`; the row stays, renamed and emptied.
 async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> {
-    let watchers = crate::presence::watchers(&mut *tx, user).await?;
+    let sharers = crate::presence::sharers(&mut *tx, user).await?;
     let id = user.as_uuid();
     let username: String =
         sqlx::query_scalar("SELECT lower(username) FROM users WHERE id = $1 FOR UPDATE")
@@ -359,7 +359,7 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
     }
     let exports = super::export::remove_for(&mut *tx, user).await?;
     Ok(Purged {
-        watchers,
+        sharers,
         objects,
         exports,
     })
