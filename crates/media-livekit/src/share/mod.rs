@@ -23,7 +23,8 @@ use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareStarted, Sha
 use crate::capture::{
     Capture, CaptureError, FrameOut, FrameSize, OpenSource, Preview, ScreenSource,
 };
-use encoding::{CODEC, ScreenEncoding, screen_encoding};
+pub(crate) use encoding::CODEC;
+use encoding::{ScreenEncoding, screen_encoding};
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
 

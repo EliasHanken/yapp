@@ -563,6 +563,15 @@ impl Hub {
         self.read().seats.by_user.get(&user).map(|s| s.channel)
     }
 
+    /// Whether `user` sits in `channel` with their camera on, as their app said.
+    pub fn camera_on(&self, user: UserId, channel: ChannelId) -> bool {
+        self.read()
+            .seats
+            .by_user
+            .get(&user)
+            .is_some_and(|s| s.channel == channel && s.camera)
+    }
+
     /// Everyone in voice in any of `channels` (for a connection's snapshot).
     pub fn voice_states(&self, channels: &[ChannelId]) -> Vec<VoiceStateDto> {
         let inner = self.read();

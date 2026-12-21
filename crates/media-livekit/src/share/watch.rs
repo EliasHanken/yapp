@@ -86,6 +86,9 @@ fn key(identity: &str, source: TrackSource) -> Option<Key> {
 
 struct Watch {
     frames: ShareFrames,
+    /// The size it's drawn at, for the media server to pick a layer by; `None`: as
+    /// sent (a share, which has one layer).
+    size: Option<TrackDimension>,
     /// Hands the share's frames on while it is received.
     reader: Option<Reader>,
 }
@@ -106,22 +109,26 @@ impl Drop for Reader {
 impl Watchers {
     /// Receive `identity`'s video from `source`, now if they send it and whenever they
     /// do next: resumed if it was watched before, subscribed to if not.
+    /// `size`: the size it's drawn at, for a simulcast track (a camera); `None` for one
+    /// sent in one layer.
     pub(crate) fn watch(
         &self,
         room: &Room,
         identity: &str,
         source: TrackSource,
+        size: Option<TrackDimension>,
         frames: ShareFrames,
     ) {
         let mut watched = self.lock();
         let mut watch = Watch {
             frames,
+            size,
             reader: None,
         };
         for share in tracks_of(room, identity, source) {
             match share.track() {
                 Some(RemoteTrack::Video(video)) => {
-                    watch.reader = Some(read(&video, &share, watch.frames.clone()));
+                    watch.reader = Some(read(&video, &share, size, watch.frames.clone()));
                 }
                 _ => share.set_subscribed(true),
             }
@@ -141,6 +148,28 @@ impl Watchers {
         drop(watch);
         for share in tracks_of(room, identity, source) {
             share.set_enabled(false);
+        }
+    }
+
+    /// `identity`'s video from `source`, watched, is drawn at `size` now: the media
+    /// server switches to the layer that fits.
+    pub(crate) fn resize(
+        &self,
+        room: &Room,
+        identity: &str,
+        source: TrackSource,
+        size: TrackDimension,
+    ) {
+        let Some(key) = key(identity, source) else {
+            return;
+        };
+        let mut watched = self.lock();
+        let Some(watch) = watched.get_mut(&key) else {
+            return;
+        };
+        watch.size = Some(size);
+        for track in tracks_of(room, identity, source) {
+            track.update_video_dimensions(size);
         }
     }
 
@@ -173,7 +202,10 @@ impl Watchers {
         let mut watched = self.lock();
         match watched.get_mut(&key) {
             // A track that replaces one being read drops (stops) the old reader.
-            Some(watch) => watch.reader = Some(read(video, publication, watch.frames.clone())),
+            Some(watch) => {
+                let frames = watch.frames.clone();
+                watch.reader = Some(read(video, publication, watch.size, frames));
+            }
             // Unwatched while it was on its way.
             None => publication.set_enabled(false),
         }
@@ -231,6 +263,7 @@ fn tracks_of(room: &Room, identity: &str, source: TrackSource) -> Vec<RemoteTrac
 fn read(
     track: &RemoteVideoTrack,
     publication: &RemoteTrackPublication,
+    size: Option<TrackDimension>,
     frames: ShareFrames,
 ) -> Reader {
     let mut stream = NativeVideoStream::new(track.rtc_track());
@@ -244,7 +277,7 @@ fn read(
         // it is paused on the media server.
         let mut repairs = Repairs::default();
         publication.set_fec_protection(FecProtection::DISABLED);
-        receive(&publication);
+        receive(&publication, size);
         let mut check = tokio::time::interval(stall::CHECK_EVERY);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -304,10 +337,11 @@ async fn ask_keyframe(share: &RemoteTrackPublication, watched: &AtomicBool) {
 /// `set_enabled` tells it only when the track it has now changes: a track that replaced
 /// a paused one (resubscribed, or reconnected) is enabled already, while the server may
 /// still hold the pause. Restating the size sends the whole setting, enabled included;
-/// the server keeps the repairs as they were.
-fn receive(share: &RemoteTrackPublication) {
+/// the server keeps the repairs as they were. A camera's size is the one it's drawn at,
+/// so the media server sends the layer that fits.
+fn receive(share: &RemoteTrackPublication, size: Option<TrackDimension>) {
     share.set_enabled(true);
-    share.update_video_dimensions(share.dimension());
+    share.update_video_dimensions(size.unwrap_or_else(|| share.dimension()));
 }
 
 /// A share's subscription paused: it resumes when this is dropped, also if the reader is
@@ -328,7 +362,8 @@ impl<'a> Paused<'a> {
 impl Drop for Paused<'_> {
     fn drop(&mut self) {
         if self.watched.load(Ordering::SeqCst) {
-            receive(self.share);
+            // The size last asked for: `update_video_dimensions` keeps it as the track's.
+            receive(self.share, None);
         }
     }
 }
@@ -471,6 +506,7 @@ mod tests {
         let watchers = Watchers::default();
         let watch = || Watch {
             frames: ShareFrames::new(|_| {}),
+            size: None,
             reader: None,
         };
         let bob = "bob";

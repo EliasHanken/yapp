@@ -1519,8 +1519,8 @@ fn camera_types() {
     );
     assert_eq!(yapp_protocol::version::CAMERA, "camera.v1");
     assert!(
-        yapp_protocol::version::SERVER_ONLY_FEATURES.contains(&yapp_protocol::version::CAMERA),
-        "an app names camera.v1 only once it can turn a camera on"
+        yapp_protocol::version::app_features().contains(&yapp_protocol::version::CAMERA),
+        "the app turns a camera on (camera slice 3), so it names camera.v1"
     );
 }
 
@@ -3416,18 +3416,15 @@ fn direct_call_types() {
 }
 
 #[test]
-fn the_app_doesnt_name_direct_calls_or_camera_before_it_speaks_them() {
-    use yapp_protocol::version::{
-        CALLS_DIRECT, CAMERA, FEATURES, SERVER_ONLY_FEATURES, app_features,
-    };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, CAMERA]);
+fn the_app_doesnt_name_direct_calls_before_it_speaks_them() {
+    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
     assert!(!named.contains(&CALLS_DIRECT));
-    assert!(!named.contains(&CAMERA));
     let rest: Vec<&str> = FEATURES
         .iter()
         .copied()
-        .filter(|f| *f != CALLS_DIRECT && *f != CAMERA)
+        .filter(|f| *f != CALLS_DIRECT)
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
 }

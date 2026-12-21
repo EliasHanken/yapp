@@ -62,7 +62,9 @@ impl MediaBackend for FakeMediaServer {
         }
     }
 
-    fn occupants(&self) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<Occupant>>> {
+    fn occupants(
+        &self,
+    ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 

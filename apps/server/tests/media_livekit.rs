@@ -19,16 +19,17 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{MediaBackend, Occupant, Pass};
+use yapp_server::media::{MediaBackend, Occupant, Pass, Present};
 
 const KEY: &str = "test-key";
 const SECRET: &str = "test-secret-that-is-long-enough-for-hs256";
 
-/// The fake LiveKit's rooms (room → identities connected), and each removal it was
-/// asked for: (room, identity, bearer token).
+/// The fake LiveKit's rooms (room → identities connected), who of them publishes a
+/// camera, and each removal it was asked for: (room, identity, bearer token).
 #[derive(Clone, Default)]
 struct Fake {
     rooms: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    cameras: Arc<Mutex<Vec<String>>>,
     removals: Arc<Mutex<Vec<(String, String, String)>>>,
 }
 
@@ -54,11 +55,19 @@ async fn fake_livekit() -> (String, Fake) {
                 async move {
                     let room = body["room"].as_str().unwrap_or_default();
                     let rooms = fake.rooms.lock().unwrap();
+                    let cameras = fake.cameras.lock().unwrap();
                     let people: Vec<Value> = rooms
                         .get(room)
                         .into_iter()
                         .flatten()
-                        .map(|i| json!({ "identity": i }))
+                        .map(|i| {
+                            // Protobuf's JSON leaves a field at its default out: source 0.
+                            let mut tracks = vec![json!({ "source": "MICROPHONE" }), json!({})];
+                            if cameras.contains(i) {
+                                tracks.push(json!({ "source": "CAMERA" }));
+                            }
+                            json!({ "identity": i, "tracks": tracks })
+                        })
                         .collect();
                     Json(json!({ "participants": people }))
                 }
@@ -220,19 +229,30 @@ async fn a_pass_grants_its_own_room_and_nothing_wider() {
 }
 
 #[tokio::test]
-async fn occupants_are_everyone_in_every_room() {
+async fn occupants_are_everyone_in_every_room_with_their_cameras() {
     let (api, fake) = fake_livekit().await;
     fake.rooms.lock().unwrap().extend([
         ("r1".to_owned(), vec!["a".to_owned(), "b".to_owned()]),
         ("r2".to_owned(), vec!["c".to_owned()]),
     ]);
+    fake.cameras.lock().unwrap().push("b".to_owned());
     let mut seen = livekit(&api).occupants().await.unwrap();
-    seen.sort_by(|x, y| (&x.room, &x.identity).cmp(&(&y.room, &y.identity)));
-    let who = |room: &str, identity: &str| Occupant {
-        room: room.into(),
-        identity: identity.into(),
+    seen.sort_by(|x, y| (&x.who.room, &x.who.identity).cmp(&(&y.who.room, &y.who.identity)));
+    let who = |room: &str, identity: &str, camera| Present {
+        who: Occupant {
+            room: room.into(),
+            identity: identity.into(),
+        },
+        camera,
     };
-    assert_eq!(seen, vec![who("r1", "a"), who("r1", "b"), who("r2", "c")]);
+    assert_eq!(
+        seen,
+        vec![
+            who("r1", "a", false),
+            who("r1", "b", true),
+            who("r2", "c", false)
+        ]
+    );
 }
 
 #[tokio::test]

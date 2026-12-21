@@ -894,6 +894,12 @@ impl Shell {
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
             }
+            // Cameras aren't drawn yet (camera slice 6): nothing to redraw.
+            Some(
+                ClientEvent::CameraChanged
+                | ClientEvent::CamerasChanged
+                | ClientEvent::CameraFrame { .. },
+            ) => return,
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)
             }

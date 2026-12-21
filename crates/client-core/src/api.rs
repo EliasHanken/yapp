@@ -791,6 +791,15 @@ impl Api {
         self.send(reqwest::Method::DELETE, "/v1/voice/share").await
     }
 
+    /// Your camera is on, in the call this device holds (`camera.v1`).
+    pub(crate) async fn start_camera(&self) -> Result<(), ApiError> {
+        self.send(reqwest::Method::PUT, "/v1/voice/camera").await
+    }
+
+    pub(crate) async fn stop_camera(&self) -> Result<(), ApiError> {
+        self.send(reqwest::Method::DELETE, "/v1/voice/camera").await
+    }
+
     /// Stop the conversation's call ringing you, on all your devices.
     pub(crate) async fn decline_call(&self, channel: ChannelId) -> Result<(), ApiError> {
         let path = format!("/v1/channels/{channel}/call/decline");

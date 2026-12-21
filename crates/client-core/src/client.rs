@@ -265,6 +265,17 @@ pub enum ClientEvent {
     ShareFrame {
         user_id: UserId,
     },
+    /// Your own camera turned on, off or is starting (see [`ClientHandle::camera`]).
+    CameraChanged,
+    /// Whose cameras are received changed: someone turned theirs on or off, or the
+    /// [bounded](crate::call::MAX_CAMERAS) choice moved (see
+    /// [`ClientHandle::received_cameras`]).
+    CamerasChanged,
+    /// A new frame of a camera is waiting (see [`ClientHandle::camera_frame`]). Said
+    /// once until it's taken, however many frames come meanwhile.
+    CameraFrame {
+        user_id: UserId,
+    },
     /// A call in a conversation started ringing you (`ended` is `None`; also when the
     /// conversation now rings for another call), or stopped, and why (see
     /// [`ClientHandle::incoming_calls`]). Rings are kept through a dropped connection;
@@ -661,11 +672,11 @@ impl ClientHandle {
             std::sync::atomic::Ordering::Relaxed,
         );
         if let Some(call_engine) = config.call_engine.clone() {
-            let share_commands = shared.calls.set_engine(call_engine.clone());
+            let commands = shared.calls.set_engine(call_engine.clone());
             tasks.push(tokio::spawn(crate::call::run(
                 shared.clone(),
                 call_engine,
-                share_commands,
+                commands,
             )));
         }
         Ok(ClientHandle {
@@ -735,6 +746,7 @@ impl ClientHandle {
             server_webhooks: Default::default(),
             server_dm_requests: Default::default(),
             server_voice_ping: Default::default(),
+            server_camera: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
             dm_requests: Default::default(),
