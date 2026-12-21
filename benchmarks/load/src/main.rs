@@ -61,6 +61,12 @@ enum Scenario {
     /// closed and → `channel_unavailable`, and fails if anything from the channel
     /// arrives after that.
     Revoke,
+    /// `small`, while user 0 (friends with every other seeded user, who all share the
+    /// `Load` workspace with them too: the plan's worst case of a 1,000-member workspace
+    /// and 1,000 friends) changes their status every second. Measures the change's HTTP
+    /// ack (which reads the watcher list) and change → `presence.updated` on every other
+    /// socket, and fails if a change misses anyone.
+    PresenceFriends,
 }
 
 #[derive(Parser)]
@@ -124,6 +130,9 @@ const POST_GIVE_UP: Duration = Duration::from_secs(60);
 /// Users who leave their private channel in the `revoke` scenario (users 0..10, each in
 /// a different channel).
 const REVOKED: usize = 10;
+/// How often user 0 changes their status in the `presence_friends` scenario: half the
+/// rate limit a status change shares with posting (20 per 10 s).
+const PRESENCE_EVERY: Duration = Duration::from_secs(1);
 
 struct User {
     token: String,
@@ -153,6 +162,9 @@ struct ClientState {
     unavailable: HashSet<ChannelId>,
     /// Messages from such a channel that arrived after it was unavailable (must be 0).
     leaks: u64,
+    /// `presence_friends`: when each `presence.updated` for the watched user arrived, and
+    /// what it said.
+    presence_at: Vec<(u64, yapp_domain::Status)>,
 }
 
 struct Shared {
@@ -166,6 +178,11 @@ struct Shared {
     ready: AtomicUsize,
     /// Users no longer posting to their private channel (`revoke`).
     revoked: Box<[std::sync::atomic::AtomicBool]>,
+    /// `presence_friends`: whose status changes, as everyone else's sockets record.
+    watched: Option<yapp_domain::UserId>,
+    /// `presence_friends`: when the first change went out (ns; 0 before). Earlier frames
+    /// (user 0 coming online as everyone connected) aren't one of the changes.
+    presence_since: AtomicU64,
 }
 
 #[tokio::main]
@@ -206,6 +223,10 @@ async fn main() -> Result<()> {
 
     eprintln!("setup: {} users", tokens.len());
     let users = Arc::new(setup_users(&http, &base, tokens).await?);
+    let watched = match args.scenario {
+        Scenario::PresenceFriends => user_ids(&http, &base, &users[..1]).await?.pop(),
+        _ => None,
+    };
     let shared = Arc::new(Shared {
         base: base.clone(),
         acked: Mutex::new(HashMap::new()),
@@ -218,6 +239,8 @@ async fn main() -> Result<()> {
         revoked: (0..users.len())
             .map(|_| std::sync::atomic::AtomicBool::new(false))
             .collect(),
+        watched,
+        presence_since: AtomicU64::new(0),
     });
 
     // Connect everyone and wait for all `ready` before traffic starts.
@@ -396,6 +419,37 @@ async fn main() -> Result<()> {
                 eprintln!("only {told_count} of {REVOKED} were told within 10 s");
             }
         }
+        Scenario::PresenceFriends => {
+            let (sent, ack) =
+                presence_changes(&http, &base, &users[0].token, args.duration, &shared).await?;
+            let everyone_told = |states: &[Arc<Mutex<ClientState>>]| {
+                states.iter().skip(1).all(|s| {
+                    s.try_lock()
+                        .map(|s| matched(&sent, &s.presence_at).1 == 0)
+                        .unwrap_or(false)
+                })
+            };
+            let _ = wait_until(Duration::from_secs(10), || everyone_told(&states)).await;
+            let (mut latency, mut missing, mut extra_frames) = (Latencies::default(), 0u64, 0u64);
+            for st in states.iter().skip(1) {
+                let st = st.lock().await;
+                let (found, lost) = matched(&sent, &st.presence_at);
+                missing += lost as u64;
+                extra_frames += (st.presence_at.len() - found.len()) as u64;
+                for us in found {
+                    latency.record_us(us);
+                }
+            }
+            extra.insert("presence_changes".into(), sent.len().into());
+            extra.insert("presence_watchers".into(), (states.len() - 1).into());
+            extra.insert("presence_missing".into(), missing.into());
+            extra.insert("presence_extra_frames".into(), extra_frames.into());
+            extra.insert("presence_ack".into(), serde_json::to_value(ack.summary())?);
+            extra.insert(
+                "presence_to_delivery".into(),
+                serde_json::to_value(latency.summary())?,
+            );
+        }
         _ => {}
     }
     sender.await??;
@@ -499,6 +553,12 @@ async fn main() -> Result<()> {
     if args.scenario == Scenario::Revoke && report["revoked_told"].as_u64() != Some(REVOKED as u64)
     {
         bail!("not every user who left was told the channel is unavailable");
+    }
+    if report["presence_missing"].as_u64().is_some_and(|n| n > 0) {
+        bail!(
+            "{} presence changes never reached a friend",
+            report["presence_missing"]
+        );
     }
     Ok(())
 }
@@ -674,6 +734,12 @@ async fn client(
                             on_message(&state, message).await;
                         }
                         Ok(Some(ServerFrame::ChannelReset { .. })) => state.lock().await.resets += 1,
+                        Ok(Some(ServerFrame::PresenceUpdated(e))) if Some(e.user_id) == shared.watched => {
+                            let (now, since) = (now_ns(), shared.presence_since.load(Ordering::Relaxed));
+                            if since > 0 && now >= since {
+                                state.lock().await.presence_at.push((now, e.status));
+                            }
+                        }
                         Ok(Some(ServerFrame::ChannelUnavailable { channel_id })) => {
                             let mut st = state.lock().await;
                             st.unavailable.insert(channel_id);
@@ -817,6 +883,63 @@ async fn send_loop(
         p.await?;
     }
     Ok(())
+}
+
+/// `presence_friends`: each change (sent at, the status it set) paired with the first
+/// frame at or after it saying that status, in order: the delays (µs) of those found,
+/// and how many weren't. Frames between them (the watched user's device going idle and
+/// active on its own) are left over.
+fn matched(
+    sent: &[(u64, yapp_domain::Status)],
+    got: &[(u64, yapp_domain::Status)],
+) -> (Vec<u64>, usize) {
+    let (mut found, mut lost, mut next) = (Vec::new(), 0, 0);
+    for (at, status) in sent {
+        match got[next..].iter().position(|(t, s)| t >= at && s == status) {
+            Some(i) => {
+                found.push((got[next + i].0 - at) / 1000);
+                next += i + 1;
+            }
+            None => lost += 1,
+        }
+    }
+    (found, lost)
+}
+
+/// `presence_friends`: change `token`'s status every [`PRESENCE_EVERY`] for `duration`,
+/// online and do-not-disturb by turns. Returns each change (when it was sent, in ns,
+/// and the status it set) and how long each took to be acked.
+async fn presence_changes(
+    http: &reqwest::Client,
+    base: &str,
+    token: &str,
+    duration: Duration,
+    shared: &Shared,
+) -> Result<(Vec<(u64, yapp_domain::Status)>, Latencies)> {
+    let start = Instant::now();
+    let mut tick = tokio::time::interval(PRESENCE_EVERY);
+    let (mut sent, mut ack) = (Vec::new(), Latencies::default());
+    while start.elapsed() < duration {
+        tick.tick().await;
+        let (presence, status) = if sent.len() % 2 == 0 {
+            ("do_not_disturb", yapp_domain::Status::DoNotDisturb)
+        } else {
+            ("online", yapp_domain::Status::Online)
+        };
+        let (at, t) = (now_ns(), Instant::now());
+        if sent.is_empty() {
+            shared.presence_since.store(at, Ordering::Relaxed);
+        }
+        http.put(format!("{base}/v1/account/presence"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "presence": presence }))
+            .send()
+            .await?
+            .error_for_status()?;
+        ack.record_us(t.elapsed().as_micros() as u64);
+        sent.push((at, status));
+    }
+    Ok((sent, ack))
 }
 
 /// Post until acked, retrying network errors and 5xx with the same client message id

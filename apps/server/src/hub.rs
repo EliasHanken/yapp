@@ -15,6 +15,7 @@
 
 mod blocks;
 mod calls;
+mod friends;
 mod typing;
 mod voice;
 
@@ -287,6 +288,47 @@ struct Inner {
 }
 
 impl Inner {
+    /// Tell `to`'s presence connections how `user` shows to them: as offline if
+    /// `hidden`, otherwise as `user` shows now (the sentence only to those that
+    /// negotiated `profile_extras.v1`). Nothing is said of someone shown offline anyway.
+    fn show_to(
+        &self,
+        user: UserId,
+        to: UserId,
+        hidden: bool,
+        at: OffsetDateTime,
+    ) -> (PublishStats, Vec<ConnId>) {
+        let Some(shown) = self.shown.get(&user) else {
+            return Default::default();
+        };
+        let entry = |with_text| {
+            if hidden {
+                PresenceEntry {
+                    user_id: user,
+                    status: Status::Offline,
+                    status_text: None,
+                }
+            } else {
+                shown.entry(user, with_text, at)
+            }
+        };
+        let full = ServerFrame::PresenceUpdated(entry(true));
+        let bare = ServerFrame::PresenceUpdated(entry(false));
+        let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
+            return Default::default();
+        };
+        let conns = || {
+            self.by_user
+                .get(&to)
+                .into_iter()
+                .flatten()
+                .filter(|(_, c)| c.presence)
+        };
+        let with = deliver(conns().filter(|(_, c)| c.profile_extras), &full);
+        let without = deliver(conns().filter(|(_, c)| !c.profile_extras), &bare);
+        merge(with, without)
+    }
+
     /// What others should see of `user` at `now`.
     fn shown_of(&self, user: UserId, now: OffsetDateTime) -> Shown {
         let chosen = self.chosen.get(&user).map(|(c, _)| c);

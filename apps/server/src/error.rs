@@ -115,6 +115,10 @@ pub enum AppError {
     /// safety): the name to show.
     #[error("{0} only takes messages from people they already talk to")]
     DmClosed(String),
+    /// The person named takes messages only from friends and people they already talk
+    /// to (Friends): `dm_closed` too, with its own sentence.
+    #[error("{0} only takes messages from friends and people they already talk to")]
+    DmFriendsOnly(String),
     /// No friend request went to that name: one answer for a name nobody has, a bot, a
     /// deleted account and a setting that refuses the sender (Friends).
     #[error(
@@ -192,7 +196,7 @@ impl AppError {
             AppError::RulesNotAccepted => ErrorCode::RulesNotAccepted,
             AppError::TwoFactorRequired { .. } => ErrorCode::TwoFactorRequired,
             AppError::InvalidTwoFactor { .. } => ErrorCode::InvalidTwoFactor,
-            AppError::DmClosed(_) => ErrorCode::DmClosed,
+            AppError::DmClosed(_) | AppError::DmFriendsOnly(_) => ErrorCode::DmClosed,
             AppError::FriendRequestRefused => ErrorCode::FriendRequestRefused,
             AppError::AlreadyFriends => ErrorCode::AlreadyFriends,
             AppError::TooManyRequestsOut => ErrorCode::TooManyRequestsOut,
@@ -213,7 +217,8 @@ impl AppError {
             | AppError::Forbidden
             | AppError::TimedOut(_)
             | AppError::RulesNotAccepted
-            | AppError::DmClosed(_) => StatusCode::FORBIDDEN,
+            | AppError::DmClosed(_)
+            | AppError::DmFriendsOnly(_) => StatusCode::FORBIDDEN,
             AppError::InvalidInvite | AppError::Filtered(_) | AppError::Held(_) => {
                 StatusCode::BAD_REQUEST
             }

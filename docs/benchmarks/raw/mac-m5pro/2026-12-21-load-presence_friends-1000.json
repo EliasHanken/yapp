@@ -1,0 +1,74 @@
+{
+  "channel_resets": 0,
+  "commit_to_delivery": {
+    "max_ms": 880.644,
+    "n": 60010,
+    "p50_ms": 58.883,
+    "p95_ms": 156.561,
+    "p99_ms": 563.413
+  },
+  "connect_all_ms": 2227.999208,
+  "connections": 1000,
+  "deliveries": 60010,
+  "deliveries_per_s": 1497.3296472614188,
+  "duplicates": 0,
+  "duration_s": 40.078014958,
+  "gateway_connects": 5231,
+  "host": {
+    "arch": "aarch64",
+    "cpus": 15,
+    "os": "macos"
+  },
+  "lost": 0,
+  "post_ack": {
+    "max_ms": 275.656,
+    "n": 6001,
+    "p50_ms": 130.94,
+    "p95_ms": 182.347,
+    "p99_ms": 210.405
+  },
+  "posts_acked": 6001,
+  "posts_failed": 0,
+  "posts_ok_first_try": 6001,
+  "posts_retried": 0,
+  "presence_ack": {
+    "max_ms": 204.927,
+    "n": 31,
+    "p50_ms": 83.983,
+    "p95_ms": 120.576,
+    "p99_ms": 204.927
+  },
+  "presence_changes": 31,
+  "presence_extra_frames": 4,
+  "presence_missing": 1800,
+  "presence_to_delivery": {
+    "max_ms": 4376.456,
+    "n": 29169,
+    "p50_ms": 89.798,
+    "p95_ms": 204.672,
+    "p99_ms": 2125.058
+  },
+  "presence_watchers": 999,
+  "rate_limited": 0,
+  "revoke_leaks": 0,
+  "scenario": "presence_friends",
+  "schema": 1,
+  "send_to_delivery": {
+    "max_ms": 992.739,
+    "n": 60010,
+    "p50_ms": 134.421,
+    "p95_ms": 249.606,
+    "p99_ms": 640.733
+  },
+  "server": "http://127.0.0.1:7193",
+  "server_resources": {
+    "cpu_pct_max": 480.8949080386744,
+    "cpu_pct_mean": 399.1249064132677,
+    "rss_mb_last": 249.53125,
+    "rss_mb_max": 249.53125,
+    "samples": 41
+  },
+  "target_rate_msg_s": 200.0,
+  "throughput_msg_s": 149.7329647261419,
+  "wire_redeliveries": 6
+}

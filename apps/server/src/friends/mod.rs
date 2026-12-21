@@ -64,6 +64,23 @@ macro_rules! live_request {
 }
 pub(crate) use live_request;
 
+/// `$a` and `$b` are friends, with no block between them either way: what every grant
+/// of friendship asks (profiles, the people picker, reaching someone in a conversation,
+/// "Who can message me", time-outs). A block ends a friendship as it lands, so the
+/// second half only matters for one racing it.
+macro_rules! friends {
+    ($a:literal, $b:literal) => {
+        concat!(
+            "(EXISTS (SELECT 1 FROM friendships fz WHERE fz.user_lo = least(", $a, ", ", $b,
+            ") AND fz.user_hi = greatest(", $a, ", ", $b, ")) \
+             AND NOT EXISTS (SELECT 1 FROM user_blocks fzb WHERE (fzb.blocker_id = ", $a,
+            " AND fzb.blocked_id = ", $b, ") OR (fzb.blocker_id = ", $b, " AND fzb.blocked_id = ",
+            $a, ")))"
+        )
+    };
+}
+pub(crate) use friends;
+
 /// The longest name looked up; anything longer is nobody's.
 const MAX_NAME_BYTES: usize = 128;
 
@@ -77,9 +94,22 @@ pub enum Target<'a> {
 }
 
 /// Whose lists a change touched: their devices hear `friends.changed` once it commits.
+/// And the friendships it began or ended, for the hub to show or hide the two to each
+/// other ([`crate::hub::Hub::friendship_changed`]).
 #[derive(Debug, Default)]
 pub struct Changed {
     users: BTreeSet<UserId>,
+    friendships: Vec<Friendship>,
+}
+
+/// A friendship that began (`on`) or ended; `share` is whether the two share something
+/// else, as read in the change's transaction.
+#[derive(Debug)]
+struct Friendship {
+    a: UserId,
+    b: UserId,
+    on: bool,
+    share: bool,
 }
 
 impl Changed {
@@ -87,9 +117,19 @@ impl Changed {
         self.users.extend(users);
     }
 
-    /// Tell everyone whose list changed.
+    /// `a` and `b` became friends (`on`) or stopped being friends: both lists change,
+    /// and what each sees of the other.
+    fn friendship(&mut self, a: UserId, b: UserId, on: bool, share: bool) {
+        self.tell([a, b]);
+        self.friendships.push(Friendship { a, b, on, share });
+    }
+
+    /// Tell everyone whose list changed, and show or hide new and former friends.
     pub fn announce(&self, state: &AppState) {
         changed(state, self.users.iter().copied());
+        for f in &self.friendships {
+            state.hub.friendship_changed(f.a, f.b, f.on, f.share);
+        }
     }
 }
 
@@ -348,9 +388,10 @@ pub async fn send(
         && !crate::blocks::any_between(&mut tx, me, &[them.as_uuid()]).await?
     {
         ensure_room(&mut tx, me, them).await?;
+        let share = crate::presence::shares(&mut tx, me, them).await?;
         befriend(&mut tx, me, them).await?;
         tx.commit().await?;
-        changed.tell([me, them]);
+        changed.friendship(me, them, true, share);
         return Ok((FriendRequestOutcome::Friends, changed));
     }
 
@@ -472,10 +513,11 @@ pub async fn accept(pool: &PgPool, me: UserId, from: UserId) -> Result<Changed, 
         return Err(AppError::NotFound);
     }
     ensure_room(&mut tx, me, from).await?;
+    let share = crate::presence::shares(&mut tx, me, from).await?;
     befriend(&mut tx, me, from).await?;
     tx.commit().await?;
     let mut changed = Changed::default();
-    changed.tell([me, from]);
+    changed.friendship(me, from, true, share);
     Ok(changed)
 }
 
@@ -557,18 +599,22 @@ pub async fn cancel(
 
 /// `me` ends their friendship with `other`. `NotFound` if there's none.
 pub async fn remove(pool: &PgPool, me: UserId, other: UserId) -> Result<Changed, AppError> {
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, me, other).await?;
     let (lo, hi) = pair(me, other);
     let done = sqlx::query("DELETE FROM friendships WHERE user_lo = $1 AND user_hi = $2")
         .bind(lo)
         .bind(hi)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
     if done == 0 {
         return Err(AppError::NotFound);
     }
+    let share = crate::presence::shares(&mut tx, me, other).await?;
+    tx.commit().await?;
     let mut changed = Changed::default();
-    changed.tell([me, other]);
+    changed.friendship(me, other, false, share);
     Ok(changed)
 }
 
@@ -587,7 +633,9 @@ pub async fn blocked(pool: &PgPool, blocker: UserId, blocked: UserId) -> Result<
         .await?
         .rows_affected();
     if ended > 0 {
-        changed.tell([blocker, blocked]);
+        // The block already hid them from each other; the hub says nothing more.
+        let share = crate::presence::shares(&mut tx, blocker, blocked).await?;
+        changed.friendship(blocker, blocked, false, share);
     }
     let withdrawn: Option<(String, bool)> = sqlx::query_as(concat!(
         "UPDATE friend_requests r SET withdrawn = true \

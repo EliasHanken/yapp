@@ -262,6 +262,15 @@ async fn seed_load_emits_working_private_tokens(pool: PgPool) {
     let mut names: Vec<_> = ws[0].channels.iter().map(|c| c.name.clone()).collect();
     names.sort();
     assert_eq!(names, vec!["c003", "hot"]);
+    // load00000 is friends with everyone else (the presence_friends scenario).
+    let friends_of_first: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM friendships f JOIN users u ON u.id IN (f.user_lo, f.user_hi) \
+         WHERE u.username = 'load00000'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(friends_of_first, 19);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -49,6 +49,12 @@ pub(crate) fn dm_from_text(from: DmFrom) -> (&'static str, &'static str, Icon, &
             Icon::PrivateChannel,
             "dm-from-existing",
         ),
+        DmFrom::Friends => (
+            "Only friends and people I already talk to",
+            "Your friends can start a conversation with you; nobody else new can.",
+            Icon::Unblock,
+            "dm-from-friends",
+        ),
         // A newer server's choice: none of these is picked, and it isn't sent back.
         DmFrom::Unknown => (
             "Set by a newer version",
@@ -180,7 +186,12 @@ impl SettingsPanel {
             )),
             Remote::Loaded(current) => {
                 let current = *current;
-                let options = DmFrom::ALL.map(|from| {
+                // Friends only is offered with the friends pages (Friends slice 4); chosen
+                // on another device, it shows here as picked.
+                let offered = DmFrom::ALL
+                    .into_iter()
+                    .filter(move |f| *f != DmFrom::Friends || *f == current);
+                let options = offered.map(|from| {
                     let (title, hint, glyph, id) = dm_from_text(from);
                     form::choice_card(id, glyph, title, hint.into(), from == current, &t)
                         .debug_selector(move || id.to_owned())

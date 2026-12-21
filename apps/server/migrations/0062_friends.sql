@@ -1,5 +1,6 @@
--- Friends, slice 1b (docs/plans/2026-12-20-friends.md): friendships and friend requests.
--- What friendship grants (profiles, presence, conversations) comes in slice 1c.
+-- Friends (docs/plans/2026-12-20-friends.md): friendships and friend requests (slice
+-- 1b), and "Who can message me: only friends and people I already talk to" (slice 1c).
+-- What friendship grants (profiles, presence, conversations) is in the queries.
 
 -- One row per friendship, the pair in a fixed order, so half a friendship can't exist.
 CREATE TABLE friendships (
@@ -53,3 +54,8 @@ ALTER TABLE users ADD COLUMN friend_requests_from text NOT NULL DEFAULT 'everyon
 -- Reporting a friend request (to the server's admins) records when it was sent: there's
 -- no content to keep, only who and when.
 ALTER TABLE reports ADD COLUMN friend_request_sent_at timestamptz;
+
+-- Who can message me gains `friends`: only friends and people they already talk to.
+ALTER TABLE users DROP CONSTRAINT users_dm_from_check;
+ALTER TABLE users ADD CONSTRAINT users_dm_from_check
+    CHECK (dm_from IN ('workspaces', 'requests', 'existing', 'friends'));

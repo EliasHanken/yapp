@@ -1,8 +1,8 @@
 //! Presence (M1 slice 7b). The status a person chose is stored; whether they are
 //! connected is known only to the hub, which decides what others see (see hub.rs). Only
-//! people who share a workspace or conversation with someone see their status, the same
-//! people who see their profile, less anyone with a block between the two either way
-//! (they still see the profile). Their status sentence (`profile_extras.v1`) goes with
+//! people who share a workspace or conversation with someone, or are their friend, see
+//! their status, the same people who see their profile, less anyone with a block between
+//! the two either way (they still see the profile). Their status sentence (`profile_extras.v1`) goes with
 //! the status: it shows while they do, and a change to it counts as a change of choice.
 
 use sqlx::{PgConnection, PgPool};
@@ -58,14 +58,16 @@ pub async fn changed(
     Ok(())
 }
 
-/// Who shares something with `$1`, as rows `s(user_id)`: a workspace, or a conversation
-/// both are accepted in (a request, DM safety, shares nothing yet).
+/// Who shares something with `$1`, as rows `s(user_id)`: a workspace, a conversation
+/// both are accepted in (a request, DM safety, shares nothing yet), or a friendship.
 macro_rules! sharers {
     () => {
         "(SELECT b.user_id FROM memberships a JOIN memberships b ON b.workspace_id = a.workspace_id \
           WHERE a.user_id = $1 AND b.user_id <> $1 \
           UNION SELECT b.user_id FROM channel_members a JOIN channel_members b ON b.channel_id = a.channel_id \
-          WHERE a.user_id = $1 AND b.user_id <> $1 AND a.request IS NULL AND b.request IS NULL) s "
+          WHERE a.user_id = $1 AND b.user_id <> $1 AND a.request IS NULL AND b.request IS NULL \
+          UNION SELECT f.user_hi FROM friendships f WHERE f.user_lo = $1 \
+          UNION SELECT f.user_lo FROM friendships f WHERE f.user_hi = $1) s "
     };
 }
 

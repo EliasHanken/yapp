@@ -1,6 +1,6 @@
 //! Direct messages (M1 slice 4b): conversations between 2 to
 //! [`MAX_DIRECT_MEMBERS`] people, outside any workspace. You can message people you share
-//! a workspace with; to you, anyone else does not exist (`NotFound`). One set of people has
+//! a workspace with, and your friends; to you, anyone else does not exist (`NotFound`). One set of people has
 //! one conversation: opening it again returns the same one. Someone who asks first, or
 //! takes messages only from people they already talk to, decides how a new one reaches
 //! them ([`crate::dm_requests`]).
@@ -56,14 +56,17 @@ pub async fn open(
         )));
     }
     let others: Vec<Uuid> = others.into_iter().collect();
-    let reachable: i64 = sqlx::query_scalar(
+    let reachable: i64 = sqlx::query_scalar(concat!(
         // Only people: a bot is never in a conversation (ADR-0016), so to this it is
-        // someone you can't reach.
-        "SELECT count(DISTINCT m2.user_id) FROM memberships m1 \
-         JOIN memberships m2 ON m2.workspace_id = m1.workspace_id \
-         JOIN users u ON u.id = m2.user_id AND u.kind = 'person' \
-         WHERE m1.user_id = $1 AND m2.user_id = ANY($2)",
-    )
+        // someone you can't reach. Someone shares a workspace with you, or is your friend.
+        "SELECT count(*) FROM users u WHERE u.id = ANY($2) AND u.kind = 'person' AND (\
+             EXISTS (SELECT 1 FROM memberships m1 \
+                 JOIN memberships m2 ON m2.workspace_id = m1.workspace_id \
+                 WHERE m1.user_id = $1 AND m2.user_id = u.id) \
+             OR ",
+        crate::friends::friends!("$1", "u.id"),
+        ")"
+    ))
     .bind(me.as_uuid())
     .bind(&others)
     .fetch_one(pool)
@@ -232,15 +235,16 @@ pub(crate) async fn members_of(
     Ok(members)
 }
 
-/// Everyone `me` shares a workspace with, by username.
+/// Everyone `me` shares a workspace with, and their friends, by username.
 pub async fn people(pool: &PgPool, me: UserId) -> Result<Vec<UserDto>, AppError> {
-    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(concat!(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
-         FROM users u WHERE u.id <> $1 AND EXISTS ( \
+         FROM users u WHERE u.id <> $1 AND (EXISTS ( \
              SELECT 1 FROM memberships m1 JOIN memberships m2 ON m2.workspace_id = m1.workspace_id \
-             WHERE m1.user_id = $1 AND m2.user_id = u.id) \
-         ORDER BY lower(u.username)",
-    )
+             WHERE m1.user_id = $1 AND m2.user_id = u.id) OR ",
+        crate::friends::friends!("$1", "u.id"),
+        ") ORDER BY lower(u.username)"
+    ))
     .bind(me.as_uuid())
     .fetch_all(pool)
     .await?;

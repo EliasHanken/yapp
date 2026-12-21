@@ -1,0 +1,56 @@
+{
+  "channel_resets": 0,
+  "commit_to_delivery": {
+    "max_ms": 772.374,
+    "n": 20010,
+    "p50_ms": 55.961,
+    "p95_ms": 179.432,
+    "p99_ms": 536.328
+  },
+  "connect_all_ms": 1987.4758749999999,
+  "connections": 1000,
+  "deliveries": 20010,
+  "deliveries_per_s": 1976.2363666600997,
+  "duplicates": 0,
+  "duration_s": 10.125307042,
+  "gateway_connects": 2168,
+  "host": {
+    "arch": "aarch64",
+    "cpus": 15,
+    "os": "macos"
+  },
+  "lost": 0,
+  "post_ack": {
+    "max_ms": 235.527,
+    "n": 2001,
+    "p50_ms": 125.565,
+    "p95_ms": 172.411,
+    "p99_ms": 209.213
+  },
+  "posts_acked": 2001,
+  "posts_failed": 0,
+  "posts_ok_first_try": 2001,
+  "posts_retried": 0,
+  "rate_limited": 0,
+  "revoke_leaks": 0,
+  "scenario": "small",
+  "schema": 1,
+  "send_to_delivery": {
+    "max_ms": 880.612,
+    "n": 20010,
+    "p50_ms": 128.46,
+    "p95_ms": 253.825,
+    "p99_ms": 611.44
+  },
+  "server": "http://127.0.0.1:7193",
+  "server_resources": {
+    "cpu_pct_max": 426.17227428213465,
+    "cpu_pct_mean": 395.1368222414092,
+    "rss_mb_last": 251.921875,
+    "rss_mb_max": 251.921875,
+    "samples": 11
+  },
+  "target_rate_msg_s": 200.0,
+  "throughput_msg_s": 197.62363666600996,
+  "wire_redeliveries": 11
+}

@@ -177,7 +177,9 @@ pub async fn timed_out_until(
 
 /// Whether `me` may start a new conversation with `others`: not if they share no
 /// workspace with one of them except where the gate holds `me` back: timed out
-/// (`TimedOut`) or read-only in a lockdown (`Forbidden`).
+/// (`TimedOut`) or read-only in a lockdown (`Forbidden`). A friend is always reachable:
+/// a workspace's time-out or lockdown is about acting there, and a friend said yes to
+/// `me` directly.
 pub async fn may_start_direct(
     conn: &mut PgConnection,
     me: UserId,
@@ -229,12 +231,14 @@ pub async fn may_start_direct(
         // Nothing holds me back: the caller's own reachability check answers.
         return Ok(());
     };
-    let reachable: i64 = sqlx::query_scalar(
-        "SELECT count(DISTINCT user_id) FROM memberships \
-         WHERE workspace_id = ANY($1) AND user_id = ANY($2)",
-    )
+    let reachable: i64 = sqlx::query_scalar(concat!(
+        "SELECT count(*) FROM unnest($2::uuid[]) o(id) WHERE EXISTS (SELECT 1 FROM memberships \
+         WHERE workspace_id = ANY($1) AND user_id = o.id) OR ",
+        crate::friends::friends!("$3", "o.id")
+    ))
     .bind(&free)
     .bind(others)
+    .bind(me.as_uuid())
     .fetch_one(&mut *conn)
     .await?;
     if reachable == i64::try_from(others.len()).unwrap_or(i64::MAX) {
