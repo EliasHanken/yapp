@@ -177,19 +177,20 @@ pub(crate) fn in_view(
     open.is_some_and(|open| here == Some(open) && (folded != Some(open) || enlarged == Some(user)))
 }
 
-/// `shown` as an element filling its box, its shape kept.
-fn picture(shown: &Shown) -> AnyElement {
+/// `shown` as an element filling its box, its shape kept: whole (`Contain`), or filling
+/// it and cut to fit (`Cover`).
+pub(crate) fn picture(shown: &Shown, fit: ObjectFit) -> AnyElement {
     match &shown.picture {
         #[cfg(target_os = "macos")]
         Drawable::Surface(frame) => match yapp_media_livekit::pixel_buffer(frame) {
             Some(buffer) => gpui::surface(buffer)
-                .object_fit(ObjectFit::Contain)
+                .object_fit(fit)
                 .size_full()
                 .into_any_element(),
             None => div().into_any_element(),
         },
         Drawable::Image(image) => img(image.clone())
-            .object_fit(ObjectFit::Contain)
+            .object_fit(fit)
             .size_full()
             .into_any_element(),
     }
@@ -367,6 +368,10 @@ impl Shell {
     /// Fill the main area with `user`'s share (`None`: back to the stage).
     fn enlarge_share(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
         self.enlarged_share = user;
+        // One thing fills the main area at a time.
+        if user.is_some() {
+            self.enlarged_camera = None;
+        }
         cx.notify();
     }
 
@@ -376,7 +381,7 @@ impl Shell {
         let c = t.colors;
         let shows_this_app = tile.yours && self.client.your_share_shows_this_app();
         let waiting = match (self.share_videos.get(tile.user), tile.yours) {
-            (Some(shown), _) if !shows_this_app => return picture(shown),
+            (Some(shown), _) if !shows_this_app => return picture(shown, ObjectFit::Contain),
             (_, true) => your_tile_note(shows_this_app)
                 .unwrap_or_default()
                 .to_owned(),

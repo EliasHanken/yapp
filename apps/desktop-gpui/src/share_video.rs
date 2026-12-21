@@ -60,7 +60,45 @@ pub(crate) fn drawable(frame: ShareFrame) -> Option<Shown> {
     Some(shown(Drawable::Image(Arc::new(image))))
 }
 
-/// The newest picture of each share watched.
+/// `frame` flipped left to right, as your own camera is shown to you (a mirror is what
+/// people expect to see of themselves); never what's sent. Only pixels in memory are
+/// flipped: an engine's own picture is left as it is.
+pub(crate) fn mirrored(frame: ShareFrame) -> ShareFrame {
+    let ShareFrame {
+        width,
+        height,
+        picture,
+    } = frame;
+    let picture = match picture {
+        Picture::Bgra(pixels) if pixels.len() == (width as usize) * (height as usize) * 4 => {
+            // The only reference, once taken from client-core: flipped in place then.
+            let mut pixels = Arc::try_unwrap(pixels).unwrap_or_else(|shared| shared.to_vec());
+            for row in pixels.chunks_exact_mut(width as usize * 4) {
+                flip_row(row);
+            }
+            Picture::Bgra(Arc::new(pixels))
+        }
+        other => other,
+    };
+    ShareFrame {
+        width,
+        height,
+        picture,
+    }
+}
+
+/// A row of BGRA pixels, flipped left to right, each pixel's bytes kept in order.
+fn flip_row(row: &mut [u8]) {
+    let pixels = row.len() / 4;
+    for i in 0..pixels / 2 {
+        let (left, right) = (i * 4, (pixels - 1 - i) * 4);
+        for b in 0..4 {
+            row.swap(left + b, right + b);
+        }
+    }
+}
+
+/// The newest picture of each share or camera drawn, by whose it is.
 #[derive(Default)]
 pub(crate) struct ShareVideos {
     shown: HashMap<UserId, Shown>,
@@ -140,6 +178,41 @@ mod tests {
             "GPUI's images are BGRA too: no conversion"
         );
         assert!(image.as_bytes(0).unwrap().iter().all(|b| *b == 9));
+    }
+
+    #[test]
+    fn a_mirrored_frame_is_flipped_left_to_right_row_by_row() {
+        // Two rows of three pixels, BGRA, each pixel's bytes alike.
+        let pixels: Vec<u8> = [1u8, 2, 3, 4, 5, 6].iter().flat_map(|p| [*p; 4]).collect();
+        let frame = ShareFrame {
+            width: 3,
+            height: 2,
+            picture: Picture::Bgra(Arc::new(pixels)),
+        };
+        let Picture::Bgra(flipped) = mirrored(frame).picture else {
+            panic!("still pixels")
+        };
+        let firsts: Vec<u8> = flipped.chunks(4).map(|p| p[0]).collect();
+        assert_eq!(firsts, [3, 2, 1, 6, 5, 4]);
+        let channels = ShareFrame {
+            width: 1,
+            height: 1,
+            picture: Picture::Bgra(Arc::new(vec![10, 20, 30, 40])),
+        };
+        let Picture::Bgra(same) = mirrored(channels).picture else {
+            unreachable!()
+        };
+        assert_eq!(
+            *same,
+            [10, 20, 30, 40],
+            "a pixel's channels keep their order"
+        );
+        let short = ShareFrame {
+            width: 4,
+            height: 2,
+            picture: Picture::Bgra(Arc::new(vec![0u8; 8])),
+        };
+        assert!(drawable(mirrored(short)).is_none(), "still not drawn");
     }
 
     #[test]

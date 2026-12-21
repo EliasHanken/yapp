@@ -100,14 +100,17 @@ pub(crate) fn speaking_ring(
         .into_any_element()
 }
 
-/// How someone in voice is read out: their name, muted or deafened, and what they
-/// share.
+/// How someone in voice is read out: their name, muted or deafened, their camera, and
+/// what they share.
 pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
-    let heard = match (state.self_deaf, state.self_mute) {
+    let mut heard = match (state.self_deaf, state.self_mute) {
         (true, _) => format!("{name}, deafened"),
         (false, true) => format!("{name}, muted"),
         (false, false) => name.to_owned(),
     };
+    if state.camera {
+        heard.push_str(", camera on");
+    }
     let Some(share) = state.sharing else {
         return heard;
     };
@@ -115,6 +118,15 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
         Some(ShareKind::Window) => format!("{heard}, sharing a window"),
         Some(ShareKind::Screen) => format!("{heard}, sharing their screen"),
         Some(ShareKind::Other) | None => format!("{heard}, sharing"),
+    }
+}
+
+/// The mark beside someone in voice who can't hear or isn't heard: deafened, else muted.
+pub(crate) fn mute_mark(state: &VoiceStateDto) -> Option<Icon> {
+    match (state.self_deaf, state.self_mute) {
+        (true, _) => Some(Icon::Deafen),
+        (false, true) => Some(Icon::Muted),
+        (false, false) => None,
     }
 }
 
@@ -311,11 +323,7 @@ impl Shell {
             true => format!("{}, speaking", describe(&person.display_name, state)),
             false => describe(&person.display_name, state),
         };
-        let marker = match (state.self_deaf, state.self_mute) {
-            (true, _) => Some(Icon::Deafen),
-            (false, true) => Some(Icon::Muted),
-            (false, false) => None,
-        };
+        let marker = mute_mark(state);
         div()
             .id(SharedString::from(format!("in-voice-{}", state.user_id)))
             .role(Role::ListItem)
@@ -334,6 +342,7 @@ impl Shell {
                     .truncate()
                     .child(person.display_name),
             )
+            .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
             .children(marker.map(|m| icon(m, 13.0, c.muted)))
             .into_any_element()
     }
@@ -442,6 +451,7 @@ impl Shell {
                         }),
                 )
                 .children(quality.map(|q| self.render_signal(signal(q), cx)))
+                .children(self.render_voice_bar_camera(cx))
                 .children(self.render_mic_and_ears("voice-bar", cx))
                 .child(
                     danger_icon_button("voice-leave", Icon::LeaveVoice, "Leave voice", &t)
@@ -784,5 +794,17 @@ mod tests {
             "Ada, muted, sharing their screen"
         );
         assert_eq!(describe("Ada", &sharing(false, None)), "Ada, sharing");
+        let camera = |state: VoiceStateDto| VoiceStateDto {
+            camera: true,
+            ..state
+        };
+        assert_eq!(
+            describe("Ada", &camera(state(true, false))),
+            "Ada, muted, camera on"
+        );
+        assert_eq!(
+            describe("Ada", &camera(sharing(false, Some(ShareKind::Screen)))),
+            "Ada, camera on, sharing their screen"
+        );
     }
 }

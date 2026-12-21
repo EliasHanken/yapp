@@ -1,0 +1,399 @@
+//! Cameras in your call (camera plan slice 6), first as plain decisions: what the
+//! stage's camera button does, what your camera tells you when it stops or can't start,
+//! whose tile draws a camera, and how big the app says it draws them. The views are
+//! `camera_view.rs`.
+//!
+//! Others' cameras show by themselves in their tiles, in place of their face, at the
+//! size the tile is drawn (client-core receives the layer that fits). Your own tile is
+//! drawn from what you send, after effects, mirrored on your screen only.
+
+use std::collections::HashSet;
+
+use yapp_client_core::call::{CameraError, CameraStop, CameraView, TileSize, YourCamera};
+use yapp_domain::UserId;
+use yapp_protocol::http::VoiceStateDto;
+
+use crate::icons::Icon;
+use crate::watching::SHARE_TILE_WIDTH;
+
+/// Whether this build shows the camera button: dev builds only, until the first-time
+/// preview comes (camera slice 7).
+pub(crate) const CAMERA_BUTTON: bool = cfg!(debug_assertions);
+
+/// A camera tile's width on the stage, as a share's; it keeps a 16:9 shape.
+pub(crate) const CAMERA_TILE_WIDTH: f32 = SHARE_TILE_WIDTH;
+pub(crate) const CAMERA_TILE_HEIGHT: f32 = CAMERA_TILE_WIDTH * 9.0 / 16.0;
+
+/// What pressing the camera button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CameraAction {
+    TurnOn,
+    /// Turn it off, or call off one that is starting.
+    TurnOff,
+}
+
+/// The stage's camera button. Like mute and deafen it keeps its name, and says whether
+/// the camera is on with its icon and pressed state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CameraButton {
+    pub action: CameraAction,
+    pub icon: Icon,
+    pub pressed: bool,
+    pub label: &'static str,
+}
+
+/// The camera button, if there is one: in builds that show it (`shown`), where this app
+/// and server carry a camera (`available`), and while the call is `connected` or there
+/// is a camera to turn off.
+pub(crate) fn camera_button(
+    shown: bool,
+    available: bool,
+    connected: bool,
+    camera: &YourCamera,
+) -> Option<CameraButton> {
+    if !(shown && available) {
+        return None;
+    }
+    let (action, icon, pressed, label) = match camera {
+        YourCamera::On => (CameraAction::TurnOff, Icon::CameraOff, true, "Camera"),
+        YourCamera::Starting => (
+            CameraAction::TurnOff,
+            Icon::CameraOff,
+            true,
+            "Camera (starting…)",
+        ),
+        YourCamera::Off | YourCamera::Stopped(_) if connected => {
+            (CameraAction::TurnOn, Icon::Camera, false, "Camera")
+        }
+        YourCamera::Off | YourCamera::Stopped(_) => return None,
+    };
+    Some(CameraButton {
+        action,
+        icon,
+        pressed,
+        label,
+    })
+}
+
+/// What to tell you when your camera went from `before` to `now`: why it stopped, or why
+/// it couldn't start. Nothing when you turned it off yourself, or left the call.
+pub(crate) fn camera_note(before: &YourCamera, now: &YourCamera) -> Option<String> {
+    let YourCamera::Stopped(stop) = now else {
+        return None;
+    };
+    let note = match stop {
+        CameraStop::You | CameraStop::Left => return None,
+        CameraStop::Failed(why) if *before == YourCamera::Starting => {
+            format!("Couldn't turn your camera on: {why}")
+        }
+        CameraStop::Failed(why) => format!("Your camera stopped: {why}"),
+        CameraStop::SourceClosed => {
+            "Your camera turned off: it was unplugged, or another app took it.".to_owned()
+        }
+        CameraStop::CallLost => "Your camera turned off when the call dropped. Turn it on \
+                                 again when you're ready."
+            .to_owned(),
+        CameraStop::NotAllowed => "You can't turn your camera on in this call.".to_owned(),
+        CameraStop::Full => "This call has as many cameras on as it can take; someone has to \
+                             turn theirs off first."
+            .to_owned(),
+    };
+    Some(note)
+}
+
+/// What to tell you when turning the camera on was turned down before it began. A
+/// refusal that also stops the camera (the call is full, not allowed, a failure) says
+/// so through [`camera_note`], once.
+pub(crate) fn start_error(e: &CameraError) -> Option<String> {
+    let said = match e {
+        CameraError::NotInCall => "You can turn your camera on once the call is connected.",
+        CameraError::Busy => "Your camera is already turning on.",
+        CameraError::Unavailable => "Cameras aren't available on this server or device.",
+        CameraError::Full | CameraError::NotAllowed | CameraError::Stopped => return None,
+        CameraError::Failed(_) => return None,
+    };
+    Some(said.to_owned())
+}
+
+/// Your camera as the app follows it.
+#[derive(Debug, Default)]
+pub(crate) struct YourCameraNote {
+    /// As last seen, to tell what changed.
+    seen: YourCamera,
+    /// Why it stopped or couldn't start, until you close it or turn it on again.
+    pub note: Option<String>,
+}
+
+impl YourCameraNote {
+    /// Your camera is `now`: say why if it stopped by itself or couldn't start.
+    pub(crate) fn changed(&mut self, now: YourCamera) {
+        if now == self.seen {
+            return;
+        }
+        match camera_note(&self.seen, &now) {
+            Some(note) => self.note = Some(note),
+            None if matches!(now, YourCamera::Starting | YourCamera::On) => self.note = None,
+            None => {}
+        }
+        self.seen = now;
+    }
+}
+
+/// Whether `seat`'s tile draws a camera: your own while it's on (from what you send,
+/// `yours_on`), someone else's while their seat says it's on and it's `received`.
+pub(crate) fn draws_camera(
+    seat: &VoiceStateDto,
+    me: UserId,
+    yours_on: bool,
+    received: &HashSet<UserId>,
+) -> bool {
+    match seat.user_id == me {
+        true => yours_on,
+        false => seat.camera && received.contains(&seat.user_id),
+    }
+}
+
+/// How the app draws others' cameras now, for client-core: in tiles while the stage of
+/// your call is on screen (`in_view`), with `enlarged` (who, and the area it fills in
+/// points) at its own size; otherwise hidden. `scale` is the screen's pixels a point.
+pub(crate) fn camera_view(
+    in_view: bool,
+    enlarged: Option<(UserId, f32, f32)>,
+    scale: f32,
+) -> CameraView {
+    if !in_view && enlarged.is_none() {
+        return CameraView::Hidden;
+    }
+    CameraView::Tiles {
+        tile: pixels(CAMERA_TILE_WIDTH, CAMERA_TILE_HEIGHT, scale),
+        enlarged: enlarged.map(|(user, width, height)| (user, pixels(width, height, scale))),
+    }
+}
+
+/// A tile `width` × `height` points big, in pixels on a screen of `scale`.
+fn pixels(width: f32, height: f32, scale: f32) -> TileSize {
+    let px = |points: f32| (points * scale).round().max(2.0) as u32;
+    TileSize {
+        width: px(width),
+        height: px(height),
+    }
+}
+
+/// Someone's camera, as its tile or enlarged view is named: "Ada's camera", "Your
+/// camera".
+pub(crate) fn camera_name(name: &str, yours: bool) -> String {
+    match yours {
+        true => "Your camera".to_owned(),
+        false => format!("{name}'s camera"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use yapp_domain::ChannelId;
+
+    use super::*;
+
+    const ON: YourCamera = YourCamera::On;
+
+    #[test]
+    fn the_button_turns_the_camera_on_and_off_and_keeps_its_name() {
+        let off = camera_button(true, true, true, &YourCamera::Off).expect("a button");
+        assert_eq!(
+            off,
+            CameraButton {
+                action: CameraAction::TurnOn,
+                icon: Icon::Camera,
+                pressed: false,
+                label: "Camera",
+            }
+        );
+        let on = camera_button(true, true, true, &ON).expect("a button");
+        assert_eq!(
+            (on.action, on.icon, on.pressed, on.label),
+            (CameraAction::TurnOff, Icon::CameraOff, true, "Camera")
+        );
+        let starting = camera_button(true, true, true, &YourCamera::Starting).expect("a button");
+        assert_eq!(
+            (starting.action, starting.pressed, starting.label),
+            (CameraAction::TurnOff, true, "Camera (starting…)"),
+            "pressing it again calls it off"
+        );
+        let stopped = YourCamera::Stopped(CameraStop::Full);
+        assert_eq!(
+            camera_button(true, true, true, &stopped).map(|b| b.action),
+            Some(CameraAction::TurnOn),
+            "stopped is off"
+        );
+    }
+
+    #[test]
+    fn the_button_shows_only_where_a_camera_can_go() {
+        assert_eq!(
+            camera_button(false, true, true, &YourCamera::Off),
+            None,
+            "not in this build"
+        );
+        assert_eq!(
+            camera_button(true, false, true, &YourCamera::Off),
+            None,
+            "this server or app can't carry one"
+        );
+        assert_eq!(
+            camera_button(true, true, false, &YourCamera::Off),
+            None,
+            "not connected yet"
+        );
+        assert_eq!(
+            camera_button(true, true, false, &ON).map(|b| b.action),
+            Some(CameraAction::TurnOff),
+            "a camera that's on can always be turned off"
+        );
+    }
+
+    #[test]
+    fn a_camera_that_stops_by_itself_says_why_and_one_you_stop_says_nothing() {
+        let stopped = |why| YourCamera::Stopped(why);
+        assert_eq!(camera_note(&ON, &stopped(CameraStop::You)), None);
+        assert_eq!(camera_note(&ON, &stopped(CameraStop::Left)), None);
+        assert_eq!(camera_note(&ON, &ON), None);
+        assert_eq!(
+            camera_note(&ON, &stopped(CameraStop::SourceClosed)).as_deref(),
+            Some("Your camera turned off: it was unplugged, or another app took it.")
+        );
+        assert_eq!(
+            camera_note(&ON, &stopped(CameraStop::CallLost)).as_deref(),
+            Some(
+                "Your camera turned off when the call dropped. Turn it on again when you're ready."
+            )
+        );
+        assert_eq!(
+            camera_note(&YourCamera::Starting, &stopped(CameraStop::Full)).as_deref(),
+            Some(
+                "This call has as many cameras on as it can take; someone has to turn theirs \
+                 off first."
+            )
+        );
+        assert_eq!(
+            camera_note(&YourCamera::Starting, &stopped(CameraStop::NotAllowed)).as_deref(),
+            Some("You can't turn your camera on in this call.")
+        );
+        let failed = || stopped(CameraStop::Failed("YAPP may not use the camera".into()));
+        assert_eq!(
+            camera_note(&YourCamera::Starting, &failed()).as_deref(),
+            Some("Couldn't turn your camera on: YAPP may not use the camera")
+        );
+        assert_eq!(
+            camera_note(&ON, &failed()).as_deref(),
+            Some("Your camera stopped: YAPP may not use the camera")
+        );
+    }
+
+    #[test]
+    fn a_note_stays_until_the_camera_turns_on_again() {
+        let mut yours = YourCameraNote::default();
+        yours.changed(YourCamera::Starting);
+        yours.changed(YourCamera::Stopped(CameraStop::Full));
+        assert!(yours.note.is_some());
+        yours.changed(YourCamera::Stopped(CameraStop::Full));
+        assert!(yours.note.is_some(), "the same news again keeps it");
+        yours.changed(YourCamera::Starting);
+        assert_eq!(yours.note, None, "trying again clears it");
+    }
+
+    #[test]
+    fn a_refusal_before_it_began_says_why_once() {
+        assert_eq!(
+            start_error(&CameraError::NotInCall).as_deref(),
+            Some("You can turn your camera on once the call is connected.")
+        );
+        assert_eq!(
+            start_error(&CameraError::Busy).as_deref(),
+            Some("Your camera is already turning on.")
+        );
+        assert_eq!(
+            start_error(&CameraError::Unavailable).as_deref(),
+            Some("Cameras aren't available on this server or device.")
+        );
+        for said_by_the_note in [
+            CameraError::Full,
+            CameraError::NotAllowed,
+            CameraError::Stopped,
+            CameraError::Failed("busy".into()),
+        ] {
+            assert_eq!(start_error(&said_by_the_note), None, "{said_by_the_note:?}");
+        }
+    }
+
+    fn seat(user: UserId, camera: bool) -> VoiceStateDto {
+        VoiceStateDto {
+            user_id: user,
+            channel_id: ChannelId::new(),
+            self_mute: false,
+            self_deaf: false,
+            sharing: None,
+            camera,
+        }
+    }
+
+    #[test]
+    fn a_tile_draws_a_camera_that_is_on_and_received_and_yours_from_what_you_send() {
+        let (me, ada, bob) = (UserId::new(), UserId::new(), UserId::new());
+        let received = HashSet::from([ada]);
+        assert!(draws_camera(&seat(ada, true), me, false, &received));
+        assert!(
+            !draws_camera(&seat(bob, true), me, false, &received),
+            "on, but not received (past the cap): their face"
+        );
+        assert!(
+            !draws_camera(&seat(ada, false), me, false, &received),
+            "turned off, before the received set caught up"
+        );
+        assert!(draws_camera(&seat(me, true), me, true, &received));
+        assert!(
+            draws_camera(&seat(me, false), me, true, &received),
+            "yours goes by this device, before the seat says so"
+        );
+        assert!(!draws_camera(&seat(me, true), me, false, &received));
+    }
+
+    #[test]
+    fn cameras_are_received_at_the_size_they_are_drawn_and_not_off_screen() {
+        assert_eq!(camera_view(false, None, 2.0), CameraView::Hidden);
+        assert_eq!(
+            camera_view(true, None, 2.0),
+            CameraView::Tiles {
+                tile: TileSize {
+                    width: 512,
+                    height: 288,
+                },
+                enlarged: None,
+            },
+            "a tile on a Retina screen"
+        );
+        let ada = UserId::new();
+        assert_eq!(
+            camera_view(false, Some((ada, 1200.0, 700.0)), 1.5),
+            CameraView::Tiles {
+                tile: TileSize {
+                    width: 384,
+                    height: 216,
+                },
+                enlarged: Some((
+                    ada,
+                    TileSize {
+                        width: 1800,
+                        height: 1050,
+                    }
+                )),
+            },
+            "enlarged, it fills the main area"
+        );
+    }
+
+    #[test]
+    fn a_camera_is_named_by_whose_it_is() {
+        assert_eq!(camera_name("Ada", false), "Ada's camera");
+        assert_eq!(camera_name("Ada", true), "Your camera");
+    }
+}

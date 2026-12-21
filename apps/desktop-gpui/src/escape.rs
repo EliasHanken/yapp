@@ -25,6 +25,7 @@ pub(crate) enum Layer {
     /// The composer's Aa menu.
     FormatMenu,
     CallDetails,
+    /// A share or a camera filling the main area.
     EnlargedShare,
     Edit,
     QuickReactions,
@@ -133,7 +134,10 @@ impl Shell {
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
-            Layer::EnlargedShare => self.enlarged_share = None,
+            Layer::EnlargedShare => {
+                self.enlarged_share = None;
+                self.enlarged_camera = None;
+            }
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),

@@ -376,6 +376,12 @@ pub struct Shell {
     pub(crate) share_videos: crate::share_video::ShareVideos,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
     pub(crate) enlarged_share: Option<UserId>,
+    /// Your camera, as the app tells you why it stopped (see `camera.rs`).
+    pub(crate) your_camera: crate::camera::YourCameraNote,
+    /// The newest picture of each camera drawn in your call (see `camera_view.rs`).
+    pub(crate) camera_videos: crate::share_video::ShareVideos,
+    /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
+    pub(crate) enlarged_camera: Option<UserId>,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// You hid your own share's tile; kept on this device.
@@ -604,6 +610,9 @@ impl Shell {
             your_share: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
+            your_camera: Default::default(),
+            camera_videos: Default::default(),
+            enlarged_camera: None,
             image_viewer: None,
             your_share_hidden,
             _subs: {
@@ -896,14 +905,20 @@ impl Shell {
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
             }
-            // Cameras and their effects aren't drawn yet (camera slices 6 and 7): nothing
-            // to redraw.
-            Some(
-                ClientEvent::CameraChanged
-                | ClientEvent::CameraEffectChanged
-                | ClientEvent::CamerasChanged
-                | ClientEvent::CameraFrame { .. },
-            ) => return,
+            // Your camera's button, tile and voice bar mark are read while rendering; one
+            // that stopped by itself says why.
+            Some(ClientEvent::CameraChanged) => {
+                self.your_camera.changed(self.client.camera());
+                // About's "Restart to update" waits for the call to end.
+                self.redraw_modal(cx);
+            }
+            // Whose cameras are drawn is read while rendering, which lets go of the
+            // pictures of those no longer drawn. Effects aren't shown yet (camera slice 7).
+            Some(ClientEvent::CamerasChanged | ClientEvent::CameraEffectChanged) => {}
+            // Many a second: redraws only for a camera on screen (it notifies itself).
+            Some(ClientEvent::CameraFrame { user_id }) => {
+                return self.camera_frame_came(user_id, cx);
+            }
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)
             }
@@ -954,6 +969,7 @@ impl Shell {
                         self.load_channel_widgets(channel, cx);
                     }
                     self.your_share.changed(self.client.screen_share());
+                    self.your_camera.changed(self.client.camera());
                     self.forget_unwatched_videos(cx);
                 }
             }
@@ -1234,7 +1250,9 @@ impl Shell {
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
-            Layer::EnlargedShare => self.enlarged_share_here().is_some(),
+            Layer::EnlargedShare => {
+                self.enlarged_share_here().is_some() || self.enlarged_camera_here().is_some()
+            }
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::Confirm => self.confirming.is_some(),
@@ -2693,11 +2711,18 @@ impl Render for Shell {
                 self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
+                let camera_note = self.render_camera_note(cx);
                 self.catch_up_share_videos(cx);
                 self.follow_your_preview(window);
-                // An enlarged share takes the place of the stage, messages and composer.
-                let enlarged =
-                    (self.enlarged_share_here()).map(|tile| self.render_enlarged_share(tile, cx));
+                self.catch_up_camera_videos(cx);
+                self.follow_cameras(window);
+                // An enlarged share or camera takes the place of the stage, messages and
+                // composer.
+                let enlarged = match self.enlarged_share_here() {
+                    Some(tile) => Some(self.render_enlarged_share(tile, cx)),
+                    None => (self.enlarged_camera_here())
+                        .map(|user| self.render_enlarged_camera(user, cx)),
+                };
                 let stage = self.render_stage(window, cx);
                 let body = self.render_body(cx);
                 // Rules that wait for you open their page once, and close the composer.
@@ -2741,6 +2766,7 @@ impl Render for Shell {
                             .flex()
                             .flex_col()
                             .children(sharing_bar)
+                            .children(camera_note)
                             .map(|d| {
                                 if let Some(open) = &self.requests {
                                     d.children(banner).child(open.page.clone())

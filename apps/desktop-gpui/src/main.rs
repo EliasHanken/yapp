@@ -24,6 +24,8 @@ mod bridge;
 mod call_controls;
 mod call_details;
 mod calls;
+mod camera;
+mod camera_view;
 mod channel_editor;
 mod channel_menu;
 mod codes_step;
@@ -41,6 +43,8 @@ mod crash_offer;
 mod crash_sheet;
 mod custom_emoji;
 mod details;
+#[cfg(debug_assertions)]
+mod dev_camera;
 mod dm_requests;
 mod draft_gif;
 mod drafts;

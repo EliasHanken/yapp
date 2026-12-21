@@ -6,8 +6,8 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget};
 
@@ -316,20 +316,48 @@ impl Shell {
             return Some(element.into_any_element());
         }
         let note = self.your_share.note.clone()?;
-        let element = row
+        Some(self.render_note_bar("sharing-note", note, cx, |this| this.your_share.note = None))
+    }
+
+    /// At the top of the main area: why something of yours in the call (a share, your
+    /// camera) stopped or couldn't start, with Close, which calls `close`.
+    pub(crate) fn render_note_bar(
+        &self,
+        id: &'static str,
+        note: String,
+        cx: &mut Context<Self>,
+        close: impl Fn(&mut Self) + 'static,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .px(Theme::space(4))
+            .py(Theme::space(2))
+            .border_b_1()
+            .border_color(c.line)
+            .text_size(px(t.size.small))
             .role(Role::Status)
             .aria_label(note.clone())
             .child(icon(Icon::Failed, 16.0, c.warning))
             .child(div().flex_1().min_w_0().text_color(c.text).child(note))
             .child(
-                icon_button("sharing-note-close", Icon::Close, "Close", &t).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.your_share.note = None;
-                        cx.notify();
-                    },
-                )),
-            );
-        Some(element.into_any_element())
+                icon_button(
+                    SharedString::from(format!("{id}-close")),
+                    Icon::Close,
+                    "Close",
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    close(this);
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
     }
 }
 
