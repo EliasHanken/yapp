@@ -159,13 +159,14 @@ pub enum Message {
 /// carry a second body.
 pub const MAX_ID_BYTES: usize = 256;
 
-/// Read one JSON-RPC message. On failure, the id to answer with (null if unreadable).
-pub fn parse(body: &[u8]) -> Result<Message, (Value, RpcError)> {
+/// Read one JSON-RPC message. On failure, the id to answer with (null if unreadable) and
+/// the error, boxed: the pair is large and the happy path shouldn't carry its size.
+pub fn parse(body: &[u8]) -> Result<Message, Box<(Value, RpcError)>> {
     let value: Value =
         serde_json::from_slice(body).map_err(|_| (Value::Null, RpcError::parse_error()))?;
     // A batch, or anything that isn't one message.
     let Value::Object(mut object) = value else {
-        return Err((Value::Null, RpcError::invalid_request()));
+        return Err(Box::new((Value::Null, RpcError::invalid_request())));
     };
     let id = match object.remove("id") {
         None => None,
@@ -173,14 +174,14 @@ pub fn parse(body: &[u8]) -> Result<Message, (Value, RpcError)> {
         Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(Value::Number(n)),
         // Null, a fraction, a string past MAX_ID_BYTES, or anything else: MCP's ids are
         // strings or integers, and a long one isn't echoed back.
-        Some(_) => return Err((Value::Null, RpcError::invalid_request())),
+        Some(_) => return Err(Box::new((Value::Null, RpcError::invalid_request()))),
     };
     let answer_to = id.clone().unwrap_or(Value::Null);
     if object.get("jsonrpc") != Some(&Value::String("2.0".into())) {
-        return Err((answer_to, RpcError::invalid_request()));
+        return Err(Box::new((answer_to, RpcError::invalid_request())));
     }
     let Some(Value::String(method)) = object.remove("method") else {
-        return Err((answer_to, RpcError::invalid_request()));
+        return Err(Box::new((answer_to, RpcError::invalid_request())));
     };
     let Some(id) = id else {
         return Ok(Message::Notification);
@@ -190,14 +191,14 @@ pub fn parse(body: &[u8]) -> Result<Message, (Value, RpcError)> {
         Some(Value::Object(p)) => p,
         // MCP's params are always an object. The era isn't known yet: a plain 400.
         Some(_) => {
-            return Err((
+            return Err(Box::new((
                 id,
                 RpcError::new(
                     StatusCode::BAD_REQUEST,
                     code::INVALID_PARAMS,
                     "params must be an object",
                 ),
-            ));
+            )));
         }
     };
     Ok(Message::Request(Request { id, method, params }))
@@ -272,7 +273,7 @@ mod tests {
     use super::*;
 
     fn err(body: &str) -> (Value, RpcError) {
-        parse(body.as_bytes()).unwrap_err()
+        *parse(body.as_bytes()).unwrap_err()
     }
 
     #[test]

@@ -67,7 +67,10 @@ async fn handle(
 ) -> Response {
     let message = match rpc::parse(body) {
         Ok(m) => m,
-        Err((id, e)) => return rpc::error(id, &e),
+        Err(refused) => {
+            let (id, e) = *refused;
+            return rpc::error(id, &e);
+        }
     };
     let id = match &message {
         Message::Request(r) => r.id.clone(),
