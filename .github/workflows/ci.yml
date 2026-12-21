@@ -74,9 +74,9 @@ jobs:
     # Drafts are checked locally (`scripts/check.sh`); marking one ready runs this.
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    # A full run took 57 min on 2026-12-19 and 71 to over 80 on 2026-12-21 (three runs
-    # were cut off at 80); the limit only stops a hung job.
-    timeout-minutes: 120
+    # A full run took 57 min on 2026-12-19 and 71 to 100 on 2026-12-21, slowest when many
+    # runs go at once (three were cut off at 80); the limit only stops a hung job.
+    timeout-minutes: 140
     services:
       postgres:
         image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
@@ -92,15 +92,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Most of a run is tests that each make a database and run every migration.
-      # Nothing here needs to survive a crash, so Postgres skips its waits for the disk.
-      - name: Postgres without fsync (test databases only)
-        run: |
-          docker exec "${{ job.services.postgres.id }}" psql -U yapp -d yapp \
-            -c "ALTER SYSTEM SET fsync = off" \
-            -c "ALTER SYSTEM SET synchronous_commit = off" \
-            -c "ALTER SYSTEM SET full_page_writes = off" \
-            -c "SELECT pg_reload_conf()"
       - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
         uses: ./.github/actions/linux-desktop-deps
       - name: libwebrtc download (cached by its tag)
@@ -198,8 +189,9 @@ jobs:
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
     # Tests took 67 min and saving the cache 2 more on 2026-12-19 (#284 was cancelled
-    # at 77); the limit only stops a hung job.
-    timeout-minutes: 100
+    # at 77), and 85 to over 95 on 2026-12-21 (four runs were cut off at 100); the limit
+    # only stops a hung job.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -214,8 +206,6 @@ jobs:
           & $psql -U postgres -c "CREATE ROLE yapp LOGIN SUPERUSER PASSWORD 'yapp-dev-only'"
           & $psql -U postgres -c "CREATE DATABASE yapp OWNER yapp"
           & $psql -U postgres -tc "SELECT version()"
-          # As on Linux: test databases only, so no waiting for the disk.
-          & $psql -U postgres -c "ALTER SYSTEM SET fsync = off" -c "ALTER SYSTEM SET synchronous_commit = off" -c "ALTER SYSTEM SET full_page_writes = off" -c "SELECT pg_reload_conf()"
       # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
       # here with +crt-static (GPUI's own home, Zed, does the same).
       - name: libwebrtc download (cached by its tag)
