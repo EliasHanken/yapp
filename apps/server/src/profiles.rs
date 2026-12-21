@@ -314,26 +314,39 @@ async fn load(
     Ok(profile)
 }
 
+/// [`can_see`] as SQL: may the viewer bound at `$v` know the user bound at `$u` exists?
+/// A macro so every query stays a `&'static str` literal (sqlx `SqlSafeStr`).
+macro_rules! visible {
+    ($v:literal, $u:literal) => {
+        concat!(
+            "(", $v, " = ", $u,
+            " OR EXISTS (SELECT 1 FROM memberships va JOIN memberships vb ON vb.workspace_id = va.workspace_id \
+               WHERE va.user_id = ", $v, " AND vb.user_id = ", $u, ")",
+            " OR EXISTS (SELECT 1 FROM channel_members va JOIN channel_members vb ON vb.channel_id = va.channel_id \
+               WHERE va.user_id = ", $v, " AND vb.user_id = ", $u, " AND vb.request IS NULL)",
+            " OR EXISTS (SELECT 1 FROM friend_requests vr WHERE vr.from_id = ", $u, " AND vr.to_id = ", $v,
+            " AND vr.state = 'pending' AND ", crate::friends::live_request!("vr"), "))"
+        )
+    };
+}
+pub(crate) use visible;
+
 /// May `viewer` know `user` exists? Themselves, or someone they share a workspace or a
-/// conversation with. A conversation counts once `user` is in it, not while it waits on
-/// them as a request: someone deciding sees who asks, but strangers in a group don't see
-/// them until they accept.
+/// conversation with, or who has a friend request waiting on them. A conversation counts
+/// once `user` is in it, not while it waits on them as a request: someone deciding sees
+/// who asks, but strangers in a group don't see them until they accept. A friend request
+/// works the same way: its recipient sees who asks (to decide, block or report them), its
+/// sender doesn't see the recipient.
 pub(crate) async fn can_see(
     conn: &mut PgConnection,
     viewer: UserId,
     user: UserId,
 ) -> Result<bool, AppError> {
-    Ok(sqlx::query_scalar(
-        "SELECT $1 = $2 \
-         OR EXISTS (SELECT 1 FROM memberships a JOIN memberships b ON b.workspace_id = a.workspace_id \
-                    WHERE a.user_id = $1 AND b.user_id = $2) \
-         OR EXISTS (SELECT 1 FROM channel_members a JOIN channel_members b ON b.channel_id = a.channel_id \
-                    WHERE a.user_id = $1 AND b.user_id = $2 AND b.request IS NULL)",
-    )
-    .bind(viewer.as_uuid())
-    .bind(user.as_uuid())
-    .fetch_one(&mut *conn)
-    .await?)
+    Ok(sqlx::query_scalar(concat!("SELECT ", visible!("$1", "$2")))
+        .bind(viewer.as_uuid())
+        .bind(user.as_uuid())
+        .fetch_one(&mut *conn)
+        .await?)
 }
 
 /// Send `user`'s new look to everyone who can see them, themselves included.

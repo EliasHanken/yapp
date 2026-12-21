@@ -115,6 +115,22 @@ pub enum AppError {
     /// safety): the name to show.
     #[error("{0} only takes messages from people they already talk to")]
     DmClosed(String),
+    /// No friend request went to that name: one answer for a name nobody has, a bot, a
+    /// deleted account and a setting that refuses the sender (Friends).
+    #[error(
+        "couldn't send a request to that name: check the spelling; they may not take friend requests"
+    )]
+    FriendRequestRefused,
+    #[error("you're friends already")]
+    AlreadyFriends,
+    #[error(
+        "you have {} friend requests waiting: cancel some first",
+        yapp_domain::MAX_OUTGOING_FRIEND_REQUESTS
+    )]
+    TooManyRequestsOut,
+    /// Someone has as many friends as anyone may: the sentence says who.
+    #[error("{0}")]
+    FriendsFull(&'static str),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -177,13 +193,17 @@ impl AppError {
             AppError::TwoFactorRequired { .. } => ErrorCode::TwoFactorRequired,
             AppError::InvalidTwoFactor { .. } => ErrorCode::InvalidTwoFactor,
             AppError::DmClosed(_) => ErrorCode::DmClosed,
+            AppError::FriendRequestRefused => ErrorCode::FriendRequestRefused,
+            AppError::AlreadyFriends => ErrorCode::AlreadyFriends,
+            AppError::TooManyRequestsOut => ErrorCode::TooManyRequestsOut,
+            AppError::FriendsFull(_) => ErrorCode::FriendsFull,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
 
     fn status(&self) -> StatusCode {
         match self {
-            AppError::NotFound => StatusCode::NOT_FOUND,
+            AppError::NotFound | AppError::FriendRequestRefused => StatusCode::NOT_FOUND,
             AppError::Unauthorized => StatusCode::UNAUTHORIZED,
             AppError::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -217,9 +237,12 @@ impl AppError {
             }
             AppError::BotLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::InteractionExpired | AppError::RecoveryCodesExpired => StatusCode::GONE,
-            AppError::PollClosed | AppError::PollLocked | AppError::Conflict(_) => {
-                StatusCode::CONFLICT
-            }
+            AppError::PollClosed
+            | AppError::PollLocked
+            | AppError::Conflict(_)
+            | AppError::AlreadyFriends
+            | AppError::TooManyRequestsOut
+            | AppError::FriendsFull(_) => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

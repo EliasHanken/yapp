@@ -35,6 +35,10 @@ pub async fn file_report(
     if let Some(queue) = store::file(&state.pool, session.user.id, &req).await? {
         tell_workers(&state, queue).await;
     }
+    // Reporting a friend request declined it: the reporter's devices refetch their list.
+    if req.friend_request.is_some() {
+        crate::friends::changed(&state, [session.user.id]);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

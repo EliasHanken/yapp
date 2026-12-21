@@ -318,3 +318,25 @@ fn an_ai_tool_from_a_newer_server_is_unknown() {
     let activity: AiTokenActivityResponse = decode(v);
     assert_eq!(activity.calls[0].tool, AiTool::Unknown);
 }
+
+#[test]
+fn friends_choices_and_outcomes_from_a_newer_server_are_unknown() {
+    use yapp_protocol::friends::{
+        FriendRequestOutcome, FriendSettingsDto, SendFriendRequestResponse,
+    };
+    let settings: FriendSettingsDto = decode(golden_with(
+        "friend_settings",
+        "/requests_from",
+        "friends_of_friends".into(),
+    ));
+    assert_eq!(
+        settings.requests_from,
+        yapp_domain::FriendRequestsFrom::Unknown
+    );
+    let sent: SendFriendRequestResponse = decode(golden_with(
+        "send_friend_request_response",
+        "/outcome",
+        "queued".into(),
+    ));
+    assert_eq!(sent.outcome, FriendRequestOutcome::Unknown);
+}

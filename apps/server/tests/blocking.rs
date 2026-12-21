@@ -570,6 +570,7 @@ mod hub {
             wants_profile_extras: true,
             wants_dm_requests: false,
             wants_voice_pings: false,
+            wants_friends: false,
         });
         rx
     }

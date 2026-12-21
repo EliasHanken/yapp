@@ -298,6 +298,10 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
             "who can message them",
             "SELECT count(*) FROM users WHERE id = $1 AND dm_from <> 'workspaces'",
         ),
+        (
+            "who can send them friend requests",
+            "SELECT count(*) FROM users WHERE id = $1 AND friend_requests_from <> 'everyone'",
+        ),
     ] {
         assert_eq!(c.count(sql, c.s.bob).await, 0, "{what}");
     }
@@ -583,6 +587,11 @@ const EMPTIED: &[(&str, &str)] = &[
     // Personal AI tokens (Connect slice 6): revoked when deletion is asked for, gone
     // with the account.
     ("access_tokens", "user_id"),
+    // Friends: friendships and friend requests, both ways.
+    ("friendships", "user_lo"),
+    ("friendships", "user_hi"),
+    ("friend_requests", "from_id"),
+    ("friend_requests", "to_id"),
 ];
 
 #[sqlx::test(migrations = "./migrations")]

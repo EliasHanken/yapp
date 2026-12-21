@@ -475,7 +475,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::APPS_DEV),
+        Some(&yapp_protocol::version::FRIENDS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -483,6 +483,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::MCP, "mcp.v1");
     assert_eq!(yapp_protocol::version::VOICE_PING, "voice.ping.v1");
     assert_eq!(yapp_protocol::version::APPS_DEV, "apps.dev.v1");
+    assert_eq!(yapp_protocol::version::FRIENDS, "friends.v1");
 }
 
 #[test]
@@ -2244,6 +2245,7 @@ fn report_types() {
                 message_id: MessageId::from_uuid(uid(4)),
             }),
             user: None,
+            friend_request: None,
             reason: ReportReason::Harassment,
             note: "again".into(),
             to_instance: false,
@@ -2257,6 +2259,7 @@ fn report_types() {
                 user_id: UserId::from_uuid(uid(1)),
                 workspace_id: WorkspaceId::from_uuid(uid(2)),
             }),
+            friend_request: None,
             reason: ReportReason::Illegal,
             note: String::new(),
             to_instance: true,
@@ -2277,6 +2280,7 @@ fn report_types() {
                     reason: ReportReason::SelfHarm,
                     note: "worried".into(),
                     at: datetime!(2026-12-18 09:00:00 UTC),
+                    friend_request_sent_at: None,
                 }],
                 snapshot: Some(ReportSnapshotDto {
                     author: Some(user()),
@@ -3119,4 +3123,155 @@ fn write_scopes_dont_parse() {
         .is_err()
     );
     assert!(serde_json::from_str::<SetAiToolsRequest>(r#"{"enabled":true,"x":1}"#).is_err());
+}
+
+#[test]
+fn friends_types_are_frozen() {
+    use yapp_domain::{FriendRequestId, FriendRequestsFrom};
+    use yapp_protocol::friends::{
+        FriendDto, FriendRequestOutcome, FriendSettingsDto, FriendsResponse,
+        IncomingFriendRequestDto, OutgoingFriendRequestDto, SendFriendRequest,
+        SendFriendRequestResponse, UpdateFriendSettingsRequest,
+    };
+    use yapp_protocol::reports::{ReportReason, ReportRequest, ReportedFriendRequest};
+    let bob = UserDto {
+        id: UserId::from_uuid(uid(2)),
+        username: "bob".into(),
+        display_name: "Bob".into(),
+        avatar: None,
+        bot: false,
+    };
+    check(
+        "send_friend_request_by_username",
+        &SendFriendRequest {
+            username: Some("mira".into()),
+            user_id: None,
+        },
+    );
+    check(
+        "send_friend_request_by_id",
+        &SendFriendRequest {
+            username: None,
+            user_id: Some(bob.id),
+        },
+    );
+    check(
+        "send_friend_request_response",
+        &SendFriendRequestResponse {
+            outcome: FriendRequestOutcome::Friends,
+        },
+    );
+    check(
+        "friends_response",
+        &FriendsResponse {
+            friends: vec![FriendDto {
+                user: bob.clone(),
+                since: datetime!(2026-12-20 09:00:00 UTC),
+            }],
+            incoming: vec![IncomingFriendRequestDto {
+                user: user(),
+                sent_at: datetime!(2026-12-20 09:30:00 UTC),
+            }],
+            outgoing: vec![
+                OutgoingFriendRequestDto {
+                    id: FriendRequestId::from_uuid(uid(8)),
+                    username: "Mira".into(),
+                    user_id: None,
+                    user: None,
+                    sent_at: datetime!(2026-12-21 10:00:00 UTC),
+                },
+                OutgoingFriendRequestDto {
+                    id: FriendRequestId::from_uuid(uid(9)),
+                    username: "bob".into(),
+                    user_id: Some(bob.id),
+                    user: Some(bob.clone()),
+                    sent_at: datetime!(2026-12-21 09:00:00 UTC),
+                },
+            ],
+        },
+    );
+    check(
+        "friend_settings",
+        &FriendSettingsDto {
+            requests_from: FriendRequestsFrom::Workspaces,
+        },
+    );
+    check(
+        "update_friend_settings_request",
+        &UpdateFriendSettingsRequest {
+            requests_from: FriendRequestsFrom::Nobody,
+        },
+    );
+    check("frame_friends_changed", &ServerFrame::FriendsChanged);
+    check(
+        "rate_limit_kind_friend_requests",
+        &RateLimitKind::FriendRequests,
+    );
+    check(
+        "report_friend_request",
+        &ReportRequest {
+            message: None,
+            user: None,
+            friend_request: Some(ReportedFriendRequest { user_id: bob.id }),
+            reason: ReportReason::Harassment,
+            note: String::new(),
+            to_instance: false,
+        },
+    );
+    for (name, code, message) in [
+        (
+            "error_friend_request_refused",
+            ErrorCode::FriendRequestRefused,
+            "couldn't send a request to that name: check the spelling; they may not take friend requests",
+        ),
+        (
+            "error_already_friends",
+            ErrorCode::AlreadyFriends,
+            "you're friends already",
+        ),
+        (
+            "error_too_many_requests_out",
+            ErrorCode::TooManyRequestsOut,
+            "you have 100 friend requests waiting: cancel some first",
+        ),
+        (
+            "error_friends_full",
+            ErrorCode::FriendsFull,
+            "they have as many friends as anyone may",
+        ),
+    ] {
+        check(
+            name,
+            &ErrorBody {
+                error: ErrorDetail {
+                    code,
+                    message: message.into(),
+                    limit: None,
+                },
+            },
+        );
+    }
+}
+
+#[test]
+fn friend_requests_refuse_choices_and_fields_they_dont_know() {
+    use yapp_protocol::friends::{SendFriendRequest, UpdateFriendSettingsRequest};
+    let ok: UpdateFriendSettingsRequest =
+        serde_json::from_str(r#"{"requests_from":"nobody"}"#).unwrap();
+    assert_eq!(ok.requests_from, yapp_domain::FriendRequestsFrom::Nobody);
+    for bad in [
+        r#"{"requests_from":"friends_of_friends"}"#,
+        r#"{"requests_from":"unknown"}"#,
+        r#"{"requests_from":"everyone","also":true}"#,
+        r#"{}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<UpdateFriendSettingsRequest>(bad).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(
+        serde_json::from_str::<SendFriendRequest>(r#"{"username":"mira","note":"hi"}"#).is_err(),
+        "a request is a name and nothing more"
+    );
 }

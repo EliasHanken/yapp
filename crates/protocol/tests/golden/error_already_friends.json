@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "already_friends",
+    "message": "you're friends already"
+  }
+}

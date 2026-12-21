@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "friend_request_refused",
+    "message": "couldn't send a request to that name: check the spelling; they may not take friend requests"
+  }
+}

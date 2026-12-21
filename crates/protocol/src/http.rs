@@ -1198,6 +1198,18 @@ pub enum ErrorCode {
     /// safety, `dm_requests.v1`): the conversation wasn't started. `403`; the message
     /// names them.
     DmClosed,
+    /// No friend request went to that name (`friends.v1`): nobody has it, it's a bot or
+    /// a deleted account, or they don't take requests from you. One answer for all.
+    /// `404`.
+    FriendRequestRefused,
+    /// You're friends already (`friends.v1`). `409`.
+    AlreadyFriends,
+    /// You have as many requests waiting on others as you may (`friends.v1`): cancel
+    /// some first. `409`.
+    TooManyRequestsOut,
+    /// You, or they, have as many friends as anyone may (`friends.v1`); the message says
+    /// which. `409`.
+    FriendsFull,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1385,6 +1397,8 @@ pub enum RateLimitKind {
     /// Registering apps and uploading their versions (a day's worth, for developers who
     /// aren't instance admins), or pausing and resuming one (Connect slice 1).
     Apps,
+    /// Sending friend requests (`friends.v1`), counted before the name is looked up.
+    FriendRequests,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

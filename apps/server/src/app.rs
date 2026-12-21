@@ -109,6 +109,9 @@ pub struct Config {
     pub forum_posts_per_user: (usize, Duration),
     /// Reports a user may make: each lands in moderators' queues.
     pub reports_per_user: (usize, Duration),
+    /// Friend requests a user may send, counted before the name is looked up, so
+    /// probing names costs as much as asking (docs/plans/2026-12-20-friends.md).
+    pub friend_requests_per_user: (usize, Duration),
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -204,6 +207,7 @@ impl Default for Config {
             voice_ping_stale: crate::voice::PING_STALE,
             forum_posts_per_user: (10, Duration::from_secs(60 * 60)),
             reports_per_user: (10, Duration::from_secs(60 * 60)),
+            friend_requests_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -259,6 +263,7 @@ pub struct AppState {
     pub voice_ping_limiter: Arc<LoginLimiter>,
     pub forum_post_limiter: Arc<LoginLimiter>,
     pub report_limiter: Arc<LoginLimiter>,
+    pub friend_request_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
     /// Crash reports kept from each account, and from every account together, over a
     /// rolling day; and which crashes each account sent today.
@@ -369,6 +374,10 @@ impl AppState {
             report_limiter: Arc::new(LoginLimiter::new(
                 config.reports_per_user.0,
                 config.reports_per_user.1,
+            )),
+            friend_request_limiter: Arc::new(LoginLimiter::new(
+                config.friend_requests_per_user.0,
+                config.friend_requests_per_user.1,
             )),
             crash_report_limiter: Arc::new(LoginLimiter::new(
                 config.crash_reports_per_user.0,
@@ -519,6 +528,7 @@ impl AppState {
             RateLimitKind::VoicePings => &self.voice_ping_limiter,
             RateLimitKind::ForumPosts => &self.forum_post_limiter,
             RateLimitKind::Reports => &self.report_limiter,
+            RateLimitKind::FriendRequests => &self.friend_request_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -639,6 +649,25 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/account/dm-settings",
             get(crate::dm_requests::http::settings).put(crate::dm_requests::http::set_settings),
+        )
+        .route("/v1/friends", get(crate::friends::http::list))
+        .route("/v1/friends/requests", post(crate::friends::http::send))
+        .route(
+            "/v1/friends/requests/{id}",
+            delete(crate::friends::http::cancel),
+        )
+        .route(
+            "/v1/friends/requests/{id}/accept",
+            post(crate::friends::http::accept),
+        )
+        .route(
+            "/v1/friends/requests/{id}/decline",
+            post(crate::friends::http::decline),
+        )
+        .route("/v1/friends/{id}", delete(crate::friends::http::remove))
+        .route(
+            "/v1/account/friend-settings",
+            get(crate::friends::http::settings).put(crate::friends::http::set_settings),
         )
         .route("/v1/search", get(http::search))
         .route("/v1/gifs/search", get(http::search_gifs))
@@ -1114,6 +1143,7 @@ async fn spawn_inner(
     crate::peace::spawn_sweeper(state.clone());
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());
+    crate::friends::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
