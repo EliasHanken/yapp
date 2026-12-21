@@ -366,7 +366,7 @@ pub async fn send(
     lock(&mut tx, me, them).await?;
     // Your own block is yours to know: unblock first.
     if has_blocked(&mut tx, me, them).await? {
-        return Err(AppError::Forbidden);
+        return Err(AppError::YouBlockedThem);
     }
     let (lo, hi) = pair(me, them);
     let friends: bool = sqlx::query_scalar(

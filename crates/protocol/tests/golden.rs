@@ -3248,6 +3248,11 @@ fn friends_types_are_frozen() {
             ErrorCode::FriendsFull,
             "they have as many friends as anyone may",
         ),
+        (
+            "error_you_blocked_them",
+            ErrorCode::YouBlockedThem,
+            "you blocked them: unblock them to send a friend request",
+        ),
     ] {
         check(
             name,

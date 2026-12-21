@@ -132,6 +132,9 @@ pub enum AppError {
         yapp_domain::MAX_OUTGOING_FRIEND_REQUESTS
     )]
     TooManyRequestsOut,
+    /// You asked someone you blocked to be friends: yours to know (Friends).
+    #[error("you blocked them: unblock them to send a friend request")]
+    YouBlockedThem,
     /// Someone has as many friends as anyone may: the sentence says who.
     #[error("{0}")]
     FriendsFull(&'static str),
@@ -201,6 +204,7 @@ impl AppError {
             AppError::AlreadyFriends => ErrorCode::AlreadyFriends,
             AppError::TooManyRequestsOut => ErrorCode::TooManyRequestsOut,
             AppError::FriendsFull(_) => ErrorCode::FriendsFull,
+            AppError::YouBlockedThem => ErrorCode::YouBlockedThem,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -215,6 +219,7 @@ impl AppError {
             AppError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             AppError::WrongPassword
             | AppError::Forbidden
+            | AppError::YouBlockedThem
             | AppError::TimedOut(_)
             | AppError::RulesNotAccepted
             | AppError::DmClosed(_)

@@ -9,7 +9,7 @@
 //!   before anything is looked up. One answer, `404 friend_request_refused`, for a name
 //!   nobody has, a bot, a deleted account, and someone whose setting doesn't take
 //!   requests from you; `409 already_friends`; `409 too_many_requests_out` past 100
-//!   waiting; `409 friends_full` at 1,000 friends; `403 forbidden` for someone you
+//!   waiting; `409 friends_full` at 1,000 friends; `403 you_blocked_them` for someone you
 //!   blocked; `400` for yourself. Anything else is "sent", even when the request will
 //!   never reach them (they blocked you, declined you lately, or have too many waiting).
 //! - `GET /v1/friends` ([`FriendsResponse`]): your friends, the requests waiting on you

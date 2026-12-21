@@ -1449,3 +1449,22 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
     let v = f.cache.open_channel(f.x).unwrap();
     assert!(v.is_empty() || v.rows(0..1).unwrap()[0].poll.is_none());
 }
+
+/// What logout deletes before it removes the files: if they can't be removed, or an
+/// offline handle leaves them, nothing of the account's friends is left in them.
+#[tokio::test]
+async fn deleting_everything_forgets_friends_too() {
+    let f = fixture().await;
+    let lists = yapp_protocol::friends::FriendsResponse {
+        friends: vec![yapp_protocol::friends::FriendDto {
+            user: f.me.clone(),
+            since: datetime!(2026-12-21 12:00:00 UTC),
+        }],
+        incoming: Vec::new(),
+        outgoing: Vec::new(),
+    };
+    f.cache.store_friends(Some(&lists)).await.unwrap();
+    assert_eq!(f.cache.friends().unwrap(), Some(lists));
+    f.cache.delete_all().await.unwrap();
+    assert_eq!(f.cache.friends().unwrap(), None);
+}

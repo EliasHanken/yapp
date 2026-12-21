@@ -51,6 +51,20 @@ pub(crate) struct Friends {
     lists: Mutex<FriendsResponse>,
     /// One read of the lists at a time, so an older answer never replaces a newer one.
     reading: tokio::sync::Mutex<()>,
+    /// The refetch `friends.changed` asks for: at most one running and one more after
+    /// it, however many frames come.
+    refetch: Mutex<Refetch>,
+    /// Reads of the lists from the server, for tests to count.
+    #[cfg(test)]
+    fetches: std::sync::atomic::AtomicUsize,
+}
+
+/// Where the refetch for `friends.changed` stands.
+#[derive(Default)]
+struct Refetch {
+    running: bool,
+    /// Another change came while it ran: read once more after it.
+    again: bool,
 }
 
 fn empty() -> FriendsResponse {
@@ -63,36 +77,36 @@ fn empty() -> FriendsResponse {
 
 impl Default for Friends {
     fn default() -> Self {
-        Friends {
-            lists: Mutex::new(empty()),
-            reading: Default::default(),
-        }
+        Friends::holding(empty())
     }
 }
 
 impl Friends {
+    fn holding(lists: FriendsResponse) -> Self {
+        Friends {
+            lists: Mutex::new(lists),
+            reading: Default::default(),
+            refetch: Default::default(),
+            #[cfg(test)]
+            fetches: Default::default(),
+        }
+    }
+
     /// The lists `cache` kept from last time, or none.
     pub(crate) fn restored(cache: &Cache) -> Self {
         let lists = cache.friends().unwrap_or_else(|e| {
             tracing::debug!(error = %e, "reading cached friends failed");
             None
         });
-        Friends {
-            lists: Mutex::new(lists.unwrap_or_else(empty)),
-            reading: Default::default(),
-        }
+        Friends::holding(lists.unwrap_or_else(empty))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, FriendsResponse> {
         self.lists.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Hold `lists`; returns whether they changed.
-    fn replace(&self, lists: FriendsResponse) -> bool {
-        let mut held = self.lock();
-        let changed = *held != lists;
-        *held = lists;
-        changed
+    fn refetch(&self) -> std::sync::MutexGuard<'_, Refetch> {
+        self.refetch.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
@@ -100,22 +114,43 @@ impl Shared {
     /// Read your lists from the server, keep them, and say if they changed.
     pub(crate) async fn refresh_friends(&self) -> Result<()> {
         let _turn = self.friends.reading.lock().await;
+        #[cfg(test)]
+        self.friends.fetches.fetch_add(1, Ordering::Relaxed);
         let lists: FriendsResponse = self.api.get_json("/v1/friends").await?;
-        if self.friends.replace(lists.clone()) {
-            self.cache.store_friends(Some(&lists)).await?;
-            let _ = self.events.send(ClientEvent::FriendsChanged);
-        }
-        Ok(())
+        self.hold_friends(Some(lists)).await
     }
 
     /// The server has no friends: hold none, here or in the cache.
     pub(crate) async fn forget_friends(&self) -> Result<()> {
         let _turn = self.friends.reading.lock().await;
-        self.cache.store_friends(None).await?;
-        if self.friends.replace(empty()) {
+        self.hold_friends(None).await
+    }
+
+    /// Keep `lists` (none: a server without friends) if they differ from those held:
+    /// the cache first, so it's never behind what was told, then here, then the event.
+    /// A cache that can't be written still gets the event (the error is returned after),
+    /// since the lists shown changed. The caller holds `reading`.
+    async fn hold_friends(&self, lists: Option<FriendsResponse>) -> Result<()> {
+        let shown = lists.clone().unwrap_or_else(empty);
+        let changed = *self.friends.lock() != shown;
+        if !changed && lists.is_some() {
+            return Ok(());
+        }
+        let stored = self.cache.store_friends(lists.as_ref()).await;
+        if changed {
+            *self.friends.lock() = shown;
             let _ = self.events.send(ClientEvent::FriendsChanged);
         }
-        Ok(())
+        stored
+    }
+
+    /// After a change of yours succeeded, read the lists so they're current when it
+    /// returns. A failed read doesn't undo the change: it's logged, and the server's
+    /// `friends.changed` brings the lists soon anyway.
+    async fn friends_after_change(&self) {
+        if let Err(e) = self.refresh_friends().await {
+            tracing::debug!(error = %e, "reading friends after a change failed");
+        }
     }
 }
 
@@ -135,25 +170,53 @@ pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
     });
 }
 
-/// The server said your lists changed: read them again in the background.
+/// The server said your lists changed: read them again in the background. A burst of
+/// changes reads them at most twice: one read running, and one after it for whatever
+/// came meanwhile.
 pub(crate) fn changed(sh: &Arc<Shared>) {
+    {
+        let mut refetch = sh.friends.refetch();
+        if refetch.running {
+            refetch.again = true;
+            return;
+        }
+        refetch.running = true;
+    }
     let sh = sh.clone();
     tokio::spawn(async move {
-        if let Err(e) = sh.refresh_friends().await {
-            tracing::debug!(error = %e, "fetching friends after a change failed");
+        loop {
+            if let Err(e) = sh.refresh_friends().await {
+                tracing::debug!(error = %e, "fetching friends after a change failed");
+            }
+            let mut refetch = sh.friends.refetch();
+            if !std::mem::take(&mut refetch.again) {
+                refetch.running = false;
+                return;
+            }
         }
     });
 }
 
-/// `username` as typed, ready to send: without the spaces around it or an `@` before
-/// it (copied from a mention). Refused if nothing is left.
+/// `username` as typed, ready to send: without the spaces around it, then without one
+/// `@` before it (copied from a mention); nothing else changes. Refused if nothing is
+/// left.
 fn typed(username: &str) -> Result<String> {
     let name = username.trim();
-    let name = name.strip_prefix('@').unwrap_or(name).trim();
+    let name = name.strip_prefix('@').unwrap_or(name);
     if name.is_empty() {
         return Err(ClientError::Refused("Type their username.".into()));
     }
     Ok(name.to_owned())
+}
+
+/// Why a send was refused. Only `you_blocked_them` says it was your block; any other
+/// `403` reads as every refused name does ([`REFUSED`]), so nothing else can seem to
+/// tell a cause.
+fn send_refusal(e: crate::api::ApiError) -> ClientError {
+    match ClientError::from(e) {
+        ClientError::Forbidden => ClientError::Refused(REFUSED.into()),
+        other => other,
+    }
 }
 
 impl ClientHandle {
@@ -221,18 +284,12 @@ impl ClientHandle {
             .api
             .send_json(reqwest::Method::POST, "/v1/friends/requests", body)
             .await
-            .map_err(|e| match ClientError::from(e) {
-                // The one refusal the server makes knowing it's you who decided.
-                ClientError::Forbidden => ClientError::Refused(
-                    "You've blocked them. Unblock them to send a request.".into(),
-                ),
-                other => other,
-            })?;
+            .map_err(send_refusal)?;
         let r: SendFriendRequestResponse = sent
             .json()
             .await
             .map_err(|e| ClientError::Network(e.to_string()))?;
-        self.shared.refresh_friends().await?;
+        self.shared.friends_after_change().await;
         Ok(r.outcome)
     }
 
@@ -241,7 +298,8 @@ impl ClientHandle {
         self.need_friends()?;
         let path = format!("/v1/friends/requests/{from}/accept");
         self.shared.api.send(reqwest::Method::POST, &path).await?;
-        self.shared.refresh_friends().await
+        self.shared.friends_after_change().await;
+        Ok(())
     }
 
     /// Decline `from`'s request. They're never told; to them it still shows as sent
@@ -250,7 +308,8 @@ impl ClientHandle {
         self.need_friends()?;
         let path = format!("/v1/friends/requests/{from}/decline");
         self.shared.api.send(reqwest::Method::POST, &path).await?;
-        self.shared.refresh_friends().await
+        self.shared.friends_after_change().await;
+        Ok(())
     }
 
     /// Cancel a request you sent, by its id (`OutgoingFriendRequestDto::id`).
@@ -258,7 +317,8 @@ impl ClientHandle {
         self.need_friends()?;
         let path = format!("/v1/friends/requests/{id}");
         self.shared.api.send(reqwest::Method::DELETE, &path).await?;
-        self.shared.refresh_friends().await
+        self.shared.friends_after_change().await;
+        Ok(())
     }
 
     /// Stop being friends with `user`. You stop seeing each other's status unless you
@@ -267,7 +327,8 @@ impl ClientHandle {
         self.need_friends()?;
         let path = format!("/v1/friends/{user}");
         self.shared.api.send(reqwest::Method::DELETE, &path).await?;
-        self.shared.refresh_friends().await
+        self.shared.friends_after_change().await;
+        Ok(())
     }
 
     /// Who can send you friend requests, from the server.
@@ -305,10 +366,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_typed_name_loses_its_spaces_and_an_at_sign() {
+    fn a_typed_name_loses_its_spaces_and_one_at_sign_only() {
         assert_eq!(typed("  @Mira ").unwrap(), "Mira");
         assert_eq!(typed("mira").unwrap(), "mira");
+        assert_eq!(typed("@ mira").unwrap(), " mira", "the rest stays as typed");
+        assert_eq!(typed("@@mira").unwrap(), "@mira");
         assert!(matches!(typed(" @ "), Err(ClientError::Refused(_))));
+    }
+
+    #[test]
+    fn only_you_blocked_them_says_it_was_your_block() {
+        use crate::api::ApiError;
+        use yapp_protocol::http::ErrorCode;
+        let status = |code| ApiError::Status {
+            status: 403,
+            code,
+            message: "nope".into(),
+            retry_after_s: None,
+            limit: None,
+        };
+        match send_refusal(status(ErrorCode::YouBlockedThem)) {
+            ClientError::Refused(why) => assert!(why.contains("blocked"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        for code in [ErrorCode::Forbidden, ErrorCode::FriendRequestRefused] {
+            match send_refusal(status(code)) {
+                ClientError::Refused(why) => assert_eq!(why, REFUSED),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_changes_reads_the_lists_at_most_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ClientHandle::open_offline(&dir.path().join("c.sqlite3"), UserId::new())
+            .await
+            .unwrap();
+        // Nothing runs until this test waits, so all 50 come while the first is pending.
+        for _ in 0..50 {
+            changed(&c.shared);
+        }
+        let idle = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while c.shared.friends.refetch().running {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(idle.is_ok());
+        assert_eq!(c.shared.friends.fetches.load(Ordering::Relaxed), 2);
+        changed(&c.shared);
+        let idle = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while c.shared.friends.refetch().running {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(idle.is_ok());
+        assert_eq!(
+            c.shared.friends.fetches.load(Ordering::Relaxed),
+            3,
+            "a change after it settles reads again"
+        );
     }
 
     /// Opened with no server: lists from the cache, and nothing asked of anyone.

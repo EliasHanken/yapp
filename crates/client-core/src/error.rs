@@ -183,6 +183,10 @@ impl From<crate::api::ApiError> for ClientError {
                 ..
             } => ClientError::Refused("You're friends already.".into()),
             ApiError::Status {
+                code: ErrorCode::YouBlockedThem,
+                ..
+            } => ClientError::Refused("You've blocked them. Unblock them to send a request.".into()),
+            ApiError::Status {
                 code: ErrorCode::TooManyRequestsOut,
                 ..
             } => ClientError::Refused(format!(

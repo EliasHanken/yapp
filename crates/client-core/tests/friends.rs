@@ -247,3 +247,91 @@ async fn friends_only_is_a_choice_the_app_can_make(pool: PgPool) {
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn every_refused_name_reads_the_same_and_leaves_the_lists_as_they_were(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let carol = env.client("carol").await;
+    online(&alice).await;
+    online(&carol).await;
+    let robot = yapp_server::testing::insert_user(&env.pool, "robot", "!").await;
+    let gone = yapp_server::testing::insert_user(&env.pool, "gone", "!").await;
+    for (sql, who) in [
+        ("UPDATE users SET kind = 'bot' WHERE id = $1", robot),
+        ("UPDATE users SET deleted_at = now() WHERE id = $1", gone),
+    ] {
+        sqlx::query(sql)
+            .bind(who.as_uuid())
+            .execute(&env.pool)
+            .await
+            .unwrap();
+    }
+    // Bob blocked alice: her request to him looks sent, as to anyone.
+    let bob = env.client("bob").await;
+    online(&bob).await;
+    bob.block(env.s.alice).await.unwrap();
+    alice.send_friend_request("carol").await.unwrap();
+    let before = alice.friend_lists();
+    for name in ["nobody-has-this", "robot", "gone"] {
+        match alice.send_friend_request(name).await {
+            Err(ClientError::Refused(why)) => assert_eq!(why, REFUSED, "{name}"),
+            other => panic!("{name}: expected the refusal, got {other:?}"),
+        }
+        assert_eq!(alice.friend_lists(), before, "{name}: nothing changed");
+    }
+    assert_eq!(
+        alice.send_friend_request("bob").await.unwrap(),
+        FriendRequestOutcome::Sent,
+        "someone who blocked you can't be told from anyone else"
+    );
+}
+
+/// The cache file `c` writes to.
+fn cache_file(env: &Env, name: &str) -> std::path::PathBuf {
+    let mut stack = vec![env.dir.path().join(name)];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|x| x == "sqlite3") {
+                return path;
+            }
+        }
+    }
+    panic!("no cache under {name}")
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_change_that_went_through_is_ok_even_when_reading_the_lists_after_fails(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let carol = env.client("carol").await;
+    online(&alice).await;
+    online(&carol).await;
+    carol.send_friend_request("alice").await.unwrap();
+    assert!(
+        eventually(T, || async {
+            alice.friend_state(env.s.carol) == FriendState::AsksYou
+        })
+        .await
+    );
+    // Break alice's cache under her: keeping the lists after the change fails.
+    rusqlite::Connection::open(cache_file(&env, "alice"))
+        .unwrap()
+        .execute_batch("DROP TABLE friends;")
+        .unwrap();
+    alice.accept_friend_request(env.s.carol).await.unwrap();
+    assert_eq!(
+        alice.friend_state(env.s.carol),
+        FriendState::Friends,
+        "what's shown changed anyway"
+    );
+    assert!(
+        eventually(T, || async {
+            carol.friend_state(env.s.alice) == FriendState::Friends
+        })
+        .await
+    );
+}
