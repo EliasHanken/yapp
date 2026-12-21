@@ -15,7 +15,7 @@ use crate::icons::Icon;
 use crate::shell::Shell;
 
 /// Something to do about a friendship with someone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FriendAction {
     /// Ask them to be your friend.
     Add,
@@ -99,6 +99,17 @@ impl FriendAction {
         }
     }
 
+    /// What's said when the server turned it down with `why`. Client-core's words for
+    /// a refused request are for a typed name ("check the spelling"); from a menu or a
+    /// card you picked the person, so Add says only that they aren't taking yours.
+    pub fn refused(self, name: &str, why: &str) -> String {
+        if self == FriendAction::Add && why == yapp_client_core::friends::REFUSED {
+            format!("{name} isn't taking friend requests from you.")
+        } else {
+            format!("{}: {why}", self.failed(name))
+        }
+    }
+
     /// What's said once it went through. A request you sent says only that it went;
     /// if they had asked you first, you're friends.
     pub fn done(self, name: &str, outcome: Option<FriendRequestOutcome>) -> String {
@@ -137,7 +148,7 @@ impl Shell {
         if action == FriendAction::Remove {
             let ask = asks::remove_friend(shown_name(&user));
             let yes = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
-                this.send_friend_action(FriendAction::Remove, user.clone(), cx)
+                this.send_friend_action(FriendAction::Remove, user.clone(), cx);
             });
             self.ask(yes, window, cx);
             return;
@@ -147,14 +158,19 @@ impl Shell {
 
     /// Ask client-core to do `action` about `user`, and say how it went. Each call
     /// reads the lists again before it returns, so the menu and card follow at once.
-    fn send_friend_action(
+    /// The same action about the same person while one is on its way (a double click)
+    /// is ignored: false then.
+    pub(super) fn send_friend_action(
         &mut self,
         action: FriendAction,
         user: UserDto,
         cx: &mut gpui::Context<Self>,
-    ) {
+    ) -> bool {
         let client = self.client.clone();
         let id = user.id;
+        if !self.friend_acting.insert((id, action)) {
+            return false;
+        }
         // Cancel goes by the request's own id, as last heard.
         let request = match client.friend_state(id) {
             FriendState::Asked(request) => Some(request),
@@ -179,13 +195,11 @@ impl Shell {
                 Err(e) => Err(yapp_client_core::ClientError::Network(e.to_string())),
             };
             let _ = this.update(cx, |this, cx| {
+                this.friend_acting.remove(&(id, action));
                 let name = shown_name(&user);
                 let said = match done {
                     Ok(outcome) => action.done(name, outcome),
-                    // Client-core's own words for a refusal (one for any refused name).
-                    Err(yapp_client_core::ClientError::Refused(why)) => {
-                        format!("{}: {why}", action.failed(name))
-                    }
+                    Err(yapp_client_core::ClientError::Refused(why)) => action.refused(name, &why),
                     Err(e) => format!("{}: {}", action.failed(name), super::why(&e, &this.client)),
                 };
                 this.friends_changed(cx);
@@ -193,6 +207,7 @@ impl Shell {
             });
         })
         .detach();
+        true
     }
 }
 
@@ -247,6 +262,20 @@ mod tests {
         assert_eq!(
             FriendAction::Accept.done("Mira", None),
             "You and Mira are friends now."
+        );
+    }
+
+    #[test]
+    fn a_refused_add_from_a_card_names_them_not_the_spelling() {
+        use yapp_client_core::friends::REFUSED;
+        let said = FriendAction::Add.refused("Mira", REFUSED);
+        assert_eq!(said, "Mira isn't taking friend requests from you.");
+        assert!(!said.contains("spelling"));
+        // Any other refusal keeps its own words.
+        let blocked = "You've blocked them. Unblock them to send a request.";
+        assert_eq!(
+            FriendAction::Add.refused("Mira", blocked),
+            format!("Couldn't send Mira a friend request: {blocked}")
         );
     }
 

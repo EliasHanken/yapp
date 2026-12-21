@@ -230,6 +230,9 @@ pub struct Shell {
     pub(crate) friend_lists: yapp_protocol::friends::FriendsResponse,
     /// Whether friends show at all (see `friends::shown`).
     pub(crate) friends_shown: bool,
+    /// Friend actions on their way from a menu or card, by whom they're about: a second
+    /// click on the same one is ignored until the first answers.
+    pub(crate) friend_acting: HashSet<(UserId, crate::friends::FriendAction)>,
     /// An Add friend dialog closed while its send was on its way: kept until the answer,
     /// which shows as a toast.
     pub(crate) add_friend_sending: Option<(Entity<crate::friends::AddFriendDialog>, Subscription)>,
@@ -520,6 +523,7 @@ impl Shell {
             friends: None,
             friend_lists: crate::friends::no_lists(),
             friends_shown: false,
+            friend_acting: HashSet::new(),
             add_friend_sending: None,
             requests_waiting: 0,
             stage_folded: None,
@@ -736,7 +740,7 @@ impl Shell {
     }
 
     /// The Members panel, if it is open.
-    fn members_panel(&self) -> Option<Entity<MembersPanel>> {
+    pub(crate) fn members_panel(&self) -> Option<Entity<MembersPanel>> {
         self.modal
             .as_ref()
             .filter(|m| m.kind == ModalKind::Members)
@@ -904,6 +908,10 @@ impl Shell {
                     self.crash_reports_online(cx);
                     self.stickers_changed(None, cx);
                     self.load_saved_ids(cx);
+                    // Settings opened before this knew what the server offers.
+                    if let Some(settings) = self.settings_panel() {
+                        settings.update(cx, |s, cx| s.connected(cx));
+                    }
                     // Widgets may have changed while we weren't listening.
                     if let Some(channel) = self.channel {
                         self.load_channel_widgets(channel, cx);
@@ -971,12 +979,7 @@ impl Shell {
             self.list = None;
         }
         self.open_landing(cx);
-        let members = self
-            .modal
-            .as_ref()
-            .filter(|m| m.kind == ModalKind::Members)
-            .and_then(|m| m.view.clone().downcast::<MembersPanel>().ok());
-        if let Some(members) = members {
+        if let Some(members) = self.members_panel() {
             members.update(cx, |p, cx| p.channels_changed(cx));
         }
     }
@@ -1305,17 +1308,20 @@ impl Shell {
                 i.set_formatting(rich, cx);
             });
         }
-        let settings = self
-            .modal
-            .as_ref()
-            .filter(|m| m.kind == ModalKind::Settings)
-            .and_then(|m| m.view.clone().downcast::<SettingsPanel>().ok());
-        if let Some(settings) = settings {
+        if let Some(settings) = self.settings_panel() {
             settings.update(cx, |s, cx| s.set_theme(theme, cx));
         }
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         cx.notify();
+    }
+
+    /// The Settings panel, while it's open.
+    fn settings_panel(&self) -> Option<Entity<SettingsPanel>> {
+        self.modal
+            .as_ref()
+            .filter(|m| m.kind == ModalKind::Settings)
+            .and_then(|m| m.view.clone().downcast::<SettingsPanel>().ok())
     }
 
     pub(crate) fn modal_is(&self, kind: ModalKind) -> bool {

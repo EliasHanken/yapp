@@ -1693,6 +1693,19 @@ mod tests {
     }
 
     #[gpui::test]
+    fn settings_opened_before_connecting_show_the_cards_once_connected(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Privacy);
+        assert!(!has_card(cx, "Who can send me friend requests"));
+        assert!(!has_card(cx, "Who can message me"));
+        // The first connection says the server has both.
+        client.pretend_server_has(true, true);
+        cx.update(|_, cx| view.update(cx, |p, cx| p.connected(cx)));
+        cx.run_until_parked();
+        assert!(has_card(cx, "Who can send me friend requests"));
+        assert!(has_card(cx, "Who can message me"));
+    }
+
+    #[gpui::test]
     fn who_can_send_me_friend_requests_offers_three_choices_with_a_live_preview(
         cx: &mut TestAppContext,
     ) {
@@ -1710,7 +1723,7 @@ mod tests {
         );
         assert!(has_label(
             cx,
-            "Anyone else who knows your username: Their request reaches you"
+            "Anyone else who knows your username: Their request reaches you, unless you've blocked or declined them"
         ));
         // The runtime isn't driven: the pick shows at once, and the preview follows.
         // (Picked as its card's click does: the card is below the test window's fold.)
@@ -1725,7 +1738,7 @@ mod tests {
         ));
         assert!(has_label(
             cx,
-            "Someone in your workspaces: Their request reaches you"
+            "Someone in your workspaces: Their request reaches you, unless you've blocked or declined them"
         ));
     }
 
@@ -1753,6 +1766,37 @@ mod tests {
         let want = format!("Couldn't save that: {}", crate::friends::OFFLINE);
         let tree = a11y_tree::tree(cx);
         assert_eq!(tree.labelled(&want).role, "Alert");
+    }
+
+    #[gpui::test]
+    fn two_quick_choices_that_both_fail_go_back_to_what_the_server_had(cx: &mut TestAppContext) {
+        use yapp_domain::{DmFrom, FriendRequestsFrom};
+        let (view, cx, rt, _client) = panel(cx, SettingsTab::Privacy);
+        privacy_with_friends(&view, cx, FriendRequestsFrom::Everyone, DmFrom::Workspaces);
+        // Nobody, then Workspaces before Nobody's answer: neither saves (offline).
+        pick_requests_from(&view, cx, FriendRequestsFrom::Nobody);
+        pick_requests_from(&view, cx, FriendRequestsFrom::Workspaces);
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.choose_dm_from(DmFrom::Existing, cx);
+                p.choose_dm_from(DmFrom::Requests, cx);
+            })
+        });
+        let settled = crate::form::testing::run_jobs_until(&rt, cx, |cx| {
+            cx.update(|_, cx| {
+                let p = &view.read(cx).privacy;
+                matches!(
+                    p.requests_from,
+                    Some(Remote::Loaded(FriendRequestsFrom::Everyone))
+                ) && matches!(p.dm_from, Some(Remote::Loaded(DmFrom::Workspaces)))
+            })
+        });
+        assert!(
+            settled,
+            "back to what was loaded, not to the first choice that never saved: {:?} {:?}",
+            requests_from_shown(&view, cx),
+            dm_from_shown(&view, cx)
+        );
     }
 
     #[gpui::test]

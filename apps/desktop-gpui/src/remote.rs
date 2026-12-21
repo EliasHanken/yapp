@@ -20,6 +20,14 @@ impl<T> Remote<T> {
         }
     }
 
+    /// The value, once loaded.
+    pub fn loaded(&self) -> Option<&T> {
+        match self {
+            Remote::Loaded(v) => Some(v),
+            _ => None,
+        }
+    }
+
     /// A load that ended without an answer (`why`): `Loading` becomes `Failed`, so a
     /// page doesn't wait forever. Loaded or failed values are left alone.
     pub fn fail_if_loading(&mut self, why: &str) {

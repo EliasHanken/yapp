@@ -72,6 +72,12 @@ impl RequestsPage {
             return;
         }
         if answer == FriendAnswer::Block {
+            // The question gives the keys back to whoever had them as it opened: the
+            // page, at least, never nowhere (a ⋯ menu opened by pointer may have left
+            // none), so the keys are on the page again after it.
+            if !self.focus.contains_focused(window, cx) {
+                window.focus(&self.focus, cx);
+            }
             let ask = asks::block(shown_name(&from));
             let yes = Confirmation::new(ask, cx, move |this: &mut Self, window, cx| {
                 this.send_friend_answer(from.clone(), FriendAnswer::Block, window, cx)
@@ -83,7 +89,8 @@ impl RequestsPage {
     }
 
     /// Tell the server. Each call reads the friend lists again before it returns, so
-    /// the answered request is gone when it does.
+    /// the answered request is gone when it does. Another answer still on its way
+    /// (a Block confirmed after Accept was pressed elsewhere) sends nothing and says so.
     fn send_friend_answer(
         &mut self,
         from: UserDto,
@@ -92,6 +99,11 @@ impl RequestsPage {
         cx: &mut Context<Self>,
     ) {
         if self.busy() {
+            self.error = Some(format!(
+                "{}: another answer is still on its way. Try again in a moment.",
+                answer.failed(shown_name(&from))
+            ));
+            cx.notify();
             return;
         }
         self.friend_answering = Some((from.id, answer));

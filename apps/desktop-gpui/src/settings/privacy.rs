@@ -191,11 +191,17 @@ pub(super) struct PrivacyPage {
     pub(super) dm_from: Option<Remote<DmFrom>>,
     /// Why the last choice didn't save.
     pub(super) dm_from_error: Option<String>,
+    /// Who can message you as the server last confirmed it (loaded, or saved), what a
+    /// choice that fails goes back to: not the one shown before it, which may itself
+    /// still be on its way.
+    pub(super) dm_from_saved: Option<DmFrom>,
     /// Who can send you friend requests; `None` on a server without friends (which is
     /// also when "Who can message me" doesn't offer friends only).
     pub(super) requests_from: Option<Remote<FriendRequestsFrom>>,
     /// Why the last choice didn't save.
     pub(super) requests_from_error: Option<String>,
+    /// [`Self::dm_from_saved`] for who can send you friend requests.
+    pub(super) requests_from_saved: Option<FriendRequestsFrom>,
 }
 
 impl PrivacyPage {
@@ -221,6 +227,21 @@ impl PrivacyPage {
 }
 
 impl SettingsPanel {
+    /// Connected: what the server offers is known now, so a card left out for want of
+    /// it (Settings opened before the first connection) or that failed to load, loads.
+    pub(crate) fn connected(&mut self, cx: &mut Context<Self>) {
+        fn settled<T>(card: &Option<Remote<T>>) -> bool {
+            matches!(card, Some(Remote::Loading | Remote::Loaded(_)))
+        }
+        if !settled(&self.privacy.dm_from) {
+            self.load_dm_from(cx);
+        }
+        if !settled(&self.privacy.requests_from) {
+            self.load_requests_from(cx);
+        }
+        cx.notify();
+    }
+
     /// Fetch who can message you, if the server has message requests.
     pub(super) fn load_dm_from(&mut self, cx: &mut Context<Self>) {
         if !self.client.server_has_dm_requests() {
@@ -233,13 +254,15 @@ impl SettingsPanel {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let from = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
+                this.privacy.dm_from_saved = from.loaded().copied();
                 this.privacy.dm_from = Some(from);
                 cx.notify();
             });
         }));
     }
 
-    /// Pick `from`: shown at once, saved to the server, and put back if that fails.
+    /// Pick `from`: shown at once, saved to the server, and if that fails put back to
+    /// what the server last confirmed (choices made quickly can overlap).
     pub(super) fn choose_dm_from(&mut self, from: DmFrom, cx: &mut Context<Self>) {
         let Some(Remote::Loaded(before)) = self.privacy.dm_from else {
             return;
@@ -247,6 +270,7 @@ impl SettingsPanel {
         if before == from {
             return;
         }
+        self.privacy.dm_from_saved.get_or_insert(before);
         self.privacy.dm_from = Some(Remote::Loaded(from));
         self.privacy.dm_from_error = None;
         let client = self.client.clone();
@@ -255,13 +279,18 @@ impl SettingsPanel {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 let why = match done {
-                    Ok(Ok(())) => return,
+                    Ok(Ok(())) => {
+                        this.privacy.dm_from_saved = Some(from);
+                        return;
+                    }
                     Ok(Err(e)) => errors::user_message(&e, "the server"),
                     Err(e) => e.to_string(),
                 };
-                // Unless another choice came since, the one that saved stays shown.
-                if matches!(this.privacy.dm_from, Some(Remote::Loaded(now)) if now == from) {
-                    this.privacy.dm_from = Some(Remote::Loaded(before));
+                // Unless another choice came since (its own answer settles it), go back.
+                if matches!(this.privacy.dm_from, Some(Remote::Loaded(now)) if now == from)
+                    && let Some(saved) = this.privacy.dm_from_saved
+                {
+                    this.privacy.dm_from = Some(Remote::Loaded(saved));
                 }
                 this.privacy.dm_from_error = Some(format!("Couldn't save that: {why}"));
                 cx.notify();

@@ -33,6 +33,11 @@ use crate::error::{ClientError, Result};
 pub const REFUSED: &str =
     "No request went to that username. Check the spelling; they may not take friend requests.";
 
+/// What reporting a request that's no longer waiting says (cancelled, answered on
+/// another device, or expired meanwhile). The lists are read again first, so it's
+/// gone from them too.
+pub const REQUEST_GONE: &str = "That request is gone.";
+
 /// Where you stand with someone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FriendState {
@@ -228,6 +233,16 @@ impl ClientHandle {
         self.shared.server_friends.load(Ordering::Relaxed)
     }
 
+    /// Pretend the last connection said whether the server has friends and message
+    /// requests, as `ready` would, for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has(&self, friends: bool, dm_requests: bool) {
+        self.shared.server_friends.store(friends, Ordering::Relaxed);
+        self.shared
+            .server_dm_requests
+            .store(dm_requests, Ordering::Relaxed);
+    }
+
     /// Asked of a server without them (or before connecting), nothing is sent.
     fn need_friends(&self) -> Result<()> {
         match self.server_has_friends() {
@@ -334,7 +349,8 @@ impl ClientHandle {
 
     /// Report `from`'s friend request waiting on you to the server's admins (there may
     /// be no workspace in common for moderators to look at). Reporting declines it too:
-    /// like a decline, they're never told.
+    /// like a decline, they're never told. A request no longer waiting is refused with
+    /// [`REQUEST_GONE`], once the lists have been read again.
     pub async fn report_friend_request(
         &self,
         from: UserId,
@@ -351,7 +367,20 @@ impl ClientHandle {
             // Always the server's admins: the server decides, whatever this says.
             to_instance: false,
         };
-        self.shared.api.report(&req).await?;
+        match self
+            .shared
+            .api
+            .report(&req)
+            .await
+            .map_err(ClientError::from)
+        {
+            Ok(()) => {}
+            Err(ClientError::NotFound) => {
+                self.shared.refresh_friends().await?;
+                return Err(ClientError::Refused(REQUEST_GONE.into()));
+            }
+            Err(e) => return Err(e),
+        }
         self.shared.refresh_friends().await
     }
 

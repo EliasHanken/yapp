@@ -52,6 +52,13 @@ impl ClientHandle {
         self.shared.blocks.contains(user)
     }
 
+    /// Pretend you've blocked `user`, as the server's list would say, for an app's tests
+    /// with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_blocked(&self, user: UserId) {
+        self.shared.blocks.set(user, true);
+    }
+
     /// Block `user`: a one-to-one conversation with them takes no new messages either
     /// way, and your app hides their messages elsewhere. Only you know.
     pub async fn block(&self, user: UserId) -> Result<(), ClientError> {

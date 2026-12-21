@@ -216,6 +216,9 @@ impl Shell {
         self.person_menu.dismiss();
         self.row_menu = None;
         self.friends = None;
+        // The keys go to the page, as the Friends page takes them: Tab walks its answers.
+        let focus = page.read(cx).focus.clone();
+        window.focus(&focus, cx);
         self.requests = Some(OpenRequests { page, _sub: sub });
         cx.notify();
     }

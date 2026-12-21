@@ -1,8 +1,8 @@
 //! Settings › Privacy › **Who can send me friend requests** (Friends slice 4): anyone who
 //! knows your username, people in your workspaces, or nobody; for your account, on every
 //! device, and only on a server with friends. A live preview under the choices says what
-//! happens to someone in your workspaces and to anyone else who types your username, so
-//! it's plain that whoever is turned away can't tell you chose it.
+//! happens to someone in your workspaces and to anyone else who types your username:
+//! whoever is turned away reads the same words as for a name nobody has.
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
@@ -52,8 +52,9 @@ pub(crate) fn requests_from_text(
     }
 }
 
-/// What reaching you looks like: their request arrives.
-const REACHES: &str = "Their request reaches you";
+/// What reaching you looks like: their request arrives, unless the server holds it
+/// back unseen (a block, or a decline in the last 90 days).
+const REACHES: &str = "Their request reaches you, unless you've blocked or declined them";
 /// What being turned away looks like: the words for a name nobody has.
 const TURNED_AWAY: &str = "Told no request went to that username";
 
@@ -88,13 +89,15 @@ impl SettingsPanel {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let from = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
+                this.privacy.requests_from_saved = from.loaded().copied();
                 this.privacy.requests_from = Some(from);
                 cx.notify();
             });
         }));
     }
 
-    /// Pick `from`: shown at once, saved to the server, and put back if that fails.
+    /// Pick `from`: shown at once, saved to the server, and if that fails put back to
+    /// what the server last confirmed (choices made quickly can overlap).
     pub(super) fn choose_requests_from(
         &mut self,
         from: FriendRequestsFrom,
@@ -106,6 +109,7 @@ impl SettingsPanel {
         if before == from {
             return;
         }
+        self.privacy.requests_from_saved.get_or_insert(before);
         self.privacy.requests_from = Some(Remote::Loaded(from));
         self.privacy.requests_from_error = None;
         let client = self.client.clone();
@@ -116,14 +120,19 @@ impl SettingsPanel {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 let why = match done {
-                    Ok(Ok(())) => return,
+                    Ok(Ok(())) => {
+                        this.privacy.requests_from_saved = Some(from);
+                        return;
+                    }
                     // Offline reads as offline, as every friends action does.
                     Ok(Err(e)) => crate::friends::why(&e, &this.client),
                     Err(e) => e.to_string(),
                 };
-                // Unless another choice came since, the one that saved stays shown.
-                if matches!(this.privacy.requests_from, Some(Remote::Loaded(now)) if now == from) {
-                    this.privacy.requests_from = Some(Remote::Loaded(before));
+                // Unless another choice came since (its own answer settles it), go back.
+                if matches!(this.privacy.requests_from, Some(Remote::Loaded(now)) if now == from)
+                    && let Some(saved) = this.privacy.requests_from_saved
+                {
+                    this.privacy.requests_from = Some(Remote::Loaded(saved));
                 }
                 this.privacy.requests_from_error = Some(format!("Couldn't save that: {why}"));
                 cx.notify();
@@ -181,7 +190,7 @@ impl SettingsPanel {
                             .map(|(who, what)| (who, what.to_owned())),
                         Some(
                             "Whoever is turned away reads the same words as for a name nobody \
-                             has, so they can't tell you chose it.",
+                             has.",
                         ),
                         &t,
                     ))

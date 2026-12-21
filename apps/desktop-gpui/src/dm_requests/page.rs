@@ -788,9 +788,9 @@ impl Render for RequestsPage {
             Some(reading) => self.render_reading(reading, cx),
             None => self.render_list(cx),
         };
-        div()
-            .id("requests-page")
-            .track_focus(&self.focus)
+        // Tab and Shift+Tab walk the page's buttons, going round inside it, as on the
+        // Friends page.
+        crate::form::trap_focus(div().id("requests-page"), &self.focus)
             .flex_1()
             .min_h_0()
             .size_full()
@@ -1117,6 +1117,12 @@ mod tests {
         assert_eq!(items, ["Block"]);
         o.cx.simulate_keystrokes("down enter");
         assert_eq!(*o.heard.borrow(), ["confirm: Block Ola?"]);
+        // The question gives the keys back to the page once it's answered.
+        let view = o.view.clone();
+        assert!(
+            o.cx.update(|window, cx| view.read(cx).focus.contains_focused(window, cx)),
+            "the page has the keys as it asks"
+        );
         assert!(
             !o.cx.update(|_, cx| o.view.read(cx).busy()),
             "nothing sent before yes"
@@ -1155,5 +1161,88 @@ mod tests {
             })
         });
         assert_eq!(*o.heard.borrow(), ["report: Report Ola's friend request"]);
+    }
+
+    #[gpui::test]
+    fn a_block_confirmed_while_another_answer_is_on_its_way_says_so(cx: &mut TestAppContext) {
+        let mut o = open_with_friend_request(cx);
+        click(&mut o, "friend-request-more-0");
+        o.cx.simulate_keystrokes("down enter");
+        let yes = o.asked.borrow_mut().pop().expect("the question");
+        // Meanwhile, Accept: then yes to the block.
+        click(&mut o, "friend-request-accept-0");
+        o.cx.update(|window, cx| (yes.on_yes)(window, cx));
+        assert!(
+            matches!(
+                o.cx.update(|_, cx| o.view.read(cx).friend_answering),
+                Some((_, FriendAnswer::Accept))
+            ),
+            "the accept goes on"
+        );
+        assert_eq!(
+            error(&mut o).as_deref(),
+            Some("Couldn't block Ola: another answer is still on its way. Try again in a moment.")
+        );
+    }
+
+    #[gpui::test]
+    fn an_answer_that_went_through_reads_the_lists_again_and_keeps_the_keys_here(
+        cx: &mut TestAppContext,
+    ) {
+        let o = open_with_friend_request(cx);
+        let view = o.view.clone();
+        let ola =
+            o.cx.update(|_, cx| view.read(cx).friend_requests[0].user.clone());
+        o.cx.update(|window, cx| {
+            view.update(cx, |p, cx| {
+                window.focus(&p.focus, cx);
+                p.friend_answering = Some((ola.id, FriendAnswer::Accept));
+                // As the server's yes would come back.
+                p.friend_answered(&ola, FriendAnswer::Accept, Ok(()), window, cx);
+            })
+        });
+        o.cx.run_until_parked();
+        let (answering, error, focused) = o.cx.update(|window, cx| {
+            let p = view.read(cx);
+            (
+                p.friend_answering,
+                p.error.clone(),
+                p.focus.contains_focused(window, cx),
+            )
+        });
+        assert_eq!(answering, None);
+        assert_eq!(error, None);
+        assert!(focused, "the page keeps the keys");
+        assert!(!o.cx.update(|_, cx| view.read(cx).busy()));
+    }
+
+    #[gpui::test]
+    fn tab_walks_each_friend_request_s_answers_then_the_messages(cx: &mut TestAppContext) {
+        cx.update(crate::form::bind_keys);
+        let o = open_with_friend_request(cx);
+        let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
+        o.cx.update(|window, cx| window.focus(&focus, cx));
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            o.cx.simulate_keystrokes("tab");
+            let tree = a11y_tree::tree(o.cx);
+            seen.push(
+                tree.nodes
+                    .iter()
+                    .find(|n| Some(&n.key) == tree.focus.as_ref())
+                    .and_then(|n| n.label.clone()),
+            );
+        }
+        let seen: Vec<_> = seen.iter().map(|l| l.as_deref()).collect();
+        assert_eq!(
+            seen,
+            [
+                Some("Accept Ola's friend request"),
+                Some("Decline Ola's friend request"),
+                Some("More for Ola's request"),
+                // Then on to the message requests below.
+                Some("Request from Mira: are you coming tonight?, just now"),
+            ]
+        );
     }
 }

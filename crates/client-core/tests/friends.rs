@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, PW, eventually};
-use yapp_client_core::friends::{FriendState, REFUSED};
+use yapp_client_core::friends::{FriendState, REFUSED, REQUEST_GONE};
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{DmFrom, FriendRequestsFrom};
 use yapp_protocol::friends::FriendRequestOutcome;
@@ -158,8 +158,40 @@ async fn reporting_a_request_declines_it_and_tells_the_sender_nothing(pool: PgPo
         carol
             .report_friend_request(env.s.alice, ReportReason::Spam, "")
             .await,
-        Err(ClientError::NotFound)
+        Err(ClientError::Refused(why)) if why == REQUEST_GONE
     ));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn reporting_a_request_cancelled_meanwhile_says_its_gone_and_drops_it(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let carol = env.client("carol").await;
+    online(&alice).await;
+    online(&carol).await;
+    alice.send_friend_request("carol").await.unwrap();
+    assert!(
+        eventually(T, || async {
+            carol.friend_state(env.s.alice) == FriendState::AsksYou
+        })
+        .await
+    );
+    let FriendState::Asked(id) = alice.friend_state(env.s.carol) else {
+        panic!("alice's request is listed");
+    };
+    alice.cancel_friend_request(id).await.unwrap();
+    // Whether or not carol has heard yet, the report finds nothing and says so.
+    assert!(matches!(
+        carol
+            .report_friend_request(env.s.alice, ReportReason::Spam, "")
+            .await,
+        Err(ClientError::Refused(why)) if why == REQUEST_GONE
+    ));
+    assert_eq!(
+        carol.friend_state(env.s.alice),
+        FriendState::None,
+        "gone from carol's list when the answer comes"
+    );
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -372,5 +404,29 @@ async fn a_change_that_went_through_is_ok_even_when_reading_the_lists_after_fail
             carol.friend_state(env.s.alice) == FriendState::Friends
         })
         .await
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn blocking_a_friend_takes_them_off_the_lists_when_it_returns(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let carol = env.client("carol").await;
+    online(&alice).await;
+    online(&carol).await;
+    alice.send_friend_request("carol").await.unwrap();
+    assert!(
+        eventually(T, || async {
+            carol.friend_state(env.s.alice) == FriendState::AsksYou
+        })
+        .await
+    );
+    carol.accept_friend_request(env.s.alice).await.unwrap();
+    assert_eq!(carol.friend_state(env.s.alice), FriendState::Friends);
+    carol.block(env.s.alice).await.unwrap();
+    assert_eq!(
+        carol.friend_state(env.s.alice),
+        FriendState::None,
+        "read again before block returns, not when the server's signal comes"
     );
 }

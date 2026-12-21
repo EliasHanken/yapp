@@ -182,12 +182,15 @@ fn friends_are_offered_for_people_but_not_you_bots_or_without_the_feature(cx: &m
     assert_eq!(state(&mut o, &stranger), Some(FriendState::None));
     assert_eq!(state(&mut o, &bot), None, "an app's bot");
     assert_eq!(state(&mut o, &me), None, "yourself");
+    // Someone you blocked: a block ended it, and there's nothing to offer.
+    o.cx.update(|_, cx| o.shell.read(cx).client.pretend_blocked(stranger.id));
+    assert_eq!(state(&mut o, &stranger), None, "someone you blocked");
     // A server without friends: none of it.
     o.cx.update(|_, cx| {
         o.shell
             .update(cx, |s, cx| s.show_friends(false, super::no_lists(), cx))
     });
-    assert_eq!(state(&mut o, &stranger), None);
+    assert_eq!(state(&mut o, &mira), None);
 }
 
 #[gpui::test]
@@ -288,4 +291,159 @@ fn friend_requests_count_on_the_requests_row_not_all_friends(cx: &mut TestAppCon
     let tree = a11y_tree::tree(o.cx);
     tree.labelled("Accept Ola's friend request");
     let _ = &mut o;
+}
+
+#[gpui::test]
+fn a_second_click_while_the_first_is_on_its_way_sends_nothing(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let zed = person("Zed");
+    let send = |o: &mut Opened<'_>, action: FriendAction, user: &UserDto| {
+        let shell = o.shell.clone();
+        let user = user.clone();
+        o.cx.update(|_, cx| shell.update(cx, |s, cx| s.send_friend_action(action, user, cx)))
+    };
+    assert!(send(&mut o, FriendAction::Add, &zed), "the first goes");
+    assert!(
+        !send(&mut o, FriendAction::Add, &zed),
+        "the repeat is ignored"
+    );
+    let mira = mira(&mut o);
+    assert!(
+        send(&mut o, FriendAction::Remove, &mira),
+        "someone else, or another action, isn't held up"
+    );
+    let shell = o.shell.clone();
+    let came = run_jobs_until(&o.rt, o.cx, |cx| {
+        cx.update(|_, cx| shell.read(cx).friend_acting.is_empty())
+    });
+    assert!(came, "both answered");
+    assert!(
+        send(&mut o, FriendAction::Add, &zed),
+        "once answered, it can go again"
+    );
+}
+
+#[gpui::test]
+fn on_the_requests_page_tab_walks_each_friend_request_s_answers(cx: &mut TestAppContext) {
+    let mut kept = lists(&[]);
+    kept.incoming.push(incoming(&person("Ola")));
+    let o = open_kept(cx, kept);
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_requests(window, cx)));
+    o.cx.run_until_parked();
+    // Opening it gives the page the keys, as the Friends page takes them.
+    let on_page = o.cx.update(|window, cx| {
+        let page = &o.shell.read(cx).requests.as_ref().expect("open").page;
+        gpui::Focusable::focus_handle(page.read(cx), cx).is_focused(window)
+    });
+    assert!(on_page, "the page has the keys");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        o.cx.simulate_keystrokes("tab");
+        seen.push(focused_label(o.cx));
+    }
+    let seen: Vec<_> = seen.iter().map(|l| l.as_deref()).collect();
+    assert_eq!(
+        seen,
+        [
+            Some("Accept Ola's friend request"),
+            Some("Decline Ola's friend request"),
+            Some("More for Ola's request"),
+            Some("Accept Ola's friend request"),
+        ],
+        "round inside the page, never into the sidebar"
+    );
+}
+
+/// The person menu's items for `user`, opened and then put away.
+fn person_menu_items(o: &mut Opened<'_>, user: &UserDto) -> Vec<String> {
+    let (shell, user) = (o.shell.clone(), user.clone());
+    let at = gpui::point(gpui::px(40.0), gpui::px(40.0));
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_person_menu_at(user, at, window, cx)));
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    let items = tree
+        .with_role("MenuItem")
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    o.cx.update(|_, cx| shell.update(cx, |s, _| s.person_menu.dismiss()));
+    o.cx.run_until_parked();
+    items
+}
+
+#[gpui::test]
+fn mention_isnt_offered_while_a_page_covers_the_composer(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    let mira = mira(&mut o);
+    o.cx.update(|_, cx| {
+        o.shell
+            .update(cx, |s, _| s.channel = Some(ChannelId::new()))
+    });
+    let items = person_menu_items(&mut o, &mira);
+    assert!(items.contains(&"Mention".to_owned()), "{items:?}");
+    open_page(&mut o);
+    let items = person_menu_items(&mut o, &mira);
+    assert!(!items.contains(&"Mention".to_owned()), "{items:?}");
+    assert!(items.contains(&"Remove friend".to_owned()), "{items:?}");
+}
+
+#[gpui::test]
+fn a_friend_action_from_the_members_panel_closes_it_so_its_answer_shows(cx: &mut TestAppContext) {
+    use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
+    use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, WorkspaceId};
+    let mut o = open(cx);
+    let (workspace, channel) = (WorkspaceId::new(), ChannelId::new());
+    let general = ChannelSummary {
+        id: channel,
+        workspace_id: workspace,
+        name: "general".into(),
+        kind: ChannelKind::Public,
+        medium: ChannelMedium::Text,
+        latest_seq: Seq::ZERO,
+        contiguous_seq: Seq::ZERO,
+        unread: 0,
+        mentions: 0,
+        topic: String::new(),
+        muted: false,
+        muted_until: None,
+    };
+    o.cx.update(|_, cx| {
+        o.shell.update(cx, |s, _| {
+            s.workspaces = vec![WorkspaceView {
+                id: workspace,
+                name: "W".into(),
+                role: Role::Member,
+                channels: vec![general],
+            }]
+        })
+    });
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| s.open_members_for(channel, false, window, cx))
+    });
+    o.cx.run_until_parked();
+    let panel =
+        o.cx.update(|_, cx| o.shell.read(cx).members_panel())
+            .expect("the members panel");
+    let zed = person("Zed");
+    o.cx.update(|_, cx| {
+        panel.update(cx, |_, cx| {
+            cx.emit(crate::members::MembersEvent::Friend(FriendAction::Add, zed))
+        })
+    });
+    o.cx.run_until_parked();
+    assert!(
+        !o.cx.update(|_, cx| o.shell.read(cx).has_modal()),
+        "the panel gave way"
+    );
+    let came = run_jobs_until(&o.rt, o.cx, |cx| {
+        cx.update(|_, cx| shell.read(cx).toasts.showing().is_some())
+    });
+    assert!(came, "the answer came");
+    assert!(
+        toast(&mut o).is_some_and(|t| t.starts_with("Couldn't send Zed a friend request")),
+        "{:?}",
+        toast(&mut o)
+    );
 }
