@@ -71,6 +71,16 @@ fn in_channel(s: &crate::shell::Shell) -> usize {
     s.list.as_ref().map_or(0, |l| l.len())
 }
 
+/// Side by side in a strip no wider than its words, equal shares cut the longer one off.
+#[gpui::test]
+fn both_places_have_room_for_their_words(cx: &mut TestAppContext) {
+    let mut o = channel(cx, false, true);
+    reply(&mut o);
+    let mut wide = |selector| o.cx.debug_bounds(selector).expect("drawn").size.width;
+    let (here, in_thread) = (wide("reply-here"), wide("reply-in-thread"));
+    assert!(in_thread > here, "{in_thread} for the longer, {here}");
+}
+
 #[gpui::test]
 fn a_reply_says_where_it_goes_and_flips_without_losing_your_text(cx: &mut TestAppContext) {
     let mut o = channel(cx, false, true);
