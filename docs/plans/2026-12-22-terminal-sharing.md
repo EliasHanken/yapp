@@ -152,8 +152,8 @@ Starting inside it, or tmux, is the honest answer, and the dialog says so.
   grid still gets every byte at once, so nothing waits in the parser past a yes; only the
   update waits, 150 ms at most.
 - **Pause and Stop count from the key press.** What was printed but not yet sent stays here,
-  also packets waiting for a slow app. The app drops what still arrives until it hears that
-  the share is paused or over.
+  also packets waiting for a slow app. The helper answers every Pause and Stop, and the
+  app's end of the channel (`Terminal`) drops whatever was sent before the answer.
 - **Resize**: the helper follows its window (SIGWINCH, or the console's size) and sizes the
   pty the same. Viewers get a full screen at the new size, once it has been still for 100 ms.
   A larger window doesn't bring lines from before the yes back for them.
@@ -192,7 +192,8 @@ sending "these rows moved".
   send the newest state, not each step, so `yes` or a huge `cat` costs the same as any busy
   screen. More than 200 scrolled lines at once becomes "1,240 lines skipped".
 - **Joining late**: a `screen` plus the last 200 lines from this share. Lines from before a
-  pause or a hide are never included.
+  pause or a hide are never included. During a pause it's an empty screen and "paused": the
+  helper can't know whether anyone got the last one.
 - **Scrollback**: the helper keeps the 200 lines a late viewer gets; a viewer keeps 5,000
   from when they began watching. The sharer's own scrollback from before the share is never read.
 - **Sizes**: the sharer's size rules. A viewer's text shrinks to fit down to 9 px, then the

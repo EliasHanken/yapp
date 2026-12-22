@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)] // Each test file uses some of it.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -274,6 +275,9 @@ pub struct App {
     pub view: Arc<Mutex<View>>,
     /// Every packet so far.
     pub packets: Arc<Mutex<Vec<Packet>>>,
+    /// How many it has read. The next one waits for `view`: whoever locks that plays an app
+    /// that is slow to read.
+    read: Arc<AtomicUsize>,
     over: Arc<Mutex<bool>>,
 }
 
@@ -285,13 +289,16 @@ impl App {
         let app = App {
             view: Arc::default(),
             packets: Arc::default(),
+            read: Arc::default(),
             over: Arc::default(),
             terminal,
         };
         let from = app.terminal.handle().unwrap();
         let (view, packets, over) = (app.view.clone(), app.packets.clone(), app.over.clone());
+        let read = app.read.clone();
         std::thread::spawn(move || {
             while let Ok(Some(told)) = from.next() {
+                read.fetch_add(1, Ordering::SeqCst);
                 let (fresh, packet) = match told {
                     Told::Update(p) => (false, p),
                     Told::Fresh(p) => (true, p),
@@ -309,6 +316,18 @@ impl App {
 
     pub fn tell(&self, tell: Tell) {
         self.terminal.tell(tell).unwrap();
+    }
+
+    /// While `during` runs, the app reads one packet, which `first` brings about, and leaves
+    /// the rest on their way.
+    pub fn slow(&self, first: impl FnOnce(), during: impl FnOnce()) {
+        let _waits = self.view.lock().unwrap();
+        let before = self.read.load(Ordering::SeqCst);
+        first();
+        until("the app reads one more", || {
+            self.read.load(Ordering::SeqCst) > before
+        });
+        during();
     }
 
     pub fn rows(&self) -> Vec<String> {

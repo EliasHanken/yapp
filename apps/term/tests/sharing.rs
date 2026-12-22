@@ -116,7 +116,7 @@ fn a_pause_shows_nothing_of_what_happens_in_it() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(app.told(), told);
 
-    // Someone who comes during the pause gets the screen from before it, and that it's paused.
+    // Someone who comes during the pause gets an empty screen, and that it's paused.
     app.tell(Tell::Fresh);
     until("fresh", || app.told() == told + 2);
     let mut late = View::default();
@@ -125,7 +125,7 @@ fn a_pause_shows_nothing_of_what_happens_in_it() {
         late.take(packet);
     }
     assert_eq!(late.state(), State::Paused);
-    assert_eq!(late.screen(), app.view.lock().unwrap().screen());
+    assert!(late.screen().iter().all(|row| row.runs.is_empty()));
 
     window.types(b"clear; echo af''ter\r");
     until("cleared", || {
@@ -137,13 +137,15 @@ fn a_pause_shows_nothing_of_what_happens_in_it() {
 }
 
 /// The promise itself. A secret is printed in every state in which nothing may be sent, and
-/// in every way that could keep it for later: scrolled away, cleared, in a drawing that is
-/// never finished, off the screen of a window that then grows. (A drawing is `?2026h`; the
-/// prompt after it is in it too.)
+/// just before a pause or a stop, when it's still on its way to the app. And in every way
+/// that could keep it for later: scrolled away, cleared (with the cursor on the second row,
+/// and nothing written over the first), in a drawing that is never finished, off the
+/// screen of a window that then grows. (A drawing is `?2026h`; the prompt after it is in it
+/// too.)
 #[test]
 fn a_secret_printed_while_nothing_may_be_sent_never_leaves() {
     const PRINTS: &str = "printf '\\033[?2026l'; seq -f se''cret%g 60; \
-        printf '\\033[?2026h'; seq -f se''cret%g 60; printf '\\033[H\\033[2J'";
+        printf '\\033[?2026h'; seq -f se''cret%g 60; printf '\\033[2;1H\\033[2J\\033[5;1H'";
     let home = Home::new();
     let listener = Listener::bind(&home.data()).unwrap();
     let window = Window::open(&home, SHARES);
@@ -170,11 +172,29 @@ fn a_secret_printed_while_nothing_may_be_sent_never_leaves() {
     assert_eq!(app.told(), 0, "before the yes");
     goes_on(Tell::Share, "first-share");
 
-    for (tell, state, on, mark) in [
-        (Tell::Pause, State::Paused, Tell::Resume, "after-pause"),
-        (Tell::Stop, State::Ended, Tell::Share, "after-stop"),
+    // Keeps the grid and the outbox busy, but not for so long that the app counts as gone.
+    const FLOOD: &str = "yes 'all work' | head -n 40000";
+    for (tell, state, before, on, mark) in [
+        (Tell::Pause, State::Paused, ":", Tell::Resume, "after-pause"),
+        (
+            Tell::Pause,
+            State::Paused,
+            FLOOD,
+            Tell::Resume,
+            "after-flood",
+        ),
+        (Tell::Stop, State::Ended, ":", Tell::Share, "after-stop"),
+        (Tell::Stop, State::Ended, FLOOD, Tell::Share, "after-both"),
     ] {
-        app.tell(tell);
+        app.slow(
+            || window.runs("echo first"),
+            || {
+                window.runs("seq -f se''cret%g 9");
+                std::thread::sleep(Duration::from_millis(200));
+                window.runs(&format!("{before}; echo se''cret"));
+                app.tell(tell);
+            },
+        );
         until("it is so", || app.view.lock().unwrap().state() == state);
         let told = app.told();
         window.runs(PRINTS);
@@ -200,10 +220,53 @@ fn a_secret_printed_while_nothing_may_be_sent_never_leaves() {
     window.types(b"exit\r");
     until("the app hears", || app.is_over());
     let all = app.received(0);
-    for mark in ["first-share", "after-pause", "after-stop", "cleared60"] {
+    for mark in [
+        "first-share",
+        "after-pause",
+        "after-flood",
+        "after-stop",
+        "after-both",
+        "cleared60",
+    ] {
         assert!(all.contains(mark), "{mark} was never seen");
     }
     assert!(!all.contains("secret"));
+}
+
+#[test]
+fn every_pause_and_stop_counts_however_quickly_they_come() {
+    let home = Home::new();
+    let listener = Listener::bind(&home.data()).unwrap();
+    let window = Window::open(&home, SHARES);
+    let app = App::welcome(&listener);
+    window.wait_for("$");
+    // Nothing to stop yet, and it doesn't stop what comes after.
+    app.tell(Tell::Stop);
+    app.tell(Tell::Share);
+    app.wait_for("$");
+
+    app.slow(
+        || app.tell(Tell::Pause),
+        || {
+            app.tell(Tell::Resume);
+            window.runs("echo se''cret");
+            std::thread::sleep(Duration::from_millis(200));
+            app.tell(Tell::Pause);
+        },
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(app.view.lock().unwrap().state(), State::Paused);
+    app.late();
+    window.runs("clear");
+    app.tell(Tell::Resume);
+    window.runs("echo go''ing on");
+    app.wait_for("going on");
+    app.tell(Tell::Stop);
+    app.tell(Tell::Share);
+    window.runs("echo ag''ain");
+    app.wait_for("again");
+    assert_eq!(app.view.lock().unwrap().state(), State::Live);
+    assert!(!app.received(0).contains("secret"));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! person says yes, and then the newest state at a bounded pace, never a backlog.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -63,30 +63,31 @@ struct Outbox {
     to: mpsc::Sender<Packet>,
     /// Packets not yet taken.
     waiting: Arc<AtomicUsize>,
-    /// The last update didn't leave, or not all of it.
-    held: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
 }
 
-struct Packet {
-    told: Told,
-    /// It shows something: after how many stops and pauses. One more, and it stays here.
-    shows: Option<u64>,
+enum Packet {
+    /// Something of the screen, as of so many stops and pauses. One more, and it stays here.
+    Shows(Told, u64),
+    /// That the share is paused or over.
+    Says(Told),
+    /// See [`App::quiet`].
+    Quiet,
 }
 
 impl Outbox {
     fn start(app: App, queue: Arc<Queue>) -> Outbox {
         let (to, packets) = mpsc::channel::<Packet>();
         let waiting = Arc::new(AtomicUsize::new(0));
-        let held = Arc::new(AtomicBool::new(false));
-        let (left, holds) = (waiting.clone(), held.clone());
+        let left = waiting.clone();
         let thread = std::thread::spawn(move || {
-            for Packet { told, shows } in packets {
-                if shows.is_some_and(|hushes| hushes != queue.hushes()) {
-                    if matches!(told, Told::Update(_)) {
-                        holds.store(true, Ordering::Release);
-                    }
-                } else if app.send(&told).is_err() {
+            for packet in packets {
+                let sent = match packet {
+                    Packet::Shows(_, hushes) if hushes != queue.hushes() => Ok(()),
+                    Packet::Shows(told, _) | Packet::Says(told) => app.send(&told),
+                    Packet::Quiet => app.quiet(),
+                };
+                if sent.is_err() {
                     queue.close(End::AppGone);
                     return;
                 }
@@ -96,35 +97,37 @@ impl Outbox {
         Outbox {
             to,
             waiting,
-            held,
             thread,
         }
     }
 
-    /// The app has everything so far, but for what is [held](Outbox::held).
+    /// The app has everything so far, but for what a stop or a pause held back.
     fn idle(&self) -> bool {
         self.waiting.load(Ordering::Acquire) == 0
     }
 
-    /// A new update, as of `hushes` stops and pauses.
-    fn update(&self, update: Update, hushes: u64) -> usize {
-        self.held.store(false, Ordering::Release);
-        self.put(update, Told::Update, Some(hushes))
-    }
-
-    /// Returns how many bytes that took.
-    fn put(&self, update: Update, told: fn(Vec<u8>) -> Told, shows: Option<u64>) -> usize {
+    /// Something of the screen, as of `hushes` stops and pauses. Returns how many bytes that
+    /// took.
+    fn show(&self, update: Update, told: fn(Vec<u8>) -> Told, hushes: u64) -> usize {
         let packets = update.packets();
         let bytes = packets.iter().map(Vec::len).sum();
-        self.waiting.fetch_add(packets.len(), Ordering::AcqRel);
         for packet in packets {
-            // Fails only when the app is gone, which the queue says too.
-            let _ = self.to.send(Packet {
-                told: told(packet),
-                shows,
-            });
+            self.put(Packet::Shows(told(packet), hushes));
         }
         bytes
+    }
+
+    /// That the share is paused or over.
+    fn say(&self, update: Update, told: fn(Vec<u8>) -> Told) {
+        for packet in update.packets() {
+            self.put(Packet::Says(told(packet)));
+        }
+    }
+
+    fn put(&self, packet: Packet) {
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        // Fails only when the app is gone, which the queue says too.
+        let _ = self.to.send(packet);
     }
 
     fn finish(self) {
@@ -185,6 +188,7 @@ impl Share {
     fn hear(&mut self, event: Event, now: Instant) {
         if hushes(&event) {
             self.hushes += 1;
+            self.outbox.put(Packet::Quiet);
         }
         match event {
             Event::Output(bytes) => self.grid.feed(&bytes),
@@ -198,7 +202,9 @@ impl Share {
                     self.stage = Stage::Live;
                 }
                 (Tell::Pause, Stage::Live) => {
-                    self.outbox.put(Update::Paused, Told::Update, None);
+                    self.outbox.say(Update::Paused, Told::Update);
+                    // The last screen may not have come further than the app.
+                    self.grid.forget_all();
                     self.stage = Stage::Paused;
                 }
                 (Tell::Stop, Stage::Live | Stage::Paused) => self.stop(),
@@ -240,19 +246,15 @@ impl Share {
         if self.changed.take().is_some()
             && let Some(update) = self.grid.update()
         {
-            bytes += self.outbox.update(update, self.hushes);
+            bytes += self.outbox.show(update, Told::Update, self.hushes);
             self.last = now;
         }
         if std::mem::take(&mut self.fresh) {
-            if self.stage == Stage::Paused && self.outbox.held.load(Ordering::Acquire) {
-                // Nobody got the last screen before the pause.
-                self.grid.forget_all();
-            }
             bytes += self
                 .outbox
-                .put(self.grid.whole(), Told::Fresh, Some(self.hushes));
+                .show(self.grid.whole(), Told::Fresh, self.hushes);
             if self.stage == Stage::Paused {
-                self.outbox.put(Update::Paused, Told::Fresh, None);
+                self.outbox.say(Update::Paused, Told::Fresh);
             }
         }
         self.allowance.spend(bytes, now);
@@ -264,17 +266,17 @@ impl Share {
         if self.stage == Stage::Live
             && let Some(update) = self.grid.update()
         {
-            self.outbox.update(update, self.hushes);
+            self.outbox.show(update, Told::Update, self.hushes);
         }
         if self.stage != Stage::Private {
-            self.outbox.put(Update::Ended, Told::Update, None);
+            self.outbox.say(Update::Ended, Told::Update);
         }
     }
 
     /// The person stopped it. Nobody sees anything from here on, also of what they missed,
     /// and the next share knows nothing of this one.
     fn stop(&mut self) {
-        self.outbox.put(Update::Ended, Told::Update, None);
+        self.outbox.say(Update::Ended, Told::Update);
         self.grid.forget_all();
         self.stage = Stage::Private;
         self.fresh = false;
@@ -301,6 +303,8 @@ mod tests {
             let data = tempfile::tempdir().unwrap();
             let listener = Listener::bind(data.path()).unwrap();
             let helper = App::connect(data.path()).unwrap();
+            // Less than a packet, as Linux would take a whole update otherwise.
+            rustix::net::sockopt::set_socket_send_buffer_size(&helper, 4_096).unwrap();
             let app = listener.accept().unwrap();
             let queue = Arc::new(Queue::default());
             let shared = queue.clone();
@@ -398,14 +402,15 @@ mod tests {
         s.tell(Tell::Share);
         s.print("$ ");
         s.watch_for("$");
-        // Many packets, of which the socket takes hardly one while nobody reads.
+        // Many packets, and the socket takes a few KB while nobody reads.
         s.print(&format!("{WIPE}{}", "secret ".repeat(14_000)));
         std::thread::sleep(Duration::from_millis(500));
         s.tell(Tell::Pause);
         std::thread::sleep(Duration::from_millis(100));
         let left = s.until(State::Paused);
+        // At most what the socket took and what was being written, and that it's paused.
         assert!(left.len() <= 3, "{} packets", left.len());
-        // Nobody has that screen, so a late viewer doesn't get it either.
+        // Late viewers get none of that screen.
         assert!(!s.late().contains("secret"));
         // And after the pause it all goes on.
         s.print(&format!("{WIPE}after"));

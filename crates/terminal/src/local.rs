@@ -20,16 +20,17 @@
 
 use std::fs::DirBuilder;
 use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::wire::PACKET;
-#[cfg(doc)]
-use crate::wire::Update;
 
 /// The version of this channel, in the [`Hello`].
 pub const VERSION: u32 = 1;
@@ -45,6 +46,7 @@ const HELLO: u8 = b'H';
 const TELL: u8 = b'T';
 const UPDATE: u8 = b'U';
 const FRESH: u8 = b'F';
+const QUIET: u8 = b'Q';
 
 /// The first thing `yapp-term` says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,11 +68,11 @@ pub enum Tell {
     },
     /// The person said yes: send updates from now on, starting with a full screen.
     Share,
-    /// Send no more; the shell goes on. [`Tell::Share`] starts again. An update that was
-    /// already on its way may still arrive: from here until [`Update::Ended`] the app
-    /// passes none on. The same goes for [`Tell::Pause`] and [`Update::Paused`].
+    /// Send no more; the shell goes on. [`Tell::Share`] starts again. Counts at once: what is
+    /// still on its way, [`Terminal::next`] leaves out. So a [`Tell::Fresh`] that wasn't
+    /// answered yet has to be told again.
     Stop,
-    /// Send nothing until [`Tell::Resume`].
+    /// Send nothing until [`Tell::Resume`]. Counts at once, like [`Tell::Stop`].
     Pause,
     /// Go on after a pause, with a full screen and an empty past.
     Resume,
@@ -166,6 +168,9 @@ impl Drop for Listener {
 pub struct Terminal {
     stream: UnixStream,
     hello: Hello,
+    /// Stops and pauses it was told and hasn't answered. Until it has, what comes was sent
+    /// before it heard.
+    unheard: Arc<AtomicU64>,
 }
 
 impl Terminal {
@@ -174,7 +179,11 @@ impl Terminal {
         stream.set_write_timeout(Some(ANSWER))?;
         let words = first(&stream, HELLO)?;
         let hello = serde_json::from_slice(&words)?;
-        Ok(Terminal { stream, hello })
+        Ok(Terminal {
+            stream,
+            hello,
+            unheard: Arc::default(),
+        })
     }
 
     /// What it said first.
@@ -188,19 +197,35 @@ impl Terminal {
         Ok(Terminal {
             stream: self.stream.try_clone()?,
             hello: self.hello.clone(),
+            unheard: self.unheard.clone(),
         })
     }
 
     /// Tells it something. Fails when it's gone, or hasn't listened for two seconds.
+    ///
+    /// From a [`Tell::Stop`] or [`Tell::Pause`] on, [`Terminal::next`] returns nothing that
+    /// was sent before the terminal heard it, on any handle and also if this fails.
     pub fn tell(&self, tell: Tell) -> io::Result<()> {
+        if matches!(tell, Tell::Stop | Tell::Pause) {
+            self.unheard.fetch_add(1, Ordering::SeqCst);
+        }
         write(&self.stream, TELL, &serde_json::to_vec(&tell)?)
     }
 
-    /// Waits for the next packet; none when the terminal is gone.
+    /// Waits for the next packet; none when the terminal is gone. That ends a share too,
+    /// whether or not it said so.
     pub fn next(&self) -> io::Result<Option<Told>> {
         loop {
             return Ok(Some(match read(&mut &self.stream)? {
                 None => return Ok(None),
+                Some((QUIET, _)) => {
+                    let one_less = |n: u64| n.checked_sub(1);
+                    let _ = self
+                        .unheard
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, one_less);
+                    continue;
+                }
+                Some(_) if self.unheard.load(Ordering::SeqCst) > 0 => continue,
                 Some((UPDATE, packet)) => Told::Update(packet),
                 Some((FRESH, packet)) => Told::Fresh(packet),
                 Some(_) => continue,
@@ -259,6 +284,12 @@ impl App {
         }
     }
 
+    /// Answers one [`Tell::Stop`] or [`Tell::Pause`], also one that changed nothing. The app
+    /// drops everything sent before this, so it goes first, then what is sent after.
+    pub fn quiet(&self) -> io::Result<()> {
+        write(&self.stream, QUIET, &[])
+    }
+
     /// Ends the channel, for every handle.
     pub fn hang_up(&self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
@@ -273,6 +304,12 @@ impl App {
                 Some(_) => {}
             }
         }
+    }
+}
+
+impl AsFd for App {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.stream.as_fd()
     }
 }
 
@@ -495,6 +532,40 @@ mod tests {
         );
         drop(app);
         assert_eq!(terminal.next().unwrap(), None);
+    }
+
+    #[test]
+    fn after_a_stop_or_a_pause_the_app_gets_nothing_that_was_sent_before_it_was_heard() {
+        let data = tempfile::tempdir().unwrap();
+        let listener = Listener::bind(data.path()).unwrap();
+        let app = App::connect(data.path()).unwrap();
+        let terminal = listener.accept().unwrap();
+        let update = |text: &str| Told::Update(text.into());
+        app.send(&update("early")).unwrap();
+        // Three on another handle, before the first is heard.
+        let tells = [Tell::Stop, Tell::Pause, Tell::Resume, Tell::Pause];
+        let other = terminal.handle().unwrap();
+        tells.iter().for_each(|tell| other.tell(*tell).unwrap());
+        app.send(&Told::Fresh(b"early".to_vec())).unwrap();
+        for tell in tells {
+            assert_eq!(app.next().unwrap(), Some(tell));
+            if tell == Tell::Resume {
+                app.send(&update("between")).unwrap();
+            } else {
+                app.quiet().unwrap();
+            }
+        }
+        app.send(&update("paused")).unwrap();
+        assert_eq!(terminal.next().unwrap(), Some(update("paused")));
+        // One answer too many doesn't count for the next.
+        app.quiet().unwrap();
+        app.send(&update("on")).unwrap();
+        assert_eq!(terminal.next().unwrap(), Some(update("on")));
+        terminal.tell(Tell::Stop).unwrap();
+        app.send(&update("late")).unwrap();
+        app.quiet().unwrap();
+        app.send(&update("ended")).unwrap();
+        assert_eq!(terminal.next().unwrap(), Some(update("ended")));
     }
 
     #[test]

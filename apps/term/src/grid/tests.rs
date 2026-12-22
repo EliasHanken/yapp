@@ -161,10 +161,14 @@ fn a_late_viewer_gets_the_last_lines_and_nothing_from_before_a_pause() {
 
     give(&mut pair.view, Update::Paused);
     pair.grid.feed(&b"secret\r\n".repeat(50));
-    // Someone who comes during the pause sees what everyone sees.
+    // The last update stays what late viewers get, until all is forgotten.
     let mut during = View::default();
     give(&mut during, pair.grid.whole());
     assert_eq!(during.screen(), pair.view.screen());
+    pair.grid.forget_all();
+    let mut during = View::default();
+    give(&mut during, pair.grid.whole());
+    assert!(during.screen().iter().all(|row| *row == Row::default()));
     pair.grid.feed(b"\x1b[H\x1b[2J$ ");
     pair.grid.forget_past();
     pair.tell();
