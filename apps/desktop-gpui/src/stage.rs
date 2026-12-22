@@ -219,8 +219,12 @@ impl Shell {
                         h,
                         f32::from(window.viewport_size().height),
                     ))),
-                    // A share of the window, so short windows keep room for the messages.
-                    None => stage.h(relative(0.38)).min_h(px(STAGE_MIN)),
+                    // A share of the window, and more where its tiles need another row, as
+                    // far as it could be dragged: the messages keep some room.
+                    None => {
+                        let most = stage_height(f32::MAX, f32::from(window.viewport_size().height));
+                        stage.min_h(relative(0.38)).max_h(px(most))
+                    }
                 }
                 .relative()
                 // Drag its bottom edge to resize it; the height is kept for the next call.
@@ -362,21 +366,31 @@ impl Shell {
             };
             tiles.push(self.render_stage_tile(tile, face, cx));
         }
+        let rows = div()
+            .debug_selector(|| "stage-rows".to_owned())
+            .flex_none()
+            .w_full()
+            // In the middle while there is room. Rows that don't fit begin at the top, where
+            // scrolling reaches them all.
+            .my_auto()
+            .flex()
+            .flex_wrap()
+            // A camera's tile is lower than a face's.
+            .items_center()
+            .justify_center()
+            .gap(Theme::space(3))
+            .children(tiles);
         div()
             .id("stage-tiles")
+            .debug_selector(|| "stage-tiles".to_owned())
             .role(Role::List)
             .aria_label("In the call")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .flex()
-            .flex_wrap()
-            .content_center()
-            // A camera's tile is lower than a face's.
-            .items_center()
-            .justify_center()
-            .gap(Theme::space(3))
-            .children(tiles)
+            .flex_col()
+            .child(rows)
             .into_any_element()
     }
 
@@ -498,6 +512,9 @@ impl Shell {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod shell_tests;
 
 #[cfg(test)]
 mod tests {
