@@ -152,6 +152,10 @@ impl Shell {
         let Some(fixed) = fixed else {
             return false;
         };
+        // Its own command may be on its way: Tab waits for it.
+        if self.looking_for_commands(target) {
+            return true;
+        }
         if let Some(composer) = self.composer_mut(target) {
             composer.stop_suggesting(cx);
             composer
@@ -279,7 +283,8 @@ impl Shell {
     }
 
     /// The line in place of the tool row when the draft names a command nothing here
-    /// has: once its name is done (a space after it), or Enter was pressed on it.
+    /// has: once its name is done (a space after it), or Enter was pressed on it. While
+    /// the commands are being fetched, that it's being looked for.
     pub(crate) fn render_typo_line(
         &self,
         target: ComposeTarget,
@@ -294,8 +299,12 @@ impl Shell {
             .filter(|typo| typo.finished || composer.typo_asked)?;
         let t = self.theme;
         let c = t.colors;
-        let line = typo.line();
-        let fix = typo.suggestion.is_some();
+        let looking = self.looking_for_commands(target);
+        let line = match looking {
+            true => looking_for(typo.name),
+            false => typo.line(),
+        };
+        let fix = typo.suggestion.is_some() && !looking;
         Some(
             div()
                 .id("command-typo")
@@ -317,6 +326,11 @@ impl Shell {
                 .into_any_element(),
         )
     }
+}
+
+/// Said of a name nothing here has while the commands there are now are on their way.
+pub(crate) fn looking_for(name: &str) -> String {
+    format!("Looking for /{name}…")
 }
 
 /// A keycap and what it does, as the tool row teaches one key at a time.

@@ -70,6 +70,7 @@ fn installation() -> InstallationDto {
             error: Some("HTTP 500".into()),
         }),
         needs_newer_server: false,
+        official: false,
     }
 }
 

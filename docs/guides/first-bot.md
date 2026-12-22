@@ -206,7 +206,11 @@ workspace. Real events are never recorded to replay later.
   `i.person_option("who")` (their id and names), `i.time_option("when")` (an
   `OffsetDateTime`), `i.text_option("what")`, and likewise `number_option`,
   `channel_option` and `choice_option`. Typing the whole line (`/remind @bob tomorrow
-  9:00 stretch`) still works: it fills the pills in order. Without `options`, a command
+  9:00 stretch`) still works: it fills the pills in order, a word each. Text takes
+  the rest of the line if it's the last option, and every word up to the time if a `time`
+  comes next (`/whosin Rocket League 21:00 5`). A number alone at the end is that
+  `time` only if it's required ("bins 9"); else it's the `number` option after it
+  ("Valorant 5"), or text if there's none ("Portal 2"). Without `options`, a command
   keeps its single line, and its `usage` is what the box shows. The demo bot's
   `/remind` is this example.
 - **Replies that update in place.** A button's handler can change the message it is
@@ -247,6 +251,11 @@ workspace. Real events are never recorded to replay later.
   and `client.forget("game")` keep anything serde can write, on the server, for this
   installation alone. No scope is needed. There's room for 500 keys, 16 KB a value and
   1 MB in all, changed at most 60 times a minute; uninstalling the app deletes it.
+- **Who is still there**: `client.readers(channel, &ids)` says which of the people you know
+  can still read a channel (`commands`). Nothing tells a bot when someone leaves, so ask
+  before you count or mention people from earlier.
+- **Once, whatever happens**: keep a `ClientMessageId` first, then `client.post_once(channel,
+  id, message)`. Tried again after a restart, it's still one message.
 - **The limits**: 30 writes a minute and one a second in each channel (a message, an edit,
   a reaction, a widget). Acknowledging a button with no message (`interaction.ack()`)
   costs none, so `interaction.update(…)` costs one.

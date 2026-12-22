@@ -631,6 +631,7 @@ impl Shell {
                 .child(crate::thread_summary::deleted_line(&t))
                 .into_any_element();
         }
+        let official = self.is_official(&row.author, cx);
         let picture = self.render_avatar(&row.author, t.layout.avatar_size, cx);
         // A right-click on the author's picture or name opens their menu (#144).
         let picture = div()
@@ -659,7 +660,10 @@ impl Shell {
         let label = SharedString::from(format!(
             "{}{}, {time}: {}",
             row.author.display_name,
-            if row.author.bot { " (bot)" } else { "" },
+            match row.author.bot {
+                true => format!(" {}", crate::ui::pill::spoken(official)),
+                false => String::new(),
+            },
             body.chars().take(280).collect::<String>()
         ));
         // What the message holds, as in the channel: its text (custom emoji as images),
@@ -719,7 +723,9 @@ impl Shell {
                                     })
                                     .child(row.author.display_name.clone()),
                             )
-                            .when(row.author.bot, |d| d.child(crate::ui::pill::bot_tag(&t)))
+                            .when(row.author.bot, |d| {
+                                d.child(crate::ui::pill::bot_tag(official, &t))
+                            })
                             .child(
                                 div()
                                     .text_size(px(t.size.caption))

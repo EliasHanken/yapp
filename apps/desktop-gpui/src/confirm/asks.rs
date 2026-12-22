@@ -155,6 +155,22 @@ pub fn uninstall_app(name: &str, workspace: &str) -> Ask {
     }
 }
 
+/// Removing one of YAPP's own bots, `name` (its app's id `app`), from `workspace`.
+pub fn remove_official_app(name: &str, app: &str, workspace: &str) -> Ask {
+    let ends = match app {
+        "yapp.whos-in" => {
+            "Its open games end at once: nobody is reminded, and the buttons on their cards \
+             stop working."
+        }
+        _ => "What it kept is deleted.",
+    };
+    Ask {
+        title: format!("Remove {name} from {workspace}?"),
+        detail: format!("{ends} Its messages stay. You can add it again any time."),
+        action: "Remove",
+    }
+}
+
 /// Replacing the token of the bot `name`.
 pub fn new_bot_token(name: &str) -> Ask {
     Ask {
