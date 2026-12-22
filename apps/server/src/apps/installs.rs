@@ -419,7 +419,7 @@ pub async fn set_enabled(
     actor: UserId,
     installation: InstallationId,
     enabled: bool,
-) -> Result<InstallationDto, AppError> {
+) -> Result<(InstallationDto, bool), AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     let changed =
@@ -428,8 +428,9 @@ pub async fn set_enabled(
             .bind(enabled)
             .execute(&mut *tx)
             .await?
-            .rows_affected();
-    if changed > 0 {
+            .rows_affected()
+            > 0;
+    if changed {
         let action = if enabled {
             AuditAction::AppEnabled
         } else {
@@ -444,7 +445,7 @@ pub async fn set_enabled(
         moderation::record(&mut tx, workspace, actor, action, Some(bot), &name).await?;
     }
     tx.commit().await?;
-    installation_dto(pool, installation).await
+    Ok((installation_dto(pool, installation).await?, changed))
 }
 
 /// Replace `installation`'s bot token. The old one stops working at once. Whatever the
@@ -487,7 +488,7 @@ pub async fn uninstall(
     pool: &PgPool,
     actor: UserId,
     installation: InstallationId,
-) -> Result<UserId, AppError> {
+) -> Result<(WorkspaceId, UserId), AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     let (workspace, bot) = (
@@ -511,7 +512,7 @@ pub async fn uninstall(
     )
     .await?;
     tx.commit().await?;
-    Ok(bot)
+    Ok((workspace, bot))
 }
 
 /// The installations in `workspace`, for `actor`, an owner or admin.

@@ -6,8 +6,12 @@
 #[path = "support/mod.rs"]
 mod support;
 
+use std::time::Duration;
+
 use sqlx::PgPool;
-use support::Env;
+use support::{Env, eventually};
+use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
+use yapp_domain::UserId;
 use yapp_protocol::apps::Approval;
 
 fn manifest(version: &str, scopes: &[&str]) -> String {
@@ -131,4 +135,47 @@ async fn an_admin_finds_disables_enables_and_uninstalls_an_app(pool: PgPool) {
     alice.uninstall_app(installed.id).await.unwrap();
     assert!(alice.installations(env.s.ws_a).await.unwrap().is_empty());
     alice.shutdown().await;
+}
+
+/// Bob does nothing: his app is told to look again, and then finds the bot (or not).
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_app_added_or_removed_by_someone_else_is_seen_at_once(pool: PgPool) {
+    const T: Duration = Duration::from_secs(10);
+    let env = Env::new(pool).await;
+    sqlx::query("UPDATE users SET instance_admin = true WHERE username = 'alice'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    let online = || async { bob.connection() == ConnectionState::Online };
+    assert!(eventually(T, online).await);
+    // What connecting itself brings.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let general = env.s.a_general;
+    let mut events = bob.events();
+    // Until bob's app hears that something changed: whether the bot can read #general.
+    let mut finds = async |bob: &ClientHandle, bot: UserId| {
+        let heard = tokio::time::timeout(T, async {
+            while !matches!(events.recv().await, Ok(ClientEvent::ChannelsChanged)) {}
+        });
+        heard.await.expect("bob's app heard nothing");
+        let people = bob.channel_members(general).await.unwrap();
+        people.iter().any(|p| p.id == bot)
+    };
+
+    let app = alice
+        .register_app(&manifest("1.0.0", &["messages:write"]))
+        .await
+        .unwrap()
+        .app
+        .id;
+    let approved = approval("1.0.0", &["messages:write"]);
+    let added = alice.install_app(env.s.ws_a, app, approved).await.unwrap();
+    let (id, bot) = (added.installation.id, added.installation.bot.id);
+    assert!(finds(&bob, bot).await);
+    alice.uninstall_app(id).await.unwrap();
+    assert!(!finds(&bob, bot).await);
+    assert_eq!(bob.connection(), ConnectionState::Online);
+    alice.shutdown().await;
+    bob.shutdown().await;
 }

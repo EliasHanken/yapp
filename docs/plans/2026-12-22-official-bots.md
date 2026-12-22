@@ -228,6 +228,19 @@ a workspace's open games. What the plan left open, or the code decided:
 - **No links or formatting in a game's name**: it stands under the Official badge.
 - **Known gap:** if the process dies between posting a card and storing its game, that
   card's buttons say it's over. The question has to be asked again.
+- **Members hear of an app at once** when it's added, removed or switched on or off: the
+  server sends everyone online in the workspace the existing `directory.changed`, 25
+  people every half second. All at once would be a rush: each app then fetches who is in
+  the open channel, about 210 kB with 2,000 members. The server spreads it rather than
+  each app waiting, because an app can't tell this from a new channel, which mustn't
+  wait, and because it helps apps already out there.
+- **Known gap:** a person who joins by invite is only told themselves; other members' apps
+  show them after the next change to a channel, or when another channel is opened. Joins
+  can come many a minute, so telling everyone each time costs too much. The idea: one
+  round of telling at a time for each workspace, and joins during a round share the next
+  one, started a few seconds after the last ended.
+- **Known gap:** the same goes for an app's upgrade, its developer pausing it and the
+  instance's kill switch: members see those when they next look.
 
 ### Walking through it
 

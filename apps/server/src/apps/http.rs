@@ -216,12 +216,30 @@ pub async fn install(
 ) -> Result<Json<InstallAppResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
-    let (installation, token) =
-        installs::install(&state.pool, session.user.id, workspace, &req).await?;
-    Ok(Json(InstallAppResponse {
-        installation,
-        token,
-    }))
+    to_the_end(async move {
+        let (installation, token) =
+            installs::install(&state.pool, session.user.id, workspace, &req).await?;
+        tell_members(&state, workspace).await;
+        Ok(Json(InstallAppResponse {
+            installation,
+            token,
+        }))
+    })
+    .await
+}
+
+/// `workspace`'s apps changed: its members' apps fetch what they show again, who is in
+/// its channels too. Best effort: the change is made, and an app that hears nothing
+/// finds it when it next looks.
+async fn tell_members(state: &AppState, workspace: WorkspaceId) {
+    let members = match state.pool.acquire().await {
+        Ok(mut conn) => crate::workspaces::member_ids(&mut conn, workspace).await,
+        Err(e) => Err(e.into()),
+    };
+    match members {
+        Ok(members) => state.hub.directory_changed_in_turns(members),
+        Err(e) => tracing::warn!(error = %e, %workspace, "telling members of an app failed"),
+    }
 }
 
 pub async fn list_installations(
@@ -263,10 +281,7 @@ pub async fn disable(
     session: AuthedSession,
     Path(installation): Path<String>,
 ) -> Result<Json<InstallationDto>, AppError> {
-    let installation = parse_id::<InstallationId>(&installation)?;
-    Ok(Json(
-        installs::set_enabled(&state.pool, session.user.id, installation, false).await?,
-    ))
+    set_enabled(state, session, &installation, false).await
 }
 
 pub async fn enable(
@@ -274,10 +289,25 @@ pub async fn enable(
     session: AuthedSession,
     Path(installation): Path<String>,
 ) -> Result<Json<InstallationDto>, AppError> {
-    let installation = parse_id::<InstallationId>(&installation)?;
-    Ok(Json(
-        installs::set_enabled(&state.pool, session.user.id, installation, true).await?,
-    ))
+    set_enabled(state, session, &installation, true).await
+}
+
+async fn set_enabled(
+    state: AppState,
+    session: AuthedSession,
+    installation: &str,
+    enabled: bool,
+) -> Result<Json<InstallationDto>, AppError> {
+    let id = parse_id::<InstallationId>(installation)?;
+    to_the_end(async move {
+        let (installation, changed) =
+            installs::set_enabled(&state.pool, session.user.id, id, enabled).await?;
+        if changed {
+            tell_members(&state, installation.workspace_id).await;
+        }
+        Ok(Json(installation))
+    })
+    .await
 }
 
 pub async fn rotate_token(
@@ -297,9 +327,11 @@ pub async fn uninstall(
 ) -> Result<StatusCode, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
     to_the_end(async move {
-        let bot = installs::uninstall(&state.pool, session.user.id, installation).await?;
+        let (workspace, bot) =
+            installs::uninstall(&state.pool, session.user.id, installation).await?;
         // Like removing a member: anything the bot had open loses what it could read.
         state.access_changed(&[bot]).await;
+        tell_members(&state, workspace).await;
         Ok(StatusCode::NO_CONTENT)
     })
     .await
