@@ -160,6 +160,10 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     if !state.config.mcp {
         features.retain(|f| f != version::MCP);
     }
+    // Not listed when the operator switched them off (`--no-official-bots`).
+    if !state.config.official_bots.on {
+        features.retain(|f| f != version::OFFICIAL_APPS);
+    }
     let wants_presence = features.iter().any(|f| f == version::PRESENCE);
     let wants_voice = features.iter().any(|f| f == version::VOICE);
     let wants_typing = features.iter().any(|f| f == version::TYPING);

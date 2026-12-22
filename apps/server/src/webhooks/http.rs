@@ -51,6 +51,12 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<WebhookCreatedResponse>), AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
+    // A webhook's posts carry the Bot badge too, so its name mustn't pass for one of ours.
+    if let Some(name) = state.config.official_bots.named_in(&req.name) {
+        return Err(AppError::InvalidRequest(format!(
+            "that reads like {name}, a bot that comes with YAPP: pick another name"
+        )));
+    }
     let created = super::create(
         &state.pool,
         sealing(&state),

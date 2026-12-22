@@ -112,6 +112,7 @@ pub async fn register(
         &state.config.two_factor_key,
         session.user.id,
         state.config.app_registration,
+        &state.config.official_bots,
         &req.manifest,
     )
     .await?;
@@ -161,9 +162,10 @@ pub async fn upload(
 ) -> Result<Json<AppDto>, AppError> {
     let app = parse_id::<AppId>(&app)?;
     let Json(req) = body.map_err(json_error)?;
-    Ok(Json(
-        registry::upload(&state.pool, session.user.id, app, &req.manifest).await?,
-    ))
+    let official = &state.config.official_bots;
+    registry::upload(&state.pool, session.user.id, app, official, &req.manifest)
+        .await
+        .map(Json)
 }
 
 /// `PATCH /v1/apps/{app}`: its developer pauses or resumes it, or shares it; `404` to

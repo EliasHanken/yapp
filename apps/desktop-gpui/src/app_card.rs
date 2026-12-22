@@ -325,6 +325,7 @@ mod tests {
                 })
                 .collect(),
             scopes: vec!["commands".into(), "messages:write".into()],
+            official: false,
         }
     }
 

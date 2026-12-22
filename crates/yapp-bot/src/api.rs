@@ -86,10 +86,15 @@ impl Client {
             )));
         }
         let tls = crate::tls::client_config()?;
-        let http = reqwest::Client::builder()
+        let mut http = reqwest::Client::builder()
             .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
             .timeout(REQUEST_TIMEOUT)
-            .user_agent(concat!("yapp-bot/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("yapp-bot/", env!("CARGO_PKG_VERSION")));
+        // Plain HTTP to this machine never goes through a proxy, which would see the token.
+        if yapp_protocol::invite::is_loopback(server) {
+            http = http.no_proxy();
+        }
+        let http = http
             .build()
             .map_err(|e| Error::Config(format!("HTTP client: {e}")))?;
         Ok(Client {
@@ -100,6 +105,19 @@ impl Client {
                 tls,
             }),
         })
+    }
+
+    /// A client for the same server with another `token`, sharing this one's connections:
+    /// for a process that runs one app's bot in many workspaces.
+    pub fn with_token(&self, token: BotToken) -> Client {
+        Client {
+            inner: Arc::new(Inner {
+                http: self.inner.http.clone(),
+                base: self.inner.base.clone(),
+                token,
+                tls: Arc::clone(&self.inner.tls),
+            }),
+        }
     }
 
     /// A client from the environment: the server in [`SERVER_ENV`] (default

@@ -163,6 +163,7 @@ fn what_members_see_of_a_workspace_s_apps() {
                     options: vec![],
                 }],
                 scopes: vec!["commands".into(), "messages:write".into()],
+                official: false,
             }],
         },
     );
@@ -175,9 +176,10 @@ fn what_members_see_of_a_workspace_s_apps() {
         added_at: datetime!(2026-12-16 10:00 UTC),
         commands: vec![],
         scopes: vec![],
+        official: false,
     })
     .unwrap();
-    for absent in ["description", "added_by", "commands"] {
+    for absent in ["description", "added_by", "commands", "official"] {
         assert!(bare.get(absent).is_none(), "{absent}");
     }
 }

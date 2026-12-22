@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
 use yapp_domain::Username;
+use yapp_official_bots::OfficialBot;
 use yapp_server::apps::developers::AppRegistration;
+use yapp_server::apps::official::OfficialBots;
 use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 use yapp_server::seed::{self, SeedOutcome};
 use yapp_server::{config, db, invites};
@@ -155,6 +157,24 @@ enum Command {
             default_value = "everyone"
         )]
         app_registration: AppRegistrationArg,
+        /// Where to write the key that lets YAPP's own bots' process (`yapp-server bots`)
+        /// in: made at each start, for the two processes alone. Its folder must exist,
+        /// and only this server's user may write there (docs/self-hosting.md). Without
+        /// it, this server has no official bots.
+        #[arg(long, env = "YAPP_BOTS_KEY_FILE")]
+        bots_key_file: Option<PathBuf>,
+        /// Switch YAPP's own bots off: nobody can add one, and those added stop answering
+        /// until the server starts without this. In the environment, `1`, `true`, `yes`
+        /// or `on`.
+        #[arg(long, env = "YAPP_NO_OFFICIAL_BOTS", value_parser = clap::builder::FalseyValueParser::new())]
+        no_official_bots: bool,
+    },
+    /// Run YAPP's own bots beside the server on this machine, as a process of their own.
+    /// They need no database, only the key the server writes at each start.
+    Bots {
+        /// The key file: the server's own --bots-key-file.
+        #[arg(long, env = "YAPP_BOTS_KEY_FILE")]
+        bots_key_file: PathBuf,
     },
     /// Insert development data (applies migrations first).
     Seed {
@@ -279,13 +299,48 @@ enum AdminCommand {
 fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // At `trace` the WebSocket library logs the bots' requests, their tokens included.
+    let quiet = ["tungstenite=info", "tokio_tungstenite=info"];
+    let filter = quiet
+        .into_iter()
+        .filter_map(|d| d.parse().ok())
+        .fold(filter, EnvFilter::add_directive);
     tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// The official bots this program carries.
+fn official_bots() -> &'static [OfficialBot] {
+    // Only a build for tests or for measuring: a release has no such feature on.
+    #[cfg(feature = "testing")]
+    return &[yapp_official_bots::probe::PROBE];
+    #[cfg(not(feature = "testing"))]
+    yapp_official_bots::SHIPPED
+}
+
+fn main() -> anyhow::Result<()> {
     init_tracing();
     let cli = Cli::parse();
+    if let Command::Bots { bots_key_file } = &cli.command {
+        // One thread: a few idle connections, in as little memory as they can take.
+        let options = yapp_official_bots::Options::default();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(yapp_official_bots::run(
+                official_bots(),
+                bots_key_file,
+                options,
+            ));
+        return Ok(());
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(cli))
+}
+
+/// Everything but the bots' process: it all needs the database.
+async fn run(cli: Cli) -> anyhow::Result<()> {
     let url = cli
         .database_url
         .context("DATABASE_URL is not set (see docs/running.md)")?;
@@ -317,6 +372,8 @@ async fn main() -> anyhow::Result<()> {
             max_crash_reports_per_hour,
             max_crash_reports_per_day,
             app_registration,
+            bots_key_file,
+            no_official_bots,
         } => {
             if mcp {
                 tracing::info!("AI tools are on: workspaces may let members' AI tools read");
@@ -432,11 +489,17 @@ async fn main() -> anyhow::Result<()> {
                 two_factor_key,
                 incoming_webhooks: !no_incoming_webhooks,
                 app_registration: app_registration.into(),
+                official_bots: OfficialBots {
+                    on: !no_official_bots,
+                    key_file: bots_key_file,
+                    carried: OfficialBots::carrying(official_bots().iter().map(|b| b.manifest))?,
+                },
                 mcp,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await
         }
+        Command::Bots { .. } => unreachable!("main runs it"),
         Command::Seed {
             profile,
             users,

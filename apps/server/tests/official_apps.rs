@@ -1,0 +1,594 @@
+//! YAPP's official apps (docs/plans/2026-12-22-official-bots.md, ADR-0016's 2026-12-22
+//! amendment): registered by the server alone, let in by a key that reaches nothing else,
+//! and run by a process of their own. A bot made for tests stands in for a real one.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/apps.rs"]
+mod app_support;
+#[path = "support/mod.rs"]
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures_util::SinkExt as _;
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use support::{Ctx, error_code, next_matching};
+use tokio_tungstenite::tungstenite::Message as Frame;
+use yapp_domain::InstallationId;
+use yapp_official_bots::OfficialBot;
+use yapp_official_bots::probe::PROBE;
+use yapp_protocol::apps::{
+    AppDto, BotTokenResponse, InstallAppResponse, WorkspaceAppDto, WorkspaceAppsResponse,
+};
+use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame};
+use yapp_protocol::http::AuditAction;
+use yapp_protocol::official::{OfficialAppsResponse, OfficialInstallationsResponse, StartKey};
+use yapp_protocol::version::{FEATURES, OFFICIAL_APPS};
+use yapp_server::app::{AppState, Config, spawn};
+use yapp_server::apps::official::OfficialBots;
+
+const BOTS: &[OfficialBot] = &[PROBE];
+/// Longer than anything here takes, on a busy machine.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A server that carries the probe and writes its key in `dir`.
+fn with_bots(dir: &Path) -> Config {
+    carrying(PROBE.manifest, Some(dir.join("key")))
+}
+
+fn carrying(manifest: &str, key_file: Option<PathBuf>) -> Config {
+    Config {
+        official_bots: OfficialBots {
+            on: true,
+            key_file,
+            carried: OfficialBots::carrying([manifest]).unwrap(),
+        },
+        ..Config::default()
+    }
+}
+
+fn start_key(dir: &Path) -> StartKey {
+    serde_json::from_slice(&std::fs::read(dir.join("key")).unwrap()).unwrap()
+}
+
+/// What the bots' process does, by hand.
+struct Process {
+    http: reqwest::Client,
+    start: StartKey,
+}
+
+impl Process {
+    fn new(c: &Ctx, dir: &Path) -> Process {
+        Process {
+            http: c.http.clone(),
+            start: start_key(dir),
+        }
+    }
+
+    async fn list(&self, rev: Option<&str>) -> OfficialInstallationsResponse {
+        let query = rev.map(|r| format!("?rev={r}")).unwrap_or_default();
+        let url = format!("http://{}/v1/app/installations{query}", self.start.server);
+        let r = self.http.get(url).bearer_auth(&self.start.key).send();
+        let r = r.await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+
+    async fn token(&self, installation: InstallationId) -> Result<String, StatusCode> {
+        let url = format!(
+            "http://{}/v1/app/installations/{installation}/token",
+            self.start.server
+        );
+        let r = self.http.post(url).bearer_auth(&self.start.key).send();
+        let r = r.await.unwrap();
+        match r.status() {
+            StatusCode::OK => Ok(r.json::<BotTokenResponse>().await.unwrap().token),
+            refused => Err(refused),
+        }
+    }
+}
+
+impl Ctx {
+    async fn official(&self, token: &str) -> OfficialAppsResponse {
+        self.get_ok(token, "/v1/apps/official").await
+    }
+
+    /// Add the probe to `ws_a` as `token`, as an admin does with one click.
+    async fn add_probe(&self, token: &str) -> InstallAppResponse {
+        let apps = self.official(token).await.apps;
+        let version = apps[0].manifest["version"].as_str().unwrap().to_owned();
+        let scopes = ["commands", "messages:write"];
+        let r = self
+            .install(token, self.s.ws_a, apps[0].id, &version, &scopes)
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+
+    async fn working_apps(&self, token: &str) -> Vec<WorkspaceAppDto> {
+        let path = format!("/v1/workspaces/{}/apps/summary", self.s.ws_a);
+        self.get_ok::<WorkspaceAppsResponse>(token, &path)
+            .await
+            .apps
+    }
+
+    async fn get_ok<T: serde::de::DeserializeOwned>(&self, token: &str, path: &str) -> T {
+        let r = self.http.get(self.url(path)).bearer_auth(token).send();
+        let r = r.await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+        r.json().await.unwrap()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admin_adds_an_official_app_and_nobody_sees_a_token(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+
+    let offered = c.official(&alice).await;
+    assert!(!offered.running, "no process yet");
+    let probe: &AppDto = &offered.apps[0];
+    assert_eq!(probe.manifest["id"], "yapp.probe");
+    assert_eq!(probe.developer, None);
+    assert!(c.official(&bob).await.apps.is_empty(), "a member adds none");
+
+    let added = c.add_probe(&alice).await;
+    assert_eq!(added.token, "");
+    let tokens: i64 = sqlx::query_scalar("SELECT count(*) FROM bot_tokens")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(tokens, 0);
+    // Nor by asking for a new one.
+    let id = added.installation.id;
+    let r = c
+        .post_json(&alice, &format!("/v1/installations/{id}/token"), &json!({}))
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+
+    // Every member can tell it from another bot with its name.
+    let poll = c.bot_app(&alice, "com.example.poll", &[], "").await;
+    let apps = c.working_apps(&bob).await;
+    let official = |bot| apps.iter().find(|a| a.bot.id == bot).unwrap().official;
+    assert!(official(added.installation.bot.id));
+    assert!(!official(poll.installation.bot.id));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_key_opens_only_the_processs_own_door(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let alice = c.login("alice").await;
+    let id = c.add_probe(&alice).await.installation.id;
+    let start = start_key(dir.path());
+    assert!(start.server.ip().is_loopback());
+    assert!(start.key.starts_with("yapp_k_") && start.key.len() > 40);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = std::fs::metadata(dir.path().join("key")).unwrap();
+        assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    }
+
+    // On the server's own address, where a proxy sends everyone, there's no such route,
+    // key or not.
+    let process = format!("http://{}", start.server);
+    let list = "/v1/app/installations".to_owned();
+    let token = format!("/v1/app/installations/{id}/token");
+    for path in [&list, &token] {
+        for request in [c.http.get(c.url(path)), c.http.post(c.url(path))] {
+            let r = request.bearer_auth(&start.key).send().await.unwrap();
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+    // Nor does the key work as anything else there, or on its own listener.
+    for base in [c.url(""), process.clone()] {
+        let r = c.http.get(format!("{base}/v1/bot/me"));
+        let r = r.bearer_auth(&start.key).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    let r = c.http.get(c.url("/v1/account")).bearer_auth(&start.key);
+    assert_eq!(r.send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    // And its own door takes nothing but the key.
+    let made = Process::new(&c, dir.path()).token(id).await.unwrap();
+    for wrong in [
+        "",
+        "yapp_k_",
+        &alice,
+        &made,
+        &start.key[..start.key.len() - 1],
+    ] {
+        let r = c.http.get(format!("{process}{list}")).bearer_auth(wrong);
+        assert_eq!(r.send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let r = c.http.post(format!("{process}{token}")).bearer_auth(wrong);
+        assert_eq!(r.send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
+    let r = c.http.get(format!("{process}{list}")).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    // Nothing people use is there.
+    let r = c.http.get(format!("{process}/v1/account"));
+    let r = r.bearer_auth(&alice).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_key_gets_tokens_for_running_official_apps_alone(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let alice = c.login("alice").await;
+    let theirs = c.bot_app(&alice, "com.example.poll", &[], "").await;
+    let process = Process::new(&c, dir.path());
+
+    // Someone else's app is neither listed nor opened, and its token stays as it was.
+    let empty = process.list(None).await;
+    assert!(empty.installations.is_empty());
+    let r = process.token(theirs.installation.id).await;
+    assert_eq!(r, Err(StatusCode::NOT_FOUND));
+    let r = process.token(InstallationId::new()).await;
+    assert_eq!(r, Err(StatusCode::NOT_FOUND));
+    assert_eq!(c.bot_me(&theirs.token).await.status(), StatusCode::OK);
+
+    // Waiting for a change ends when there is one.
+    let (added, listed) = tokio::join!(
+        c.add_probe(&alice),
+        tokio::time::timeout(PATIENCE, process.list(Some(&empty.rev)))
+    );
+    let (id, listed) = (added.installation.id, listed.unwrap());
+    assert_eq!(listed.installations.len(), 1);
+    assert_eq!(listed.installations[0].id, id);
+    assert_eq!(listed.installations[0].app, "yapp.probe");
+    assert!(c.official(&alice).await.running);
+
+    // A new token ends the one before.
+    let first = process.token(id).await.unwrap();
+    assert_eq!(c.bot_me(&first).await.status(), StatusCode::OK);
+    let second = process.token(id).await.unwrap();
+    assert_eq!(c.bot_me(&first).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(c.bot_me(&second).await.status(), StatusCode::OK);
+
+    // Disabled, or killed: no list, no new token, and the one it has is refused.
+    c.act(&alice, id, "disable").await;
+    assert!(process.list(None).await.installations.is_empty());
+    assert_eq!(process.token(id).await, Err(StatusCode::NOT_FOUND));
+    assert_eq!(c.bot_me(&second).await.status(), StatusCode::FORBIDDEN);
+    c.act(&alice, id, "enable").await;
+    c.set_killed(&alice, added.installation.app_id, true).await;
+    assert!(process.list(None).await.installations.is_empty());
+    assert_eq!(process.token(id).await, Err(StatusCode::NOT_FOUND));
+    assert_eq!(c.bot_me(&second).await.status(), StatusCode::FORBIDDEN);
+    assert!(c.official(&alice).await.apps.is_empty(), "not offered");
+    c.set_killed(&alice, added.installation.app_id, false).await;
+
+    // Uninstalled: gone.
+    let third = process.token(id).await.unwrap();
+    let r = c.http.delete(c.url(&format!("/v1/installations/{id}")));
+    let r = r.bearer_auth(&alice).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(c.bot_me(&third).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(process.token(id).await, Err(StatusCode::NOT_FOUND));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_restart_ends_every_token_and_the_key_from_before(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool.clone(), with_bots(dir.path())).await;
+    let alice = c.login("alice").await;
+    let id = c.add_probe(&alice).await.installation.id;
+    let theirs = c.bot_app(&alice, "com.example.poll", &[], "").await;
+    let before = Process::new(&c, dir.path());
+    let token = before.token(id).await.unwrap();
+
+    let c = c.restarted(with_bots(dir.path())).await;
+    assert_eq!(c.bot_me(&token).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(c.bot_me(&theirs.token).await.status(), StatusCode::OK);
+    let now = Process::new(&c, dir.path());
+    assert_ne!(before.start, now.start);
+    let url = format!("http://{}/v1/app/installations", now.start.server);
+    let r = c.http.get(url).bearer_auth(&before.start.key).send().await;
+    assert_eq!(r.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let token = now.token(id).await.unwrap();
+    assert_eq!(c.bot_me(&token).await.status(), StatusCode::OK);
+}
+
+/// As a server upgraded under its old unit file starts, and one told to leave them out.
+#[sqlx::test(migrations = "./migrations")]
+async fn without_a_key_file_or_switched_off_the_server_runs_without_them(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let alice = c.login("alice").await;
+    let added = c.add_probe(&alice).await;
+    sqlx::query("INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'admin')")
+        .bind(c.s.ws_b.as_uuid())
+        .bind(c.s.alice.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let process = Process::new(&c, dir.path());
+    let token = process.token(added.installation.id).await.unwrap();
+
+    let old_unit = carrying(PROBE.manifest, None);
+    let mut off = with_bots(dir.path());
+    off.official_bots.on = false;
+    let no_folder = carrying(PROBE.manifest, Some(dir.path().join("missing/key")));
+    let nothing_carried = Config::default();
+    let mut c = c;
+    for config in [old_unit, off, no_folder, nothing_carried] {
+        std::fs::remove_file(dir.path().join("key")).ok();
+        c = c.restarted(config).await;
+        let alice = c.login("alice").await;
+        let offered = c.official(&alice).await;
+        assert!(!offered.running && offered.apps.is_empty());
+        assert!(!dir.path().join("key").exists());
+        assert_eq!(c.bot_me(&token).await.status(), StatusCode::UNAUTHORIZED);
+        // It's still there, not at work, and nobody can add another.
+        assert!(c.working_apps(&alice).await.is_empty());
+        let r = c
+            .install(&alice, c.s.ws_b, added.installation.app_id, "1.0.0", &[])
+            .await;
+        assert_eq!(error_code(r).await, "app_paused");
+    }
+
+    // Back again, what was added works as before, and admins can see what happened.
+    let c = c.restarted(with_bots(dir.path())).await;
+    let alice = c.login("alice").await;
+    assert_eq!(c.working_apps(&alice).await.len(), 1);
+    let process = Process::new(&c, dir.path());
+    assert!(process.token(added.installation.id).await.is_ok());
+    let log = c.audit(&alice, c.s.ws_a).await;
+    let count = |what| log.iter().filter(|(action, _)| *action == what).count();
+    let changes = (
+        count(AuditAction::AppPaused),
+        count(AuditAction::AppResumed),
+    );
+    assert_eq!(changes, (1, 1));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_a_server_with_them_lists_the_feature(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let lists = |features: Vec<String>| features.iter().any(|f| f == OFFICIAL_APPS);
+    assert!(lists(c.features().await));
+    let mut off = Config::default();
+    off.official_bots.on = false;
+    let c = c.restarted(off).await;
+    assert!(!lists(c.features().await));
+}
+
+/// An official app's next version reaches workspaces as any app's does.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_newer_server_brings_a_newer_version(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let key = || Some(dir.path().join("key"));
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let alice = c.login("alice").await;
+    c.add_probe(&alice).await;
+    let version = |c: &Ctx| {
+        let pool = c.pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT v.version, l.version FROM app_installations i \
+                 JOIN app_versions v ON v.id = i.version_id \
+                 CROSS JOIN LATERAL (SELECT version FROM app_versions x \
+                     WHERE x.app_id = i.app_id ORDER BY ordinal DESC LIMIT 1) l",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let is = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+
+    let same_scopes = PROBE.manifest.replace("1.0.0", "1.1.0");
+    let c = c.restarted(carrying(&same_scopes, key())).await;
+    assert_eq!(version(&c).await, is("1.1.0", "1.1.0"));
+    // More asked for: it waits for an admin.
+    let more = PROBE
+        .manifest
+        .replace("1.0.0", "1.2.0")
+        .replace(r#"["commands","#, r#"["members:read", "commands","#);
+    let c = c.restarted(carrying(&more, key())).await;
+    assert_eq!(version(&c).await, is("1.1.0", "1.2.0"));
+    // An older server again: nothing goes back.
+    let c = c.restarted(with_bots(dir.path())).await;
+    assert_eq!(version(&c).await, is("1.1.0", "1.2.0"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_else_gets_an_official_id_or_name(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = || {
+        let named = PROBE.manifest.replace("\"Probe\"", "\"Who's in?\"");
+        carrying(&named, Some(dir.path().join("key")))
+    };
+    let c = Ctx::with_config(pool, config()).await;
+    let bob = c.login("bob").await;
+    let alice = c.login("alice").await;
+    c.make_instance_admin("alice").await;
+    let manifest = |id: &str, name: &str| {
+        app_support::manifest_for(id, "1.0.0", &[], "").replace("\"Poll\"", &format!("{name:?}"))
+    };
+    let register = |token: String, id: &'static str, name: &'static str| {
+        let (c, body) = (&c, json!({ "manifest": manifest(id, name) }));
+        async move { c.post_json(&token, "/v1/apps", &body).await }
+    };
+
+    // The ids are for no one, instance admins included.
+    for id in ["yapp.probe", "yapp.other"] {
+        for token in [&alice, &bob] {
+            let r = register(token.clone(), id, "Mine").await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{id}");
+            assert_eq!(error_code(r).await, "invalid_manifest");
+        }
+    }
+    // The names are for no one but them, and nothing that reads like one.
+    for (id, name) in [
+        ("bob.gather", "Who's in?"),
+        ("bob.gather", "Whо’s 1n"),
+        ("bob.whos-in", "Gather"),
+        ("bob.probe", "Gather"),
+    ] {
+        let r = register(bob.clone(), id, name).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{id} {name}");
+    }
+    let r = register(bob.clone(), "bob.gather", "Gather").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let app: Value = r.json().await.unwrap();
+    let path = format!("/v1/apps/{}/versions", app["app"]["id"].as_str().unwrap());
+    let renamed = manifest("bob.gather", "Who's in").replace("1.0.0", "1.0.1");
+    let r = c
+        .post_json(&bob, &path, &json!({ "manifest": renamed }))
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "nor by a new version");
+    // A webhook's posts say Bot as well.
+    let path = format!("/v1/workspaces/{}/webhooks", c.s.ws_a);
+    for (name, status) in [
+        ("Who's in?", StatusCode::BAD_REQUEST),
+        ("GitHub", StatusCode::CREATED),
+    ] {
+        let r = c
+            .post_json(
+                &alice,
+                &path,
+                &json!({ "name": name, "channel_id": c.s.a_general }),
+            )
+            .await;
+        assert_eq!(r.status(), status, "{name}");
+    }
+}
+
+/// From before the ids were kept back: it stays someone's own, and never becomes ours.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_had_the_id_first_is_never_made_official(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let theirs = c.bot_app(&alice, "com.example.poll", &[], "").await;
+    sqlx::query("UPDATE apps SET manifest_id = 'yapp.probe'")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let newer = PROBE.manifest.replace("1.0.0", "9.0.0");
+    let c = c
+        .restarted(carrying(&newer, Some(dir.path().join("key"))))
+        .await;
+    assert!(c.official(&alice).await.apps.is_empty());
+    let versions: i64 = sqlx::query_scalar("SELECT count(*) FROM app_versions")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(versions, 1, "nor does it get our version");
+    assert!(!c.working_apps(&alice).await[0].official);
+    assert_eq!(c.bot_me(&theirs.token).await.status(), StatusCode::OK);
+    let r = Process::new(&c, dir.path())
+        .token(theirs.installation.id)
+        .await;
+    assert_eq!(r, Err(StatusCode::NOT_FOUND));
+}
+
+/// The real process against the real server: added, it answers; it outlives a restart of
+/// the server, and what it kept does too.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_bots_process_runs_an_added_bot_through_a_restart(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = dir.path().join("key");
+    let options = yapp_official_bots::Options {
+        min_backoff: Duration::from_millis(50),
+        max_backoff: Duration::from_millis(500),
+    };
+    // Before the server: it waits for it.
+    let process =
+        tokio::spawn(async move { yapp_official_bots::run(BOTS, &key_file, options).await });
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let alice = c.login("alice").await;
+    let id = c.add_probe(&alice).await.installation.id;
+    let first = c.probe(&alice, id).await;
+    assert!(c.official(&alice).await.running);
+
+    // Disabled and enabled again: back by itself.
+    c.act(&alice, id, "disable").await;
+    c.act(&alice, id, "enable").await;
+    let second = c.probe(&alice, id).await;
+    assert!(second > first);
+
+    let c = c.restarted(with_bots(dir.path())).await;
+    assert!(c.probe(&alice, id).await > second);
+    process.abort();
+}
+
+impl Ctx {
+    /// Use `/probe` until the bot answers (it may not be back yet, and then the use is
+    /// lost), and say how many uses it has counted.
+    async fn probe(&self, token: &str, installation: InstallationId) -> u32 {
+        let url = self.url(&format!("/v1/channels/{}/interactions", self.s.a_general));
+        let before = self.counted(token).await;
+        let give_up = tokio::time::Instant::now() + PATIENCE;
+        while tokio::time::Instant::now() < give_up {
+            let body =
+                json!({ "type": "command", "installation_id": installation, "name": "probe" });
+            let r = self.http.post(&url).bearer_auth(token).json(&body).send();
+            assert_eq!(r.await.unwrap().status(), StatusCode::ACCEPTED);
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let now = self.counted(token).await;
+                if now > before {
+                    return now;
+                }
+            }
+        }
+        panic!("the bot never answered");
+    }
+
+    /// The most uses the bot has said it counted.
+    async fn counted(&self, token: &str) -> u32 {
+        let path = format!("/v1/channels/{}/messages?limit=50", self.s.a_general);
+        let page: Value = self.get_ok(token, &path).await;
+        let said = page["messages"].as_array().unwrap().iter();
+        said.filter_map(|m| {
+            m["body"]
+                .as_str()?
+                .strip_prefix("Used ")?
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0)
+    }
+
+    /// The server again, on the same database, started as `config` says.
+    async fn restarted(self, config: Config) -> Ctx {
+        self.srv.shutdown().await.unwrap();
+        let state = AppState::with_config(self.pool.clone(), config);
+        let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+        Ctx { srv, ..self }
+    }
+
+    /// What the server's `ready` lists to an app that speaks everything.
+    async fn features(&self) -> Vec<String> {
+        let token = self.login("alice").await;
+        let url = format!("ws://{}/v1/gateway", self.srv.addr);
+        let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
+        let hello = ClientFrame::Hello(Hello {
+            protocol: 1,
+            token,
+            features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+            resume: Default::default(),
+            revisions: Default::default(),
+        });
+        ws.send(Frame::text(serde_json::to_string(&hello).unwrap()))
+            .await
+            .unwrap();
+        next_matching(&mut ws, "ready", |f| match f {
+            ServerFrame::Ready(ready) => Some(ready.features),
+            _ => None,
+        })
+        .await
+    }
+}

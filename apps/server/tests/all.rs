@@ -56,6 +56,7 @@ mod messaging;
 mod migration_numbers;
 mod moderation;
 mod mutes;
+mod official_apps;
 mod onboarding;
 mod pins;
 mod polls;

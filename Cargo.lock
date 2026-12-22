@@ -10819,6 +10819,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-official-bots"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "yapp-app-manifest",
+ "yapp-bot",
+ "yapp-domain",
+ "yapp-protocol",
+]
+
+[[package]]
 name = "yapp-protocol"
 version = "0.0.1"
 dependencies = [
@@ -10875,6 +10892,7 @@ dependencies = [
  "yapp-bot",
  "yapp-crash",
  "yapp-domain",
+ "yapp-official-bots",
  "yapp-protocol",
  "yapp-server",
  "zip",

@@ -591,3 +591,51 @@ minute.
 **The word filter reads what's typed into a command** (its text and its text options),
 with the same exemptions as a message. A command can't wait for a moderator, so a word
 that would hold a message refuses it, with the workspace's own note.
+
+### 10. Official apps, and the key that runs them
+
+YAPP's own bots come with the server's program and run beside it as `yapp-server bots`: the
+same binary in a process and a user of its own, so a bot that fails can't stop chat. They
+use the SDK, the bot API and the bot gateway as every bot does.
+
+- **Registered by the server, by no route.** The program carries their manifests; at its
+  start the server writes each as an app with `official` set and no developer (migration
+  0068), and a changed one as a new version, which installations take or wait for as any
+  upgrade. Ids starting `yapp.` are refused to everyone else, instance admins included. An
+  app that already had such an id stays its developer's and never becomes official.
+- **Known by `official`** on the member-readable app list, never by a name. Official names
+  are still refused, with their lookalikes, to other developers' apps and to webhooks.
+- **Installed as any app**, by an admin who approves its scopes, but nobody gets a token:
+  the answer's `token` is empty and rotating is refused.
+
+**One key for all their installations.** This ADR turned down a key that reaches every
+installation of an app: a leak would hand over every workspace at once. Official bots get
+one, `yapp_k_…`, because its holder is a process on the server's own machine, whose
+operator could read the database anyway, and because of how little it's worth elsewhere:
+
+- **Made at each start**, 256 random bits. The server keeps its SHA-256 in memory and
+  compares in constant time. There is nothing to back up, rotate or revoke: a restart ends
+  the key and every official bot's token with it.
+- **Passed in a file** (`--bots-key-file`) that only the two processes' users may read:
+  `0600`, or `0640` in a set-group-id folder, whose group is the bots'. Written aside and
+  renamed; refused if others may write in the folder.
+- **Good at one door**: `GET /v1/app/installations` (waits for changes) and `POST
+  /v1/app/installations/{id}/token` are on a listener of their own, on 127.0.0.1 and a
+  port picked at each start, which the file names. They are **not** on the server's
+  address, so no proxy setting can expose them, and the server needn't tell a neighbour
+  from a stranger by a header. (The plan had them among the server's routes; a server
+  doing its own TLS on a public address has no loopback address to serve them on.)
+- **Good for one thing**: a new bot token for an installation of an official app that is
+  enabled and neither paused nor killed. The token before it dies. With that token the
+  process is one bot in one workspace, under every rule above.
+
+**When it can't run** (no key file, as under an older unit file; `--no-official-bots`; a
+folder that's missing or open to others), the server starts as ever. Official apps are then
+paused, so nobody can add one and their commands aren't offered, and resumed at the next
+start that runs them. The audit log says both.
+
+**Consequences.** Whoever can read the key file or the process's memory can act as every
+official bot on that server until its next start: post as them, and read what their scopes
+let them read. That is the server's user, the bots' user and root. A bug in one official
+bot reaches all of them, so they stay few, small and ours. Revisit before 50 installations
+(one gateway connection for a whole app), or if anyone but YAPP is to have such a key.

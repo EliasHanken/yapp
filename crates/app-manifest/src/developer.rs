@@ -61,10 +61,16 @@ pub fn after_prefix<'a>(id: &'a str, prefix: &str) -> Option<&'a str> {
 /// half of the word's, so ordinary Greek and Cyrillic words (`Шлюз`, all unnamed)
 /// don't read as every word.
 pub fn reserved_word_in(text: &str) -> Option<&'static str> {
+    RESERVED_WORDS.into_iter().find(|word| holds(text, word))
+}
+
+/// Whether `text` holds `word`, or something that reads like it, compared as
+/// [`reserved_word_in`] says.
+pub fn holds(text: &str, word: &str) -> bool {
     let folded: Vec<char> = skeleton(text).chars().collect();
-    RESERVED_WORDS.into_iter().find(|word| {
-        let word: Vec<char> = skeleton(word).chars().collect();
-        folded.windows(word.len()).any(|window| {
+    let word: Vec<char> = skeleton(word).chars().collect();
+    !word.is_empty()
+        && folded.windows(word.len()).any(|window| {
             let unnamed = window.iter().filter(|&&c| c == UNNAMED).count();
             unnamed * 2 <= word.len()
                 && window
@@ -72,7 +78,6 @@ pub fn reserved_word_in(text: &str) -> Option<&'static str> {
                     .zip(&word)
                     .all(|(&c, &w)| c == w || c == UNNAMED)
         })
-    })
 }
 
 /// In a [`skeleton`], a letter the fold doesn't name: it may stand for any letter.
