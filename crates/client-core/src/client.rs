@@ -708,6 +708,7 @@ impl ClientHandle {
         let (events, _) = broadcast::channel(1024);
         let (state, _) = watch::channel(initial);
         let friends = crate::friends::Friends::restored(&cache);
+        let cancel = CancellationToken::new();
         Arc::new(Shared {
             api,
             cache,
@@ -718,7 +719,8 @@ impl ClientHandle {
             pending_reads: PendingReads::default(),
             reads_wake: Notify::new(),
             reads_turn: Default::default(),
-            cancel: CancellationToken::new(),
+            calls_end: cancel.child_token(),
+            cancel,
             request_timeout,
             link_check,
             cache_path,
@@ -1927,7 +1929,15 @@ impl ClientHandle {
     /// Revoke the session on the server (best effort), then delete all local data for
     /// this account: cache rows, cache files and the saved session. An offline handle
     /// (a fixture or benchmark cache) has no session and owns no files: it only closes.
-    pub async fn logout(self) -> Result<()> {
+    ///
+    /// Your call ends when this is called, not once the server has answered: with it go
+    /// your microphone, camera and share, and a preview of your camera.
+    pub fn logout(self) -> impl Future<Output = Result<()>> + Send {
+        self.shared.calls_end.cancel();
+        self.sign_out()
+    }
+
+    async fn sign_out(self) -> Result<()> {
         if self.shared.offline {
             self.shutdown().await;
             return Ok(());

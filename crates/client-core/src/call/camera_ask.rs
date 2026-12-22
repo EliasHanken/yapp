@@ -59,12 +59,12 @@ impl Calls {
     }
 }
 
-/// Whether your camera may still come on for `ask`: you didn't take it back, and you're
-/// still in the call you asked in.
+/// Whether your camera may still come on for `ask`: you didn't take it back, you're
+/// still in the call you asked in, and you aren't signing out.
 pub(super) fn is_wanted(sh: &Shared, ask: &CameraAsk) -> bool {
     sh.calls.lock().camera_asks == ask.number
         && sh.voice.here() == ask.room
-        && !sh.cancel.is_cancelled()
+        && !sh.calls_end.is_cancelled()
 }
 
 #[cfg(test)]

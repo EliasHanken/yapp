@@ -19,8 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sqlx::PgPool;
+use support::proxy::FaultProxy;
 use support::{Env, eventually};
 use tokio::sync::oneshot;
+use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BlurStrength, BoxFuture, BuiltinBackground, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect, CameraEffectFallback,
@@ -410,9 +412,14 @@ async fn env(pool: PgPool, max_cameras: usize) -> Env {
 
 /// `user` signed in on their own device, whose calls go to `engine`.
 async fn device(env: &Env, user: &str, engine: &Arc<FakeEngine>) -> ClientHandle {
+    device_via(env, env.origin(), user, engine).await
+}
+
+/// The same, with the server at `origin`.
+async fn device_via(env: &Env, origin: Url, user: &str, engine: &Arc<FakeEngine>) -> ClientHandle {
     let config = ClientConfig {
         call_engine: Some(engine.clone()),
-        ..env.config(env.origin(), user)
+        ..env.config(origin, user)
     };
     let c = ClientHandle::login(config, user, support::PW, None)
         .await
@@ -1248,5 +1255,41 @@ async fn off_means_off_wherever_asking_for_the_camera_got_to(pool: PgPool) {
         } else {
             alice.change_camera_settings(|settings| settings.camera = None);
         }
+    }
+}
+
+/// The server may take its time to answer, or never do.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn signing_out_ends_the_call_and_the_camera_before_the_server_answers(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let engine = Arc::new(FakeEngine::default());
+    for previewing in [false, true] {
+        let alice = device_via(&env, origin.clone(), "alice", &engine).await;
+        if previewing {
+            let preview = alice.preview_camera(PANE);
+            let open = || async { engine.previews().1 };
+            assert!(eventually(T, open).await);
+            // Held on to, as a window still there would.
+            std::mem::forget(preview);
+        } else {
+            let room = lounge(&env, &alice).await;
+            join(&alice, room).await;
+            alice.start_camera().await.unwrap();
+        }
+        assert!(engine.camera_open());
+
+        proxy.set_holding_downstream(true);
+        let signing_out = tokio::spawn(alice.clone().logout());
+        let ended = || async {
+            let in_a_call = engine.calls.lock().unwrap().iter().any(|c| !c.hung_up);
+            !engine.camera_open() && !in_a_call
+        };
+        assert!(eventually(Duration::from_secs(2), ended).await);
+        assert_ne!(alice.start_camera().await, Ok(()), "nor on again");
+        assert!(!signing_out.is_finished(), "the server hasn't answered");
+        proxy.set_holding_downstream(false);
+        signing_out.await.unwrap().unwrap();
     }
 }

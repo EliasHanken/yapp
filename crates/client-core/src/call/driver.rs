@@ -209,7 +209,7 @@ struct Driver {
 #[derive(PartialEq, Eq)]
 enum Next {
     Continue,
-    /// The client is shutting down.
+    /// You're signing out, or the client is shutting down.
     Stop,
 }
 
@@ -232,6 +232,9 @@ impl Driver {
     async fn follow_seat_call(&mut self) -> Next {
         let sh = &self.sh;
         loop {
+            if sh.calls_end.is_cancelled() {
+                return Next::Stop;
+            }
             let want = sh.voice.here();
             if want != self.wanted {
                 self.wanted = want;
@@ -269,7 +272,7 @@ impl Driver {
                     // it closes what it opened); mute and the like are applied once it's
                     // up, below.
                     let attempt = tokio::select! {
-                        _ = sh.cancel.cancelled() => return Next::Stop,
+                        _ = sh.calls_end.cancelled() => return Next::Stop,
                         () = seat_leaves(&mut self.wake, sh, room) => continue,
                         attempt = connect(sh, self.engine.as_ref(), room) => attempt,
                     };
@@ -315,7 +318,7 @@ impl Driver {
     async fn wait(&mut self) -> Next {
         loop {
             tokio::select! {
-                _ = self.sh.cancel.cancelled() => return Next::Stop,
+                _ = self.sh.calls_end.cancelled() => return Next::Stop,
                 command = self.commands.recv() => {
                     // The sender lives as long as the client; `None` can't come while
                     // it runs.

@@ -734,6 +734,9 @@ impl Shell {
         self.signing_out = true;
         let client = self.client.clone();
         let username = client.user().username.clone();
+        // Its Voice page may have the microphone open.
+        self.modal
+            .take_if(|modal| modal.kind == ModalKind::Settings);
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
             if let Ok(Err(e)) = job.await {

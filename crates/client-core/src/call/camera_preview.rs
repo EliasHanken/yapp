@@ -121,7 +121,7 @@ impl ClientHandle {
     /// runtime.
     pub fn preview_camera(&self, size: PreviewSize) -> CameraPreview {
         let news = Arc::<News>::default();
-        let closing = self.shared.cancel.child_token();
+        let closing = self.shared.calls_end.child_token();
         // Held until the last camera it opened is closed.
         let hold = CameraHold::new();
         let closed = hold.closed();
@@ -134,7 +134,7 @@ impl ClientHandle {
             camera.clone(),
         );
         let (told, over) = (news.clone(), closing.clone());
-        // Detached: it ends with the preview, or with the client.
+        // Detached: it ends with the preview, or as you sign out.
         drop(tokio::spawn(async move {
             // Dropping `run` closes the camera, or calls off one still opening.
             let ended = over.run_until_cancelled_owned(run).await;

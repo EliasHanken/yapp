@@ -571,3 +571,20 @@ fn a_camera_taken_back_by_a_lock_is_said_to_be_off_for_that(cx: &mut TestAppCont
         .read_with(call.cx, |s, _| s.your_camera.note.clone());
     assert!(note.is_some_and(|n| n.contains("lock")));
 }
+
+/// With whatever its page has open: the microphone, for its meter.
+#[gpui::test]
+fn settings_closes_as_you_sign_out(cx: &mut TestAppContext) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    call.ask(Asked::InSettings);
+    let open = |call: &mut InCall| {
+        call.shell
+            .read_with(call.cx, |s, _| s.settings_panel())
+            .is_some()
+    };
+    assert!(open(&mut call));
+    call.act(|s, _, cx| {
+        s.end_session(None, cx);
+        assert!(s.settings_panel().is_none(), "before the server answers");
+    });
+}
