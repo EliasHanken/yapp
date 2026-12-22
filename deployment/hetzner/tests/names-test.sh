@@ -91,6 +91,23 @@ expect "back on purpose: status" 0 "$status"
 expect "back on purpose: both still answer" "chat.example.org, chat.example.com" "$(site YAPP_DOMAIN)"
 expect "back on purpose: links" "https://chat.example.org" "$(env_of YAPP_PUBLIC_ORIGIN)"
 
+# Passkeys belong to one name, which must be the server's own or a parent of it, or the
+# server doesn't start: it moves in the same write as the links.
+with_passkeys() { fresh; echo "YAPP_PASSKEY_DOMAIN=$1" >> "$YAPP_ENV_FILE"; conf "${new[@]}"; }
+with_passkeys chat.example.org; run
+expect "passkeys: move with the links" "https://chat.example.com chat.example.com" \
+    "$(env_of YAPP_PUBLIC_ORIGIN) $(env_of YAPP_PASSKEY_DOMAIN)"
+expect_has "passkeys: says what it means for people" "add their passkey again" "$out"
+with_passkeys example.org; run
+expect "passkeys of the old name's parent: move too" "chat.example.com" "$(env_of YAPP_PASSKEY_DOMAIN)"
+with_passkeys chat.example.org; grep -v chat.example.com "$ANSWERING" > "$scratch/a"; cat "$scratch/a" > "$ANSWERING"; run
+expect "no DNS yet: passkeys wait with the links" "chat.example.org" "$(env_of YAPP_PASSKEY_DOMAIN)"
+fresh; echo YAPP_PASSKEY_DOMAIN=example.org >> "$YAPP_ENV_FILE"
+echo talk.example.org >> "$ANSWERING"; conf YAPP_DOMAIN=talk.example.org MEDIA_DOMAIN=media.example.org; run
+expect "passkeys of a parent of both names: stay" "https://talk.example.org example.org" \
+    "$(env_of YAPP_PUBLIC_ORIGIN) $(env_of YAPP_PASSKEY_DOMAIN)"
+expect_lacks "passkeys that stay: nothing to add again" "add their passkey again" "$out"
+
 # The new name doesn't answer yet: both are served, the links wait.
 fresh; conf "${new[@]}"; printf '%s\n' chat.example.org media.example.org media.example.com > "$ANSWERING"; run
 expect "no DNS yet: status" 0 "$status"

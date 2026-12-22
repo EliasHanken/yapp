@@ -5,8 +5,9 @@
 //! What an authenticator signs is checked by `webauthn-rs`, never by us. Here is what's
 //! around it: adding takes the password and the two-step code; removing, the password;
 //! a passkey is saved, or a session made, only once the app that started the page
-//! finishes it with its secret. A person has at most [`MAX_PASSKEYS`]; they never replace
-//! the password, so losing the last one locks nobody out.
+//! finishes it with its secret. A person has at most [`MAX_PASSKEYS`] for the server's
+//! domain; they never replace the password, so losing the last one, or all of them when
+//! the server moves to another domain, locks nobody out.
 //!
 //! All of someone's go when a recovery code is used ([`crate::recovery::recover`]), the
 //! ones not named go when the password changes ([`crate::auth::change_password`]), and
@@ -85,11 +86,14 @@ pub async fn list(pool: &PgPool, site: &Site, user: UserId) -> Result<Vec<Passke
     Ok(rows.into_iter().map(|r| r.into_dto(site)).collect())
 }
 
-async fn has_room(conn: &mut PgConnection, user: UserId) -> Result<(), AppError> {
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE user_id = $1")
-        .bind(user.as_uuid())
-        .fetch_one(conn)
-        .await?;
+/// Those made for a domain the server has left take no room.
+async fn has_room(conn: &mut PgConnection, site: &Site, user: UserId) -> Result<(), AppError> {
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE user_id = $1 AND domain = $2")
+            .bind(user.as_uuid())
+            .bind(site.domain())
+            .fetch_one(conn)
+            .await?;
     match usize::try_from(n).unwrap_or(usize::MAX) < MAX_PASSKEYS {
         true => Ok(()),
         false => Err(TOO_MANY),
@@ -133,7 +137,7 @@ pub(crate) async fn start_adding(
     let checked = account::check_password(pool, user.id, password).await?;
     let mut tx = pool.begin().await?;
     checked.lock(&mut tx).await?;
-    has_room(&mut tx, user.id).await?;
+    has_room(&mut tx, site, user.id).await?;
     two_factor::check_sign_in(&mut tx, user.id, code)
         .await
         .map_err(|e| match e {
@@ -199,7 +203,7 @@ pub(crate) async fn add(
     if live.is_none() {
         return Err(AppError::Unauthorized);
     }
-    has_room(&mut tx, user).await?;
+    has_room(&mut tx, site, user).await?;
     let id = PasskeyId::new();
     let row: Option<Row> = sqlx::query_as(
         "INSERT INTO passkeys (id, user_id, credential_id, credential, domain, name) \

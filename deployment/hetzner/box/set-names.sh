@@ -172,20 +172,29 @@ answers() {
 
 # KEY SCHEME NAMES: moves one address in yapp.env from an old name to the main one, once
 # that answers. An address that isn't one of ours was written by hand and stays.
-moved=no waiting=no
+# Passkeys belong to the name in the public address or a parent of it, and the server
+# doesn't start with any other: so that line moves in the same write.
+moved=no waiting=no passkeys_moved=no
 move_address() {
-    local main=${3%% *} now name
+    local main=${3%% *} now name passkeys=''
     now=$(setting "$1")
     [ "$now" != "$2$main" ] || return 0
     for name in $3; do
         [ "$now" = "$2$name" ] || continue
         if answers "$main"; then
+            if [ "$1" = YAPP_PUBLIC_ORIGIN ]; then
+                passkeys=$(setting YAPP_PASSKEY_DOMAIN)
+                case .$main in *".$passkeys") passkeys='' ;; esac
+            fi
             new=$(mktemp "$env_file.new.XXXXXX")
             cp -p "$env_file" "$new"
-            sed "s|^$1=.*|$1=$2$main|" "$env_file" > "$new"
+            sed -e "s|^$1=.*|$1=$2$main|" \
+                ${passkeys:+-e "s|^YAPP_PASSKEY_DOMAIN=.*|YAPP_PASSKEY_DOMAIN=$main|"} \
+                "$env_file" > "$new"
             mv "$new" "$env_file"
             new=''
             moved=yes
+            [ -z "$passkeys" ] || passkeys_moved=yes
         else
             waiting=yes
         fi
@@ -199,6 +208,9 @@ move_address YAPP_MEDIA_URL wss:// "$media"
 say "Served: $chat $media${updates:+ $updates}"
 if [ "$waiting" = yes ]; then
     say "What doesn't answer isn't used in links or calls yet. Run this again when it does."
+fi
+if [ "$passkeys_moved" = yes ]; then
+    say "Passkeys now belong to ${chat%% *}: after the restart people sign in with their password and add their passkey again."
 fi
 if [ "$moved" = yes ]; then
     say "New links and calls use the new name after: sudo systemctl restart yapp-server (when nobody is in a call)."

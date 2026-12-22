@@ -153,8 +153,10 @@ the login limit for all, and a network one person signed in from would count as 
   `--passkey-domain`), with `YAPP_PUBLIC_ORIGIN` set to an `https` address. It's the name in that
   address or a parent of it: for `https://chat.example.org`, `example.org` or
   `chat.example.org`. **Choose it once.** A passkey works only with the domain it was made for,
-  so after a change nobody's works until they make a new one; the server says at start how
-  many that is. Pick the parent only if everything under it is yours. Keep the page's
+  so after a change nobody's works until they make a new one: they sign in with their password,
+  and Settings › Account shows the old one with Add and Remove. The server says at start how
+  many that is. Pick the parent only if everything under it is yours; if another site lives
+  there, name the server's whole address. Keep the page's
   address out of your proxy's log, as for invites: it's under `/passkeys/`.
 
 For `tailscale serve` in front of a server on 127.0.0.1:7171 (the address is the one

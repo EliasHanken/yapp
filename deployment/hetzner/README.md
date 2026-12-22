@@ -429,11 +429,16 @@ the server moves from `chat.example.org` to `chat.example.com`.
    calls move to a new name only once it answers. If the script says a name doesn't
    answer yet, fix its records and run the same command again. Stopping it half-way is
    fine too. `setup.sh` with the new `site.conf` does the same, but also restarts Postgres.
+   Passkeys belong to one name. If `YAPP_PASSKEY_DOMAIN` in `yapp.env` isn't the new name or
+   a parent of it, it moves with the links, and the script says so: people then sign in with
+   their password and add their passkey again. Going `--back-to` the old name makes the old
+   ones work again.
 3. **[Lead]** When nobody is in a call: `sudo systemctl restart yapp-server`. New invite
    links and calls now use the new name. Invites, webhooks and apps with the old one
    still work.
 4. **[Lead]** From outside: `curl -sI https://chat.example.com/healthz` and the same on
-   the old name both answer `200`. Then try an old invite link, a call from an app on the old
+   the old name both answer `200`. With passkeys on, `curl -s https://chat.example.com/v1/sign-in`
+   says `{"passkeys":true}`, and on the old name too. Then try an old invite link, a call from an app on the old
    name, and its update check.
 5. **[Founder]** Keep publishing updates for the apps people have now **with the old
    address** (`YAPP_UPDATE_SOURCE=https://chat.example.org/desktop/`, into

@@ -37,7 +37,7 @@ use yapp_domain::PasskeyId;
 
 use crate::http::Redacted;
 
-/// The most passkeys one account may have.
+/// The most passkeys one account may have for the domain the server uses now.
 pub const MAX_PASSKEYS: usize = 10;
 /// Longest passkey name, in characters (the display-name rule otherwise).
 pub const MAX_NAME_CHARS: usize = 40;

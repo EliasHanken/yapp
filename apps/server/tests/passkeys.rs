@@ -16,12 +16,12 @@ use std::time::Duration;
 use authenticator::SoftPasskey;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use reqwest::header::{CONTENT_SECURITY_POLICY, RETRY_AFTER};
+use reqwest::header::{CONTENT_SECURITY_POLICY, HOST, HeaderMap, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
-use support::{Ctx, PW, Ws, error_code, next_matching};
+use support::{Ctx, PW, Ws, error_code, http_builder, next_matching};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::LoginResponse;
 use yapp_protocol::passkeys::{
@@ -29,7 +29,7 @@ use yapp_protocol::passkeys::{
 };
 use yapp_protocol::two_factor::TwoFactorSetup;
 use yapp_protocol::version::{ACCOUNT, FEATURES_HEADER, PASSKEYS, TWO_FACTOR};
-use yapp_server::app::Config;
+use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::client_addr::TrustedProxies;
 use yapp_server::passkeys::Site;
 use yapp_server::two_factor::totp;
@@ -66,8 +66,22 @@ fn options(html: &str) -> Value {
     serde_json::from_str(&json).unwrap()
 }
 
-/// A page the app started: its path, and what it asks for.
+/// The same server once it has moved, as the operator would have it: passkeys belong to
+/// the whole name in its address.
+fn moved_to(origin: &str) -> Config {
+    let host = origin.strip_prefix("https://").unwrap();
+    Config {
+        public_origin: Some(origin.into()),
+        passkeys: Some(Site::new(host, Some(origin)).unwrap()),
+        login_attempts: (100, Duration::from_secs(60)),
+        login_attempts_per_ip: (1000, Duration::from_secs(60)),
+        ..config()
+    }
+}
+
+/// A page the app started: whose address it's on, its path, and what it asks for.
 struct Page {
+    origin: String,
     path: String,
     options: Value,
 }
@@ -113,11 +127,12 @@ impl Ctx {
     async fn open(&self, r: reqwest::Response) -> Page {
         assert_eq!(r.status(), StatusCode::OK);
         let page: PasskeyPageResponse = r.json().await.unwrap();
-        let path = page.url.strip_prefix(ORIGIN).expect("our own address");
-        let html = self.http.get(self.url(path)).send().await.unwrap();
+        let at = reqwest::Url::parse(&page.url).unwrap();
+        let html = self.http.get(self.url(at.path())).send().await.unwrap();
         assert_eq!(html.status(), StatusCode::OK);
         Page {
-            path: path.to_owned(),
+            origin: at.origin().ascii_serialization(),
+            path: at.path().to_owned(),
             options: options(&html.text().await.unwrap()),
         }
     }
@@ -185,14 +200,14 @@ impl Ctx {
     /// Adding one, up to the code the page handed back: only finishing is left.
     async fn answered_adding(&self, token: &str) -> String {
         let page = self.open(self.start_adding(token, PW, None).await).await;
-        let (_, answer) = SoftPasskey::create(&page.options, ORIGIN);
+        let (_, answer) = SoftPasskey::create(&page.options, &page.origin);
         self.code(&page, &answer).await
     }
 
     async fn add(&self, token: &str) -> (SoftPasskey, PasskeyDto) {
         let r = self.start_adding(token, PW, None).await;
         let page = self.open(r).await;
-        let (key, answer) = SoftPasskey::create(&page.options, ORIGIN);
+        let (key, answer) = SoftPasskey::create(&page.options, &page.origin);
         let code = self.code(&page, &answer).await;
         let r = self.finish(Some(token), &code, SECRET).await;
         assert_eq!(r.status(), StatusCode::CREATED);
@@ -300,6 +315,7 @@ async fn the_page_asks_for_a_checked_person_and_says_nothing_personal(pool: PgPo
     let c = Ctx::passkeys(pool).await;
     let bob = c.login("bob").await;
     let page = c.open(c.start_adding(&bob, PW, None).await).await;
+    assert_eq!(page.origin, ORIGIN);
     let o = &page.options;
     assert_eq!(o["rp"]["id"], DOMAIN);
     assert_eq!(o["authenticatorSelection"]["residentKey"], "required");
@@ -988,6 +1004,80 @@ async fn after_a_change_of_domain_the_old_ones_say_they_dont_work(pool: PgPool) 
         .ask(Method::POST, Some(&bob), &path, json!({"password": PW}))
         .await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+/// The server moves to another address and starts again with everything it had. The
+/// passkeys from before are of no use there, and in nobody's way.
+#[sqlx::test(migrations = "./migrations")]
+async fn after_a_move_people_add_theirs_again(pool: PgPool) {
+    const NEW: &str = "https://yapp.example.dev";
+    let c = Ctx::with_config(pool, moved_to(ORIGIN)).await;
+    let bob = c.login("bob").await;
+    let (mut old, _) = c.add(&bob).await;
+    for _ in 1..MAX_PASSKEYS {
+        c.add(&bob).await;
+    }
+    let state = AppState::with_config(c.pool.clone(), moved_to(NEW));
+    let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let c = Ctx { srv, ..c };
+
+    assert!(c.list(&bob).await.iter().all(|p| !p.works));
+    refused(c.sign_in_with(&mut old).await, StatusCode::UNAUTHORIZED).await;
+    let bob = c.login("bob").await;
+
+    // As many as before may be added, none of them kept out by an old one.
+    let r = c.start_adding(&bob, PW, None).await;
+    assert_eq!(r.status(), StatusCode::OK, "the old ones take no room");
+    let page = c.open(r).await;
+    assert_eq!(page.origin, NEW);
+    let known = page.options.get("excludeCredentials");
+    assert!(known.is_none_or(|k| k.as_array().unwrap().is_empty()));
+    let (mut new, _) = c.add(&bob).await;
+    assert_eq!(c.sign_in_with(&mut new).await.status(), StatusCode::OK);
+    for _ in 1..MAX_PASSKEYS {
+        c.add(&bob).await;
+    }
+    let r = c.start_adding(&bob, PW, None).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+
+    let first = c.list(&bob).await.remove(0);
+    assert!(!first.works);
+    let path = format!("/v1/account/passkeys/{}/remove", first.id);
+    let r = c
+        .ask(Method::POST, Some(&bob), &path, json!({"password": PW}))
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+/// While the server answers on two names, an app that only knows the old one starts and
+/// finishes there; the page between is on the name the passkeys belong to.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_on_the_old_name_gets_its_pages_on_the_new_one(pool: PgPool) {
+    const NEW: &str = "https://yapp.example.dev";
+    const OLD: &str = "chat.203-0-113-7.example.net";
+    let mut c = Ctx::with_config(pool, moved_to(NEW)).await;
+    let named = HeaderMap::from_iter([(HOST, OLD.parse().unwrap())]);
+    c.http = http_builder().default_headers(named).build().unwrap();
+    let bob = c.login("bob").await;
+    let adding = c.open(c.start_adding(&bob, PW, None).await).await;
+    assert_eq!(adding.origin, NEW);
+    assert_eq!(adding.options["rp"]["id"], "yapp.example.dev");
+    let (mut key, _) = c.add(&bob).await;
+    let page = c.sign_in_page().await;
+    assert_eq!(page.origin, NEW);
+    assert_eq!(page.options["rpId"], "yapp.example.dev");
+    assert_eq!(c.sign_in_with(&mut key).await.status(), StatusCode::OK);
+
+    // The old name, the site on the domain itself and the names beside ours: not from there.
+    for origin in [
+        "https://chat.203-0-113-7.example.net",
+        "https://example.dev",
+        "https://media.yapp.example.dev",
+        "https://updates.example.dev",
+    ] {
+        key.origin = origin.into();
+        refused(c.sign_in_with(&mut key).await, StatusCode::UNAUTHORIZED).await;
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

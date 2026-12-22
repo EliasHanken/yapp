@@ -64,6 +64,11 @@ mod tests {
         for good in ["example.org", "chat.example.org"] {
             assert_eq!(Site::new(good, origin).unwrap().domain(), good);
         }
+        // The whole name, whatever it looks like.
+        for host in ["yapp.example.dev", "chat.203-0-113-7.sslip.io"] {
+            let origin = format!("https://{host}");
+            assert_eq!(Site::new(host, Some(&origin)).unwrap().domain(), host);
+        }
         for bad in [
             "example.com",
             "ample.org",
