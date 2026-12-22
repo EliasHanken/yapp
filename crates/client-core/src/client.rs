@@ -332,6 +332,12 @@ pub enum ClientEvent {
     /// What needs you changed ([`ClientHandle::inbox`]): something came, was finished,
     /// put back, seen or taken away, on any of your devices.
     InboxChanged,
+    /// The server refused to finish these (`done`), or to put them back: they're in
+    /// Activity again as it has them. Say so where it's shown.
+    InboxChangeRefused {
+        messages: Vec<MessageId>,
+        done: bool,
+    },
     /// Your export (`account.v1`) is ready, or failed: read it with
     /// [`ClientHandle::export`], save it with [`ClientHandle::download_export`].
     ExportChanged(yapp_protocol::account::ExportDto),

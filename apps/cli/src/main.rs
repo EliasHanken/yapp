@@ -400,6 +400,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
                         | ClientEvent::InboxChanged
+                        | ClientEvent::InboxChangeRefused { .. }
                         | ClientEvent::ExportChanged(_)
                         | ClientEvent::RingChanged { .. }
                         | ClientEvent::DeclinesChanged { .. }

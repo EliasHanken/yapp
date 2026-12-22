@@ -18,7 +18,7 @@ use yapp_client_core::{
 };
 use yapp_domain::{ChannelId, ClientMessageId, DmFrom, MessageId};
 use yapp_protocol::inbox::InboxKind;
-use yapp_protocol::reports::ReportReason;
+use yapp_protocol::reports::{ReportReason, ResolveAction};
 use yapp_server::app::Config;
 
 const T: Duration = Duration::from_secs(15);
@@ -379,5 +379,136 @@ async fn blocking_someone_takes_their_items_away_until_you_unblock_them(pool: Pg
     shows(&alice, &[], &[], &[]).await;
     alice.unblock(env.s.bob).await.unwrap();
     shows(&alice, &messages(&[open, hidden]), &[], &[]).await;
+    env.stop_server().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn losing_a_channel_and_deleting_a_message_take_every_row_along(pool: PgPool) {
+    let mut env = Env::with_config(pool, quick()).await;
+    let ch = env.s.a_general;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    back_online(&[&alice, &bob]).await;
+    let mention = say(&alice, ch, "@bob the cover?").await;
+    let root = say(&bob, ch, "the plan").await;
+    in_thread(&alice, ch, root, "a question").await;
+    let (invoice, plain) = (
+        say(&alice, ch, "the invoice").await,
+        say(&alice, ch, "the lease").await,
+    );
+    let soon = OffsetDateTime::now_utc() + time::Duration::milliseconds(300);
+    bob.remind_me(ch, invoice, soon, false).await.unwrap();
+    bob.remind_me(ch, plain, soon, false).await.unwrap();
+    let mut rows = messages(&[mention, invoice, plain]);
+    rows.push(InboxKey::Thread(root));
+    let all = || async { sorted(groups(&bob).concat()) == sorted(rows.clone()) };
+    assert!(eventually(T, all).await, "{:?}", groups(&bob));
+
+    alice.delete_message(ch, plain).await.unwrap();
+    rows.retain(|key| *key != InboxKey::Message(plain));
+    let all = || async { sorted(groups(&bob).concat()) == sorted(rows.clone()) };
+    assert!(eventually(T, all).await, "{:?}", groups(&bob));
+
+    alice.remove_member(env.s.ws_a, env.s.bob).await.unwrap();
+    shows(&bob, &[], &[], &[]).await;
+    assert_eq!(bob.inbox().number(), 0);
+    env.stop_server().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn someone_you_blocked_stays_out_after_a_restart_without_a_connection(pool: PgPool) {
+    let mut env = Env::with_config(pool, quick()).await;
+    let ch = env.s.a_general;
+    let proxy = FaultProxy::start(env.addr).await;
+    let desk = env.client_via(&proxy, "alice").await;
+    let bob = env.client("bob").await;
+    back_online(&[&desk, &bob]).await;
+    let mention = say(&bob, ch, "@alice hello").await;
+    let invoice = say(&bob, ch, "the invoice").await;
+    let dm = bob.open_direct(&[env.s.alice]).await.unwrap();
+    say(&bob, dm, "there?").await;
+    let soon = OffsetDateTime::now_utc() + time::Duration::milliseconds(300);
+    desk.remind_me(ch, invoice, soon, false).await.unwrap();
+    let mut rows = messages(&[mention, invoice]);
+    rows.push(InboxKey::Conversation(dm));
+    shows(&desk, &rows, &[], &[]).await;
+    desk.block(env.s.bob).await.unwrap();
+    shows(&desk, &[], &[], &[]).await;
+
+    cut_off(&proxy, &desk).await;
+    desk.shutdown().await;
+    let restored = ClientHandle::restore(desk_config(&env, &proxy)).await;
+    let desk = restored.unwrap().unwrap();
+    assert!(desk.is_blocked(env.s.bob));
+    assert!(desk.inbox().is_empty(), "{:?}", groups(&desk));
+
+    // Unblocked, that's kept too.
+    proxy.set_accepting(true);
+    back_online(&[&desk]).await;
+    desk.unblock(env.s.bob).await.unwrap();
+    shows(&desk, &rows, &[], &[]).await;
+    cut_off(&proxy, &desk).await;
+    desk.shutdown().await;
+    let restored = ClientHandle::restore(desk_config(&env, &proxy)).await;
+    let desk = restored.unwrap().unwrap();
+    assert!(!desk.is_blocked(env.s.bob));
+    env.stop_server().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_thread_finished_offline_is_finished_on_your_other_device(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let ch = env.s.a_general;
+    let proxy = FaultProxy::start(env.addr).await;
+    let desk = env.client_via(&proxy, "alice").await;
+    let (laptop, bob) = (laptop(&env).await, env.client("bob").await);
+    back_online(&[&desk, &laptop, &bob]).await;
+    let root = say(&desk, ch, "the plan").await;
+    in_thread(&bob, ch, root, "a question").await;
+    let row = InboxKey::Thread(root);
+    shows(&desk, &[row], &[], &[]).await;
+    shows(&laptop, &[row], &[], &[]).await;
+    cut_off(&proxy, &desk).await;
+    desk.finish_inbox_row(row).await.unwrap();
+    shows(&desk, &[], &[], &[]).await;
+    proxy.set_accepting(true);
+    back_online(&[&desk]).await;
+    shows(&laptop, &[], &[], &[]).await;
+    env.stop_server().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_new_report_shows_after_the_hidden_one_was_closed_while_away(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let (ch, ws) = (env.s.a_general, env.s.ws_a);
+    let proxy = FaultProxy::start(env.addr).await;
+    let desk = env.client_via(&proxy, "alice").await;
+    let (laptop, bob) = (laptop(&env).await, env.client("bob").await);
+    yapp_server::testing::add_member(&env.pool, ws, env.s.carol, "member").await;
+    let carol = env.client("carol").await;
+    back_online(&[&desk, &laptop, &bob, &carol]).await;
+    let (one, two) = (say(&bob, ch, "one").await, say(&bob, ch, "two").await);
+    (carol.report_message(ch, one, ReportReason::Spam, ""))
+        .await
+        .unwrap();
+    let row = InboxKey::Reports(ws);
+    shows(&desk, &[row], &[], &[]).await;
+    desk.finish_inbox_row(row).await.unwrap();
+    shows(&desk, &[], &[], &[]).await;
+    cut_off(&proxy, &desk).await;
+    let open = laptop.reports(ws, true).await.unwrap();
+    (laptop.resolve_report(open[0].reports[0].id, ResolveAction::Dismiss, ""))
+        .await
+        .unwrap();
+    proxy.set_accepting(true);
+    back_online(&[&desk]).await;
+    // Heard live on this connection, so what it starts with was told before.
+    say(&bob, ch, "@alice are you back?").await;
+    assert!(eventually(T, || async { !desk.inbox().is_empty() }).await);
+    assert!(desk.inbox().row(row).is_none());
+    (carol.report_message(ch, two, ReportReason::Spam, ""))
+        .await
+        .unwrap();
+    let back = || async { desk.inbox().row(row).is_some() };
+    assert!(eventually(T, back).await);
     env.stop_server().await;
 }

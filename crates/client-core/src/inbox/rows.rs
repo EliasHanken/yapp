@@ -55,6 +55,12 @@ pub struct InboxRow {
 }
 
 impl InboxRow {
+    /// Whether Done fails without a connection, changing nothing: clearing a reminder
+    /// does.
+    pub fn done_needs_connection(&self) -> bool {
+        matches!(self.about, InboxAbout::Reminder { .. })
+    }
+
     /// Which row it is, the same while it's in the list: keep the selection by it.
     pub fn key(&self) -> InboxKey {
         match &self.about {
@@ -118,7 +124,8 @@ pub enum InboxAbout {
     /// New replies in a thread you follow, less those with a row of their own.
     Thread {
         root: MessageId,
-        /// The message it's under, if it's held here.
+        /// The message it's under: empty if it's deleted, and `None` if it isn't held
+        /// here or someone you blocked wrote it.
         about: Option<Arc<MessageView>>,
         replies: u32,
         /// You wrote that message.

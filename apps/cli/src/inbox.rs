@@ -9,7 +9,7 @@ use clap::Subcommand;
 use serde::Serialize;
 use time::format_description::well_known::Rfc3339;
 use yapp_client_core::{
-    ClientHandle, Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow,
+    ClientEvent, ClientHandle, Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow,
 };
 use yapp_domain::MessageId;
 use yapp_protocol::http::UserDto;
@@ -67,6 +67,7 @@ pub async fn run(
         true => c.refresh_inbox().await.context("reading what needs you")?,
         false => eprintln!("warning: offline; showing what was here last"),
     }
+    let mut events = c.events();
     match cmd {
         None => {
             print(&c.inbox(), json)?;
@@ -98,6 +99,11 @@ pub async fn run(
             return Ok(ExitCode::from(2));
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    while let Ok(event) = events.try_recv() {
+        if let ClientEvent::InboxChangeRefused { messages, .. } = event {
+            bail!("the server refused {} of them", messages.len());
+        }
     }
     println!("done");
     Ok(ExitCode::SUCCESS)

@@ -651,6 +651,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         | ServerFrame::MessageUpdated { message }
         | ServerFrame::ThreadReply { message }
         | ServerFrame::ThreadReplyUpdated { message } => {
+            sh.reminded_message_changed(&message);
             match sh.cache.apply_messages(vec![message]).await {
                 Ok(d) => sh.applied(&d),
                 Err(e) => {
@@ -869,6 +870,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
         }
         ServerFrame::VoiceSnapshot { states } => {
+            // The counts of reports come before it.
+            crate::reports::all_told(sh);
             crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));
             sh.voice.replace(sh.user.id, states);
             let _ = sh.events.send(ClientEvent::VoiceChanged);

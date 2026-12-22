@@ -133,6 +133,8 @@ impl Board {
         self.sources.me = Some(sh.user.id);
         if look.directory {
             self.look_at_directory(sh)?;
+            // Losing a channel takes its messages, and what you follow there, along.
+            look.threads = true;
         }
         for channel in &look.channels {
             if let Some(conversation) = self.sources.conversations.get_mut(channel) {
@@ -151,6 +153,8 @@ impl Board {
         }
         if look.threads {
             self.look_at_threads(sh)?;
+        } else {
+            self.look_at_roots(sh, &look.channels)?;
         }
         self.look_at_marks(sh)?;
         if look.reminders {
@@ -253,14 +257,23 @@ impl Board {
     fn look_at_threads(&mut self, sh: &Shared) -> Result<()> {
         let s = &mut self.sources;
         s.threads = sh.cache.thread_news(sh.user.id)?;
-        let roots: HashSet<MessageId> = s.threads.iter().map(|t| t.root).collect();
         s.roots.clear();
-        for root in roots {
-            if let Some(message) = sh.cache.message(root)? {
-                s.roots.insert(root, Arc::new(message));
-            }
-        }
         s.threads_read.clear();
+        let channels = s.threads.iter().map(|t| t.channel).collect();
+        self.look_at_roots(sh, &channels)
+    }
+
+    /// Read again the messages the threads in `channels` are under: one may have been
+    /// edited or deleted.
+    fn look_at_roots(&mut self, sh: &Shared, channels: &HashSet<ChannelId>) -> Result<()> {
+        let s = &mut self.sources;
+        let threads = s.threads.iter().filter(|t| channels.contains(&t.channel));
+        for root in threads.map(|t| t.root).collect::<HashSet<_>>() {
+            match sh.cache.message(root)? {
+                Some(message) => s.roots.insert(root, Arc::new(message)),
+                None => s.roots.remove(&root),
+            };
+        }
         Ok(())
     }
 

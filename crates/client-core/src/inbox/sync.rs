@@ -11,7 +11,7 @@ use yapp_protocol::inbox::{InboxKind, InboxResponse, SetInboxDoneRequest};
 
 use super::board::Look;
 use crate::api::ApiError;
-use crate::client::ConnectionState;
+use crate::client::{ClientEvent, ConnectionState};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
 
@@ -233,8 +233,13 @@ impl Shared {
             }
             Err(e) => return Err(e.into()),
         };
+        let (messages, done) = (changes.messages.clone(), changes.done);
         self.cache.settle_inbox_changes(changes, taken).await?;
         self.look_at_inbox(Look::items());
+        if !taken {
+            let refused = ClientEvent::InboxChangeRefused { messages, done };
+            let _ = self.events.send(refused);
+        }
         self.inbox.want_read();
         Ok(true)
     }

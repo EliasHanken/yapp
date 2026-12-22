@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
 use yapp_protocol::dm_requests::DmRequestDto;
 use yapp_protocol::friends::IncomingFriendRequestDto;
+use yapp_protocol::http::MessageDto;
 use yapp_protocol::inbox::{InboxItemDto, InboxKind};
 use yapp_protocol::reminders::ReminderDto;
 
@@ -31,7 +32,7 @@ pub(super) struct Sources {
     /// How far you've read the channels, and the threads, those items are in.
     pub(super) channels_read: HashMap<ChannelId, Seq>,
     pub(super) threads_read: HashMap<MessageId, Seq>,
-    /// Where things are. An item in a channel that isn't here (you lost it) isn't shown.
+    /// Where things are. What's in a channel that isn't here (you lost it) isn't shown.
     pub(super) places: HashMap<ChannelId, Arc<InboxPlace>>,
     /// Your one-to-one conversations, muted ones too, and what's unread in them.
     pub(super) conversations: HashMap<ChannelId, Conversation>,
@@ -90,9 +91,32 @@ pub(super) fn merge(s: &Sources, reading_finishes: bool, now: OffsetDateTime) ->
 
 impl Sources {
     fn shown_item(&self, item: &InboxItemDto) -> bool {
-        item.kind != InboxKind::Unknown
-            && !self.blocked.contains(&item.message.author.id)
-            && self.places.contains_key(&item.message.channel_id)
+        item.kind != InboxKind::Unknown && self.shown_message(&item.message)
+    }
+
+    /// Whether a row may be about `m`: it's there, where you can read it, and not by
+    /// someone you blocked.
+    fn shown_message(&self, m: &MessageDto) -> bool {
+        !m.deleted
+            && !self.blocked.contains(&m.author.id)
+            && self.places.contains_key(&m.channel_id)
+    }
+
+    /// `m` to show in a row, without the words of anyone you blocked: none of it if
+    /// they wrote it, and not what it quotes of them.
+    fn shown_words(&self, m: &Arc<MessageView>) -> Option<Arc<MessageView>> {
+        if self.blocked.contains(&m.author.id) {
+            return None;
+        }
+        let quoted = m.reply_to.as_ref().and_then(|q| q.held.as_ref());
+        if !quoted.is_some_and(|q| self.blocked.contains(&q.author.id)) {
+            return Some(m.clone());
+        }
+        let mut shown = MessageView::clone(m);
+        if let Some(quote) = &mut shown.reply_to {
+            quote.held = None;
+        }
+        Some(Arc::new(shown))
     }
 
     /// Whether you've read up to `item`, here or on another device. In a channel this
@@ -127,7 +151,8 @@ impl Sources {
     }
 
     fn reminder_rows(&self) -> impl Iterator<Item = InboxRow> {
-        (self.reminders.iter()).filter_map(|r| {
+        let shown = |r: &&Arc<ReminderDto>| self.shown_message(&r.message);
+        (self.reminders.iter()).filter(shown).filter_map(|r| {
             let at = Some(r.due_since?);
             let item = self.items.get(&r.message.id);
             Some(InboxRow {
@@ -153,7 +178,7 @@ impl Sources {
                     channel: *channel,
                     with: with.clone(),
                     unread: c.news.unread,
-                    latest: c.latest.clone(),
+                    latest: c.latest.as_ref().and_then(|m| self.shown_words(m)),
                 },
                 place: self.places.get(channel).cloned(),
                 at: c.latest.as_ref().and_then(|m| at_ms(m.created_at_ms)),
@@ -175,14 +200,17 @@ impl Sources {
         for r in &self.message_requests {
             let others = || r.members.iter().filter(|m| Some(m.id) != self.me);
             let from = (others().find(|m| m.id == r.latest.author_id)).or_else(|| others().next());
-            let Some(from) = from else { continue };
+            let Some(from) = from.filter(|u| !self.blocked.contains(&u.id)) else {
+                continue;
+            };
             let about = InboxAbout::MessageRequest {
                 channel: r.id,
                 from: from.clone(),
             };
             rows.push(row(about, r.latest.sent_at));
         }
-        for r in &self.friend_requests {
+        let wanted = |r: &&IncomingFriendRequestDto| !self.blocked.contains(&r.user.id);
+        for r in self.friend_requests.iter().filter(wanted) {
             let about = InboxAbout::FriendRequest {
                 from: r.user.clone(),
             };
@@ -225,7 +253,8 @@ impl Sources {
         let mut threads: BTreeMap<(MessageId, ChannelId), Sum> = BTreeMap::new();
         for t in &self.threads {
             let told_there = t.in_channel && self.conversations.contains_key(&t.channel);
-            if told_there || self.blocked.contains(&t.author) {
+            let lost = !self.places.contains_key(&t.channel);
+            if told_there || lost || self.blocked.contains(&t.author) {
                 continue;
             }
             let sum = threads.entry((t.root, t.channel)).or_default();
@@ -240,7 +269,7 @@ impl Sources {
                 let row = InboxRow {
                     about: InboxAbout::Thread {
                         root,
-                        about: about.cloned(),
+                        about: about.and_then(|m| self.shown_words(m)),
                         replies: sum.replies,
                         yours,
                     },
@@ -383,6 +412,32 @@ mod tests {
         }
     }
 
+    fn view(author: &UserDto) -> Arc<MessageView> {
+        Arc::new(MessageView {
+            local_id: 1,
+            id: None,
+            seq: None,
+            author: author.clone(),
+            body: "Release plan".into(),
+            created_at_ms: 0,
+            state: crate::cache::DeliveryState::Sent,
+            edited: false,
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+            reply_to: None,
+            gif: None,
+            call: None,
+            thread_root: None,
+            thread_seq: None,
+            thread: None,
+            components: Vec::new(),
+            poll: None,
+            silent: false,
+            deleted: false,
+            forwarded: None,
+        })
+    }
+
     fn keys(rows: &[InboxRow]) -> Vec<InboxKey> {
         rows.iter().map(InboxRow::key).collect()
     }
@@ -469,6 +524,75 @@ mod tests {
     }
 
     #[test]
+    fn a_reminder_or_thread_you_lost_or_blocked_isnt_shown() {
+        let mut f = fixture();
+        f.remind(InboxKey::Message(MessageId::new()), Some(60));
+        f.thread(MessageId::new(), user("carol").id, 1, 1);
+        assert_eq!(f.merged().rows().count(), 2);
+        // The person who wrote the message to be reminded of is blocked.
+        f.s.blocked.insert(f.bob.id);
+        assert_eq!(f.merged().new.len(), 0);
+        assert_eq!(f.merged().also_new.len(), 1);
+        // The channel is lost.
+        f.s.blocked.clear();
+        f.s.places.clear();
+        assert!(f.merged().is_empty());
+        let mut f = fixture();
+        f.remind(InboxKey::Message(MessageId::new()), Some(60));
+        let reminder = Arc::make_mut(&mut f.s.reminders[0]);
+        reminder.message.deleted = true;
+        assert!(f.merged().is_empty(), "its message is deleted");
+    }
+
+    #[test]
+    fn no_row_has_the_words_of_someone_you_blocked() {
+        let mut f = fixture();
+        let (carol, root) = (user("carol"), MessageId::new());
+        f.s.roots.insert(root, view(&f.bob));
+        f.thread(root, carol.id, 1, 1);
+        let words = |inbox: &Inbox| match &inbox.also_new[0].about {
+            InboxAbout::Thread { about, .. } => about.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(words(&f.merged()).unwrap().body, "Release plan");
+        f.s.blocked.insert(f.bob.id);
+        assert_eq!(words(&f.merged()), None, "carol's reply is still told of");
+
+        // Nor what someone else's message quotes of them.
+        let mut quoting = MessageView::clone(&view(&carol));
+        quoting.reply_to = Some(crate::cache::Quote {
+            id: MessageId::new(),
+            seq: None,
+            held: Some(crate::cache::Quoted {
+                local_id: 2,
+                author: f.bob.clone(),
+                body: "bob's words".into(),
+                deleted: false,
+                files: 0,
+                gif: false,
+            }),
+        });
+        f.s.roots.insert(root, Arc::new(quoting));
+        let shown = words(&f.merged()).unwrap();
+        assert_eq!(shown.body, "Release plan");
+        assert_eq!(shown.reply_to.as_ref().unwrap().held, None);
+    }
+
+    #[test]
+    fn requests_from_people_you_blocked_arent_shown() {
+        let mut f = fixture();
+        f.ask(1);
+        f.s.friend_requests.push(IncomingFriendRequestDto {
+            user: f.bob.clone(),
+            sent_at: at(3),
+        });
+        assert_eq!(f.merged().number(), 2);
+        f.s.blocked.insert(f.bob.id);
+        f.s.blocked.insert(f.s.message_requests[0].latest.author_id);
+        assert!(f.merged().is_empty());
+    }
+
+    #[test]
     fn a_conversation_is_one_row_unless_muted() {
         let mut f = fixture();
         let loud = f.converse(3, true);
@@ -497,31 +621,6 @@ mod tests {
     fn a_thread_you_started_counts_and_one_you_only_follow_doesnt() {
         let mut f = fixture();
         let (mine, theirs, quiet) = (MessageId::new(), MessageId::new(), MessageId::new());
-        let view = |author: &UserDto| {
-            Arc::new(MessageView {
-                local_id: 1,
-                id: None,
-                seq: None,
-                author: author.clone(),
-                body: "Release plan".into(),
-                created_at_ms: 0,
-                state: crate::cache::DeliveryState::Sent,
-                edited: false,
-                attachments: Vec::new(),
-                reactions: Vec::new(),
-                reply_to: None,
-                gif: None,
-                call: None,
-                thread_root: None,
-                thread_seq: None,
-                thread: None,
-                components: Vec::new(),
-                poll: None,
-                silent: false,
-                deleted: false,
-                forwarded: None,
-            })
-        };
         f.s.roots.insert(mine, view(&f.me));
         f.s.roots.insert(quiet, view(&f.me));
         f.s.roots.insert(theirs, view(&f.bob));

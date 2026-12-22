@@ -70,6 +70,16 @@ pub(crate) fn changed(sh: &Shared, workspace: WorkspaceId, open: u32) {
     }
 }
 
+/// Every count this connection starts with has come: a server that says nothing about a
+/// workspace whose row you hid has none waiting there (a newer one says so).
+pub(crate) fn all_told(sh: &Shared) {
+    for workspace in sh.workspaces_with_hidden_reports() {
+        if sh.open_reports.told(workspace).is_none() {
+            changed(sh, workspace, 0);
+        }
+    }
+}
+
 /// Connected again (`ready`): the counts are the server's to tell anew, as it does right
 /// after, so the ones held may be stale (a role lost while away, a server without
 /// moderation now).

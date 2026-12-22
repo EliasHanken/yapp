@@ -20,6 +20,10 @@ impl HiddenReports {
         self.0.contains_key(&workspace)
     }
 
+    pub(super) fn workspaces(&self) -> Vec<WorkspaceId> {
+        self.0.keys().copied().collect()
+    }
+
     /// The server says `open` wait in `workspace`; `before` is what it said last on this
     /// connection. Fewer of those you hid stay hidden. More, or another number after
     /// being away, may be a new one: shown again. Returns whether anything changed.

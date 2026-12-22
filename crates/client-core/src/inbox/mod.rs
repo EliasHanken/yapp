@@ -102,14 +102,17 @@ impl InboxState {
         lock(&self.hidden)
     }
 
-    /// Show `inbox`; returns whether it differs from what was shown.
+    /// Show `inbox`; returns whether that's news: it differs from what was shown, or is
+    /// the first.
     fn show(&self, inbox: Inbox) -> bool {
-        self.loaded.store(true, Ordering::Release);
         let mut shown = lock(&self.shown);
-        let changed = **shown != inbox;
+        let first = !self.loaded.load(Ordering::Acquire);
+        let changed = first || **shown != inbox;
         if changed {
             *shown = Arc::new(inbox);
         }
+        // Only now: whoever finds it loaded takes what's shown.
+        self.loaded.store(true, Ordering::Release);
         changed
     }
 
@@ -169,6 +172,10 @@ pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
 }
 
 impl Shared {
+    pub(crate) fn workspaces_with_hidden_reports(&self) -> Vec<WorkspaceId> {
+        self.inbox.hidden().workspaces()
+    }
+
     /// Reports waiting in `workspace` went from `before` (unknown just after connecting)
     /// to `open`: a new one shows the row you hid. Call before saying so.
     pub(crate) fn hidden_reports_told(
@@ -215,8 +222,18 @@ impl ClientHandle {
         }
     }
 
-    /// Everything that needs you, as held here: cheap, so ask on every render. Empty on
-    /// a server without Activity.
+    /// [`Self::inbox`], if it was put together since the app started: `None` for the
+    /// moment before that, as reading it all from the cache isn't for a render. A
+    /// [`ClientEvent::InboxChanged`] says when it's there, also if it's empty.
+    pub fn inbox_if_ready(&self) -> Option<Arc<Inbox>> {
+        let sh = &self.shared;
+        let ready = sh.offline || !sh.inbox.is_on() || sh.inbox.loaded.load(Ordering::Acquire);
+        ready.then(|| self.inbox())
+    }
+
+    /// Everything that needs you, as held here. Cheap but for the first time, which
+    /// reads the cache if nothing did yet: see [`Self::inbox_if_ready`] for a render.
+    /// Empty on a server without Activity.
     pub fn inbox(&self) -> Arc<Inbox> {
         let sh = &self.shared;
         // An offline handle has no task that keeps it up.
@@ -245,8 +262,9 @@ impl ClientHandle {
 
     /// Finish the row `key` in the way its kind is finished: a mention or reply is done,
     /// a due reminder cleared, a conversation or thread read, a reports row hidden on
-    /// this device until a new report comes. Clearing a reminder needs a connection; the
-    /// rest works offline. Requests are answered, not finished: they're refused here.
+    /// this device until a new report comes. Clearing a reminder needs a connection
+    /// ([`InboxRow::done_needs_connection`]); the rest works offline. Requests are
+    /// answered, not finished: they're refused here.
     pub async fn finish_inbox_row(&self, key: InboxKey) -> Result<()> {
         self.need_inbox()?;
         let inbox = self.inbox();

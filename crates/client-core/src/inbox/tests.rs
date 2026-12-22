@@ -6,8 +6,10 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use yapp_domain::{ChannelId, ChannelKind, MessageId, Role, UserId, WorkspaceId};
-use yapp_protocol::http::{ChannelDto, DirectDto, ThreadStateDto, UserDto, WorkspaceDto};
-use yapp_protocol::inbox::SetInboxDoneRequest;
+use yapp_protocol::http::{
+    ChannelDto, DirectDto, MessageDto, ThreadStateDto, UserDto, WorkspaceDto,
+};
+use yapp_protocol::inbox::{InboxItemDto, SetInboxDoneRequest};
 
 use super::testing::{FakeServer, item, listing, message, reply, seq, user};
 use super::*;
@@ -192,6 +194,7 @@ async fn what_the_server_refuses_goes_back_to_how_it_has_it() {
     let c = &f.client;
     connect(c, true);
     assert!(eventually(|| new_ids(c) == [id]).await);
+    let mut events = c.events();
     c.set_inbox_done(&[id], true).await.unwrap();
     assert!(new_ids(c).is_empty(), "done at once here");
     assert!(
@@ -201,6 +204,13 @@ async fn what_the_server_refuses_goes_back_to_how_it_has_it() {
     assert_eq!(c.inbox_changes_waiting().unwrap(), 0);
     tokio::time::sleep(SECOND_SEND).await;
     assert_eq!(server.bodies(DONE).len(), 1, "not asked again");
+    let mut refused = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let ClientEvent::InboxChangeRefused { messages, done } = event {
+            refused.push((messages, done));
+        }
+    }
+    assert_eq!(refused, [(vec![id], true)], "the app can say so");
 }
 
 /// Past when a second request would go.
@@ -285,9 +295,217 @@ async fn a_burst_of_news_reads_the_list_at_most_once_a_second() {
     assert_eq!(server.bodies(LIST).len(), 2);
 }
 
+/// Follow the thread under `root`, with one reply of bob's to read.
+async fn follow(f: &Fx, root: &MessageDto) {
+    let state = ThreadStateDto {
+        channel_id: f.channel,
+        root_id: root.id,
+        following: true,
+        read_seq: seq(0),
+    };
+    let sh = &f.client.shared;
+    let all = vec![root.clone(), reply(f.channel, &f.bob, root.id, 1)];
+    sh.cache.apply_messages(all).await.unwrap();
+    sh.cache.apply_thread_state(state).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_thread_shows_its_message_as_it_is_now() {
+    let server = FakeServer::start(|_| (404, "{}".into())).await;
+    let f = fixture(&server, vec![workspace("Acme", 1)], Vec::new()).await;
+    let sh = &f.client.shared;
+    sh.inbox.on.store(true, Ordering::Relaxed);
+    let root = message(f.channel, &f.bob, 1);
+    follow(&f, &root).await;
+    sh.look_at_inbox(Look::everything());
+    let words = || match &lock(&sh.inbox.shown).also_new[0].about {
+        InboxAbout::Thread { about, .. } => about.as_ref().map(|m| m.body.clone()),
+        other => panic!("{other:?}"),
+    };
+    let mut changed = root.clone();
+    for (rev, body, deleted) in [(1, "edited", false), (2, "", true)] {
+        (changed.rev, changed.body, changed.deleted) = (rev, body.into(), deleted);
+        sh.cache
+            .apply_messages(vec![changed.clone()])
+            .await
+            .unwrap();
+        let mut look = Look::default();
+        look.note(&ClientEvent::MessagesChanged {
+            channel_id: f.channel,
+        });
+        sh.look_at_inbox(look);
+        assert_eq!(words().as_deref(), Some(body));
+    }
+}
+
+#[tokio::test]
+async fn a_reminder_follows_its_message() {
+    let reminded = message(ChannelId::new(), &user("bob"), 1);
+    let list = serde_json::json!({ "reminders": [{
+        "message": reminded, "remind_at": "2026-12-22T08:00:00Z",
+        "due_since": "2026-12-22T08:00:00Z",
+    }]});
+    let list = list.to_string();
+    let lists = FakeServer::start(move |_| (200, list.clone())).await;
+    let g = fixture(&lists, vec![workspace("Acme", 1)], Vec::new()).await;
+    let c = &g.client;
+    c.shared.refresh_reminders().await.unwrap();
+    assert_eq!(c.reminders().len(), 1);
+    let mut events = c.events();
+    let mut changed = reminded.clone();
+    (changed.rev, changed.body) = (2, "edited".into());
+    c.shared.reminded_message_changed(&changed);
+    assert_eq!(c.reminders()[0].message.body, "edited");
+    c.shared.reminded_message_changed(&reminded);
+    assert_eq!(c.reminders()[0].message.body, "edited", "an older copy");
+    (changed.rev, changed.deleted) = (3, true);
+    c.shared.reminded_message_changed(&changed);
+    assert!(c.reminders().is_empty());
+    let mut gone = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let ClientEvent::RemindersChanged { cleared, .. } = event {
+            gone.extend(cleared);
+        }
+    }
+    assert_eq!(gone, [reminded.id], "its notification goes too");
+}
+
+/// An older server says nothing of a workspace without reports when the app connects.
+#[tokio::test]
+async fn a_new_report_shows_after_the_hidden_one_was_closed_while_away() {
+    let server = FakeServer::start(|_| (404, "{}".into())).await;
+    let ws = workspace("Acme", 1);
+    let id = ws.id;
+    let f = fixture(&server, vec![ws], Vec::new()).await;
+    let (c, sh) = (&f.client, &f.client.shared);
+    sh.inbox.on.store(true, Ordering::Relaxed);
+    let row = InboxKey::Reports(id);
+    let shown = || {
+        sh.look_at_inbox(Look::reports());
+        c.inbox().row(row).is_some()
+    };
+    crate::reports::changed(sh, id, 1);
+    assert!(shown());
+    c.finish_inbox_row(row).await.unwrap();
+    assert!(!shown());
+    // Connected again, it's still waiting: still hidden.
+    crate::reports::reconnected(sh);
+    crate::reports::changed(sh, id, 1);
+    crate::reports::all_told(sh);
+    assert!(!shown());
+    // And again, but closed meanwhile; then another comes.
+    crate::reports::reconnected(sh);
+    crate::reports::all_told(sh);
+    assert!(!shown());
+    crate::reports::changed(sh, id, 1);
+    assert!(shown());
+}
+
+#[tokio::test]
+async fn a_list_that_couldnt_be_fetched_is_fetched_again() {
+    let asked = AtomicUsize::new(0);
+    let server = FakeServer::start(move |_| match asked.fetch_add(1, Ordering::SeqCst) {
+        0 | 1 => (503, "{}".into()),
+        _ => (200, r#"{"users":[]}"#.into()),
+    })
+    .await;
+    let f = fixture(&server, vec![workspace("Acme", 1)], Vec::new()).await;
+    let sh = &f.client.shared;
+    let fetch =
+        || {
+            crate::fetching::fetch_until_held(sh, "blocks", |sh| async move {
+                sh.refresh_blocks().await
+            });
+        };
+    sh.state.send_replace(ConnectionState::Online);
+    fetch();
+    assert!(eventually(|| server.asked().len() == 3).await);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(server.asked().len(), 3, "held, so not again");
+}
+
+#[tokio::test]
+async fn whats_read_offline_in_a_thread_is_told_with_the_next_list() {
+    let bob = user("bob");
+    let ws = workspace("Acme", 1);
+    let channel = ws.channels[0].id;
+    let root = message(channel, &bob, 1);
+    let listed = serde_json::json!({ "threads": [{ "root": root, "read_seq": 0 }] });
+    let listed = listed.to_string();
+    let server = FakeServer::start(move |asked| match asked.what.starts_with("PUT") {
+        true => (204, String::new()),
+        false => (200, listed.clone()),
+    })
+    .await;
+    let f = fixture(&server, vec![ws], Vec::new()).await;
+    let sh = &f.client.shared;
+    follow(&f, &root).await;
+    f.client.read_thread(channel, root.id).await.unwrap();
+    assert_eq!(server.asked(), [], "not connected to one that takes it");
+    sh.refresh_followed().await.unwrap();
+    let put = format!("PUT /v1/channels/{channel}/threads/{}/read", root.id);
+    assert_eq!(server.bodies(&put), [r#"{"seq":1}"#]);
+    assert_eq!(f.client.thread_unread(root.id).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn whats_put_back_goes_once_the_answer_before_it_was_refused() {
+    let bob = user("bob");
+    let ws = workspace("Acme", 1);
+    let channel = ws.channels[0].id;
+    let held = item(message(channel, &bob, 1));
+    let id = held.message.id;
+    let list = listing(std::slice::from_ref(&held));
+    let server = FakeServer::start(move |asked| match asked.what.as_str() {
+        a if a.starts_with(LIST) => (200, list.clone()),
+        a if a.starts_with(DONE) => (204, String::new()),
+        _ => (400, "{}".into()),
+    })
+    .await;
+    let f = fixture(&server, vec![ws], Vec::new()).await;
+    let c = &f.client;
+    was_listed(c, held).await;
+    c.send_reply(channel, id, "on it", Vec::new())
+        .await
+        .unwrap();
+    c.set_inbox_done(&[id], false).await.unwrap();
+    connect(c, true);
+    // Long enough for the task to have found nothing to send and gone to sleep.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.bodies(DONE).len(), 0, "the answer goes first");
+    tokio::spawn(crate::engine::outbox_loop(c.shared.clone()));
+    assert!(eventually(|| c.inbox_changes_waiting().unwrap() == 0).await);
+    assert_eq!(server.bodies(DONE).len(), 1);
+    assert_eq!(new_ids(c), [id]);
+}
+
+/// `c` last heard from a server with Activity, which listed `held`.
+async fn was_listed(c: &ClientHandle, held: InboxItemDto) {
+    c.shared.inbox.on.store(true, Ordering::Relaxed);
+    (c.shared.cache)
+        .replace_inbox(vec![held], Default::default(), 0)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_render_is_told_when_the_list_is_there() {
+    let server = FakeServer::start(|_| (404, "{}".into())).await;
+    let mut f = fixture(&server, vec![workspace("Acme", 1)], Vec::new()).await;
+    // As the app's own handle, whose tasks put it together.
+    Arc::get_mut(&mut f.client.shared).unwrap().offline = false;
+    let (c, sh) = (&f.client, &f.client.shared);
+    sh.inbox.on.store(true, Ordering::Relaxed);
+    let mut events = c.events();
+    assert_eq!(c.inbox_if_ready(), None);
+    sh.look_at_inbox(Look::everything());
+    assert!(matches!(events.try_recv(), Ok(ClientEvent::InboxChanged)));
+    assert!(c.inbox_if_ready().unwrap().is_empty());
+}
+
 /// 500 open items over 50 workspaces of 20 channels, with 200 one-to-one conversations
-/// and 100 followed threads: one change reads one item again, not the list. `--nocapture` prints how long each
-/// takes.
+/// and 100 followed threads: one change reads one item again, not the list.
+/// `--nocapture` prints how long each takes.
 #[tokio::test]
 async fn one_change_reads_only_what_changed() {
     let server = FakeServer::start(|_| (404, "{}".into())).await;

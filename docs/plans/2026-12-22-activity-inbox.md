@@ -219,6 +219,14 @@ No row leaves the sidebar before what replaces it works.
   and in a one-to-one conversation those also sent there.
 - **What you change offline** is kept in the cache, your last word on each message, and
   sent after the list was read again, up to 100 together and at most every 2 seconds.
+- **Whose words.** No row shows anything written by someone you blocked, also not as the
+  message a thread is under, nor quoted; and nothing in a channel you lost or on a message
+  that's deleted. Who you blocked is kept in the account's cache, so that holds after a
+  restart without a connection.
+- **For the page:** `inbox_if_ready()` is `None` until the list was read from the cache, so
+  a render never does that (`InboxChanged` says when, also for an empty list);
+  `ClientEvent::InboxChangeRefused` names what came back because the server refused;
+  `InboxRow::done_needs_connection()` is true for a reminder.
 - **Question 1** is one constant, `READING_FINISHES` in `crates/client-core/src/inbox/merge.rs`,
   set to the pick, (a). Question 2 is slice 4's.
 
@@ -227,10 +235,11 @@ Forks taken, each to look at again when friends use it:
 | Chosen | Why | Weak spot |
 |---|---|---|
 | When two devices say the opposite, the last to **reach the server** holds, on both | The server keeps no time of a Put back, and devices' clocks differ | A Done pressed offline this morning takes away what you put back on another device at noon |
-| An answer finishes its item as soon as it's queued; if it's taken back or refused, the item is open again | The page shouldn't ask for what you just did | The other devices see it only once it's sent |
-| What the server refuses goes back to how it has it, without a message | It can hardly happen: an unknown id isn't refused | The row reappears unexplained |
+| An answer finishes its item as soon as it's queued; if it's taken back or refused, the item is as before it, what you had put back included | The page shouldn't ask for what you just did | The other devices see it only once it's sent |
+| What the server refuses goes back to how it has it | It can hardly happen: an unknown id isn't refused | Only an event says why, until the page shows it |
 | The number counts rows, but each of the requests folded in one row | One more request shouldn't make the number smaller | "4 requests" weighs as much as four mentions |
-| A hidden reports row comes back when the count rises, or is another one after reconnecting | The app only knows the count | One closed and one new while you were away look the same: it stays hidden |
+| A hidden reports row comes back when the count rises, or is another one after reconnecting (none counts too: the server now says so on connecting, and the app concludes it from an older one's silence) | The app only knows the count | One closed and one new while you were away look the same: it stays hidden |
+| A thread you finish offline is told to the server with the next list of followed threads | That list says how far the server thinks you read | Only the 200 threads it lists, and only those you follow |
 | Every change reads the server's whole list again | What left it can be anywhere in it | Up to 5 requests with 500 open, at most once a second |
 
 - **Not there after a restart without a connection:** reminders, message requests and
