@@ -9,10 +9,10 @@ use gpui::{
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::call::CallQuiet;
 use yapp_protocol::voice_messages::{LONGEST, Waveform};
 
-use super::call_mic::CallMic;
-use super::{LEVELS, NOTHING_HEARD, NOTHING_HEARD_AFTER, Stage, UnderWay};
+use super::{LEVELS, NOTHING_HEARD, NOTHING_HEARD_AFTER, Stage};
 use crate::command_chip::key_hint;
 use crate::composer::{ComposeTarget, frame};
 use crate::icons::Icon;
@@ -124,7 +124,7 @@ impl Shell {
         };
         let t = self.theme;
         let c = t.colors;
-        let stop = &self.voice_messages.stop_button;
+        let stop = &self.voice_messages.main_button;
         let length = under_way.recording.length();
         let quiet = LEVELS - under_way.levels.len();
         // Even in decibels, as the meter in Settings is.
@@ -175,7 +175,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let timeline = self.timeline_of(target)?;
-        let Stage::Ready { recorded, playing } = self.voice_messages.stage_in(timeline)? else {
+        let Stage::Ready {
+            recorded,
+            playing,
+            silent,
+        } = self.voice_messages.stage_in(timeline)?
+        else {
             return None;
         };
         let t = self.theme;
@@ -215,12 +220,23 @@ impl Shell {
                 .child(
                     IconButton::new("voice-play", glyph, label)
                         .build(&t)
+                        .track_focus(&self.voice_messages.main_button)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.play_voice_message(window, cx)),
                         ),
                 )
                 .child(time(position.unwrap_or(recorded.length), &t))
                 .child(bars(levels).flex_1().min_w_0())
+                .when(*silent, |d| {
+                    d.child(
+                        IconButton::new("voice-silent", Icon::BellOff, "Send silently")
+                            .toggled(true)
+                            .build(&t)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.send_voice_message_silently(false, cx)
+                            })),
+                    )
+                })
                 .child(
                     danger_icon_button(
                         "voice-delete",
@@ -237,56 +253,89 @@ impl Shell {
     }
 
     /// The line under `target`'s composer about its voice message, if there's something
-    /// to say.
+    /// to say. Read out as it changes.
     pub(crate) fn render_voice_message_status(&self, target: ComposeTarget) -> Option<AnyElement> {
-        let going = self.render_voice_message_going(target);
-        if going.is_some() {
-            return going;
-        }
-        let Stage::Recording(under_way) =
-            self.voice_messages.stage_in(self.timeline_of(target)?)?
-        else {
+        let says = match self.voice_messages.stage_in(self.timeline_of(target)?)? {
+            Stage::Recording(under_way) => {
+                let recording = &under_way.recording;
+                recording_says(recording.length(), recording.heard_anything())
+            }
+            Stage::Ready { .. } => Says::default(),
+            Stage::Going(going) => Says {
+                calm: going
+                    .is_uploading()
+                    .then_some("Sending your voice message…"),
+                ..Says::default()
+            },
+        };
+        let call = self.call_quiet_for(target).map(|quiet| match quiet {
+            CallQuiet::Everything => "The call can't hear you, and is silent, while you record.",
+            CallQuiet::Microphone => "The call can't hear you while you listen.",
+        });
+        let read_out = [says.warning_aloud, call, says.calm];
+        let read_out: Vec<&str> = read_out.into_iter().flatten().collect();
+        if read_out.is_empty() {
             return None;
-        };
+        }
         let c = self.theme.colors;
-        let (says, tone) = match recording_line(under_way, self.voice_messages.call_mic) {
-            Line::Warning(says) => (says, c.warning),
-            Line::Calm(says) => (says, c.muted),
-        };
+        let warning = says.warning.map(|warning| {
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c.warning)
+                .child(warning)
+        });
         Some(
             div()
-                .when(tone == c.warning, |d| d.font_weight(FontWeight::MEDIUM))
-                .text_color(tone)
-                .child(says)
+                .id("voice-status")
+                .role(Role::Status)
+                .aria_label(read_out.join(" "))
+                .flex()
+                .flex_wrap()
+                .gap_x(Theme::space(1))
+                .text_color(c.muted)
+                .children(warning)
+                .children(call)
+                .children(says.calm)
                 .into_any_element(),
         )
     }
 }
 
-enum Line {
-    Warning(String),
-    Calm(String),
+/// What's said under the bar, besides what a call hears.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Says {
+    warning: Option<String>,
+    /// The warning for a screen reader, which reads it again each time it changes: a
+    /// clock would never let it finish.
+    warning_aloud: Option<&'static str>,
+    calm: Option<&'static str>,
 }
 
-/// What to say under the bar: what's wrong, else what's about to happen, else what
-/// happens with your voice.
-fn recording_line(under_way: &UnderWay, call_mic: CallMic) -> Line {
-    let length = under_way.recording.length();
-    if !under_way.recording.heard_anything() && length >= NOTHING_HEARD_AFTER {
-        return Line::Warning(NOTHING_HEARD.into());
+/// What to say while recording, `length` in: what's wrong, else what's about to happen,
+/// else what happens with your voice.
+fn recording_says(length: Duration, heard: bool) -> Says {
+    if !heard && length >= NOTHING_HEARD_AFTER {
+        return Says {
+            warning: Some(NOTHING_HEARD.into()),
+            warning_aloud: Some(NOTHING_HEARD),
+            calm: None,
+        };
     }
     let left = LONGEST.saturating_sub(length);
     if left <= ENDING_SOON {
-        return Line::Warning(format!("{} left", clock(left)));
+        return Says {
+            warning: Some(format!("{} left.", clock(left))),
+            warning_aloud: Some(match left.as_secs() {
+                0..10 => "Less than 10 seconds left.",
+                _ => "Less than 30 seconds left.",
+            }),
+            calm: None,
+        };
     }
-    Line::Calm(match call_mic {
-        CallMic::TurnedOff => {
-            "Your microphone in the call is off while you record. Nothing is sent until you press \
-             Send"
-                .into()
-        }
-        _ => "Nothing is sent until you press Send".into(),
-    })
+    Says {
+        calm: Some("Nothing is sent until you press Send."),
+        ..Says::default()
+    }
 }
 
 #[cfg(test)]
@@ -302,5 +351,22 @@ mod tests {
         assert_eq!(in_words(s(24)), "24 seconds");
         assert_eq!(in_words(s(60)), "1 minute");
         assert_eq!(in_words(s(121)), "2 minutes 1 second");
+    }
+
+    #[test]
+    fn it_says_when_time_runs_out_and_reads_it_out_twice_not_every_second() {
+        let says = |left: u64| recording_says(LONGEST - Duration::from_secs(left), true);
+        assert_eq!(says(31).warning, None);
+        assert_eq!(says(30).warning.as_deref(), Some("0:30 left."));
+        assert_eq!(says(4).warning.as_deref(), Some("0:04 left."));
+        let mut aloud: Vec<_> = (0..=30)
+            .rev()
+            .filter_map(|s| says(s).warning_aloud)
+            .collect();
+        aloud.dedup();
+        assert_eq!(
+            aloud,
+            ["Less than 30 seconds left.", "Less than 10 seconds left."]
+        );
     }
 }

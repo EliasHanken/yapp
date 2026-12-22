@@ -70,9 +70,12 @@ isn't, and CI runs the codec's tests on both. Saved to disk it's an ordinary `.o
 
 ## Privacy, limits and the other states
 
-- **The microphone** opens on your press and closes at Stop or 5 minutes. The recording stays in
-  memory. Quitting or signing out asks first, then drops it.
-- **In a call**, recording turns your microphone in the call off, and the bar says so. Playing in
+- **The microphone** opens on your press and closes at Stop or 5 minutes. It's open only while
+  you can see the recording in a window that shows: a dialog or page over it, closing, hiding or
+  minimizing the window, a screen lock, sleep and another user's turn all stop it and keep what
+  was said. The recording stays in memory. Quitting or signing out asks first, then drops it.
+- **In a call**, while you record, the call can't hear you and is silent for you too, and the bar
+  says so: nobody's voice ends up in a recording they didn't agree to. Playing in
   a call must go through the call's own mixer, or your microphone picks it up (shared piece B).
 - **Offline:** you can record and listen; Send waits for you, and nothing sends itself later.
 - **Abuse:** the word filter can't hear. A report keeps only a file's name and size today
@@ -103,8 +106,19 @@ Tests feed the recorder generated sound; none opens a microphone.
 - Undo Send holds it in the app's memory, before any upload, rather than in the outbox as text.
   Whatever goes wrong brings it back to the composer with its caption, to try again.
 - It goes without files or a GIF, and can't be scheduled.
-- In a call, listening to your own recording turns your microphone in the call off too. If you
-  were muted you stay muted, and a change you make meanwhile stands.
+- A call is kept quiet on this device only (client-core's `call/quiet.rs`): your own mute and
+  deafen aren't touched and nothing goes to the server, so others don't see you as muted or
+  deafened. What you change meanwhile, or another room you join or are moved to, counts once
+  it's over. Listening to your own recording turns only your microphone off. In a call the
+  microphone opens 150 ms after your press, while the call's last sound fades.
+- The missed call sound is the price, with headphones too. Look again when people ask for it, or
+  when the recorder can cancel echo.
+- A window wholly behind another app's counts as out of sight. Where the system doesn't say that
+  a window is covered, or that the screen locks (Linux), only the other rules hold.
+- When a recording ends by itself, Play has the keyboard, so an Enter meant for Stop sends
+  nothing. One left in another channel, or in one you lost, can be deleted from anywhere:
+  recording again asks.
+- A microphone that gives nothing at all for 5 seconds, not even silence, is closed.
 - What the system ends (Quit in the Dock's menu, shutting down) can't ask first.
 
 **For slice 4, from the review of slices 1 and 2:**

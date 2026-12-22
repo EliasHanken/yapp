@@ -20,6 +20,11 @@ pub(crate) fn asked_by(shell: WeakEntity<Shell>, window: AnyWindowHandle, cx: &m
     cx.set_global(AskedBy { shell, window });
 }
 
+/// ⌘Q and the menu's Quit.
+pub(crate) fn listen(cx: &mut App) {
+    cx.on_action(|_: &crate::shell::Quit, cx| quit(cx));
+}
+
 /// Quit, once whatever is going on in the window now is done.
 pub(crate) fn quit(cx: &mut App) {
     cx.defer(|cx| {

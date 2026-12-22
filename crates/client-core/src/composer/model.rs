@@ -9,7 +9,7 @@ use yapp_domain::ChannelId;
 
 use super::action::{ActionKey, Effect};
 use super::args::ArgForm;
-use super::context::{ActionContext, Chip};
+use super::context::{ActionContext, Chip, ChipMessage};
 use super::list::{ListKey, ListOutcome};
 use super::recents::Recents;
 use super::registry::Registry;
@@ -309,6 +309,16 @@ impl Drafts {
     /// The files at `paths` were sent from `timeline`'s draft while you were elsewhere.
     pub fn forget_files(&mut self, timeline: Timeline, paths: &[PathBuf]) {
         self.change(timeline, |draft| forget_files(draft, paths));
+    }
+
+    /// What was sent from `timeline` failed while you were elsewhere: its draft answers
+    /// `message` again, unless it has another chip by now.
+    pub fn reply_again(&mut self, timeline: Timeline, message: Option<ChipMessage>) {
+        let Some(message) = message else {
+            return;
+        };
+        let draft = self.by_timeline.entry(timeline).or_default();
+        draft.chip.get_or_insert(Chip::Reply(message));
     }
 
     /// The chip of `timeline`'s draft was sent while you were elsewhere.

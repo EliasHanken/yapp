@@ -4,9 +4,13 @@
 //!
 //! There's one at a time in the whole app, and it belongs to the channel or thread it was
 //! begun in. It's kept in memory only, so quitting or signing out asks first.
+//!
+//! The microphone is open only while you can see that it is: the recording line, in a
+//! window that shows. Anything over it ends the recording, and keeps it. In a call, the
+//! call neither hears you nor plays here meanwhile ([`CallQuiet`]), so nobody's voice
+//! gets into a recording they don't know of.
 
 mod bar;
-mod call_mic;
 mod devices;
 mod playing;
 #[cfg(any(test, debug_assertions))]
@@ -21,15 +25,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, FocusHandle, Task, Window};
+use gpui::{App, Context, FocusHandle, Task, Window};
 use yapp_client_core::cache::Timeline;
+use yapp_client_core::call::{CallQuiet, QuietCall};
 use yapp_media_livekit::clips::Recorded;
 
 use crate::composer::{ComposeTarget, notice_line};
+use crate::confirm::{Confirmation, asks};
+use crate::escape::Layer;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
 
-use call_mic::{Call, CallMic};
 use devices::Devices;
 use playing::Playing;
 use recording::{End, Outcome, Recording};
@@ -52,6 +58,9 @@ const HELD: Duration = Duration::from_millis(400);
 const LEVELS: usize = 60;
 /// A microphone that gave no sound at all for this long probably isn't ours to use.
 const NOTHING_HEARD_AFTER: Duration = Duration::from_millis(1500);
+/// In a call, the microphone opens this much later: what the call was saying is still on
+/// its way to the speakers.
+const CALL_FADES: Duration = Duration::from_millis(150);
 
 /// What to do about a microphone that gives nothing.
 const NOTHING_HEARD: &str = "No sound came from your microphone. Check that YAPP may use it in \
@@ -60,9 +69,14 @@ const NOTHING_HEARD: &str = "No sound came from your microphone. Check that YAPP
 /// The voice message being made, and what goes with it.
 pub(crate) struct VoiceMessages {
     now: Option<VoiceMessage>,
-    call_mic: CallMic,
-    /// The bar's Stop button: it has focus while you record.
-    stop_button: FocusHandle,
+    /// Keeps any call quiet while the microphone or speakers are in use.
+    quiet: Option<QuietCall>,
+    /// The Stop button's focus while you record, and Play's after: when a recording ends
+    /// by itself, an Enter meant for Stop then sends nothing.
+    main_button: FocusHandle,
+    /// The shortcut was pressed to stop: the key event that follows says if it's only
+    /// held down.
+    stop_pressed: bool,
     ticker: Option<Task<()>>,
 }
 
@@ -78,6 +92,8 @@ enum Stage {
     Ready {
         recorded: Arc<Recorded>,
         playing: Option<Playing>,
+        /// It was to be sent silently, and wasn't sent.
+        silent: bool,
     },
     Going(Going),
 }
@@ -87,43 +103,48 @@ struct UnderWay {
     /// Since when the microphone button is down, if it still is.
     pressed: Option<Instant>,
     levels: VecDeque<f32>,
-    /// Asked to end, and what to do with it then.
-    ending: Option<After>,
+    /// Asked to end, and why.
+    ending: Option<Ending>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum After {
-    Keep,
-    Delete,
+/// Why a recording was asked to end. Deleting wins, whichever came first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Ending {
+    /// Nobody could see any more that it was going on.
+    OutOfSight,
+    Stopped,
+    Deleted,
 }
 
 impl UnderWay {
-    fn end(&mut self, after: After) {
+    fn end(&mut self, why: Ending) {
         self.recording.stop();
-        // Deleting wins over stopping, whichever came first.
-        if self.ending != Some(After::Delete) {
-            self.ending = Some(after);
-        }
+        self.ending = self.ending.max(Some(why));
     }
 }
 
 impl VoiceMessages {
-    pub(crate) fn new(stop_button: FocusHandle) -> VoiceMessages {
+    pub(crate) fn new(main_button: FocusHandle) -> VoiceMessages {
         VoiceMessages {
             now: None,
-            call_mic: CallMic::default(),
-            stop_button,
+            quiet: None,
+            main_button,
+            stop_pressed: false,
             ticker: None,
         }
     }
 
-    /// Whether the microphone or the speakers are in use.
+    /// How quiet a call has to be now: that the microphone or the speakers are in use.
+    fn call_quiet(&self) -> Option<CallQuiet> {
+        match &self.now.as_ref()?.stage {
+            Stage::Recording(_) => Some(CallQuiet::Everything),
+            Stage::Ready { playing, .. } => playing.as_ref().map(|_| CallQuiet::Microphone),
+            Stage::Going(_) => None,
+        }
+    }
+
     fn is_busy(&self) -> bool {
-        self.now.as_ref().is_some_and(|voice| match &voice.stage {
-            Stage::Recording(_) => true,
-            Stage::Ready { playing, .. } => playing.is_some(),
-            Stage::Going(_) => false,
-        })
+        self.call_quiet().is_some()
     }
 
     /// Whether there's one that hasn't reached the server: quitting would lose it.
@@ -134,12 +155,8 @@ impl VoiceMessages {
     /// Forget it, closing the microphone.
     pub(crate) fn drop_it(&mut self) {
         self.now = None;
+        self.quiet = None;
         self.ticker = None;
-    }
-
-    /// You muted or unmuted yourself in the call.
-    pub(crate) fn call_mic_changed_by_you(&mut self) {
-        self.call_mic.changed_by_you();
     }
 
     fn stage_in(&self, timeline: Timeline) -> Option<&Stage> {
@@ -172,26 +189,72 @@ impl Shell {
             && !(target == ComposeTarget::Channel && self.forum.is_some())
     }
 
-    /// Whether `target`'s composer is there to see: not covered by a page or an enlarged
-    /// share, and not replaced by a note saying why you can't write.
-    fn composer_is_shown(&self, target: ComposeTarget) -> bool {
+    /// Whether `target`'s composer is there to see: in a window that shows, with no dialog,
+    /// page or enlarged share over it, and not replaced by a note saying why you can't
+    /// write.
+    fn composer_is_shown(&self, target: ComposeTarget, window: &Window, cx: &App) -> bool {
         let Some(timeline) = self.timeline_of(target) else {
             return false;
         };
-        let covered = target == ComposeTarget::Channel
-            && (self.enlarged_share_here().is_some() || self.render_blocked_note().is_some());
-        !covered
+        let replaced = target == ComposeTarget::Channel
+            && (self.is_open(Layer::EnlargedShare, cx) || self.render_blocked_note().is_some());
+        window.is_visible()
+            && !self.window_covered()
             && !self.page_open()
+            && !replaced
             && !self.rules_wait_here()
             && self.client.timed_out_in(timeline.channel()).is_none()
+    }
+
+    /// Whether you can see the voice message, whatever is happening to it.
+    fn voice_message_is_shown(&self, window: &Window, cx: &App) -> bool {
+        (self.voice_messages.now.as_ref())
+            .and_then(|voice| self.composer_showing(voice.timeline))
+            .is_some_and(|target| self.composer_is_shown(target, window, cx))
+    }
+
+    /// The window shows, or doesn't: hidden, minimized or behind another app's.
+    pub(crate) fn mind_voice_message_sight(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.voice_message_is_shown(window, cx) {
+            self.voice_message_out_of_sight(cx);
+        }
+    }
+
+    /// Nobody can see it any more: it stops recording, keeping what was said, or playing.
+    pub(crate) fn voice_message_out_of_sight(&mut self, cx: &mut Context<Self>) {
+        match self.voice_messages.now.as_mut().map(|v| &mut v.stage) {
+            Some(Stage::Recording(under_way)) if under_way.ending.is_none() => {
+                under_way.end(Ending::OutOfSight);
+            }
+            Some(Stage::Ready { playing, .. }) if playing.is_some() => {
+                *playing = None;
+                self.keep_call_quiet();
+            }
+            _ => return,
+        }
+        cx.notify();
     }
 
     /// ⌘⇧R: record where you're writing, or stop.
     pub(crate) fn toggle_voice_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_recording() {
-            return self.stop_voice_message(cx);
+            // Only with the key event behind it (`voice_shortcut_down`).
+            self.voice_messages.stop_pressed = true;
+            return cx.propagate();
         }
         self.record_voice_message(self.writing_in(), None, window, cx);
+    }
+
+    /// The key event that ⌘⇧R came with, when that's to stop a recording. Held down, it
+    /// comes again and again, which mustn't stop what it only just started.
+    pub(crate) fn voice_shortcut_down(&mut self, is_held: bool, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.voice_messages.stop_pressed) {
+            return;
+        }
+        cx.stop_propagation();
+        if !is_held {
+            self.stop_voice_message(cx);
+        }
     }
 
     pub(crate) fn is_recording(&self) -> bool {
@@ -208,19 +271,31 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.may_record_in(target) || !self.composer_is_shown(target) {
+        if !self.may_record_in(target) || !self.composer_is_shown(target, window, cx) {
             return;
         }
         let Some(timeline) = self.timeline_of(target) else {
             return;
         };
         cx.notify();
+        if let Some(place) = self.voice_message_elsewhere(timeline) {
+            let ask = Confirmation::new(
+                asks::delete_voice_message(&place),
+                cx,
+                |this, window, cx| this.delete_voice_message(window, cx),
+            );
+            return self.ask(ask, window, cx);
+        }
         if let Some(why) = self.why_not_record(target, timeline) {
             return self.show_problem_in(target, why);
         }
         self.drop_problem_in(target);
         self.writing_in = target;
-        let recording = Recording::start(Devices::chosen(&self.client));
+        let wait = match self.client.my_voice_channel() {
+            Some(_) => CALL_FADES,
+            None => Duration::ZERO,
+        };
+        let recording = Recording::start(Devices::chosen(&self.client), wait);
         self.voice_messages.now = Some(VoiceMessage {
             timeline,
             stage: Stage::Recording(UnderWay {
@@ -231,8 +306,15 @@ impl Shell {
             }),
         });
         // Its Enter and Space stop it.
-        window.focus(&self.voice_messages.stop_button.clone(), cx);
+        window.focus(&self.voice_messages.main_button.clone(), cx);
         self.watch_voice_message(window, cx);
+    }
+
+    /// Where the voice message is that isn't sent, if that isn't `timeline`.
+    fn voice_message_elsewhere(&self, timeline: Timeline) -> Option<String> {
+        let voice = self.voice_messages.now.as_ref()?;
+        (voice.timeline != timeline && matches!(voice.stage, Stage::Ready { .. }))
+            .then(|| self.place_name(voice.timeline.channel()))
     }
 
     /// Why a recording can't start in `target`'s composer, if it can't.
@@ -240,10 +322,7 @@ impl Shell {
         if let Some(voice) = &self.voice_messages.now {
             return Some(match voice.stage {
                 Stage::Recording(_) => "You're recording a voice message already".into(),
-                Stage::Ready { .. } => format!(
-                    "You have a voice message in {} that isn't sent. Send or delete it first",
-                    self.place_name(voice.timeline.channel())
-                ),
+                Stage::Ready { .. } => "Send this voice message first, or delete it".into(),
                 Stage::Going(_) => "Your last voice message is still being sent".into(),
             });
         }
@@ -271,7 +350,7 @@ impl Shell {
             && let Some(pressed) = under_way.pressed.take()
             && now.saturating_duration_since(pressed) >= HELD
         {
-            under_way.end(After::Keep);
+            under_way.end(Ending::Stopped);
             cx.notify();
         }
     }
@@ -283,7 +362,7 @@ impl Shell {
             ..
         }) = &mut self.voice_messages.now
         {
-            under_way.end(After::Keep);
+            under_way.end(Ending::Stopped);
             cx.notify();
         }
     }
@@ -296,20 +375,22 @@ impl Shell {
         };
         match voice.stage {
             Stage::Recording(ref mut under_way) => {
-                under_way.end(After::Delete);
+                under_way.end(Ending::Deleted);
                 self.voice_messages.now = Some(voice);
             }
-            Stage::Ready { recorded, .. } => {
+            Stage::Ready {
+                recorded, silent, ..
+            } => {
                 let timeline = voice.timeline;
                 if let Some(target) = self.composer_showing(timeline) {
                     self.drop_problem_in(target);
                     self.focus_composer_of(target, window, cx);
                 }
                 let undo: OnUndo<Self> = Rc::new(move |this, _, cx| {
-                    this.bring_back_voice_message(timeline, recorded.clone(), cx)
+                    this.bring_back_voice_message(timeline, recorded.clone(), silent, cx)
                 });
                 self.show_toast("Voice message deleted", Some(undo), cx);
-                self.mind_call_mic(cx);
+                self.keep_call_quiet();
             }
             Stage::Going(_) => self.voice_messages.now = Some(voice),
         }
@@ -319,6 +400,7 @@ impl Shell {
         &mut self,
         timeline: Timeline,
         recorded: Arc<Recorded>,
+        silent: bool,
         cx: &mut Context<Self>,
     ) {
         if self.voice_messages.now.is_some() {
@@ -329,16 +411,30 @@ impl Shell {
             stage: Stage::Ready {
                 recorded,
                 playing: None,
+                silent,
             },
         });
         cx.notify();
+    }
+
+    /// Whether it's to be sent silently: kept from a try that failed, until you say
+    /// otherwise.
+    fn send_voice_message_silently(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(Stage::Ready { silent, .. }) =
+            self.voice_messages.now.as_mut().map(|v| &mut v.stage)
+        {
+            *silent = on;
+            cx.notify();
+        }
     }
 
     /// Listen to it, from its start, or stop listening.
     fn play_voice_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let devices = Devices::chosen(&self.client);
         if let Some(VoiceMessage {
-            stage: Stage::Ready { recorded, playing },
+            stage: Stage::Ready {
+                recorded, playing, ..
+            },
             ..
         }) = &mut self.voice_messages.now
         {
@@ -353,7 +449,7 @@ impl Shell {
 
     /// While something is recorded or played: draw it, and act when it ends.
     fn watch_voice_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mind_call_mic(cx);
+        self.keep_call_quiet();
         if !self.voice_messages.is_busy() {
             self.voice_messages.ticker = None;
             return;
@@ -373,9 +469,7 @@ impl Shell {
     }
 
     fn voice_message_ticked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = (self.voice_messages.now.as_ref())
-            .and_then(|voice| self.composer_showing(voice.timeline))
-            .is_some_and(|target| self.composer_is_shown(target));
+        self.mind_voice_message_sight(window, cx);
         let mut ended = None;
         let mut unplayed = None;
         match self.voice_messages.now.as_mut().map(|v| &mut v.stage) {
@@ -385,14 +479,10 @@ impl Shell {
                 }
                 (under_way.levels).push_back(under_way.recording.take_level());
                 ended = under_way.recording.take_outcome();
-                // You went elsewhere: nothing is recorded that you can't see is.
-                if !shown && under_way.ending.is_none() {
-                    under_way.end(After::Keep);
-                }
             }
             Some(Stage::Ready { playing, .. }) => {
                 let end = playing.as_ref().and_then(|p| p.end().cloned());
-                if end.is_some() || !shown {
+                if end.is_some() {
                     *playing = None;
                 }
                 unplayed = end.and_then(Result::err);
@@ -406,7 +496,7 @@ impl Shell {
             let at = notice_line(self.composer_showing(voice.timeline));
             self.show_problem_in(at, format!("Couldn't play it: {why}"));
         }
-        self.mind_call_mic(cx);
+        self.keep_call_quiet();
         cx.notify();
     }
 
@@ -419,23 +509,29 @@ impl Shell {
         else {
             return;
         };
-        let deleted = under_way.ending == Some(After::Delete);
-        let says = ending_line(&outcome);
-        let had_focus = self.voice_messages.stop_button.is_focused(window);
+        let ending = under_way.ending;
+        let mut says = ending_line(&outcome);
+        let had_focus = self.voice_messages.main_button.is_focused(window);
         if let Some(recorded) = outcome.recorded {
             self.voice_messages.now = Some(VoiceMessage {
                 timeline,
                 stage: Stage::Ready {
                     recorded: Arc::new(recorded),
                     playing: None,
+                    silent: false,
                 },
             });
+            if ending == Some(Ending::OutOfSight) {
+                says = says.or_else(|| Some(self.out_of_sight_line(timeline)));
+            }
         }
         let showing = self.composer_showing(timeline);
-        if let (Some(target), true) = (showing, had_focus) {
+        // Stopped by you, its caption is next. Ended by itself, Play has the keys.
+        let play_has_it = ending < Some(Ending::Stopped) && self.voice_messages.now.is_some();
+        if let (Some(target), true, false) = (showing, had_focus, play_has_it) {
             self.focus_composer_of(target, window, cx);
         }
-        if deleted {
+        if ending == Some(Ending::Deleted) {
             return self.delete_voice_message(window, cx);
         }
         if let Some(says) = says {
@@ -443,19 +539,41 @@ impl Shell {
         }
     }
 
-    /// Your microphone in a call is off while you record or listen (see [`CallMic`]).
-    fn mind_call_mic(&mut self, cx: &mut Context<Self>) {
-        let choice = self.client.voice_choice();
-        let call = Call {
-            here: self.client.voice_here().is_some(),
-            muted: choice.self_mute || choice.self_deaf,
-        };
-        let busy = self.voice_messages.is_busy();
-        let (next, mute) = self.voice_messages.call_mic.step(busy, call);
-        self.voice_messages.call_mic = next;
-        if let Some(mute) = mute {
-            let client = self.client.clone();
-            self.voice_job(async move { client.set_self_mute(mute).await }, cx);
+    /// That a recording stopped as it went out of sight, and where it is.
+    fn out_of_sight_line(&self, timeline: Timeline) -> String {
+        const STOPPED: &str = "Recording stopped when it went out of sight";
+        match self.composer_showing(timeline) {
+            Some(_) => format!("{STOPPED}. What you said before is here."),
+            None => format!(
+                "{STOPPED}. What you said before waits in {}.",
+                self.place_name(timeline.channel())
+            ),
         }
+    }
+
+    /// Have any call as quiet as the voice message needs. What you choose there yourself
+    /// (muting, another room) is left alone, and acts once this is over.
+    fn keep_call_quiet(&mut self) {
+        let wanted = self.voice_messages.call_quiet();
+        if self.voice_messages.quiet.as_ref().map(QuietCall::what) != wanted {
+            // The next is there before the last goes: the call hears nothing in between.
+            let next = wanted.map(|what| self.client.quiet_call(what));
+            self.voice_messages.quiet = next;
+        }
+    }
+
+    /// Whether the call you're in is quiet for the voice message in `target`'s composer.
+    fn call_quiet_for(&self, target: ComposeTarget) -> Option<CallQuiet> {
+        self.client.voice_here()?;
+        self.voice_messages.stage_in(self.timeline_of(target)?)?;
+        self.voice_messages.call_quiet()
+    }
+
+    /// Why unmuting doesn't let the call hear you yet, if it doesn't.
+    pub(crate) fn unmuted_for_later(&self) -> Option<&'static str> {
+        Some(match self.voice_messages.call_quiet()? {
+            CallQuiet::Everything => "The call can't hear you until you stop recording",
+            CallQuiet::Microphone => "The call can't hear you until you stop listening",
+        })
     }
 }

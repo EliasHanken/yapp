@@ -4,7 +4,8 @@
 //! - `1`: something like speech, for as long as it's open;
 //! - `silent`: nothing but silence, as from a microphone the system doesn't let us have;
 //! - `unplug`: speech, and it's pulled out after three seconds;
-//! - `none`: there's no microphone (and no speakers).
+//! - `none`: there's no microphone (and no speakers);
+//! - `stuck`: the microphone opens and never gives a sound, not even silence.
 
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -23,6 +24,15 @@ pub(super) enum Pretend {
     Silent,
     Unplug,
     None,
+    Stuck,
+    /// Speech at fifty times its speed, for what takes minutes.
+    #[cfg(test)]
+    Hurried,
+}
+
+#[cfg(test)]
+thread_local! {
+    static IN_THIS_TEST: std::cell::Cell<Pretend> = const { std::cell::Cell::new(Pretend::Speech) };
 }
 
 /// A pretend device at work, until it's dropped.
@@ -37,6 +47,15 @@ impl Running {
     }
 }
 
+#[cfg(test)]
+impl Running {
+    /// What says whether it's open still.
+    pub(super) fn is_open(&self) -> impl Fn() -> bool + use<> {
+        let stop = self.stop.clone();
+        move || !stop.load(Ordering::Relaxed)
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -44,11 +63,18 @@ impl Drop for Running {
 }
 
 impl Pretend {
-    /// What the environment asks for; in tests always speech.
+    /// What this test's thread gets from now on.
+    #[cfg(test)]
+    pub(super) fn in_this_test(self) {
+        IN_THIS_TEST.set(self);
+    }
+
+    /// What the environment asks for; in tests what [`Self::in_this_test`] did, else
+    /// speech.
     pub(super) fn wanted() -> Option<Pretend> {
-        if cfg!(test) {
-            return Some(Pretend::Speech);
-        }
+        #[cfg(test)]
+        return Some(IN_THIS_TEST.get());
+        #[cfg(not(test))]
         Self::named(&std::env::var("YAPP_TEST_MICROPHONE").ok()?)
     }
 
@@ -60,6 +86,7 @@ impl Pretend {
             "silent" => Some(Pretend::Silent),
             "unplug" => Some(Pretend::Unplug),
             "none" => Some(Pretend::None),
+            "stuck" => Some(Pretend::Stuck),
             _ => Some(Pretend::Speech),
         }
     }
@@ -72,13 +99,19 @@ impl Pretend {
         if self == Pretend::None {
             return Err("there's no microphone".into());
         }
+        let size = match self {
+            #[cfg(test)]
+            Pretend::Hurried => 50 * BLOCK,
+            _ => BLOCK,
+        };
         let mut at = 0;
         run("yapp-pretend-mic", unplugged, move || {
             let block: Vec<f32> = match self {
-                Pretend::Silent => vec![0.0; BLOCK],
-                _ => (at..at + BLOCK).map(speech).collect(),
+                Pretend::Stuck => return,
+                Pretend::Silent => vec![0.0; size],
+                _ => (at..at + size).map(speech).collect(),
             };
-            at += BLOCK;
+            at += size;
             heard(&block, 1);
         })
     }

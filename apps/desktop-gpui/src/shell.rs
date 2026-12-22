@@ -499,10 +499,12 @@ impl Shell {
             // and come back with the redraw.
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
+                this.mind_voice_message_sight(window, cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
+                this.voice_message_out_of_sight(cx);
                 this.sight_changed(true, cx);
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
@@ -2973,7 +2975,10 @@ impl Render for Shell {
             )
             // Any input in the window means someone's here (for going idle on its own).
             .on_mouse_move(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
-            .capture_key_down(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                this.idle.touch(Instant::now());
+                this.voice_shortcut_down(ev.is_held, cx);
+            }))
             .size_full()
             .relative()
             .flex()

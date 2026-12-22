@@ -285,7 +285,7 @@ fn main() {
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);
         activity::bind_keys(cx);
-        cx.on_action(|_: &Quit, cx| quitting::quit(cx));
+        quitting::listen(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),

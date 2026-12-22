@@ -40,11 +40,16 @@ pub fn manage(window: &Window, cx: &mut App) {
     if cfg!(target_os = "macos") {
         hide_on_close(window, cx, |cx| cx.hide());
     } else {
-        window.on_window_should_close(cx, |_, cx| {
-            crate::quitting::quit(cx);
-            false
-        });
+        quit_on_close(window, cx);
     }
+}
+
+/// Closing `window` quits, which may ask first.
+pub(crate) fn quit_on_close(window: &Window, cx: &App) {
+    window.on_window_should_close(cx, |_, cx| {
+        crate::quitting::quit(cx);
+        false
+    });
 }
 
 /// Closing `window` says so ([`PutAway`]), hides the app (by `hide`) and keeps the window.

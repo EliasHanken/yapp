@@ -86,7 +86,7 @@ the password changed) does the same and returns to sign-in.
 - `YAPP_TOKEN_STORE=file`: keep the session in a user-only file instead of the keychain.
 - `YAPP_SOUNDS=off`: play no sounds (rings, joins, mute); handy on a machine that may be on a call.
 - `YAPP_DISPLAY=<n>`: open the window centered on display `n` (1 is the first in the system's list; the app logs them at start with `RUST_LOG=yapp_gpui=info`). Handy for keeping a test window on a spare screen.
-- `YAPP_TEST_MICROPHONE=1` (debug builds only): voice messages record generated sound and play into nothing, so neither your microphone nor your speakers are opened. `silent` gives only silence, `unplug` stops after three seconds, `none` has no microphone.
+- `YAPP_TEST_MICROPHONE=1` (debug builds only): voice messages record generated sound and play into nothing, so neither your microphone nor your speakers are opened. `silent` gives only silence, `unplug` stops after three seconds, `none` has no microphone, `stuck` has one that opens and gives nothing.
 - On macOS, `scripts/dev-app.sh` wraps the debug build as `target/debug/YAPP Dev.app` (bundle id `dev.yapp.desktop.dev`), so accessibility and screen-capture tools can find it; run its `Contents/MacOS/yapp-gpui` with the same variables.
   Useful while developing: macOS asks for keychain permission again after each rebuild,
   because the binary's signature changes.

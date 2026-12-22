@@ -1,18 +1,22 @@
 //! Recording a voice message, on a thread of its own. The microphone opens as a
-//! [`Recording`] starts, and closes when it's stopped, dropped or five minutes long.
+//! [`Recording`] starts, and closes when it's stopped, dropped, five minutes long or gives
+//! nothing at all.
 //! The sound stays in this process's memory.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use yapp_media_livekit::clips::{Recorded, recorder};
 
-use super::devices::Devices;
+use super::devices::{Devices, Open};
 
 /// How often what was heard is encoded: far less than the second its queue holds.
-const TICK: Duration = Duration::from_millis(50);
+const TICK: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 50 });
+/// A microphone that gives nothing for this long, not even silence, is stuck. Longer than
+/// a Bluetooth one takes to begin.
+const STUCK_AFTER: Duration = Duration::from_millis(if cfg!(test) { 2_000 } else { 5_000 });
 
 /// What became of a recording.
 #[derive(Debug)]
@@ -54,7 +58,8 @@ pub(super) struct Recording {
 }
 
 impl Recording {
-    pub(super) fn start(devices: Devices) -> Recording {
+    /// Record with `devices`, whose microphone opens after `wait`.
+    pub(super) fn start(devices: Devices, wait: Duration) -> Recording {
         let shared = Arc::new(Shared::default());
         let (stop, stopped) = mpsc::channel();
         let thread = {
@@ -62,7 +67,7 @@ impl Recording {
             std::thread::Builder::new()
                 .name("yapp-voice-message".into())
                 .spawn(move || {
-                    if let Some(outcome) = run(&devices, &shared, &stopped) {
+                    if let Some(outcome) = run(&devices, wait, &shared, &stopped) {
                         shared.end(outcome);
                     }
                 })
@@ -116,8 +121,30 @@ fn failed(why: String) -> Outcome {
     }
 }
 
+/// Do `finish` once the microphone is closed: nothing more is heard than was asked for.
+fn closed_first<T>(microphone: Open, finish: impl FnOnce() -> T) -> T {
+    drop(microphone);
+    finish()
+}
+
 /// The thread: record until something ends it. `None` once nobody wants it any more.
-fn run(devices: &Devices, shared: &Arc<Shared>, stopped: &Receiver<()>) -> Option<Outcome> {
+fn run(
+    devices: &Devices,
+    wait: Duration,
+    shared: &Arc<Shared>,
+    stopped: &Receiver<()>,
+) -> Option<Outcome> {
+    match stopped.recv_timeout(wait) {
+        Ok(()) => {
+            return Some(Outcome {
+                recorded: None,
+                heard: false,
+                end: End::Stopped,
+            });
+        }
+        Err(RecvTimeoutError::Disconnected) => return None,
+        Err(RecvTimeoutError::Timeout) => {}
+    }
     let mut made = None;
     let opened = devices.open_microphone(|rate| {
         let (recorder, mut feed) = recorder(devices.preset, rate)?;
@@ -138,6 +165,7 @@ fn run(devices: &Devices, shared: &Arc<Shared>, stopped: &Receiver<()>) -> Optio
         (Err(why), _) => return Some(failed(why)),
         (Ok(_), None) => return Some(failed("nothing listens to it".into())),
     };
+    let mut last_sound = (Instant::now(), Duration::ZERO);
     let end = loop {
         let waited = stopped.recv_timeout(TICK);
         if waited == Err(RecvTimeoutError::Disconnected) {
@@ -157,10 +185,13 @@ fn run(devices: &Devices, shared: &Arc<Shared>, stopped: &Receiver<()>) -> Optio
         if microphone.is_broken() {
             break End::Failed("the microphone stopped".into());
         }
+        if recorder.length() > last_sound.1 {
+            last_sound = (Instant::now(), recorder.length());
+        } else if last_sound.0.elapsed() >= STUCK_AFTER {
+            break End::Failed("no sound came from the microphone".into());
+        }
     };
-    // Closed before the rest: nothing more is heard than was asked for.
-    drop(microphone);
-    Some(match recorder.finish() {
+    Some(match closed_first(microphone, || recorder.finish()) {
         Ok(recorded) => Outcome {
             recorded,
             heard: shared.heard.load(Ordering::Relaxed),
@@ -172,8 +203,6 @@ fn run(devices: &Devices, shared: &Arc<Shared>, stopped: &Receiver<()>) -> Optio
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use yapp_client_core::call::NoiseSuppression;
     use yapp_protocol::voice_messages::Waveform;
 
@@ -187,6 +216,10 @@ mod tests {
             preset: NoiseSuppression::Off,
             pretend: Some(pretend),
         }
+    }
+
+    fn record(devices: Devices) -> Recording {
+        Recording::start(devices, Duration::ZERO)
     }
 
     fn outcome(recording: &Recording) -> Outcome {
@@ -213,7 +246,7 @@ mod tests {
 
     #[test]
     fn it_records_until_it_is_stopped() {
-        let recording = Recording::start(pretending(Pretend::Speech));
+        let recording = record(pretending(Pretend::Speech));
         wait_for(&recording, Duration::from_millis(300));
         assert!(recording.take_level() > 0.0);
         recording.stop();
@@ -227,7 +260,7 @@ mod tests {
 
     #[test]
     fn what_was_said_before_the_microphone_went_is_kept() {
-        let recording = Recording::start(pretending(Pretend::Unplug));
+        let recording = record(pretending(Pretend::Unplug));
         let outcome = outcome(&recording);
         assert_eq!(outcome.end, End::Failed("the microphone stopped".into()));
         let recorded = outcome.recorded.expect("what was said");
@@ -240,14 +273,47 @@ mod tests {
 
     #[test]
     fn a_microphone_that_gives_nothing_is_noticed() {
-        let recording = Recording::start(pretending(Pretend::Silent));
+        let recording = record(pretending(Pretend::Silent));
         wait_for(&recording, Duration::from_millis(100));
         recording.stop();
         assert!(!outcome(&recording).heard);
 
-        let recording = Recording::start(pretending(Pretend::None));
+        let recording = record(pretending(Pretend::None));
         let outcome = outcome(&recording);
         assert_eq!(outcome.end, End::Failed("there's no microphone".into()));
+        assert!(outcome.recorded.is_none());
+    }
+
+    /// One that never says a word, not even silence, is closed rather than left open.
+    #[test]
+    fn a_microphone_that_is_stuck_is_given_up() {
+        let recording = record(pretending(Pretend::Stuck));
+        let outcome = outcome(&recording);
+        let End::Failed(why) = outcome.end else {
+            panic!("{outcome:?}");
+        };
+        assert!(why.contains("no sound came"), "{why}");
+        assert!(outcome.recorded.is_none());
+    }
+
+    #[test]
+    fn the_microphone_closes_before_the_recording_is_finished() {
+        let opened = Pretend::Speech.open_microphone(|_, _| {});
+        let running = opened.expect("a pretend microphone");
+        let is_open = running.is_open();
+        assert!(is_open());
+        assert!(!closed_first(Open::Pretend(running), is_open));
+    }
+
+    /// While a call's last sound fades, nothing is open yet.
+    #[test]
+    fn it_can_wait_before_the_microphone_opens() {
+        let recording = Recording::start(pretending(Pretend::Speech), Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(recording.length().is_zero() && !recording.heard_anything());
+        recording.stop();
+        let outcome = outcome(&recording);
+        assert_eq!(outcome.end, End::Stopped);
         assert!(outcome.recorded.is_none());
     }
 
@@ -257,7 +323,7 @@ mod tests {
             pretend: None,
             ..pretending(Pretend::Speech)
         };
-        let outcome = outcome(&Recording::start(real));
+        let outcome = outcome(&record(real));
         assert!(matches!(outcome.end, End::Failed(_)));
     }
 }

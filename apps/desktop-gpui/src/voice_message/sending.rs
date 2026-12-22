@@ -6,9 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, Task, Window, div,
-};
+use gpui::{Context, Task, Window};
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::composer::ChipMessage;
 use yapp_client_core::{ClientError, ConnectionState, SendOptions};
@@ -44,6 +42,18 @@ impl Drop for Upload {
     }
 }
 
+#[cfg(test)]
+impl Going {
+    pub(super) fn options(&self) -> SendOptions {
+        self.options
+    }
+
+    /// As if `upload` were sending it.
+    pub(super) fn pretend_uploading(&mut self, upload: tokio::task::AbortHandle) {
+        self.upload = Some(Upload(upload));
+    }
+}
+
 impl Going {
     pub(super) fn is_uploading(&self) -> bool {
         self.upload.is_some()
@@ -76,7 +86,12 @@ impl Shell {
             return self.show_problem_in(target, why);
         }
         let Some(VoiceMessage {
-            stage: Stage::Ready { recorded, .. },
+            stage:
+                Stage::Ready {
+                    recorded,
+                    silent: still_silent,
+                    ..
+                },
             ..
         }) = self.voice_messages.now.take()
         else {
@@ -114,7 +129,7 @@ impl Shell {
                     reply_to: reply.as_ref().map(|r| r.id),
                     thread_root: timeline.thread_root(),
                     also_in_channel,
-                    silent,
+                    silent: silent || still_silent,
                     // Held here instead, before anything is uploaded.
                     hold: None,
                 },
@@ -124,7 +139,7 @@ impl Shell {
             }),
         });
         // Listening ends with it.
-        self.mind_call_mic(cx);
+        self.keep_call_quiet();
     }
 
     /// Why it can't be sent as it is, if it can't: it stays in the composer.
@@ -227,6 +242,7 @@ impl Shell {
             stage: Stage::Ready {
                 recorded: going.recorded,
                 playing: None,
+                silent: going.options.silent,
             },
         });
         if !going.caption.is_empty() {
@@ -234,22 +250,11 @@ impl Shell {
         }
         let showing = self.composer_showing(timeline);
         // Unless another reply was begun meanwhile.
-        if let Some(composer) = showing.and_then(|target| self.composer_mut(target)) {
-            composer.reply_again(going.reply);
+        match showing.and_then(|target| self.composer_mut(target)) {
+            Some(composer) => composer.reply_again(going.reply),
+            None => self.parked_drafts.reply_again(timeline, going.reply),
         }
         say(self, notice_line(showing), cx);
         cx.notify();
-    }
-
-    /// Under `target`'s composer while its voice message is uploaded.
-    pub(super) fn render_voice_message_going(&self, target: ComposeTarget) -> Option<AnyElement> {
-        let stage = self.voice_messages.stage_in(self.timeline_of(target)?)?;
-        let uploading = matches!(stage, Stage::Going(going) if going.is_uploading());
-        uploading.then(|| {
-            div()
-                .text_color(self.theme.colors.muted)
-                .child("Sending your voice message…")
-                .into_any_element()
-        })
     }
 }

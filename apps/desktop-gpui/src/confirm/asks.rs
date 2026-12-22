@@ -225,6 +225,15 @@ pub fn lose_voice_message() -> Ask {
     }
 }
 
+/// Recording another voice message while one that isn't sent waits in `place`.
+pub fn delete_voice_message(place: &str) -> Ask {
+    Ask {
+        title: "Delete the voice message you didn't send?".into(),
+        detail: format!("{place}: it waits there to be sent. There's one at a time."),
+        action: "Delete",
+    }
+}
+
 /// Signing out another of your devices, called `device`.
 pub fn sign_out_device(device: &str) -> Ask {
     Ask {

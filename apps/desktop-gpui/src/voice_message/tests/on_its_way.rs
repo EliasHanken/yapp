@@ -1,0 +1,83 @@
+//! Sending it, and what comes back when that fails.
+
+use yapp_client_core::ConnectionState;
+use yapp_client_core::composer::ChipMessage;
+use yapp_domain::MessageId;
+
+use super::*;
+
+fn without_undo(o: &mut Opened<'_>) {
+    let client = o.client.clone();
+    let set = o.rt.block_on(client.set_undo_send(UndoSend::Off));
+    set.expect("kept");
+}
+
+/// The connection went during the hold: it isn't tried, and says why.
+#[gpui::test]
+fn offline_by_the_end_of_the_hold_it_comes_back(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    o.recorded();
+    o.update(|s, window, cx| s.submit(window, cx));
+    assert_eq!(o.now(), Now::Held);
+    (o.client).pretend_connection(ConnectionState::Offline { retry_in_ms: 1000 });
+    o.cx.executor().advance_clock(Duration::from_secs(60));
+    o.cx.run_until_parked();
+    assert_eq!(o.now(), Now::Ready);
+    assert!(o.problem().starts_with("You're offline"), "{}", o.problem());
+}
+
+#[gpui::test]
+fn sending_it_is_said(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    without_undo(&mut o);
+    o.recorded();
+    o.update(|s, window, cx| s.submit(window, cx));
+    assert_eq!(o.now(), Now::Uploading);
+    assert!(o.says("Sending your voice message"));
+}
+
+/// Tried again, it's as silent as it was to be, and answers what it did, also when it
+/// came back while you were elsewhere.
+#[gpui::test]
+fn what_comes_back_is_still_silent_and_still_a_reply(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    without_undo(&mut o);
+    o.recorded();
+    let answered = MessageId::new();
+    let (channel, elsewhere) = (o.channel, o.elsewhere);
+    o.update(|s, window, cx| {
+        s.composer.reply_to(ChipMessage {
+            id: answered,
+            author: "Kim".into(),
+            snippet: "when?".into(),
+        });
+        let timeline = Timeline::Channel(channel);
+        s.send_voice_message(
+            ComposeTarget::Channel,
+            timeline,
+            String::new(),
+            true,
+            window,
+            cx,
+        );
+        s.select_channel(elsewhere, cx);
+    });
+    assert_eq!(o.now(), Now::Uploading);
+    o.wait_until("the answer", |o| o.now() == Now::Ready);
+    let replying =
+        |o: &mut Opened<'_>| o.update(|s, _, _| s.composer.replying_to().map(|message| message.id));
+    assert_eq!(replying(&mut o), None, "not there");
+    o.update(|s, _, cx| s.select_channel(channel, cx));
+    assert_eq!(replying(&mut o), Some(answered));
+    let tree = a11y_tree::tree(o.cx);
+    tree.labelled("Send silently");
+    o.update(|s, window, cx| s.submit(window, cx));
+    let options = o.update(
+        |s, _, _| match s.voice_messages.now.as_ref().map(|v| &v.stage) {
+            Some(Stage::Going(going)) => going.options(),
+            _ => panic!("on its way again"),
+        },
+    );
+    assert!(options.silent);
+    assert_eq!(options.reply_to, Some(answered));
+}

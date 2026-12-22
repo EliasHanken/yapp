@@ -1,32 +1,47 @@
 //! Voice messages through the shell, over an offline client. The microphone and speakers
 //! are the pretend ones, at work in real time.
 
+mod by_itself;
+mod in_a_call;
+mod leaving;
+mod on_its_way;
+mod out_of_sight;
+
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::{ClientHandle, UndoSend};
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, Role, WorkspaceId};
 
 use super::{HELD, Stage, TICK};
 use crate::a11y_tree;
 use crate::composer::ComposeTarget;
-use crate::form::testing::offline_client;
+use crate::form::testing::offline_client_with;
 use crate::shell::Shell;
+use crate::shell_fixture::workspace;
 
 struct Opened<'a> {
     shell: Entity<Shell>,
     cx: &'a mut VisualTestContext,
     client: ClientHandle,
     rt: tokio::runtime::Runtime,
+    workspace: WorkspaceId,
     channel: ChannelId,
+    /// Another one there.
+    elsewhere: ChannelId,
     _dir: tempfile::TempDir,
 }
 
 /// A chat with a channel open, on a server with voice messages, connected or not.
 fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
-    let (rt, client, dir) = offline_client();
+    let here = workspace("Acme", Role::Member, &["general", "design"]);
+    let (workspace, channel, elsewhere) = (here.id, here.channels[0].id, here.channels[1].id);
+    let (rt, client, dir) = offline_client_with(|cache| async move {
+        let kept = cache.upsert_directory(vec![here], Vec::new()).await;
+        kept.expect("workspaces kept");
+    });
     client.pretend_server_has_voice_messages(true);
     if online {
         client.pretend_online();
@@ -41,10 +56,10 @@ fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, for_shell, false, None, Rc::default(), window, cx)
     });
-    let channel = ChannelId::new();
+    cx.run_until_parked();
     cx.update(|window, cx| {
         shell.update(cx, |s, cx| {
-            s.channel = Some(channel);
+            s.select_channel(channel, cx);
             s.focus_composer(window, cx);
             cx.notify();
         })
@@ -55,7 +70,9 @@ fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
         cx,
         client,
         rt,
+        workspace,
         channel,
+        elsewhere,
         _dir: dir,
     }
 }
@@ -97,7 +114,8 @@ impl Opened<'_> {
     fn wait_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
-            assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");
+            // Patient: on a busy machine five minutes of sound take a while to encode.
+            assert!(start.elapsed() < Duration::from_secs(120), "never: {what}");
             self.rt
                 .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
             self.cx.executor().advance_clock(TICK);
@@ -125,6 +143,40 @@ impl Opened<'_> {
         self.record();
         self.update(|s, _, cx| s.stop_voice_message(cx));
         self.wait_until("the recording", |o| o.now() == Now::Ready);
+    }
+
+    /// What was asked to end, whether or not the microphone's thread has answered yet.
+    fn is_ending(&mut self) -> bool {
+        self.update(
+            |s, _, _| match s.voice_messages.now.as_ref().map(|v| &v.stage) {
+                Some(Stage::Recording(under_way)) => under_way.ending.is_some(),
+                _ => false,
+            },
+        )
+    }
+
+    /// Delete it, if there is one, ready or still being recorded.
+    fn clear(&mut self) {
+        self.update(|s, window, cx| s.delete_voice_message(window, cx));
+        self.wait_until("it's gone", |o| o.now() == Now::Nothing);
+    }
+
+    /// What a screen reader is told as it happens.
+    fn statuses(&mut self) -> Vec<String> {
+        let tree = a11y_tree::tree(self.cx);
+        let statuses = tree.with_role("Status").into_iter();
+        statuses.filter_map(|n| n.label.clone()).collect()
+    }
+
+    fn says(&mut self, what: &str) -> bool {
+        self.statuses().iter().any(|line| line.contains(what))
+    }
+
+    fn focused(&mut self) -> Option<String> {
+        let tree = a11y_tree::tree(self.cx);
+        let focus = tree.focus.as_ref();
+        let node = tree.nodes.iter().find(|n| Some(&n.key) == focus)?;
+        node.label.clone()
     }
 
     fn typed(&mut self) -> String {
@@ -194,6 +246,27 @@ fn the_button_beside_send_starts_and_a_press_records_hands_free(cx: &mut TestApp
     let elsewhere = gpui::point(gpui::px(2.0), gpui::px(2.0));
     o.cx.simulate_mouse_up(elsewhere, gpui::MouseButton::Left, gpui::Modifiers::none());
     o.wait_until("the recording", |o| o.now() == Now::Ready);
+}
+
+/// Held down, ⌘⇧R comes again and again: it starts one recording and doesn't stop it.
+#[gpui::test]
+fn holding_the_shortcut_down_doesnt_stop_what_it_started(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    let press = |o: &mut Opened<'_>, is_held| {
+        o.cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("cmd-shift-r").expect("a key"),
+            is_held,
+            prefer_character_input: false,
+        });
+    };
+    press(&mut o, false);
+    for _ in 0..5 {
+        press(&mut o, true);
+        assert!(!o.is_ending());
+    }
+    assert_eq!(o.now(), Now::Recording);
+    press(&mut o, false);
+    assert!(o.is_ending(), "pressed again");
 }
 
 /// All of it from the keyboard. Enter stops, and only a second Enter sends.
@@ -316,46 +389,40 @@ fn offline_it_waits_for_you_and_never_sends_itself(cx: &mut TestAppContext) {
 fn going_elsewhere_stops_it_and_keeps_it_where_it_was(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     o.record();
-    let elsewhere = ChannelId::new();
-    o.update(|s, _, _| s.channel = Some(elsewhere));
+    let (begun_in, elsewhere) = (o.channel, o.elsewhere);
+    o.update(|s, _, cx| s.select_channel(elsewhere, cx));
     o.wait_until("the recording", |o| o.now() == Now::Ready);
     let ready = |o: &mut Opened<'_>, channel| {
         o.update(|s, _, _| s.voice_message_ready(Timeline::Channel(channel)))
     };
-    let begun_in = o.channel;
     assert!(ready(&mut o, begun_in) && !ready(&mut o, elsewhere));
-    // One at a time: here it says why.
-    o.update(|s, window, cx| s.toggle_voice_message(window, cx));
-    assert_eq!(o.now(), Now::Ready);
-    assert!(o.problem().contains("isn't sent"), "{}", o.problem());
+    assert!(o.problem().contains("#general"), "{}", o.problem());
 }
 
+/// There's one at a time, so recording anywhere else offers to delete it: also when it
+/// can't be reached any more, its channel being gone.
 #[gpui::test]
-fn quitting_and_signing_out_ask_first(cx: &mut TestAppContext) {
+fn one_left_elsewhere_can_be_deleted_from_wherever_you_are(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    let quit = Rc::new(std::cell::Cell::new(0));
-    let try_to = |o: &mut Opened<'_>| {
-        let quit = quit.clone();
-        o.update(|s, window, cx| {
-            s.before_quitting(window, cx, move |_, _| quit.set(quit.get() + 1))
-        });
+    o.recorded();
+    let elsewhere = o.elsewhere;
+    o.update(|s, _, cx| {
+        s.select_channel(elsewhere, cx);
+        s.workspaces[0].channels.retain(|c| c.id == elsewhere);
+        cx.notify();
+    });
+    let press = |o: &mut Opened<'_>| {
+        o.update(|s, window, cx| s.toggle_voice_message(window, cx));
+        assert_eq!(o.now(), Now::Ready, "asked first");
+        assert!(o.question());
     };
-    try_to(&mut o);
-    assert_eq!(quit.get(), 1, "nothing to lose");
-    o.record();
-    try_to(&mut o);
-    assert!(o.question());
-    assert_eq!(quit.get(), 1);
+    press(&mut o);
     o.cx.simulate_keystrokes("escape");
-    assert!(!o.question());
-    assert_eq!(o.now(), Now::Recording, "Esc answered the question alone");
-    try_to(&mut o);
+    assert_eq!((o.question(), o.now()), (false, Now::Ready));
+    press(&mut o);
     o.cx.simulate_keystrokes("enter");
-    assert_eq!(quit.get(), 2);
-
-    // Signed out, whoever ended it: the microphone closes and nothing is kept.
-    o.update(|s, _, cx| s.end_session(None, cx));
-    assert_eq!(o.now(), Now::Nothing);
+    assert_eq!((o.question(), o.now()), (false, Now::Nothing));
+    o.record();
 }
 
 #[gpui::test]
