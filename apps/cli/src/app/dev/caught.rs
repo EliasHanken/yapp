@@ -259,7 +259,7 @@ fn buttons(components: &[ComponentDto]) -> String {
                 1 => "a card: 1 node".to_owned(),
                 n => format!("a card: {n} nodes"),
             }),
-            ComponentDto::Unknown => None,
+            ComponentDto::Unknown(_) => None,
         })
         .collect();
     if shown.is_empty() {

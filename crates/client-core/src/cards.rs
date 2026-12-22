@@ -156,7 +156,9 @@ impl<'a> Reader<'a> {
                 Some(c) => format!("Channel {}", c.name),
             },
             // A button says itself; the rest says nothing.
-            WidgetNode::Button { .. } | WidgetNode::Divider | WidgetNode::Unknown => return None,
+            WidgetNode::Button { .. } | WidgetNode::Divider | WidgetNode::Unknown(_) => {
+                return None;
+            }
         })
     }
 }
@@ -430,7 +432,7 @@ mod tests {
             WidgetNode::List {
                 items: vec![text("Snacks"), text("Drinks")],
             },
-            WidgetNode::Unknown,
+            WidgetNode::Unknown(Default::default()),
         ];
         assert_eq!(
             r.spoken(&nodes),

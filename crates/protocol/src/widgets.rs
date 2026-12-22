@@ -10,7 +10,7 @@
 //! Newer servers may add node kinds and fields: a client shows what it knows and skips
 //! the rest (`Unknown`).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, UserId};
 
@@ -19,7 +19,7 @@ use crate::interactions::ButtonStyle;
 
 /// One thing a widget shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", remote = "Self")]
 pub enum WidgetNode {
     /// A short title for what follows.
     Heading { text: String },
@@ -62,9 +62,40 @@ pub enum WidgetNode {
     /// A way into a channel of the same workspace, for readers who can see it. Others
     /// learn neither its name nor whether it's still there.
     Channel { id: ChannelId },
-    /// A kind a newer server knows: not shown. A bot may never send it.
-    #[serde(other)]
-    Unknown,
+    /// A kind a newer server knows, as it came: not shown. A bot may never send it.
+    #[serde(skip)]
+    Unknown(serde_json::Value),
+}
+
+impl WidgetNode {
+    /// Every kind above, as `type` names it.
+    const KINDS: &[&str] = &[
+        "heading",
+        "text",
+        "list",
+        "key_value",
+        "progress",
+        "button",
+        "divider",
+        "time",
+        "people",
+        "channel",
+    ];
+}
+
+impl<'de> Deserialize<'de> for WidgetNode {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        crate::kinds::read(from, Self::KINDS, Self::deserialize, Self::Unknown)
+    }
+}
+
+impl Serialize for WidgetNode {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Unknown(as_it_came) => as_it_came.serialize(to),
+            known => Self::serialize(known, to),
+        }
+    }
 }
 
 fn is_secondary(style: &ButtonStyle) -> bool {

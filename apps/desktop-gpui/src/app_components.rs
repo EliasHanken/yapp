@@ -74,7 +74,7 @@ impl Shell {
                     card = Some(self.render_card(&on, &shown.content, cx));
                 }
                 // Kinds this build doesn't know: left out.
-                ComponentDto::Unknown => {}
+                ComponentDto::Unknown(_) => {}
             }
         }
         Some(

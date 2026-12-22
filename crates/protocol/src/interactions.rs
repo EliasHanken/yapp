@@ -7,7 +7,7 @@
 //! so their types are shared. Newer servers may add component kinds and fields: a
 //! client shows what it knows and skips the rest (`Unknown`).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::OffsetDateTime;
 use yapp_domain::command_option::OptionKind;
 use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
@@ -18,7 +18,7 @@ use crate::widgets::WidgetNode;
 
 /// A button, a select, a note or a card on a bot's message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", remote = "Self")]
 pub enum ComponentDto {
     Button(ButtonDto),
     Select(SelectDto),
@@ -28,9 +28,29 @@ pub enum ComponentDto {
     /// A card under the text (`message_cards.v1`). The text always shows above it, so
     /// an app that doesn't know cards still shows the message and its buttons.
     Card(CardDto),
-    /// A kind a newer server knows: not shown. A bot may never send it.
-    #[serde(other)]
-    Unknown,
+    /// A kind a newer server knows, as it came: not shown. A bot may never send it.
+    #[serde(skip)]
+    Unknown(serde_json::Value),
+}
+
+impl ComponentDto {
+    /// Every kind above, as `type` names it.
+    const KINDS: &[&str] = &["button", "select", "note", "card"];
+}
+
+impl<'de> Deserialize<'de> for ComponentDto {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        crate::kinds::read(from, Self::KINDS, Self::deserialize, Self::Unknown)
+    }
+}
+
+impl Serialize for ComponentDto {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Unknown(as_it_came) => as_it_came.serialize(to),
+            known => Self::serialize(known, to),
+        }
+    }
 }
 
 /// A note: a short muted line, at most one a message.

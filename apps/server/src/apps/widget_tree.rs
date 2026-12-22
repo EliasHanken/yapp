@@ -115,7 +115,7 @@ pub fn words(content: &[WidgetNode]) -> Vec<String> {
             WidgetNode::Time { label, .. } | WidgetNode::People { label, .. } => {
                 out.extend(label.clone());
             }
-            WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown => {}
+            WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown(_) => {}
         }
     }
     out
@@ -303,7 +303,7 @@ fn node_ok<'a>(
         }
         // Just an id: see the module's words.
         WidgetNode::Channel { .. } => Ok(()),
-        WidgetNode::Unknown => Err(format!(
+        WidgetNode::Unknown(_) => Err(format!(
             "{at}: heading, text, list, key_value, progress, button, divider, time, people \
              or channel"
         )),
@@ -442,7 +442,7 @@ mod tests {
         assert!(!ok(vec![WidgetNode::Heading { text: "  ".into() }]));
         assert!(!ok(vec![list(Vec::new())]));
         assert!(!ok(vec![WidgetNode::KeyValue { rows: Vec::new() }]));
-        assert!(!ok(vec![WidgetNode::Unknown]));
+        assert!(!ok(vec![WidgetNode::Unknown(Default::default())]));
         assert!(!ok(vec![WidgetNode::Progress {
             label: None,
             value: 3,

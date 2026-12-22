@@ -156,7 +156,7 @@ impl Shell {
                 }
                 WidgetNode::Channel { id: to } => self.render_way_in(channel, id, *to, cx),
                 // Kinds this build doesn't know: left out.
-                WidgetNode::Unknown => continue,
+                WidgetNode::Unknown(_) => continue,
             };
             out.push(element);
         }

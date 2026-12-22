@@ -67,7 +67,10 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
 }
 
 async fn fixture() -> Fx {
-    let dir = tempfile::tempdir().unwrap();
+    fixture_in(tempfile::tempdir().unwrap()).await
+}
+
+async fn fixture_in(dir: tempfile::TempDir) -> Fx {
     let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
     let ws = WorkspaceId::new();
     let (x, y) = (ChannelId::new(), ChannelId::new());
@@ -862,7 +865,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 31);
+    assert_eq!(version, 32);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1289,6 +1292,58 @@ async fn a_changed_card_stays_in_place_and_marks_nothing_unread() {
     assert_eq!(rows[0].body, "Who's in?");
     assert_eq!(rows[0].components, card(4));
     assert_eq!(rows[1].body, "me!");
+}
+
+/// An app from before v32 kept a component it didn't know as just "unknown". Once
+/// updated it fetches those channels again, and only those.
+#[tokio::test]
+async fn a_channel_whose_components_were_lost_is_fetched_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite3");
+    let f = fixture_in(dir).await;
+    let bot = user("whos-in");
+    for channel in [f.x, f.y] {
+        let batch = vec![msg(channel, 1, &bot, "one"), msg(channel, 2, &bot, "two")];
+        f.cache.apply_messages(batch).await.unwrap();
+    }
+    let body = MessageBody::parse("not sent yet").unwrap();
+    f.cache
+        .enqueue_send(f.x, ClientMessageId::new(), body, f.me.clone(), 5)
+        .await
+        .unwrap();
+    let Fx {
+        _dir, cache, x, y, ..
+    } = f;
+    drop(cache);
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute(
+            "UPDATE messages SET components = '[{\"type\":\"unknown\"}]'
+             WHERE channel_id = ?1 AND seq = 1",
+            [x.as_uuid().as_bytes().to_vec()],
+        )
+        .unwrap();
+        // Someone writing about it is not it.
+        c.execute(
+            "UPDATE messages SET components = ?2 WHERE channel_id = ?1 AND seq = 1",
+            rusqlite::params![
+                y.as_uuid().as_bytes().to_vec(),
+                r#"[{"type":"note","text":"\"type\":\"unknown\""}]"#
+            ],
+        )
+        .unwrap();
+        c.execute_batch("PRAGMA user_version = 31;").unwrap();
+    }
+    let cache = Cache::open(&path).unwrap();
+    let bodies = |channel| {
+        let view = cache.open_channel(channel).unwrap();
+        let rows = view.rows(0..view.len()).unwrap();
+        rows.into_iter().map(|r| r.body).collect::<Vec<_>>()
+    };
+    assert_eq!(bodies(x), ["not sent yet"], "what you wrote stays");
+    assert_eq!(cache.resume_map().unwrap()[&x], Seq::ZERO, "fetched anew");
+    assert_eq!(bodies(y), ["one", "two"], "the others stay as they are");
+    assert_eq!(cache.resume_map().unwrap()[&y], seq(2));
 }
 
 #[tokio::test]

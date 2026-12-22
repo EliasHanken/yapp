@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::json;
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, ClientMessageId, InstallationId, InteractionId, MessageId, UserId};
@@ -272,7 +273,7 @@ fn a_client_skips_component_kinds_and_styles_it_doesnt_know() {
     assert_eq!(
         read,
         vec![
-            ComponentDto::Unknown,
+            ComponentDto::Unknown(json!({ "type": "slider", "custom_id": "x", "min": 1 })),
             ComponentDto::Button(ButtonDto {
                 custom_id: "a".into(),
                 label: "A".into(),
@@ -348,7 +349,7 @@ fn an_app_that_doesnt_know_a_component_keeps_the_buttons_beside_it() {
     .unwrap();
     assert!(matches!(
         &read[..],
-        [ComponentDto::Unknown, ComponentDto::Button(b)] if b.custom_id == "in"
+        [ComponentDto::Unknown(_), ComponentDto::Button(b)] if b.custom_id == "in"
     ));
 }
 
@@ -365,11 +366,37 @@ fn a_card_from_a_newer_server_shows_what_this_app_knows() {
     assert_eq!(
         card.content,
         [
-            WidgetNode::Unknown,
+            WidgetNode::Unknown(json!({ "type": "chart", "points": [1] })),
             WidgetNode::Time {
                 label: None,
                 at: datetime!(2026-12-22 20:00 UTC),
             }
         ]
     );
+}
+
+/// An app keeps what it was sent in its cache: once it's updated and knows the kind, it
+/// shows it.
+#[test]
+fn a_kind_this_app_doesnt_know_is_written_back_as_it_came() {
+    let sent = json!([
+        { "type": "hologram", "size": 3, "content": [{ "type": "text" }] },
+        { "type": "card", "content": [{ "type": "chart", "points": [1, 2] }] },
+    ]);
+    let read: Vec<ComponentDto> = serde_json::from_value(sent.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), sent);
+}
+
+#[test]
+fn a_kind_this_app_knows_is_still_read_strictly() {
+    for broken in [
+        r#"{"type":"button","label":"A"}"#,
+        r#"{"type":"card","content":[{"type":"progress","value":1}]}"#,
+        r#"{"label":"A"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<ComponentDto>(broken).is_err(),
+            "{broken}"
+        );
+    }
 }

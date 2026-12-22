@@ -115,7 +115,7 @@ fn check(components: &[ComponentDto]) -> Result<(), String> {
                 widget_tree::card_ok(content, &format!("components[{i}].content"))?;
                 continue;
             }
-            ComponentDto::Unknown => {
+            ComponentDto::Unknown(_) => {
                 return Err(format!(
                     "components[{i}]: a button, a select, a note or a card"
                 ));
@@ -315,7 +315,8 @@ mod tests {
     #[test]
     fn unknown_kinds_and_styles_are_refused() {
         assert!(
-            refused(vec![ComponentDto::Unknown]).contains("a button, a select, a note or a card")
+            refused(vec![ComponentDto::Unknown(Default::default())])
+                .contains("a button, a select, a note or a card")
         );
         let glowing = ComponentDto::Button(ButtonDto {
             custom_id: "a".into(),

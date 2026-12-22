@@ -27,6 +27,7 @@ pub mod gateway;
 pub mod http;
 pub mod interactions;
 pub mod invite;
+mod kinds;
 pub mod peace;
 pub mod ping;
 pub mod polls;
