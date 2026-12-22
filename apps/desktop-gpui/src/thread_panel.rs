@@ -483,6 +483,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.begin_drawing_voice_messages(ComposeTarget::Thread);
         let panel = self.thread.as_ref()?;
         let t = self.theme;
         let c = t.colors;
@@ -680,7 +681,7 @@ impl Shell {
                 }))
         });
         let files = (!row.attachments.is_empty()).then(|| {
-            self.render_attachments(&row.attachments, cx)
+            self.render_attachments(row, ComposeTarget::Thread, cx)
                 .into_any_element()
         });
         let gif = row
