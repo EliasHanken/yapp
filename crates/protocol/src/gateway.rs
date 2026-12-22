@@ -389,6 +389,11 @@ pub struct Ready {
     /// Missing from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_version: Option<String>,
+    /// Names this run of the server (`voice.reclaim.v1`): another name than on the
+    /// connection before means the server restarted in between, and lost who sits where
+    /// in voice. It says nothing else. Missing from servers without the feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 fn is_online(p: &Presence) -> bool {

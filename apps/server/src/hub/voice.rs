@@ -148,6 +148,8 @@ pub enum JoinRefused {
     Full,
     /// The join would start a call, and its starter has started too many lately.
     Limited { retry_after_s: u64 },
+    /// No seat to take back after a restart ([`Hub::reclaim_seat`]).
+    NothingToReclaim,
 }
 
 /// Why a camera wasn't turned on ([`Hub::start_camera`]).
@@ -191,6 +193,19 @@ impl Seats {
     /// Where `user` is.
     pub(super) fn channel_of(&self, user: UserId) -> Option<ChannelId> {
         self.by_user.get(&user).map(|s| s.channel)
+    }
+
+    /// Where `user` sits, and with which device.
+    pub(super) fn holder(&self, user: UserId) -> Option<(ChannelId, SessionId)> {
+        self.by_user.get(&user).map(|s| (s.channel, s.session))
+    }
+
+    /// `user`'s seat counts as having had every right, until they're read: what they may
+    /// not do is then something taken away.
+    pub(super) fn had_all_rights(&mut self, user: UserId) {
+        if let Some(seat) = self.by_user.get_mut(&user) {
+            seat.rights.get_or_insert((0, MediaRights::ALL));
+        }
     }
 
     /// Who is in `channel`.
@@ -812,12 +827,7 @@ impl Hub {
 
     /// The channel and device of `user`'s seat.
     pub fn voice_seat_of(&self, user: UserId) -> Option<(ChannelId, SessionId)> {
-        let inner = self.read();
-        inner
-            .seats
-            .by_user
-            .get(&user)
-            .map(|s| (s.channel, s.session))
+        self.read().seats.holder(user)
     }
 
     /// After a change decided under the lock: send its frames, and report changed seats

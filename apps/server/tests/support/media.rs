@@ -59,6 +59,8 @@ impl FakeMedia {
         Config {
             media: Some(self.clone()),
             media_reconcile: reconcile,
+            // Nobody is in a call from before.
+            voice_reclaim: Duration::ZERO,
             ..Config::default()
         }
     }

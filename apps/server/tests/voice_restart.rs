@@ -1,0 +1,501 @@
+//! Calls outlive a restart of the server (`voice.reclaim.v1`, ADR-0013). The media server
+//! goes on while this one is away; back, it lets those still in a room take their seats
+//! back for a moment, checks afresh whether they may be there and what they may send, and
+//! takes out whoever hasn't. The media server is a fake that keeps its rooms through the
+//! restart (`support/media.rs`).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/media.rs"]
+mod media;
+#[path = "support/peace.rs"]
+mod peace;
+#[path = "support/mod.rs"]
+mod support;
+#[path = "support/voice.rs"]
+mod voice;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use media::{ALL, FakeMedia, eventually};
+use reqwest::{Method, Response, StatusCode};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use support::{Ctx, Ws, next_matching};
+use time::OffsetDateTime;
+use voice::state_where;
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{CallRecordDto, JoinVoiceResponse, MediaGrantDto, OpenDirectResponse};
+use yapp_protocol::share::MediaSource;
+use yapp_server::app::{AppState, Config, spawn};
+use yapp_server::voice::restart::MOMENT;
+
+/// Rooms aren't checked against the seats, but for what the restart itself does.
+const NEVER: Duration = Duration::from_secs(3600);
+/// Time enough to take a seat back on a slow machine.
+const LONG: Duration = Duration::from_secs(60);
+const APP: &[&str] = &[
+    "resume.v1",
+    "voice.v1",
+    "calls.v1",
+    "moderation.v1",
+    "voice.host.v1",
+    "voice.reclaim.v1",
+];
+
+/// Alice (the owner of workspace A) and bob, and a server that can restart under them.
+struct Night {
+    c: Ctx,
+    media: Arc<FakeMedia>,
+    alice: String,
+    bob: String,
+}
+
+impl Night {
+    async fn new(pool: PgPool) -> Night {
+        let media = FakeMedia::new();
+        let c = Ctx::with_config(pool, media.config(NEVER)).await;
+        let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+        Night {
+            c,
+            media,
+            alice,
+            bob,
+        }
+    }
+
+    async fn room(&self, kind: &str) -> ChannelId {
+        self.c
+            .room(&self.alice, self.c.s.ws_a, "lounge", kind)
+            .await
+    }
+
+    /// `token`'s app connects, and sits in `room` with its call up.
+    async fn sits(&self, token: &str, room: ChannelId) -> (Ws, MediaGrantDto) {
+        let ws = self.c.gateway_with(token, APP).await;
+        let pass = self.c.sit(token, room).await.media.expect("a pass");
+        assert!(self.media.enter(&pass));
+        (ws, pass)
+    }
+
+    /// The server stops, `meanwhile` happens to the database, and a new one starts, which
+    /// lets seats be taken back for `moment`.
+    async fn restarts(self, moment: Duration, meanwhile: &[&str]) -> Night {
+        let Ctx { srv, http, s, pool } = self.c;
+        srv.shutdown().await.unwrap();
+        for sql in meanwhile {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(
+                sql.replace(":bob", &format!("'{}'", s.bob)),
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let config = Config {
+            voice_reclaim: moment,
+            ..self.media.config(NEVER)
+        };
+        let state = AppState::with_config(pool.clone(), config);
+        let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let c = Ctx { srv, http, s, pool };
+        Night { c, ..self }
+    }
+
+    async fn reclaim(&self, token: &str, room: ChannelId, sound: Value) -> Response {
+        let path = format!("/v1/channels/{room}/voice/reclaim");
+        self.c.ask(token, Method::PUT, &path, &sound).await
+    }
+
+    /// `token`'s app comes back and asks for its seat in `room`, unmuted.
+    async fn comes_back(&self, token: &str, room: ChannelId) -> (Ws, StatusCode) {
+        let ws = self.c.gateway_with(token, APP).await;
+        let asked = self.reclaim(token, room, json!({})).await;
+        (ws, asked.status())
+    }
+
+    fn bob_may_send(&self, room: ChannelId) -> Option<Vec<MediaSource>> {
+        self.media.may_send(self.c.s.bob, room)
+    }
+
+    fn seat_of(&self, user: UserId) -> Option<ChannelId> {
+        self.c.srv.state().hub.voice_channel_of(user)
+    }
+}
+
+/// Whether `check` comes true within ten seconds: what is looked at every few seconds.
+async fn before_long(mut check: impl FnMut() -> bool) -> bool {
+    for _ in 0..5 {
+        if eventually(&mut check).await {
+            return true;
+        }
+    }
+    false
+}
+
+async fn run_of(c: &Ctx, token: &str, features: &[&str]) -> Option<String> {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::tungstenite::Message;
+    let url = format!("ws://{}/v1/gateway", c.srv.addr);
+    let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
+    let hello = json!({"t": "hello", "d": {"protocol": 1, "token": token, "features": features}});
+    ws.send(Message::text(hello.to_string())).await.unwrap();
+    while let Some(Ok(frame)) = ws.next().await {
+        if let Message::Text(t) = frame
+            && let Ok(Some(ServerFrame::Ready(ready))) = ServerFrame::decode(&t)
+        {
+            return ready.run;
+        }
+    }
+    panic!("no ready");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_still_in_the_call_takes_their_seat_back(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _in_it = (
+        night.sits(&night.alice, room).await,
+        night.sits(&night.bob, room).await,
+    );
+    let before = run_of(&night.c, &night.alice, APP).await.expect("named");
+    let night = night.restarts(LONG, &[]).await;
+
+    let after = run_of(&night.c, &night.alice, APP).await.expect("named");
+    assert_ne!(before, after, "an app sees that it restarted");
+    let old_app = run_of(&night.c, &night.alice, &["resume.v1", "voice.v1"]).await;
+    assert_eq!(old_app, None, "only those that asked are told");
+    let bob = night.c.s.bob;
+    assert_eq!(night.seat_of(bob), None, "seats aren't kept");
+    assert_eq!(
+        night.bob_may_send(room).as_deref(),
+        Some(&ALL[..]),
+        "let be"
+    );
+
+    let mut alice_ws = night.c.gateway_with(&night.alice, APP).await;
+    let _bob_ws = night.c.gateway_with(&night.bob, APP).await;
+    // As he was: muted.
+    let muted = json!({ "self_mute": true, "self_deaf": false });
+    for again in ["the first time", "again, as the answer got lost"] {
+        let back = night.reclaim(&night.bob, room, muted.clone()).await;
+        assert_eq!(back.status(), StatusCode::OK, "{again}");
+        let back: JoinVoiceResponse = back.json().await.unwrap();
+        assert_eq!(back.states.len(), 1);
+        assert!(back.states[0].self_mute && !back.states[0].self_deaf);
+        assert!(back.media.is_none(), "he's in the room already");
+    }
+    assert_eq!(night.seat_of(bob), Some(room));
+    state_where(&mut alice_ws, bob, "bob back, muted", |s| s.self_mute).await;
+    let left_alone = night.media.asked_about(bob, room);
+    assert!(left_alone.is_empty(), "no gap: {left_alone:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_hasnt_said_so_when_the_moment_is_over_is_taken_out(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _in_it = (
+        night.sits(&night.alice, room).await,
+        night.sits(&night.bob, room).await,
+    );
+    let night = night.restarts(Duration::from_secs(3), &[]).await;
+    // Bob's app is an older one: it hears it has no seat, and never asks.
+    let (_alice_ws, back) = night.comes_back(&night.alice, room).await;
+    assert_eq!(back, StatusCode::OK);
+
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+    let alice = night.media.may_send(night.c.s.alice, room);
+    assert_eq!(alice.as_deref(), Some(&ALL[..]), "she stays");
+    let (_bob_ws, late) = night.comes_back(&night.bob, room).await;
+    assert_eq!(late, StatusCode::NOT_FOUND);
+    assert_eq!(night.seat_of(night.c.s.bob), None);
+}
+
+/// Someone who may not be there any more: out at once, without waiting for the moment to
+/// end, and not let back.
+#[sqlx::test(migrations = "./migrations")]
+async fn losing_the_room_during_the_restart_ends_it(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("private").await;
+    let adds = "INSERT INTO channel_members (channel_id, user_id) SELECT id, :bob FROM channels \
+                WHERE kind = 'private'";
+    let adds = adds.replace(":bob", &format!("'{}'", night.c.s.bob));
+    sqlx::raw_sql(sqlx::AssertSqlSafe(adds))
+        .execute(&night.c.pool)
+        .await
+        .unwrap();
+    let _bob = night.sits(&night.bob, room).await;
+
+    let gone = "DELETE FROM channel_members WHERE user_id = :bob";
+    let night = night.restarts(LONG, &[gone]).await;
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::NOT_FOUND);
+    assert_eq!(night.seat_of(night.c.s.bob), None);
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_banned_in_that_moment_is_out_before_it_ends(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let night = night.restarts(LONG, &[]).await;
+    assert!(night.bob_may_send(room).is_some());
+
+    let (ws, bob) = (night.c.s.ws_a, night.c.s.bob);
+    let path = format!("/v1/workspaces/{ws}/bans/{bob}");
+    let none = json!({});
+    let banned = night.c.ask(&night.alice, Method::PUT, &path, &none).await;
+    assert!(banned.status().is_success(), "{}", banned.status());
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::NOT_FOUND);
+}
+
+const TIMED_OUT: &str = "INSERT INTO member_timeouts (workspace_id, user_id, until) \
+    SELECT id, :bob, now() + interval '1 hour' FROM workspaces";
+const MUTED: &str = "INSERT INTO voice_mutes (workspace_id, user_id, until) \
+    SELECT id, :bob, now() + interval '1 hour' FROM workspaces";
+
+/// A time-out and a mute for everyone are in the database: they hold for whoever takes
+/// their seat back, whatever their app says, and for whoever hasn't yet.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_time_out_or_a_mute_holds_through_the_restart(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let (_ws, pass) = night.sits(&night.bob, room).await;
+
+    let mut night = night.restarts(LONG, &[MUTED]).await;
+    let bob = night.c.s.bob;
+    let quiet = |may: Option<Vec<MediaSource>>| may.is_some_and(|m| !m.contains(&ALL[0]));
+    assert!(
+        before_long(|| quiet(night.bob_may_send(room))).await,
+        "before he's back"
+    );
+
+    for (meanwhile, left) in [("SELECT 1", ALL.len() - 1), (TIMED_OUT, 0)] {
+        night = night.restarts(LONG, &[meanwhile]).await;
+        let mut alice_ws = night.c.gateway_with(&night.alice, APP).await;
+        let (_ws, back) = night.comes_back(&night.bob, room).await;
+        assert_eq!(back, StatusCode::OK);
+        let seen = state_where(&mut alice_ws, bob, "bob", |_| true).await;
+        assert!(seen.self_mute, "never shown unmuted");
+        let held = eventually(|| night.bob_may_send(room).is_some_and(|m| m.len() == left)).await;
+        assert!(held, "{:?}", night.bob_may_send(room));
+        let unmute = json!({ "self_mute": false });
+        let refused = night.c.sound(&night.bob, unmute).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    }
+    // His pass from before says he may speak: coming back with it doesn't help him.
+    night.media.leave(bob, room);
+    assert!(night.media.enter(&pass));
+    assert!(before_long(|| night.bob_may_send(room) != Some(ALL.to_vec())).await);
+}
+
+/// Whoever isn't in the room has nothing to take back: they were disconnected or moved
+/// away before, or never there. Joining is for them, with a press.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_someone_in_the_room_takes_a_seat_back(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _in_it = (
+        night.sits(&night.alice, room).await,
+        night.sits(&night.bob, room).await,
+    );
+    let path = format!("/v1/channels/{room}/voice/{}", night.c.s.bob);
+    let none = json!({});
+    let out = night
+        .c
+        .ask(&night.alice, Method::DELETE, &path, &none)
+        .await;
+    assert_eq!(out.status(), StatusCode::NO_CONTENT);
+
+    let night = night.restarts(LONG, &[]).await;
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::NOT_FOUND);
+    assert_eq!(night.seat_of(night.c.s.bob), None);
+    let (_ws, elsewhere) = night.comes_back(&night.alice, night.c.s.a_general).await;
+    assert_eq!(elsewhere, StatusCode::NOT_FOUND, "a text channel");
+    // An app that didn't name the feature is answered as on an unknown route.
+    let old = night
+        .c
+        .put_json(
+            &night.alice,
+            &format!("/v1/channels/{room}/voice/reclaim"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(old.status(), StatusCode::NOT_FOUND);
+    assert_eq!(night.seat_of(night.c.s.alice), None);
+}
+
+/// A seat that ends while the server finishes its last requests still reaches the media
+/// server: the person would otherwise take it back after the restart.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_seat_ended_as_the_server_stops_is_followed(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let state = night.c.srv.state().clone();
+    state.shutdown.cancel();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(state.hub.disconnect(night.c.s.bob, room, night.c.s.alice));
+    let night = night.restarts(LONG, &[]).await;
+    assert_eq!(night.bob_may_send(room), None, "out before it stopped");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sitting_down_with_another_device_meanwhile_stands(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _phone = night.sits(&night.bob, room).await;
+    let laptop = night.c.login("bob").await;
+    let night = night.restarts(LONG, &[]).await;
+    let _laptop = night.sits(&laptop, room).await;
+
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::NOT_FOUND);
+    let hub = &night.c.srv.state().hub;
+    let (_, device) = hub.voice_seat_of(night.c.s.bob).unwrap();
+    let passed = night.c.media_pass(&laptop).await;
+    assert_eq!(
+        passed.status(),
+        StatusCode::OK,
+        "still the laptop's: {device}"
+    );
+}
+
+/// The calls in conversations, recorded so far.
+async fn records(night: &Night) -> Vec<CallRecordDto> {
+    let sql = "SELECT call FROM messages WHERE call IS NOT NULL ORDER BY seq";
+    let rows: Vec<(sqlx::types::Json<CallRecordDto>,)> =
+        sqlx::query_as(sql).fetch_all(&night.c.pool).await.unwrap();
+    rows.into_iter().map(|(r,)| r.0).collect()
+}
+
+async fn comes_to_records(night: &Night, n: usize) -> Vec<CallRecordDto> {
+    for _ in 0..500 {
+        let now = records(night).await;
+        if now.len() >= n {
+            return now;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no {n} records in time");
+}
+
+async fn conversation(night: &Night) -> ChannelId {
+    let body = json!({ "user_ids": [night.c.s.bob] });
+    let r = night.c.post_json(&night.alice, "/v1/dms", &body).await;
+    r.json::<OpenDirectResponse>().await.unwrap().direct.id
+}
+
+async fn rings(ws: &mut Ws) -> bool {
+    let ring = next_matching(ws, "a ring", |f| match f {
+        ServerFrame::CallRinging(_) => Some(true),
+        _ => None,
+    });
+    tokio::time::timeout(Duration::from_secs(1), ring)
+        .await
+        .unwrap_or(false)
+}
+
+/// One call, one record, from when it really started; and nobody is rung again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_conversations_call_goes_on_as_the_same_call(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let dm = conversation(&night).await;
+    let _in_it = (
+        night.sits(&night.alice, dm).await,
+        night.sits(&night.bob, dm).await,
+    );
+    let night = night.restarts(LONG, &[]).await;
+    let restarted = OffsetDateTime::now_utc();
+    assert!(records(&night).await.is_empty(), "it isn't over");
+
+    let mut bob_ws = night.c.gateway_with(&night.bob, APP).await;
+    let (_alice_ws, back) = night.comes_back(&night.alice, dm).await;
+    assert_eq!(back, StatusCode::OK);
+    assert!(!rings(&mut bob_ws).await);
+    let back = night.reclaim(&night.bob, dm, json!({})).await;
+    assert_eq!(back.status(), StatusCode::OK);
+
+    for token in [&night.alice, &night.bob] {
+        night
+            .c
+            .ask(token, Method::DELETE, "/v1/voice", &json!({}))
+            .await;
+    }
+    let [record] = comes_to_records(&night, 1).await[..] else {
+        panic!("one record");
+    };
+    assert!(!record.missed && record.started_at < restarted);
+    assert!(record.ended_at >= restarted, "{record:?}");
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM calls_kept")
+        .fetch_one(&night.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_call_nobody_comes_back_to_ended_when_the_server_stopped(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let dm = conversation(&night).await;
+    let _in_it = (
+        night.sits(&night.alice, dm).await,
+        night.sits(&night.bob, dm).await,
+    );
+    let night = night.restarts(Duration::from_secs(1), &[]).await;
+    let restarted = OffsetDateTime::now_utc();
+    let [record] = comes_to_records(&night, 1).await[..] else {
+        panic!("one record");
+    };
+    assert!(!record.missed && record.ended_at < restarted, "{record:?}");
+    assert!(!night.c.srv.state().hub.call_going(dm));
+}
+
+/// Nobody had picked up: the ring is gone, so the call is over, and its caller isn't left
+/// waiting in it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_call_still_ringing_ends_with_the_restart(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let dm = conversation(&night).await;
+    let _alice = night.sits(&night.alice, dm).await;
+    let night = night.restarts(LONG, &[]).await;
+    assert!(comes_to_records(&night, 1).await[0].missed);
+    let (_ws, back) = night.comes_back(&night.alice, dm).await;
+    assert_eq!(back, StatusCode::NOT_FOUND);
+}
+
+/// Both hung up while the server was away, and one calls again: that's a new call.
+#[sqlx::test(migrations = "./migrations")]
+async fn calling_again_after_the_restart_rings(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let dm = conversation(&night).await;
+    let _in_it = (
+        night.sits(&night.alice, dm).await,
+        night.sits(&night.bob, dm).await,
+    );
+    let night = night.restarts(LONG, &[]).await;
+    for user in [night.c.s.alice, night.c.s.bob] {
+        night.media.leave(user, dm);
+    }
+    let mut bob_ws = night.c.gateway_with(&night.bob, APP).await;
+    let _alice = night.sits(&night.alice, dm).await;
+    assert!(rings(&mut bob_ws).await);
+    let first = comes_to_records(&night, 1).await;
+    assert!(
+        !first[0].missed,
+        "the one from before is recorded as it was"
+    );
+}
+
+/// The app's longest wait between two tries in a call, one try that hangs, and time to
+/// ask: change one with the other (`crates/client-core/src/engine.rs`).
+#[test]
+fn the_moment_covers_an_apps_slowest_way_back() {
+    let (wait, hangs) = (Duration::from_secs(3), Duration::from_secs(10));
+    assert!(MOMENT >= wait + hangs + Duration::from_secs(5));
+}

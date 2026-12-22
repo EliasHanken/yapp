@@ -6,6 +6,7 @@
 pub mod host;
 pub mod http;
 pub mod mutes;
+pub mod restart;
 pub mod rights;
 
 use std::time::Duration;
@@ -112,6 +113,7 @@ pub(crate) fn refused(refused: JoinRefused) -> AppError {
             retry_after_s,
             limit: Some(RateLimitKind::Calls),
         },
+        JoinRefused::NothingToReclaim => AppError::NotFound,
     }
 }
 

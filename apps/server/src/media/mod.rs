@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use older_passes::OlderPasses;
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{MediaEngine, MediaGrantDto};
@@ -35,6 +36,7 @@ use yapp_protocol::share::MediaSource;
 use crate::app::AppState;
 pub use crate::authz::MediaRights;
 use crate::hub::{Hub, SeatChange, SeatRights};
+use crate::voice::restart;
 
 /// How long a pass lets you connect. The media server checks it only when connecting, so
 /// it is kept just long enough to connect; reconnecting takes a fresh one. Taking someone
@@ -132,7 +134,7 @@ impl Occupant {
     }
 
     /// The seat this occupant would need, if the names are ours.
-    fn seat(&self) -> Option<(UserId, ChannelId)> {
+    pub(crate) fn seat(&self) -> Option<(UserId, ChannelId)> {
         let user = self.identity.parse().ok().map(UserId::from_uuid)?;
         let channel = self.room.parse().ok().map(ChannelId::from_uuid)?;
         Some((user, channel))
@@ -165,6 +167,11 @@ const SOURCES: [(MediaSource, Needs); 4] = [
     (MediaSource::ScreenShareAudio, |r| r.share_screen),
     (MediaSource::Camera, |r| r.camera),
 ];
+
+/// Every source there is: what someone may publish where nobody says otherwise.
+pub(crate) fn every_source() -> Vec<MediaSource> {
+    SOURCES.map(|(source, _)| source).to_vec()
+}
 
 /// The sources someone with `rights` may publish.
 pub fn sources(rights: MediaRights) -> Vec<MediaSource> {
@@ -227,7 +234,7 @@ fn remedy(can: &[MediaSource], may: &[MediaSource], republishes: bool) -> Option
 }
 
 /// Whether all of `sources` are in `allowed`.
-fn within(sources: &[MediaSource], allowed: &[MediaSource]) -> bool {
+pub(crate) fn within(sources: &[MediaSource], allowed: &[MediaSource]) -> bool {
     sources.iter().all(|s| allowed.contains(s))
 }
 
@@ -353,7 +360,7 @@ pub async fn reconcile(
 
 /// Take `who` out in a check. One who can't be is tried again by the next check, and
 /// doesn't keep the others in.
-async fn take_out(media: &dyn MediaBackend, who: &Occupant) {
+pub(crate) async fn take_out(media: &dyn MediaBackend, who: &Occupant) {
     if let Err(e) = media.evict(who).await {
         tracing::warn!(error = %e, room = %who.room, identity = %who.identity, "taking someone out of a room failed");
     }
@@ -394,7 +401,7 @@ async fn follow_seat(
                     }
                     could
                 }
-                None => SOURCES.map(|(s, _)| s).to_vec(),
+                None => every_source(),
             };
             let held = follow_rights(media, &who, &can, seat).await?;
             if !within(&can, &may) {
@@ -409,16 +416,22 @@ async fn follow_seat(
 /// it follow what they may send, end the passes that say more ([`OlderPasses`]), and
 /// check every room against the seats now and then, which also retries what failed. All
 /// in the background: whoever made the change never waits for the media server.
-pub fn spawn_follower(state: AppState) {
-    let Some(media) = state.media.clone() else {
-        return;
-    };
+///
+/// The checks begin once people still in a call from before a restart had their moment to
+/// say so ([`restart::moment`]). Once `drained` is cancelled, what is left to follow is
+/// carried out and the task returned (`None` without a media service) finishes.
+pub fn spawn_follower(
+    state: AppState,
+    drained: CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let media = state.media.clone()?;
     let (tx, changed) = mpsc::unbounded_channel();
     state.hub.on_seat_change(tx);
     // Checking every room may take a while on a slow media server: it runs on its own,
     // so changes to seats never wait behind it.
     let (checker, check_media): (_, Arc<dyn MediaBackend>) = (state.clone(), media.clone());
     tokio::spawn(async move {
+        restart::moment(&checker, check_media.as_ref()).await;
         let mut check = tokio::time::interval(checker.config.media_reconcile);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut suspects = Suspects::default();
@@ -438,9 +451,8 @@ pub fn spawn_follower(state: AppState) {
         media,
         hub: state.hub.clone(),
         older,
-        shutdown: state.shutdown.clone(),
     };
-    tokio::spawn(follower.follow(changed));
+    Some(tokio::spawn(follower.follow(changed, drained)))
 }
 
 /// How many people's changes are carried out side by side. A lockdown may bring one for
@@ -455,43 +467,52 @@ struct Follower {
     media: Arc<dyn MediaBackend>,
     hub: Arc<Hub>,
     older: Arc<OlderPasses>,
-    shutdown: CancellationToken,
 }
 
 impl Follower {
-    /// Carry out what `changed` brings, [`SIDE_BY_SIDE`] at once, until shutdown. One
-    /// person's changes go one at a time, in order.
-    async fn follow(self, mut changed: mpsc::UnboundedReceiver<Change>) {
+    /// Carry out what `changed` brings, [`SIDE_BY_SIDE`] at once, until `drained`, and then
+    /// what came before that. One person's changes go one at a time, in order.
+    async fn follow(
+        self,
+        mut changed: mpsc::UnboundedReceiver<Change>,
+        drained: CancellationToken,
+    ) {
+        let mut at_work = JoinSet::new();
         let lanes: Vec<_> = (0..SIDE_BY_SIDE)
             .map(|_| {
                 let (tx, lane) = mpsc::unbounded_channel();
-                tokio::spawn(self.clone().one_by_one(lane));
+                at_work.spawn(self.clone().one_by_one(lane));
                 tx
             })
             .collect();
-        while let Some(change) = self.next(&mut changed).await {
-            let (user, ..) = change;
-            let lane = user.as_uuid().as_u128() % SIDE_BY_SIDE as u128;
-            // It ends only at shutdown.
+        let follow = |change: Change| {
+            let lane = change.0.as_uuid().as_u128() % SIDE_BY_SIDE as u128;
+            // It ends only once this does.
             let _ = lanes[lane as usize].send(change);
+        };
+        loop {
+            tokio::select! {
+                () = drained.cancelled() => break,
+                next = changed.recv() => match next {
+                    Some(change) => follow(change),
+                    None => break,
+                },
+            }
         }
+        while let Ok(change) = changed.try_recv() {
+            follow(change);
+        }
+        drop(lanes);
+        while at_work.join_next().await.is_some() {}
     }
 
     async fn one_by_one(self, mut lane: mpsc::UnboundedReceiver<Change>) {
-        while let Some((user, channel, change)) = self.next(&mut lane).await {
+        while let Some((user, channel, change)) = lane.recv().await {
             let media = self.media.as_ref();
             let followed = follow_seat(media, &self.hub, &self.older, user, channel, change);
             if let Err(e) = followed.await {
                 tracing::warn!(error = %e, %user, %channel, ?change, "making a media room follow a seat failed");
             }
-        }
-    }
-
-    /// The next of `changes`; `None` at shutdown.
-    async fn next(&self, changes: &mut mpsc::UnboundedReceiver<Change>) -> Option<Change> {
-        tokio::select! {
-            () = self.shutdown.cancelled() => None,
-            next = changes.recv() => next,
         }
     }
 }
@@ -651,10 +672,10 @@ mod tests {
             media: media.clone(),
             hub: Arc::new(Hub::new(1)),
             older: Arc::default(),
-            shutdown: CancellationToken::new(),
         };
         let (tx, changed) = mpsc::unbounded_channel();
-        let following = tokio::spawn(follower.clone().follow(changed));
+        let drained = CancellationToken::new();
+        let following = tokio::spawn(follower.follow(changed, drained.clone()));
         let people: Vec<_> = (0..40).map(|_| UserId::new()).collect();
         let rooms = [ChannelId::new(), ChannelId::new()];
         for room in rooms {
@@ -678,7 +699,7 @@ mod tests {
             let left: Vec<_> = left.map(|who| who.room.clone()).collect();
             assert_eq!(left, rooms.map(|room| room.to_string()));
         }
-        follower.shutdown.cancel();
+        drained.cancel();
         following.await.unwrap();
     }
 }

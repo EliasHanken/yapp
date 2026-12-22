@@ -185,6 +185,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_friends = features.iter().any(|f| f == version::FRIENDS);
     let wants_direct_calls = features.iter().any(|f| f == version::CALLS_DIRECT);
     let wants_inbox = features.iter().any(|f| f == version::INBOX);
+    let wants_reclaim = features.iter().any(|f| f == version::VOICE_RECLAIM);
     let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
@@ -254,6 +255,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 max_attachment_bytes: Some(state.config.max_attachment_bytes),
                 public_origin: state.config.public_origin.clone(),
                 server_version: Some(crate::version::text()),
+                run: wants_reclaim.then(|| state.voice_restart.run().to_owned()),
             });
             send_frame(socket, &ready, state.config.send_timeout)
                 .await
