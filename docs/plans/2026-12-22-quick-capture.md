@@ -250,7 +250,29 @@ numbered tiles, so a wrong crop is obvious.
 - **A second press** while something is open brings it to the front as it was. During the
   undo time a new capture may begin.
 - **One Enter too many:** nothing is highlighted until you type or press an arrow key, and
-  Enter does nothing for 0.4 s after picking a place, so a key held down can't send.
+  the Enter that picked a place has to be let go before Enter can send, however long it's
+  held. For 0.4 s after picking it does nothing either way, for a second press meant for
+  the list.
+- **What's highlighted is a place, not a row:** when the list changes under it, the same
+  place stays highlighted, and none if it's gone.
+- **Posted at once, not through the outbox**, as GIFs are: the outbox tries again by
+  itself, so slow mode or a lost connection would have said "Sent" and sent it later. Now
+  "Sent" means the server has it. If the answer never came, the note says it may have been
+  sent, and trying again there can't make two: the picture keeps its message key for each
+  channel. If the first had arrived, it gets the new caption.
+- **The word filter** refuses a picture whose caption has a word that would hold plain
+  text for a moderator: the server never holds files.
+- **Signing out** ends it before the server is told: windows close, the shortcut is given
+  back, and a send that's waiting or on its way stops. What had already reached the server
+  stays there. No file is kept on this device after its data was deleted, for ordinary
+  uploads and downloads too (`client-core/src/kept_files.rs`).
+- **Our own notes and cards** are left out of the next picture, by window number. YAPP's
+  main window stays in it.
+- **A display with no picture** (a mirror, or just unplugged) is left out, and the others
+  can still be chosen. Only if there is none at all does it say so.
+- **Keys macOS has everywhere** are refused, from [Apple's list][keys]: lock, log out,
+  screenshots, the emoji picker, Finder search, look up, the Dock, full screen,
+  accessibility.
 - **Letting go of a drag takes it**; the Enter in step 2 is for the keyboard's rectangle.
 - **Starting from ⌘K** waits 0.2 s, or the palette would be in the picture.
 - **The screen locking** isn't told to apps by GPUI; the computer going to sleep is, and
@@ -278,4 +300,5 @@ numbered tiles, so a wrong crop is obvious.
 [sc]: https://developer.apple.com/forums/thread/760112
 [snip]: https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-snipping-tool
 [monthly]: https://www.macrumors.com/2024/08/15/macos-sequoia-screen-recording-app-permissions/
+[keys]: https://support.apple.com/102650
 [wda]: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity
