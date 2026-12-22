@@ -2,8 +2,6 @@
 //! so nobody else can read, change or remove it, or learn it exists. A reminder is
 //! listed only while its owner can read its message and the message isn't deleted.
 
-use std::collections::HashMap;
-
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -13,7 +11,7 @@ use yapp_protocol::reminders::ReminderDto;
 use crate::authz::{self, readable_predicate};
 use crate::error::AppError;
 use crate::features::ClientFeatures;
-use crate::messaging::{MessageRow, select_messages};
+use crate::messaging;
 
 /// A time a reminder may be set for: ahead of now, within a year.
 pub fn remind_at(at: OffsetDateTime) -> Result<OffsetDateTime, AppError> {
@@ -181,20 +179,8 @@ async fn list_in(
         .bind(MAX_REMINDERS as i64)
         .fetch_all(&mut *conn)
         .await?;
-    if held.is_empty() {
-        return Ok(Vec::new());
-    }
-    const MESSAGES: &str = concat!(select_messages!(), "WHERE m.id = ANY($1)");
     let ids: Vec<Uuid> = held.iter().map(|h| h.message_id).collect();
-    let rows: Vec<MessageRow> = sqlx::query_as(MESSAGES)
-        .bind(&ids)
-        .fetch_all(&mut *conn)
-        .await?;
-    let mut messages = HashMap::with_capacity(rows.len());
-    for row in rows {
-        let dto = row.into_dto()?;
-        messages.insert(dto.id, dto);
-    }
+    let mut messages = messaging::by_ids(conn, &ids).await?;
     Ok(held
         .into_iter()
         .filter_map(|h| {

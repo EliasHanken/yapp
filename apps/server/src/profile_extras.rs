@@ -19,6 +19,7 @@ use yapp_protocol::http::{ProfileDto, UpdateProfileRequest};
 use yapp_protocol::profile::StatusTextDto;
 
 use crate::app::AppState;
+use crate::calendar;
 use crate::error::AppError;
 use crate::hub::Chosen;
 
@@ -56,8 +57,13 @@ impl Change {
     pub(crate) fn parse(req: &UpdateProfileRequest, now: OffsetDateTime) -> Result<Self, AppError> {
         let invalid = |why: &str| AppError::InvalidRequest(why.to_owned());
         let end = match req.status_clear_at {
-            Some(Some(at)) if at <= now => {
-                return Err(invalid("a status's end must be in the future"));
+            Some(Some(at)) => {
+                let at = calendar::in_utc(at)
+                    .ok_or_else(|| invalid("status_clear_at: a time that can be told in UTC"))?;
+                if at <= now {
+                    return Err(invalid("a status's end must be in the future"));
+                }
+                Some(Some(at))
             }
             end => end,
         };

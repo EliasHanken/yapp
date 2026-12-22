@@ -576,6 +576,7 @@ mod hub {
             wants_voice_pings: false,
             wants_friends: false,
             wants_direct_calls: false,
+            wants_inbox: false,
         });
         rx
     }

@@ -510,6 +510,7 @@ fn a_batch_that_went_out_lets_the_next_report_start_another() {
         wants_voice_pings: true,
         wants_friends: false,
         wants_direct_calls: false,
+        wants_inbox: false,
     });
     hub.join_voice(user, session, room, false, false).unwrap();
     let max_age = Duration::from_secs(15);

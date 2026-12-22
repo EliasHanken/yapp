@@ -109,7 +109,7 @@ enum Command {
         dev_webhooks: bool,
         /// Switch incoming webhooks off: every webhook URL answers 503 until the server
         /// starts without it. Managing them still works (the kill switch).
-        #[arg(long, env = "YAPP_NO_INCOMING_WEBHOOKS")]
+        #[arg(long, env = "YAPP_NO_INCOMING_WEBHOOKS", value_parser = clap::builder::FalseyValueParser::new())]
         no_incoming_webhooks: bool,
         /// Switch on personal AI tokens and the read-only MCP server (ADR-0020): members
         /// of workspaces whose owner or admins turn AI tools on may let their own AI
@@ -637,5 +637,33 @@ async fn main() -> anyhow::Result<()> {
             println!("created user {}{role} ({id})", username.as_str());
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{ArgAction, Command, CommandFactory};
+
+    use super::Cli;
+
+    /// Every switch that can be set in the environment takes `1`, as the documents say.
+    #[test]
+    fn a_switch_in_the_environment_takes_1() {
+        fn check(command: &Command, seen: &mut usize) {
+            for arg in command.get_arguments() {
+                if arg.get_env().is_none() || !matches!(arg.get_action(), ArgAction::SetTrue) {
+                    continue;
+                }
+                let mut values = arg.get_value_parser().possible_values().unwrap();
+                assert!(values.any(|v| v.matches("1", false)), "{}", arg.get_id());
+                *seen += 1;
+            }
+            for c in command.get_subcommands() {
+                check(c, seen);
+            }
+        }
+        let mut seen = 0;
+        check(&Cli::command(), &mut seen);
+        assert!(seen > 0);
     }
 }

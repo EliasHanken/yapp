@@ -41,6 +41,7 @@ mod gateway;
 mod gifs;
 mod gifs_klipy;
 mod http_api;
+mod inbox;
 mod interactions;
 mod invite_page;
 mod invites;

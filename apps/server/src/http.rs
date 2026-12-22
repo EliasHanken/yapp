@@ -1800,6 +1800,7 @@ pub async fn send_gif(
         also_in_channel: false,
         poll: None,
         silent: false,
+        thread_read_seq: None,
     };
     post(&state, &session, channel, message).await
 }
@@ -1883,6 +1884,10 @@ async fn post(
     .in_thread(req.thread_root)
     .also_in_channel(req.also_in_channel)
     .silently(req.silent)
+    .having_seen(
+        req.thread_read_seq
+            .map_or(messaging::Seen::All, messaging::Seen::UpTo),
+    )
     .holdable();
     send(
         state,

@@ -25,6 +25,7 @@ pub mod forward;
 pub mod friends;
 pub mod gateway;
 pub mod http;
+pub mod inbox;
 pub mod interactions;
 pub mod invite;
 pub mod peace;

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use yapp_domain::{
-    ChannelId, ClientMessageId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId,
+    ChannelId, ClientMessageId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, Seq,
 };
 use yapp_protocol::http::{
     AttachmentDto, GifChoice, GifDto, GifFileDto, GifPageDto, PostMessageRequest,
@@ -70,8 +70,13 @@ impl GifMessage {
     }
 
     /// The request, if the text and files may be sent; in the channel too only if the
-    /// server `takes_also` (it refuses the field otherwise).
-    fn request(&self, takes_also: bool) -> Result<PostMessageRequest> {
+    /// server `takes_also` (it refuses the field otherwise). `thread_read_seq` as
+    /// [`Shared::thread_read_seq`](crate::engine::Shared::thread_read_seq) says.
+    fn request(
+        &self,
+        takes_also: bool,
+        thread_read_seq: Option<Seq>,
+    ) -> Result<PostMessageRequest> {
         let invalid = |why: String| ClientError::InvalidMessage(why);
         let body = MessageBody::parse_optional(&self.text).map_err(|e| invalid(e.to_string()))?;
         if self.attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
@@ -92,6 +97,7 @@ impl GifMessage {
             also_in_channel: self.thread_root.is_some() && self.also_in_channel && takes_also,
             poll: None,
             silent: self.silent,
+            thread_read_seq,
         })
     }
 }
@@ -112,7 +118,8 @@ impl ClientHandle {
     /// Not queued: it needs a connection, as the server looks the GIF up with its
     /// provider when it's sent. Offline, this fails and nothing is left to go later.
     pub async fn send_gif(&self, channel: ChannelId, message: GifMessage) -> Result<()> {
-        let req = message.request(self.server_takes_also_in_channel())?;
+        let thread_read_seq = self.shared.thread_read_seq(message.thread_root)?;
+        let req = message.request(self.server_takes_also_in_channel(), thread_read_seq)?;
         // Text held for Undo Send goes first: a GIF isn't queued behind it.
         self.let_holds_go(channel).await?;
         let sent = self.shared.api.post_message(channel, &req).await?;

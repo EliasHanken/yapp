@@ -16,7 +16,7 @@ use yapp_domain::{ChannelId, ClientMessageId, MessageId, UserId};
 use super::store::{Row, columns};
 use crate::app::AppState;
 use crate::error::AppError;
-use crate::messaging::{self, Content, PostOutcome};
+use crate::messaging::{self, Content, PostOutcome, Seen};
 
 /// How often due messages are looked for, by default.
 pub const SEND_EVERY: Duration = Duration::from_secs(1);
@@ -133,7 +133,8 @@ async fn post(tx: &mut PgConnection, row: &Row) -> Result<Attempt, AppError> {
         Ok(content) => content
             .replying_to(row.reply_to.map(MessageId::from_uuid))
             .in_thread(row.thread_root.map(MessageId::from_uuid))
-            .silently(row.silent),
+            .silently(row.silent)
+            .having_seen(Seen::Unknown),
         Err(e) => return Ok(Attempt::Refused(refusal(&e).unwrap_or_default())),
     };
     let mut savepoint = tx.begin().await?;

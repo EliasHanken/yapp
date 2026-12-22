@@ -76,6 +76,8 @@ pub(super) async fn build(state: &AppState, id: Uuid, user: UserId) -> Result<u6
     json_file(&mut zip, made_at, "scheduled", scheduled).await?;
     let reminders = crate::reminders::list(pool, user, every_feature()).await?;
     json_file(&mut zip, made_at, "reminders", reminders).await?;
+    let inbox = crate::inbox::for_export(pool, user).await?;
+    json_file(&mut zip, made_at, "inbox", inbox).await?;
     let apps = apps(pool, user).await?;
     json_file(&mut zip, made_at, "apps", apps).await?;
     let ai_tokens = crate::ai_tokens::for_export(pool, user).await?;

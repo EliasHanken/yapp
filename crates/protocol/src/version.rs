@@ -155,6 +155,11 @@ pub const CALLS_DIRECT: &str = "calls.direct.v1";
 /// room (`cameras_full`). Older apps ignore the field. A server without it has no such
 /// routes; an app without it is answered as on an unknown route.
 pub const CAMERA: &str = "camera.v1";
+/// Activity (docs/plans/2026-12-22-activity-inbox.md, see [`crate::inbox`]): the messages
+/// that need you, kept by the server: `GET /v1/inbox`, `PUT /v1/inbox/done` and the
+/// `inbox.changed` frame. A server without it has none of these; an app without it is
+/// answered as on an unknown route, and never sent the frame.
+pub const INBOX: &str = "inbox.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -188,6 +193,7 @@ pub const FEATURES: &[&str] = &[
     FRIENDS,
     CALLS_DIRECT,
     CAMERA,
+    INBOX,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
