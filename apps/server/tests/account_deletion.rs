@@ -632,6 +632,8 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
         "INSERT INTO slow_mode_posts (channel_id, user_id, posted_at) VALUES ($2, $1, now())",
         "INSERT INTO app_developer_actions (developer_id, action) \
          SELECT $1, 'register' WHERE $2::uuid IS NOT NULL AND $3::uuid IS NOT NULL",
+        "INSERT INTO inbox_items (user_id, message_id, kind) \
+         SELECT $1, id, 'mention' FROM messages WHERE channel_id = $2 AND $3::uuid IS NOT NULL",
     ] {
         sqlx::query(seed)
             .bind(c.s.bob.as_uuid())
@@ -733,6 +735,12 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
             "{table}.{column} still holds the deleted account's rows"
         );
     }
+    // Activity names its owner without a foreign key, so it isn't among those above.
+    let items: i64 = sqlx::query_scalar("SELECT count(*) FROM inbox_items")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(items, 0, "what needed them goes with the account");
     // Recent use points at the token, not the account: it went with the token.
     let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM access_token_calls")
         .fetch_one(&c.pool)

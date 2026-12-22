@@ -125,6 +125,8 @@ struct Conn {
     friends: bool,
     /// Negotiated `calls.direct.v1`: may be offered a direct call and sent its signals.
     direct_calls: bool,
+    /// Negotiated `inbox.v1`.
+    inbox: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -150,6 +152,8 @@ pub enum Audience {
     DmRequests,
     /// Only connections that negotiated `friends.v1`: `friends.changed`.
     Friends,
+    /// Only connections that negotiated `inbox.v1`: `inbox.changed`.
+    Inbox,
 }
 
 impl Audience {
@@ -172,6 +176,7 @@ impl Audience {
             Audience::Account => conn.account,
             Audience::DmRequests => conn.dm_requests,
             Audience::Friends => conn.friends,
+            Audience::Inbox => conn.inbox,
         }
     }
 }
@@ -212,6 +217,7 @@ pub struct Registration {
     pub wants_voice_pings: bool,
     pub wants_friends: bool,
     pub wants_direct_calls: bool,
+    pub wants_inbox: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -480,6 +486,7 @@ impl Hub {
             wants_voice_pings,
             wants_friends,
             wants_direct_calls,
+            wants_inbox,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -500,6 +507,7 @@ impl Hub {
             voice_pings: wants_voice_pings,
             friends: wants_friends,
             direct_calls: wants_direct_calls,
+            inbox: wants_inbox,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();

@@ -909,6 +909,8 @@ pub fn router(state: AppState) -> Router {
                 .delete(crate::reminders::clear_reminder),
         )
         .route("/v1/reminders", get(crate::reminders::list_reminders))
+        .route("/v1/inbox", get(crate::inbox::list_inbox))
+        .route("/v1/inbox/done", put(crate::inbox::set_inbox_done))
         .route(
             "/v1/scheduled/{id}",
             axum::routing::patch(crate::scheduled::edit_scheduled)
@@ -1213,6 +1215,7 @@ async fn spawn_inner(
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
+    crate::inbox::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());

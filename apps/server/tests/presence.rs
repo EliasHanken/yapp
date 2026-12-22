@@ -224,6 +224,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_voice_pings: false,
             wants_friends: false,
             wants_direct_calls: false,
+            wants_inbox: false,
         });
         rx
     };

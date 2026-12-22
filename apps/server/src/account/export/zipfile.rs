@@ -246,6 +246,8 @@ const README: &str = "## What each file is\n\n\
      - `files/`: files you sent with your messages. `stickers/`: your own stickers.\n\
      - `files.json`: every file the export names, and where it is in this zip.\n\
      - `saved.json`, `scheduled.json`, `reminders.json`: as listed in the app.\n\
+     - `inbox.json`: the messages in your Activity, finished ones too: which message, \
+     where, by whom and since when. Not their words, which other people wrote.\n\
      - `apps.json`: apps you registered: name, description, commands, and the \
      workspaces you're in that have them.\n\
      - `ai_tokens.json`: the AI tokens you made: their names, workspaces, what they \
