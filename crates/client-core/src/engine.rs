@@ -35,6 +35,9 @@ use crate::session::SessionStorage;
 
 const RECONNECT_BASE_MS: u64 = 250;
 const RECONNECT_CAP_MS: u64 = 30_000;
+/// In a call: after a restart the server gives seats back only for a moment (its
+/// `voice::restart::MOMENT` counts on this), and until then nobody can see who's there.
+const RECONNECT_CAP_IN_CALL_MS: u64 = 3_000;
 const SEND_RETRY_BASE_MS: i64 = 500;
 const SEND_RETRY_CAP_MS: i64 = 30_000;
 const HOLE_TICK: Duration = Duration::from_secs(2);
@@ -337,9 +340,13 @@ pub(crate) async fn gateway_loop(sh: Arc<Shared>) {
             return;
         }
         // Full jitter: uniform in [0, min(cap, base * 2^attempt)].
+        let cap = match sh.voice.here() {
+            Some(_) => RECONNECT_CAP_IN_CALL_MS,
+            None => RECONNECT_CAP_MS,
+        };
         let ceiling = RECONNECT_BASE_MS
             .saturating_mul(1 << attempt.min(8))
-            .min(RECONNECT_CAP_MS);
+            .min(cap);
         let delay = fastrand::u64(0..=ceiling);
         attempt = attempt.saturating_add(1);
         sh.set_state(ConnectionState::Offline { retry_in_ms: delay });
@@ -510,6 +517,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             *attempt = 0;
             // First, so that a join begun from now on knows which seat snapshot is older.
             sh.voice.connected();
+            crate::voice::ready(sh, ready.run.as_deref());
             sh.server_threads.store(
                 ready.features.iter().any(|f| f == THREADS),
                 std::sync::atomic::Ordering::Relaxed,

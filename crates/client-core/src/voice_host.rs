@@ -226,6 +226,11 @@ impl ClientHandle {
         voice.joined(me, seat);
     }
 
+    /// The server is gone, and with it who sits where.
+    pub fn pretend_server_away(&self) {
+        self.shared.voice.forget();
+    }
+
     /// `by` moved you from one voice room to another.
     pub fn pretend_moved(&self, by: UserId, from: ChannelId, to: ChannelId) {
         self.shared.voice.moved(by, from, to);

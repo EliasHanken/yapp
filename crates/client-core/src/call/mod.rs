@@ -50,7 +50,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
-use yapp_domain::UserId;
+use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::MediaEngine;
 
 pub use backgrounds::{
@@ -504,6 +504,8 @@ pub(crate) enum CallCommand {
 #[derive(Debug, Default)]
 struct CallsInner {
     state: CallState,
+    /// The room of the call that is up.
+    up_in: Option<ChannelId>,
     speakers: Vec<Speaker>,
     /// Whether your microphone is in the call.
     microphone: MicrophoneState,
@@ -553,6 +555,16 @@ impl Calls {
     /// Returns whether it changed.
     pub(crate) fn set_state(&self, state: CallState) -> bool {
         std::mem::replace(&mut self.lock().state, state) != state
+    }
+
+    pub(crate) fn set_up_in(&self, room: Option<ChannelId>) {
+        self.lock().up_in = room;
+    }
+
+    /// The room of the call that is up: connected, or getting its connection back by
+    /// itself. A call that stopped isn't, though another may be on its way.
+    pub(crate) fn up_in(&self) -> Option<ChannelId> {
+        self.lock().up_in
     }
 
     /// Returns whether it changed.

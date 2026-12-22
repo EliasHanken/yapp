@@ -1,0 +1,185 @@
+//! A restart as the voice state sees it: whether the seat is asked back, and what the
+//! server's words mean until it answers.
+
+use yapp_domain::UserId;
+use yapp_protocol::http::VoiceStateDto;
+
+use super::*;
+use crate::voice::VoiceChoice;
+
+struct Night {
+    voices: Voices,
+    me: UserId,
+    room: ChannelId,
+}
+
+fn seat(user: UserId, channel: ChannelId) -> VoiceStateDto {
+    VoiceStateDto {
+        user_id: user,
+        channel_id: channel,
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+        muted_by_staff: false,
+    }
+}
+
+impl Night {
+    /// You, in a room on this device, with run "one" of the server.
+    fn before() -> Night {
+        let night = Night {
+            voices: Voices::default(),
+            me: UserId::new(),
+            room: ChannelId::new(),
+        };
+        night.voices.connected();
+        assert_eq!(night.named("one"), AfterReady::AsBefore);
+        night.snapshot(true, true);
+        night
+    }
+
+    /// `ready` from `run`, with the call up.
+    fn named(&self, run: &str) -> AfterReady {
+        let up = Some(self.room);
+        self.voices.server_run(Some(run), up, Instant::now())
+    }
+
+    /// The connection drops, and is back, to `run`.
+    fn back_to(&self, run: &str) -> AfterReady {
+        self.voices.forget();
+        self.voices.connected();
+        self.named(run)
+    }
+
+    /// The seats a new connection brings: whether you have one, and whether it's here.
+    fn snapshot(&self, seated: bool, here: bool) {
+        let mine = seated.then(|| seat(self.me, self.room));
+        self.voices.replace(self.me, mine.into_iter().collect());
+        self.voices.set_here(here.then_some(self.room));
+    }
+
+    fn ask(&self) -> Option<JoinTicket> {
+        match (self.voices).begin_reclaim(self.room, self.voices.connection()) {
+            Ask::Now(ticket) => Some(ticket),
+            Ask::SeatsFirst | Ask::NotNow => None,
+        }
+    }
+}
+
+#[test]
+fn only_a_restart_loses_the_seat() {
+    let night = Night::before();
+    assert_eq!(night.back_to("one"), AfterReady::AsBefore, "a blip");
+    night.snapshot(true, true);
+    assert_eq!(night.back_to("two"), AfterReady::AskBack(night.room));
+}
+
+#[test]
+fn until_the_server_answers_you_are_still_in_the_call() {
+    let night = Night::before();
+    night.back_to("two");
+    night.snapshot(false, false);
+    assert_eq!(night.voices.here(), Some(night.room));
+    assert!(!night.voices.seats_known(), "yours is missing");
+    let ticket = night.ask().expect("still wanted");
+    let seats = vec![seat(night.me, night.room)];
+    (night.voices).joined_room(night.me, night.room, seats, None, ticket);
+    assert!(night.voices.seats_known());
+    assert_eq!(
+        night.voices.choice(),
+        VoiceChoice::default(),
+        "as open as before"
+    );
+    assert!(night.ask().is_none(), "once");
+}
+
+#[test]
+fn a_connection_lost_while_asking_asks_again_on_the_next() {
+    let night = Night::before();
+    night.back_to("two");
+    let first = night.voices.connection();
+    assert_eq!(night.back_to("two"), AfterReady::AskBack(night.room));
+    night.snapshot(false, false);
+    let before = night.voices.begin_reclaim(night.room, first);
+    assert!(matches!(before, Ask::NotNow), "{before:?}");
+    assert!(night.ask().is_some());
+}
+
+#[test]
+fn a_call_that_stopped_isnt_asked_back() {
+    let night = Night::before();
+    night.voices.forget();
+    night.voices.connected();
+    let after = (night.voices).server_run(Some("two"), None, Instant::now());
+    assert_eq!(after, AfterReady::Over(night.room));
+    assert_eq!(night.voices.here(), None);
+}
+
+/// The call stops while the server is asked, and the seat comes after: it opens nothing.
+#[test]
+fn a_seat_given_back_too_late_opens_nothing() {
+    let night = Night::before();
+    night.back_to("two");
+    night.snapshot(false, false);
+    let ticket = night.ask().unwrap();
+    assert_eq!(night.voices.not_reclaimed(), Some(night.room));
+    night.voices.set_here(Some(night.room));
+    assert_eq!(night.voices.here(), None);
+    let seats = vec![seat(night.me, night.room)];
+    (night.voices).joined_room(night.me, night.room, seats, None, ticket);
+    assert_eq!(night.voices.here(), None);
+    assert!(night.voices.left_meanwhile(night.room), "so it's given up");
+}
+
+/// The call stopped before the seats came: there's nothing to ask for any more, and they
+/// tell whether you went on with another device.
+#[test]
+fn the_seats_tell_where_a_stopped_call_went() {
+    for elsewhere in [true, false] {
+        let night = Night::before();
+        night.voices.forget();
+        night.voices.connected();
+        (night.voices).server_run(Some("two"), None, Instant::now());
+        let connection = night.voices.connection();
+        assert_eq!(night.voices.seat_on(connection), None, "not known yet");
+        night.snapshot(elsewhere, false);
+        let there = elsewhere.then_some(night.room);
+        assert_eq!(night.voices.seat_on(connection), Some(there));
+        assert_eq!(night.voices.here(), None);
+    }
+}
+
+#[test]
+fn a_seat_on_another_device_is_where_you_are() {
+    let night = Night::before();
+    night.back_to("two");
+    let early = (night.voices).begin_reclaim(night.room, night.voices.connection());
+    assert!(matches!(early, Ask::SeatsFirst), "{early:?}");
+    night.snapshot(true, false);
+    assert_eq!(night.voices.here(), None);
+    assert!(night.ask().is_none());
+    assert_eq!(night.voices.not_reclaimed(), None, "nothing was lost");
+    // And after the snapshot: he joins with the other one while this one asks.
+    let night = Night::before();
+    night.back_to("two");
+    night.snapshot(false, false);
+    night.voices.set_here(None);
+    assert_eq!(night.voices.here(), None);
+    assert!(night.ask().is_none());
+}
+
+#[test]
+fn going_quieter_while_asking_counts_and_louder_waits() {
+    let night = Night::before();
+    night.back_to("two");
+    night.snapshot(false, false);
+    let mute = |self_mute| move |c| VoiceChoice { self_mute, ..c };
+    assert!(
+        !night.voices.choose(night.me, mute(true)),
+        "nobody to tell yet"
+    );
+    assert!(night.voices.choice().self_mute && !night.voices.to_tell());
+    let ticket = night.ask().unwrap();
+    assert!(ticket.telling.sent.self_mute, "asked back muted");
+}

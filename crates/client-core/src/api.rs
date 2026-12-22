@@ -751,6 +751,17 @@ impl Api {
         resp.json().await.map_err(transport)
     }
 
+    /// Take back the seat in `channel`'s room that the server forgot as it restarted.
+    pub(crate) async fn reclaim_voice(
+        &self,
+        channel: ChannelId,
+        req: &JoinVoiceRequest,
+    ) -> Result<JoinVoiceResponse, ApiError> {
+        let path = format!("/v1/channels/{channel}/voice/reclaim");
+        let resp = self.send_json(reqwest::Method::PUT, &path, req).await?;
+        resp.json().await.map_err(transport)
+    }
+
     /// A fresh pass into the media room of this device's voice seat.
     /// A page from `GET /v1/gifs/{what}`; `None` if the server has no GIF search.
     pub(crate) async fn gifs(

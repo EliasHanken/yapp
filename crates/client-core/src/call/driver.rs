@@ -278,6 +278,7 @@ impl Driver {
                     };
                     match attempt {
                         Ok(live) => {
+                            sh.calls.set_up_in(Some(live.room));
                             self.live = Some(live);
                             self.retry.reset();
                             set_state(sh, CallState::Connected);
@@ -497,9 +498,13 @@ impl Driver {
         }
     }
 
-    /// The engine ended the call: forget it, and come back soon if still seated here.
-    /// A share in it is over: it isn't started again by itself.
+    /// The engine ended the call: forget it, and come back soon if still seated here (not
+    /// if the restarted server hasn't given the seat back yet: that call is over). A share
+    /// in it is over: it isn't started again by itself.
     async fn call_ended(&mut self) {
+        // First, so that it isn't taken for a call that goes on.
+        self.sh.calls.set_up_in(None);
+        voice::call_stopped(&self.sh);
         camera::end(&self.sh, self.live.as_mut(), CameraStop::CallLost);
         hang_up(&self.sh, self.live.take(), ShareStop::CallLost).await;
         set_state(&self.sh, CallState::Reconnecting);
@@ -616,8 +621,12 @@ impl Driver {
         }
         let room = sh.voice.here().map(|room| sh.voice.in_channel(room));
         let room = room.as_deref().unwrap_or(&[]);
+        // Whoever shares says so again once they're back in their seat.
+        let coming_back = sh.voice.others_coming_back(std::time::Instant::now());
         let watchable = sh.calls.update_watching(|watching| {
-            *watching = share::still_watchable(watching, room, sh.user.id);
+            if !coming_back {
+                *watching = share::still_watchable(watching, room, sh.user.id);
+            }
             watching.clone()
         });
         let Some(live) = self.live.as_mut() else {
@@ -882,6 +891,7 @@ fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
 
 /// Hang `live` up; a share in it stops for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
+    sh.calls.set_up_in(None);
     if let Some(mut live) = live {
         camera::leave(sh, &mut live, &why);
         let shared = match live.share {

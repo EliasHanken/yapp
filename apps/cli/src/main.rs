@@ -384,6 +384,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::ReportsChanged { .. }
                         | ClientEvent::VoiceChanged
                         | ClientEvent::VoiceDisconnected { .. }
+                        | ClientEvent::CallLostToRestart { .. }
                         | ClientEvent::CallChanged
                         | ClientEvent::SpeakingChanged
                         | ClientEvent::CallStatsChanged
