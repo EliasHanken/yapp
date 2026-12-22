@@ -4,18 +4,20 @@
 //!
 //! One task looks at the open rooms now and then and asks the hub which have been empty
 //! that long ([`crate::hub::Hub::empty_rooms`]). Seats live in the hub, in memory, so a
-//! server that starts again finds every room empty and gives each the whole wait.
+//! server that starts again finds every room empty and gives each the whole wait. The same
+//! task deletes the files of rooms that ended when that couldn't be done at once.
 
 use std::time::{Duration, Instant};
 
 use sqlx::PgConnection;
 use uuid::Uuid;
-use yapp_domain::{AttachmentId, ChannelId, Power, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
-use yapp_protocol::rooms::EMPTY_FOR_MINUTES;
+use yapp_protocol::rooms::{A_PRIVATE_ROOM, EMPTY_FOR_MINUTES};
 
 use super::{Room, ensure_runs, find};
 use crate::app::AppState;
+use crate::apps::outbox;
 use crate::attachments;
 use crate::channel_settings;
 use crate::db;
@@ -33,7 +35,6 @@ struct Ended {
     workspace: WorkspaceId,
     /// Who could see it.
     readers: Vec<UserId>,
-    files: Vec<AttachmentId>,
     /// Messages in it waited for a moderator.
     held: bool,
 }
@@ -48,48 +49,36 @@ pub(crate) async fn end(
     let mut tx = state.pool.begin().await?;
     let room = find(&mut tx, actor, channel).await?;
     ensure_runs(&mut tx, actor, &room, Power::EndRooms).await?;
-    // Before the audit entry, which names the channel: two endings at once take turns.
-    if !db::lock_channel(&mut tx, channel).await? {
-        return Err(AppError::NotFound);
-    }
-    if room.made_by != Some(actor) {
-        record(&mut tx, actor, channel, &room).await?;
-    }
     let Some(ended) = delete(&mut tx, channel).await? else {
         return Err(AppError::NotFound);
     };
-    tx.commit().await?;
-    after(state, ended).await;
-    Ok(())
+    if room.made_by != Some(actor) {
+        record(&mut tx, actor, &room).await?;
+    }
+    db::commit_then(tx, after(state.clone(), ended)).await
 }
 
-/// Audit that `actor` ended someone else's room. A private one's name is only for those
-/// who manage channels, as any entry from a channel the reader can't see.
-async fn record(
-    tx: &mut PgConnection,
-    actor: UserId,
-    channel: ChannelId,
-    room: &Room,
-) -> Result<(), AppError> {
-    let (ws, action, maker, name) = (
-        room.workspace,
-        AuditAction::RoomEnded,
-        room.made_by,
-        &room.name,
-    );
-    if room.public {
-        return moderation::record(tx, ws, actor, action, maker, name).await;
-    }
-    moderation::record_in_channel(tx, ws, actor, action, maker, name, channel).await
+/// Audit that `actor` ended someone else's room. A private one isn't named: admins who
+/// weren't in it read the log too.
+async fn record(tx: &mut PgConnection, actor: UserId, room: &Room) -> Result<(), AppError> {
+    let name = match room.public {
+        true => &room.name,
+        false => A_PRIVATE_ROOM,
+    };
+    let (action, maker) = (AuditAction::RoomEnded, room.made_by);
+    moderation::record(tx, room.workspace, actor, action, maker, name).await
 }
 
 /// Delete the room `channel` with everything in it, in the caller's transaction; `None`
 /// if it's gone already.
 async fn delete(tx: &mut PgConnection, channel: ChannelId) -> Result<Option<Ended>, AppError> {
     // Locked first: a post or an upload going on is finished, and deleted with the rest.
+    if !db::lock_channel(&mut *tx, channel).await? {
+        return Ok(None);
+    }
     let found: Option<(Uuid, bool)> = sqlx::query_as(
         "SELECT c.workspace_id, c.kind = 'public' FROM channels c \
-         JOIN temporary_rooms r ON r.channel_id = c.id WHERE c.id = $1 FOR UPDATE OF c",
+         JOIN temporary_rooms r ON r.channel_id = c.id WHERE c.id = $1",
     )
     .bind(channel.as_uuid())
     .fetch_optional(&mut *tx)
@@ -103,6 +92,9 @@ async fn delete(tx: &mut PgConnection, channel: ChannelId) -> Result<Option<Ende
         .bind(channel.as_uuid())
         .fetch_all(&mut *tx)
         .await?;
+    attachments::unlist(tx, &files).await?;
+    // They carry its messages' text.
+    outbox::forget_channel(tx, channel).await?;
     let held =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM held_messages WHERE channel_id = $1)")
             .bind(channel.as_uuid())
@@ -116,20 +108,22 @@ async fn delete(tx: &mut PgConnection, channel: ChannelId) -> Result<Option<Ende
         channel,
         workspace,
         readers,
-        files: files.into_iter().map(AttachmentId::from_uuid).collect(),
         held,
     }))
 }
 
 /// Take whoever is still in the room out of it, tell everyone who saw it, and delete its
 /// files.
-async fn after(state: &AppState, ended: Ended) {
+async fn after(state: AppState, ended: Ended) {
     state.hub.channel_gone(ended.channel, &ended.readers);
-    attachments::delete_objects(state, &ended.files).await;
     if ended.held
-        && let Err(e) = crate::word_filter::http::held_changed(state, ended.workspace).await
+        && let Err(e) = crate::word_filter::http::held_changed(&state, ended.workspace).await
     {
         tracing::warn!(error = %e, "telling moderators that held messages went failed");
+    }
+    // What fails here is tried again by the keeper.
+    if let Err(e) = attachments::delete_unlisted(&state).await {
+        tracing::warn!(error = %e, "deleting a room's files failed");
     }
 }
 
@@ -144,10 +138,8 @@ async fn end_empty(state: &AppState, channel: ChannelId) -> Result<(), AppError>
     if state.hub.anyone_in_voice(channel) {
         return Ok(());
     }
-    tx.commit().await?;
-    tracing::info!(%channel, "an empty room ended");
-    after(state, ended).await;
-    Ok(())
+    tracing::info!(%channel, "an empty room ends");
+    db::commit_then(tx, after(state.clone(), ended)).await
 }
 
 /// End every room that has been empty long enough.
@@ -166,7 +158,8 @@ async fn look(state: &AppState) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Look at the open rooms now and then, until shutdown.
+/// Look at the open rooms now and then, and at the files left from those that ended, until
+/// shutdown.
 pub fn spawn_keeper(state: AppState) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(state.config.rooms_every);
@@ -178,6 +171,9 @@ pub fn spawn_keeper(state: AppState) {
             }
             if let Err(e) = look(&state).await {
                 tracing::warn!(error = %e, "looking for empty rooms failed");
+            }
+            if let Err(e) = attachments::delete_unlisted(&state).await {
+                tracing::warn!(error = %e, "deleting files left from rooms failed");
             }
         }
     });

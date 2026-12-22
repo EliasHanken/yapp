@@ -16,7 +16,7 @@ use yapp_protocol::reports::{
 use crate::authz;
 use crate::db;
 use crate::error::AppError;
-use crate::moderation::{self, maybe_user};
+use crate::moderation::{self, BanLock, maybe_user};
 use crate::standing::{self, Standing};
 use crate::workspaces::role_of;
 
@@ -591,7 +591,12 @@ pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, 
     if !shown(&mut tx, worker, id).await? {
         return Err(AppError::NotFound);
     }
-    // Its channel first: resolving may delete the message, and an ending room deletes both
+    // Its workspace first, all of it: it may end in a ban, which needs that, and two claims
+    // that each held part of it would wait for each other.
+    if let Queue::Workspace(ws) = queue {
+        moderation::lock_bans(&mut tx, ws, BanLock::Change).await?;
+    }
+    // Then its channel: resolving may delete the message, and an ending room deletes both
     // and lets the reports go on without them, so what they're about is read again below.
     if let Some(channel) = row.channel_id {
         db::lock_channel(&mut tx, ChannelId::from_uuid(channel)).await?;

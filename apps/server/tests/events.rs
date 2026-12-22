@@ -1018,3 +1018,44 @@ async fn an_installation_shows_its_admins_how_its_last_delivery_went(pool: PgPoo
     assert_eq!(delivered.error, None);
     assert!(delivered.at <= time::OffsetDateTime::now_utc());
 }
+
+/// A temporary room's messages are deleted when it ends: not kept for an app that isn't
+/// connected.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_room_that_ends_takes_its_events_with_it(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    c.hooked_app(
+        &alice,
+        "com.example.away",
+        &["messages:read"],
+        MESSAGE_EVENTS,
+        None,
+    )
+    .await;
+    let rooms = async |method: reqwest::Method, path: String| {
+        let r = (c.http.request(method, c.url(&path)))
+            .header("yapp-features", "rooms.v1")
+            .bearer_auth(&alice)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{}", r.status());
+        r
+    };
+    let start = format!("/v1/workspaces/{}/rooms", c.s.ws_a);
+    let made = rooms(reqwest::Method::POST, start).await;
+    let made: yapp_protocol::rooms::StartRoomResponse = made.json().await.unwrap();
+    let room = made.channel.id;
+    c.says(&alice, room, "only in the room").await;
+    c.says(&alice, c.s.a_general, "stays").await;
+    assert_eq!(c.queued().await, 2);
+    rooms(reqwest::Method::DELETE, format!("/v1/rooms/{room}")).await;
+    let left: Vec<String> = sqlx::query_scalar("SELECT data::text FROM app_events")
+        .fetch_all(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].contains("stays"));
+}

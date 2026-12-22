@@ -8,7 +8,8 @@
 //!   one; `rate_limited` with the limit `rooms`.
 //! - `PUT /v1/rooms/{channel}/name` ([`crate::http::RenameChannelRequest`]) and
 //!   `DELETE /v1/rooms/{channel}`: `204`; its maker, and moderators and up (renaming:
-//!   those who manage channels).
+//!   those who manage channels). Any name will do, one that a channel or another room has
+//!   too: refusing it would tell of private ones.
 //! - `GET`/`PUT /v1/workspaces/{id}/room-settings` ([`RoomSettingsDto`]): those who manage
 //!   the workspace's settings.
 //!
@@ -31,6 +32,10 @@ pub const EMPTY_FOR_MINUTES: u32 = 3;
 pub const DEFAULT_MAX_OPEN: u32 = 10;
 /// The most rooms a workspace may allow at once.
 pub const MAX_MAX_OPEN: u32 = 50;
+
+/// What the audit log says instead of a private room's name, which is only for those in it
+/// ([`crate::http::AuditAction::RoomEnded`]). No room is called this: names have no spaces.
+pub const A_PRIVATE_ROOM: &str = "a private room";
 
 /// What makes a channel a temporary room ([`ChannelDto::room`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

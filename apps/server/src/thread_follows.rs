@@ -12,6 +12,7 @@ use yapp_domain::{ChannelId, MessageId, Seq, UserId, mentioned_names};
 use yapp_protocol::http::{FollowedThreadDto, MAX_FOLLOWED_LISTED, ThreadStateDto};
 
 use crate::authz::{self, readable_predicate};
+use crate::db;
 use crate::error::AppError;
 use crate::messaging::{MessageRow, select_messages};
 
@@ -167,7 +168,8 @@ pub async fn set_following(
     .bind(channel.as_uuid())
     .bind(on)
     .fetch_optional(&mut *conn)
-    .await?;
+    .await
+    .map_err(db::not_found_if_gone)?;
     row.map(|row| changed(channel, root, in_forum, row))
         .transpose()
 }
@@ -196,7 +198,8 @@ pub async fn mark_read(
     .bind(root.as_uuid())
     .bind(seq.get())
     .fetch_optional(&mut *conn)
-    .await?;
+    .await
+    .map_err(db::not_found_if_gone)?;
     row.map(|row| changed(channel, root, in_forum, row))
         .transpose()
 }

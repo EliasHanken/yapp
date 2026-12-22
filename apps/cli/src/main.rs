@@ -189,6 +189,7 @@ fn resolve(c: &ClientHandle, path: &str) -> Result<ChannelId> {
     ws.iter()
         .filter(|w| w.name.eq_ignore_ascii_case(ws_name))
         .flat_map(|w| &w.channels)
+        // Rooms come last in the list, so a channel wins over a room of the same name.
         .find(|ch| ch.name.eq_ignore_ascii_case(ch_name))
         .map(|ch| ch.id)
         .ok_or_else(|| {

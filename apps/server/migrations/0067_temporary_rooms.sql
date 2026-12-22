@@ -10,6 +10,16 @@ CREATE TABLE temporary_rooms (
 -- One at a time each, in a workspace.
 CREATE UNIQUE INDEX temporary_rooms_one_each ON temporary_rooms (workspace_id, made_by);
 
+-- Any member names a room, so a name that's refused would tell them what private channels
+-- and rooms there are: rooms may be called anything, and only channels that stay have
+-- their name to themselves.
+ALTER TABLE channels
+    ADD COLUMN is_room boolean NOT NULL DEFAULT false,
+    DROP CONSTRAINT channels_workspace_id_name_key;
+CREATE UNIQUE INDEX channels_name ON channels (workspace_id, name) WHERE NOT is_room;
+-- What the constraint's index did besides: finding a workspace's channels, rooms too.
+CREATE INDEX channels_workspace ON channels (workspace_id, name);
+
 -- Who may make one, and how many may be open at once.
 ALTER TABLE workspaces
     ADD COLUMN room_makers text NOT NULL DEFAULT 'everyone'
@@ -33,7 +43,14 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'ai_tools_enabled', 'ai_tools_disabled', 'ai_token_created', 'ai_token_revoked',
     'room_settings_changed', 'room_ended'));
 
--- Ending a room deletes its messages and files. Without these, each message would read
--- every reminder there is, and the room every file.
+-- Ending a room deletes its messages, files and events for apps. Without these, each
+-- message would read every reminder there is, and the room every file and event.
 CREATE INDEX message_reminders_message ON message_reminders (message_id);
 CREATE INDEX attachments_channel ON attachments (channel_id);
+CREATE INDEX app_events_channel ON app_events (channel_id) WHERE channel_id IS NOT NULL;
+
+-- Stored files whose rows are deleted, until they are too (`attachments::delete_unlisted`):
+-- written with the rows' end, so a restart in between leaves none behind.
+CREATE TABLE unlisted_files (
+    id uuid PRIMARY KEY
+);

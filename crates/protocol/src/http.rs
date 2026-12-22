@@ -1319,7 +1319,8 @@ pub enum AuditAction {
     /// Who may make temporary rooms, or how many may be open, changed; the detail says
     /// to what (`rooms.v1`).
     RoomSettingsChanged,
-    /// Someone else's temporary room was ended; `target` made it, `detail` is its name.
+    /// Someone else's temporary room was ended; `target` made it, `detail` is its name, or
+    /// [`crate::rooms::A_PRIVATE_ROOM`].
     RoomEnded,
     /// Recorded by a newer server.
     #[serde(other)]

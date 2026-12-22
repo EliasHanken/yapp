@@ -747,11 +747,7 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
         .fetch_one(&c.pool)
         .await
         .unwrap();
-    assert_eq!(
-        room,
-        format!("room-{}", c.s.a_general),
-        "a room isn't named after them any more"
-    );
+    assert_eq!(room, "room", "a room isn't named after them any more");
 
     let pointing: Vec<(String, String)> = sqlx::query_as(
         "SELECT cl.relname::text, a.attname::text FROM pg_constraint k \

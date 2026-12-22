@@ -27,12 +27,9 @@ use crate::moderation;
 use crate::peace;
 use crate::standing::{self, Standing};
 use crate::word_filter;
-use crate::workspaces;
+use crate::workspaces::{self, NewChannel};
 
 pub use ending::{DEFAULT_EMPTY_FOR, LOOK_EVERY, spawn_keeper};
-
-/// Names tried for a new room before giving up: more than a workspace may have open.
-const NAMES_TRIED: u32 = MAX_MAX_OPEN + 1;
 
 /// What a new room's topic says: every app shows a channel's topic, older ones too, so
 /// nobody writes there without having been told.
@@ -213,23 +210,20 @@ async fn open_room(
         .fetch_one(&mut *tx)
         .await?;
     // A name the word filter blocks isn't a reason to refuse: the room goes without it.
-    let first = room_name(&display_name, 1).ok_or(AppError::NameTaken)?;
-    let texts = [display_name.as_str(), &words(&first)];
-    let owner = match word_filter::screen_name(tx, maker, workspace, &texts).await {
-        Ok(()) => display_name.as_str(),
-        Err(AppError::Filtered(_)) => "",
+    let theirs = named_after(&display_name)?;
+    let texts = [display_name.as_str(), &words(&theirs)];
+    let name = match word_filter::screen_name(tx, maker, workspace, &texts).await {
+        Ok(()) => theirs,
+        Err(AppError::Filtered(_)) => named_after("")?,
         Err(e) => return Err(e),
     };
-    let mut attempt = 1;
-    let (mut channel, told) = loop {
-        let name = room_name(owner, attempt).ok_or(AppError::NameTaken)?;
-        match workspaces::insert_channel(tx, maker, workspace, &name, kind, ChannelMedium::Voice)
-            .await
-        {
-            Err(AppError::NameTaken) if attempt < NAMES_TRIED => attempt += 1,
-            made => break made?,
-        }
+    let new = NewChannel {
+        name: &name,
+        kind,
+        medium: ChannelMedium::Voice,
+        is_room: true,
     };
+    let (mut channel, told) = workspaces::insert_channel(tx, maker, workspace, new).await?;
     sqlx::query(
         "INSERT INTO temporary_rooms (channel_id, workspace_id, made_by) VALUES ($1, $2, $3)",
     )
@@ -248,6 +242,11 @@ async fn open_room(
         made_by: Some(maker),
     });
     Ok(Started { channel, told })
+}
+
+/// What `owner`'s room is called; '' for nobody's.
+fn named_after(owner: &str) -> Result<ChannelName, AppError> {
+    room_name(owner).ok_or_else(|| AppError::Internal(anyhow::anyhow!("no name for a room")))
 }
 
 /// The words of `name`, as the word filter reads them.
@@ -327,7 +326,8 @@ pub(crate) async fn ensure_may_add(
 
 /// Count `actor` moving `target` in or out of the private `channel` against the limits.
 /// Leaving a channel makes a person's apps connect again, and anyone may make a room, so
-/// there one may do it to the same person only a few times.
+/// there one may do it to the same person only a few times. `NotFound` before anything
+/// that depends on the channel: someone taken out isn't told that it's still open.
 pub(crate) async fn limit_moving(
     state: &AppState,
     actor: UserId,
@@ -336,6 +336,9 @@ pub(crate) async fn limit_moving(
 ) -> Result<(), AppError> {
     state.limit_change(actor)?;
     let mut conn = state.pool.acquire().await?;
+    if !authz::can_read(&mut conn, actor, channel).await? {
+        return Err(AppError::NotFound);
+    }
     if target == actor || !is_room(&mut conn, channel).await? {
         return Ok(());
     }
@@ -347,16 +350,21 @@ pub(crate) async fn limit_moving(
 }
 
 /// Hold every room open in `user`'s workspaces until the transaction ends, for a change
-/// that takes them out of all of them: before anything in one ([`crate::db::lock_channel`]).
+/// that takes them out of all of them: after those workspaces and before anything in a
+/// room, as [`crate::db::lock_channel`] does for one.
 pub(crate) async fn lock_around(conn: &mut PgConnection, user: UserId) -> Result<(), AppError> {
-    sqlx::query(
+    for sql in [
+        "SELECT 1 FROM workspaces w JOIN memberships m ON m.workspace_id = w.id \
+         WHERE m.user_id = $1 ORDER BY w.id FOR KEY SHARE OF w",
         "SELECT 1 FROM channels c JOIN temporary_rooms r ON r.channel_id = c.id \
          JOIN memberships m ON m.workspace_id = r.workspace_id \
          WHERE m.user_id = $1 ORDER BY c.id FOR UPDATE OF c",
-    )
-    .bind(user.as_uuid())
-    .execute(conn)
-    .await?;
+    ] {
+        sqlx::query(sql)
+            .bind(user.as_uuid())
+            .execute(&mut *conn)
+            .await?;
+    }
     Ok(())
 }
 

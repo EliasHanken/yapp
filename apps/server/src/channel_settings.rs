@@ -173,8 +173,8 @@ pub async fn rename(
     Ok(can_see)
 }
 
-/// Store `channel`'s new name; it must be free in its workspace. The caller has checked
-/// that it may change.
+/// Store `channel`'s new name; it must be free in its workspace, unless it's a temporary
+/// room. The caller has checked that it may change.
 pub(crate) async fn set_name(
     conn: &mut PgConnection,
     channel: ChannelId,

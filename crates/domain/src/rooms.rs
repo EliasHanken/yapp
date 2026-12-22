@@ -54,13 +54,12 @@ impl RoomMakers {
 
 crate::known::known_unless_unknown!(RoomMakers);
 
-/// Leaves space for `s-room-9999` after someone's name.
-const MAX_OWNER_CHARS: usize = MAX_CHANNEL_NAME_CHARS - 11;
+/// Leaves space for `s-room` after someone's name.
+const MAX_OWNER_CHARS: usize = MAX_CHANNEL_NAME_CHARS - 6;
 
-/// What `display_name`'s room is called, trying again (`attempt` 2, 3, …) when that's
-/// taken: "Ada Lovelace" makes `ada-lovelaces-room`, then `ada-lovelaces-room-2`. What a
+/// What `display_name`'s room is called: "Ada Lovelace" makes `ada-lovelaces-room`. What a
 /// channel's name can't hold is left out; a name of nothing else makes `room`.
-pub fn room_name(display_name: &str, attempt: u32) -> Option<ChannelName> {
+pub fn room_name(display_name: &str) -> Option<ChannelName> {
     let kept: String = display_name
         .to_lowercase()
         .chars()
@@ -71,13 +70,10 @@ pub fn room_name(display_name: &str, attempt: u32) -> Option<ChannelName> {
         .filter(|c| c.is_alphanumeric() || *c == ' ')
         .take(MAX_OWNER_CHARS)
         .collect();
-    let mut name = match kept.split_whitespace().collect::<Vec<_>>().join("-") {
+    let name = match kept.split_whitespace().collect::<Vec<_>>().join("-") {
         none if none.is_empty() => "room".to_owned(),
         owner => format!("{owner}s-room"),
     };
-    if attempt > 1 {
-        name.push_str(&format!("-{attempt}"));
-    }
     ChannelName::parse(&name).ok()
 }
 
@@ -85,21 +81,17 @@ pub fn room_name(display_name: &str, attempt: u32) -> Option<ChannelName> {
 mod tests {
     use super::*;
 
-    fn named(display_name: &str, attempt: u32) -> String {
-        room_name(display_name, attempt)
-            .unwrap()
-            .as_str()
-            .to_owned()
+    fn named(display_name: &str) -> String {
+        room_name(display_name).unwrap().as_str().to_owned()
     }
 
     #[test]
     fn a_room_goes_by_its_makers_name() {
-        assert_eq!(named("Ada", 1), "adas-room");
-        assert_eq!(named("Ada Lovelace", 1), "ada-lovelaces-room");
-        assert_eq!(named("Ada", 2), "adas-room-2");
-        assert_eq!(named("Åse", 1), "åses-room");
+        assert_eq!(named("Ada"), "adas-room");
+        assert_eq!(named("Ada Lovelace"), "ada-lovelaces-room");
+        assert_eq!(named("Åse"), "åses-room");
         assert_eq!(
-            named(" ✨ Ada_B! ✨ ", 1),
+            named(" ✨ Ada_B! ✨ "),
             "ada-bs-room",
             "what a name can't hold"
         );
@@ -107,11 +99,11 @@ mod tests {
 
     #[test]
     fn any_display_name_makes_a_name() {
-        assert_eq!(named("✨✨", 1), "room");
-        assert_eq!(named("", 3), "room-3");
+        assert_eq!(named("✨✨"), "room");
+        assert_eq!(named(""), "room");
         // One character may become several in lower case: still within the limit.
         for long in ["a".repeat(200), "İ".repeat(200)] {
-            let name = room_name(&long, 9999);
+            let name = room_name(&long);
             assert!(name.is_some(), "{long}");
         }
     }
