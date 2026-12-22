@@ -12,7 +12,7 @@ use gpui::{
     deferred, div, point, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
-use yapp_client_core::call::{CallQuality, CallState};
+use yapp_client_core::call::{CallQuality, CallState, MicrophoneState};
 use yapp_client_core::{ClientError, VoiceChoice, VoiceInput};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
@@ -235,6 +235,21 @@ pub(crate) fn call_line(here: bool, state: CallState, channel: &str) -> CallLine
     }
 }
 
+/// What the voice bar says instead while your microphone isn't in this device's call: you
+/// hear the others, and they don't hear you, whatever the mute button shows.
+fn microphone_line(here: bool, call: CallState, microphone: MicrophoneState) -> Option<CallLine> {
+    if !here || call != CallState::Connected {
+        return None;
+    }
+    let (detail, tone) = match microphone {
+        MicrophoneState::InTheCall => return None,
+        MicrophoneState::GettingBack => ("Getting your microphone back into the call…", Tone::Warn),
+        MicrophoneState::Lost => ("Your microphone dropped out of the call", Tone::Bad),
+        MicrophoneState::NotAllowed => ("You can't speak here right now", Tone::Warn),
+    };
+    Some(CallLine::new("Others can't hear you", detail, tone))
+}
+
 /// A channel named in running text: `#name` for a text channel, the bare name for a
 /// voice channel, whose speaker icon stands in for the hash everywhere else.
 pub(crate) fn prose_name(ch: &ChannelSummary) -> String {
@@ -435,11 +450,12 @@ impl Shell {
         let name = self.call_name(channel);
         let here = self.client.voice_here() == Some(channel);
         let call = self.client.call_state();
+        let microphone = self.client.microphone_state();
         let CallLine {
             heading,
             mut detail,
             tone,
-        } = call_line(here, call, &name);
+        } = microphone_line(here, call, microphone).unwrap_or_else(|| call_line(here, call, &name));
         // In a working call with push-to-talk, the second line says how to talk instead.
         if tone == Tone::Good && here && self.client.voice_input() == VoiceInput::PushToTalk {
             detail = match self.client.push_to_talk_key() {
@@ -451,6 +467,7 @@ impl Shell {
         let heading_color = tone_color(tone, &c);
         let quality = self.connection_quality();
         let no_devices = here && call == CallState::NoDevices;
+        let lost = here && call == CallState::Connected && microphone == MicrophoneState::Lost;
         // A call that isn't going well says why in full: its lines wrap instead of being
         // cut short in the narrow sidebar.
         let explain = matches!(tone, Tone::Warn | Tone::Bad);
@@ -489,6 +506,7 @@ impl Shell {
                                 .child(detail),
                         )
                         .when(no_devices, |d| d.child(self.render_no_devices_actions(cx)))
+                        .when(lost, |d| d.child(self.render_lost_microphone_action(cx)))
                         .when_some(here.then(|| self.not_told()).flatten(), |d, line| {
                             d.child(self.render_not_told(line, cx))
                         }),
@@ -590,6 +608,28 @@ impl Shell {
                         this.voice_job(async move { client.retell_voice_choice().await }, cx);
                     },
                 )),
+            )
+            .into_any_element()
+    }
+
+    /// Under "Others can't hear you": try to bring the microphone back once more.
+    fn render_lost_microphone_action(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        div()
+            .flex()
+            .pt(px(2.0))
+            .text_size(px(t.size.caption))
+            .child(
+                form::link(
+                    "voice-microphone-retry",
+                    "Try again",
+                    t.colors.accent_text,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.client.bring_microphone_back();
+                    cx.notify();
+                })),
             )
             .into_any_element()
     }
@@ -807,6 +847,40 @@ mod tests {
             line(false, CallState::Idle),
             CallLine::new("In voice on another device", "lounge", Tone::Good)
         );
+    }
+
+    #[test]
+    fn a_microphone_that_isnt_in_the_call_is_said_plainly() {
+        let line = |microphone| microphone_line(true, CallState::Connected, microphone);
+        assert_eq!(line(MicrophoneState::InTheCall), None);
+        assert_eq!(
+            line(MicrophoneState::GettingBack),
+            Some(CallLine::new(
+                "Others can't hear you",
+                "Getting your microphone back into the call…",
+                Tone::Warn
+            ))
+        );
+        assert_eq!(
+            line(MicrophoneState::Lost),
+            Some(CallLine::new(
+                "Others can't hear you",
+                "Your microphone dropped out of the call",
+                Tone::Bad
+            ))
+        );
+        assert_eq!(
+            line(MicrophoneState::NotAllowed),
+            Some(CallLine::new(
+                "Others can't hear you",
+                "You can't speak here right now",
+                Tone::Warn
+            ))
+        );
+        // Another device's call, or one that is down, says its own.
+        let lost = MicrophoneState::Lost;
+        assert_eq!(microphone_line(false, CallState::Idle, lost), None);
+        assert_eq!(microphone_line(true, CallState::Reconnecting, lost), None);
     }
 
     #[test]
