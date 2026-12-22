@@ -164,6 +164,7 @@ impl MessageRow {
             poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
             silent: self.silent,
             forwarded: self.forwarded.map(|f| f.0),
+            link_cards: None,
         })
     }
 }
@@ -990,6 +991,32 @@ async fn lock_message(
     })
 }
 
+/// Lock `channel`, serializing with every other change in it, for one that changes a
+/// message without touching what it says: the revision it takes ([`take_rev`]).
+pub(crate) async fn next_rev(tx: &mut PgConnection, channel: ChannelId) -> Result<i64, AppError> {
+    let last: Option<i64> =
+        sqlx::query_scalar("SELECT last_rev FROM channels WHERE id = $1 FOR UPDATE")
+            .bind(channel.as_uuid())
+            .fetch_optional(tx)
+            .await?;
+    Ok(last.ok_or(AppError::NotFound)? + 1)
+}
+
+/// `actor` may delete `found`, someone else's message, and in which workspace: they have
+/// the power there and outrank its author. In a conversation nobody may.
+pub(crate) async fn may_delete_anothers(
+    tx: &mut PgConnection,
+    actor: UserId,
+    found: &Changing,
+) -> Result<WorkspaceId, AppError> {
+    let workspace = found.workspace.ok_or(AppError::Forbidden)?;
+    let author_role = workspaces::role_of(&mut *tx, found.author, workspace).await?;
+    Standing::of(&mut *tx, actor, workspace)
+        .await?
+        .may_on(Power::DeleteOthersMessages, author_role)?;
+    Ok(workspace)
+}
+
 /// Record a change under the lock: `message` and `channel` take revision `rev`.
 pub(crate) async fn take_rev(
     tx: &mut PgConnection,
@@ -1238,21 +1265,16 @@ pub(crate) async fn delete_message_in(
         ));
     }
     if found.author != actor {
-        // A conversation's messages are their authors' alone.
-        let ws = found.workspace.ok_or(AppError::Forbidden)?;
-        let author_role = workspaces::role_of(&mut *tx, found.author, ws).await?;
-        Standing::of(&mut *tx, actor, ws)
-            .await?
-            .may_on(Power::DeleteOthersMessages, author_role)?;
+        let ws = may_delete_anothers(&mut *tx, actor, &found).await?;
         if !found.deleted {
-            let place = moderation::name_in_log(&mut *tx, channel).await?;
+            let place = moderated_where(&mut *tx, channel, found.thread_only).await?;
             moderation::record_in_channel(
                 &mut *tx,
                 ws,
                 actor,
                 AuditAction::MessageDeleted,
                 Some(found.author),
-                &moderated_where(place, found.thread_only),
+                &place,
                 channel,
             )
             .await?;
@@ -1349,13 +1371,18 @@ async fn erase(
     })
 }
 
-/// Where a moderator deleted a message, for the audit log: the channel, as it's called
-/// there, and whether it was a reply only in a thread (never its text).
-fn moderated_where(channel: String, thread_only: bool) -> String {
-    match thread_only {
-        true => format!("{channel}, in a thread"),
-        false => channel,
-    }
+/// Where a moderator changed or deleted a message, for the audit log: the channel, and
+/// whether it was a reply only in a thread (never its text).
+pub(crate) async fn moderated_where(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    thread_only: bool,
+) -> Result<String, AppError> {
+    let place = moderation::name_in_log(tx, channel).await?;
+    Ok(match thread_only {
+        true => format!("{place}, in a thread"),
+        false => place,
+    })
 }
 
 /// What [`delete_message`] did.
@@ -1473,6 +1500,7 @@ struct WorkspaceRow {
     rules_accepted: i32,
     everyone_moves: bool,
     room_makers: String,
+    link_cards: bool,
 }
 
 /// What the app asking for the workspace list is told, beyond what every app is.
@@ -1506,7 +1534,7 @@ pub async fn list_workspaces(
         "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted, w.everyone_moves, w.room_makers FROM workspaces w \
+         m.rules_accepted_version AS rules_accepted, w.everyone_moves, w.room_makers, w.link_cards FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
@@ -1595,6 +1623,7 @@ pub async fn list_workspaces(
                 everyone_moves: voice_host && w.everyone_moves,
                 may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
                     .is_some_and(|who| who.include(role)),
+                link_cards_off: !w.link_cards,
             })
         })
         .collect()

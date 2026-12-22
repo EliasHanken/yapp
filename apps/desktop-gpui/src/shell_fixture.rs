@@ -163,6 +163,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        link_cards_off: false,
     }
 }
 
@@ -196,5 +197,6 @@ pub(crate) fn message(channel: ChannelId, n: i64, author: &UserDto, body: &str) 
         thread: None,
         poll: None,
         silent: false,
+        link_cards: None,
     }
 }

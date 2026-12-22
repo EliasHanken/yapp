@@ -171,6 +171,7 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
         | SettingsTab::Developer
         | SettingsTab::Apps
         | SettingsTab::Webhooks
+        | SettingsTab::GitHub
         | SettingsTab::WorkspaceAiTools
         | SettingsTab::Invites
         | SettingsTab::RateLimits => &[],
@@ -223,6 +224,7 @@ fn page_words(tab: SettingsTab) -> &'static str {
         SettingsTab::Privacy => "safety",
         SettingsTab::Apps => "bots integrations",
         SettingsTab::Webhooks => "integration github url post",
+        SettingsTab::GitHub => "link cards preview pull request issue pr run",
         SettingsTab::WorkspaceAiTools => "mcp tokens claude members agent workspace",
         SettingsTab::Invites => "invite link code join people",
         SettingsTab::RateLimits => "spam slow limit blocked requests",

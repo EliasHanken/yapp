@@ -84,6 +84,7 @@ fn belongs(
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        link_cards_off: false,
     };
     let cache = Cache::open(path).unwrap();
     rt.block_on(cache.upsert_directory(vec![workspace], directs))

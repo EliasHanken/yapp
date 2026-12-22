@@ -39,6 +39,7 @@ pub mod interactions;
 mod kept_files;
 mod landing;
 mod left_at;
+pub mod link_cards;
 mod moderation;
 mod notification_prefs;
 pub mod paths;

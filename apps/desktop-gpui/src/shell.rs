@@ -1044,6 +1044,7 @@ impl Shell {
                     // Widgets may have changed while we weren't listening.
                     if let Some(channel) = self.channel {
                         self.load_channel_widgets(channel, cx);
+                        self.look_again_at_links(channel);
                     }
                     self.channel_people_changed(cx);
                 }
@@ -1241,6 +1242,7 @@ impl Shell {
         self.open_forum(channel, cx);
         self.typing_changed(channel, cx);
         self.load_pinned(channel, cx);
+        self.look_again_at_links(channel);
         cx.notify();
     }
 

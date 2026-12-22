@@ -97,7 +97,7 @@ fn loading(id: &'static str, said: &'static str, t: &Theme) -> gpui::AnyElement 
 
 /// The outcome of the last action, said aloud as it changes: a confirmation as a status,
 /// a failure as an alert.
-fn notice_line(
+pub(super) fn notice_line(
     id: &'static str,
     notice: Option<Result<String, String>>,
     t: &Theme,

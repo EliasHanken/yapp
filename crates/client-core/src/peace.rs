@@ -312,6 +312,7 @@ mod tests {
             rules_pending: false,
             everyone_moves: false,
             may_start_rooms: false,
+            link_cards_off: false,
         };
         let list = ListWorkspacesResponse {
             workspaces: vec![workspace],

@@ -49,7 +49,7 @@ impl Shell {
     }
 
     /// Open the link showing `text` that goes to `address`, or ask first.
-    fn open_link(
+    pub(crate) fn open_link(
         &mut self,
         text: &str,
         address: &str,
