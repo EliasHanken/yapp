@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::error::ClientError;
+use crate::error::{ClientError, UploadKind};
 use crate::search::SearchScope;
 use reqwest::{Response, StatusCode};
 use serde::Serialize;
@@ -34,6 +34,25 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::version::{FEATURES_HEADER, app_features};
+use yapp_protocol::voice_messages::{self, Waveform};
+
+/// What a message's file is uploaded as.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Upload<'a> {
+    /// A file called this.
+    File(&'a str),
+    /// A voice message, drawn like this.
+    Voice(Waveform),
+}
+
+impl Upload<'_> {
+    pub(crate) fn kind(&self) -> UploadKind {
+        match self {
+            Upload::File(_) => UploadKind::File,
+            Upload::Voice(_) => UploadKind::VoiceMessage,
+        }
+    }
+}
 
 /// A session token. Its `Debug` output is redacted so it cannot leak into logs.
 #[derive(Clone)]
@@ -1023,16 +1042,24 @@ impl Api {
     pub(crate) async fn upload_attachment(
         &self,
         channel: ChannelId,
-        name: &str,
+        what: Upload<'_>,
         bytes: Vec<u8>,
     ) -> Result<AttachmentDto, ApiError> {
+        let query = match what {
+            Upload::File(name) => vec![("name", name.to_owned())],
+            // The server gives it this name anyway.
+            Upload::Voice(waveform) => vec![
+                ("name", voice_messages::FILE_NAME.to_owned()),
+                ("voice", waveform.to_string()),
+            ],
+        };
         let resp = self
             .http
             .post(join(
                 &self.base,
                 &format!("/v1/channels/{channel}/attachments"),
             ))
-            .query(&[("name", name)])
+            .query(&query)
             .bearer_auth(self.token.expose())
             .timeout(TRANSFER_TIMEOUT)
             .body(bytes)

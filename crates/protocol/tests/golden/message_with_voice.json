@@ -1,0 +1,25 @@
+{
+  "attachments": [
+    {
+      "content_type": "application/octet-stream",
+      "id": "01900000-0000-7000-8000-000000000008",
+      "name": "Voice message.ogg",
+      "size": 96320,
+      "voice": {
+        "duration_ms": 23480,
+        "waveform": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    }
+  ],
+  "author": {
+    "display_name": "Alice",
+    "id": "01900000-0000-7000-8000-000000000001",
+    "username": "alice"
+  },
+  "body": "hello 👋",
+  "channel_id": "01900000-0000-7000-8000-000000000003",
+  "client_message_id": "01900000-0000-7000-8000-000000000005",
+  "created_at": "2026-12-13T10:24:00Z",
+  "id": "01900000-0000-7000-8000-000000000004",
+  "seq": 42
+}

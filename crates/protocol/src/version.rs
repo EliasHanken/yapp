@@ -204,6 +204,13 @@ pub const MESSAGE_CARDS: &str = "message_cards.v1";
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
 
+/// Voice messages (docs/plans/2026-12-22-voice-messages.md, see
+/// [`crate::voice_messages`]): `voice` when uploading a message's file, and
+/// [`crate::http::AttachmentDto::voice`]. A server without it would keep the recording as
+/// a plain file, so an app offers recording only on one that lists it; an app without it
+/// ignores the field and shows a file to save.
+pub const VOICE_MESSAGES: &str = "voice_messages.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -242,6 +249,7 @@ pub const FEATURES: &[&str] = &[
     MESSAGE_CARDS,
     LINK_CARDS,
     OFFICIAL_APPS,
+    VOICE_MESSAGES,
     TERMINAL,
 ];
 

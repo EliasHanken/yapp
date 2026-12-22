@@ -66,6 +66,7 @@ mod update_download;
 mod update_service;
 mod update_swap;
 mod voice;
+mod voice_messages;
 mod webhooks;
 mod workspaces;
 

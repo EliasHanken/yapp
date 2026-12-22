@@ -66,6 +66,7 @@ mod awake;
 mod call;
 mod camera;
 pub mod capture;
+pub mod clips;
 mod devices;
 mod even;
 mod headless;
