@@ -17,7 +17,8 @@ use yapp_protocol::peace::{LockdownDto, MAX_PEACE_REASON_CHARS};
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::hub::Audience;
-use crate::moderation::{ensure_may_moderate, record};
+use crate::moderation::record;
+use crate::standing;
 
 /// The lockdown of `workspace`, if one is going on.
 pub async fn current(
@@ -47,7 +48,7 @@ pub(super) async fn start(
         )));
     }
     let mut tx = pool.begin().await?;
-    ensure_may_moderate(&mut tx, actor, workspace, Power::Lockdown).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::Lockdown).await?;
     let since: Option<OffsetDateTime> = sqlx::query_scalar(
         "INSERT INTO workspace_lockdowns (workspace_id, started_by, reason) VALUES ($1, $2, $3) \
          ON CONFLICT (workspace_id) DO NOTHING RETURNING started_at",
@@ -83,7 +84,7 @@ pub(super) async fn lift(
     workspace: WorkspaceId,
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    ensure_may_moderate(&mut tx, actor, workspace, Power::Lockdown).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::Lockdown).await?;
     let lifted = sqlx::query("DELETE FROM workspace_lockdowns WHERE workspace_id = $1")
         .bind(workspace.as_uuid())
         .execute(&mut *tx)

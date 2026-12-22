@@ -12,8 +12,9 @@ use yapp_protocol::peace::{
 };
 
 use crate::error::AppError;
-use crate::moderation::{ensure_may, ensure_may_moderate, record};
+use crate::moderation::record;
 use crate::profiles::user_dto;
+use crate::standing::{self, Standing};
 use crate::workspaces::role_of;
 
 /// Time `target` out in `workspace` for `minutes`, as `actor`. Returns when it ends.
@@ -37,7 +38,8 @@ pub(super) async fn set(
         )));
     }
     let mut tx = pool.begin().await?;
-    let actor_role = ensure_may_moderate(&mut tx, actor, workspace, Power::TimeOut).await?;
+    let actor_standing = Standing::of(&mut tx, actor, workspace).await?;
+    actor_standing.may(Power::TimeOut)?;
     if target == actor {
         return Err(AppError::InvalidRequest(
             "you can't time yourself out".into(),
@@ -47,9 +49,7 @@ pub(super) async fn set(
     let Some(target_role) = role_of(&mut tx, target, workspace).await? else {
         return Err(AppError::NotFound);
     };
-    if !actor_role.may_on(Power::TimeOut, Some(target_role)) {
-        return Err(AppError::Forbidden);
-    }
+    actor_standing.may_on(Power::TimeOut, Some(target_role))?;
     if crate::apps::is_bot(&mut tx, target).await? {
         return Err(AppError::UninstallApp);
     }
@@ -93,11 +93,10 @@ pub(super) async fn lift(
     target: UserId,
 ) -> Result<bool, AppError> {
     let mut tx = pool.begin().await?;
-    let actor_role = ensure_may_moderate(&mut tx, actor, workspace, Power::TimeOut).await?;
+    let actor_standing = Standing::of(&mut tx, actor, workspace).await?;
+    actor_standing.may(Power::TimeOut)?;
     let target_role = role_of(&mut tx, target, workspace).await?;
-    if !actor_role.may_on(Power::TimeOut, target_role) {
-        return Err(AppError::Forbidden);
-    }
+    actor_standing.may_on(Power::TimeOut, target_role)?;
     let lifted = sqlx::query(
         "DELETE FROM member_timeouts WHERE workspace_id = $1 AND user_id = $2 AND until > now()",
     )
@@ -129,7 +128,7 @@ pub(super) async fn list(
     workspace: WorkspaceId,
 ) -> Result<Vec<TimeoutDto>, AppError> {
     let mut conn = pool.acquire().await?;
-    ensure_may(&mut conn, actor, workspace, Power::TimeOut).await?;
+    standing::ensure_may_view(&mut conn, actor, workspace, Power::TimeOut).await?;
     type Row = (
         Uuid,
         String,

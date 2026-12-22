@@ -28,7 +28,7 @@ use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::two_factor::Key;
 use crate::two_factor::sealed::Sealed;
-use crate::{authz, moderation, workspaces};
+use crate::{authz, moderation, standing, workspaces};
 
 /// The start of every URL token, so a leaked one is recognizable.
 pub const TOKEN_PREFIX: &str = "yapp_wh_";
@@ -77,20 +77,6 @@ impl Fresh {
     }
 }
 
-/// `actor` may manage `workspace`'s webhooks: `NotFound` outside it, `Forbidden` without
-/// the power.
-async fn ensure_may_manage(
-    db: &mut PgConnection,
-    actor: UserId,
-    workspace: WorkspaceId,
-) -> Result<(), AppError> {
-    match workspaces::role_of(db, actor, workspace).await? {
-        None => Err(AppError::NotFound),
-        Some(r) if r.may(Power::ManageWebhooks) => Ok(()),
-        Some(_) => Err(AppError::Forbidden),
-    }
-}
-
 /// Make a webhook in `workspace` as `actor`, who manages its webhooks and can read the
 /// channel. Answers it and its secrets, which are never said again.
 pub async fn create(
@@ -103,7 +89,7 @@ pub async fn create(
     let name =
         DisplayName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let mut tx = pool.begin().await?;
-    ensure_may_manage(&mut tx, actor, workspace).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageWebhooks).await?;
     // The workspace row, so two makers can't both take the last place.
     sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
         .bind(workspace.as_uuid())
@@ -318,7 +304,7 @@ pub async fn list(
     workspace: WorkspaceId,
 ) -> Result<Vec<WebhookDto>, AppError> {
     let mut conn = pool.acquire().await?;
-    ensure_may_manage(&mut conn, actor, workspace).await?;
+    standing::ensure_may_view(&mut conn, actor, workspace, Power::ManageWebhooks).await?;
     let rows: Vec<Row> = sqlx::query_as(select_rows!(concat!(
         "WHERE w.workspace_id = $1 AND ",
         authz::readable_predicate!("$2"),
@@ -340,7 +326,7 @@ async fn managed(db: &mut PgConnection, actor: UserId, id: WebhookId) -> Result<
             .fetch_optional(&mut *db)
             .await?;
     let workspace = WorkspaceId::from_uuid(workspace.ok_or(AppError::NotFound)?);
-    ensure_may_manage(db, actor, workspace).await?;
+    standing::ensure_may(db, actor, workspace, Power::ManageWebhooks).await?;
     let row = row(db, id).await?.ok_or(AppError::NotFound)?;
     if !authz::can_read(db, actor, ChannelId::from_uuid(row.channel_id)).await? {
         return Err(AppError::NotFound);

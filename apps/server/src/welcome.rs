@@ -31,6 +31,7 @@ use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::http::{json_error, parse_id};
 use crate::peace::Gate;
+use crate::standing;
 use crate::workspaces::role_of;
 
 /// Whether someone with `role`, who agreed to version `accepted`, must still agree to
@@ -192,12 +193,7 @@ pub async fn set_welcome(
         .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let rules = Rules::parse(&req.rules).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let mut tx = pool.begin().await?;
-    match role_of(&mut tx, actor, workspace).await? {
-        None => return Err(AppError::NotFound),
-        Some(role) if !role.may(Power::ManageSettings) => return Err(AppError::Forbidden),
-        Some(_) => {}
-    }
-    crate::moderation::ensure_not_timed_out(&mut tx, actor, workspace).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageSettings).await?;
     check_suggestions(&mut tx, workspace, &req.suggested).await?;
     // One save at a time per workspace, so versions go up by one.
     let (old_rules, old_version): (String, i32) =
