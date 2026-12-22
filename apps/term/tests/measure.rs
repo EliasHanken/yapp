@@ -7,7 +7,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{App, Home, Window, until};
+use common::{App, Home, Window, until, until_for};
 use yapp_terminal::local::{Listener, Tell};
 
 const BIN: &str = "exec \"$YAPP_TERM_BIN\" --";
@@ -143,4 +143,12 @@ fn what_sharing_costs() {
     window.types(b"cat big; echo AG''AIN\r");
     app.wait_for("AGAIN");
     println!("after 100 MB: {:.2?} (MB, s)", cost());
+    window.types(b"for i in 1 2 3 4 5 6 7 8 9 10; do cat big; done; echo LA''TER\r");
+    let began = Instant::now();
+    until_for("1 GB", Duration::from_secs(120), || window.shows("LATER"));
+    println!(
+        "1 GB more: {:.0} MB/s, still shared: {}",
+        1_000.0 / began.elapsed().as_secs_f64(),
+        !app.is_over()
+    );
 }

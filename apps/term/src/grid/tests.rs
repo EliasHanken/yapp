@@ -203,14 +203,21 @@ fn newlines_alone_scroll_right_past_the_grids_own_history() {
 }
 
 #[test]
-fn a_program_that_never_finishes_drawing_holds_the_screen_only_briefly() {
+fn an_unfinished_drawing_asks_to_be_left_alone_from_its_beginning_only() {
     let mut pair = Pair::new(SMALL);
-    pair.print(b"\x1b[?2026hhalf drawn");
-    assert_eq!(pair.screen()[0], "");
+    let begins = Instant::now();
+    pair.grid.feed(b"\x1b[?2026hhalf");
     let until = pair.grid.held_until().unwrap();
-    std::thread::sleep(until.saturating_duration_since(Instant::now()));
-    pair.tell();
-    assert_eq!(pair.screen()[0], "half drawn");
+    assert!((HOLD..HOLD * 2).contains(&(until - begins)));
+    pair.grid.feed(b"\x1b[?2026h more");
+    assert_eq!(
+        pair.grid.held_until(),
+        Some(until),
+        "no longer for asking again"
+    );
+    pair.print(b"\x1b[?2026l");
+    assert_eq!(pair.grid.held_until(), None);
+    assert_eq!(pair.screen()[0], "half more");
 }
 
 #[test]
@@ -272,7 +279,7 @@ impl Random {
     }
 }
 
-const PIECES: [&str; 40] = [
+const PIECES: [&str; 42] = [
     "hello ",
     "\r\n",
     "\n",
@@ -313,20 +320,196 @@ const PIECES: [&str; 40] = [
     "\x1b[4l",
     "\x1b[9b",
     "\x1b#8",
+    "\x1b[?2026h",
+    "\x1b[?2026l",
 ];
+
+/// Another terminal, that gets everything as it is.
+struct Other {
+    term: Term<VoidListener>,
+    parser: Processor,
+}
+
+impl Other {
+    fn new(size: Size) -> Other {
+        Other {
+            term: Term::new(Config::default(), &size, VoidListener),
+            parser: Processor::new(),
+        }
+    }
+
+    fn feed(&mut self, output: &[u8]) {
+        self.parser.advance(&mut self.term, output);
+    }
+
+    fn cells(&mut self) -> Vec<(char, Ansi, Ansi, Flags)> {
+        self.parser.stop_sync(&mut self.term);
+        cells(&self.term)
+    }
+}
+
+fn cells(term: &Term<VoidListener>) -> Vec<(char, Ansi, Ansi, Flags)> {
+    let lines = (0..term.screen_lines() as i32).map(|l| &term.grid()[Line(l)]);
+    lines
+        .flat_map(|row| (0..term.columns()).map(|c| &row[Column(c)]))
+        .map(|cell| (cell.c, cell.fg, cell.bg, cell.flags))
+        .collect()
+}
+
+/// Everything a viewer could get now or by coming late.
+fn everything(pair: &mut Pair) -> String {
+    let mut all: Vec<u8> = pair.grid.whole().packets().concat();
+    if let Some(update) = pair.grid.update() {
+        all.extend(update.clone().packets().concat());
+        give(&mut pair.view, update);
+    }
+    all.extend(pair.grid.whole().packets().concat());
+    String::from_utf8(all).unwrap()
+}
+
+#[test]
+fn an_open_synchronized_update_brings_nothing_from_before_a_yes() {
+    let mut pair = Pair::new(SMALL);
+    pair.grid.feed(b"\x1b[?2026h");
+    pair.grid.feed(&b"secret\r\n".repeat(20));
+    pair.grid.feed(b"\x1b[H\x1b[2J$ ");
+    pair.grid.forget_past();
+    std::thread::sleep(std::time::Duration::from_millis(160));
+    assert!(!everything(&mut pair).contains("secret"));
+    assert_eq!(pair.screen()[0].trim_end(), "$");
+}
+
+#[test]
+fn clearing_leaves_no_row_whatever_row_the_cursor_is_on() {
+    for line in 1..=4 {
+        for clear in ["\x1b[2J", "\x1b[1J\x1b[J"] {
+            let mut pair = Pair::new(SMALL);
+            pair.print(b"secret\r\nsecret\r\nsecret\r\nsecret");
+            pair.print(format!("\x1b[{line};6H{clear}").as_bytes());
+            assert_eq!(pair.screen(), [""; 4], "{clear:?} on row {line}");
+        }
+    }
+}
+
+#[test]
+fn the_past_is_cleared_however_the_clearing_is_printed() {
+    let clears: [&[&str]; 5] = [
+        &["\x1b[3", "J"],
+        &["\x1b", "[", "3", "J"],
+        &["\x1b[03J"],
+        &["\x1b[?2026h\x1b[3J", "\x1b[?2026l"],
+        &["\x1b[?1049h\x1b[3J\x1b[?1049l"],
+    ];
+    for clear in clears {
+        // Few lines, and just as many as empty the grid's own history.
+        for lines in [7, TAKE + 4] {
+            let mut pair = Pair::new(SMALL);
+            pair.print(&b"secret\r\n".repeat(lines));
+            for piece in clear {
+                pair.grid.feed(piece.as_bytes());
+            }
+            pair.grid.feed(b"\x1b[H\x1b[2J");
+            pair.tell();
+            assert!(pair.past().is_empty(), "{clear:?}: {:?}", pair.past());
+            assert!(!everything(&mut pair).contains("secret"), "{clear:?}");
+        }
+    }
+}
+
+#[test]
+fn a_larger_window_brings_back_nothing_from_before_a_yes() {
+    for full in ["", "\x1b[?1049hvim"] {
+        let mut pair = Pair::new(SMALL);
+        pair.grid.feed(&b"secret\r\n".repeat(20));
+        pair.grid.feed(b"\x1b[H\x1b[2J$ \r\n\n\n");
+        pair.grid.feed(full.as_bytes());
+        pair.grid.forget_past();
+        pair.tell();
+        pair.grid.resize(Size { cols: 30, rows: 12 });
+        pair.grid.feed(b"\x1b[?1049l");
+        assert!(!everything(&mut pair).contains("secret"), "{full:?}");
+    }
+}
+
+#[test]
+fn a_larger_window_brings_back_what_viewers_saw() {
+    let mut pair = Pair::new(SMALL);
+    let mut other = Other::new(SMALL);
+    // As many as make the grid let go of its oldest lines, and not a multiple of that.
+    let output: String = (0..TAKE * 3 + 5).map(|i| format!("{i}\r\n")).collect();
+    pair.print(output.as_bytes());
+    other.feed(output.as_bytes());
+    let larger = Size { cols: 20, rows: 60 };
+    pair.grid.resize(larger);
+    other.term.resize(larger);
+    assert_eq!(cells(&pair.grid.term), other.cells());
+}
+
+#[test]
+fn a_smaller_window_puts_nothing_from_before_a_yes_into_the_past() {
+    let mut pair = Pair::new(SMALL);
+    pair.grid
+        .feed(b"secret\r\nsecret\r\nsecret\r\n$ \x1b[?1049hvim");
+    pair.grid.forget_past();
+    pair.tell();
+    pair.grid.resize(Size { cols: 20, rows: 1 });
+    pair.grid.feed(b"\x1b[?1049l\r\n");
+    assert!(!everything(&mut pair).contains("secret"));
+}
+
+#[test]
+fn deleted_lines_are_not_past_ones() {
+    let mut pair = Pair::new(SMALL);
+    pair.print(b"0\r\n1\r\n2\r\n3\r\n4");
+    pair.print(b"\x1b[H\x1b[Ksecret\x1b[H\x1b[M");
+    assert!(!everything(&mut pair).contains("secret"));
+    assert_eq!(pair.past(), ["0"]);
+    assert_eq!(pair.screen(), ["2", "3", "4", ""]);
+}
+
+#[test]
+fn a_tab_is_the_space_it_leaves() {
+    let mut pair = Pair::new(SMALL);
+    pair.print(b"a\tb\t");
+    assert_eq!(pair.screen()[0], "a       b");
+}
+
+#[test]
+fn half_of_a_wide_character_is_blank() {
+    let mut pair = Pair::new(SMALL);
+    // Deleting and inserting can part the halves.
+    pair.print("\u{4f60}\u{597d}!\r\x1b[P\x1b[3;1H\u{4f60}\u{597d}\r\x1b[C\x1b[@".as_bytes());
+    for row in pair.view.screen() {
+        for run in &row.runs {
+            let cells = if run.look.attrs.has(Attrs::WIDE) {
+                2
+            } else {
+                1
+            };
+            for c in run.text.chars() {
+                assert_eq!(c.width(), Some(cells), "{c:?} in {row:?}");
+            }
+        }
+    }
+}
 
 #[test]
 fn a_viewer_has_the_sharers_screen_whatever_was_printed() {
     for seed in 1..300u64 {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let mut pair = Pair::new(Size { cols: 23, rows: 7 });
+        let mut other = Other::new(pair.grid.size);
+        // Another terminal has more lines above the screen, and brings those back when
+        // the window grows.
+        let resizes = seed % 2 == 0;
         let mut late = View::default();
         for step in 0..150 {
             for _ in 0..random.below(30) {
-                pair.grid
-                    .feed(PIECES[random.below(PIECES.len())].as_bytes());
+                let piece = PIECES[random.below(PIECES.len())].as_bytes();
+                pair.grid.feed(piece);
+                other.feed(piece);
             }
-            if random.below(40) == 0 {
+            if resizes && random.below(40) == 0 {
                 let (cols, rows) = (random.below(60) as u16, random.below(20) as u16);
                 pair.grid.resize(Size::nearest(2 + cols, 1 + rows));
             }
@@ -340,10 +523,16 @@ fn a_viewer_has_the_sharers_screen_whatever_was_printed() {
                 give(&mut late, pair.grid.whole());
             }
             let now: Vec<Row> = (0..i32::from(pair.grid.size.rows))
-                .map(|l| pair.grid.row(l))
+                .map(|l| row(&pair.grid.term, l))
                 .collect();
             assert_eq!(pair.view.screen(), now, "seed {seed}, step {step}");
             assert_eq!(pair.view.cursor(), pair.grid.cursor());
+            if !resizes {
+                let theirs = other.cells();
+                assert_eq!(cells(&pair.grid.term), theirs, "seed {seed}, step {step}");
+                let (ours, theirs) = (pair.grid.term.grid(), other.term.grid());
+                assert_eq!(ours.cursor.point, theirs.cursor.point);
+            }
             if step >= 70 {
                 assert_eq!(late.screen(), now, "late, seed {seed}, step {step}");
             }

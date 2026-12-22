@@ -5,7 +5,7 @@
 //! before that ([`Strings`]). What a program can make this keep has a ceiling.
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Dimensions;
@@ -14,19 +14,21 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{
     Attr, CharsetIndex, ClearMode, Color as Ansi, Handler, LineClearMode, Mode, NamedColor,
-    PrivateMode, Processor, StandardCharset, TabulationClearMode,
+    NamedPrivateMode, PrivateMode, Processor, StandardCharset, TabulationClearMode, Timeout,
 };
 use unicode_width::UnicodeWidthChar as _;
 use yapp_terminal::wire::{self, Attrs, Color, Look, MARKS, Row, Run, SCROLL, Update};
 
 use crate::strings::Strings;
 
-/// Lines the grid keeps above the screen until they are [taken](Grid::take_scrolled).
+/// Lines the grid keeps above the screen. They are [taken](Gone::take) before it is full.
 const HISTORY: usize = 1_024;
-/// Taken at the latest when there are this many.
+/// Taken at the latest when there are more than this many.
 const TAKE: usize = HISTORY / 2;
-/// Output is read in pieces of this size, so few lines scroll by between two takes.
-const PIECE: usize = 4_096;
+/// Output is read in pieces of this size: as many newlines still fit above the screen.
+const PIECE: usize = HISTORY - TAKE;
+/// How long a screen may be left half drawn, as in other terminals.
+pub const HOLD: Duration = Duration::from_millis(150);
 
 /// Columns and rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +73,7 @@ pub struct Grid {
     /// `VoidListener` drops the answers it would type to a program's questions: the
     /// person's own terminal gives those.
     term: Term<VoidListener>,
-    parser: Processor,
+    parser: Processor<NothingKept>,
     strings: Strings,
     /// Output on its way from `strings` to `parser`; kept for its memory.
     plain: Vec<u8>,
@@ -79,18 +81,105 @@ pub struct Grid {
     epoch: u32,
     n: u64,
     sent: Sent,
-    /// The next update is a full screen.
-    whole_due: bool,
-    /// Of the lines above the screen, how many were taken; none when that must be found
-    /// out again.
-    taken: Option<usize>,
-    /// Scrolled off since the last update, at most [`SCROLL`].
+    gone: Gone,
+    /// Since when a program is drawing a screen it will say is done.
+    drawing: Option<Instant>,
+}
+
+/// The parser would keep back what is printed during a synchronized update, to hand it over
+/// later: perhaps after a yes, when it was printed before. So it hears that none is ever
+/// open; [`Grid::held_until`] says when the screen is worth a look.
+#[derive(Default)]
+struct NothingKept;
+
+impl Timeout for NothingKept {
+    fn set_timeout(&mut self, _: Duration) {}
+    fn clear_timeout(&mut self) {}
+    fn pending_timeout(&self) -> bool {
+        false
+    }
+}
+
+/// Lines that left the top of the screen.
+struct Gone {
+    /// Of the lines the grid keeps above the screen, how many were taken.
+    taken: usize,
+    /// Since the last update, at most [`SCROLL`].
     scrolled: VecDeque<Row>,
     /// And how many before those.
     skipped: u64,
-    /// The last lines that scrolled off, at most [`SCROLL`], for those who come late. The
-    /// newest are in `scrolled` too.
+    /// The last ones, at most [`SCROLL`], for those who come late. The newest are in
+    /// `scrolled` too.
     past: VecDeque<Row>,
+    /// What viewers have no longer counts: the next update is a full screen.
+    whole_due: bool,
+}
+
+impl Gone {
+    /// Takes the new ones. In a full-screen program there are none: it has no history, and
+    /// the shell's waits below it, all taken.
+    fn take(&mut self, term: &mut Term<VoidListener>) {
+        let have = term.grid().history_size();
+        let new = have.saturating_sub(self.taken);
+        let keep = new.min(SCROLL);
+        if new > keep {
+            self.skipped += (new - keep + self.scrolled.len()) as u64;
+            self.scrolled.clear();
+            self.past.clear();
+        }
+        for back in (1..=keep).rev() {
+            let row = row(term, -(back as i32));
+            self.past.push_back(row.clone());
+            self.scrolled.push_back(row);
+        }
+        while self.past.len() > SCROLL {
+            self.past.pop_front();
+        }
+        while self.scrolled.len() > SCROLL {
+            self.scrolled.pop_front();
+            self.skipped += 1;
+        }
+        if have > TAKE {
+            // As many as the largest window could bring back.
+            shorten(term, wire::ROWS.into());
+        }
+        self.taken = term.grid().history_size();
+    }
+
+    /// None of them count any more, nor the ones that weren't taken yet.
+    fn forget(&mut self, term: &Term<VoidListener>) {
+        self.taken = term.grid().history_size();
+        self.scrolled.clear();
+        self.past.clear();
+        self.skipped = 0;
+        self.whole_due = true;
+    }
+}
+
+/// Leaves the grid at most `most` lines above the screen, the newest.
+fn shorten(term: &mut Term<VoidListener>, most: usize) {
+    term.grid_mut().update_history(most);
+    term.grid_mut().update_history(HISTORY);
+}
+
+/// Leaves the grid no line above the screen, nor above the shell's while a full-screen
+/// program covers it.
+fn purge(term: &mut Term<VoidListener>) {
+    if !is_full(term) {
+        return shorten(term, 0);
+    }
+    // The shell's grid can be reached only by going back to it, and the way there again
+    // starts with an empty screen.
+    let covering = term.grid().clone();
+    term.swap_alt();
+    shorten(term, 0);
+    term.swap_alt();
+    *term.grid_mut() = covering;
+}
+
+/// Whether a full-screen program covers the shell's screen.
+fn is_full(term: &Term<VoidListener>) -> bool {
+    term.mode().contains(TermMode::ALT_SCREEN)
 }
 
 impl Grid {
@@ -113,11 +202,14 @@ impl Grid {
                 rows: vec![Row::default(); size.rows.into()],
                 cursor: None,
             },
-            whole_due: true,
-            taken: Some(0),
-            scrolled: VecDeque::new(),
-            skipped: 0,
-            past: VecDeque::new(),
+            gone: Gone {
+                taken: 0,
+                scrolled: VecDeque::new(),
+                skipped: 0,
+                past: VecDeque::new(),
+                whole_due: true,
+            },
+            drawing: None,
         }
     }
 
@@ -126,85 +218,32 @@ impl Grid {
         let mut plain = std::mem::take(&mut self.plain);
         plain.clear();
         self.strings.pass(output, &mut plain);
-        let mut rest = &plain[..];
-        while !rest.is_empty() {
-            // What clears the past ends a piece, so that it is seen before new lines hide it.
-            let most = &rest[..rest.len().min(PIECE)];
-            let cut = (1..=most.len()).find(|end| clears(&most[..*end]));
-            let piece;
-            (piece, rest) = rest.split_at(cut.unwrap_or(most.len()));
-            self.parser.advance(&mut Screen(&mut self.term), piece);
-            self.count(piece);
+        for piece in plain.chunks(PIECE) {
+            let mut screen = Screen {
+                term: &mut self.term,
+                gone: &mut self.gone,
+                drawing: &mut self.drawing,
+            };
+            self.parser.advance(&mut screen, piece);
+            if self.term.grid().history_size() > TAKE {
+                self.gone.take(&mut self.term);
+            }
         }
         self.plain = plain;
     }
 
-    /// Looks at how many lines scrolled off because of `piece`.
-    fn count(&mut self, piece: &[u8]) {
-        if self.term.mode().contains(TermMode::ALT_SCREEN) {
-            // A full-screen program: it has no history, and the shell's waits below it.
-            return;
-        }
-        let have = self.term.grid().history_size();
-        let taken = *self.taken.get_or_insert(have);
-        if have < taken || (have == 0 && clears(piece)) {
-            // `clear` is also how people get rid of something they don't want seen.
-            self.forget_past();
-        } else if have == HISTORY {
-            // Full, so the oldest were pushed out. How many is a close guess: a newline
-            // above the last row scrolls nothing.
-            let new = piece.iter().filter(|b| **b == b'\n').count();
-            self.skipped += new.saturating_sub(have - taken) as u64;
-            self.take_scrolled();
-        } else if have > TAKE {
-            self.take_scrolled();
-        }
-    }
-
-    /// Takes the lines that scrolled off since the last time.
-    fn take_scrolled(&mut self) {
-        if self.term.mode().contains(TermMode::ALT_SCREEN) {
-            return;
-        }
-        let have = self.term.grid().history_size();
-        let new = have - self.taken.unwrap_or(have).min(have);
-        let keep = new.min(SCROLL);
-        if new > keep {
-            self.skipped += (new - keep + self.scrolled.len()) as u64;
-            self.scrolled.clear();
-            self.past.clear();
-        }
-        for back in (1..=keep).rev() {
-            let row = self.row(-(back as i32));
-            self.past.push_back(row.clone());
-            self.scrolled.push_back(row);
-        }
-        while self.past.len() > SCROLL {
-            self.past.pop_front();
-        }
-        while self.scrolled.len() > SCROLL {
-            self.scrolled.pop_front();
-            self.skipped += 1;
-        }
-        self.taken = Some(have);
-        if have > TAKE {
-            self.term.grid_mut().clear_history();
-            self.taken = Some(0);
-        }
-    }
-
     /// Lines above the screen until now are nobody's business any more: the next update is
-    /// a full screen without them.
+    /// a full screen without them, and a larger window doesn't bring them back.
     pub fn forget_past(&mut self) {
-        self.scrolled.clear();
-        self.past.clear();
-        self.skipped = 0;
-        self.whole_due = true;
-        self.taken = if self.term.mode().contains(TermMode::ALT_SCREEN) {
-            None
-        } else {
-            Some(self.term.grid().history_size())
-        };
+        purge(&mut self.term);
+        self.gone.forget(&self.term);
+    }
+
+    /// Nobody has seen anything yet, whoever asks for the [`whole`](Grid::whole) of it.
+    pub fn forget_all(&mut self) {
+        self.forget_past();
+        self.sent.rows.fill(Row::default());
+        self.sent.cursor = None;
     }
 
     /// The terminal has another size now. Older lines were wrapped for the old one, so the
@@ -212,32 +251,24 @@ impl Grid {
     pub fn resize(&mut self, size: Size) {
         self.term.resize(size);
         self.size = size;
-        self.forget_past();
+        self.gone.forget(&self.term);
     }
 
     /// When a program asked to be drawn only once it's done: until when that is honoured.
     pub fn held_until(&self) -> Option<Instant> {
-        self.parser.sync_timeout().sync_timeout()
+        self.drawing.map(|since| since + HOLD)
     }
 
     /// What changed since the last update, if anything.
     pub fn update(&mut self) -> Option<Update> {
-        if self
-            .held_until()
-            .is_some_and(|until| Instant::now() >= until)
-        {
-            self.parser.stop_sync(&mut Screen(&mut self.term));
-            self.count(&[]);
-        }
-        self.take_scrolled();
+        self.gone.take(&mut self.term);
         let rows: Vec<Row> = (0..i32::from(self.size.rows))
-            .map(|l| self.row(l))
+            .map(|l| row(&self.term, l))
             .collect();
         let cursor = self.cursor();
-        if self.whole_due {
-            self.whole_due = false;
-            self.scrolled.clear();
-            self.skipped = 0;
+        if std::mem::take(&mut self.gone.whole_due) {
+            self.gone.scrolled.clear();
+            self.gone.skipped = 0;
             self.epoch = self.epoch.wrapping_add(1);
             self.n += 1;
             self.sent = Sent {
@@ -247,8 +278,8 @@ impl Grid {
             };
             return Some(self.whole());
         }
-        let shift = self.scrolled.len();
-        let skipped = std::mem::take(&mut self.skipped);
+        let shift = self.gone.scrolled.len();
+        let skipped = std::mem::take(&mut self.gone.skipped);
         // The viewer's screen after the shift; only where that is wrong is a row sent.
         let blank = Row::default();
         let before = |i: usize| match skipped {
@@ -256,6 +287,7 @@ impl Grid {
             _ => None,
         };
         let scrolled: Vec<(u16, Row)> = self
+            .gone
             .scrolled
             .drain(..)
             .enumerate()
@@ -289,11 +321,11 @@ impl Grid {
     /// Everything as of the last update, for someone who comes late.
     pub fn whole(&self) -> Update {
         // While a full screen is due, the past belongs to what nobody has heard of yet.
-        let past = if self.whole_due {
+        let past = if self.gone.whole_due {
             Vec::new()
         } else {
-            let unsent = self.scrolled.len();
-            self.past.iter().rev().skip(unsent).cloned().collect()
+            let unsent = self.gone.scrolled.len();
+            self.gone.past.iter().rev().skip(unsent).cloned().collect()
         };
         Update::Screen {
             epoch: self.epoch,
@@ -317,69 +349,61 @@ impl Grid {
             .contains(TermMode::SHOW_CURSOR)
             .then(|| [at.line.0.max(0) as u16, at.column.0 as u16])
     }
-
-    /// Row `line`, from 0 at the top of the screen; -1 is the newest above it.
-    fn row(&self, line: i32) -> Row {
-        let cells = &self.term.grid()[Line(line)];
-        let cols = usize::from(self.size.cols);
-        let mut row = Row {
-            runs: Vec::new(),
-            wraps: cells[Column(cols - 1)].flags.contains(Flags::WRAPLINE),
-        };
-        let Some(last) = (0..cols).rev().find(|c| !blank(&cells[Column(*c)])) else {
-            return row;
-        };
-        let spacer =
-            |c: usize| c < cols && cells[Column(c)].flags.contains(Flags::WIDE_CHAR_SPACER);
-        let mut c = 0;
-        while c <= last {
-            let cell = &cells[Column(c)];
-            let mut look = look(cell);
-            let mut marks = cell
-                .zerowidth()
-                .into_iter()
-                .flatten()
-                .filter(|m| !wire::hidden(**m))
-                .take(MARKS)
-                .peekable();
-            // Overwriting half of a wide character can leave either half alone.
-            let wide = cell.flags.contains(Flags::WIDE_CHAR) && spacer(c + 1);
-            let shown = match cell.c {
-                _ if cell.flags.contains(Flags::HIDDEN) || spacer(c) => ' ',
-                c if wire::hidden(c) => '\u{fffd}',
-                c => c,
-            };
-            if wide {
-                look.attrs = look.attrs.and(Attrs::WIDE);
-            }
-            let one_cell = marks.peek().is_some() && shown != ' ';
-            if one_cell {
-                look.attrs = look.attrs.and(Attrs::ONE_CELL);
-            }
-            match row.runs.last_mut() {
-                Some(run) if run.look == look && !one_cell => run.text.push(shown),
-                _ => row.runs.push(Run {
-                    text: shown.into(),
-                    look,
-                }),
-            }
-            if one_cell && let Some(run) = row.runs.last_mut() {
-                run.text.extend(marks);
-            }
-            c += if wide { 2 } else { 1 };
-        }
-        row
-    }
 }
 
-/// Whether the last thing in `output` clears the lines above the screen: `CSI 3 J`, or a
-/// reset of the whole terminal.
-fn clears(output: &[u8]) -> bool {
-    match output {
-        [.., b'J'] => output.ends_with(b"\x1b[3J"),
-        [.., b'c'] => output.ends_with(b"\x1bc"),
-        _ => false,
+/// Row `line`, from 0 at the top of the screen; -1 is the newest above it.
+fn row(term: &Term<VoidListener>, line: i32) -> Row {
+    let cells = &term.grid()[Line(line)];
+    let cols = term.columns();
+    let mut row = Row {
+        runs: Vec::new(),
+        wraps: cells[Column(cols - 1)].flags.contains(Flags::WRAPLINE),
+    };
+    let Some(last) = (0..cols).rev().find(|c| !blank(&cells[Column(*c)])) else {
+        return row;
+    };
+    let spacer = |c: usize| c < cols && cells[Column(c)].flags.contains(Flags::WIDE_CHAR_SPACER);
+    let mut c = 0;
+    while c <= last {
+        let cell = &cells[Column(c)];
+        let mut look = look(cell);
+        let mut marks = cell
+            .zerowidth()
+            .into_iter()
+            .flatten()
+            .filter(|m| !wire::hidden(**m))
+            .take(MARKS)
+            .peekable();
+        // Overwriting half of a wide character can leave either half alone.
+        let wide = cell.flags.contains(Flags::WIDE_CHAR) && spacer(c + 1);
+        let shown = match cell.c {
+            _ if cell.flags.contains(Flags::HIDDEN) || spacer(c) => ' ',
+            // The grid marks where a tab began.
+            '\t' => ' ',
+            c if wire::hidden(c) => '\u{fffd}',
+            c if !wide && c.width() != Some(1) => ' ',
+            c => c,
+        };
+        if wide {
+            look.attrs = look.attrs.and(Attrs::WIDE);
+        }
+        let one_cell = marks.peek().is_some() && shown != ' ';
+        if one_cell {
+            look.attrs = look.attrs.and(Attrs::ONE_CELL);
+        }
+        match row.runs.last_mut() {
+            Some(run) if run.look == look && !one_cell => run.text.push(shown),
+            _ => row.runs.push(Run {
+                text: shown.into(),
+                look,
+            }),
+        }
+        if one_cell && let Some(run) = row.runs.last_mut() {
+            run.text.extend(marks);
+        }
+        c += if wide { 2 } else { 1 };
     }
+    row
 }
 
 /// Whether a cell shows nothing, not even a background.
@@ -389,7 +413,7 @@ fn blank(cell: &Cell) -> bool {
         | Flags::STRIKEOUT
         | Flags::WIDE_CHAR
         | Flags::WIDE_CHAR_SPACER;
-    cell.c == ' ' && color(cell.bg).is_none() && !cell.flags.intersects(shows)
+    matches!(cell.c, ' ' | '\t') && color(cell.bg).is_none() && !cell.flags.intersects(shows)
 }
 
 fn look(cell: &Cell) -> Look {
@@ -435,13 +459,25 @@ fn color(color: Ansi) -> Option<Color> {
 /// What a program may do to the grid: write, move and clear. The parser's other calls,
 /// such as titles, links, the clipboard, colours of the terminal itself and questions, end
 /// in the trait's empty methods.
-struct Screen<'a>(&'a mut Term<VoidListener>);
+///
+/// Clearing is noted right where the grid is told to, whatever bytes said it.
+struct Screen<'a> {
+    term: &'a mut Term<VoidListener>,
+    gone: &'a mut Gone,
+    drawing: &'a mut Option<Instant>,
+}
 
 impl Screen<'_> {
+    /// `clear` is also how people get rid of something they don't want seen.
+    fn forget_past(&mut self) {
+        purge(self.term);
+        self.gone.forget(self.term);
+    }
+
     /// Marks on the cell the next combining character would join; the grid itself keeps
     /// any number of them.
     fn marks(&self) -> usize {
-        let grid = self.0.grid();
+        let grid = self.term.grid();
         let at = grid.cursor.point;
         let mut col = at.column.0;
         if !grid.cursor.input_needs_wrap {
@@ -461,7 +497,7 @@ impl Screen<'_> {
 
 macro_rules! passes {
     ($($name:ident($($arg:ident: $kind:ty),*);)*) => {
-        $(fn $name(&mut self, $($arg: $kind),*) { self.0.$name($($arg),*); })*
+        $(fn $name(&mut self, $($arg: $kind),*) { self.term.$name($($arg),*); })*
     };
 }
 
@@ -471,17 +507,69 @@ impl Handler for Screen<'_> {
         if mark && (wire::hidden(c) || self.marks() >= MARKS) {
             return;
         }
-        self.0.input(c);
+        self.term.input(c);
     }
 
     fn clear_screen(&mut self, mode: ClearMode) {
-        if matches!(mode, ClearMode::All) {
-            // The grid would keep what was on the screen as past lines, and so show
-            // viewers what someone just cleared. Most terminals don't.
-            self.0.clear_screen(ClearMode::Above);
-            self.0.clear_screen(ClearMode::Below);
-        } else {
-            self.0.clear_screen(mode);
+        match mode {
+            // The grid would keep what was on the screen as past lines, and so show viewers
+            // what someone just cleared. Most terminals don't.
+            ClearMode::All => self.term.grid_mut().reset_region(..),
+            ClearMode::Above => {
+                // With the cursor on the second row it forgets about the first.
+                if self.term.grid().cursor.point.line == 1 {
+                    self.term.grid_mut().reset_region(..Line(1));
+                }
+                self.term.clear_screen(mode);
+            }
+            ClearMode::Below => self.term.clear_screen(mode),
+            ClearMode::Saved => self.forget_past(),
+        }
+    }
+
+    fn reset_state(&mut self) {
+        self.term.reset_state();
+        *self.drawing = None;
+        self.forget_past();
+    }
+
+    fn delete_lines(&mut self, rows: usize) {
+        // From the top row, the grid would keep them as past lines.
+        let keeps = self.term.grid().cursor.point.line == 0 && !is_full(self.term);
+        if keeps {
+            self.gone.take(self.term);
+        }
+        self.term.delete_lines(rows);
+        if keeps {
+            shorten(self.term, 0);
+            self.gone.taken = 0;
+        }
+    }
+
+    fn set_private_mode(&mut self, mode: PrivateMode) {
+        match mode {
+            PrivateMode::Named(NamedPrivateMode::SyncUpdate) => {
+                self.drawing.get_or_insert_with(Instant::now);
+            }
+            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
+                self.gone.take(self.term);
+                self.term.set_private_mode(mode);
+            }
+            _ => self.term.set_private_mode(mode),
+        }
+    }
+
+    fn unset_private_mode(&mut self, mode: PrivateMode) {
+        match mode {
+            PrivateMode::Named(NamedPrivateMode::SyncUpdate) => *self.drawing = None,
+            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor)
+                if is_full(self.term) =>
+            {
+                self.term.unset_private_mode(mode);
+                // Another size meanwhile may have moved lines there that nobody printed.
+                self.gone.taken = self.term.grid().history_size();
+            }
+            _ => self.term.unset_private_mode(mode),
         }
     }
 
@@ -506,7 +594,6 @@ impl Handler for Screen<'_> {
         scroll_up(rows: usize);
         scroll_down(rows: usize);
         insert_blank_lines(rows: usize);
-        delete_lines(rows: usize);
         erase_chars(count: usize);
         delete_chars(count: usize);
         move_backward_tabs(count: u16);
@@ -516,13 +603,10 @@ impl Handler for Screen<'_> {
         clear_line(mode: LineClearMode);
         clear_tabs(mode: TabulationClearMode);
         set_tabs(interval: u16);
-        reset_state();
         reverse_index();
         terminal_attribute(attr: Attr);
         set_mode(mode: Mode);
         unset_mode(mode: Mode);
-        set_private_mode(mode: PrivateMode);
-        unset_private_mode(mode: PrivateMode);
         set_scrolling_region(top: usize, bottom: Option<usize>);
         set_active_charset(index: CharsetIndex);
         configure_charset(index: CharsetIndex, charset: StandardCharset);

@@ -22,8 +22,13 @@ pub const COLS: u16 = 80;
 pub const ROWS: u16 = 24;
 
 /// Waits until `true`, or says what didn't come.
-pub fn until(what: &str, mut is: impl FnMut() -> bool) {
-    let give_up = Instant::now() + Duration::from_secs(20);
+pub fn until(what: &str, is: impl FnMut() -> bool) {
+    until_for(what, Duration::from_secs(20), is);
+}
+
+/// The same, with more patience.
+pub fn until_for(what: &str, patience: Duration, mut is: impl FnMut() -> bool) {
+    let give_up = Instant::now() + patience;
     while !is() {
         assert!(Instant::now() < give_up, "{what}");
         std::thread::sleep(Duration::from_millis(5));
@@ -170,6 +175,15 @@ impl Window {
         self.shown.lock().unwrap().bytes.clone()
     }
 
+    /// The person types `command`; waits until the window was sent all that it prints.
+    pub fn runs(&self, command: &str) {
+        let before = self.count();
+        self.types(format!("{command}; echo DO''NE\r").as_bytes());
+        until("the command is done", || {
+            self.bytes()[before..].windows(4).any(|w| w == b"DONE")
+        });
+    }
+
     /// How much it was sent.
     pub fn count(&self) -> usize {
         self.shown.lock().unwrap().count
@@ -308,6 +322,22 @@ impl App {
     pub fn wait_for(&self, text: &str) {
         until(&format!("a viewer never saw {text:?}"), || {
             self.rows().iter().any(|r| r.contains(text))
+        });
+    }
+
+    /// Everything `yapp-term` sent since packet `from`, for everyone and for late viewers.
+    pub fn received(&self, from: usize) -> String {
+        let packets = self.packets.lock().unwrap();
+        let bytes: Vec<u8> = packets[from..].iter().flat_map(|p| p.1.clone()).collect();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// Someone comes late. Waits until they have the screen.
+    pub fn late(&self) {
+        let told = self.told();
+        self.tell(Tell::Fresh);
+        until("a late viewer has the screen", || {
+            self.packets.lock().unwrap()[told..].iter().any(|p| p.0)
         });
     }
 

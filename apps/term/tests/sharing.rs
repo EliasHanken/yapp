@@ -78,14 +78,7 @@ fn nobody_sees_anything_before_the_person_says_yes_or_from_before_it() {
     window.types(b"echo la''ter\r");
     app.wait_for("later");
     until("the same screen", || app.rows() == window.rows());
-    let sent = app
-        .packets
-        .lock()
-        .unwrap()
-        .iter()
-        .flat_map(|p| p.1.clone())
-        .collect();
-    assert!(!String::from_utf8(sent).unwrap().contains("earlier"));
+    assert!(!app.received(0).contains("earlier"));
 
     // Stopped, the shell goes on alone; shared again, it starts afresh.
     app.tell(Tell::Stop);
@@ -140,14 +133,77 @@ fn a_pause_shows_nothing_of_what_happens_in_it() {
     });
     app.tell(Tell::Resume);
     app.wait_for("after");
-    let sent: Vec<u8> = app
-        .packets
-        .lock()
-        .unwrap()
-        .iter()
-        .flat_map(|p| p.1.clone())
-        .collect();
-    assert!(!String::from_utf8(sent).unwrap().contains("hunter2"));
+    assert!(!app.received(0).contains("hunter2"));
+}
+
+/// The promise itself. A secret is printed in every state in which nothing may be sent, and
+/// in every way that could keep it for later: scrolled away, cleared, in a drawing that is
+/// never finished, off the screen of a window that then grows. (A drawing is `?2026h`; the
+/// prompt after it is in it too.)
+#[test]
+fn a_secret_printed_while_nothing_may_be_sent_never_leaves() {
+    const PRINTS: &str = "printf '\\033[?2026l'; seq -f se''cret%g 60; \
+        printf '\\033[?2026h'; seq -f se''cret%g 60; printf '\\033[H\\033[2J'";
+    let home = Home::new();
+    let listener = Listener::bind(&home.data()).unwrap();
+    let window = Window::open(&home, SHARES);
+    let app = App::welcome(&listener);
+    window.wait_for("$");
+    let mut rows = 24;
+    // Goes on, and shows `mark`; then someone comes late and the window grows.
+    let mut goes_on = |tell: Tell, mark: &str| {
+        app.tell(tell);
+        let (start, end) = mark.split_at(3);
+        window.runs(&format!("printf '\\033[?2026l'; echo {start}''{end}"));
+        app.wait_for(mark);
+        app.late();
+        rows += 20;
+        window.resize(80, rows);
+        until("the new size", || {
+            app.view.lock().unwrap().size() == [80, rows]
+        });
+        app.late();
+    };
+
+    window.runs(PRINTS);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(app.told(), 0, "before the yes");
+    goes_on(Tell::Share, "first-share");
+
+    for (tell, state, on, mark) in [
+        (Tell::Pause, State::Paused, Tell::Resume, "after-pause"),
+        (Tell::Stop, State::Ended, Tell::Share, "after-stop"),
+    ] {
+        app.tell(tell);
+        until("it is so", || app.view.lock().unwrap().state() == state);
+        let told = app.told();
+        window.runs(PRINTS);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(app.told(), told, "{state:?}");
+        if state == State::Paused {
+            app.late();
+        }
+        goes_on(on, mark);
+    }
+
+    // What everyone saw and was then cleared, late viewers don't get.
+    window.runs("seq -f cle''ared%g 60");
+    app.wait_for("cleared60");
+    window.runs("printf '\\033[3J\\033[H\\033[2J'; echo em''pty");
+    app.wait_for("empty");
+    until("cleared", || !app.rows().concat().contains("cleared"));
+    let told = app.told();
+    app.late();
+    assert!(app.received(told).contains("empty"));
+    assert!(!app.received(told).contains("cleared"));
+
+    window.types(b"exit\r");
+    until("the app hears", || app.is_over());
+    let all = app.received(0);
+    for mark in ["first-share", "after-pause", "after-stop", "cleared60"] {
+        assert!(all.contains(mark), "{mark} was never seen");
+    }
+    assert!(!all.contains("secret"));
 }
 
 #[test]
@@ -163,7 +219,9 @@ fn keys_and_output_go_through_byte_for_byte() {
     assert_eq!(std::fs::read(home.path().join("typed")).unwrap(), every);
 
     let before = window.bytes().len();
-    window.types(b"cat typed; echo; echo DO''NE\r");
+    // The terminal is still raw, so a Return isn't made a newline: bash's line editing takes
+    // it all the same, dash (`sh` on Ubuntu) doesn't.
+    window.types(b"cat typed; echo; echo DO''NE\n");
     until("printed", || {
         let printed = &window.bytes()[before..];
         printed.windows(6).any(|w| w == b"\nDONE\n")
@@ -202,14 +260,7 @@ fn what_a_program_prints_reaches_the_app_only_as_text() {
     let hostile = r"printf '\033]52;c;c2VjcmV0\007\033]0;evil title\007\033]8;;http://evil.example\007link\033]8;;\007'";
     window.types(format!("clear; {hostile}; echo; echo SHO''WN\r").as_bytes());
     app.wait_for("SHOWN");
-    let sent: Vec<u8> = app
-        .packets
-        .lock()
-        .unwrap()
-        .iter()
-        .flat_map(|p| p.1.clone())
-        .collect();
-    let sent = String::from_utf8(sent).unwrap();
+    let sent = app.received(0);
     assert!(!sent.contains('\u{1b}') && !sent.contains("\\u001b"));
     // The person's own terminal gets all of it, as without yapp-term.
     let shown = window.bytes();
@@ -225,11 +276,13 @@ fn what_a_program_prints_reaches_the_app_only_as_text() {
 fn a_flood_ends_with_the_same_screen_for_everyone() {
     let home = Home::new();
     let (_listener, window, app) = shared(&home);
-    window.types(b"yes 'all work and no play' | head -n 2000000; echo OV''ER\r");
+    // As much as may wait unread: an unoptimised grid can't keep up with more, and then the
+    // share would rightly end.
+    window.types(b"yes 'all work and no play' | head -n 140000; echo OV''ER\r");
     window.wait_for("OVER");
     app.wait_for("OVER");
     until("the same screen", || app.rows() == window.rows());
-    let sent: usize = app.packets.lock().unwrap().iter().map(|p| p.1.len()).sum();
+    let sent = app.received(0).len();
     assert!(sent < 2_000_000, "{sent} bytes sent");
     assert!(!app.is_over());
 }
@@ -313,7 +366,13 @@ fn the_terminal_is_as_it_was_after_a_crash_or_a_kill() {
         assert!(window.shows("yapp-term was stopped"), "{:?}", window.rows());
         assert!(!window.shows("FULL SCREEN"));
         let bytes = window.bytes();
-        for off in [&b"\x1b[?1049l"[..], b"\x1b[?1000l", b"\x1b[?25h"] {
+        for off in [
+            &b"\x1b[?1049l"[..],
+            b"\x1b[?1000l",
+            b"\x1b[<99u",
+            b"\x1b[>4m",
+            b"\x1b[?25h",
+        ] {
             assert!(bytes.windows(off.len()).any(|w| w == off));
         }
         until("the app hears", || app.is_over());

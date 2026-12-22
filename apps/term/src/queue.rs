@@ -1,11 +1,16 @@
 //! From the thread that passes output through to the one that reads it into the grid.
 //!
 //! The person's terminal comes first. It waits for the grid only while there is more
-//! unread output than [`MOST`], and never longer than [`PATIENCE`]: then the sharing ends
-//! and the terminal goes on without it. Output can't be left out instead, since a grid that
-//! missed a piece would show viewers something that isn't there.
+//! unread output than [`MOST`], and not longer than [`PATIENCE`] in all until the grid has
+//! caught up: then the sharing ends and the terminal goes on without it. Output can't be
+//! left out instead, since a grid that missed a piece would show viewers something that
+//! isn't there.
+//!
+//! What the app tells waits its turn here, so that a yes counts from the right place in the
+//! output. A stop or a pause counts at once too ([`Queue::hushes`]).
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -15,7 +20,7 @@ use crate::grid::Size;
 
 /// Unread output kept, in bytes.
 const MOST: usize = 4 << 20;
-/// How long the terminal may ever wait.
+/// How long the terminal may wait, all its waits together, until everything is read.
 const PATIENCE: Duration = Duration::from_secs(1);
 /// What an entry counts besides its output.
 const ENTRY: usize = 64;
@@ -59,6 +64,8 @@ pub enum Next {
 struct Inside {
     events: VecDeque<Event>,
     size: usize,
+    /// How long the terminal has waited since everything was read.
+    waited: Duration,
     finished: bool,
     ended: Option<End>,
 }
@@ -68,6 +75,12 @@ struct Inside {
 pub struct Queue {
     inside: Mutex<Inside>,
     changed: Condvar,
+    hushes: AtomicU64,
+}
+
+/// Whether nothing more may leave after `event`.
+pub fn hushes(event: &Event) -> bool {
+    matches!(event, Event::Tell(Tell::Stop | Tell::Pause))
 }
 
 fn size(event: &Event) -> usize {
@@ -81,20 +94,30 @@ fn size(event: &Event) -> usize {
 impl Queue {
     /// Adds an event, unless sharing is over.
     pub fn push(&self, event: Event) {
-        let give_up = Instant::now() + PATIENCE;
+        if hushes(&event) {
+            self.hushes.fetch_add(1, Ordering::SeqCst);
+        }
+        // What the app tells comes on a thread that nothing waits for.
+        let holds_up = !matches!(event, Event::Tell(_));
         let size = size(&event);
         let mut q = self.lock();
         while q.ended.is_none() && q.size > 0 && q.size + size > MOST {
-            let left = give_up.saturating_duration_since(Instant::now());
+            if !holds_up {
+                q = self.changed.wait(q).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            let left = PATIENCE.saturating_sub(q.waited);
             if left.is_zero() {
                 self.end(q, End::Behind);
                 return;
             }
+            let began = Instant::now();
             q = self
                 .changed
                 .wait_timeout(q, left)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+            q.waited += began.elapsed();
         }
         if q.ended.is_none() {
             q.size += size;
@@ -102,6 +125,11 @@ impl Queue {
             drop(q);
             self.changed.notify_all();
         }
+    }
+
+    /// How many stops and pauses the app has told, also those still waiting in here.
+    pub fn hushes(&self) -> u64 {
+        self.hushes.load(Ordering::SeqCst)
     }
 
     /// The next event, waiting for it until `due`, or however long it takes.
@@ -113,6 +141,9 @@ impl Queue {
             }
             if let Some(event) = q.events.pop_front() {
                 q.size -= size(&event);
+                if q.events.is_empty() {
+                    q.waited = Duration::ZERO;
+                }
                 drop(q);
                 self.changed.notify_all();
                 return Next::Event(event);
@@ -168,6 +199,7 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
@@ -180,6 +212,26 @@ mod tests {
         assert!(began.elapsed() < PATIENCE * 3 / 2, "{:?}", began.elapsed());
         assert_eq!(queue.ended(), Some(End::Behind));
         assert_eq!(queue.next(None), Next::Closed);
+    }
+
+    #[test]
+    fn a_reader_that_is_slow_costs_the_terminal_no_more_than_one_that_hangs() {
+        let queue = std::sync::Arc::new(Queue::default());
+        let slow = queue.clone();
+        let reader = std::thread::spawn(move || {
+            while slow.next(None) != Next::Closed {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let mut waited = Duration::ZERO;
+        for _ in 0..500 {
+            let began = Instant::now();
+            queue.push(Event::Output(vec![b'x'; 65_536]));
+            waited += began.elapsed();
+        }
+        assert!(waited < PATIENCE * 3 / 2, "{waited:?}");
+        assert_eq!(queue.ended(), Some(End::Behind));
+        reader.join().unwrap();
     }
 
     #[test]
