@@ -367,6 +367,41 @@ async fn the_standup_widget_updates_after_check_in(pool: PgPool) {
     assert_eq!(people_on_card(&both), [w.s.bob, w.s.alice]);
 }
 
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_standup_goes_on_after_its_message_is_deleted(pool: PgPool) {
+    let (w, alice) = World::new(pool).await;
+    let mut opened = None;
+    for _ in 0..4 {
+        w.command(&alice, "standup", "").await;
+        opened = eventually(Duration::from_secs(4), || w.standup(&alice)).await;
+        if opened.is_some() {
+            break;
+        }
+    }
+    let opened = opened.expect("/standup set the widget");
+    let said = announcement(&w, &alice).await;
+    let path = format!("/v1/channels/{}/messages/{}", w.s.a_general, said.id);
+    let r = (w.http.delete(w.url(&path)).bearer_auth(&alice).send().await).unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+
+    let bob = w.login("bob").await;
+    let check_in = json!({ "type": "widget_button", "installation_id": w.installation,
+                           "widget_id": "standup", "custom_id": "check-in" });
+    w.interact(&bob, check_in).await;
+    let updated = eventually(Duration::from_secs(4), || async {
+        w.standup(&alice).await.filter(|s| s.rev > opened.rev)
+    })
+    .await
+    .expect("the widget still follows the board");
+    let bob_in = WidgetNode::Text { text: "Bob".into() };
+    assert_eq!(
+        updated.content[1],
+        WidgetNode::List {
+            items: vec![bob_in]
+        }
+    );
+}
+
 /// The message `/standup` posted.
 async fn announcement(w: &World, token: &str) -> MessageDto {
     (w.bot_messages(token).await.into_iter())

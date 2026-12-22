@@ -95,6 +95,15 @@ impl Boards {
         }
     }
 
+    /// `message` is no longer there: `channel`'s standup goes on without it.
+    pub fn message_gone(&mut self, channel: ChannelId, message: MessageId) {
+        if let Some(board) = self.boards.get_mut(&channel)
+            && board.message == Some(message)
+        {
+            board.message = None;
+        }
+    }
+
     /// `user` checks in to `channel`'s standup for `day` (opening it if it isn't).
     pub fn check_in(
         &mut self,

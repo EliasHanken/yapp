@@ -69,26 +69,37 @@ pub async fn check_in(boards: Shared, i: Interaction) -> Result<()> {
 }
 
 /// Draw `channel`'s board as it is now, out of the workspace's `people`: the message's
-/// card, then the widget.
+/// card, then the widget, which is drawn whatever became of the message.
 async fn redraw(client: &Client, channel: ChannelId, boards: &Shared, people: usize) -> Result<()> {
-    patiently(|| async {
+    let message = patiently(|| async {
         let shown = lock(boards)
             .board(channel)
             .and_then(|b| b.message.zip(b.announcement(people)));
         match shown {
-            Some((message, now)) => client.edit(channel, message, now).await.map(drop),
+            Some((message, now)) => match client.edit(channel, message, now).await {
+                // Someone deleted it, a moderator say.
+                Err(Error::Api {
+                    code: ErrorCode::NotFound,
+                    ..
+                }) => {
+                    lock(boards).message_gone(channel, message);
+                    Ok(())
+                }
+                edited => edited.map(drop),
+            },
             None => Ok(()),
         }
     })
-    .await?;
-    patiently(|| async {
+    .await;
+    let widget = patiently(|| async {
         let content = lock(boards).board(channel).map(|b| b.widget(people));
         match content {
             Some(content) => (client.set_widget(channel, WIDGET, content).await).map(drop),
             None => Ok(()),
         }
     })
-    .await
+    .await;
+    message.and(widget)
 }
 
 /// `draw`, waiting out the channel's limit: a bot may write once a second in a channel,
