@@ -400,8 +400,9 @@ and answers it once, within 3 seconds.
   nodes, 2,000 characters and 40 lines of text. It needs only `messages:write`, since
   there is nothing in it to click. A message still needs text, and the text always shows
   above the card: it's what search, notifications and older apps have, and a report
-  keeps the card's words beside it. An app that doesn't know cards skips it and shows
-  the text and the buttons. `GET /v1/bot/me` lists `message_cards.v1` in `features`; the
+  keeps the card's words and the ids on it beside it. An app that doesn't know cards skips it and shows
+  the text and the buttons; its cache keeps what it skipped as it came, for the version
+  that knows it. `GET /v1/bot/me` lists `message_cards.v1` in `features`; the
   SDK leaves the card out for a server that doesn't. Changing a card is an edit: the
   message keeps its place and marks nothing unread.
 - **Widget buttons** (M3 slice 6, section 8) are interactions too:
