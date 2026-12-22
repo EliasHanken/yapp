@@ -24,6 +24,8 @@ use crate::icons::{Icon, icon};
 use crate::message_list::{now_ms, past_label};
 use crate::palette::{self, Command};
 use crate::ui::avatar::{self as ui_avatar, AvatarSize};
+use crate::ui::button::secondary_button;
+use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;
@@ -867,6 +869,37 @@ pub fn parse_snippet(snippet: &str) -> (String, Option<Range<usize>>) {
     (snippet.to_string(), None)
 }
 
+impl SearchOverlay {
+    /// Nothing found: where it looked, and searching wider if a filter narrowed it.
+    fn render_nothing(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let query = ParsedQuery::parse(self.input.read(cx).text());
+        let filtered = Filter::ALL.into_iter().any(|f| f.is_set(&query));
+        let title = match self.server {
+            ServerSearch::Done => "No matches",
+            _ => "No matches in the messages kept on this device",
+        };
+        let hint = match filtered {
+            true => "The filters may leave out what you're looking for.",
+            false => "Try fewer or other words.",
+        };
+        let wider = (filtered && !query.text.is_empty()).then(|| {
+            secondary_button("search-wider", "Search without the filters", &t).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    (this.input).update(cx, |input, cx| input.set_text(query.text.clone(), cx));
+                    window.focus(&this.input.focus_handle(cx), cx);
+                }),
+            )
+        });
+        empty_state(Icon::Search, title, Some(hint.into()), &t)
+            .children(moves_row(wider))
+            .id("search-nothing")
+            .role(Role::Status)
+            .aria_label(title)
+            .aria_description(hint)
+    }
+}
+
 impl Render for SearchOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -879,12 +912,12 @@ impl Render for SearchOverlay {
             (_, false) => None,
             (_, true) if self.error.is_some() => self.error.clone(),
             (ServerSearch::Waiting, true) => Some("Searching…".into()),
-            (ServerSearch::Done, true) => Some("No matches".into()),
             (ServerSearch::NotAsked, true) if self.query_len < MIN_QUERY_CHARS => Some(format!(
                 "Type at least {MIN_QUERY_CHARS} characters to search messages"
             )),
-            (ServerSearch::NotAsked, true) => Some("No matches in cached messages".into()),
+            (ServerSearch::Done | ServerSearch::NotAsked, true) => None,
         };
+        let nothing = (hint.is_none() && self.hits.is_empty()).then(|| self.render_nothing(cx));
         self.images.set_scale(window.scale_factor());
         self.fetch_pictures(cx);
         let mut rows: Vec<AnyElement> = Vec::with_capacity(self.hits.len());
@@ -941,6 +974,7 @@ impl Render for SearchOverlay {
                     .p(Theme::space(2))
                     .overflow_y_scroll()
                     .children(rows)
+                    .children(nothing)
                     .when_some(hint, |d, h| {
                         d.child(
                             div()
@@ -1129,6 +1163,37 @@ mod tests {
         let hit = &results(&tree)[0];
         assert!(hit.starts_with("Mira, "), "{hit}");
         assert!(hit.ends_with(", in #design: hello there"), "{hit}");
+    }
+
+    #[gpui::test]
+    fn when_a_filter_hides_everything_search_offers_to_drop_it(cx: &mut gpui::TestAppContext) {
+        use crate::a11y_tree;
+        use crate::shell_fixture::{message, open, person, workspace};
+
+        let home = workspace("Home", yapp_domain::Role::Member, &["general", "design"]);
+        let hello = message(home.channels[0].id, 1, &person("Mira"), "hello there");
+        let mut o = open(cx, vec![home], vec![hello]);
+        o.cx.simulate_keystrokes("cmd-k");
+        o.cx.simulate_input("hello in:design");
+        let tree = a11y_tree::tree(o.cx);
+        let none = "No matches in the messages kept on this device";
+        assert_eq!(tree.buttons_in(none), ["Search without the filters"]);
+        // Past the field and the three filters.
+        o.cx.simulate_keystrokes("tab tab tab tab");
+        o.press("enter");
+        let search = o.shell(|s, _, _| s.search_overlay()).expect("open");
+        let typed = search.read_with(o.cx, |s, cx| s.input.read(cx).text().to_owned());
+        assert_eq!(typed, "hello");
+        assert_eq!(
+            kinds(&search.read_with(o.cx, |s, _| s.hits.clone())),
+            ["hello there"]
+        );
+
+        o.cx.simulate_input("zzz");
+        assert!(
+            a11y_tree::tree(o.cx).buttons_in(none).is_empty(),
+            "no filter to drop"
+        );
     }
 
     /// Someone this device never saw a message of is only in the list of people.

@@ -52,6 +52,7 @@ mod editing;
 mod emoji_picker;
 mod errors;
 mod escape;
+mod first_moves;
 mod flags;
 mod form;
 mod forum_view;

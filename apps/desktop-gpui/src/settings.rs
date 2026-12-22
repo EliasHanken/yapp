@@ -1164,7 +1164,7 @@ impl SettingsPanel {
         self.select_tab(SettingsTab::Apps, cx);
     }
 
-    fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+    pub(crate) fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if tab == self.tab {
             return;
         }

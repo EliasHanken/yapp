@@ -32,7 +32,7 @@ use crate::icons::{Icon, icon};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
 use crate::message_list::{MessageList, Refreshed};
 use crate::message_panel;
-use crate::new_direct::{NewDirectDialog, NewDirectEvent};
+use crate::new_direct::{MayFind, NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
 use crate::palette::Command;
 use crate::people::conversation_name;
@@ -180,6 +180,8 @@ pub struct Shell {
     /// The menu for a person right-clicked outside the members panel (#144) and its
     /// keys.
     pub(crate) person_menu: crate::ui::menu::ContextMenu<crate::person_menu::PersonMenuTarget>,
+    /// Channels a first hello is on its way to (`first_moves`).
+    pub(crate) saying_hello: HashSet<ChannelId>,
     /// Whose + or Aa menu is open: the channel's composer's, or the thread's.
     pub(crate) tools_for: ComposeTarget,
     /// A person's profile card, when one is open (#145).
@@ -365,7 +367,7 @@ pub struct Shell {
     pub(crate) left_at: yapp_client_core::LeftAt,
     /// The places you were reading at in the channels you're not in.
     pub(crate) places: HashMap<ChannelId, crate::coming_back::Place>,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     pub(crate) list_focus: FocusHandle,
     /// The summary under the message whose thread was opened last, which takes focus
     /// back when the thread closes.
@@ -449,6 +451,7 @@ impl Shell {
                 }
                 this.mark_seen_if_watching(cx);
             }),
+            cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
                 // In a command's form or after its chip, ↑ in an empty field isn't "edit
                 // your last".
@@ -517,6 +520,7 @@ impl Shell {
             format_menu: Default::default(),
             format_menu_keys: crate::ui::menu::MenuState::new(cx),
             person_menu: crate::ui::menu::ContextMenu::new(cx),
+            saying_hello: HashSet::new(),
             tools_for: ComposeTarget::Channel,
             profile_card: Default::default(),
             poll_menu: None,
@@ -1404,6 +1408,20 @@ impl Shell {
         panel.update(cx, |p, cx| p.show_app(bot, cx));
     }
 
+    /// The settings, open at `tab`.
+    pub(crate) fn open_settings_at(
+        &mut self,
+        tab: crate::settings::SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fixture {
+            return;
+        }
+        let panel = self.show_settings(window, cx);
+        panel.update(cx, |p, cx| p.select_tab(tab, cx));
+    }
+
     /// Open the settings, in place of any other dialog.
     fn show_settings(
         &mut self,
@@ -1587,15 +1605,26 @@ impl Shell {
 
     fn new_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| NewDirectDialog::new(rt, client, theme, window, cx));
+        let may = MayFind {
+            add_friends: self.friends_shown,
+            invite: (self.workspaces.get(self.ws_ix)).is_some_and(|w| w.role.manages_channels()),
+        };
+        let dialog = cx.new(|cx| NewDirectDialog::new(rt, client, theme, window, cx).offering(may));
         let sub = cx.subscribe_in(
             &dialog,
             window,
             |this, _, event: &NewDirectEvent, window, cx| {
                 this.close_modal(window, cx);
-                if let NewDirectEvent::Opened(channel) = *event {
-                    this.reload_workspaces();
-                    this.select_channel(channel, cx);
+                match *event {
+                    NewDirectEvent::Dismiss => {}
+                    NewDirectEvent::Opened(channel) => {
+                        this.reload_workspaces();
+                        this.select_channel(channel, cx);
+                    }
+                    NewDirectEvent::AddFriend => this.add_friend(window, cx),
+                    NewDirectEvent::InvitePeople => {
+                        this.open_members_with(this.ws_ix, None, None, window, cx)
+                    }
                 }
             },
         );
@@ -2583,31 +2612,24 @@ impl Shell {
             )
     }
 
-    fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// In place of the composer, while something keeps you from writing here.
+    pub(crate) fn composer_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.render_blocked_note()
+            .or_else(|| self.render_rules_note(cx))
+            .or_else(|| self.render_timed_out_note())
+    }
+
+    pub(crate) fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let notice =
-            |glyph: Icon, text: String| empty_state(glyph, text, None, &t).into_any_element();
         if let Some(e) = &self.list_error {
-            return notice(Icon::Failed, e.clone());
+            return empty_state(Icon::Failed, e.clone(), None, &t).into_any_element();
         }
         if let Some(forum) = self.render_forum(cx) {
             return forum;
         }
         match &self.list {
-            None => notice(Icon::Channel, "No channel selected".into()),
-            Some(l) if l.len() == 0 => match self.current_channel() {
-                Some(ch) => notice(
-                    voice::channel_icon(ch),
-                    format!("No messages in {} yet", voice::prose_name(ch)),
-                ),
-                None => notice(
-                    Icon::NewMessage,
-                    format!(
-                        "This is the start of your conversation with {}",
-                        self.current_title()
-                    ),
-                ),
-            },
+            None => self.render_no_messages(cx),
+            Some(l) if l.len() == 0 => self.render_no_messages(cx),
             Some(l) => {
                 let state = l.state.clone();
                 self.begin_catching_up();
@@ -2748,11 +2770,7 @@ impl Render for Shell {
                 let body = self.render_body(cx);
                 // Rules that wait for you open their page once, and close the composer.
                 self.welcome_when_due(window, cx);
-                let composer = match self
-                    .render_blocked_note()
-                    .or_else(|| self.render_rules_note(cx))
-                    .or_else(|| self.render_timed_out_note())
-                {
+                let composer = match self.composer_note(cx) {
                     Some(note) => note,
                     None => {
                         let composer = self.render_composer(ComposeTarget::Channel, window, cx);
