@@ -130,6 +130,8 @@ pub(crate) enum ChannelAction {
     InvitePeople,
     CopyLink,
     Edit,
+    /// Who is kept out of it, for those who may let them back in.
+    KeptOut,
     /// Leave a private channel (asks first).
     Leave,
     /// End a temporary room for everyone (asks first).
@@ -171,6 +173,8 @@ pub(crate) struct ChannelFacts {
     pub linkable: bool,
     /// What you may do with it as a temporary room, if it is one.
     pub room: Option<RoomPowers>,
+    /// You may see who is kept out of it (`crate::keeping_out`).
+    pub kept_out: bool,
 }
 
 impl ChannelFacts {
@@ -206,6 +210,9 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
     }
     if f.room.map_or(f.role.manages_channels(), |r| r.rename) {
         rows.push(Edit);
+    }
+    if f.kept_out {
+        rows.push(KeptOut);
     }
     if f.kind == ChannelKind::Private {
         rows.push(Leave);
@@ -260,7 +267,7 @@ fn group(action: ChannelAction) -> Group {
     match action {
         MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
-        CopyLink | Edit => Group::CopyAndSettings,
+        CopyLink | Edit | KeptOut => Group::CopyAndSettings,
         Leave | EndRoom => Group::Danger,
         Back => Group::Back,
     }
@@ -316,6 +323,7 @@ fn item(
         Edit if f.room.is_some() => (Icon::Edit, "Rename the room".into()),
         Edit if voice => (Icon::Edit, "Edit voice channel".into()),
         Edit => (Icon::Edit, "Edit channel".into()),
+        KeptOut => (Icon::Ban, "Who's kept out…".into()),
         Leave if f.room.is_some() => (Icon::SignOut, "Leave the room".into()),
         Leave => (Icon::SignOut, "Leave the channel".into()),
         EndRoom => (Icon::Delete, "End the room".into()),
@@ -385,6 +393,7 @@ mod tests {
             seat: Seat::None,
             linkable: true,
             room: None,
+            kept_out: false,
         }
     }
 
@@ -430,6 +439,15 @@ mod tests {
         assert_eq!(rows, [Mute, NotifyAbout, InvitePeople, CopyLink, Leave]);
         let admin = channel_actions(&text(Role::Admin, ChannelKind::Private));
         assert_eq!(admin.last(), Some(&Leave), "the danger row is always last");
+    }
+
+    #[test]
+    fn those_who_may_see_who_is_kept_out() {
+        let f = ChannelFacts {
+            kept_out: true,
+            ..text(Role::Moderator, ChannelKind::Public)
+        };
+        assert_eq!(channel_actions(&f), [Mute, NotifyAbout, CopyLink, KeptOut]);
     }
 
     #[test]

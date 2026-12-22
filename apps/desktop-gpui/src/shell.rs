@@ -110,6 +110,8 @@ pub(crate) enum ModalKind {
     WhatsNew,
     CrashReport,
     Welcome,
+    KeepOut,
+    KeptOut,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.

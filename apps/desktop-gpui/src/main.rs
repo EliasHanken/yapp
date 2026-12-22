@@ -79,6 +79,7 @@ mod idle;
 mod image_viewer;
 mod image_zoom;
 mod invite_offer;
+mod keeping_out;
 mod leaving;
 mod lifecycle;
 mod link_card;

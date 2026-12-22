@@ -102,6 +102,7 @@ impl Shell {
             seat,
             linkable: self.client.channel_link(ch.id).is_some(),
             room: self.room_powers(ch.id),
+            kept_out: self.sees_kept_out(ch.id),
         })
     }
 
@@ -159,6 +160,7 @@ impl Shell {
             ChannelAction::InvitePeople => self.open_members_for(channel, true, window, cx),
             ChannelAction::CopyLink => self.copy_channel_link(channel, &facts, cx),
             ChannelAction::Edit => self.open_channel_editor_for(channel, false, window, cx),
+            ChannelAction::KeptOut => self.open_kept_out(channel, window, cx),
             ChannelAction::Leave => self.ask_to_leave(channel, &facts, window, cx),
             ChannelAction::EndRoom => self.ask_to_end_room(channel, window, cx),
             // Pages: handled above.

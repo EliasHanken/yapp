@@ -852,7 +852,7 @@ fn section(title: String, t: &Theme) -> gpui::Div {
 
 /// A person or bot, with an optional badge and their status if they have one; actions
 /// are added as further children.
-fn person_row(
+pub(crate) fn person_row(
     user: &UserDto,
     badge: Option<&'static str>,
     shown: Option<Status>,
