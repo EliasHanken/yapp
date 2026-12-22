@@ -1,0 +1,88 @@
+# Temporary voice rooms
+
+Decided by the founder on 2026-12-22: any member makes a voice room with one press, one at
+a time; it goes away by itself once everyone has left; admins can turn it off or limit it.
+It's part of the app, not a bot.
+
+## What it is
+
+A room is an ordinary voice channel with a row in a new table, `temporary_rooms`, that says
+who made it. Reading, joining, speaking, messages, time-outs and lockdowns are a channel's,
+and `authz.rs` stays the only rule for who reads it. New code: `rooms/` in the server, the
+`rooms.v1` feature, `rooms.rs` in the client core and in the app.
+
+| | |
+|---|---|
+| **Making one** | *Start a voice room* under the workspace's channels, or in ⌘J. It's made and you're in it. If you have one already, the same press takes you back to it |
+| **Name** | `adas-room`, from your display name, then `adas-room-2` if that's taken. Channel names have no apostrophes or capitals, and rooms follow them so links, search and older apps need nothing new. Its maker, and those who manage channels, can rename it |
+| **Where, and who sees it** | Last among the channels, for everyone in the workspace. Nobody is notified |
+| **Limiting who joins** | *Start a private voice room* instead: only people added see it, as in any private channel. Anyone in it adds people, and its maker can also take them out. Open or private is chosen when it's made and never changes, so nothing written in private becomes public |
+
+## When it ends
+
+A room ends when **nobody has been in voice in it for 3 minutes**. One rule for every case:
+
+- *Everyone left*: 3 minutes from the last one leaving. A dropped connection holds its seat
+  for 30 s first, as in any call.
+- *Nobody ever joined*: 3 minutes from when it was made.
+- *The server restarted*: every room gets a fresh 3 minutes, since seats live in memory.
+- *Its maker or a moderator ends it*: at once, for everyone in it, after a question.
+- *Its maker leaves, is removed or banned, or deletes their account*: they leave the call as
+  they do today. The room carries on for the others; moderators can still end it. When a
+  deleted account is emptied, a room still open loses its maker and their name.
+- *Its maker is timed out*: they may listen, but not speak, rename, add people or end it.
+- *Rooms are turned off*: no new ones; open ones end when they empty.
+
+One task looks every 15 s at the open rooms and the seats. No timers are kept per room, and
+nothing is added to joining or leaving. A room is ended in one transaction that gives up if
+someone just joined; someone who joins in the last instant is told the room is gone.
+
+## What goes with it
+
+**Its messages and files are deleted for everyone when it ends**, with their threads, pins,
+reactions, saves and reminders. The room says so under its name and in the message box, and
+the question before ending it says so again. To keep a message, forward it; to keep a file,
+download it.
+
+- Unread counts and mentions go. Search finds its messages only while it's open. A link to
+  it afterwards says it isn't there, as for any channel you can't see.
+- Reports keep their own copy of the message. Once the room is gone, only admins and the
+  owner see them, as for a channel no moderator can read.
+- Sending later into a room is refused: the message could be lost without a word.
+- Devices drop their copies when they next hear from the server.
+
+## Limits
+
+- One open room per person and workspace, held by a unique index. At most **10** open at
+  once in a workspace (admins choose 1 to 50); they count towards its 500 channels.
+- 10 rooms made or renamed per person in 10 minutes, since each one redraws everyone's list.
+- Admins choose who may make one: **everyone** (the start), **moderators and admins**, or
+  **nobody**.
+- Making one goes through `peace::Gate`: not while timed out, not in a lockdown for those who
+  joined in the hour before, not before agreeing to the rules. The word filter reads names.
+- **Blocked people**: an open room is like any voice channel, both may be in it. Nobody can
+  add someone to a private room when either has blocked the other.
+- **Audit log**: changing the setting, and ending someone else's room (its name and maker).
+  Making one isn't recorded: it isn't moderation, as with leaving.
+
+## The wire (`rooms.v1`)
+
+- `POST /v1/workspaces/{id}/rooms` `{private}` answers the channel, new or yours already.
+- `PUT /v1/rooms/{channel}/name`, `DELETE /v1/rooms/{channel}`.
+- `GET`/`PUT /v1/workspaces/{id}/room-settings` `{who, max_open}`.
+- `room` on `ChannelDto` (`{made_by}`) and `may_start_rooms` on `WorkspaceDto`.
+
+**Older apps** ignore those fields and show an ordinary voice channel they can join. When it
+ends their list is fetched again: by `directory.changed`, or, before that existed, by the
+connection closing to resync. Neither keeps a dead room. They lack the warning about
+messages; the room's topic, which every app shows, carries it for them.
+
+## For later
+
+*Who's in?* will need a room made by a bot, under a permission of its own. `rooms::open_room`
+takes the maker and the workspace and asks nothing about roles; the check for members sits in
+front of it. When custom roles come, *who may make one* becomes their `CreateRooms` switch.
+
+## Order
+
+1. Server and protocol. 2. Client core. 3. The app, the threat model and docs.
