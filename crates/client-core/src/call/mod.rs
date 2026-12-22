@@ -29,6 +29,8 @@ mod driver;
 mod effects;
 mod even_voices;
 mod noise;
+#[cfg(feature = "testing")]
+mod pretend;
 mod report;
 mod share;
 mod speaking;
@@ -44,7 +46,9 @@ use yapp_domain::UserId;
 use yapp_protocol::http::MediaEngine;
 
 pub use backgrounds::{BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE};
-pub use camera::{CameraError, CameraStop, CameraView, MAX_CAMERAS, TileSize, YourCamera};
+pub use camera::{
+    CameraError, CameraStop, CameraView, MAX_CAMERAS, SelfView, TileSize, YourCamera,
+};
 pub(crate) use delay::received_pings;
 pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
@@ -225,7 +229,7 @@ pub trait Call: Send {
 
     /// Hand the frames of your own camera, as sent, to `frames`, as
     /// [`Call::preview`] does for your share; `None`: stop.
-    fn camera_preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+    fn camera_preview(&self, preview: Option<(SelfView, ShareFrames)>) {
         let _ = preview;
     }
 
@@ -867,7 +871,7 @@ impl ClientHandle {
     }
 
     /// Show your own camera at `size` (`None`: it isn't shown): its frames come as
-    /// sent, as [`Self::camera_frame`] of your own id, never received back.
+    /// sent, mirrored for you, as [`Self::camera_frame`] of your own id, never received back.
     pub fn show_your_camera(&self, size: Option<PreviewSize>) {
         let changed = {
             let mut inner = self.shared.calls.lock();

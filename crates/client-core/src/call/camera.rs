@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
-use super::CaptureEnd;
+use super::{CaptureEnd, PreviewSize};
 
 /// The most cameras received at once.
 pub const MAX_CAMERAS: usize = 9;
@@ -115,6 +115,15 @@ pub enum CameraError {
 pub struct TileSize {
     pub width: u32,
     pub height: u32,
+}
+
+/// How you see your own camera: how big, and as in a mirror or as others see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SelfView {
+    pub size: PreviewSize,
+    /// Flipped left to right, by the engine, off the UI thread. Only what you see: what
+    /// is sent never is.
+    pub mirrored: bool,
 }
 
 /// How the app draws others' cameras now.

@@ -28,8 +28,8 @@ use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
     CallState, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, NoiseSuppressionState,
-    PICK_WAIT, PreviewSize, ScreenShare, ShareError, ShareFrames, ShareStarted, ShareStop,
-    ShareTarget, Speaker, delay, devices, effects, even_voices, noise, share, stats,
+    PICK_WAIT, PreviewSize, ScreenShare, SelfView, ShareError, ShareFrames, ShareStarted,
+    ShareStop, ShareTarget, Speaker, delay, devices, effects, even_voices, noise, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -95,7 +95,7 @@ struct Live {
     /// Whose cameras it receives, with each one's watch number and size.
     cameras: HashMap<UserId, (u64, TileSize)>,
     /// How it draws your own camera for you, if it does.
-    camera_previewing: Option<PreviewSize>,
+    camera_previewing: Option<SelfView>,
     /// The revision of your camera effect it was last given ([`effects::revision`]).
     look_rev: Option<u64>,
 }

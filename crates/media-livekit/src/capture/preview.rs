@@ -1,4 +1,4 @@
-//! Your own share, drawn for you in the app as it is captured (issue #113): never
+//! Your own share or camera, drawn for you in the app as it is sent (issue #113): never
 //! received back from the media server, so it costs no bandwidth and shows what goes
 //! out without the network's delay.
 //!
@@ -6,13 +6,14 @@
 //! one goes to the app only while the app shows the share, no more often than it draws
 //! it, and no bigger. On macOS that frame is ScreenCaptureKit's own IOSurface, which
 //! the app draws as it is: no copy. Elsewhere it is scaled down to the size drawn, then
-//! converted to BGRA, on the capture's thread.
+//! converted to BGRA, on the capture's thread. So is a camera shown mirrored
+//! ([`SelfView::mirrored`]) on every system: what draws a native buffer can't flip it.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::VideoBuffer;
-use yapp_client_core::call::{Picture, PreviewSize, ShareFrame, ShareFrames};
+use yapp_client_core::call::{Picture, SelfView, ShareFrame, ShareFrames};
 
 use super::{FrameSize, fit_within};
 use crate::share::watch::bgra;
@@ -23,17 +24,17 @@ use crate::share::watch::bgra;
 pub(crate) struct Preview(Arc<Mutex<Option<Tap>>>);
 
 struct Tap {
-    size: PreviewSize,
+    view: SelfView,
     frames: ShareFrames,
     /// When the next frame is due; `None`: at once.
     next: Option<Instant>,
 }
 
 impl Preview {
-    /// Draw frames at `size` into `frames` from now on; `None`: stop.
-    pub(crate) fn set(&self, preview: Option<(PreviewSize, ShareFrames)>) {
-        *self.lock() = preview.map(|(size, frames)| Tap {
-            size,
+    /// Draw frames as `view` says into `frames` from now on; `None`: stop.
+    pub(crate) fn set(&self, preview: Option<(SelfView, ShareFrames)>) {
+        *self.lock() = preview.map(|(view, frames)| Tap {
+            view,
             frames,
             next: None,
         });
@@ -45,7 +46,7 @@ impl Preview {
     }
 
     fn offer_at(&self, buffer: &dyn VideoBuffer, now: Instant) {
-        let (size, frames) = {
+        let (view, frames) = {
             let mut tap = self.lock();
             let Some(tap) = tap
                 .as_mut()
@@ -53,11 +54,11 @@ impl Preview {
             else {
                 return;
             };
-            tap.next = Some(next_due(tap.next, now, tap.size.fps));
-            (tap.size, tap.frames.clone())
+            tap.next = Some(next_due(tap.next, now, tap.view.size.fps));
+            (tap.view, tap.frames.clone())
         };
         // Converted with the lock let go: the app may change the size meanwhile.
-        if let Some(frame) = picture(buffer, size) {
+        if let Some(frame) = picture(buffer, view) {
             frames.send(frame);
         }
     }
@@ -80,11 +81,15 @@ fn next_due(was_due: Option<Instant>, now: Instant, fps: u32) -> Instant {
     }
 }
 
-/// `buffer` ready to draw at no more than `size`.
-fn picture(buffer: &dyn VideoBuffer, size: PreviewSize) -> Option<ShareFrame> {
+/// `buffer` ready to draw as `view` says.
+fn picture(buffer: &dyn VideoBuffer, view: SelfView) -> Option<ShareFrame> {
+    let size = view.size;
     #[cfg(target_os = "macos")]
-    if let Some(surface) = crate::share::watch::PixelBuffer::of(buffer) {
-        // ScreenCaptureKit's own buffer, which GPUI draws as it is, scaled on the GPU.
+    if let Some(surface) = (!view.mirrored)
+        .then(|| crate::share::watch::PixelBuffer::of(buffer))
+        .flatten()
+    {
+        // The system's own buffer, which GPUI draws as it is, scaled on the GPU.
         return Some(ShareFrame {
             width: buffer.width(),
             height: buffer.height(),
@@ -107,23 +112,39 @@ fn picture(buffer: &dyn VideoBuffer, size: PreviewSize) -> Option<ShareFrame> {
         true => i420,
         false => i420.scale(fit.width as i32, fit.height as i32),
     };
+    let mut pixels = bgra(&i420);
+    if view.mirrored {
+        mirror(&mut pixels, fit.width as usize);
+    }
     Some(ShareFrame {
         width: fit.width,
         height: fit.height,
-        picture: Picture::Bgra(Arc::new(bgra(&i420))),
+        picture: Picture::Bgra(Arc::new(pixels)),
     })
+}
+
+/// Flips BGRA pixels, `width` to a row, left to right.
+fn mirror(pixels: &mut [u8], width: usize) {
+    let (pixels, _) = pixels.as_chunks_mut::<4>();
+    for row in pixels.chunks_exact_mut(width.max(1)) {
+        row.reverse();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use livekit::webrtc::prelude::I420Buffer;
+    use yapp_client_core::call::PreviewSize;
 
     use super::*;
 
-    const TILE: PreviewSize = PreviewSize {
-        width: 512,
-        height: 288,
-        fps: 15,
+    const TILE: SelfView = SelfView {
+        size: PreviewSize {
+            width: 512,
+            height: 288,
+            fps: 15,
+        },
+        mirrored: false,
     };
 
     fn screen(width: u32, height: u32) -> I420Buffer {
@@ -200,6 +221,49 @@ mod tests {
         assert_eq!(pixels.len(), 512 * 288 * 4);
         let red = &pixels[..4];
         assert!(red[2] > 200 && red[0] < 60 && red[3] == 255, "{red:?}");
+    }
+
+    /// Where the bright column of a dark picture is drawn.
+    fn bright_column(frame: &ShareFrame) -> usize {
+        let Picture::Bgra(pixels) = &frame.picture else {
+            panic!("pixels");
+        };
+        let row = &pixels.as_chunks::<4>().0[..frame.width as usize];
+        let brightest = (0..row.len()).max_by_key(|x| row[*x][1]);
+        brightest.expect("a row")
+    }
+
+    #[test]
+    fn a_mirrored_view_is_flipped_left_to_right() {
+        let mut camera = I420Buffer::new(64, 36);
+        let (y, u, v) = camera.data_mut();
+        y.fill(20);
+        u.fill(128);
+        v.fill(128);
+        // Two columns at the left of every row.
+        for row in y.chunks_mut(64) {
+            row[8..10].fill(230);
+        }
+        for (mirrored, at) in [(false, 8..10), (true, 54..56)] {
+            let preview = Preview::default();
+            let (frames, got) = received();
+            preview.set(Some((SelfView { mirrored, ..TILE }, frames)));
+            preview.offer(&camera);
+            let got = got.lock().unwrap();
+            assert!(at.contains(&bright_column(&got[0])), "mirrored: {mirrored}");
+        }
+    }
+
+    #[test]
+    fn mirroring_keeps_rows_and_the_order_of_a_pixels_bytes() {
+        // Two rows of three pixels.
+        let mut pixels: Vec<u8> = (0..24).collect();
+        mirror(&mut pixels, 3);
+        assert_eq!(pixels[..12], [8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3]);
+        assert_eq!(
+            pixels[12..],
+            [20, 21, 22, 23, 16, 17, 18, 19, 12, 13, 14, 15]
+        );
     }
 
     #[test]

@@ -60,3 +60,54 @@ compositing at 30 fps and the test camera's own painting.
 ```sh
 cargo test --release -p yapp-media-livekit --lib bench_camera_effects -- --ignored --nocapture
 ```
+
+# Drawing nine cameras (camera plan slice 7)
+
+What a new picture of a camera costs the app's UI thread, before and after each video
+became a view of its own (`apps/desktop-gpui/src/share_video.rs`, `sections.rs`). Before,
+every picture drew the whole app again; after, it draws that video, and the rail, the
+sidebar, the messages and what's beside them are handed back as last drawn.
+
+## Conditions
+
+| | |
+|---|---|
+| Machine | `mac-m5pro`: Apple M5 Pro, 24 GB, macOS 27.0.1, rustc 1.100.0 |
+| Scene | The whole shell in a 1440×900 window: a voice channel with 300 messages, nine cameras on the stage |
+| Pictures | Generated, 480×270 BGRA, no camera and no call |
+| Measured | From handing a picture over to the window drawn again, one picture a draw: 100 rounds of nine, 900 draws, after a warm-up |
+| Build | `dev`; and `release` with LTO off and 16 codegen units, for a shorter build |
+| When | 2026-12-22, one run each |
+| Machine load | Other builds on the same Mac, not recorded: read small differences as noise |
+
+## Numbers
+
+| Build | | median | p95 | p99 | max |
+|---|---|---|---|---|---|
+| release | before | **0.83 ms** | 1.21 | 1.47 | 1.59 |
+| release | after | **0.38 ms** | 0.57 | 0.67 | 1.10 |
+| dev | before | 5.15 ms | 14.39 | 15.75 | 19.56 |
+| dev | after | 1.88 ms | 2.20 | 2.53 | 3.25 |
+
+Nine cameras at 30 pictures a second are 270 a second. Were each drawn on its own, as
+measured here, that is about 22% of the UI thread before and 10% after (release medians).
+On screen several pictures share a draw, which lowers both; a real draw costs more, which
+raises both.
+
+## What these numbers can't tell
+
+- **The real app on screen.** GPUI's test platform has no GPU and doesn't shape text as
+  macOS does, so a real draw costs more, and the messages skipped would count for more.
+- **macOS' own pictures.** Those are drawn by GPUI's `surface`, not as an image; the
+  pictures here are BGRA.
+- **Mirroring your own view.** It moved from the UI thread to the camera's capture thread;
+  the pictures measured here are others', and it isn't part of either number.
+- **With a screen reader on** nothing is skipped: GPUI doesn't keep what a cached view
+  tells one.
+
+## How to run it
+
+```sh
+YAPP_MEASURE_CAMERAS=1 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+  cargo test --release -p yapp-gpui nine_cameras_is -- --nocapture
+```

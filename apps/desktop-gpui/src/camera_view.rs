@@ -7,8 +7,8 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
-    ObjectFit, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{CallState, CameraView, YourCamera};
 use yapp_domain::UserId;
@@ -20,13 +20,16 @@ use crate::camera::{
 };
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
-use crate::share_video::mirrored;
+use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::voice::mute_mark;
-use crate::watching::{Drawn, picture, your_preview};
+use crate::watching::{Drawn, your_preview};
+
+#[cfg(test)]
+mod shell_tests;
 
 /// A face on a camera tile while its first picture is on its way.
 const WAITING_FACE: f32 = 56.0;
@@ -132,30 +135,21 @@ impl Shell {
         {
             self.enlarged_camera = None;
         }
-        for image in self.camera_videos.keep_only(&drawn) {
-            cx.drop_image(image, None);
-        }
+        self.camera_videos.keep_only(&drawn, cx);
         for user in drawn {
             self.take_camera_frame(user, cx);
         }
     }
 
-    /// Take the waiting picture of `user`'s camera if it's on screen; your own is
-    /// mirrored. Returns whether there was one.
+    /// Take the waiting picture of `user`'s camera if it's on screen. Its video draws it;
+    /// returns whether the shell must draw too, as it's the camera's first.
     fn take_camera_frame(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
         let enlarged = self.call_in_view() && self.enlarged_camera == Some(user);
         let on_screen = enlarged || self.call_stage_in_view();
         let Some(frame) = on_screen.then(|| self.client.camera_frame(user)).flatten() else {
             return false;
         };
-        let frame = match user == self.client.user_id() {
-            true => mirrored(frame),
-            false => frame,
-        };
-        if let Some(replaced) = self.camera_videos.put(user, frame) {
-            cx.drop_image(replaced, None);
-        }
-        true
+        self.camera_videos.put(user, frame, cx)
     }
 
     /// The camera button was pressed.
@@ -259,10 +253,13 @@ impl Shell {
             true => self.voice_ring(user),
             false => c.line,
         };
-        let video = match self.camera_videos.get(user) {
-            // All of yours, edges included: you see what the others can.
-            Some(shown) if user == self.client.user_id() => picture(shown, ObjectFit::Contain),
-            Some(shown) => picture(shown, ObjectFit::Cover),
+        // All of yours, edges included: you see what the others can.
+        let fit = match user == self.client.user_id() {
+            true => Fit::Whole,
+            false => Fit::Filled,
+        };
+        let video = match self.camera_videos.draw(user, fit, cx) {
+            Some(video) => video.into_any_element(),
             None => div()
                 .size_full()
                 .flex()
@@ -331,8 +328,8 @@ impl Shell {
         let yours = user == self.client.user_id();
         let name = crate::calls::person_name(self.client.known_user(user).as_ref());
         let title = camera_name(&name, yours);
-        let video = match self.camera_videos.get(user) {
-            Some(shown) => picture(shown, ObjectFit::Contain),
+        let video = match self.camera_videos.draw(user, Fit::Whole, cx) {
+            Some(video) => video.into_any_element(),
             None => div()
                 .size_full()
                 .flex()
@@ -345,14 +342,14 @@ impl Shell {
         };
         // The size it arrives at, so a blurry picture can be told from a small one. Not
         // for your own: it is drawn at the size shown here.
-        let size = (self.camera_videos.get(user))
+        let size = (self.camera_videos.size(user, cx))
             .filter(|_| !yours)
-            .map(|shown| {
+            .map(|(width, height)| {
                 div()
                     .flex_none()
                     .text_size(px(t.size.caption))
                     .text_color(c.muted)
-                    .child(format!("{} × {}", shown.width, shown.height))
+                    .child(format!("{width} × {height}"))
             });
         div()
             .id("enlarged-camera")

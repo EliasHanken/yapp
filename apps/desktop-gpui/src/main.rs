@@ -113,6 +113,7 @@ mod saved;
 mod scheduling;
 mod screen_lock;
 mod search;
+mod sections;
 mod segmented;
 mod selectable_text;
 mod selection;

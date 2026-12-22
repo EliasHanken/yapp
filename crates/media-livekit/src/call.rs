@@ -21,7 +21,8 @@ use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     CameraLook, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats,
-    MediaPass, NoiseFrames, PreviewSize, ShareFrames, ShareStarted, ShareTarget, TileSize,
+    MediaPass, NoiseFrames, PreviewSize, SelfView, ShareFrames, ShareStarted, ShareTarget,
+    TileSize,
 };
 
 use crate::camera::CameraSender;
@@ -406,6 +407,11 @@ impl Call for LiveKitCall {
     }
 
     fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+        let as_captured = |size| SelfView {
+            size,
+            mirrored: false,
+        };
+        let preview = preview.map(|(size, frames)| (as_captured(size), frames));
         self.sharer.preview.set(preview);
     }
 
@@ -440,7 +446,7 @@ impl Call for LiveKitCall {
             .unwatch(&self.room, identity, TrackSource::Camera);
     }
 
-    fn camera_preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+    fn camera_preview(&self, preview: Option<(SelfView, ShareFrames)>) {
         if let Some(camera) = &self.camera {
             camera.preview.set(preview);
         }

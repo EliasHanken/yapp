@@ -11,7 +11,8 @@ use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, actions, div, list, prelude::FluentBuilder, px,
+    StyleRefinement, Styled, Subscription, Task, Window, actions, div, list,
+    prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -37,6 +38,7 @@ use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
 use crate::palette::Command;
 use crate::people::conversation_name;
 use crate::search::{ChannelEntry, EntryKind, SearchEvent, SearchOverlay, Target};
+use crate::sections::place;
 use crate::selectable_text::SelectEvent;
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
@@ -373,17 +375,20 @@ pub struct Shell {
     /// Your screen share, as the "You're sharing" bar follows it (see `share.rs`).
     pub(crate) your_share: crate::share::YourShare,
     /// The newest picture of each share you watch (see `share_video.rs`).
-    pub(crate) share_videos: crate::share_video::ShareVideos,
+    pub(crate) share_videos: crate::share_video::Videos,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
     pub(crate) enlarged_share: Option<UserId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,
     /// The newest picture of each camera drawn in your call (see `camera_view.rs`).
-    pub(crate) camera_videos: crate::share_video::ShareVideos,
+    pub(crate) camera_videos: crate::share_video::Videos,
     /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
     pub(crate) enlarged_camera: Option<UserId>,
     /// What had the keys before something was enlarged over it (`escape.rs`).
     pub(crate) keys_before_enlarged: Option<FocusHandle>,
+    /// The rail, the sidebar, the messages and what's beside them, each drawn again only
+    /// when something changed (see `sections.rs`).
+    pub(crate) sections: crate::sections::Sections,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// You hid your own share's tile; kept on this device.
@@ -624,6 +629,7 @@ impl Shell {
             enlarged_share: None,
             your_camera: Default::default(),
             camera_videos: Default::default(),
+            sections: crate::sections::Sections::new(cx),
             enlarged_camera: None,
             keys_before_enlarged: None,
             image_viewer: None,
@@ -1928,7 +1934,7 @@ impl Shell {
             .map(|w| w.role)
     }
 
-    fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         div()
@@ -2019,7 +2025,7 @@ impl Shell {
             })
     }
 
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         let card = self.render_user_card(cx);
@@ -2585,7 +2591,7 @@ impl Shell {
             )
     }
 
-    fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let notice =
             |glyph: Icon, text: String| empty_state(glyph, text, None, &t).into_any_element();
@@ -2738,7 +2744,6 @@ impl Render for Shell {
                         .map(|user| self.render_enlarged_camera(user, cx)),
                 };
                 let stage = self.render_stage(window, cx);
-                let body = self.render_body(cx);
                 // Rules that wait for you open their page once, and close the composer.
                 self.welcome_when_due(window, cx);
                 let composer = match self
@@ -2761,8 +2766,20 @@ impl Render for Shell {
                         }
                     }
                 };
-                root.child(self.render_rail(cx))
-                    .child(self.render_sidebar(cx))
+                let sections = self.sections.clone();
+                let column =
+                    |width: f32| StyleRefinement::default().flex_none().w(px(width)).h_full();
+                let body = place(
+                    &sections.messages,
+                    StyleRefinement::default().flex_1().w_full().min_h_0(),
+                    window,
+                );
+                root.child(place(&sections.rail, column(t.layout.rail_width), window))
+                    .child(place(
+                        &sections.sidebar,
+                        column(t.layout.sidebar_width),
+                        window,
+                    ))
                     .child(
                         div()
                             .id("main")
@@ -2804,13 +2821,12 @@ impl Render for Shell {
                     )
                     // The requests and Friends pages have neither a thread nor details.
                     .when(!self.page_open(), |d| {
-                        d.map(|d| match self.render_thread_panel(window, cx) {
-                            // The thread takes the details panel's place while open.
-                            Some(thread) => d.child(thread),
-                            None => {
-                                d.when(self.inspector && wide, |d| d.child(self.render_details(cx)))
-                            }
-                        })
+                        // The thread takes the details panel's place while open.
+                        let width = match &self.thread {
+                            Some(_) => Some(crate::thread_panel::PANEL_WIDTH),
+                            None => (self.inspector && wide).then_some(t.layout.inspector_width),
+                        };
+                        d.children(width.map(|width| place(&sections.side, column(width), window)))
                     })
             }
         };

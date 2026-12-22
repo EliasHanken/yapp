@@ -304,7 +304,7 @@ fn no_effect_is_sent_as_captured_only_when_chosen() {
 }
 
 mod through_the_stage {
-    use yapp_client_core::call::{Picture, PreviewSize, ShareFrame, ShareFrames};
+    use yapp_client_core::call::{Picture, PreviewSize, SelfView, ShareFrame, ShareFrames};
 
     use super::*;
     use crate::camera::stage::Stage;
@@ -349,7 +349,10 @@ mod through_the_stage {
             fps: 30,
         };
         preview.set(Some((
-            size,
+            SelfView {
+                size,
+                mirrored: false,
+            },
             ShareFrames::new(move |f| keep.lock().unwrap().push(f)),
         )));
         let (stage, _track) = Stage::new(HD, preview, effects);

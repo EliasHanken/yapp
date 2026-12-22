@@ -13,7 +13,7 @@ use crate::call::announce::Refusal;
 use crate::call::camera::to_receive;
 use crate::call::effects;
 use crate::call::{
-    BoxFuture, CallError, CameraError, CameraStop, ShareFrames, ShareStop, YourCamera,
+    BoxFuture, CallError, CameraError, CameraStop, SelfView, ShareFrames, ShareStop, YourCamera,
 };
 use crate::client::ClientEvent;
 use crate::engine::Shared;
@@ -279,7 +279,10 @@ impl Driver {
     /// under your own id.
     pub(super) fn follow_camera_preview(&mut self) {
         let sh = &self.sh;
-        let want = sh.calls.camera_preview();
+        let want = (sh.calls.camera_preview()).map(|size| SelfView {
+            size,
+            mirrored: true,
+        });
         let Some(live) = self
             .live
             .as_mut()
@@ -290,10 +293,10 @@ impl Driver {
         let me = sh.user.id;
         live.camera_previewing = want;
         match want {
-            Some(size) => {
+            Some(view) => {
                 let watch = sh.calls.camera_frames.open(me);
                 live.call
-                    .camera_preview(Some((size, frames(sh, me, watch))));
+                    .camera_preview(Some((view, frames(sh, me, watch))));
             }
             None => {
                 live.call.camera_preview(None);
