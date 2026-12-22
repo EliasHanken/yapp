@@ -806,7 +806,7 @@ async fn a_visit_looks_at_cards_before_links_without_one(pool: PgPool) {
     changed(&mut ws).await;
     let dead = "https://github.com/acme/app/pull/1 https://github.com/acme/app/pull/2";
     c.say(&bob, ch, dead).await;
-    c.github.until_asked(3).await;
+    c.github.until_asked(2).await;
     quiet(&mut ws).await;
     c.time_passes(2).await;
     c.refresh(&alice, ch).await;

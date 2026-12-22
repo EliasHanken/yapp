@@ -87,6 +87,8 @@ fn open(cx: &mut TestAppContext, answer: fn(&str) -> (u16, String)) -> Screen<'_
     let handle = rt.handle().clone();
     let (_, cx) =
         cx.add_window_view(|window, cx| SignIn::new(handle, config, None, None, window, cx));
+    // Only a window in front hears of a field being left.
+    cx.update(|window, _| window.activate_window());
     let mut screen = Screen {
         cx,
         rt,
