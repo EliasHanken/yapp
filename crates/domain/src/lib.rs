@@ -11,6 +11,7 @@ mod forum;
 mod friends;
 mod ids;
 mod known;
+mod lookalike;
 mod mention;
 mod model;
 mod poll;

@@ -434,12 +434,12 @@ pub enum RoleNameError {
     TooLong,
     #[error("a role's name can't have hidden characters")]
     Control,
-    #[error("that's the name of a role every workspace has")]
+    #[error("that looks like the name of a role every workspace has")]
     BuiltIn,
 }
 
 /// A custom role's name: trimmed, 1 to 32 characters, single line, with no hidden
-/// characters ([`has_hidden_characters`]), and not a built-in role's, however it's written.
+/// characters ([`has_hidden_characters`]), and not one that looks like a built-in role's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct RoleName(String);
@@ -447,10 +447,7 @@ pub struct RoleName(String);
 impl RoleName {
     pub fn parse(input: &str) -> Result<Self, RoleNameError> {
         match single_line(input, MAX_ROLE_NAME_CHARS) {
-            Ok(name)
-                if role_handle(&name)
-                    .is_some_and(|h| BUILT_IN_ROLE_NAMES.contains(&h.as_str())) =>
-            {
+            Ok(name) if crate::lookalike::looks_like_any(&name, &BUILT_IN_ROLE_NAMES) => {
                 Err(RoleNameError::BuiltIn)
             }
             Ok(name) => Ok(Self(name)),
