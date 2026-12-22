@@ -337,6 +337,7 @@ mod tests {
             silent: false,
             deleted: false,
             forwarded: None,
+            link_cards: Vec::new(),
         }
     }
 

@@ -37,6 +37,7 @@ mod check;
 mod delete_account;
 mod developer;
 mod friend_requests;
+mod github;
 mod messages;
 mod notifications;
 pub(crate) mod privacy;
@@ -72,6 +73,8 @@ pub enum SettingsTab {
     Webhooks,
     /// The open workspace's AI tools switch and members' tokens (`mcp.v1`).
     WorkspaceAiTools,
+    /// The open workspace's cards for links to GitHub (`link_cards.v1`).
+    GitHub,
     Invites,
     RateLimits,
     About,
@@ -158,6 +161,7 @@ impl SettingsTab {
             SettingsTab::Privacy => Icon::PrivateChannel,
             SettingsTab::Apps => Icon::Apps,
             SettingsTab::Webhooks => Icon::Link,
+            SettingsTab::GitHub => Icon::PullRequest,
             SettingsTab::Invites => Icon::Invites,
             SettingsTab::RateLimits => Icon::RateLimits,
             SettingsTab::About => Icon::Info,
@@ -185,6 +189,7 @@ impl SettingsTab {
             SettingsTab::Apps => "The apps in this workspace, and adding new ones.",
             SettingsTab::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
             SettingsTab::WorkspaceAiTools => "Whether members' AI tools may read this workspace.",
+            SettingsTab::GitHub => "Cards for links to pull requests, issues and runs.",
             SettingsTab::Invites => "Invite links that let people join this server.",
             SettingsTab::RateLimits => "Who ran into this server's limits lately.",
             SettingsTab::About => "This version of YAPP, the server it talks to, and updates.",
@@ -208,6 +213,7 @@ impl SettingsTab {
             SettingsTab::Privacy => "Privacy",
             SettingsTab::Apps => "Apps",
             SettingsTab::Webhooks => "Webhooks",
+            SettingsTab::GitHub => "GitHub",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
             SettingsTab::About => "About",
@@ -301,6 +307,8 @@ pub struct SettingsPanel {
     /// shows once the server has something to show
     /// ([`ai_tools::workspace::WorkspaceAiToolsPage::offered`]).
     workspace_ai: Option<Entity<ai_tools::workspace::WorkspaceAiToolsPage>>,
+    /// Cards for links to GitHub, on a server that has them.
+    github: Option<Entity<github::GitHubPage>>,
     /// The app's updater, for About (none in tests).
     updates: Option<Entity<crate::updates::Updates>>,
     focus: FocusHandle,
@@ -461,6 +469,10 @@ impl SettingsPanel {
             // Its tab shows once the page knows a workspace allows AI tools.
             subs.push(cx.observe(page, |_, _, cx| cx.notify()));
         }
+        let github = workspace
+            .clone()
+            .filter(|_| github::manages(role))
+            .map(|ws| cx.new(|_| github::GitHubPage::new(rt.clone(), client.clone(), theme, ws)));
         let workspace_ai = workspace
             .clone()
             .filter(|_| ai_tools::workspace::manages(role))
@@ -566,6 +578,7 @@ impl SettingsPanel {
             webhooks,
             ai_tools: Some(ai_tools),
             workspace_ai,
+            github,
             focus: cx.focus_handle(),
             updates,
             _subs: subs,
@@ -622,6 +635,9 @@ impl SettingsPanel {
             page.update(cx, |p, cx| p.set_theme(theme, cx));
         }
         if let Some(page) = &self.workspace_ai {
+            page.update(cx, |p, cx| p.set_theme(theme, cx));
+        }
+        if let Some(page) = &self.github {
             page.update(cx, |p, cx| p.set_theme(theme, cx));
         }
         cx.notify();
@@ -1151,6 +1167,9 @@ impl SettingsPanel {
         {
             tabs.push(SettingsTab::WorkspaceAiTools);
         }
+        if self.github.as_ref().is_some_and(|p| p.read(cx).offered) {
+            tabs.push(SettingsTab::GitHub);
+        }
         tabs
     }
 
@@ -1245,6 +1264,7 @@ impl SettingsPanel {
             | SettingsTab::Webhooks
             | SettingsTab::AiTools
             | SettingsTab::WorkspaceAiTools
+            | SettingsTab::GitHub
             | SettingsTab::About => {}
         }
         cx.notify();
@@ -1454,6 +1474,10 @@ impl Render for SettingsPanel {
                 Some(page) => page.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            SettingsTab::GitHub => match &self.github {
+                Some(page) => page.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             SettingsTab::Invites => match self.render_invites(cx) {
                 Some(invites) => invites.into_any_element(),
                 None => div().into_any_element(),
@@ -1539,7 +1563,7 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
 
-    const ALL_TABS: [SettingsTab; 19] = [
+    const ALL_TABS: [SettingsTab; 20] = [
         SettingsTab::Profile,
         SettingsTab::Account,
         SettingsTab::Devices,
@@ -1556,6 +1580,7 @@ mod tests {
         SettingsTab::Apps,
         SettingsTab::Webhooks,
         SettingsTab::WorkspaceAiTools,
+        SettingsTab::GitHub,
         SettingsTab::Invites,
         SettingsTab::RateLimits,
         SettingsTab::About,
@@ -2484,5 +2509,33 @@ mod tests {
         view.update(cx, |p, cx| p.select_tab(SettingsTab::WorkspaceAiTools, cx));
         cx.run_until_parked();
         assert!(has_label(cx, ai_tools::workspace::WHAT_IT_ALLOWS));
+    }
+
+    #[gpui::test]
+    fn the_github_page_says_who_asks_github_and_turns_its_cards_off(cx: &mut TestAppContext) {
+        let ws = (WorkspaceId::new(), "Friends".to_owned());
+        let role = Some(WorkspaceRole::Owner);
+        let (view, cx, rt, client) = panel_in(cx, SettingsTab::Profile, Some(ws.clone()), role);
+        assert_eq!(
+            tabs_called(cx, "GitHub"),
+            0,
+            "not on a server without cards"
+        );
+        let handle = rt.handle().clone();
+        view.update(cx, |p, cx| {
+            let mut page = github::GitHubPage::new(handle, client, Theme::load(false), ws);
+            page.offered = true;
+            p.github = Some(cx.new(|_| page));
+            p.select_tab(SettingsTab::GitHub, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(tabs_called(cx, "GitHub"), 1, "under This workspace");
+        assert!(has_label(cx, github::WHAT_IT_DOES));
+        assert!(has_label(cx, github::THE_LIMIT));
+        let tree = a11y_tree::tree(cx);
+        let switch = tree.labelled("Show cards for GitHub links in Friends");
+        assert!(switch.accepts("Click"));
+        assert!(!github::manages(Some(WorkspaceRole::Moderator)));
+        assert!(github::manages(Some(WorkspaceRole::Admin)));
     }
 }

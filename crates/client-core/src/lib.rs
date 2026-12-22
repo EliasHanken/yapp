@@ -33,6 +33,7 @@ pub mod gifs;
 mod input_sensitivity;
 pub mod interactions;
 mod landing;
+pub mod link_cards;
 mod moderation;
 mod notification_prefs;
 pub mod paths;

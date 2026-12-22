@@ -726,6 +726,7 @@ impl ClientHandle {
             blocks: Default::default(),
             peace: Default::default(),
             welcome: Default::default(),
+            link_cards: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),

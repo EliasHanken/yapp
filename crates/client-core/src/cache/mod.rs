@@ -8,6 +8,7 @@ mod drafts;
 mod follows;
 mod forums;
 mod friends;
+mod link_cards;
 mod polls;
 mod prefs;
 mod read;
@@ -43,7 +44,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 31;
+const SCHEMA_VERSION: i64 = 32;
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
@@ -403,6 +404,17 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        31 => {
+            // v32: the cards of links to GitHub (link cards, slice 2).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN link_cards TEXT;
+                 ALTER TABLE messages ADD COLUMN link_cards_rev INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 32;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         30 => {
@@ -2308,6 +2320,11 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 revised.insert(m.channel_id);
             }
         };
+        // A deleted message has none, whether or not its copy says so.
+        let cards = match m.deleted {
+            true => Some(&[][..]),
+            false => m.link_cards.as_deref(),
+        };
         let id = blob(m.id.as_uuid());
         let already: bool = tx
             .query_row("SELECT 1 FROM messages WHERE id = ?1", [&id], |_| Ok(()))
@@ -2340,7 +2357,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 None => 0,
             };
             let polled = polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
-            if changed == 1 || reacted == 1 || polled {
+            let carded = link_cards::take(tx, &id, cards, m.rev)?;
+            if changed == 1 || reacted == 1 || polled || carded {
                 changed_in(&mut revised);
             }
             continue;
@@ -2390,6 +2408,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             )?;
             tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            link_cards::take(tx, &id, cards, m.rev)?;
         } else {
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages
@@ -2431,6 +2450,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 continue;
             }
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            link_cards::take(tx, &id, cards, m.rev)?;
             delta.inserted += 1;
         }
         changed_in(&mut revised);

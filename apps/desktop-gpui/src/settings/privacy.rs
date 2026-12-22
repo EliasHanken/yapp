@@ -239,6 +239,9 @@ impl SettingsPanel {
         if !settled(&self.privacy.requests_from) {
             self.load_requests_from(cx);
         }
+        if let Some(page) = &self.github {
+            page.update(cx, |p, cx| p.connected(cx));
+        }
         cx.notify();
     }
 

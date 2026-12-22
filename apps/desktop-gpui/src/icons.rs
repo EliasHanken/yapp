@@ -123,6 +123,9 @@ icons! {
     Link => "link",
     Copy => "copy",
     Message => "message-circle",
+    PullRequest => "git-pull-request",
+    Issue => "circle-dot",
+    Run => "workflow",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

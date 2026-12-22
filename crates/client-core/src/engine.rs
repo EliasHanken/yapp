@@ -17,8 +17,8 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, MCP, MODERATION, MUTE_TIMED,
-    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
+    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, LINK_CARDS, MCP, MODERATION,
+    MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
     THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME, app_features,
 };
 
@@ -68,6 +68,7 @@ pub(crate) struct Shared {
     pub(crate) peace: crate::peace::Peace,
     /// Which workspaces' rules wait for you (beta slice 6).
     pub(crate) welcome: crate::welcome::Welcome,
+    pub(crate) link_cards: crate::link_cards::LinkCards,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -268,6 +269,7 @@ impl Shared {
         for workspace in self.welcome.take_directory(&dir) {
             crate::welcome::changed(&self.events, workspace);
         }
+        self.link_cards.take_directory(&dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -513,6 +515,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 std::sync::atomic::Ordering::Relaxed,
             );
             crate::reports::reconnected(sh);
+            let link_cards = ready.features.iter().any(|f| f == LINK_CARDS);
+            sh.link_cards.connected(link_cards);
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,
@@ -934,8 +938,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
         // Activity (`inbox.v1`): not named yet either, until its slice 3.
         ServerFrame::InboxChanged => {}
-        // Link cards: this app doesn't show them yet.
-        ServerFrame::LinkCardChanged(_) => {}
+        ServerFrame::LinkCardChanged(change) => match sh.cache.apply_link_cards(change).await {
+            Ok(delta) => sh.applied(&delta),
+            Err(e) => {
+                tracing::warn!(error = %e, "storing a message's link cards failed");
+                return Some(Outcome::Retry);
+            }
+        },
     }
     None
 }

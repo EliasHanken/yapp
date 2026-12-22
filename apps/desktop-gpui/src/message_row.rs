@@ -134,6 +134,9 @@ impl Shell {
         let poll = (!collapsed && !being_edited)
             .then(|| self.render_poll(&row, pane, cx))
             .flatten();
+        let link_cards = (!collapsed && !being_edited)
+            .then(|| self.render_link_cards(&row, cx))
+            .flatten();
         // A poll's question is its card's heading.
         let has_poll = poll.is_some();
         // A root's summary line, or under a reply also sent here, the way to its thread.
@@ -311,6 +314,7 @@ impl Shell {
                             .children(components)
                             .children(answers)
                             .children(poll)
+                            .children(link_cards)
                             .children(reactions)
                             .children(quick_reactions)
                             .children(thread_summary)
@@ -365,6 +369,10 @@ impl Shell {
                 && crate::thread_summary::can_start_thread(row, self.client.server_has_threads()),
             edit: can_edit(row, me),
             delete: self.may_delete(row),
+            // Yours or one you may delete, as the server has it.
+            only_links: !collapsed
+                && !self.shown_link_cards(row).is_empty()
+                && self.may_delete(row),
             copy: !collapsed && !row.body.trim().is_empty(),
             forward: !collapsed
                 && !self.fixture

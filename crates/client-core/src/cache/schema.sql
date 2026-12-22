@@ -95,6 +95,10 @@ CREATE TABLE messages (
     -- the revision it's from: versioned apart from the text, as reactions are.
     poll              TEXT,
     poll_rev          INTEGER NOT NULL DEFAULT 0,
+    -- The cards of its links (JSON, a list of the protocol's LinkCardDto; NULL: none),
+    -- and the revision they're from, versioned as a poll is.
+    link_cards        TEXT,
+    link_cards_rev    INTEGER NOT NULL DEFAULT 0,
     -- Sent without notifying (#165): no ping and no mention badge, still unread.
     silent            INTEGER NOT NULL DEFAULT 0,
     -- A forwarded copy's mark (JSON, the protocol's ForwardedDto), or NULL.

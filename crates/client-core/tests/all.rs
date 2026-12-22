@@ -28,6 +28,7 @@ mod friends;
 mod gifs;
 mod interactions;
 mod invites;
+mod link_cards;
 mod mentions_inbox;
 mod moderation;
 mod mutes;
