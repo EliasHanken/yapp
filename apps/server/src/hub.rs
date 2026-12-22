@@ -42,7 +42,10 @@ pub type EncodedFrame = Utf8Bytes;
 
 pub use blocks::Blocks;
 pub use calls::CallEnded;
-pub use voice::{CameraRefused, JoinRefused, PingReported, SeatChange, SeatChanges, VoiceUpdated};
+pub use voice::{
+    CameraRefused, JoinRefused, MoveRefused, PingReported, SeatChange, SeatChanges, SeatMove,
+    SeatRights, VoiceUpdated,
+};
 
 /// Why the hub cancelled a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +130,8 @@ struct Conn {
     direct_calls: bool,
     /// Negotiated `inbox.v1`.
     inbox: bool,
+    /// Negotiated `voice.host.v1`: can say who moved it, and what it may send.
+    voice_host: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -218,6 +223,7 @@ pub struct Registration {
     pub wants_friends: bool,
     pub wants_direct_calls: bool,
     pub wants_inbox: bool,
+    pub wants_voice_host: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -490,6 +496,7 @@ impl Hub {
             wants_friends,
             wants_direct_calls,
             wants_inbox,
+            wants_voice_host,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -511,6 +518,7 @@ impl Hub {
             friends: wants_friends,
             direct_calls: wants_direct_calls,
             inbox: wants_inbox,
+            voice_host: wants_voice_host,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();

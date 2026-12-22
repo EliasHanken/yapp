@@ -94,22 +94,6 @@ impl Call {
         self.c.seat(self.room, self.bob_id()).unwrap().self_mute
     }
 
-    /// Start `asking`, and give up on the answer once the change is saved but before the
-    /// call could be looked at: what's read for that waits meanwhile.
-    async fn hang_up_on<T>(&self, asking: impl Future<Output = T>) {
-        let mut held = self.c.pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE channels IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *held)
-            .await
-            .unwrap();
-        let answer = tokio::time::timeout(Duration::from_millis(700), asking).await;
-        assert!(answer.is_err(), "it should have had to wait");
-        // Time for the server to notice nobody is waiting any more.
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!self.bob_is_muted(), "not looked at yet");
-        held.rollback().await.unwrap();
-    }
-
     async fn lift(&self) {
         let (c, ws) = (&self.c, self.c.s.ws_a);
         let done = c.lift_timeout(&self.alice, ws, self.bob_id()).await;
@@ -432,7 +416,7 @@ async fn taking_the_rules_away_lets_those_who_never_agreed_speak(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_time_out_holds_though_whoever_asked_for_it_hung_up(pool: PgPool) {
     let call = Call::start(pool, NEVER).await;
-    call.hang_up_on(call.time_bob_out()).await;
+    call.c.hang_up_on(call.time_bob_out()).await;
     assert!(eventually(|| call.bob_is_muted()).await);
     assert!(call.bob_is_silenced().await);
 }
@@ -441,7 +425,7 @@ async fn a_time_out_holds_though_whoever_asked_for_it_hung_up(pool: PgPool) {
 async fn a_lockdown_holds_though_whoever_asked_for_it_hung_up(pool: PgPool) {
     let call = Call::start(pool, NEVER).await;
     let locking = call.c.lock_down(&call.alice, call.c.s.ws_a);
-    call.hang_up_on(locking).await;
+    call.c.hang_up_on(locking).await;
     assert!(eventually(|| call.bob_is_muted()).await);
 }
 

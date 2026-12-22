@@ -177,6 +177,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_friends = features.iter().any(|f| f == version::FRIENDS);
     let wants_direct_calls = features.iter().any(|f| f == version::CALLS_DIRECT);
     let wants_inbox = features.iter().any(|f| f == version::INBOX);
+    let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -219,6 +220,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_friends,
         wants_direct_calls,
         wants_inbox,
+        wants_voice_host,
     });
     let result = async {
         // Everything sent before the live pump.
@@ -296,6 +298,10 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 )
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
+                // What holds you back in it, if anything does; queued like any change.
+                if wants_voice_host {
+                    hub.tell_rights_again(user, session.session_id);
+                }
             }
             if wants_calls && !kill.is_killed() {
                 // Rings decided from here on are queued behind it.

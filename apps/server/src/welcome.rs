@@ -87,6 +87,12 @@ pub(crate) async fn apply_template(
             position += 1;
         }
     }
+    if template.everyone_moves {
+        sqlx::query("UPDATE workspaces SET everyone_moves = true WHERE id = $1")
+            .bind(workspace.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+    }
     if !template.rules.is_empty() {
         // Stored as parsed, so saving them unchanged later isn't a new version.
         let rules = Rules::parse(template.rules)

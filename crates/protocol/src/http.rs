@@ -518,6 +518,10 @@ pub struct WorkspaceDto {
     /// page and agree before you post. Only to apps with `welcome.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rules_pending: bool,
+    /// Every member may move people between voice rooms here, not only moderators and
+    /// up. Only to apps with `voice.host.v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everyone_moves: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1224,6 +1228,9 @@ pub enum ErrorCode {
     /// The call has as many cameras on as one call may (`camera.v1`): someone must turn
     /// theirs off first. `409`; the message says how many.
     CamerasFull,
+    /// Unmuting while a moderator's mute holds (`voice.host.v1`); the message says until
+    /// when.
+    VoiceMuted,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1308,6 +1315,17 @@ pub enum AuditAction {
     /// name. Never the token, and never what it was used for.
     AiTokenCreated,
     AiTokenRevoked,
+    /// Someone was moved between voice rooms, or disconnected from one
+    /// (`voice.host.v1`). Only those who can read the room see it; a move ("from lounge
+    /// to studio"), only those who can read both.
+    VoiceMoved,
+    VoiceDisconnected,
+    /// Someone was muted for everyone in voice (the detail says how long), or their mute
+    /// lifted early.
+    VoiceMuted,
+    VoiceUnmuted,
+    /// Who may move people changed; the detail says to whom.
+    VoiceSettingsChanged,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1416,6 +1434,9 @@ pub enum RateLimitKind {
     Apps,
     /// Sending friend requests (`friends.v1`), counted before the name is looked up.
     FriendRequests,
+    /// Hosting voice (`voice.host.v1`): moving, disconnecting and muting people, all
+    /// together.
+    VoiceHost,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,
@@ -1457,6 +1478,10 @@ pub struct VoiceStateDto {
     /// with the seat: a rejoin starts with it off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub camera: bool,
+    /// Muted for everyone by a moderator (`voice.host.v1`), so `self_mute` stays on
+    /// whatever they do; left out when not. Older apps show them as muted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub muted_by_staff: bool,
 }
 
 fn is_false(b: &bool) -> bool {

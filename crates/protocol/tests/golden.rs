@@ -173,6 +173,7 @@ fn golden_workspaces() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                everyone_moves: false,
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -477,7 +478,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::INBOX),
+        Some(&yapp_protocol::version::VOICE_HOST),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -777,6 +778,7 @@ fn workspace_management_types() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                everyone_moves: false,
             },
         },
     );
@@ -791,6 +793,7 @@ fn workspace_management_types() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: false,
+            everyone_moves: false,
         },
     );
     check(
@@ -1351,6 +1354,7 @@ fn voice_types() {
         self_deaf: false,
         sharing: None,
         camera: false,
+        muted_by_staff: false,
     };
     check(
         "join_voice_response",
@@ -1460,6 +1464,7 @@ fn share_types() {
                 since: datetime!(2026-12-15 18:30 UTC),
             }),
             camera: false,
+            muted_by_staff: false,
         }),
     );
     check(
@@ -1493,6 +1498,7 @@ fn camera_types() {
             self_deaf: false,
             sharing: None,
             camera: true,
+            muted_by_staff: false,
         }),
     );
     check(
@@ -1537,6 +1543,7 @@ fn a_camera_that_is_off_is_left_out() {
         self_deaf: false,
         sharing: None,
         camera: false,
+        muted_by_staff: false,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1545,6 +1552,136 @@ fn a_camera_that_is_off_is_left_out() {
     )
     .unwrap();
     assert_eq!(from_an_older_server, state, "no field reads as off");
+}
+
+// Hosting voice (`voice.host.v1`).
+
+#[test]
+fn voice_host_types() {
+    use yapp_protocol::share::MediaSource;
+    use yapp_protocol::voice_host::*;
+    let (kim, mira) = (UserId::from_uuid(uid(1)), UserId::from_uuid(uid(6)));
+    let (lounge, studio) = (ChannelId::from_uuid(uid(3)), ChannelId::from_uuid(uid(4)));
+    check(
+        "move_people_request",
+        &MovePeopleRequest {
+            to: studio,
+            user_ids: vec![kim, mira],
+        },
+    );
+    let outcomes = [
+        MoveOutcome::Moved,
+        MoveOutcome::NotThere,
+        MoveOutcome::CannotJoin,
+        MoveOutcome::RoomFull,
+        MoveOutcome::AboveYou,
+        MoveOutcome::Reconnecting,
+        MoveOutcome::AppTooOld,
+        MoveOutcome::TooOften,
+    ];
+    let people = outcomes.map(|outcome| MovedDto {
+        user_id: kim,
+        outcome,
+    });
+    check(
+        "move_people_response",
+        &MovePeopleResponse {
+            people: people.to_vec(),
+        },
+    );
+    check("voice_mute_request", &VoiceMuteRequest { minutes: 15 });
+    check(
+        "voice_settings_request",
+        &VoiceSettingsRequest {
+            everyone_moves: true,
+        },
+    );
+    check(
+        "frame_voice_moved",
+        &ServerFrame::VoiceMoved {
+            by: mira,
+            from: lounge,
+            to: studio,
+        },
+    );
+    check(
+        "frame_voice_disconnected",
+        &ServerFrame::VoiceDisconnected {
+            by: mira,
+            channel_id: lounge,
+        },
+    );
+    check(
+        "frame_voice_rights_muted",
+        &ServerFrame::VoiceRights {
+            channel_id: lounge,
+            sources: vec![
+                MediaSource::ScreenShare,
+                MediaSource::ScreenShareAudio,
+                MediaSource::Camera,
+            ],
+            reason: Some(HeldBackBy::Mute),
+            until: Some(datetime!(2026-12-22 15:40 UTC)),
+        },
+    );
+    check(
+        "frame_voice_rights_back",
+        &ServerFrame::VoiceRights {
+            channel_id: lounge,
+            sources: vec![MediaSource::Microphone],
+            reason: None,
+            until: None,
+        },
+    );
+    check(
+        "held_back_by",
+        &[
+            HeldBackBy::TimeOut,
+            HeldBackBy::Mute,
+            HeldBackBy::Lockdown,
+            HeldBackBy::Rules,
+        ],
+    );
+    check(
+        "frame_voice_joined_muted_by_staff",
+        &ServerFrame::VoiceJoined(VoiceStateDto {
+            user_id: kim,
+            channel_id: lounge,
+            self_mute: true,
+            self_deaf: false,
+            sharing: None,
+            camera: false,
+            muted_by_staff: true,
+        }),
+    );
+    check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
+    check(
+        "error_voice_muted",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::VoiceMuted,
+                message: "a moderator muted you here until 2026-12-22 15:40".into(),
+                limit: None,
+            },
+        },
+    );
+    check(
+        "voice_audit_actions",
+        &[
+            AuditAction::VoiceMoved,
+            AuditAction::VoiceDisconnected,
+            AuditAction::VoiceMuted,
+            AuditAction::VoiceUnmuted,
+            AuditAction::VoiceSettingsChanged,
+        ],
+    );
+    use yapp_protocol::version::{FEATURES, VOICE_HOST, app_features};
+    assert_eq!(VOICE_HOST, "voice.host.v1");
+    assert!(FEATURES.contains(&VOICE_HOST));
+    assert!(
+        !app_features().contains(&VOICE_HOST),
+        "the app can't say who moved it yet"
+    );
 }
 
 #[test]
@@ -2634,6 +2771,7 @@ fn keep_the_peace_types() {
             lockdown: Some(lockdown),
             timed_out_until: Some(since),
             rules_pending: false,
+            everyone_moves: false,
         },
     );
 }
@@ -2840,6 +2978,7 @@ fn golden_welcome() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: true,
+            everyone_moves: false,
         },
     );
     check(
@@ -3480,15 +3619,16 @@ fn direct_call_types() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, INBOX, SERVER_ONLY_FEATURES, app_features,
+        CALLS_DIRECT, FEATURES, INBOX, SERVER_ONLY_FEATURES, VOICE_HOST, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, INBOX]);
+    let not_yet = [CALLS_DIRECT, INBOX, VOICE_HOST];
+    assert_eq!(SERVER_ONLY_FEATURES, not_yet);
     let named = app_features();
-    assert!(!named.contains(&CALLS_DIRECT) && !named.contains(&INBOX));
+    assert!(!named.iter().any(|f| not_yet.contains(f)));
     let rest: Vec<&str> = FEATURES
         .iter()
         .copied()
-        .filter(|f| ![CALLS_DIRECT, INBOX].contains(f))
+        .filter(|f| !not_yet.contains(f))
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
 }

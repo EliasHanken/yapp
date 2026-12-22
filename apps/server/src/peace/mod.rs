@@ -219,11 +219,14 @@ pub async fn sweep(pool: &sqlx::PgPool) -> Result<u64, AppError> {
     .execute(pool)
     .await?
     .rows_affected();
-    let ended = sqlx::query("DELETE FROM member_timeouts WHERE until <= now()")
-        .execute(pool)
-        .await?
-        .rows_affected();
-    Ok(turns + ended)
+    let mut forgotten = turns;
+    for ended in [
+        "DELETE FROM member_timeouts WHERE until <= now()",
+        "DELETE FROM voice_mutes WHERE until <= now()",
+    ] {
+        forgotten += sqlx::query(ended).execute(pool).await?.rows_affected();
+    }
+    Ok(forgotten)
 }
 
 /// Sweep now and then, until shutdown.

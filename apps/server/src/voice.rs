@@ -3,6 +3,9 @@
 //! themselves live in the hub ([`crate::hub`]).
 //! A direct or group conversation's room is its call ([`crate::calls`]).
 
+pub mod host;
+pub mod http;
+pub mod mutes;
 pub mod rights;
 
 use std::time::Duration;

@@ -497,6 +497,7 @@ mod tests {
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
             camera: false,
+            muted_by_staff: false,
         }
     }
 

@@ -159,6 +159,10 @@ impl From<crate::api::ApiError> for ClientError {
                 code: ErrorCode::TimedOut,
                 ..
             } => ClientError::Refused("You're timed out here for now".into()),
+            ApiError::Status {
+                code: ErrorCode::VoiceMuted,
+                ..
+            } => ClientError::Refused("A moderator muted you here for now".into()),
             // Said as for a refused post (beta slice 6).
             ApiError::Status {
                 code: code @ ErrorCode::RulesNotAccepted,
@@ -473,6 +477,18 @@ mod tests {
             max_bytes: Some(512 * 1024),
         };
         assert_eq!(sticker.to_string(), "stickers can be up to 512 KB");
+    }
+
+    /// It's over until they're unmuted: said as it is, and nothing offers to try again
+    /// ([`crate::voice`] takes a refusal so).
+    #[test]
+    fn unmuting_while_a_moderator_muted_you_is_refused_not_failed() {
+        let muted = status(
+            403,
+            ErrorCode::VoiceMuted,
+            "a moderator muted you here until",
+        );
+        assert_eq!(refusal(muted), "A moderator muted you here for now");
     }
 
     #[test]

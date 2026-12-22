@@ -34,7 +34,7 @@ use yapp_protocol::share::MediaSource;
 
 use crate::app::AppState;
 pub use crate::authz::MediaRights;
-use crate::hub::{Hub, SeatChange};
+use crate::hub::{Hub, SeatChange, SeatRights};
 
 /// How long a pass lets you connect. The media server checks it only when connecting, so
 /// it is kept just long enough to connect; reconnecting takes a fresh one. Taking someone
@@ -207,18 +207,19 @@ enum Remedy {
     /// Tell it ([`MediaBackend::restrict`]): they stay connected, and hear on.
     Restrict,
     /// Take them out, for their app to come back with a fresh pass. When they may speak
-    /// again: their microphone's track was taken down, and apps publish it only as they
-    /// connect.
+    /// again on an app that publishes its microphone only as it connects (its track was
+    /// taken down).
     Reconnect,
 }
 
 /// What it takes for someone the media server lets publish `can` to be let publish
-/// `may`; `None` if that's the same.
-fn remedy(can: &[MediaSource], may: &[MediaSource]) -> Option<Remedy> {
+/// `may`; `None` if that's the same. Their app `republishes` its microphone when it may
+/// again, or not ([`crate::hub::SeatRights`]).
+fn remedy(can: &[MediaSource], may: &[MediaSource], republishes: bool) -> Option<Remedy> {
     let speaks = |sources: &[MediaSource]| sources.contains(&MediaSource::Microphone);
     if within(can, may) && within(may, can) {
         None
-    } else if speaks(may) && !speaks(can) {
+    } else if speaks(may) && !speaks(can) && !republishes {
         Some(Remedy::Reconnect)
     } else {
         Some(Remedy::Restrict)
@@ -230,18 +231,19 @@ fn within(sources: &[MediaSource], allowed: &[MediaSource]) -> bool {
     sources.iter().all(|s| allowed.contains(s))
 }
 
-/// Bring what the media server lets `who` publish from `can` to `may`. Returns their
-/// connection if it was told and they're there.
+/// Bring what the media server lets `who` publish from `can` to what their `seat` says.
+/// Returns their connection if it was told and they're there.
 async fn follow_rights(
     media: &dyn MediaBackend,
     who: &Occupant,
     can: &[MediaSource],
-    may: &[MediaSource],
+    seat: SeatRights,
 ) -> anyhow::Result<Option<Connection>> {
-    match remedy(can, may) {
+    let may = sources(seat.rights);
+    match remedy(can, &may, seat.republishes) {
         None => Ok(None),
         // Someone not there yet gets a pass, or a check of the rooms, that says the same.
-        Some(Remedy::Restrict) => media.restrict(who, may).await,
+        Some(Remedy::Restrict) => media.restrict(who, &may).await,
         Some(Remedy::Reconnect) => media.evict(who).await.map(|()| None),
     }
 }
@@ -329,14 +331,14 @@ pub async fn reconcile(
             false => Found::InOrder,
         };
         // Not read yet: they're sitting down just now.
-        if let Some(rights) = hub.seat_rights(user, channel) {
-            let may = sources(rights);
+        if let Some(seat) = hub.seat_rights(user, channel) {
+            let may = sources(seat.rights);
             let can = person.may_send.unwrap_or_else(|| may.clone());
             if !within(&can, &may) || !within(&person.sends, &may) {
                 how = Found::PastRights;
             }
             // Like taking out: tried again by the next check, and nobody waits for it.
-            if let Err(e) = follow_rights(media, &who, &can, &may).await {
+            if let Err(e) = follow_rights(media, &who, &can, seat).await {
                 tracing::warn!(error = %e, room = %who.room, identity = %who.identity, "holding someone in a room to their rights failed");
             }
         }
@@ -379,10 +381,10 @@ async fn follow_seat(
         SeatChange::Rights { before } => {
             // What holds now, which may be newer than this change. Without a seat its
             // end follows.
-            let Some(rights) = hub.seat_rights(user, channel) else {
+            let Some(seat) = hub.seat_rights(user, channel) else {
                 return Ok(());
             };
-            let may = sources(rights);
+            let may = sources(seat.rights);
             // Until they're first read the media server may allow anything, but no pass
             // was made: that takes reading them.
             let can = match before.map(sources) {
@@ -394,7 +396,7 @@ async fn follow_seat(
                 }
                 None => SOURCES.map(|(s, _)| s).to_vec(),
             };
-            let held = follow_rights(media, &who, &can, &may).await?;
+            let held = follow_rights(media, &who, &can, seat).await?;
             if !within(&can, &may) {
                 older.told(&who, held);
             }
@@ -509,7 +511,7 @@ mod tests {
             speak,
             share_screen,
             camera,
-            until: None,
+            ..MediaRights::default()
         };
         let all = vec![Microphone, ScreenShare, ScreenShareAudio, Camera];
         assert_eq!(sources(rights(true, true, true)), all);
@@ -562,19 +564,23 @@ mod tests {
     }
 
     #[test]
-    fn being_heard_again_takes_a_new_connection_and_nothing_else_does() {
+    fn only_being_heard_again_takes_a_new_connection_on_apps_that_need_one() {
         use MediaSource::*;
         let all = SOURCES.map(|(s, _)| s);
-        assert_eq!(remedy(&all, &all), None);
-        assert_eq!(remedy(&[Camera, Microphone], &[Microphone, Camera]), None);
-        assert_eq!(remedy(&all, &[]), Some(Remedy::Restrict));
-        assert_eq!(remedy(&all, &[ScreenShare]), Some(Remedy::Restrict));
-        assert_eq!(remedy(&[Microphone], &all), Some(Remedy::Restrict));
-        assert_eq!(remedy(&[], &all), Some(Remedy::Reconnect));
-        assert_eq!(
-            remedy(&[ScreenShare], &[Microphone]),
-            Some(Remedy::Reconnect)
-        );
+        for republishes in [false, true] {
+            let to = |can: &[MediaSource], may: &[MediaSource]| remedy(can, may, republishes);
+            assert_eq!(to(&all, &all), None);
+            assert_eq!(to(&[Camera, Microphone], &[Microphone, Camera]), None);
+            assert_eq!(to(&all, &[]), Some(Remedy::Restrict));
+            assert_eq!(to(&all, &[ScreenShare]), Some(Remedy::Restrict));
+            assert_eq!(to(&[Microphone], &all), Some(Remedy::Restrict));
+            let heard_again = match republishes {
+                true => Remedy::Restrict,
+                false => Remedy::Reconnect,
+            };
+            assert_eq!(to(&[], &all), Some(heard_again));
+            assert_eq!(to(&[ScreenShare], &[Microphone]), Some(heard_again));
+        }
     }
 
     #[test]

@@ -126,7 +126,7 @@ impl OlderPasses {
     ) -> anyhow::Result<()> {
         let seat = who.seat();
         let rights = seat.and_then(|(user, channel)| hub.seat_rights(user, channel));
-        let may = rights.map(sources);
+        let may = rights.map(|seat| sources(seat.rights));
         let todo = match &may {
             // A pass that says no more than they may send again does no harm.
             Some(may) if within(&held.could, may) => {

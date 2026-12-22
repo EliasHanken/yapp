@@ -161,6 +161,16 @@ pub const CAMERA: &str = "camera.v1";
 /// answered as on an unknown route, and never sent the frame.
 pub const INBOX: &str = "inbox.v1";
 
+/// Hosting voice ([`crate::voice_host`]): moving people between a workspace's voice
+/// rooms, disconnecting them and muting them for everyone. The routes there, the
+/// `voice.moved`, `voice.disconnected` and `voice.rights` frames, `muted_by_staff` in
+/// voice states and `everyone_moves` in `WorkspaceDto`. An app that names it promises
+/// three things: it says who moved you before it opens a microphone in the new room; it
+/// can be in a call without a microphone; and it publishes the microphone again when
+/// `voice.rights` says it may. A server without it has no such routes; an app without it
+/// is answered as on an unknown route, and nobody is moved on one.
+pub const VOICE_HOST: &str = "voice.host.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -194,6 +204,7 @@ pub const FEATURES: &[&str] = &[
     CALLS_DIRECT,
     CAMERA,
     INBOX,
+    VOICE_HOST,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -201,7 +212,9 @@ pub const FEATURES: &[&str] = &[
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
 /// `inbox.v1` leaves it when the app keeps the list (Activity slice 3).
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, INBOX];
+/// `voice.host.v1` leaves it when the app keeps the promises above: named before that,
+/// someone moved would be heard in a room they don't know they're in.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, INBOX, VOICE_HOST];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

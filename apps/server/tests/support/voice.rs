@@ -2,6 +2,8 @@
 //! with `#[path]`.
 #![allow(dead_code)]
 
+use std::time::Duration;
+
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use yapp_domain::{ChannelId, UserId, WorkspaceId};
@@ -21,6 +23,21 @@ impl Ctx {
         let r = self.post_json(token, &path, &body).await;
         assert_eq!(r.status(), StatusCode::OK);
         r.json::<CreateChannelResponse>().await.unwrap().channel.id
+    }
+
+    /// Start `asking`, and give up on the answer once the change is saved but before the
+    /// call could be looked at: what's read for that waits meanwhile.
+    pub async fn hang_up_on<T>(&self, asking: impl Future<Output = T>) {
+        let mut held = self.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE channels IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let answer = tokio::time::timeout(Duration::from_millis(700), asking).await;
+        assert!(answer.is_err(), "it should have had to wait");
+        // Time for the server to notice nobody is waiting any more.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        held.rollback().await.unwrap();
     }
 
     /// `method` on `path`, as an app that speaks everything there is.

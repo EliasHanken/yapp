@@ -934,6 +934,11 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
         // Activity (`inbox.v1`): not named yet either, until its slice 3.
         ServerFrame::InboxChanged => {}
+        // Hosting voice (`voice.host.v1`): the same, until the app keeps what naming it
+        // promises.
+        ServerFrame::VoiceMoved { .. }
+        | ServerFrame::VoiceDisconnected { .. }
+        | ServerFrame::VoiceRights { .. } => {}
     }
     None
 }

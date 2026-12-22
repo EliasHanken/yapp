@@ -689,6 +689,7 @@ pub async fn list_workspaces(
         sign_up: state.config.workspace_sign_up && features.onboarding,
         moderation: features.moderation,
         welcome: features.welcome,
+        voice_host: features.voice_host,
     };
     let workspaces = messaging::list_workspaces(&state.pool, session.user.id, listing).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;

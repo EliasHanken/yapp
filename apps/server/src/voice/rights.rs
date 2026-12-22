@@ -1,6 +1,6 @@
-//! What someone in a call may send follows what they may do now (T66): being timed out,
-//! a lockdown's read-only hour and rules not agreed to reach the call they're in, not
-//! only the next one. [`authz::media_rights`] decides, the hub holds the seat to it
+//! What someone in a call may send follows what they may do now (T66, T84): being timed
+//! out or muted for everyone, a lockdown's read-only hour and rules not agreed to reach
+//! the call they're in, not only the next one. [`authz::media_rights`] decides, the hub holds the seat to it
 //! ([`Hub::hold_to`]), and [`crate::media`] has the media server follow.
 //!
 //! [`Hub::hold_to`]: crate::hub::Hub::hold_to
@@ -17,7 +17,7 @@ use crate::error::AppError;
 /// How often what everyone in a call may do is read again, by default.
 pub const READ_AGAIN_EVERY: Duration = Duration::from_secs(15);
 /// How often seats are looked at for rights that were to change by themselves: a
-/// time-out that ended.
+/// time-out or a mute that ended.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// Read what `user` may do in `channel`'s room now, and hold their seat there to it.
@@ -52,14 +52,18 @@ pub(super) async fn seated(
 pub(super) async fn why_silent(state: &AppState, user: UserId, channel: ChannelId) -> AppError {
     let why = async {
         let mut conn = state.pool.acquire().await?;
-        crate::peace::ensure_may_act(&mut conn, user, channel).await
+        crate::peace::ensure_may_act(&mut conn, user, channel).await?;
+        match super::mutes::muted_until(&mut conn, user, channel).await? {
+            Some(until) => Err(AppError::VoiceMuted(until)),
+            None => Ok(()),
+        }
     };
     why.await.err().unwrap_or(AppError::Forbidden)
 }
 
-/// Give people back what a time-out took from them in a call when it ends on its own, and
-/// read what everyone in a call may do again now and then, so that a change nobody told
-/// us of doesn't stay apart from the calls for long.
+/// Give people back what a time-out or a mute took from them in a call when it ends on its
+/// own, and read what everyone in a call may do again now and then, so that a change
+/// nobody told us of doesn't stay apart from the calls for long.
 pub fn spawn_clock(state: AppState) {
     tokio::spawn(async move {
         let mut look = tokio::time::interval(LOOK_EVERY);

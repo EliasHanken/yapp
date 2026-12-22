@@ -566,6 +566,7 @@ const KEPT: &[(&str, &str)] = &[
     ("account_deletions", "user_id"),
     // Keeping the peace (slice 5b): who acted, as with `workspace_bans.banned_by`.
     ("member_timeouts", "by_user"),
+    ("voice_mutes", "by_user"),
     ("word_filters", "created_by"),
     ("workspace_lockdowns", "started_by"),
     // Incoming webhooks: who made one, as with `invites.created_by`; its bot is no person.
@@ -593,6 +594,7 @@ const EMPTIED: &[(&str, &str)] = &[
     // and slow mode's note of when they last posted.
     ("held_messages", "author_id"),
     ("member_timeouts", "user_id"),
+    ("voice_mutes", "user_id"),
     ("slow_mode_posts", "user_id"),
     ("account_exports", "user_id"),
     // Two-step sign-in's sealed secret.
@@ -629,6 +631,8 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
          VALUES (gen_random_uuid(), $2, $1, gen_random_uuid(), 'held words', 'held')",
         "INSERT INTO member_timeouts (workspace_id, user_id, until) \
          VALUES ($3, $1, now() + interval '1 day')",
+        "INSERT INTO voice_mutes (workspace_id, user_id, until) \
+         SELECT $3, $1, now() + interval '1 day' WHERE $2::uuid IS NOT NULL",
         "INSERT INTO slow_mode_posts (channel_id, user_id, posted_at) VALUES ($2, $1, now())",
         "INSERT INTO app_developer_actions (developer_id, action) \
          SELECT $1, 'register' WHERE $2::uuid IS NOT NULL AND $3::uuid IS NOT NULL",

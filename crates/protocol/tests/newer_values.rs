@@ -342,6 +342,29 @@ fn friends_choices_and_outcomes_from_a_newer_server_are_unknown() {
 }
 
 #[test]
+fn hosting_outcomes_and_reasons_from_a_newer_server_are_unknown() {
+    use yapp_protocol::voice_host::{HeldBackBy, MoveOutcome, MovePeopleResponse};
+    let moved: MovePeopleResponse = decode(golden_with(
+        "move_people_response",
+        "/people/0/outcome",
+        "asked_them_first".into(),
+    ));
+    assert_eq!(moved.people[0].outcome, MoveOutcome::Unknown);
+    let rights = frame(golden_with(
+        "frame_voice_rights_muted",
+        "/d/reason",
+        "stage".into(),
+    ));
+    assert!(matches!(
+        rights,
+        ServerFrame::VoiceRights {
+            reason: Some(HeldBackBy::Unknown),
+            ..
+        }
+    ));
+}
+
+#[test]
 fn direct_call_choices_and_offers_from_a_newer_server_are_unknown() {
     use yapp_protocol::direct_calls::{DirectOffer, DirectSettingsDto};
     use yapp_protocol::http::JoinVoiceResponse;
