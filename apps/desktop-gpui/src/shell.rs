@@ -876,6 +876,7 @@ impl Shell {
             Some(ClientEvent::VoiceChanged) => {
                 self.observe_sounds(cx);
                 self.forget_unwatched_videos(cx);
+                self.camera_dialog_follows_call(cx);
             }
             // The call's state (voice bar) and who is speaking (rings) are read while
             // rendering; a call that ends closes its details (below).
@@ -996,6 +997,7 @@ impl Shell {
                     }
                     self.your_share.changed(self.client.screen_share());
                     self.your_camera.changed(self.client.camera());
+                    self.camera_dialog_follows_call(cx);
                     self.forget_unwatched_videos(cx);
                 }
             }

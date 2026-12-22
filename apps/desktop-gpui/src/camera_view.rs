@@ -197,6 +197,13 @@ impl Shell {
         self.open_modal(ModalKind::Camera, dialog, sub, window, cx);
     }
 
+    /// Your call may have ended or changed: a preview opened in it closes with it.
+    pub(crate) fn camera_dialog_follows_call(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.modal_view::<CameraDialog>(ModalKind::Camera) {
+            dialog.update(cx, |dialog, cx| dialog.follow_call(cx));
+        }
+    }
+
     /// Turn your camera on once `ready` (the preview's camera closed), with your effect.
     /// How it goes arrives as
     /// [`yapp_client_core::ClientEvent::CameraChanged`]; only a refusal before it began is

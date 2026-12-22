@@ -13,6 +13,7 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{CallState, YourCamera};
+use yapp_domain::ChannelId;
 
 use crate::camera_choice::CameraChoice;
 use crate::camera_pane::CameraPane;
@@ -37,6 +38,8 @@ pub(crate) struct CameraDialog {
     pane: Entity<CameraPane>,
     camera: Entity<CameraChoice>,
     effects: Entity<EffectsPicker>,
+    /// The call it was opened in, if any: it goes when that ends.
+    call: Option<ChannelId>,
     focus: FocusHandle,
     _pane_changes: Subscription,
 }
@@ -70,6 +73,7 @@ impl CameraDialog {
         let effects = cx.new(|cx| EffectsPicker::new(rt, client.clone(), theme, cx));
         CameraDialog {
             theme,
+            call: client.voice_here(),
             // Whether you may turn it on goes by what the pane shows.
             _pane_changes: cx.observe(&pane, |_, _, cx| cx.notify()),
             client,
@@ -101,6 +105,13 @@ impl CameraDialog {
     /// Whether it may be turned on now: once you see what others would.
     pub(crate) fn can_turn_on(&self, cx: &App) -> bool {
         self.offers_turn_on() && self.pane.read(cx).shows_what_others_would_see()
+    }
+
+    /// Your call may have ended, or be another one: a dialog opened in it goes with it.
+    pub(crate) fn follow_call(&self, cx: &mut Context<Self>) {
+        if self.call.is_some() && self.client.voice_here() != self.call {
+            cx.emit(CameraDialogEvent::Dismiss);
+        }
     }
 }
 

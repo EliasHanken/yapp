@@ -388,3 +388,23 @@ fn the_camera_turns_on_only_once_you_see_what_others_would(cx: &mut TestAppConte
     assert!(call.dialog().is_none());
     assert!(client.camera_settings().previewed);
 }
+
+#[gpui::test]
+fn a_preview_opened_in_a_call_closes_when_that_ends(cx: &mut TestAppContext) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    let client = call.shell.read_with(call.cx, |s, _| s.client.clone());
+    call.act(|s, window, cx| s.open_camera_dialog(window, cx));
+    assert!(call.camera_is(true));
+    client.pretend_left_call();
+    call.act(|s, _, cx| s.camera_dialog_follows_call(cx));
+    call.cx.run_until_parked();
+    assert!(call.dialog().is_none());
+    assert!(call.camera_is(false));
+
+    // One opened without a call has none to go with.
+    call.act(|s, window, cx| s.open_camera_dialog(window, cx));
+    assert!(call.camera_is(true));
+    call.act(|s, _, cx| s.camera_dialog_follows_call(cx));
+    call.cx.run_until_parked();
+    assert!(call.dialog().is_some());
+}

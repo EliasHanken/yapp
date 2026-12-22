@@ -44,6 +44,12 @@ impl ClientHandle {
         super::camera_preview::now_showing(&self.shared)
     }
 
+    /// You left the call.
+    pub fn pretend_left_call(&self) {
+        self.shared.voice.leave_here(self.user_id());
+        self.shared.calls.set_state(CallState::Idle);
+    }
+
     /// The next picture of `user`'s camera (yours included) is `frame`.
     pub fn pretend_camera_frame(&self, user: UserId, frame: ShareFrame) {
         let frames = &self.shared.calls.camera_frames;
