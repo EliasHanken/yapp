@@ -99,6 +99,7 @@ impl Shell {
         };
         self.drop_problem_in(target);
         let also_in_channel = self.also_send_wanted(target);
+        let goes = self.goes(target);
         let reply = self.composer_mut(target).and_then(|composer| {
             (composer.input).update(cx, |input, cx| input.clear(window, cx));
             composer.take_reply()
@@ -126,8 +127,8 @@ impl Shell {
                 recorded,
                 caption,
                 options: SendOptions {
-                    reply_to: reply.as_ref().map(|r| r.message.id),
-                    thread_root: timeline.thread_root(),
+                    reply_to: goes.reply_to,
+                    thread_root: goes.thread_root,
                     also_in_channel,
                     silent: silent || still_silent,
                     // Held here instead, before anything is uploaded.
@@ -140,6 +141,7 @@ impl Shell {
         });
         // Listening ends with it.
         self.keep_call_quiet();
+        self.show_answered_thread(target, goes, window, cx);
     }
 
     /// Why it can't be sent as it is, if it can't: it stays in the composer.

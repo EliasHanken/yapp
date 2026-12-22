@@ -9,7 +9,7 @@ use yapp_domain::ChannelId;
 
 use super::action::{ActionKey, Effect};
 use super::args::ArgForm;
-use super::context::{ActionContext, Chip, ChipMessage};
+use super::context::{ActionContext, Chip};
 use super::list::{ListKey, ListOutcome};
 use super::recents::Recents;
 use super::registry::Registry;
