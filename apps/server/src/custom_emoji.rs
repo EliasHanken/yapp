@@ -18,9 +18,9 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, CustomEmojiDto};
 
 use crate::app::AppState;
-use crate::attachments::{screen, served_file_headers};
+use crate::attachments::{screen_image, served_file_headers};
 use crate::error::AppError;
-use crate::storage::{PutError, PutLimits};
+use crate::storage::PutLimits;
 use crate::{db, moderation, standing, workspaces};
 
 const UPLOAD_IDLE: Duration = Duration::from_secs(30);
@@ -87,36 +87,20 @@ pub async fn add(
         max_bytes: MAX_CUSTOM_EMOJI_BYTES,
         idle: UPLOAD_IDLE,
     };
-    let screened = state
+    let received = state
         .objects
-        .put(&key, image.into_data_stream(), limits, screen)
-        .await
-        .map_err(|e| match e {
-            PutError::TooLarge { .. } => AppError::PayloadTooLarge,
-            PutError::Idle => AppError::InvalidRequest("the upload stalled".into()),
-            PutError::Body(why) => AppError::InvalidRequest(why),
-            PutError::Io(e) => AppError::Internal(e.into()),
-        })?;
-    if screened.image.is_none() {
-        let _ = state.objects.delete(&key).await;
-        return Err(AppError::InvalidRequest(
-            "a custom emoji must be a PNG, JPEG, GIF or WebP image".into(),
-        ));
-    }
-    // Stored: record it in a task of its own, so a client hanging up now can't leave
-    // the file without a row.
+        .receive(&key, image.into_data_stream(), limits, |path, size| {
+            screen_image(path, size, "a custom emoji")
+        })
+        .await?;
     let state = state.clone();
-    let size = i64::try_from(screened.size).map_err(|e| AppError::Internal(e.into()))?;
-    let content_type = screened.content_type;
-    tokio::spawn(async move {
-        let recorded = record(&state, actor, workspace, id, &name, content_type, size).await;
-        if recorded.is_err() {
-            let _ = state.objects.delete(&key).await;
-        }
-        recorded
-    })
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("recording a custom emoji: {e}")))?
+    received
+        .keep(move |(screened, _)| async move {
+            let size = i64::try_from(screened.size).map_err(|e| AppError::Internal(e.into()))?;
+            let content_type = screened.content_type;
+            record(&state, actor, workspace, id, &name, content_type, size).await
+        })
+        .await
 }
 
 async fn record(

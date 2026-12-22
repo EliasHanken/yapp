@@ -4,6 +4,10 @@
 #[path = "support/mod.rs"]
 mod support;
 
+use std::path::Path;
+use std::task::Poll;
+use std::time::Duration;
+
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
@@ -12,7 +16,9 @@ use yapp_domain::{AttachmentId, ChannelId, ClientMessageId};
 use yapp_protocol::http::{
     AttachmentDto, HistoryResponse, ImageInfo, MessageDto, OpenDirectResponse,
 };
+use yapp_protocol::voice_messages::Waveform;
 use yapp_server::app::Config;
+use yapp_server::attachments::{self, Upload};
 
 /// A valid 1×1 PNG.
 const PNG: &[u8] = &[
@@ -372,4 +378,84 @@ async fn files_attach_to_a_thread_reply(pool: PgPool) {
     // Carol isn't in workspace A, so the channel and its threads aren't hers to read.
     let refused = c.download(&carol, cat.id).await;
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+}
+
+/// Whoever hangs up while their upload is put away, at whatever moment: a stored file
+/// always has its row, as nothing else would ever find and delete it. Each round gives
+/// up one step later than the last, until one is let finish.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_upload_given_up_at_any_moment_leaves_no_file_without_its_row(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        objects_dir: dir.path().to_owned(),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (state, ch) = (c.srv.state(), c.s.a_general);
+    for (what, taken) in [
+        (Upload::File("notes.txt"), true),
+        (Upload::Voice(Waveform::FLAT), false),
+    ] {
+        let mut given_up = 0;
+        let answer = loop {
+            let body = axum::body::Body::from("not a recording");
+            let upload = attachments::upload(state, c.s.alice, ch, what, body);
+            match give_up_after(given_up, upload).await {
+                Some(answer) => break answer,
+                None => given_up += 1,
+            }
+        };
+        assert_eq!(answer.is_ok(), taken, "{what:?}");
+        assert!(given_up > 5, "{what:?}: only {given_up} moments");
+    }
+    // What was under way when its uploader left ends by itself.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (files, rows) = files_and_rows(&c, dir.path()).await;
+    assert_eq!(files, rows, "stored files, and rows");
+    assert_eq!(files_under(&dir.path().join("incoming")).len(), 0);
+}
+
+/// Goes on with `work` until it has waited `steps` times, then drops it once what it
+/// waits for has happened.
+async fn give_up_after<T>(steps: usize, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut waited = 0;
+    let done = std::future::poll_fn(|cx| match work.as_mut().poll(cx) {
+        Poll::Ready(done) => Poll::Ready(Some(done)),
+        Poll::Pending if waited == steps => Poll::Ready(None),
+        Poll::Pending => {
+            waited += 1;
+            Poll::Pending
+        }
+    })
+    .await;
+    if done.is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    done
+}
+
+/// The names of the stored files, and of the rows about them.
+async fn files_and_rows(c: &Ctx, dir: &Path) -> (Vec<String>, Vec<String>) {
+    let mut rows: Vec<String> = sqlx::query_scalar("SELECT id::text FROM attachments")
+        .fetch_all(&c.pool)
+        .await
+        .unwrap();
+    rows.sort();
+    (files_under(&dir.join("objects")), rows)
+}
+
+/// The names of the files anywhere under `dir`, in order.
+fn files_under(dir: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            names.extend(files_under(&path));
+        } else {
+            names.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    names
 }

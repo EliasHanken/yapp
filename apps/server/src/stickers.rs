@@ -19,9 +19,9 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AttachmentDto, AuditAction, ImageInfo, StickerDto};
 
 use crate::app::AppState;
-use crate::attachments::{record_upload, screen, served_file_headers};
+use crate::attachments::{record_upload, screen, screen_image, served_file_headers};
 use crate::error::AppError;
-use crate::storage::{PutError, PutLimits};
+use crate::storage::PutLimits;
 use crate::{authz, moderation, standing, workspaces};
 
 const UPLOAD_IDLE: Duration = Duration::from_secs(30);
@@ -122,53 +122,21 @@ pub async fn add(
         max_bytes: MAX_STICKER_BYTES,
         idle: UPLOAD_IDLE,
     };
-    let screened = state
+    let received = state
         .objects
-        .put(&key, image.into_data_stream(), limits, screen)
-        .await
-        .map_err(put_error)?;
-    let Some(image) = screened.image else {
-        let _ = state.objects.delete(&key).await;
-        return Err(AppError::InvalidRequest(
-            "a sticker must be a PNG, JPEG, GIF or WebP image".into(),
-        ));
-    };
-    // Stored: record it in a task of its own, so a client hanging up now can't leave
-    // the file without a row.
+        .receive(&key, image.into_data_stream(), limits, |path, size| {
+            screen_image(path, size, "a sticker")
+        })
+        .await?;
     let state = state.clone();
-    let size = screened.size;
-    let content_type = screened.content_type;
-    tokio::spawn(async move {
-        let recorded = record(
-            &state,
-            user,
-            collection,
-            id,
-            &name,
-            content_type,
-            size,
-            image,
-        )
-        .await;
-        match &recorded {
-            Ok(_) => announce(&state, user, collection).await,
-            Err(_) => {
-                let _ = state.objects.delete(&key).await;
-            }
-        }
-        recorded
-    })
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("recording a sticker: {e}")))?
-}
-
-fn put_error(e: PutError) -> AppError {
-    match e {
-        PutError::TooLarge { .. } => AppError::PayloadTooLarge,
-        PutError::Idle => AppError::InvalidRequest("the upload stalled".into()),
-        PutError::Body(why) => AppError::InvalidRequest(why),
-        PutError::Io(e) => AppError::Internal(e.into()),
-    }
+    received
+        .keep(move |(screened, image)| async move {
+            let (kind, size) = (screened.content_type, screened.size);
+            let added = record(&state, user, collection, id, &name, kind, size, image).await?;
+            announce(&state, user, collection).await;
+            Ok(added)
+        })
+        .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -416,20 +384,19 @@ pub(crate) async fn copy_sticker(
         idle: UPLOAD_IDLE,
     };
     // Copied through the screen again, so the attachment's type is decided as for any.
-    let screened = state
+    let received = state
         .objects
-        .put(
+        .receive(
             &attachment.to_string(),
             ReaderStream::new(file),
             limits,
-            screen,
+            |path, size| Ok::<_, AppError>(screen(path, size)),
         )
-        .await
-        .map_err(put_error)?;
+        .await?;
     let state = state.clone();
-    tokio::spawn(record_upload(
-        state, attachment, channel, user, file_name, screened, true,
-    ))
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("recording a sticker attachment: {e}")))?
+    received
+        .keep(move |screened| {
+            record_upload(state, attachment, channel, user, file_name, screened, true)
+        })
+        .await
 }
