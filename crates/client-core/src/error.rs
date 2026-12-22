@@ -159,10 +159,15 @@ impl From<crate::api::ApiError> for ClientError {
                 code: ErrorCode::TimedOut,
                 ..
             } => ClientError::Refused("You're timed out here for now".into()),
-            // The server says what to do: agree to the rules, or read them again
-            // (beta slice 6).
+            // Said as for a refused post (beta slice 6).
             ApiError::Status {
-                code: ErrorCode::RulesNotAccepted | ErrorCode::Conflict,
+                code: code @ ErrorCode::RulesNotAccepted,
+                message,
+                ..
+            } => ClientError::Refused(refusal_reason(code, &message)),
+            // The server says what to do: read the rules again (beta slice 6).
+            ApiError::Status {
+                code: ErrorCode::Conflict,
                 message,
                 ..
             } => ClientError::Refused(message),
@@ -484,5 +489,12 @@ mod tests {
         );
         assert_eq!(rules, "agree to this workspace's rules first, then retry");
         assert!(!rules.contains("rules_not_accepted"));
+        // The same for anything else they hold back, such as unmuting in a call.
+        let refused = refusal(status(
+            403,
+            ErrorCode::RulesNotAccepted,
+            "read and agree to this workspace's rules first (update YAPP if you can't see them)",
+        ));
+        assert_eq!(refused, rules);
     }
 }

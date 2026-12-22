@@ -439,7 +439,11 @@ impl Shell {
                         .when(no_devices, |d| d.child(self.render_no_devices_actions(cx)))
                         .when_some(here.then(|| self.not_told()).flatten(), |d, line| {
                             d.child(self.render_not_told(line, cx))
-                        }),
+                        })
+                        .children(
+                            here.then(|| self.render_call_rules_note(channel, cx))
+                                .flatten(),
+                        ),
                 )
                 .children(quality.map(|q| self.render_signal(signal(q), cx)))
                 .children(self.render_mic_and_ears("voice-bar", cx))
