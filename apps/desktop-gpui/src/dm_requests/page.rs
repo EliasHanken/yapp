@@ -790,9 +790,9 @@ impl Render for RequestsPage {
             Some(reading) => self.render_reading(reading, cx),
             None => self.render_list(cx),
         };
-        // Tab and Shift+Tab walk the page's buttons, going round inside it, as on the
-        // Friends page.
-        crate::form::trap_focus(div().id("requests-page"), &self.focus)
+        div()
+            .id("requests-page")
+            .track_focus(&self.focus)
             .flex_1()
             .min_h_0()
             .size_full()
@@ -1225,13 +1225,12 @@ mod tests {
 
     #[gpui::test]
     fn tab_walks_each_friend_request_s_answers_then_the_messages(cx: &mut TestAppContext) {
-        cx.update(crate::form::bind_keys);
         let o = open_with_friend_request(cx);
         let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
         o.cx.update(|window, cx| window.focus(&focus, cx));
         let mut seen = Vec::new();
         for _ in 0..4 {
-            o.cx.simulate_keystrokes("tab");
+            crate::form::testing::step(o.cx);
             let tree = a11y_tree::tree(o.cx);
             seen.push(
                 tree.nodes

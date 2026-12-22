@@ -10,7 +10,6 @@ use gpui::{
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
-use yapp_client_core::composer::ListKey;
 use yapp_domain::{AttachmentId, ChannelId, MessageBody, MessageId};
 
 use crate::composer::ComposeTarget;
@@ -20,7 +19,7 @@ use crate::errors;
 use crate::icons::Icon;
 use crate::message_actions::last_editable;
 use crate::shell::{Shell, input_colors};
-use crate::text_input::{Cancel, CaretMoved, MESSAGE_ROW, Navigate, Submit, TextInput};
+use crate::text_input::{Cancel, CaretMoved, MESSAGE_ROW, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
@@ -86,12 +85,6 @@ impl Shell {
             }),
             cx.subscribe_in(&input, window, |this, _, _: &Cancel, window, cx| {
                 this.cancel_edit(window, cx)
-            }),
-            // It has no list for Tab to choose from.
-            cx.subscribe_in(&input, window, |this, _, key: &Navigate, window, cx| {
-                if key.0 == ListKey::Tab {
-                    this.step_control(true, window, cx);
-                }
             }),
             cx.subscribe(&input, |this, input, _: &CaretMoved, cx| {
                 this.selection_moved(&input, cx)

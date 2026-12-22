@@ -102,7 +102,10 @@ mockup's colour keeps its other jobs:
 
 ## Interaction rules
 
-- Every interactive element is reachable by keyboard and has a visible focus ring.
+- Every interactive element is reachable by keyboard and has a visible focus ring. Only
+  what covers the window keeps Tab to itself (`form::trap_focus`), and `Esc` leaves it. A
+  page in the main area doesn't, and neither does a text box, unless it asks for Tab
+  (`TextInput::takes_tab`).
 - Every error is made with `ui::problem`, which a screen reader says too; plain text is
   silent. A test finds one that isn't.
 - Going to a channel leaves the keys in the message box, from a page too. Enter on its row

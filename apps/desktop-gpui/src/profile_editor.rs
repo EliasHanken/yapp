@@ -30,7 +30,6 @@ use yapp_protocol::profile::StatusTextDto;
 
 use crate::avatar::{self, Paint, ProfileImages, Ring, corner};
 use crate::errors;
-use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
 use crate::settings::SettingsTab;
@@ -307,8 +306,6 @@ impl ProfileEditor {
             subs.push(cx.subscribe(input, |_, _, _: &Cancel, cx| cx.emit(Dismiss)));
             subs.push(cx.subscribe(input, |this, _, _: &TextChanged, cx| this.edited(cx)));
         }
-        // Tab out of the bio to the next control, as from every other field (#118).
-        subs.push(form::tab_moves_on_from(&bio, window, cx));
         let mut editor = ProfileEditor {
             status,
             status_end: None,
@@ -1069,6 +1066,7 @@ mod tests {
 
     use super::*;
     use crate::a11y_tree;
+    use crate::form;
 
     fn saved() -> ProfileDto {
         ProfileDto {

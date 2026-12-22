@@ -327,6 +327,30 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn tab_goes_on_from_the_note(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            form::bind_keys(cx);
+            crate::text_input::bind_keys(cx);
+        });
+        let (rt, client, _dir) = form::testing::offline_client();
+        let subject = ReportSubject::FriendRequest {
+            user: UserId::new(),
+            name: "Markus".into(),
+        };
+        let handle = rt.handle().clone();
+        let (sheet, cx) = cx.add_window_view(|window, cx| {
+            ReportSheet::new(handle, client, Theme::load(false), subject, window, cx)
+        });
+        let note = sheet.read_with(cx, |s, cx| s.note.focus_handle(cx));
+        for key in ["tab", "shift-tab"] {
+            cx.update(|window, cx| window.focus(&note, cx));
+            cx.simulate_keystrokes(key);
+            let caught = cx.update(|window, _| note.is_focused(window));
+            assert!(!caught, "{key}");
+        }
+    }
+
     #[test]
     fn the_title_says_what_is_reported() {
         let message = ReportSubject::Message {
