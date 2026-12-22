@@ -26,9 +26,9 @@ pub(super) enum Pretend {
     Unplug,
     None,
     Stuck,
-    /// Speech at fifty times its speed, for what takes minutes.
+    /// Speech, and all but the last second of a whole recording is there from the start.
     #[cfg(test)]
-    Hurried,
+    NearlyFull,
     /// Speakers that never finish opening.
     #[cfg(test)]
     Hanging,
@@ -106,19 +106,14 @@ impl Pretend {
         if self == Pretend::None {
             return Err("there's no microphone".into());
         }
-        let size = match self {
-            #[cfg(test)]
-            Pretend::Hurried => 50 * BLOCK,
-            _ => BLOCK,
-        };
         let mut at = 0;
         run("yapp-pretend-mic", unplugged, move || {
             let block: Vec<f32> = match self {
                 Pretend::Stuck => return,
-                Pretend::Silent => vec![0.0; size],
-                _ => (at..at + size).map(speech).collect(),
+                Pretend::Silent => vec![0.0; BLOCK],
+                _ => (at..at + BLOCK).map(speech).collect(),
             };
-            at += size;
+            at += BLOCK;
             heard(&block, 1);
         })
     }

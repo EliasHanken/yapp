@@ -30,7 +30,7 @@ fn after_stopping_you_can_type_its_caption(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn it_ends_at_five_minutes_and_says_so(cx: &mut TestAppContext) {
-    Pretend::Hurried.in_this_test();
+    Pretend::NearlyFull.in_this_test();
     let mut o = open(cx, true);
     o.update(|s, window, cx| s.toggle_voice_message(window, cx));
     o.wait_until("its end", |o| o.now() == Now::Ready);

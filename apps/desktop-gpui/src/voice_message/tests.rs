@@ -129,7 +129,7 @@ impl Opened<'_> {
     fn wait_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
-            // Patient: on a busy machine five minutes of sound take a while to encode.
+            // Far longer than any of it takes, for a busy machine.
             assert!(start.elapsed() < Duration::from_secs(120), "never: {what}");
             self.rt
                 .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
@@ -257,6 +257,8 @@ fn the_button_beside_send_starts_and_a_press_records_hands_free(cx: &mut TestApp
             .expect("the button")
             .center();
     o.cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    // With nothing recorded yet, letting go would end it as too short.
+    o.wait_until("the microphone", |o| !o.length().is_zero());
     std::thread::sleep(HELD);
     let elsewhere = gpui::point(gpui::px(2.0), gpui::px(2.0));
     o.cx.simulate_mouse_up(elsewhere, gpui::MouseButton::Left, gpui::Modifiers::none());

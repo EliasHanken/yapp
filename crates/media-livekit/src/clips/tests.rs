@@ -102,6 +102,7 @@ fn the_end_is_there_to_the_last_sample() {
 
 #[test]
 fn a_recording_ends_by_itself_after_five_minutes_and_fits() {
+    assert_eq!(LONGEST, Duration::from_secs(300));
     let (mut recorder, mut feed) = recorder(Off, 48_000).unwrap();
     let second = tone(1.0, 48_000, 0.5);
     for _ in 0..302 {
@@ -116,6 +117,23 @@ fn a_recording_ends_by_itself_after_five_minutes_and_fits() {
     assert_eq!(recorded.length, LONGEST);
     assert_eq!(yapp_ogg_opus::check(&recorded.file, LONGEST), Ok(LONGEST));
     assert!((recorded.file.len() as u64) < MAX_BYTES);
+}
+
+/// What the app's tests begin with is a recording as any other.
+#[test]
+fn a_pretended_beginning_counts_and_plays() {
+    let (mut recorder, mut feed) = recorder(Off, 48_000).unwrap();
+    let before = LONGEST - Duration::from_secs(1);
+    recorder.pretend_recorded(before).unwrap();
+    assert_eq!(recorder.length(), before);
+    for block in tone(1.2, 48_000, 0.5).chunks(4_800) {
+        assert!(!recorder.is_full() || recorder.length() == LONGEST);
+        feed.hear(block, 1);
+        recorder.take().unwrap();
+    }
+    assert!(recorder.is_full());
+    let recorded = recorder.finish().unwrap().unwrap();
+    assert_eq!(yapp_ogg_opus::check(&recorded.file, LONGEST), Ok(LONGEST));
 }
 
 #[test]
