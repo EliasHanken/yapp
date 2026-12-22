@@ -278,11 +278,11 @@ impl Command {
     }
 }
 
-/// How well `query` fits an action: 0 when its words begin words of the name, 1 when
-/// they need the other words, 2 when they're only somewhere inside the name.
+/// How well `query` fits an action: as in Settings ([`crate::settings::find::fit`]), then
+/// 3 when its words are only somewhere inside the name.
 fn fit(query: &str, command: Command) -> Option<u8> {
     crate::settings::find::fit(query, command.label(), command.words())
-        .or_else(|| matches(command.label(), query).then_some(2))
+        .or_else(|| matches(command.label(), query).then_some(3))
 }
 
 /// Whether every word of `query` (lower case) appears in `name`.
@@ -395,6 +395,19 @@ mod tests {
         assert_eq!(commands("camera", &with), [Command::Camera]);
         assert_eq!(commands("effects", &with), [Command::Camera]);
         assert!(commands("camera", &Here::default()).is_empty());
+    }
+
+    #[test]
+    fn a_name_that_begins_with_whats_typed_comes_first() {
+        let here = Here {
+            invites: true,
+            ..Here::default()
+        };
+        assert_eq!(
+            commands("inv", &here)[..2],
+            [Command::InvitePeople, Command::JoinWorkspace]
+        );
+        assert_eq!(commands("Invite p", &here)[0], Command::InvitePeople);
     }
 
     #[test]
