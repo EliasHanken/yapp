@@ -13,7 +13,8 @@ use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Seq, UserId, Work
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::voice_host::HeldBackBy;
 
-use super::{CantTake, Landing};
+use super::CantTake;
+use super::dragging::Landing;
 use crate::a11y_tree;
 use crate::form::testing::{offline_client_with, run_jobs_until};
 use crate::shell::{CloseTopmost, Shell};
