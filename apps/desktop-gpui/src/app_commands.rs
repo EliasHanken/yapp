@@ -7,7 +7,8 @@
 //! while the bot is answering, or that it didn't; `/poll` opens its argument form
 //! (`command_form.rs`), `/gif` the GIF picker.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -15,7 +16,7 @@ use gpui::{
 };
 use yapp_client_core::commands::{
     BuiltinCommand, Command, Commands, Completion, Enter, Offered, OptionForm, PickedCommand,
-    args_of, builtin_commands, complete, name_range, on_enter,
+    args_of, builtin_commands, complete, name_range, on_enter, unknown_command,
 };
 use yapp_client_core::composer::sources::{app_command_action, builtin_command_action};
 use yapp_client_core::composer::{Action, Effect, Section, Session, Suggesting, Trigger};
@@ -27,6 +28,7 @@ use yapp_protocol::interactions::CommandDto;
 
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
+use crate::one_at_a_time::OneAtATime;
 use crate::shell::Shell;
 use crate::theme::Theme;
 
@@ -89,35 +91,171 @@ impl Owned {
     }
 }
 
+/// How soon after asking for a channel's commands they're asked for again because
+/// someone writes one.
+const ASK_EVERY: Duration = Duration::from_secs(3);
+
+/// The fetches of the commands in each channel, one at a time for a channel.
+#[derive(Default)]
+pub(crate) struct CommandFetches(HashMap<ChannelId, Fetch>);
+
+#[derive(Default)]
+struct Fetch {
+    turn: OneAtATime,
+    asked_at: Option<Instant>,
+}
+
+impl CommandFetches {
+    /// `channel`'s commands are wanted: whether to fetch them now. If a fetch is
+    /// running, another follows it.
+    fn wanted(&mut self, channel: ChannelId, now: Instant) -> bool {
+        let fetch = self.0.entry(channel).or_default();
+        fetch.asked_at = Some(now);
+        fetch.turn.wanted()
+    }
+
+    /// Someone writes a command in `channel`: whether to fetch its commands now, unless
+    /// that's under way or was asked a moment ago.
+    fn looked_for(&mut self, channel: ChannelId, now: Instant) -> bool {
+        let asked_at = self.0.get(&channel).and_then(|f| f.asked_at);
+        let lately = asked_at.is_some_and(|at| now.duration_since(at) < ASK_EVERY);
+        !lately && !self.running(channel) && self.wanted(channel, now)
+    }
+
+    fn running(&self, channel: ChannelId) -> bool {
+        self.0.get(&channel).is_some_and(|f| f.turn.running())
+    }
+
+    /// `channel`'s fetch is over: whether to start another.
+    fn done(&mut self, channel: ChannelId) -> bool {
+        self.0.entry(channel).or_default().turn.done()
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Whether `text` is a command, or the start of one, by its slash.
+fn is_command(text: &str) -> bool {
+    let after = text.trim_start().strip_prefix('/');
+    after.is_some_and(|rest| !rest.starts_with(|c: char| c == '/' || c.is_whitespace()))
+}
+
 impl Shell {
-    /// Fetch the commands you may use in `channel`. Kept from the last fetch meanwhile;
-    /// without it there are no suggestions, and a `/` draft is sent as a message.
-    pub(crate) fn load_channel_commands(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
-        if self.fixture {
+    /// `target`'s draft changed. As it becomes a command, look which there are now:
+    /// apps come and go while a channel is open, and nothing says so.
+    pub(crate) fn command_started(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        let Some(composer) = self.composer_mut(target) else {
             return;
+        };
+        let now = is_command(composer.input.read(cx).text());
+        let before = std::mem::replace(&mut composer.writes_command, now);
+        if now && !before {
+            self.look_for_commands(target, cx);
         }
+    }
+
+    /// Fetch the commands of `target`'s composer again, if that's a while ago.
+    fn look_for_commands(&mut self, target: ComposeTarget, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if let (ComposeTarget::Channel, Some(channel), false) = (target, self.channel, self.fixture)
+            && self.command_fetches.looked_for(channel, now)
+        {
+            self.fetch_channel_commands(channel, cx);
+        }
+    }
+
+    /// This app added, removed or changed an app: the open channel's commands with it.
+    pub(crate) fn apps_changed(&mut self, cx: &mut Context<Self>) {
+        self.workspace_apps.forget();
+        if let Some(channel) = self.channel {
+            self.load_channel_commands(channel, cx);
+        }
+    }
+
+    /// Fetch the commands you may use in `channel`. Kept from the last fetch meanwhile.
+    pub(crate) fn load_channel_commands(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if !self.fixture && self.command_fetches.wanted(channel, now) {
+            self.fetch_channel_commands(channel, cx);
+        }
+    }
+
+    fn fetch_channel_commands(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.commands(channel).await });
         cx.spawn(async move |this, cx| {
-            let result = job.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(commands)) => {
-                    this.channel_commands.insert(channel, commands);
-                    // An open palette lists them; a draft brought back before they came
-                    // gets its chip (and pills) now.
-                    this.refresh_actions();
-                    if this.channel == Some(channel)
-                        && this.chip_typed_command(ComposeTarget::Channel, cx)
-                    {
-                        this.refresh_command_hint(ComposeTarget::Channel, cx);
-                    }
-                    cx.notify();
+            let commands = match job.await {
+                Ok(Ok(commands)) => Some(commands),
+                Ok(Err(e)) => {
+                    log::warn!("loading a channel's commands: {e}");
+                    None
                 }
-                Ok(Err(e)) => log::warn!("loading a channel's commands: {e}"),
-                Err(e) => log::warn!("loading a channel's commands: {e}"),
-            });
+                Err(e) => {
+                    log::warn!("loading a channel's commands: {e}");
+                    None
+                }
+            };
+            let _ = this.update(cx, |this, cx| this.commands_came(channel, commands, cx));
         })
         .detach();
+    }
+
+    /// Whether the commands of `target`'s composer are being fetched: a name that isn't
+    /// known yet may be on its way.
+    pub(crate) fn looking_for_commands(&self, target: ComposeTarget) -> bool {
+        target == ComposeTarget::Channel
+            && (self.channel).is_some_and(|channel| self.command_fetches.running(channel))
+    }
+
+    /// A fetch of `channel`'s commands is over; `None` if it failed.
+    pub(crate) fn commands_came(
+        &mut self,
+        channel: ChannelId,
+        commands: Option<Vec<CommandDto>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(commands) = commands {
+            self.channel_commands.insert(channel, commands);
+            // An open palette lists them.
+            self.refresh_actions();
+            if self.channel == Some(channel) {
+                self.fit_draft_to_commands(cx);
+            }
+        }
+        if self.command_fetches.done(channel) {
+            self.load_channel_commands(channel, cx);
+        }
+        cx.notify();
+    }
+
+    /// The open channel's commands came. A draft whose command is gone becomes text
+    /// again, one that names a command gets its chip (and pills), and the list over a
+    /// name being typed shows what there is now.
+    fn fit_draft_to_commands(&mut self, cx: &mut Context<Self>) {
+        let target = ComposeTarget::Channel;
+        if self.composer.command().is_some() && self.chip_command(target).is_none() {
+            let text = self.composer.draft_text(cx);
+            let input = self.composer.input.clone();
+            input.update(cx, |input, cx| input.set_text(text.clone(), cx));
+            // An input method in the middle of a word keeps its text, and so the chip.
+            if input.read(cx).text() == text {
+                self.composer.drop_command(cx);
+            }
+        }
+        if self.chip_typed_command(target, cx) {
+            return self.refresh_command_hint(target, cx);
+        }
+        // Enter closed the list while the name wasn't known; Esc closed it for good.
+        let text = self.composer.input.read(cx).text();
+        let found = unknown_command(text, self.commands_in(target)).is_none();
+        let choosing = self
+            .composer
+            .suggestions()
+            .is_some_and(Suggesting::choosing);
+        if (self.composer.suggesting() && !choosing) || (self.composer.typo_asked && found) {
+            self.refresh_suggestions(target, cx);
+        }
     }
 
     /// The commands you may use in the open channel, as last fetched.
@@ -259,7 +397,8 @@ impl Shell {
     /// Enter with `text` (the draft, a chip's name in front) in `target`'s composer, for
     /// commands: run the one highlighted in the list, use the command (an app's goes to
     /// its bot, the app's own opens its form or picker), offer the commands that share
-    /// a name, or keep a `/name` nothing here has (the line saying so shows). The text
+    /// a name, or keep a `/name` nothing here has (the line saying so shows, once the
+    /// commands there are now were looked at). The text
     /// to post as a message if it's none of those (`//text` posts `/text`); `None` when
     /// it was handled here.
     pub(crate) fn command_or_message(
@@ -294,6 +433,7 @@ impl Shell {
                     composer.typo_asked = true;
                     composer.stop_suggesting(cx);
                 }
+                self.look_for_commands(target, cx);
                 cx.notify();
             }
             Owned::Choose(found) => {

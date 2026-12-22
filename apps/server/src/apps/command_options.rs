@@ -13,8 +13,8 @@ use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
 use uuid::Uuid;
 use yapp_app_manifest::{Command, CommandOption, OptionKind};
 use yapp_domain::command_option::{
-    MAX_OPTIONS, OptionError, channel_name, choice_of, number_of, person_name, split_line, time_of,
-    typed_value,
+    MAX_OPTIONS, OptionError, Slot, channel_name, choice_of, number_of, person_name, split_line,
+    time_of, typed_value,
 };
 use yapp_domain::{ChannelId, ProfileImageId, UserId, WorkspaceId};
 use yapp_protocol::bot::BotMemberDto;
@@ -114,10 +114,15 @@ fn raw_values(
     offset: UtcOffset,
 ) -> Result<Vec<String>, AppError> {
     if inputs.is_empty() {
-        let kinds: Vec<OptionKind> = command.options.iter().map(|o| o.kind).collect();
+        let slots: Vec<Slot> = (command.options.iter())
+            .map(|o| Slot {
+                kind: o.kind,
+                required: o.required,
+            })
+            .collect();
         let local = now.to_offset(offset);
         let here = PrimitiveDateTime::new(local.date(), local.time());
-        return Ok(split_line(&kinds, text, here));
+        return Ok(split_line(&slots, text, here));
     }
     if inputs.len() > MAX_OPTIONS {
         return Err(invalid(format!("at most {MAX_OPTIONS} options")));

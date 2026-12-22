@@ -21,6 +21,7 @@ use yapp_protocol::apps::{
 };
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
+    BotReadersRequest, BotReadersResponse,
 };
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto};
 use yapp_protocol::interactions::{
@@ -415,6 +416,18 @@ pub async fn bot_members(
     bot: BotPrincipal,
 ) -> Result<Json<BotMembersResponse>, AppError> {
     api::members(&state, &bot).await.map(Json)
+}
+
+/// `POST /v1/bot/channels/{id}/readers`.
+pub async fn bot_readers(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(channel): Path<String>,
+    body: Result<Json<BotReadersRequest>, JsonRejection>,
+) -> Result<Json<BotReadersResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    api::readers(&state, &bot, channel, req.ids).await.map(Json)
 }
 
 /// `GET /v1/bot/channels/{id}/messages`.

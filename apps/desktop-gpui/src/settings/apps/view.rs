@@ -28,8 +28,16 @@ impl Render for AppsPage {
         let t = self.theme;
         let c = t.colors;
         let notice = self.notice.clone().map(|n| match n {
-            Ok(said) => div().text_color(c.muted).child(said),
+            Ok(said) => div()
+                .id("apps-said")
+                .role(Role::Status)
+                .aria_label(SharedString::from(said.clone()))
+                .text_color(c.muted)
+                .child(said),
             Err(why) => div()
+                .id("apps-failed")
+                .role(Role::Alert)
+                .aria_label(SharedString::from(why.clone()))
                 .text_color(c.danger)
                 .font_weight(FontWeight::MEDIUM)
                 .child(why),
@@ -44,6 +52,7 @@ impl Render for AppsPage {
                  only do what you approve here.",
                 self.workspace_name
             )))
+            .children(self.render_from_yapp(cx))
             .child(match &self.review {
                 Some(review) => self.render_review(review, cx).into_any_element(),
                 None => self.render_install(cx).into_any_element(),
@@ -178,6 +187,7 @@ impl AppsPage {
             true => ("Disable", false),
             false => ("Enable", true),
         };
+        let remove = if i.official { "Remove" } else { "Uninstall" };
         let id = i.id;
         let (upgrade, token, uninstall) = (i.clone(), i.clone(), i.clone());
         // The app an app card asked about stands out.
@@ -187,8 +197,9 @@ impl AppsPage {
             .id(("apps-installation", ix))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!(
-                "{} (bot), version {}, {}",
+                "{} {}, version {}, {}",
                 i.bot.display_name,
+                pill::spoken(i.official),
                 i.version,
                 state.label()
             )))
@@ -203,7 +214,7 @@ impl AppsPage {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(i.bot.display_name.clone()),
                     )
-                    .child(pill::bot_tag(&t))
+                    .child(pill::bot_tag(i.official, &t))
                     .child(
                         div()
                             .flex_1()
@@ -269,19 +280,20 @@ impl AppsPage {
                             cx.listener(move |this, _, _, cx| this.set_enabled(id, enable, cx)),
                         ),
                     )
-                    .child(
-                        secondary_button(("apps-token", ix), "New token", &t).on_click(
-                            cx.listener(move |this, _, _, cx| this.ask_for_new_token(&token, cx)),
-                        ),
-                    )
+                    // The server gives YAPP's own bots theirs.
+                    .when(!i.official, |d| {
+                        d.child(
+                            secondary_button(("apps-token", ix), "New token", &t).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.ask_for_new_token(&token, cx)
+                                }),
+                            ),
+                        )
+                    })
                     .child(div().flex_1())
-                    .child(
-                        danger_button(("apps-uninstall", ix), "Uninstall", &t).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.ask_to_uninstall(&uninstall, cx)
-                            }),
-                        ),
-                    ),
+                    .child(danger_button(("apps-uninstall", ix), remove, &t).on_click(
+                        cx.listener(move |this, _, _, cx| this.ask_to_uninstall(&uninstall, cx)),
+                    )),
             )
     }
 }

@@ -16,7 +16,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::focus::reachable;
-use crate::ui::pill::bot_tag;
+use crate::ui::pill::{bot_tag, spoken};
 use crate::ui::section_label::section_label;
 
 impl Shell {
@@ -54,12 +54,14 @@ impl Shell {
             .map(|(ix, bot)| {
                 let picture = self.render_avatar(bot, size.px(), cx).into_any_element();
                 let pressed = bot.clone();
+                let official = self.workspace_apps.official(bot.id);
                 div()
                     .id(("details-app", ix))
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!(
-                        "{}, app. What it can do",
-                        bot.display_name
+                        "{} {}, app. What it can do",
+                        bot.display_name,
+                        spoken(official)
                     )))
                     .map(reachable)
                     .flex()
@@ -86,7 +88,7 @@ impl Shell {
                     }))
                     .child(picture)
                     .child(div().min_w_0().truncate().child(bot.display_name.clone()))
-                    .child(bot_tag(&t))
+                    .child(bot_tag(official, &t))
                     .into_any_element()
             })
             .collect();
