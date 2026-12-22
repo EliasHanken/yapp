@@ -200,6 +200,12 @@ impl Call {
         assert_eq!(r.status(), StatusCode::NO_CONTENT);
     }
 
+    /// The rooms are checked against the seats once.
+    async fn check(&self, suspects: &mut Suspects) {
+        let hub = &self.c.srv.state().hub;
+        reconcile(self.media.as_ref(), hub, suspects).await.unwrap();
+    }
+
     async fn watch(&self, who: &Person, whose: &Person) -> Response {
         let path = format!("{TERMINAL}/{}/watch", whose.id);
         self.ask(who, Method::PUT, &path).await
@@ -933,9 +939,6 @@ async fn the_check_of_the_rooms_takes_back_a_right_to_send(pool: PgPool) {
 
     call.media.let_send_data(call.bob.id, call.room);
     assert!(eventually(|| call.may_send_data(&call.bob) == Some(false)).await);
-    // Again, and he's taken out, which voids the tokens he has.
-    call.media.let_send_data(call.bob.id, call.room);
-    assert!(eventually(|| call.may_send_data(&call.bob).is_none()).await);
 
     // And it gives back what a new connection of hers lost.
     let pass = call.c.media_pass(&call.alice.token).await;
@@ -944,23 +947,55 @@ async fn the_check_of_the_rooms_takes_back_a_right_to_send(pool: PgPool) {
     assert!(eventually(|| call.may_send_data(&call.alice) == Some(true)).await);
 }
 
+/// Back with such a token at one check and the next: taken out, which voids the tokens.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_right_to_send_that_is_back_at_the_next_check_takes_its_person_out(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let mut suspects = Suspects::default();
+    for left in [Some(false), None] {
+        call.media.let_send_data(call.bob.id, call.room);
+        call.check(&mut suspects).await;
+        assert_eq!(call.may_send_data(&call.bob), left);
+    }
+}
+
+/// He stops just before a check, and the media server hasn't heard of it yet. However
+/// often that happens to him, he did nothing wrong.
+#[sqlx::test(migrations = "./migrations")]
+async fn stopping_just_before_a_check_of_the_rooms_takes_nobody_out(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let mut suspects = Suspects::default();
+    for _ in 0..3 {
+        call.share(&call.bob).await;
+        call.media.next_takes_ms.store(500, Ordering::SeqCst);
+        let check = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(call.shown(&call.bob), None, "he stopped");
+            assert_eq!(call.may_send_data(&call.bob), Some(true), "not heard yet");
+            call.check(&mut suspects).await;
+            assert_eq!(call.may_send_data(&call.bob), Some(false), "he's in it");
+        };
+        tokio::join!(call.stop(&call.bob), check);
+        call.check(&mut suspects).await;
+        assert_eq!(call.may_send_data(&call.bob), Some(false), "he's in it");
+    }
+}
+
 /// He stops sharing while the media server is being asked who may send what: its answer is
 /// from before, twice, and that's nothing he did.
 #[sqlx::test(migrations = "./migrations")]
 async fn stopping_during_a_check_of_the_rooms_takes_nobody_out(pool: PgPool) {
     let call = Call::start(pool).await;
-    let hub = &call.c.srv.state().hub;
     let mut suspects = Suspects::default();
     call.media.lists_after_ms.store(500, Ordering::SeqCst);
     for _ in 0..3 {
         call.share(&call.bob).await;
-        let check = reconcile(call.media.as_ref(), hub, &mut suspects);
+        let check = call.check(&mut suspects);
         let stop = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
             call.stop(&call.bob).await;
         };
-        let (checked, ()) = tokio::join!(check, stop);
-        checked.unwrap();
+        tokio::join!(check, stop);
         assert_eq!(call.may_send_data(&call.bob), Some(false), "he's in it");
     }
 }

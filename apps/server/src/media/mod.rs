@@ -306,9 +306,10 @@ pub(crate) async fn tell(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
     InOrder,
-    /// They publish a camera their seat says is off.
-    CameraUnsaid,
-    /// They may publish, or do, what their seat says they may not.
+    /// They publish a camera their seat says is off, or may still send data while they share
+    /// no terminal. Either may be so for a moment: we or the media server weren't told yet.
+    Unsaid,
+    /// They may publish what their seat says they may not.
     PastRights,
 }
 
@@ -319,9 +320,10 @@ pub struct Suspects(HashMap<Occupant, (Found, Instant)>);
 
 impl Suspects {
     /// Of those `found` at `now`, the ones past their seat for the second time, who start
-    /// afresh; the others past it are remembered. A camera is forgotten once its person
-    /// is seen in order. Rights aren't: whoever is held to them may still have a pass
-    /// that says more, and come back with it between checks.
+    /// afresh; the others past it are remembered. What was only [`Found::Unsaid`] is
+    /// forgotten once its person is seen in order. Rights to publish aren't: whoever is
+    /// held to them may still have a pass that says more, and come back with it between
+    /// checks.
     fn seen_twice(&mut self, found: HashMap<Occupant, Found>, now: Instant) -> Vec<Occupant> {
         let live = |first: &Instant| now.duration_since(*first) < older_passes::LIVE_FOR;
         self.0.retain(|_, (_, first)| live(first));
@@ -329,7 +331,7 @@ impl Suspects {
         for (who, how) in found {
             let before = self.0.get(&who).map(|(how, _)| *how);
             match (before, how) {
-                (Some(Found::CameraUnsaid), Found::InOrder) => {
+                (Some(Found::Unsaid), Found::InOrder) => {
                     self.0.remove(&who);
                 }
                 (_, Found::InOrder) => {}
@@ -354,11 +356,13 @@ impl Suspects {
 ///
 /// Going past the seat at two checks (`suspects` remembers the first) gets someone taken
 /// out, which voids the passes they hold:
-/// - They may publish, or do, what their seat says they may not. Once may be a time-out
+/// - They may publish what their seat says they may not. Once may be a time-out
 ///   on its way to the media server. Passes from before one are ended sooner than this
-///   notices ([`OlderPasses`]), unless this server was restarted meanwhile. The right to
-///   send data doesn't count for someone who shared a terminal as the check began: they
-///   may have stopped since.
+///   notices ([`OlderPasses`]), unless this server was restarted meanwhile.
+/// - They may send data and share no terminal, at two checks in a row. It is taken back
+///   each time. One in order between forgets the first: they stopped sharing, and the
+///   media server hadn't heard. It doesn't count at all for someone who shared as the
+///   check began: they may have stopped since.
 /// - They publish a camera while their seat says it's off, so a changed app can't get
 ///   past the room's cap by never saying it's on. An honest app says it's on before
 ///   publishing, but the seat forgets its camera when the app's connection to us drops
@@ -385,7 +389,7 @@ pub async fn reconcile(
         };
         let camera = person.sends.contains(&MediaSource::Camera);
         let mut how = match camera && !hub.camera_on(user, channel) {
-            true => Found::CameraUnsaid,
+            true => Found::Unsaid,
             false => Found::InOrder,
         };
         // Not read yet: they're sitting down just now.
@@ -395,8 +399,10 @@ pub async fn reconcile(
             // It's taken back all the same.
             let data_unsaid = can.data && !may.data && !shared.contains(&(user, channel));
             let publishes = |sources| within(sources, &may.sources);
-            if data_unsaid || !publishes(&can.sources) || !publishes(&person.sends) {
+            if !publishes(&can.sources) || !publishes(&person.sends) {
                 how = Found::PastRights;
+            } else if data_unsaid {
+                how = Found::Unsaid;
             }
             // Like taking out: tried again by the next check, and nobody waits for it.
             let followed = follow_rights(media, hub, (user, channel), &can, seat).await;
@@ -617,16 +623,16 @@ mod tests {
     }
 
     #[test]
-    fn going_past_a_seat_twice_takes_someone_out_unless_a_camera_was_in_order_between() {
+    fn going_past_a_seat_twice_takes_someone_out_unless_what_was_unsaid_was_in_order_between() {
         use Found::*;
-        for past in [CameraUnsaid, PastRights] {
+        for past in [Unsaid, PastRights] {
             let twice = checks(&[Some(past), Some(past), Some(past)]);
             assert_eq!(twice, [false, true, false], "{past:?}, then afresh");
             let missed = checks(&[Some(past), None, Some(past)]);
             assert_eq!(missed, [false, false, true], "{past:?}, not there between");
         }
-        let camera = checks(&[Some(CameraUnsaid), Some(InOrder), Some(CameraUnsaid)]);
-        assert_eq!(camera, [false; 3], "said again a moment later, twice");
+        let unsaid = checks(&[Some(Unsaid), Some(InOrder), Some(Unsaid)]);
+        assert_eq!(unsaid, [false; 3], "said a moment later, twice");
         let rights = checks(&[Some(PastRights), Some(InOrder), Some(PastRights)]);
         assert_eq!(rights, [false, false, true], "back with an older pass");
     }
