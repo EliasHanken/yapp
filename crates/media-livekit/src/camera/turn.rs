@@ -3,9 +3,10 @@
 //! Two things are kept apart: whether the camera is still wanted ([`Wanted`]), which ends
 //! the moment someone turns it off, and whether it's closed (`CameraHold`), which the
 //! system may take a while over. From the first moment on nothing of it is shown or sent;
-//! until the second nobody is told it's off, and no other camera opens ([`Cameras`]).
+//! until the second nobody is told it's off, and no other camera opens ([`Cameras`]). One
+//! called off before any device was opened for it has no second to wait for.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -41,7 +42,32 @@ impl Wanted {
 pub(crate) struct Turn {
     pub(crate) wanted: Wanted,
     /// Kept by whatever may have the camera open.
-    pub(crate) hold: CameraHold,
+    hold: CameraHold,
+    /// The device being opened for it, or opened, once there is one.
+    device: Arc<Mutex<Option<CameraClosed>>>,
+}
+
+impl Turn {
+    /// One that keeps `hold` until its camera is closed.
+    pub(crate) fn holding(hold: CameraHold) -> Self {
+        Turn {
+            hold,
+            ..Turn::default()
+        }
+    }
+
+    /// No longer wanted. Says when its device is closed; `None`: none was being opened, and
+    /// none will be.
+    pub(crate) fn call_off(&self) -> Option<CameraClosed> {
+        // In this order: `Cameras::open` names the device first, then looks whether it's
+        // still wanted, so one of the two sees the other.
+        self.wanted.call_off();
+        self.device().clone()
+    }
+
+    fn device(&self) -> MutexGuard<'_, Option<CameraClosed>> {
+        self.device.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Where this app's cameras are opened, for calls and previews alike: clones are the same.
@@ -77,6 +103,7 @@ impl Cameras {
         turn: &Turn,
     ) -> Result<(ChosenCamera, Capture), CallError> {
         let hold = turn.hold.within();
+        *turn.device() = Some(hold.closed());
         let before = self.follow(hold.closed());
         let opening = async {
             let closing = async {
@@ -278,6 +305,29 @@ mod tests {
         closed.wait().await;
         assert!(asked.elapsed() < Duration::from_secs(5));
         assert_eq!(open.load(Ordering::SeqCst), 0, "opened late, and closed");
+    }
+
+    #[tokio::test]
+    async fn one_called_off_while_its_device_opens_is_off_once_that_is_closed() {
+        let (open_it, opens) = mpsc::channel();
+        let slow = Slow {
+            opens: Mutex::new(Some(opens)),
+            ..Slow::new(Duration::ZERO)
+        };
+        let (open, tried) = (slow.open.clone(), slow.tried.clone());
+        let cameras = Cameras::new(Arc::new(slow));
+        let turn = Turn::default();
+        let (into, opened) = (into(&turn), turn.clone());
+        let opening = tokio::spawn(async move { cameras.open(None, into, &opened).await });
+        while tried.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let closed = turn.call_off().expect("a device is being opened");
+        assert!(opening.await.unwrap().is_err());
+        assert!(!closed.is_closed(), "it may still open");
+        open_it.send(()).unwrap();
+        closed.wait().await;
+        assert_eq!(open.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

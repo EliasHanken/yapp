@@ -136,6 +136,7 @@ impl CameraSender {
         setup: CameraSetup,
     ) -> impl Future<Output = Result<(), CallError>> + Send + 'static {
         let turn = self.turn().clone();
+        let wanted = turn.wanted.clone();
         let (now, sent) = (self.now.clone(), self.sent.clone());
         let opening = Opening {
             cameras: self.cameras.clone(),
@@ -144,7 +145,7 @@ impl CameraSender {
             preview: self.preview.clone(),
             looks: self.looks.clone(),
             segmenter: self.segmenter.clone(),
-            turn: turn.clone(),
+            turn,
         };
         let starting = tokio::spawn(async move {
             let mut now = now.lock().await;
@@ -152,7 +153,7 @@ impl CameraSender {
             if now.is_some() {
                 return Ok(());
             }
-            if !turn.wanted.still() {
+            if !wanted.still() {
                 return Err(called_off());
             }
             *now = Some(opening.publish(&room, &sent).await?);
@@ -171,18 +172,21 @@ impl CameraSender {
     }
 
     /// Turn the camera off, if there is one or one is starting: from now on none of its
-    /// pictures is sent. Done once it's out of the room and closed.
+    /// pictures is sent. Done once its device is closed, so at once if none was opened yet;
+    /// it's taken out of the room meanwhile, which may wait for a reconnect.
     pub(crate) fn stop(&self, room: Arc<Room>) -> impl Future<Output = ()> + Send + 'static {
         // Before waiting for the lock, which a camera still starting holds: it sees from
         // this that it was called off, and gives up.
-        let closed = self.call_off();
+        let device = self.call_off();
         let (now, sent) = (self.now.clone(), self.sent.clone());
-        let stopping = tokio::spawn(async move {
+        // Detached: it runs to its end whoever waits.
+        drop(tokio::spawn(async move {
             take_down(&mut *now.lock().await, &room, &sent).await;
-            closed.wait().await;
-        });
+        }));
         async move {
-            let _ = stopping.await;
+            if let Some(closed) = device {
+                closed.wait().await;
+            }
         }
     }
 
@@ -194,11 +198,10 @@ impl CameraSender {
         }
     }
 
-    /// Whatever was asked for until now is no longer wanted. Says when it's closed.
-    fn call_off(&self) -> CameraClosed {
-        let turn = std::mem::take(&mut *self.turn());
-        turn.wanted.call_off();
-        turn.hold.closed()
+    /// Whatever was asked for until now is no longer wanted. Says when its device is
+    /// closed, if one was opened.
+    fn call_off(&self) -> Option<CameraClosed> {
+        std::mem::take(&mut *self.turn()).call_off()
     }
 
     fn turn(&self) -> std::sync::MutexGuard<'_, Turn> {
@@ -353,6 +356,7 @@ mod tests {
     use yapp_client_core::call::CameraHold;
 
     use super::*;
+    use crate::capture::TestCamera;
 
     /// The layers sent at `quality`: width, bitrate and frame rate, smallest first.
     fn layers(quality: CameraQuality) -> Vec<(u32, Option<u64>, Option<f64>)> {
@@ -456,6 +460,19 @@ mod tests {
         ));
         assert!(said(CaptureError::NotFound).contains("camera"));
         assert_eq!(said(CaptureError::Failed("busy".into())), "busy");
+    }
+
+    /// Its track may be waiting for a reconnect to end.
+    #[test]
+    fn a_camera_turned_off_before_a_device_was_opened_is_off_at_once() {
+        let (events, _heard) = CallEvents::channel();
+        let camera = CameraSender::new(Cameras::new(Arc::new(TestCamera::default())), events);
+        let still_publishing = camera.turn().clone();
+        assert!(camera.call_off().is_none(), "no device to wait for");
+        assert!(
+            !still_publishing.wanted.still(),
+            "and opens none after that"
+        );
     }
 
     /// Only the stage names the track's source: everything sent goes through it.

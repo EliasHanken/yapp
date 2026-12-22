@@ -80,10 +80,7 @@ pub(crate) async fn own_view(
     let effects = Effects::new(looks.clone(), segmenter, tell);
     let size = Sending::of(setup.quality).size();
     let stage = Stage::unsent(size, preview.clone(), effects);
-    let turn = Turn {
-        hold,
-        ..Turn::default()
-    };
+    let turn = Turn::holding(hold);
     let until_dropped = CallOff(turn.wanted.clone());
     let into = stage
         .input(FPS, move |why| events.send(CallEvent::CameraEnded(why)))
