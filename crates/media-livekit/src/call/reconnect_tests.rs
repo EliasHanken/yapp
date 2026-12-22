@@ -125,6 +125,21 @@ impl Placed {
         tokio::time::timeout(T, looking).await.expect("in time");
     }
 
+    /// Reconnect in full until `video` is out of the room, on its way back in. The SDK may
+    /// have it back before anyone looked: then once more.
+    async fn reconnect_until_out(&self, video: Video) {
+        loop {
+            self.wait(|p| p.call.room.connection_state() == ConnectionState::Connected)
+                .await;
+            let before = self.sids(video.source());
+            self.reconnect_in_full().await;
+            self.wait(|p| p.sids(video.source()) != before).await;
+            if self.sids(video.source()).is_empty() {
+                return;
+            }
+        }
+    }
+
     /// Whether `video` stays gone, past the end of a reconnect still going on: from the
     /// call's own list too, as LiveKit names a track only once a picture of it came.
     async fn stays_gone(&self, video: Video) -> bool {
@@ -225,9 +240,7 @@ async fn stopped_during_a_full_reconnect_it_doesnt_come_back(video: Video) {
     video.start(&placed.call).await;
     assert!(placed.comes_to_carry(video.name(), true).await);
 
-    placed.reconnect_in_full().await;
-    // Out of the room, and on its way back in.
-    placed.wait(|p| p.sids(video.source()).is_empty()).await;
+    placed.reconnect_until_out(video).await;
     video.stop(&placed.call).await;
     assert!(placed.stays_gone(video).await, "came back");
     Box::new(placed.call).hang_up().await;
