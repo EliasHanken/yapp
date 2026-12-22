@@ -38,6 +38,8 @@ const SIZE: PreviewSize = PreviewSize {
 enum Stage {
     /// No camera open: none was asked for, or it was let go of.
     Closed,
+    /// It was let go of, and may still be open: its light may be on.
+    Closing,
     /// The system is asking you, or the camera is starting.
     Opening,
     Showing,
@@ -110,8 +112,22 @@ impl CameraPane {
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl Future<Output = ()> + Send + use<> {
-        let closed = self.preview.take().map(|preview| preview.close());
-        self.finish(Stage::Closed, cx);
+        let preview = self.preview.take();
+        self.finish(
+            match &preview {
+                Some(_) => Stage::Closing,
+                None => Stage::Closed,
+            },
+            cx,
+        );
+        let closed = preview.map(|preview| {
+            let closed = preview.close();
+            self._news = Some(cx.spawn(async move |this, cx| {
+                closed.await;
+                let _ = this.update(cx, |this, cx| this.finish(Stage::Closed, cx));
+            }));
+            preview.close()
+        });
         async move {
             if let Some(closed) = closed {
                 closed.await;
@@ -154,6 +170,7 @@ impl CameraPane {
                 "Your camera is off. In the preview, nothing is sent.".to_owned(),
                 Some("Start preview"),
             ),
+            Stage::Closing => ("Turning your camera off…".to_owned(), None),
             Stage::Opening | Stage::Showing => ("Starting your camera…".to_owned(), None),
             Stage::Over(why) => match why {
                 PreviewEnd::Denied => (denied(std::env::consts::OS).to_owned(), Some("Try again")),
@@ -282,12 +299,13 @@ mod tests {
         (pane, cx, rt, dir)
     }
 
-    fn picture() -> PreviewNews {
-        PreviewNews::Picture(ShareFrame {
+    fn a_picture_comes(pane: &mut CameraPane, cx: &mut Context<CameraPane>) {
+        let picture = ShareFrame {
             width: 2,
             height: 2,
             picture: Picture::Bgra(Arc::new(vec![9; 16])),
-        })
+        };
+        pane.heard(PreviewNews::Picture(picture), cx);
     }
 
     fn says(cx: &mut VisualTestContext) -> Option<String> {
@@ -311,7 +329,7 @@ mod tests {
     #[gpui::test]
     fn a_closed_preview_keeps_no_picture(cx: &mut TestAppContext) {
         let (pane, cx, _rt, _dir) = pane(cx);
-        pane.update(cx, |p, cx| p.heard(picture(), cx));
+        pane.update(cx, a_picture_comes);
         assert!(a11y_tree::tree(cx).has("Image", "Your camera preview"));
         pane.update(cx, |p, cx| drop(p.close(cx)));
         let tree = a11y_tree::tree(cx);
@@ -323,7 +341,7 @@ mod tests {
     fn an_effect_that_cant_keep_up_is_said_under_the_picture(cx: &mut TestAppContext) {
         let (pane, cx, _rt, _dir) = pane(cx);
         pane.update(cx, |p, cx| {
-            p.heard(picture(), cx);
+            a_picture_comes(p, cx);
             p.heard(PreviewNews::Effect(Some(CameraEffectFallback::TooSlow)), cx);
         });
         assert_eq!(

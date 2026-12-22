@@ -2,12 +2,13 @@
 //! then published, then followed; others' cameras received as the app draws them.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::{Driver, FromCall, Live, SHARE_STOP_TIMEOUT, answer_of};
+use super::{Driver, FromCall, Live, answer_of};
 use crate::api::ApiError;
 use crate::call::announce::Refusal;
 use crate::call::camera::to_receive;
@@ -68,6 +69,11 @@ impl Driver {
             let _ = reply.send(Err(CameraError::NotInCall));
             return;
         };
+        if self.sh.calls.lock().camera == YourCamera::Stopping {
+            // The last one is still closing.
+            let _ = reply.send(Err(CameraError::Busy));
+            return;
+        }
         match live.camera {
             LiveCamera::Off => {}
             LiveCamera::On => {
@@ -141,7 +147,7 @@ impl Driver {
 
     /// Publishing your camera ended, either way. One that failed is withdrawn from the
     /// server by [`Self::announce_camera`].
-    pub(super) async fn camera_started(&mut self, result: Result<(), CallError>) {
+    pub(super) fn camera_started(&mut self, result: Result<(), CallError>) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -158,45 +164,22 @@ impl Driver {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "couldn't turn the camera on");
-                let _ = tokio::time::timeout(SHARE_STOP_TIMEOUT, live.call.stop_camera()).await;
                 let (error, stop) = failed(e);
-                set(&self.sh, YourCamera::Stopped(stop));
+                // Whatever it got as far as goes; it may be opening still.
+                close(&self.sh, live.call.stop_camera(), stop);
                 let _ = reply.send(Err(error));
             }
         }
     }
 
-    /// Turn your camera off, if it's on or turning on, for `why`: unpublished first,
-    /// then [`Self::announce_camera`] tells the server.
-    pub(super) async fn stop_camera(&mut self, why: CameraStop) {
+    /// Turn your camera off, if it's on or turning on, for `why`: out of the call at once,
+    /// then [`Self::announce_camera`] tells the server. Doesn't wait for it to close
+    /// ([`close`] follows that): mute and the rest of the call go on meanwhile.
+    pub(super) fn stop_camera(&mut self, why: CameraStop) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        match std::mem::replace(&mut live.camera, LiveCamera::Off) {
-            LiveCamera::Off => return,
-            // Nobody was told and nothing opened; a late yes to the system's question
-            // goes nowhere.
-            LiveCamera::Asking { reply, .. } => {
-                let _ = reply.send(Err(CameraError::Stopped));
-                set(&self.sh, YourCamera::Stopped(why));
-                return;
-            }
-            // Nothing published yet; if the server took it, it's withdrawn.
-            LiveCamera::Announcing { reply, .. } => {
-                let _ = reply.send(Err(CameraError::Stopped));
-            }
-            LiveCamera::Starting { reply, .. } => {
-                let _ = reply.send(Err(CameraError::Stopped));
-            }
-            LiveCamera::On => {}
-        }
-        if tokio::time::timeout(SHARE_STOP_TIMEOUT, live.call.stop_camera())
-            .await
-            .is_err()
-        {
-            tracing::warn!("turning the camera off took too long");
-        }
-        set(&self.sh, YourCamera::Stopped(why));
+        turn_off(&self.sh, live, why);
     }
 
     /// Tell the server about your camera if what it shows differs, once it's on (it was
@@ -317,29 +300,54 @@ fn frames(sh: &Shared, user: yapp_domain::UserId, watch: u64) -> ShareFrames {
     })
 }
 
-/// The call is ending: its camera, turning on or on, is over, and its frames stop.
-/// Returns whether there was one.
-pub(super) fn forget(sh: &Shared, live: &mut Live) -> bool {
+/// Turn `live`'s camera off, if it's on or turning on, for `why`.
+fn turn_off(sh: &Arc<Shared>, live: &mut Live, why: CameraStop) {
+    let (reply, opened) = match std::mem::replace(&mut live.camera, LiveCamera::Off) {
+        LiveCamera::Off => return,
+        // Nothing opened yet: a late yes to the system's question goes nowhere, and if
+        // the server took it, it's withdrawn.
+        LiveCamera::Asking { reply, .. } | LiveCamera::Announcing { reply, .. } => {
+            (Some(reply), false)
+        }
+        LiveCamera::Starting { reply, .. } => (Some(reply), true),
+        LiveCamera::On => (None, true),
+    };
+    match opened {
+        true => close(sh, live.call.stop_camera(), why),
+        false => set(sh, YourCamera::Stopped(why)),
+    }
+    if let Some(reply) = reply {
+        let _ = reply.send(Err(CameraError::Stopped));
+    }
+}
+
+/// Your camera is turning off until `closed`, then off for `why`. Followed apart from the
+/// call, which may be over before the camera is closed. No other camera is turned on
+/// before ([`Driver::start_camera`]).
+fn close(sh: &Arc<Shared>, closed: BoxFuture<'static, ()>, why: CameraStop) {
+    set(sh, YourCamera::Stopping);
+    let sh = sh.clone();
+    // Detached: it ends with the camera.
+    drop(tokio::spawn(async move {
+        closed.await;
+        set(&sh, YourCamera::Stopped(why));
+    }));
+}
+
+/// The call is ending for `why`: its camera, turning on or on, is over, and its frames
+/// stop.
+pub(super) fn leave(sh: &Arc<Shared>, live: &mut Live, why: &ShareStop) {
     for user in live.cameras.keys() {
         sh.calls.camera_frames.close(*user);
     }
     if live.camera_previewing.is_some() {
         sh.calls.camera_frames.close(sh.user.id);
     }
-    match std::mem::replace(&mut live.camera, LiveCamera::Off) {
-        LiveCamera::Off => false,
-        LiveCamera::Asking { reply, .. }
-        | LiveCamera::Announcing { reply, .. }
-        | LiveCamera::Starting { reply, .. } => {
-            let _ = reply.send(Err(CameraError::Stopped));
-            true
-        }
-        LiveCamera::On => true,
-    }
+    turn_off(sh, live, stop_for(why));
 }
 
 /// Your camera is `camera` now.
-pub(super) fn set(sh: &Shared, camera: YourCamera) {
+fn set(sh: &Shared, camera: YourCamera) {
     if camera != YourCamera::On {
         effects::set_fallback(sh, None);
     }
@@ -349,7 +357,7 @@ pub(super) fn set(sh: &Shared, camera: YourCamera) {
 }
 
 /// Why a camera ends with the call.
-pub(super) fn stop_for(why: &ShareStop) -> CameraStop {
+fn stop_for(why: &ShareStop) -> CameraStop {
     match why {
         ShareStop::CallLost => CameraStop::CallLost,
         _ => CameraStop::Left,

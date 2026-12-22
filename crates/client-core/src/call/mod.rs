@@ -23,6 +23,7 @@
 mod announce;
 mod backgrounds;
 mod camera;
+mod camera_hold;
 mod camera_preview;
 mod camera_settings;
 mod delay;
@@ -43,7 +44,7 @@ use std::fmt;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use yapp_domain::UserId;
 use yapp_protocol::http::MediaEngine;
 
@@ -53,6 +54,7 @@ pub use backgrounds::{
 pub use camera::{
     CameraError, CameraStop, CameraView, MAX_CAMERAS, SelfView, TileSize, YourCamera,
 };
+pub use camera_hold::{CameraClosed, CameraHold};
 pub use camera_preview::{CameraPreview, OpenCamera, PreviewEnd, PreviewNews, PreviewRequest};
 pub use camera_settings::{Camera, CameraQuality, CameraSettings, CameraSetup, ChosenCamera};
 pub(crate) use delay::received_pings;
@@ -229,8 +231,10 @@ pub trait Call: Send {
         Box::pin(async { Err(CallError::Camera("this app can't send a camera".into())) })
     }
 
-    /// Unpublish the camera and close it. Fine if there's none, and safe while
-    /// [`Call::start_camera`] is still starting one (that one is stopped too).
+    /// Take the camera out of the call and close it. From the moment this is called none
+    /// of its pictures is sent. Done once it is closed and can't open any more, however
+    /// long that takes: until then the app doesn't say it's off. Fine if there's none, and
+    /// safe while [`Call::start_camera`] is still starting one (that one is stopped too).
     fn stop_camera(&self) -> BoxFuture<'static, ()> {
         Box::pin(async {})
     }
@@ -866,11 +870,23 @@ impl ClientHandle {
         answer.await.unwrap_or(Err(CameraError::Stopped))
     }
 
-    /// Turn your camera off: unpublished and closed, then the server is told.
+    /// Turn your camera off. It's out of the call at once, and the server is told; this
+    /// returns once the camera is closed too ([`YourCamera::Stopping`] until then).
     pub async fn stop_camera(&self) {
         let (reply, done) = oneshot::channel();
         if self.shared.calls.command(CallCommand::CameraOff(reply)) {
             let _ = done.await;
+        }
+        self.camera_closed().await;
+    }
+
+    /// Wait for a camera being turned off to be closed.
+    async fn camera_closed(&self) {
+        let mut events = self.shared.events.subscribe();
+        while self.camera() == YourCamera::Stopping {
+            if let Err(broadcast::error::RecvError::Closed) = events.recv().await {
+                return;
+            }
         }
     }
 

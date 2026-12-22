@@ -35,7 +35,7 @@ pub(crate) fn camera_shown() -> bool {
 
 /// What to say when your camera turned off because the app went `away`: nothing would
 /// have shown that it's on.
-pub(crate) fn put_away_note(away: PutAway) -> &'static str {
+fn put_away_note(away: PutAway) -> &'static str {
     match away {
         PutAway::WindowClosed => "Your camera turned off when you closed the window.",
         PutAway::ScreenLocked => "Your camera turned off when the screen locked.",
@@ -83,6 +83,13 @@ pub(crate) fn camera_button(
             Icon::Camera,
             true,
             "Camera (starting…)",
+        ),
+        // Others don't see you any more, but its light may still be on.
+        YourCamera::Stopping => (
+            CameraAction::TurnOff,
+            Icon::CameraOff,
+            false,
+            "Camera (turning off…)",
         ),
         YourCamera::Off | YourCamera::Stopped(_) if connected => {
             (CameraAction::TurnOn, Icon::CameraOff, false, "Camera")
@@ -179,7 +186,7 @@ pub(crate) fn previews_first(settings: &CameraSettings) -> bool {
 pub(crate) fn start_error(e: &CameraError) -> Option<String> {
     let said = match e {
         CameraError::NotInCall => "You can turn your camera on once the call is connected.",
-        CameraError::Busy => "Your camera is already turning on.",
+        CameraError::Busy => "Your camera is still turning on or off. Try again in a moment.",
         CameraError::Unavailable => "Cameras aren't available on this server or device.",
         CameraError::Full
         | CameraError::Denied
@@ -197,6 +204,8 @@ pub(crate) struct YourCameraNote {
     seen: YourCamera,
     /// Why it stopped or couldn't start, until you close it or turn it on again.
     pub note: Option<String>,
+    /// Turned off as the app went so from your sight, which is said once it's off.
+    put_away: Option<PutAway>,
     /// Why your effect isn't running as chosen, as last seen.
     effect: Option<CameraEffectFallback>,
     /// The same, until you close it.
@@ -206,15 +215,25 @@ pub(crate) struct YourCameraNote {
 impl YourCameraNote {
     /// Your camera is `now`: say why if it stopped by itself or couldn't start.
     pub(crate) fn changed(&mut self, now: YourCamera) {
-        if now == self.seen {
+        // Off, or why, is said only once it's closed; and by what it was before this.
+        if now == self.seen || now == YourCamera::Stopping {
             return;
         }
-        match camera_note(&self.seen, &now) {
+        let put_away = match now {
+            YourCamera::Stopped(_) => self.put_away.take().map(|a| put_away_note(a).to_owned()),
+            _ => None,
+        };
+        match put_away.or_else(|| camera_note(&self.seen, &now)) {
             Some(note) => self.note = Some(note),
             None if matches!(now, YourCamera::Starting | YourCamera::On) => self.note = None,
             None => {}
         }
         self.seen = now;
+    }
+
+    /// Your camera is being turned off because the app went `away`.
+    pub(crate) fn put_away(&mut self, away: PutAway) {
+        self.put_away = Some(away);
     }
 
     /// Your effect falls back as `now` says. Slightly slower is no news in a call: the
@@ -406,6 +425,27 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_is_said_to_be_off_only_once_its_closed() {
+        let stopping = camera_button(true, true, false, &YourCamera::Stopping).expect("a button");
+        assert_eq!(stopping.label, "Camera (turning off…)");
+
+        let mut yours = YourCameraNote::default();
+        yours.changed(ON);
+        yours.put_away(PutAway::ScreenLocked);
+        yours.changed(YourCamera::Stopping);
+        assert_eq!(yours.note, None, "its light may still be on");
+        yours.changed(YourCamera::Stopped(CameraStop::You));
+        assert!(yours.note.as_deref().unwrap().contains("screen locked"));
+
+        let mut yours = YourCameraNote::default();
+        yours.changed(YourCamera::Starting);
+        yours.changed(YourCamera::Stopping);
+        yours.changed(YourCamera::Stopped(CameraStop::Failed("in use".into())));
+        let note = yours.note.expect("why");
+        assert!(note.starts_with("Couldn't turn your camera on"), "{note}");
+    }
+
+    #[test]
     fn an_effect_that_stops_working_in_a_call_says_so_until_it_works_or_you_close_it() {
         let mut yours = YourCameraNote::default();
         yours.effect_changed(Some(CameraEffectFallback::Reduced));
@@ -439,7 +479,7 @@ mod tests {
         );
         assert_eq!(
             start_error(&CameraError::Busy).as_deref(),
-            Some("Your camera is already turning on.")
+            Some("Your camera is still turning on or off. Try again in a moment.")
         );
         assert_eq!(
             start_error(&CameraError::Unavailable).as_deref(),

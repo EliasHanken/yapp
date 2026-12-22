@@ -50,7 +50,7 @@ use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNotification, NSNotificationCenter, NSNumber, NSObject,
     NSObjectProtocol, NSString,
 };
-use yapp_client_core::call::CaptureEnd;
+use yapp_client_core::call::{CameraHold, CaptureEnd};
 
 use super::camera::{
     CameraFormat, CameraIn, CameraInfo, CameraPermission, CameraSource, FrameRate, IN_USE,
@@ -124,9 +124,14 @@ impl CameraSource for MacCamera {
         }
     }
 
-    fn start(&self, camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
+    fn start(
+        &self,
+        camera: Option<&str>,
+        into: CameraIn,
+        hold: CameraHold,
+    ) -> Result<Capture, CaptureError> {
         match self.permission() {
-            CameraPermission::Granted => open(camera, into),
+            CameraPermission::Granted => open(camera, into, hold),
             // Not asked: `ask` comes first, on its own (see CameraSource::start).
             CameraPermission::Denied | CameraPermission::NotAsked => {
                 Err(CaptureError::NotPermitted)
@@ -266,8 +271,9 @@ fn failed(error: &NSError) -> String {
     error.localizedDescription().to_string()
 }
 
-/// Open `camera` (or the default) and send its frames `into` the stage.
-fn open(camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
+/// Open `camera` (or the default) and send its frames `into` the stage. `hold` is let go
+/// of once its session has stopped.
+fn open(camera: Option<&str>, into: CameraIn, hold: CameraHold) -> Result<Capture, CaptureError> {
     let video = video()?;
     // SAFETY: standard AVFoundation capture set-up with valid objects, as Apple's
     // guides do it; each value passed is one the API lists as valid (the format is one
@@ -355,6 +361,11 @@ fn open(camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
             unlock();
             return Err(e);
         }
+        // From here its light is on.
+        if !into.wanted() {
+            unlock();
+            return Err(CaptureError::Cancelled);
+        }
         session.startRunning();
         unlock();
         let started = session.isRunning();
@@ -371,6 +382,7 @@ fn open(camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
                 _input: input,
                 _output: output,
                 _delegate: delegate,
+                _hold: hold,
             }),
             queue,
             _awake: KeepAwake::new("A camera in a call"),
@@ -497,6 +509,8 @@ struct Stopping {
     _input: Retained<AVCaptureDeviceInput>,
     _output: Retained<AVCaptureVideoDataOutput>,
     _delegate: Retained<CameraOutput>,
+    /// The camera is closed once this goes.
+    _hold: CameraHold,
 }
 
 // SAFETY: an AVCaptureSession is meant to be driven from a queue other than the main
@@ -721,10 +735,11 @@ mod tests {
         let into = stage.input(crate::camera::FPS, move |why| {
             heard_end.lock().unwrap().push(why)
         });
-        let capture = tokio::task::spawn_blocking(move || MacCamera.start(None, into))
-            .await
-            .unwrap()
-            .expect("the default camera opens");
+        let capture =
+            tokio::task::spawn_blocking(move || MacCamera.start(None, into, CameraHold::new()))
+                .await
+                .unwrap()
+                .expect("the default camera opens");
         println!("on: unplug the camera within 15 s to see it end (or wait)");
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until && ended.lock().unwrap().is_empty() {

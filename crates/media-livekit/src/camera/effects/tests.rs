@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use livekit::webrtc::prelude::I420Buffer;
 
+use yapp_client_core::call::CameraHold;
+
 use super::masks::Segmenter;
 use super::*;
 
@@ -357,7 +359,9 @@ mod through_the_stage {
         )));
         let (stage, _track) = Stage::new(HD, preview, effects);
         let camera = TestCamera::default();
-        let capture = camera.start(None, stage.input(30, |_| {})).unwrap();
+        let capture = camera
+            .start(None, stage.input(30, |_| {}), CameraHold::new())
+            .unwrap();
         tokio::time::sleep(long).await;
         drop(capture);
         std::mem::take(&mut *seen.lock().unwrap())
@@ -483,7 +487,9 @@ mod through_the_stage {
             let effects = Effects::new(effects_looks, selfie(), Arc::new(|_| {}));
             let (stage, _track) = Stage::new(HD, Preview::default(), effects);
             let camera = TestCamera::default();
-            let capture = camera.start(None, stage.input(30, |_| {})).unwrap();
+            let capture = camera
+                .start(None, stage.input(30, |_| {}), CameraHold::new())
+                .unwrap();
             tokio::time::sleep(Duration::from_secs(2)).await;
             let (cpu0, _) = cpu_and_memory();
             let t = Instant::now();

@@ -16,7 +16,7 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::camera::{
     CAMERA_TILE_HEIGHT, CAMERA_TILE_WIDTH, CameraAction, camera_button, camera_name, camera_shown,
-    camera_view, draws_camera, previews_first, put_away_note, start_error,
+    camera_view, draws_camera, previews_first, start_error,
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::icons::{Icon, icon};
@@ -242,8 +242,8 @@ impl Shell {
             settings.update(cx, |settings, cx| settings.close_camera_preview(cx));
         }
         if matches!(self.client.camera(), YourCamera::On | YourCamera::Starting) {
+            self.your_camera.put_away(away);
             self.stop_camera(cx);
-            self.your_camera.note = Some(put_away_note(away).to_owned());
         }
     }
 
@@ -281,13 +281,15 @@ impl Shell {
         )
     }
 
-    /// On the voice bar while your camera is on or starting, wherever you are in the
-    /// app: a camera mark that turns it off.
+    /// On the voice bar until your camera is off, wherever you are in the app: a camera
+    /// mark that turns it off.
     pub(crate) fn render_voice_bar_camera(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.client.camera(), YourCamera::On | YourCamera::Starting) {
-            return None;
-        }
-        let element = IconButton::new("voice-bar-camera", Icon::Camera, "Turn off camera")
+        let label = match self.client.camera() {
+            YourCamera::On | YourCamera::Starting => "Turn off camera",
+            YourCamera::Stopping => "Your camera is turning off…",
+            YourCamera::Off | YourCamera::Stopped(_) => return None,
+        };
+        let element = IconButton::new("voice-bar-camera", Icon::Camera, label)
             .build(&self.theme)
             .on_click(cx.listener(|this, _, _, cx| this.stop_camera(cx)));
         Some(element.into_any_element())

@@ -4,7 +4,6 @@
 //! could send a picture.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use yapp_client_core::call::{
     CallError, CallEvent, CameraLook, OpenCamera, PreviewRequest, SelfView, ShareFrames,
@@ -12,15 +11,18 @@ use yapp_client_core::call::{
 
 use super::effects::{Effects, Looks, masks::MakeSegmenter};
 use super::stage::Stage;
-use super::{FPS, Sending, open};
-use crate::capture::{CameraSource, Capture, Preview};
+use super::turn::{Cameras, Turn, Wanted};
+use super::{FPS, Sending};
+use crate::capture::{Capture, Preview};
 
 /// A camera open for the person alone; dropping it closes the camera.
 struct OwnView {
-    _capture: Capture,
     looks: Looks,
     preview: Preview,
     frames: ShareFrames,
+    /// Goes first, so no frame is shown while the camera closes.
+    _until_dropped: CallOff,
+    _capture: Capture,
 }
 
 impl OpenCamera for OwnView {
@@ -36,7 +38,7 @@ impl OpenCamera for OwnView {
 /// Open a camera as `request` says. Given up on (dropped) before it's open, it never
 /// opens, or closes as soon as it has.
 pub(crate) async fn own_view(
-    cameras: Arc<dyn CameraSource>,
+    cameras: Cameras,
     segmenter: MakeSegmenter,
     request: PreviewRequest,
 ) -> Result<Box<dyn OpenCamera>, CallError> {
@@ -46,6 +48,7 @@ pub(crate) async fn own_view(
         view,
         frames,
         events,
+        hold,
     } = request;
     let preview = Preview::default();
     preview.set(Some((view, frames.clone())));
@@ -56,26 +59,30 @@ pub(crate) async fn own_view(
     let effects = Effects::new(looks.clone(), segmenter, tell);
     let size = Sending::of(setup.quality).size();
     let stage = Stage::unsent(size, preview.clone(), effects);
-    let into = stage.input(FPS, move |why| events.send(CallEvent::CameraEnded(why)));
-    let given_up = GivenUp::default();
-    let up = given_up.0.clone();
-    let wanted = move || !up.load(Ordering::SeqCst);
-    let capture = open(cameras, setup.camera, into, wanted).await?;
+    let turn = Turn {
+        hold,
+        ..Turn::default()
+    };
+    let until_dropped = CallOff(turn.wanted.clone());
+    let into = stage
+        .input(FPS, move |why| events.send(CallEvent::CameraEnded(why)))
+        .while_wanted(turn.wanted.clone());
+    let capture = cameras.open(setup.camera, into, &turn).await?;
     Ok(Box::new(OwnView {
-        _capture: capture,
         looks,
         preview,
         frames,
+        _until_dropped: until_dropped,
+        _capture: capture,
     }))
 }
 
-/// Set once whoever wanted the camera is gone.
-#[derive(Default)]
-struct GivenUp(Arc<AtomicBool>);
+/// Calls the camera off once whoever wanted it is gone.
+struct CallOff(Wanted);
 
-impl Drop for GivenUp {
+impl Drop for CallOff {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.call_off();
     }
 }
 
@@ -85,7 +92,8 @@ mod tests {
     use std::time::Duration;
 
     use yapp_client_core::call::{
-        CallEvents, CameraSetup, CaptureEnd, ChosenCamera, Picture, PreviewSize, ShareFrame,
+        CallEvents, CameraHold, CameraSetup, CaptureEnd, ChosenCamera, Picture, PreviewSize,
+        ShareFrame,
     };
 
     use super::*;
@@ -102,6 +110,10 @@ mod tests {
     };
 
     type Seen = Arc<Mutex<Vec<ShareFrame>>>;
+
+    fn cameras(camera: TestCamera) -> Cameras {
+        Cameras::new(Arc::new(camera))
+    }
 
     fn request(
         look: CameraLook,
@@ -123,6 +135,7 @@ mod tests {
             view: VIEW,
             frames: ShareFrames::new(move |f| keep.lock().unwrap().push(f)),
             events,
+            hold: CameraHold::new(),
         };
         (request, seen, heard)
     }
@@ -150,7 +163,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_preview_shows_you_with_the_effect_from_its_first_picture() {
-        let camera = Arc::new(TestCamera::default());
+        let camera = cameras(TestCamera::default());
         let raw = {
             let (request, seen, _heard) = request(CameraLook::None, None);
             let _open = own_view(camera.clone(), selfie(), request).await.unwrap();
@@ -181,7 +194,7 @@ mod tests {
             name: "Desk camera".into(),
         };
         let (request, seen, _heard) = request(CameraLook::None, Some(gone));
-        let opened = own_view(Arc::new(TestCamera::default()), selfie(), request).await;
+        let opened = own_view(cameras(TestCamera::default()), selfie(), request).await;
         assert!(opened.is_err());
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(seen.lock().unwrap().is_empty());
@@ -191,7 +204,7 @@ mod tests {
     async fn a_camera_unplugged_in_a_preview_says_so() {
         let camera = TestCamera::default();
         let (request, _seen, mut heard) = request(CameraLook::None, None);
-        let _open = own_view(Arc::new(camera.clone()), selfie(), request)
+        let _open = own_view(cameras(camera.clone()), selfie(), request)
             .await
             .unwrap();
         camera.unplug();
@@ -203,5 +216,21 @@ mod tests {
             }
         });
         assert_eq!(end.await.unwrap(), CaptureEnd::SourceClosed);
+    }
+
+    #[tokio::test]
+    async fn a_preview_let_go_of_holds_the_camera_until_its_closed() {
+        let camera = TestCamera::default();
+        let (request, _seen, _heard) = request(CameraLook::None, None);
+        let closed = request.hold.closed();
+        let open = own_view(cameras(camera.clone()), selfie(), request)
+            .await
+            .unwrap();
+        assert!(!closed.is_closed());
+        drop(open);
+        tokio::time::timeout(Duration::from_secs(2), closed.wait())
+            .await
+            .expect("let go of");
+        assert_eq!(camera.painting(), 0);
     }
 }

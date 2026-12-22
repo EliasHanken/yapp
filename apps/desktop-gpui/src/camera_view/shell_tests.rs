@@ -62,7 +62,7 @@ impl CallEngine for OneCamera {
     ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
         self.open.fetch_add(1, Ordering::SeqCst);
         self.opened.fetch_add(1, Ordering::SeqCst);
-        let open = Opened(self.open.clone(), request);
+        let open = Opened(self.clone(), request);
         Box::pin(async move { Ok(Box::new(open) as Box<dyn OpenCamera>) })
     }
 
@@ -78,7 +78,7 @@ impl CallEngine for OneCamera {
 }
 
 /// The camera, open until it's dropped; what it was asked for keeps its events' way open.
-struct Opened(Arc<AtomicUsize>, #[allow(dead_code)] PreviewRequest);
+struct Opened(OneCamera, #[allow(dead_code)] PreviewRequest);
 
 impl OpenCamera for Opened {
     fn set_look(&self, _: CameraLook) {}
@@ -88,7 +88,7 @@ impl OpenCamera for Opened {
 
 impl Drop for Opened {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -250,6 +250,13 @@ impl InCall<'_> {
         run_jobs_until(&self.rt, self.cx, |_| camera.is_open() == open)
     }
 
+    /// Turn your camera on from the open dialog, as its button does.
+    fn turn_on(&mut self) {
+        let dialog = self.dialog().expect("open");
+        (self.cx).update(|_, cx| dialog.update(cx, |_, cx| cx.emit(CameraDialogEvent::TurnOn)));
+        self.cx.run_until_parked();
+    }
+
     fn dialog(&mut self) -> Option<Entity<CameraDialog>> {
         let shell = self.shell.clone();
         (self.cx).update(|_, cx| shell.read(cx).modal_view(ModalKind::Camera))
@@ -289,9 +296,7 @@ fn a_locked_screen_closes_the_previews_camera(cx: &mut TestAppContext) {
 fn turning_the_camera_on_from_the_preview_closes_that_one_first(cx: &mut TestAppContext) {
     let mut call = in_call_with(cx, 1, YourCamera::Off);
     call.act(|s, window, cx| s.press_camera(CameraAction::TurnOn, window, cx));
-    assert!(call.camera_is(true));
-    let dialog = call.dialog().expect("open");
-    (call.cx).update(|_, cx| dialog.update(cx, |_, cx| cx.emit(CameraDialogEvent::TurnOn)));
+    call.turn_on();
     assert!(call.camera_is(false));
     assert!(call.dialog().is_none());
     let client = call.shell.read_with(call.cx, |s, _| s.client.clone());

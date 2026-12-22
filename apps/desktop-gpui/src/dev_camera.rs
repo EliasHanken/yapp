@@ -8,10 +8,12 @@
 //!   opens.
 //! - `YAPP_TEST_CAMERA=denied`: the system refuses the camera (no permission).
 //! - `YAPP_TEST_CAMERA=in-use`: another app has it.
+//! - `YAPP_TEST_CAMERA=slow`: it works, and takes [`CLOSES_AFTER`] to close.
 
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use yapp_client_core::call::CameraHold;
 use yapp_media_livekit::capture::{
     CameraIn, CameraInfo, CameraPermission, CameraSource, Capture, CaptureError, TestCamera,
 };
@@ -22,6 +24,9 @@ pub(crate) const VAR: &str = "YAPP_TEST_CAMERA";
 /// How long the `unplug` test camera runs before it's unplugged.
 pub(crate) const UNPLUG_AFTER: Duration = Duration::from_secs(10);
 
+/// How long the `slow` test camera takes to close.
+pub(crate) const CLOSES_AFTER: Duration = Duration::from_secs(4);
+
 /// How the test camera behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -29,6 +34,7 @@ pub(crate) enum Mode {
     Unplugs,
     Denied,
     InUse,
+    ClosesSlowly,
 }
 
 /// The test camera `value` (of [`VAR`]) asks for: `None` for this machine's cameras.
@@ -39,8 +45,9 @@ pub(crate) fn mode(value: Option<&str>) -> Result<Option<Mode>, String> {
         Some("unplug") => Ok(Some(Mode::Unplugs)),
         Some("denied") => Ok(Some(Mode::Denied)),
         Some("in-use") => Ok(Some(Mode::InUse)),
+        Some("slow") => Ok(Some(Mode::ClosesSlowly)),
         Some(other) => Err(format!(
-            "{VAR}={other:?}: use 1, unplug, denied or in-use (or leave it unset)"
+            "{VAR}={other:?}: use 1, unplug, denied, in-use or slow (or leave it unset)"
         )),
     }
 }
@@ -80,7 +87,12 @@ impl CameraSource for DevCamera {
         }
     }
 
-    fn start(&self, camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
+    fn start(
+        &self,
+        camera: Option<&str>,
+        into: CameraIn,
+        hold: CameraHold,
+    ) -> Result<Capture, CaptureError> {
         match self.mode {
             Mode::Denied => return Err(CaptureError::NotPermitted),
             Mode::InUse => {
@@ -88,9 +100,12 @@ impl CameraSource for DevCamera {
                     "the camera is in use by another app".into(),
                 ));
             }
-            Mode::Works | Mode::Unplugs => {}
+            Mode::Works | Mode::Unplugs | Mode::ClosesSlowly => {}
         }
-        let capture = self.camera.start(camera, into)?;
+        let capture = self.camera.start(camera, into, hold.clone())?;
+        if self.mode == Mode::ClosesSlowly {
+            return Ok(Capture::new((capture, ClosesSlowly(Some(hold)))));
+        }
         if self.mode == Mode::Unplugs {
             let camera = self.camera.clone();
             std::thread::Builder::new()
@@ -102,6 +117,19 @@ impl CameraSource for DevCamera {
                 .map_err(|e| CaptureError::Failed(format!("couldn't time the unplug: {e}")))?;
         }
         Ok(capture)
+    }
+}
+
+/// Keeps the camera from counting as closed for [`CLOSES_AFTER`] once it's let go of.
+struct ClosesSlowly(Option<CameraHold>);
+
+impl Drop for ClosesSlowly {
+    fn drop(&mut self) {
+        let hold = self.0.take();
+        std::thread::spawn(move || {
+            std::thread::sleep(CLOSES_AFTER);
+            drop(hold);
+        });
     }
 }
 
@@ -118,6 +146,7 @@ mod tests {
         assert_eq!(mode(Some("unplug")), Ok(Some(Mode::Unplugs)));
         assert_eq!(mode(Some("denied")), Ok(Some(Mode::Denied)));
         assert_eq!(mode(Some("in-use")), Ok(Some(Mode::InUse)));
+        assert_eq!(mode(Some("slow")), Ok(Some(Mode::ClosesSlowly)));
         let unknown = mode(Some("yes please")).expect_err("not a mode");
         assert!(
             unknown.contains(VAR) && unknown.contains("unplug"),

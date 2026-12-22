@@ -332,7 +332,7 @@ impl Driver {
                     self.camera_announcing = None;
                     let outcome = self.camera_announcer.answered(answer, Instant::now());
                     if let Outcome::Stop(why) = outcome {
-                        self.stop_camera(camera::stop_of(why)).await;
+                        self.stop_camera(camera::stop_of(why));
                     }
                     return Next::Continue;
                 },
@@ -400,7 +400,7 @@ impl Driver {
                             return Next::Continue;
                         }
                         FromCall::CameraStarted(result) => {
-                            self.camera_started(result).await;
+                            self.camera_started(result);
                             return Next::Continue;
                         }
                         FromCall::Switched(kind, result) => {
@@ -465,7 +465,7 @@ impl Driver {
                         }
                         Some(CallEvent::CameraEnded(end)) => {
                             tracing::info!(?end, "the camera ended by itself");
-                            self.stop_camera(end.into()).await;
+                            self.stop_camera(end.into());
                         }
                         Some(CallEvent::Ended(why)) => {
                             tracing::info!(?why, "the call ended; connecting again if still seated");
@@ -504,7 +504,7 @@ impl Driver {
             CallCommand::Follow => {}
             CallCommand::CameraOn(reply) => self.start_camera(reply),
             CallCommand::CameraOff(reply) => {
-                self.stop_camera(super::CameraStop::You).await;
+                self.stop_camera(super::CameraStop::You);
                 let _ = reply.send(());
             }
         }
@@ -844,9 +844,9 @@ fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
 }
 
 /// Hang `live` up; a share in it stops for `why`.
-async fn hang_up(sh: &Shared, live: Option<Live>, why: ShareStop) {
+async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
     if let Some(mut live) = live {
-        let camera_was_on = camera::forget(sh, &mut live);
+        camera::leave(sh, &mut live, &why);
         let shared = match live.share {
             LiveShare::Off => false,
             LiveShare::Starting { reply, .. } => {
@@ -866,9 +866,6 @@ async fn hang_up(sh: &Shared, live: Option<Live>, why: ShareStop) {
             .is_err()
         {
             tracing::warn!("hanging up took too long; left to the media server");
-        }
-        if camera_was_on {
-            camera::set(sh, super::YourCamera::Stopped(camera::stop_for(&why)));
         }
         if shared {
             set_share(sh, ScreenShare::Stopped(why));

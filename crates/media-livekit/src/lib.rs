@@ -87,6 +87,7 @@ pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, meter, monitor};
 #[cfg(target_os = "macos")]
 pub use share::{PixelBuffer, pixel_buffer};
 
+use crate::camera::Cameras;
 use crate::capture::{CameraSource, ScreenSource, TestCamera, TestPattern};
 use crate::even::EvenVoices;
 
@@ -97,7 +98,7 @@ pub struct LiveKitEngine {
     /// What shares capture.
     screens: Arc<dyn ScreenSource>,
     /// What the camera opens, if this engine has one.
-    cameras: Option<Arc<dyn CameraSource>>,
+    cameras: Option<Cameras>,
     /// Makes everyone equally loud. Here rather than in a call, so a call that connects
     /// again remembers how loud each person is.
     voices: Arc<EvenVoices>,
@@ -119,7 +120,7 @@ impl LiveKitEngine {
         LiveKitEngine {
             audio: Audio::Devices,
             screens: capture::platform(),
-            cameras: capture::cameras(),
+            cameras: capture::cameras().map(Cameras::new),
             voices: Arc::default(),
         }
     }
@@ -130,7 +131,7 @@ impl LiveKitEngine {
         LiveKitEngine {
             audio: Audio::Headless(audio),
             screens: Arc::new(TestPattern::default()),
-            cameras: Some(Arc::new(TestCamera::default())),
+            cameras: Some(Cameras::new(Arc::new(TestCamera::default()))),
             voices: Arc::default(),
         }
     }
@@ -138,7 +139,7 @@ impl LiveKitEngine {
     /// The camera opens from `cameras` (a [`TestCamera`] in dev builds, to walk the app
     /// without hardware).
     pub fn with_cameras(mut self, cameras: Arc<dyn CameraSource>) -> Self {
-        self.cameras = Some(cameras);
+        self.cameras = Some(Cameras::new(cameras));
         self
     }
 
@@ -190,14 +191,14 @@ impl CallEngine for LiveKitEngine {
 
     fn allow_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
         match self.cameras.clone() {
-            Some(cameras) => Box::pin(camera::allow(cameras)),
+            Some(cameras) => Box::pin(camera::allow(cameras.source)),
             None => Box::pin(async { Err(CallError::Camera("this app has no camera".into())) }),
         }
     }
 
     fn cameras(&self) -> BoxFuture<'static, Result<Vec<Camera>, CallError>> {
         match self.cameras.clone() {
-            Some(cameras) => Box::pin(camera::listed(cameras)),
+            Some(cameras) => Box::pin(camera::listed(cameras.source)),
             None => Box::pin(async { Ok(Vec::new()) }),
         }
     }

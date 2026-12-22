@@ -24,9 +24,9 @@ use tokio::sync::oneshot;
 use yapp_client_core::call::{
     AudioDeviceLists, BlurStrength, BoxFuture, BuiltinBackground, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect, CameraEffectFallback,
-    CameraError, CameraLook, CameraPreview, CameraQuality, CameraSetup, CameraStop, CameraView,
-    CaptureEnd, ChosenCamera, Connected, DeviceKind, DeviceSelection, MeasuredStats, MediaPass,
-    OpenCamera, Picture, PreviewEnd, PreviewNews, PreviewRequest, PreviewSize, SelfView,
+    CameraError, CameraHold, CameraLook, CameraPreview, CameraQuality, CameraSetup, CameraStop,
+    CameraView, CaptureEnd, ChosenCamera, Connected, DeviceKind, DeviceSelection, MeasuredStats,
+    MediaPass, OpenCamera, Picture, PreviewEnd, PreviewNews, PreviewRequest, PreviewSize, SelfView,
     ShareFrame, ShareFrames, TileSize, YourCamera,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
@@ -84,6 +84,8 @@ struct Placed {
     events: Option<CallEvents>,
     /// What the call was told to do to the camera's frames, in order.
     looks: Vec<CameraLook>,
+    /// How the call was last told to treat the microphone.
+    controls: Option<CallControls>,
 }
 
 /// Connects every call at once, has a camera, and records what each call is asked.
@@ -95,6 +97,8 @@ struct FakeEngine {
     asking: Mutex<Option<oneshot::Receiver<bool>>>,
     /// The cameras opened for a preview.
     previews: Arc<Mutex<Vec<Previewed>>>,
+    /// The next camera to be turned off in a call closes once this says so.
+    closing: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
 /// What client-core asked of one camera opened for a preview.
@@ -112,11 +116,16 @@ struct Previewed {
 struct FakeCamera {
     previews: Arc<Mutex<Vec<Previewed>>>,
     index: usize,
+    hold: Option<CameraHold>,
 }
+
+/// How long a preview's camera takes to close once it's let go of.
+const CLOSING: Duration = Duration::from_millis(100);
 
 impl OpenCamera for FakeCamera {
     fn set_look(&self, look: CameraLook) {
-        self.previews.lock().unwrap()[self.index].looks.push(look);
+        let mut previews = self.previews.lock().unwrap();
+        previews[self.index].looks.push(look);
     }
 
     fn show(&self, view: SelfView) {
@@ -126,7 +135,13 @@ impl OpenCamera for FakeCamera {
 
 impl Drop for FakeCamera {
     fn drop(&mut self) {
-        self.previews.lock().unwrap()[self.index].open = false;
+        let (previews, index) = (self.previews.clone(), self.index);
+        let hold = self.hold.take();
+        std::thread::spawn(move || {
+            std::thread::sleep(CLOSING);
+            previews.lock().unwrap()[index].open = false;
+            drop(hold);
+        });
     }
 }
 
@@ -173,7 +188,11 @@ impl CallEngine for FakeEngine {
                 });
                 all.len() - 1
             };
-            Ok(Box::new(FakeCamera { previews, index }) as Box<dyn OpenCamera>)
+            Ok(Box::new(FakeCamera {
+                previews,
+                index,
+                hold: Some(request.hold),
+            }) as Box<dyn OpenCamera>)
         })
     }
 
@@ -194,6 +213,7 @@ impl CallEngine for FakeEngine {
                 call: Box::new(FakeCall {
                     calls: self.calls.clone(),
                     index: calls.len() - 1,
+                    closing: self.closing.clone(),
                 }),
                 input: Ok(()),
                 output: Ok(()),
@@ -205,6 +225,7 @@ impl CallEngine for FakeEngine {
 struct FakeCall {
     calls: Arc<Mutex<Vec<Placed>>>,
     index: usize,
+    closing: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
 impl FakeCall {
@@ -214,7 +235,9 @@ impl FakeCall {
 }
 
 impl Call for FakeCall {
-    fn apply(&self, _: CallControls) {}
+    fn apply(&self, controls: CallControls) {
+        self.with(|c| c.controls = Some(controls));
+    }
 
     fn use_device(
         &self,
@@ -242,7 +265,12 @@ impl Call for FakeCall {
 
     fn stop_camera(&self) -> BoxFuture<'static, ()> {
         self.with(|c| c.stops += 1);
-        Box::pin(async {})
+        let closing = self.closing.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(closed) = closing {
+                let _ = closed.await;
+            }
+        })
     }
 
     fn watch_camera(&self, identity: &str, size: TileSize, frames: ShareFrames) {
@@ -273,6 +301,13 @@ impl FakeEngine {
         let (answer, asking) = oneshot::channel();
         *self.asking.lock().unwrap() = Some(asking);
         answer
+    }
+
+    /// The next camera turned off in a call stays open until the sender says so.
+    fn closes_slowly(&self) -> oneshot::Sender<()> {
+        let (closed, closing) = oneshot::channel();
+        *self.closing.lock().unwrap() = Some(closing);
+        closed
     }
 
     /// The cameras opened for a preview so far, and whether one is open now.
@@ -695,6 +730,15 @@ async fn news(preview: &CameraPreview) -> Option<PreviewNews> {
     tokio::time::timeout(T, next).await.expect("news")
 }
 
+/// One row of `width` pixels.
+fn picture(width: u32) -> ShareFrame {
+    ShareFrame {
+        width,
+        height: 1,
+        picture: Picture::Bgra(Arc::from(vec![0u8; width as usize * 4])),
+    }
+}
+
 fn ended(news: Option<PreviewNews>) -> PreviewEnd {
     match news {
         Some(PreviewNews::Ended(why)) => why,
@@ -720,11 +764,7 @@ async fn a_preview_shows_you_to_yourself_and_follows_your_choices(pool: PgPool) 
             mirrored: true,
         };
         assert_eq!(p.views, [mirrored]);
-        p.frames.send(ShareFrame {
-            width: 7,
-            height: 1,
-            picture: Picture::Bgra(Arc::from(vec![0u8; 28])),
-        });
+        p.frames.send(picture(7));
     });
     assert!(matches!(news(&preview).await, Some(PreviewNews::Picture(f)) if f.width == 7));
 
@@ -756,11 +796,7 @@ async fn a_preview_shows_you_to_yourself_and_follows_your_choices(pool: PgPool) 
     preview.close().await;
     assert_eq!(engine.previews(), (2, false));
     engine.preview(1, |p| {
-        p.frames.send(ShareFrame {
-            width: 9,
-            height: 1,
-            picture: Picture::Bgra(Arc::from(vec![0u8; 36])),
-        });
+        p.frames.send(picture(9));
     });
     assert!(news(&preview).await.is_none(), "over, without more");
     assert_eq!(alice.camera(), YourCamera::Off, "never on in a call");
@@ -797,6 +833,7 @@ async fn a_preview_nobody_wants_any_more_opens_no_camera(pool: PgPool) {
         (p.events).send(CallEvent::CameraEnded(CaptureEnd::SourceClosed));
     });
     assert_eq!(ended(news(&preview).await), PreviewEnd::SourceClosed);
+    preview.close().await;
     assert_eq!(engine.previews(), (1, false));
 }
 
@@ -820,6 +857,7 @@ async fn the_camera_in_a_call_ends_the_preview_and_opens_as_you_chose(pool: PgPo
 
     alice.start_camera().await.unwrap();
     assert_eq!(ended(news(&preview).await), PreviewEnd::InCall);
+    preview.close().await;
     assert_eq!(engine.previews(), (1, false));
     engine.with(0, |c| {
         assert_eq!(c.setups.len(), 1);
@@ -854,6 +892,56 @@ async fn no_camera_is_received_while_others_cameras_dont_show(pool: PgPool) {
     assert!(eventually(T, gone).await, "at once");
     alice.change_camera_settings(|s| s.show_others = true);
     assert!(eventually(T, received).await, "and back");
+}
+
+/// The camera's light may be on until it's closed: nobody is told it's off before. The
+/// rest of the call doesn't wait for that.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_camera_is_turning_off_until_its_closed_and_the_call_goes_on(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, "alice", &on_alice).await;
+    let bob = device(&env, "bob", &on_bob).await;
+    let room = lounge(&env, &alice).await;
+    join(&alice, room).await;
+    join(&bob, room).await;
+    alice.start_camera().await.unwrap();
+    assert!(shows_camera(&bob, room, env.s.alice, true).await);
+
+    let closed = on_alice.closes_slowly();
+    let stopping = tokio::spawn({
+        let alice = alice.clone();
+        async move { alice.stop_camera().await }
+    });
+    let turning_off = || async { alice.camera() == YourCamera::Stopping };
+    assert!(eventually(T, turning_off).await);
+    assert!(
+        shows_camera(&bob, room, env.s.alice, false).await,
+        "others see it off at once"
+    );
+    alice.set_self_mute(true).await.unwrap();
+    let muted = || async { on_alice.with(0, |c| c.controls.is_some_and(|c| !c.send)) };
+    assert!(eventually(T, muted).await, "mute doesn't wait for it");
+    assert_eq!(alice.start_camera().await, Err(CameraError::Busy));
+    assert_eq!(alice.camera(), YourCamera::Stopping);
+    assert!(!stopping.is_finished());
+
+    closed.send(()).unwrap();
+    tokio::time::timeout(T, stopping).await.unwrap().unwrap();
+    assert_eq!(alice.camera(), YourCamera::Stopped(CameraStop::You));
+    alice.start_camera().await.unwrap();
+
+    // Leaving doesn't wait either, and still says nothing too soon.
+    let closed = on_alice.closes_slowly();
+    alice.leave_voice().await.unwrap();
+    assert!(eventually(T, || async { alice.call_state() == CallState::Idle }).await);
+    assert_eq!(alice.camera(), YourCamera::Stopping);
+    closed.send(()).unwrap();
+    let off = || async { alice.camera() == YourCamera::Stopped(CameraStop::Left) };
+    assert!(eventually(T, off).await);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

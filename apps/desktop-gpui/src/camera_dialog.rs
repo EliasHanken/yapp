@@ -87,7 +87,10 @@ impl CameraDialog {
     fn can_turn_on(&self) -> bool {
         self.client.camera_available()
             && self.client.call_state() == CallState::Connected
-            && !matches!(self.client.camera(), YourCamera::On | YourCamera::Starting)
+            && matches!(
+                self.client.camera(),
+                YourCamera::Off | YourCamera::Stopped(_)
+            )
     }
 }
 

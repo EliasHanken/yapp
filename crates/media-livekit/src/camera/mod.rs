@@ -17,17 +17,17 @@
 pub(crate) mod effects;
 mod own_view;
 pub(crate) mod stage;
+mod turn;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use livekit::options::{TrackPublishOptions, VideoPreset};
 use livekit::prelude::*;
 use livekit::webrtc::rtp_parameters::DegradationPreference;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::oneshot;
 use yapp_client_core::call::{
-    CallError, CallEvent, CallEvents, Camera, CameraLook, CameraQuality, CameraSetup, CaptureEnd,
-    ChosenCamera,
+    CallError, CallEvent, CallEvents, Camera, CameraClosed, CameraLook, CameraQuality, CameraSetup,
+    CaptureEnd, ChosenCamera,
 };
 
 use crate::capture::{
@@ -39,6 +39,8 @@ use effects::{Effects, Looks};
 pub(crate) use own_view::own_view;
 pub use stage::CameraIn;
 use stage::Stage;
+use turn::Turn;
+pub(crate) use turn::{Cameras, Wanted};
 
 /// Frames a second asked of the camera, and the most sent.
 pub(crate) const FPS: u32 = 30;
@@ -81,12 +83,12 @@ impl Sending {
 
 /// Your camera in one call: at most one at a time.
 pub(crate) struct CameraSender {
-    cameras: Arc<dyn CameraSource>,
+    cameras: Cameras,
     events: CallEvents,
     /// Held while starting or stopping, so those run one at a time and in order.
-    now: Arc<Mutex<Option<Published>>>,
-    /// Counts starts and stops, so a late word from an old camera doesn't end the next.
-    turns: Arc<AtomicU64>,
+    now: Arc<tokio::sync::Mutex<Option<Published>>>,
+    /// The camera asked for last, until it's turned off.
+    turn: Mutex<Turn>,
     /// The camera's track, as it's in the room.
     pub(crate) sent: Sent,
     /// Where your camera is drawn for you, for each camera in this call.
@@ -99,17 +101,18 @@ pub(crate) struct CameraSender {
 
 /// A camera that is up.
 struct Published {
+    wanted: Wanted,
     /// Dropping it closes the camera.
     _capture: Capture,
 }
 
 impl CameraSender {
-    pub(crate) fn new(cameras: Arc<dyn CameraSource>, events: CallEvents) -> Self {
+    pub(crate) fn new(cameras: Cameras, events: CallEvents) -> Self {
         CameraSender {
             cameras,
             events,
             now: Arc::default(),
-            turns: Arc::default(),
+            turn: Mutex::default(),
             sent: Sent::new(TrackSource::Camera),
             preview: Preview::default(),
             looks: Looks::default(),
@@ -129,50 +132,33 @@ impl CameraSender {
         room: Arc<Room>,
         setup: CameraSetup,
     ) -> impl Future<Output = Result<(), CallError>> + Send + 'static {
-        let (now, cameras, events, turns, preview) = (
-            self.now.clone(),
-            self.cameras.clone(),
-            self.events.clone(),
-            self.turns.clone(),
-            self.preview.clone(),
-        );
-        let (looks, segmenter) = (self.looks.clone(), self.segmenter.clone());
-        let sent = self.sent.clone();
-        let turn = turns.fetch_add(1, Ordering::SeqCst) + 1;
+        let turn = self.turn().clone();
+        let (now, sent) = (self.now.clone(), self.sent.clone());
+        let opening = Opening {
+            cameras: self.cameras.clone(),
+            setup,
+            events: self.events.clone(),
+            preview: self.preview.clone(),
+            looks: self.looks.clone(),
+            segmenter: self.segmenter.clone(),
+            turn: turn.clone(),
+        };
         let starting = tokio::spawn(async move {
             let mut now = now.lock().await;
+            take_down(&mut now, &room, &sent).await;
             if now.is_some() {
                 return Ok(());
             }
-            if turns.load(Ordering::SeqCst) != turn {
+            if !turn.wanted.still() {
                 return Err(called_off());
             }
-            let still = turns.clone();
-            let wanted = move || still.load(Ordering::SeqCst) == turn;
-            let (ended_by, told_by, tells) = (turns.clone(), turns.clone(), events.clone());
-            let ended = move |why: CaptureEnd| {
-                // Only for the camera still up: a closed one may say so late.
-                if ended_by.load(Ordering::SeqCst) == turn {
-                    events.send(CallEvent::CameraEnded(why));
-                }
-            };
-            let tell = Arc::new(move |fallback| {
-                if told_by.load(Ordering::SeqCst) == turn {
-                    tells.send(CallEvent::CameraEffect(fallback));
-                }
-            });
-            let effects = Effects::new(looks, segmenter, tell);
-            let size = Sending::of(setup.quality).size();
-            let (stage, track) = Stage::new(size, preview, effects);
-            let into = stage.input(FPS, ended);
-            let published = publish(&room, &sent, cameras, setup, track, into, wanted).await?;
+            *now = Some(opening.publish(&room, &sent).await?);
             // Turned off, or the call closed, while this started.
-            if turns.load(Ordering::SeqCst) != turn {
-                unpublish(&room, &sent, published).await;
-                return Err(called_off());
+            take_down(&mut now, &room, &sent).await;
+            match now.is_some() {
+                true => Ok(()),
+                false => Err(called_off()),
             }
-            *now = Some(published);
-            Ok(())
         });
         async move {
             starting
@@ -181,16 +167,16 @@ impl CameraSender {
         }
     }
 
-    /// Unpublish the camera and close it, if there is one.
+    /// Turn the camera off, if there is one or one is starting: from now on none of its
+    /// pictures is sent. Done once it's out of the room and closed.
     pub(crate) fn stop(&self, room: Arc<Room>) -> impl Future<Output = ()> + Send + 'static {
-        let (now, turns, sent) = (self.now.clone(), self.turns.clone(), self.sent.clone());
-        // Counted before waiting for the lock: a camera still starting holds it, and
-        // sees from this that it was called off.
-        turns.fetch_add(1, Ordering::SeqCst);
+        // Before waiting for the lock, which a camera still starting holds: it sees from
+        // this that it was called off, and gives up.
+        let closed = self.call_off();
+        let (now, sent) = (self.now.clone(), self.sent.clone());
         let stopping = tokio::spawn(async move {
-            if let Some(old) = now.lock().await.take() {
-                unpublish(&room, &sent, old).await;
-            }
+            take_down(&mut *now.lock().await, &room, &sent).await;
+            closed.wait().await;
         });
         async move {
             let _ = stopping.await;
@@ -199,58 +185,83 @@ impl CameraSender {
 
     /// Close the camera at once, without telling the room (it is closing).
     pub(crate) fn drop_camera(&self) {
-        self.turns.fetch_add(1, Ordering::SeqCst);
+        self.call_off();
         if let Ok(mut now) = self.now.try_lock() {
             now.take();
         }
     }
-}
 
-/// Publish the camera's `track`, then open the camera into its stage, if it's still
-/// `wanted`.
-async fn publish(
-    room: &Room,
-    sent: &Sent,
-    cameras: Arc<dyn CameraSource>,
-    setup: CameraSetup,
-    track: LocalVideoTrack,
-    into: CameraIn,
-    wanted: impl Fn() -> bool + Send + 'static,
-) -> Result<Published, CallError> {
-    let sending = Sending::of(setup.quality);
-    let size = sending.size();
-    sent.publish(room, track, publish_options(sending))
-        .await
-        .map_err(|e| CallError::Camera(format!("couldn't send the camera: {e}")))?;
-    match open(cameras, setup.camera, into, wanted).await {
-        Ok(capture) => {
-            tracing::info!(width = size.width, height = size.height, "camera on");
-            Ok(Published { _capture: capture })
-        }
-        Err(e) => {
-            sent.unpublish(room).await;
-            Err(e)
-        }
+    /// Whatever was asked for until now is no longer wanted. Says when it's closed.
+    fn call_off(&self) -> CameraClosed {
+        let turn = std::mem::take(&mut *self.turn());
+        turn.wanted.call_off();
+        turn.hold.closed()
+    }
+
+    fn turn(&self) -> std::sync::MutexGuard<'_, Turn> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// Open the camera `chosen` (`None`: the system's default) into `into`, unless by then it
-/// isn't `wanted` any more.
-async fn open(
-    cameras: Arc<dyn CameraSource>,
-    chosen: Option<ChosenCamera>,
-    into: CameraIn,
-    wanted: impl Fn() -> bool + Send + 'static,
-) -> Result<Capture, CallError> {
-    // Opening a camera waits for the device: not on an async worker.
-    tokio::task::spawn_blocking(move || match wanted() {
-        true => find(cameras.as_ref(), chosen.as_ref())
-            .and_then(|id| cameras.start(id.as_deref(), into))
-            .map_err(camera_error),
-        false => Err(called_off()),
-    })
-    .await
-    .map_err(|e| CallError::Camera(format!("opening the camera stopped: {e}")))?
+/// Close the camera that is up and take it out of `room`, if it's no longer wanted.
+async fn take_down(now: &mut Option<Published>, room: &Room, sent: &Sent) {
+    if now.as_ref().is_some_and(|up| !up.wanted.still()) {
+        now.take();
+        sent.unpublish(room).await;
+    }
+}
+
+/// A camera on its way into a call.
+struct Opening {
+    cameras: Cameras,
+    setup: CameraSetup,
+    events: CallEvents,
+    preview: Preview,
+    looks: Looks,
+    segmenter: MakeSegmenter,
+    turn: Turn,
+}
+
+impl Opening {
+    /// Publish a camera track fed by a new stage, then open the camera into that stage.
+    /// Called off meanwhile, the track is out of the room again at once, however long the
+    /// camera takes.
+    async fn publish(self, room: &Room, sent: &Sent) -> Result<Published, CallError> {
+        let (turn, events, tells) = (self.turn, self.events.clone(), self.events);
+        // Only for the camera still wanted: a closed one may say so late.
+        let (ends, looks_on) = (turn.wanted.clone(), turn.wanted.clone());
+        let ended = move |why: CaptureEnd| {
+            if ends.still() {
+                events.send(CallEvent::CameraEnded(why));
+            }
+        };
+        let tell = Arc::new(move |fallback| {
+            if looks_on.still() {
+                tells.send(CallEvent::CameraEffect(fallback));
+            }
+        });
+        let effects = Effects::new(self.looks, self.segmenter, tell);
+        let sending = Sending::of(self.setup.quality);
+        let size = sending.size();
+        let (stage, track) = Stage::new(size, self.preview, effects);
+        sent.publish(room, track, publish_options(sending))
+            .await
+            .map_err(|e| CallError::Camera(format!("couldn't send the camera: {e}")))?;
+        let into = stage.input(FPS, ended).while_wanted(turn.wanted.clone());
+        match self.cameras.open(self.setup.camera, into, &turn).await {
+            Ok(capture) => {
+                tracing::info!(width = size.width, height = size.height, "camera on");
+                Ok(Published {
+                    wanted: turn.wanted,
+                    _capture: capture,
+                })
+            }
+            Err(e) => {
+                sent.unpublish(room).await;
+                Err(e)
+            }
+        }
+    }
 }
 
 /// The id `chosen` has now. One that isn't there is an error: another camera may show
@@ -309,12 +320,6 @@ pub(crate) async fn allow(cameras: Arc<dyn CameraSource>) -> Result<(), CallErro
     }
 }
 
-/// Close the camera, then take the track out of the room.
-async fn unpublish(room: &Room, sent: &Sent, camera: Published) {
-    drop(camera);
-    sent.unpublish(room).await;
-}
-
 /// How a camera is published (see the top for why).
 fn publish_options(sending: Sending) -> TrackPublishOptions {
     TrackPublishOptions {
@@ -340,6 +345,7 @@ fn camera_error(e: CaptureError) -> CallError {
 #[cfg(test)]
 mod tests {
     use livekit::options::compute_video_encodings;
+    use yapp_client_core::call::CameraHold;
 
     use super::*;
 
@@ -394,12 +400,9 @@ mod tests {
         );
     }
 
-    /// A camera the person is asked about, and how often it was opened.
+    /// A camera the person is asked about.
     #[derive(Debug)]
-    struct Asked {
-        answer: CameraPermission,
-        opened: Arc<AtomicU64>,
-    }
+    struct Asked(CameraPermission);
 
     impl CameraSource for Asked {
         fn cameras(&self) -> Result<Vec<CameraInfo>, CaptureError> {
@@ -411,12 +414,16 @@ mod tests {
         }
 
         fn ask(&self) -> CameraPermission {
-            self.answer
+            self.0
         }
 
-        fn start(&self, _: Option<&str>, _: CameraIn) -> Result<Capture, CaptureError> {
-            self.opened.fetch_add(1, Ordering::SeqCst);
-            Ok(Capture::new(()))
+        fn start(
+            &self,
+            _: Option<&str>,
+            _: CameraIn,
+            _: CameraHold,
+        ) -> Result<Capture, CaptureError> {
+            panic!("asking opens nothing");
         }
     }
 
@@ -427,36 +434,9 @@ mod tests {
             (CameraPermission::Denied, false),
             (CameraPermission::NotAsked, false),
         ] {
-            let camera = Asked {
-                answer,
-                opened: Arc::default(),
-            };
-            let opened = camera.opened.clone();
-            let said = allow(Arc::new(camera)).await;
+            let said = allow(Arc::new(Asked(answer))).await;
             assert_eq!(said.is_ok(), allowed, "{answer:?}");
-            assert_eq!(opened.load(Ordering::SeqCst), 0, "asking opens nothing");
         }
-    }
-
-    // A video source needs a runtime to be made in.
-    #[tokio::test]
-    async fn a_camera_no_longer_wanted_is_never_opened() {
-        let opened = Arc::<AtomicU64>::default();
-        let camera = Arc::new(Asked {
-            answer: CameraPermission::Granted,
-            opened: opened.clone(),
-        });
-        let size = Sending::of(CameraQuality::Standard).size();
-        let (stage, _track) = Stage::new(size, Preview::default(), Effects::none());
-        let late = open(camera.clone(), None, stage.input(FPS, |_| {}), || false).await;
-        assert!(late.is_err());
-        assert_eq!(opened.load(Ordering::SeqCst), 0);
-        assert!(
-            open(camera, None, stage.input(FPS, |_| {}), || true)
-                .await
-                .is_ok()
-        );
-        assert_eq!(opened.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -480,6 +460,7 @@ mod tests {
         for (file, text) in [
             ("camera/mod.rs", include_str!("mod.rs")),
             ("camera/own_view.rs", include_str!("own_view.rs")),
+            ("camera/turn.rs", include_str!("turn.rs")),
             ("capture/camera.rs", include_str!("../capture/camera.rs")),
             (
                 "capture/mac_camera.rs",

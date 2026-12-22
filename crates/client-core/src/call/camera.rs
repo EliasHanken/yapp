@@ -45,6 +45,10 @@ pub enum YourCamera {
     Starting,
     /// Captured and sent to the call.
     On,
+    /// Being turned off: nothing more is sent, and nobody is shown it any more, but the
+    /// camera may still be closing (or a start called off still opening it), so its light
+    /// may be on. [`Self::Stopped`] follows once it's closed.
+    Stopping,
 }
 
 /// Why your camera went off.
