@@ -39,12 +39,8 @@ const HOST_APP: &[&str] = &[
     "voice.host.v1",
 ];
 const NEVER: Duration = Duration::from_secs(3600);
-/// Everything but the microphone.
-const SHOWN: [MediaSource; 3] = [
-    MediaSource::ScreenShare,
-    MediaSource::ScreenShareAudio,
-    MediaSource::Camera,
-];
+/// What someone may show who may not be heard: no microphone, and no sound of a share.
+const SHOWN: [MediaSource; 2] = [MediaSource::ScreenShare, MediaSource::Camera];
 
 impl Ctx {
     /// Ask to move `people` from one room to another, and the raw answer.
