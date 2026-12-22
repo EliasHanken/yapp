@@ -298,3 +298,13 @@ async fn a_share_a_reconnect_lost_is_said_to_have_ended() {
 async fn a_share_sent_again_after_a_reconnect_goes_on() {
     sent_again_after_a_reconnect_it_goes_on(Video::Share).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_a_reconnect_lost_is_said_to_have_ended() {
+    lost_in_a_reconnect_its_said_to_have_ended(Video::Camera).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_sent_again_after_a_reconnect_goes_on() {
+    sent_again_after_a_reconnect_it_goes_on(Video::Camera).await;
+}

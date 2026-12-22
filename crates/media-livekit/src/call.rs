@@ -664,6 +664,7 @@ fn ended_by_reconnect(source: TrackSource) -> Option<CallEvent> {
     let end = CaptureEnd::Failed(why.into());
     match source {
         TrackSource::Screenshare => Some(CallEvent::ShareEnded(end)),
+        TrackSource::Camera => Some(CallEvent::CameraEnded(end)),
         _ => None,
     }
 }
