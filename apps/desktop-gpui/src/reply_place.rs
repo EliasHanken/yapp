@@ -6,8 +6,8 @@
 //! where you were writing.
 
 use gpui::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Window, div,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::composer::{Answer, ChipMessage};
@@ -144,8 +144,11 @@ impl Shell {
         }
         let t = self.theme;
         let picked = answer.thread_root().is_some();
-        let choice = |id, label, in_thread| {
+        let choice = |id: &'static str, label, in_thread| {
             segment(id, label, picked == in_thread, &t)
+                .debug_selector(move || id.to_owned())
+                // As wide as its words: in equal shares the longer one is cut off.
+                .flex_auto()
                 .py(gpui::px(1.0))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.send_reply_in_thread(in_thread, window, cx)
