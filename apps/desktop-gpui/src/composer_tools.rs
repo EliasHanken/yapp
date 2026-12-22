@@ -188,6 +188,7 @@ impl Shell {
                         KeyHint::NewLine => key_hint("shift-enter", "new line", &t),
                         KeyHint::SendFromCode => key_hint("mod-enter", "send", &t),
                     }))
+                    .children(self.render_record_button(target, cx))
                     .map(|d| match in_channel {
                         true => d
                             .children(self.render_scheduled_pill(cx))

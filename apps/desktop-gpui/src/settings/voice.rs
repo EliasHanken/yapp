@@ -6,7 +6,7 @@
 //! closes ([`VoicePage::closed`]); the page says so, as the system may show it in use.
 
 mod advanced;
-mod devices;
+pub(super) mod devices;
 mod meter;
 mod mic_check;
 mod noise;
@@ -238,8 +238,8 @@ impl SettingsPanel {
         };
         let devices = self.client.audio_devices();
         let wanted = (
-            devices::test_device(&devices.input),
-            devices::test_device(&devices.output),
+            devices::device_to_open(&devices.input),
+            devices::device_to_open(&devices.output),
         );
         if self.voice.check.is_some() && self.voice.check_devices == wanted {
             return;

@@ -73,9 +73,9 @@ pub(super) fn note(rows: &[DeviceRow]) -> Option<String> {
     ))
 }
 
-/// The microphone or speakers the mic test should open, by name: your pick while it's
+/// The microphone or speakers to open outside a call, by name: your pick while it's
 /// there, else `None` for the system default.
-pub(super) fn test_device(choice: &DeviceChoice) -> Option<String> {
+pub(crate) fn device_to_open(choice: &DeviceChoice) -> Option<String> {
     let pick = choice.chosen.as_ref().filter(|_| !choice.missing)?;
     Some(pick.name.clone())
 }
@@ -200,13 +200,20 @@ mod tests {
 
     #[test]
     fn the_mic_test_opens_your_pick_while_its_there() {
-        assert_eq!(test_device(&DeviceChoice::default()), None);
+        assert_eq!(device_to_open(&DeviceChoice::default()), None);
         let picked = DeviceChoice {
             chosen: chosen("2", "iPhone Microphone"),
             using: Some(AudioDeviceId::new("2")),
             ..DeviceChoice::default()
         };
-        assert_eq!(test_device(&picked).as_deref(), Some("iPhone Microphone"));
-        assert_eq!(test_device(&missing_headset()), None, "gone: the default");
+        assert_eq!(
+            device_to_open(&picked).as_deref(),
+            Some("iPhone Microphone")
+        );
+        assert_eq!(
+            device_to_open(&missing_headset()),
+            None,
+            "gone: the default"
+        );
     }
 }

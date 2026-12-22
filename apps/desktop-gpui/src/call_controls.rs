@@ -67,6 +67,7 @@ impl Shell {
         }
         let client = self.client.clone();
         let mute = !client.voice_choice().self_mute;
+        self.voice_messages.call_mic_changed_by_you();
         self.voice_job(async move { client.set_self_mute(mute).await }, cx)
     }
 

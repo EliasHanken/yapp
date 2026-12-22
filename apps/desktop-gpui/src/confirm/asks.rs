@@ -165,13 +165,29 @@ pub fn delete_webhook(name: &str, channel: &str) -> Ask {
     }
 }
 
-pub fn sign_out() -> Ask {
+/// Signing out here, with a voice message that isn't sent if `unsent`.
+pub fn sign_out(unsent: bool) -> Ask {
+    let voice = if unsent {
+        "Your voice message isn't sent and is deleted too. "
+    } else {
+        ""
+    };
     Ask {
         title: "Sign out of this device?".into(),
-        detail: "YAPP deletes what it keeps on this computer: messages, drafts and settings. \
-                 Signing in again needs your password."
-            .into(),
+        detail: format!(
+            "YAPP deletes what it keeps on this computer: messages, drafts and settings. \
+             {voice}Signing in again needs your password."
+        ),
         action: "Sign out",
+    }
+}
+
+/// Quitting (or restarting) with a voice message that isn't sent.
+pub fn lose_voice_message() -> Ask {
+    Ask {
+        title: "Quit and lose your voice message?".into(),
+        detail: "It isn't sent yet, and it's only kept while YAPP is open.".into(),
+        action: "Quit",
     }
 }
 
@@ -293,7 +309,13 @@ mod tests {
         assert_eq!(ban("a", "b").action, "Ban");
         assert_eq!(block("a").action, "Block");
         assert_eq!(revoke_invite(None, 0, 1).action, "Revoke");
-        assert_eq!(sign_out().action, "Sign out");
+        assert_eq!(sign_out(false).action, "Sign out");
+        assert!(!sign_out(false).detail.contains("voice message"));
+        assert!(
+            sign_out(true)
+                .detail
+                .contains("Your voice message isn't sent")
+        );
         assert_eq!(delete_message("x").action, "Delete");
     }
 

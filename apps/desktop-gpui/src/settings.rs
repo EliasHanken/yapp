@@ -50,6 +50,7 @@ mod webhooks;
 mod your_data;
 
 pub(crate) use two_factor::bind_keys;
+pub(crate) use voice::devices::device_to_open;
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

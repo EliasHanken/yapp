@@ -83,6 +83,8 @@ icons! {
     Members => "users",
     Details => "panel-right",
     Mic => "mic",
+    Play => "play",
+    Stop => "square",
     Muted => "mic-off",
     NewMessage => "message-circle-plus",
     Pending => "clock",

@@ -57,9 +57,9 @@ isn't, and CI runs the codec's tests on both. Saved to disk it's an ordinary `.o
 - **`crates/ogg-opus`** (new, no codec inside): writes and reads the container
   ([RFC 7845][ogg]), adding up the packets' real length. Server and app both use it.
   It reads strangers' files, so it's bounded and fuzzed.
-- **`media-livekit/src/clips/`**: `recorder` (the monitor's chain into Opus, on its own
-  thread) and `player` (decodes 20 ms at a time; seeking restarts 80 ms early, as the RFC
-  advises).
+- **`media-livekit/src/clips/`**: `recorder` (the monitor's chain into Opus) and `player`
+  (decodes a little ahead of the speakers; for slice 4, seeking restarts 80 ms early, as the
+  RFC advises). Neither opens a device or has a thread: the desktop app's `voice_message/` does.
 - **Protocol, `voice_messages.v1`:** the upload takes `voice=<64 levels>`; `AttachmentDto` gains
   `voice: {duration_ms, waveform}`. The levels go as 64 hex digits, 0 to f. The server works out
   the duration and refuses anything that isn't one mono Opus stream of at most 5 minutes and
@@ -96,6 +96,16 @@ isn't, and CI runs the codec's tests on both. Saved to disk it's an ordinary `.o
 | 6 | The copy in reports; before strangers join | half a day |
 
 Tests feed the recorder generated sound; none opens a microphone.
+
+**Slice 3 as built, where the plan left it open:**
+- One voice message at a time in the whole app. It belongs to the channel or thread it was begun
+  in: going elsewhere stops the recording and keeps it there.
+- Undo Send holds it in the app's memory, before any upload, rather than in the outbox as text.
+  Whatever goes wrong brings it back to the composer with its caption, to try again.
+- It goes without files or a GIF, and can't be scheduled.
+- In a call, listening to your own recording turns your microphone in the call off too. If you
+  were muted you stay muted, and a change you make meanwhile stands.
+- What the system ends (Quit in the Dock's menu, shutting down) can't ask first.
 
 **For slice 4, from the review of slices 1 and 2:**
 - The player plays a packet that fails to decode as silence of the length it states, so what

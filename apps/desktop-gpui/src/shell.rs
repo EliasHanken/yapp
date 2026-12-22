@@ -308,6 +308,8 @@ pub struct Shell {
     /// Where a draft with files or a GIF is being sent (another send from there waits
     /// for it): a channel, or a thread.
     pub(crate) sending: HashSet<Timeline>,
+    /// The voice message being recorded, listened to or sent.
+    pub(crate) voice_messages: crate::voice_message::VoiceMessages,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// Local copies of profile pictures and banners, as fetched.
@@ -575,6 +577,7 @@ impl Shell {
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
             sending: HashSet::new(),
+            voice_messages: crate::voice_message::VoiceMessages::new(cx.focus_handle()),
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
@@ -615,6 +618,7 @@ impl Shell {
             },
             _tasks: Vec::new(),
         };
+        crate::quitting::asked_by(cx.weak_entity(), window.window_handle(), cx);
         shell.listen(window, cx);
         if !fixture {
             shell.watch_idle(cx);
@@ -703,6 +707,7 @@ impl Shell {
             return;
         }
         self.signing_out = true;
+        self.voice_messages.drop_it();
         let client = self.client.clone();
         let username = client.user().username.clone();
         let job = self.rt.spawn(client.logout());
@@ -1240,6 +1245,7 @@ impl Shell {
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::Confirm => self.confirming.is_some(),
+            Layer::Recording => self.is_recording(),
             Layer::Suggestions => self
                 .composer(self.writing_in)
                 .is_some_and(|c| c.suggesting()),
@@ -1383,7 +1389,7 @@ impl Shell {
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Dismiss => this.close_modal(window, cx),
                 SettingsEvent::SignOut => {
-                    let ask = crate::confirm::asks::sign_out();
+                    let ask = crate::confirm::asks::sign_out(this.voice_messages.is_unsent());
                     let confirmation = Confirmation::new(ask, cx, |this: &mut Self, window, cx| {
                         this.close_modal(window, cx);
                         this.sign_out(cx);
@@ -1391,7 +1397,9 @@ impl Shell {
                     this.ask(confirmation, window, cx);
                 }
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
-                SettingsEvent::RestartToUpdate => this.restart_to_update(cx),
+                SettingsEvent::RestartToUpdate => {
+                    this.before_quitting(window, cx, |this, cx| this.restart_to_update(cx))
+                }
                 SettingsEvent::WhatsNew => {
                     this.close_modal(window, cx);
                     this.open_whats_new(window, cx);
@@ -2661,6 +2669,11 @@ impl Render for Shell {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
+            .on_action(cx.listener(
+                |this, _: &crate::voice_message::RecordVoiceMessage, window, cx| {
+                    this.toggle_voice_message(window, cx)
+                },
+            ))
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleMicrophone, _, cx| {
                     this.toggle_microphone(cx)

@@ -13,12 +13,10 @@ pub fn manage(window: &Window, cx: &mut App) {
     if cfg!(target_os = "macos") {
         hide_on_close(window, cx, |cx| cx.hide());
     } else {
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        window.on_window_should_close(cx, |_, cx| {
+            crate::quitting::quit(cx);
+            false
+        });
     }
 }
 

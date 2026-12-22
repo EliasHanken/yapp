@@ -8,6 +8,7 @@ To add one: copy `icons/<name>.svg` from the `lucide-static` package here and li
 `src/icons.rs`. Only icons the app uses are kept.
 
 `gif.svg` is our own (Lucide has no GIF icon): the letters GIF, drawn as strokes. Drawn on Lucide's grid: 24 units, stroke 2, round caps and joins.
+`play.svg` and `square.svg` (stop) are our own too, on the same grid: a triangle and a square.
 
 ## Why Lucide
 

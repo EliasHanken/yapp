@@ -96,6 +96,7 @@ mod popover;
 mod profile_card;
 mod profile_editor;
 mod push_to_talk;
+mod quitting;
 mod reactions;
 mod recovery_sheet;
 mod reminders;
@@ -145,6 +146,7 @@ mod updates;
 mod user_card;
 mod views;
 mod voice;
+mod voice_message;
 mod watching;
 mod welcome;
 mod welcome_page;
@@ -162,6 +164,7 @@ use crate::shell::{
     PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector, ToggleSearch,
     UndoToast,
 };
+use crate::voice_message::RecordVoiceMessage;
 
 fn main() {
     // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
@@ -249,7 +252,7 @@ fn main() {
         ui::menu::bind_keys(cx);
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| quitting::quit(cx));
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),
@@ -330,6 +333,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-u", AttachFiles, shell),
         KeyBinding::new("cmd-shift-t", ThreadOnLast, shell),
         KeyBinding::new("ctrl-shift-t", ThreadOnLast, shell),
+        KeyBinding::new("cmd-shift-r", RecordVoiceMessage, shell),
+        KeyBinding::new("ctrl-shift-r", RecordVoiceMessage, shell),
         KeyBinding::new("alt-up", PrevChannel, shell),
         KeyBinding::new("alt-down", NextChannel, shell),
         KeyBinding::new("alt-shift-up", PrevUnread, shell),
