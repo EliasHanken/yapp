@@ -33,6 +33,15 @@ use crate::ui::problem::problem;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
+/// The narrowest that it, and the chat beside it, get.
+const NARROWEST: f32 = 300.0;
+
+/// How wide a thread is beside the chat, with `room` points for the two. `None`: they
+/// don't both fit, and the thread is in the chat's place until it's closed.
+fn beside_the_chat(room: f32) -> Option<f32> {
+    let left = room - NARROWEST;
+    (left >= NARROWEST).then(|| left.min(PANEL_WIDTH))
+}
 
 /// Under the thread's composer, while "Also send" isn't offered.
 const HINT: &str = "Replies stay in the thread";
@@ -136,6 +145,18 @@ impl ThreadPanel {
 }
 
 impl Shell {
+    /// How wide the open thread is beside the chat, if there's room for both.
+    pub(crate) fn thread_beside_the_chat(&self, window: &Window) -> Option<f32> {
+        beside_the_chat(self.room_beside_the_sidebar(window))
+    }
+
+    /// Whether the open thread is in the chat's place.
+    pub(crate) fn thread_covers_the_chat(&self, window: &Window) -> bool {
+        self.thread.is_some()
+            && !self.watching_large()
+            && self.thread_beside_the_chat(window).is_none()
+    }
+
     /// Open the thread under `root` (a message in the open channel) with the replies
     /// held here and its draft, catch it up, and put the caret in its composer.
     pub(crate) fn open_thread(

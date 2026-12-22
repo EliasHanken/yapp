@@ -20,7 +20,7 @@ use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 /// The narrowest window with the chat beside something large.
 const BESIDE: f32 = 1012.0;
 /// The narrowest window there is.
-const SMALL: f32 = 560.0;
+const SMALL: f32 = crate::NARROWEST_WINDOW;
 
 /// `parts` are drawn, left to right, whole and apart, inside the message box `around`.
 #[track_caller]
@@ -281,4 +281,25 @@ fn the_tools_that_dont_fit_are_in_the_add_menu(cx: &mut TestAppContext) {
     o.press("enter");
     choose(&mut o, "Mention someone");
     assert_eq!(typed(&mut o), "@", "ready for a name");
+}
+
+/// A thread takes the chat's place when they'd both be too narrow to write in, and
+/// gives it back.
+#[gpui::test]
+fn a_thread_and_the_chat_both_have_room_or_one_of_them_all(cx: &mut TestAppContext) {
+    let mut o = in_a_thread(cx, 1200.0, false);
+    let mut alone = Vec::new();
+    for window in (SMALL as u32..=1200).step_by(20) {
+        o.cx.simulate_resize(size(px(window as f32), px(800.0)));
+        let when = format!("at {window}");
+        assert_inside(o.cx, "thread-composer-box", &TOOLS[..4], &when);
+        match o.cx.debug_bounds("composer-box") {
+            Some(chat) => assert!(chat.size.width >= px(260.0), "{when}"),
+            None => alone.push(window),
+        }
+    }
+    assert_eq!(alone.last(), Some(&880), "from there on beside each other");
+    o.cx.simulate_resize(size(px(SMALL), px(800.0)));
+    o.shell(|s, window, cx| s.close_thread(window, cx));
+    assert!(o.cx.debug_bounds("composer-box").is_some(), "and back");
 }

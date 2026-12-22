@@ -105,10 +105,14 @@ impl Shell {
 
     /// Where the chat is now, if something large is watched.
     pub(crate) fn chat_while_watching(&self, window: &Window) -> Option<Chat> {
-        let layout = self.theme.layout;
-        let window = f32::from(window.viewport_size().width);
-        let room = window - layout.rail_width - layout.sidebar_width;
+        let room = self.room_beside_the_sidebar(window);
         (self.watching_large()).then(|| chat(room, self.only_picture))
+    }
+
+    /// How wide the window is without the workspaces and the sidebar.
+    pub(crate) fn room_beside_the_sidebar(&self, window: &Window) -> f32 {
+        let layout = self.theme.layout;
+        f32::from(window.viewport_size().width) - layout.rail_width - layout.sidebar_width
     }
 
     /// Leave only the picture, or bring the rest back. Does nothing when nothing is large.

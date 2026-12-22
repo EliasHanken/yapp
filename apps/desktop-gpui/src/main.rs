@@ -303,6 +303,7 @@ fn main() {
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(NARROWEST_WINDOW), px(400.0))),
                 display_id,
                 focus: true,
                 ..Default::default()
@@ -322,6 +323,9 @@ fn main() {
     });
     drop(rt);
 }
+
+/// The narrowest the window gets: the sidebar, and a message box you can write in.
+pub(crate) const NARROWEST_WINDOW: f32 = 560.0;
 
 /// Quick capture gets this system's shortcut, and sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks
 /// for. Only here: nothing a test runs can reach the screen or take a key.

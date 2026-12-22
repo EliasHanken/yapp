@@ -121,6 +121,8 @@ mockup's colour keeps its other jobs:
   (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,
   then the word on Send, and last `@`, emoji and Aa move into the + menu. Send and its
   arrow are always whole.
+- A thread stands beside the chat while both are at least 300 points wide; with less room
+  it takes the chat's place until it's closed. The window is at least 560 wide.
 - Messages are grouped by author when consecutive and less than 5 minutes apart, with day
   separators.
 - Delivery states are visible: _pending_ (muted, clock), _sent_ (normal), _failed_

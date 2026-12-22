@@ -8,7 +8,7 @@ use crate::composer_tools::fits::assert_inside;
 #[gpui::test]
 fn a_recording_fits_in_a_small_window_and_so_does_one_that_waits(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    o.cx.simulate_resize(size(px(560.0), px(800.0)));
+    o.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(800.0)));
     o.record();
     let line = ["voice-meter", "voice-delete", "voice-stop"];
     assert_inside(o.cx, "composer-box", &line, "recording");

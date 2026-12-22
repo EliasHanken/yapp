@@ -3102,7 +3102,12 @@ impl Render for Shell {
                         (None, Some(beside))
                     }
                     Some(_) => (None, None),
-                    None => (Some([body, composer]), None),
+                    // No room for both: the thread is where the chat was.
+                    None if self.thread_covers_the_chat(window) => {
+                        let style = StyleRefinement::default().flex_1().w_full().min_h_0();
+                        (Some(vec![place(&sections.side, style, window)]), None)
+                    }
+                    None => (Some(vec![body, composer]), None),
                 };
                 let around = (!alone).then(|| {
                     [
@@ -3170,7 +3175,7 @@ impl Render for Shell {
                             // Beside something large, a thread is no wider than the chat.
                             (Some(Chat::Beside(width)), Some(_)) => Some(width),
                             (Some(_), _) => None,
-                            (None, Some(_)) => Some(crate::thread_panel::PANEL_WIDTH),
+                            (None, Some(_)) => self.thread_beside_the_chat(window),
                             (None, None) => (self.left_at.details_open && wide)
                                 .then_some(t.layout.inspector_width),
                         };
