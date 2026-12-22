@@ -1,0 +1,107 @@
+//! The server's tests, one module a file, in one binary: each binary is linked on its own,
+//! and 82 of them took most of the build and ran one after the other. Run one file's with
+//! `cargo test -p yapp-server --test server friends::`.
+//!
+//! A file that needs the whole process, as those that read everything it logs do, is a
+//! binary of its own instead: a `[[test]]` in Cargo.toml.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+// Each file has its own copy of the helpers in support/, and adds its own methods to them.
+#![allow(clippy::duplicate_mod)]
+
+mod account;
+mod account_deletion;
+mod account_export;
+mod ai_tokens;
+mod app_directory;
+mod apps;
+mod apps_dev;
+mod apps_developers;
+mod attachments;
+mod auth;
+mod blocking;
+mod bot_api;
+mod bot_gateway;
+mod bot_load;
+mod calls;
+mod camera;
+mod crash_reports;
+mod custom_emoji;
+mod db;
+mod direct_calls;
+mod directory;
+mod dm_requests;
+mod dms;
+mod editing;
+mod events;
+mod forums;
+mod forwards;
+mod friends;
+mod friends_grants;
+mod gateway;
+mod gifs;
+mod gifs_klipy;
+mod http_api;
+mod interactions;
+mod invite_page;
+mod invites;
+mod joining;
+mod lockdown;
+mod manifest_fuzz;
+mod media;
+mod media_livekit;
+mod members;
+mod messaging;
+mod migration_numbers;
+mod moderation;
+mod mutes;
+mod onboarding;
+mod pins;
+mod polls;
+mod presence;
+mod profile_extras;
+mod profiles;
+mod reactions;
+mod reading;
+mod reminders;
+mod renames;
+mod replies;
+mod reports;
+mod roles;
+mod saved;
+mod scheduled;
+mod search;
+mod slow_mode;
+mod stickers;
+mod thread_follows;
+mod threads;
+mod timeouts;
+mod tls;
+mod topics;
+mod trusted_proxy;
+mod typing;
+mod voice;
+mod voice_pings;
+mod webhook_attacks;
+mod welcome;
+mod widgets;
+mod word_filter;
+mod workspaces;
+
+/// A test file missing above would never run, and nothing else would say so.
+#[test]
+fn every_test_file_runs() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let here = include_str!("all.rs");
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    for entry in std::fs::read_dir(dir.join("tests")).unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        let Some(name) = file.strip_suffix(".rs") else {
+            continue;
+        };
+        assert!(
+            here.lines().any(|l| l == format!("mod {name};"))
+                || manifest.contains(&format!("path = \"tests/{file}\"")),
+            "tests/{file} never runs: add `mod {name};` to tests/all.rs"
+        );
+    }
+}

@@ -3,6 +3,7 @@
 //! skipped or read as `Unknown`, and the connection carries on.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

@@ -3,6 +3,7 @@
 //! 90 days, within per-account and per-server limits.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
@@ -183,10 +184,10 @@ async fn reports_expire_after_90_days(pool: PgPool) {
     .execute(&c.pool)
     .await
     .unwrap();
-    let swept = crash_reports::sweep(&c.pool, OffsetDateTime::now_utc())
+    // Not how many it took: the server's own first pass may only come now, and take them.
+    crash_reports::sweep(&c.pool, OffsetDateTime::now_utc())
         .await
         .unwrap();
-    assert_eq!(swept, 1);
     let left = c.stored().await;
     assert_eq!(left.len(), 1);
     assert_eq!(left[0]["fingerprint"], "0000000000000002");

@@ -59,7 +59,7 @@ mod budget;
 mod call;
 #[cfg(test)]
 mod click_tests;
-mod clock;
+pub(crate) mod clock;
 #[cfg(test)]
 mod delay_tests;
 pub(crate) mod dfn3;

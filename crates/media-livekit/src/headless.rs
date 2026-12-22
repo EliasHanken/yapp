@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::interval;
 
 use crate::noise::CaptureNoise;
+use crate::noise::clock::{self, SharedClock};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const SAMPLES_PER_FRAME: usize = (SAMPLE_RATE / 100) as usize;
@@ -35,7 +36,9 @@ pub struct Headless {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Pace {
     /// Up to 100 ms queued ahead, as fast as libwebrtc takes it: steady for bots and
-    /// tests on a busy machine, but the queue is that much more delay.
+    /// tests on a busy machine, but the queue is that much more delay. Noise suppression
+    /// takes the time it needs, too: Strong never gives way to a lighter suppressor
+    /// because the machine was busy.
     #[default]
     Queued,
     /// One frame each 10 ms, straight in with no queue, as a microphone hands them
@@ -50,6 +53,14 @@ impl Pace {
         match self {
             Pace::Queued => 100,
             Pace::Live => 0,
+        }
+    }
+
+    /// The time the noise suppression's budget goes by.
+    pub(crate) fn clock(self) -> SharedClock {
+        match self {
+            Pace::Queued => clock::untimed(),
+            Pace::Live => clock::system(),
         }
     }
 }

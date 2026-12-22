@@ -3,6 +3,7 @@
 //! connection; lost at once with access. No audio yet.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

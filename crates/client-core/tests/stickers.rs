@@ -2,6 +2,7 @@
 //! them, fetch an image, send one (it arrives as a sticker attachment), remove one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

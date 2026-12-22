@@ -129,7 +129,7 @@ impl LiveKitCall {
                 );
                 // No audio processing here: what is said goes through our processor
                 // alone, before it is sent.
-                let (processor, control) = CaptureNoise::new(false);
+                let (processor, control) = CaptureNoise::with_clock(false, headless.pace.clock());
                 (
                     RtcAudioSource::Native(source.clone()),
                     None,

@@ -8,6 +8,7 @@
 mod app_support;
 #[path = "support/bot_gateway.rs"]
 mod bot_ws;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

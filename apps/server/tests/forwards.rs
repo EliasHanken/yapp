@@ -4,6 +4,7 @@
 //! anyway: no link, no id, and the source's name only if they can all read it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

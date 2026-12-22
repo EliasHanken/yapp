@@ -42,6 +42,33 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# Every new Postgres connection proves the password with 4096 rounds of HMAC-SHA-256:
+# unoptimised that took 30 ms, and a test with a server opens about ten of them.
+[profile.dev.package.sqlx-postgres]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3
+[profile.dev.package.crypto-common]
+opt-level = 3
+[profile.dev.package.hybrid-array]
+opt-level = 3
+
+# yapp-fixtures' tests make and store 100,000 messages: random numbers and SQLite.
+[profile.dev.package.rand_chacha]
+opt-level = 3
+[profile.dev.package.ppv-lite86]
+opt-level = 3
+[profile.dev.package.rand_core]
+opt-level = 3
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
 # Noise suppression's neural networks (crates/media-livekit/src/noise/) run ~50x slower
 # unoptimised: too slow for a call's 10 ms frames, and for the tests that run them.
 [profile.dev.package.tract-core]

@@ -3,6 +3,7 @@
 //! connecting, changed and cancelled, and one the server couldn't send is reported once.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

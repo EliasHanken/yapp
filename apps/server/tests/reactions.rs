@@ -2,6 +2,7 @@
 //! live as `reaction.changed`; caught up through the revision cursor on reconnecting.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::collections::BTreeMap;

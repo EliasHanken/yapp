@@ -1,6 +1,7 @@
 //! Profiles (M1 slice 7b): display name, bio, picture and banner.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

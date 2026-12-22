@@ -12,6 +12,7 @@
 //! same flow against a real LiveKit.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

@@ -2,6 +2,7 @@
 //! it, and someone who signs up or joins with a link learns where to land.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use sqlx::PgPool;

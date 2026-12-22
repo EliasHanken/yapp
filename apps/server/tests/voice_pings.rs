@@ -6,6 +6,7 @@
 //! stop going out once their reporter goes quiet.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

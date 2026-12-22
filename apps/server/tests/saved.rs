@@ -2,6 +2,7 @@
 //! they can still read and that aren't deleted.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

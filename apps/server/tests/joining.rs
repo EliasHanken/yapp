@@ -1,6 +1,7 @@
 //! Joining a workspace with an invite link, as an existing account (M1 slice 4c).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

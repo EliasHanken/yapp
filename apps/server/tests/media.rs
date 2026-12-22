@@ -5,6 +5,7 @@
 //! `media_livekit.rs` tests the LiveKit adapter's formats.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::sync::{Arc, Mutex};

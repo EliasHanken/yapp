@@ -2,6 +2,7 @@
 //! lockdown look like to the people under them, as the server says.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

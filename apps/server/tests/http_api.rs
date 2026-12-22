@@ -6,6 +6,7 @@ use sqlx::PgPool;
 use yapp_domain::ClientMessageId;
 use yapp_protocol::http::{HistoryResponse, ListWorkspacesResponse, MessageDto};
 
+#[path = "support/mod.rs"]
 mod support;
 use support::{Ctx, PW, error_code};
 

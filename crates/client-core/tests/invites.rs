@@ -1,6 +1,7 @@
 //! Creating accounts with invites, and managing invites as an instance admin.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

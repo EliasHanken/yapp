@@ -30,6 +30,19 @@ pub(crate) fn system() -> SharedClock {
     Arc::new(SystemClock)
 }
 
+/// Time that stands still, for audio nothing waits on (a queue ahead of libwebrtc): no
+/// frame is ever late, so a suppressor is never given up as too slow for the machine, and
+/// every result of DFN3's is waited for.
+pub(crate) fn untimed() -> SharedClock {
+    struct Still(Instant);
+    impl Clock for Still {
+        fn now(&self) -> Instant {
+            self.0
+        }
+    }
+    Arc::new(Still(Instant::now()))
+}
+
 #[cfg(test)]
 pub(crate) use test_clock::TestClock;
 

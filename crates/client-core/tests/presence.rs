@@ -1,6 +1,7 @@
 //! Presence from the client (M1 slice 7b): see colleagues come and go, choose a status.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

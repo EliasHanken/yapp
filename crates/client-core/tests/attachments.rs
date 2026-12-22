@@ -1,6 +1,7 @@
 //! Attachments from the client (M1 slice 7): upload, send, receive, download.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::path::PathBuf;

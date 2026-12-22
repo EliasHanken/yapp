@@ -534,7 +534,16 @@ async fn secrets_and_codes_are_never_logged(pool: PgPool) {
         .map(|l| l.split_once(' ').map_or(l, |(_, rest)| rest))
         .collect::<Vec<_>>()
         .join("\n");
-    for secret in [&setup.secret, &setup.uri, &now, &wrong, &next] {
+    for secret in [&setup.secret, &setup.uri] {
         assert!(!logged.contains(secret.as_str()), "{secret} logged");
+    }
+    // A code is only six digits, which an id, a duration or a size can hold by chance: it
+    // counts as logged where it stands alone, its fraction or unit included.
+    let words: Vec<&str> = logged
+        .split(|c: char| !c.is_alphanumeric() && c != '.')
+        .map(|word| word.trim_matches('.'))
+        .collect();
+    for code in [&now, &wrong, &next] {
+        assert!(!words.contains(&code.as_str()), "{code} logged");
     }
 }

@@ -1,6 +1,7 @@
 //! Workspaces, channels and roles from the API (M1 slice 4).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

@@ -1,6 +1,7 @@
 //! Read state over HTTP (M1 slice 6): where each person has read up to, per channel.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

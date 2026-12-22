@@ -100,7 +100,14 @@ Wrap at 72 columns.
 - **No sleeps.** Wait for a condition with the `eventually` helper; a fixed sleep is slow on
   fast machines and flaky on slow ones.
 - **Where they live:** unit tests in the module (`#[cfg(test)] mod tests`), integration tests
-  in the crate's `tests/` folder, one file per feature.
+  in the crate's `tests/` folder, one file per feature. The server's and client-core's are
+  one program each, as linking one per file took CI minutes: list a new file in the
+  crate's `tests/all.rs` (a test fails if it's missing there), and run one file's tests
+  with `cargo test -p yapp-server --test server gateway::`, or
+  `-p yapp-client-core --test client_core <file>::`.
+- **A pull request runs the tests its changes can break** (`scripts/affected-tests.sh`):
+  those of the crates it touches and of every crate that uses them. Anything outside a
+  crate, such as `Cargo.lock` or a workflow, runs them all, and so does the nightly run.
 - **Desktop UI:** logic gets unit tests (GPUI's `TestAppContext` for views); visible changes
   also get a pass on screen and a screenshot in the pull request. `scripts/sandbox.sh` gives
   you a throwaway copy to click through, by hand or with Claude

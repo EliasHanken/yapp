@@ -1387,8 +1387,8 @@ async fn activity_older_than_7_days_is_deleted(pool: PgPool) {
     .execute(&c.pool)
     .await
     .unwrap();
-    let gone = yapp_server::mcp::activity::prune(&c.pool).await.unwrap();
-    assert_eq!(gone, 1);
+    // Not how many it took: the server's own first pass may only come now, and take them.
+    yapp_server::mcp::activity::prune(&c.pool).await.unwrap();
     let calls = c
         .activity(&bob, id)
         .await
