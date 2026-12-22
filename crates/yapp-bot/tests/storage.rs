@@ -57,9 +57,11 @@ async fn a_value_goes_out_and_comes_back_as_its_type() {
         request.starts_with("PUT /v1/bot/storage/game:7 "),
         "{request}"
     );
-    assert!(
-        request.contains(r#"{"value":{"going":["ada"],"what":"Valorant"}}"#),
-        "{request}"
+    let (_, body) = request.split_once("\r\n\r\n").unwrap();
+    // As values: the order of keys depends on what else is built along.
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).unwrap(),
+        serde_json::json!({ "value": { "what": "Valorant", "going": ["ada"] } })
     );
 
     let kept =
