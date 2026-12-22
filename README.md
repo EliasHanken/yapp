@@ -8,8 +8,8 @@ from server to pixels: an [axum](https://github.com/tokio-rs/axum) server on Pos
 portable client core with an offline cache, and a desktop app on
 [GPUI](https://www.gpui.rs).
 
-**Status: pre-alpha.** Chat (M1, with threads), expression (M1.5) and voice (M2a) work;
-screen sharing (M2b) is being built. See [the roadmap](docs/roadmap.md). Nothing here is production-ready: don't expose a server from this
+**Status: pre-alpha.** Chat with threads, voice, cameras, screen sharing and bots work, and
+test builds are out for Windows and Linux. See [the roadmap](docs/roadmap.md). Nothing here is production-ready: don't expose a server from this
 repository to the internet.
 
 ## Install
