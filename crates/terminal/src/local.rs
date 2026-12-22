@@ -228,7 +228,7 @@ impl Reader {
     /// Reads what is there. False at the end.
     fn read(&mut self, mut from: &UnixStream) -> io::Result<bool> {
         let mut buf = [0; 16 << 10];
-        match from.read(&mut buf) {
+        match or_gone(from.read(&mut buf)) {
             Ok(0) if self.bytes.is_empty() => Ok(false),
             Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(n) => {
@@ -238,6 +238,15 @@ impl Reader {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(true),
             Err(e) => Err(e),
         }
+    }
+}
+
+/// What was read, or nothing left if the other program is gone. Linux reports a reset, once
+/// all it sent is read, when that program hadn't read everything itself; macOS an end.
+fn or_gone(read: io::Result<usize>) -> io::Result<usize> {
+    match read {
+        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(0),
+        read => read,
     }
 }
 
@@ -468,7 +477,7 @@ fn write(mut stream: &UnixStream, kind: u8, bytes: &[u8]) -> io::Result<()> {
 fn read(from: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut kind = [0];
     loop {
-        match from.read(&mut kind) {
+        match or_gone(from.read(&mut kind)) {
             Ok(0) => return Ok(None),
             Ok(_) => break,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
