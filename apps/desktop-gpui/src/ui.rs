@@ -4,6 +4,7 @@
 //!
 //! Which to reach for:
 //! - [`focus::reachable`]: make a control reachable by Tab without clicks moving focus.
+//! - `fitting`: a row that says less where there's less room.
 //! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
 //! - [`check_box`]: the box of a choice that is on or off.
@@ -27,6 +28,7 @@ pub mod avatar;
 pub mod button;
 pub mod check_box;
 pub mod empty_state;
+pub(crate) mod fitting;
 pub mod focus;
 pub mod icon_button;
 pub mod keycap;

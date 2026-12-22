@@ -4,6 +4,7 @@
 mod by_itself;
 mod in_a_call;
 mod leaving;
+mod narrow;
 mod on_its_way;
 mod out_of_sight;
 

@@ -667,6 +667,8 @@ impl Shell {
                 })
                 .into_any_element()
         } else {
+            let scheduled = in_channel.then(|| self.render_scheduled_pill(true, cx));
+            let scheduled = scheduled.flatten();
             frame
                 .h(px(46.0))
                 .pl(px(7.0))
@@ -676,7 +678,7 @@ impl Shell {
                 .gap(px(10.0))
                 // Tab goes to the text first, which opens the box; the button is then
                 // after it.
-                .child(actions_button(&t, target, cx).tab_stop(false))
+                .child(actions_button(&t, target, true, cx).tab_stop(false))
                 .child(
                     div()
                         .flex_1()
@@ -685,14 +687,16 @@ impl Shell {
                         .child(composer.input.clone()),
                 )
                 // Your scheduled messages stay one click away while the box rests.
-                .when(in_channel, |d| d.children(self.render_scheduled_pill(cx)))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(t.size.caption))
-                        .text_color(c.faint)
-                        .child("/ commands"),
-                )
+                .map(|d| match scheduled {
+                    Some(scheduled) => d.child(scheduled),
+                    None => d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(t.size.caption))
+                            .text_color(c.faint)
+                            .child("/ commands"),
+                    ),
+                })
                 .into_any_element()
         };
         // The mouse may come up anywhere after holding the microphone button down.
@@ -719,6 +723,7 @@ impl Shell {
             })
             .child(
                 div()
+                    .debug_selector(move || format!("{id}-box"))
                     .relative()
                     .children(self.render_actions(target, cx))
                     .child(frame),
@@ -817,15 +822,17 @@ pub(crate) fn frame(t: &Theme, focused: bool) -> gpui::Div {
 pub(crate) const COMPOSER_TEXT: f32 = 14.0;
 
 /// The ⌘J button, at the start of `target`'s composer at rest and of its tool row: the
-/// actions palette, for that composer.
+/// actions palette, for that composer. With its key beside the icon, if `with_key`.
 pub(crate) fn actions_button(
     t: &Theme,
     target: ComposeTarget,
+    with_key: bool,
     cx: &mut Context<Shell>,
 ) -> gpui::Stateful<gpui::Div> {
     let c = t.colors;
     div()
         .id("composer-actions-button")
+        .debug_selector(|| "composer-actions-button".into())
         .role(Role::Button)
         .aria_label("Actions")
         .map(crate::ui::focus::reachable)
@@ -847,7 +854,7 @@ pub(crate) fn actions_button(
         .cursor_pointer()
         .hover(|s| s.bg(c.selected))
         .child(icon(Icon::Actions, 14.0, c.accent))
-        .child(shortcut::label("mod-j"))
+        .when(with_key, |d| d.child(shortcut::label("mod-j")))
         .on_click(cx.listener(move |this, click, window, cx| {
             this.writing_in = target;
             this.actions_button(click, window, cx)
@@ -855,11 +862,16 @@ pub(crate) fn actions_button(
 }
 
 /// The labelled half of the split at the end of the tool row: `Send ↵`, or `Run ↵`
-/// for a command.
-pub(crate) fn send_button(label: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
+/// for a command. Without `in_words` it's the arrow alone, and the tooltip says it.
+pub(crate) fn send_button(
+    label: &'static str,
+    in_words: bool,
+    t: &Theme,
+) -> gpui::Stateful<gpui::Div> {
     let c = t.colors;
     div()
         .id("send")
+        .debug_selector(|| "send".into())
         .role(Role::Button)
         .aria_label(label)
         .map(crate::ui::focus::reachable)
@@ -876,7 +888,14 @@ pub(crate) fn send_button(label: &'static str, t: &Theme) -> gpui::Stateful<gpui
         .font_weight(gpui::FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
-        .child(label)
+        .map(|d| match in_words {
+            true => d.child(label),
+            false => d.tooltip(crate::ui::tooltip::Tooltip::with_keys(
+                label,
+                Some("enter"),
+                *t,
+            )),
+        })
         .child(
             div()
                 .text_size(px(t.size.caption - 0.5))

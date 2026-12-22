@@ -117,6 +117,10 @@ mockup's colour keeps its other jobs:
   `⇧Esc` marks the open channel read. `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
 - `⇧⌘F` / `Ctrl+Shift+F` leaves only the share or camera you made large; again, or
   `Esc`, brings the rest back. A small sign on it still says whether your microphone is on.
+- A row says less where there's less room, by its own width and not the window's
+  (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,
+  then the word on Send, and last `@`, emoji and Aa move into the + menu. Send and its
+  arrow are always whole.
 - Messages are grouped by author when consecutive and less than 5 minutes apart, with day
   separators.
 - Delivery states are visible: _pending_ (muted, clock), _sent_ (normal), _failed_
