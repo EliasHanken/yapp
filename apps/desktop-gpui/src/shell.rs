@@ -571,7 +571,8 @@ impl Shell {
             theme,
             rt,
             load_error: None,
-            connection: client.connection(),
+            // What it really is comes once this listens (`Shell::follow_connection`).
+            connection: ConnectionState::Connecting,
             client,
             fixture,
             signing_out: false,
@@ -761,6 +762,8 @@ impl Shell {
             shell.select_channel(ch, cx);
         }
         shell.open_landing(cx);
+        // It may have changed before the shell listened, and that event isn't coming.
+        shell.follow_connection(cx);
         shell.focus_composer(window, cx);
         let this = cx.weak_entity();
         when_painted(
@@ -1062,36 +1065,10 @@ impl Shell {
                 self.custom_emoji_changed(workspace_id, cx)
             }
             Some(ClientEvent::StickersChanged(which)) => self.stickers_changed(Some(which), cx),
-            Some(ClientEvent::Connection(ConnectionState::AuthExpired)) => {
-                self.connection = ConnectionState::AuthExpired;
-                self.session_ended(cx);
-            }
-            Some(ClientEvent::Connection(state)) => {
-                // Stickers may have changed while we weren't listening.
-                if state == ConnectionState::Online && self.connection != ConnectionState::Online {
-                    self.crash_reports_online(cx);
-                    self.stickers_changed(None, cx);
-                    self.load_saved_ids(cx);
-                    // Settings opened before this knew what the server offers.
-                    if let Some(settings) = self.settings_panel() {
-                        settings.update(cx, |s, cx| s.connected(cx));
-                    }
-                    // Widgets may have changed while we weren't listening.
-                    if let Some(channel) = self.channel {
-                        self.load_channel_widgets(channel, cx);
-                        self.look_again_at_links(channel);
-                    }
-                    self.channel_people_changed(cx);
-                }
-                self.notifications_connection(&state);
-                self.connection = state;
-                // Whether this server has requests and friends is known once connected.
-                self.requests_changed(cx);
-                self.friends_changed(cx);
-                self.activity_changed(cx);
-            }
+            Some(ClientEvent::Connection(state)) => self.connection_is(state, cx),
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
+                    self.follow_connection(cx);
                     self.follows_changed(cx);
                     self.activity_changed(cx);
                 }

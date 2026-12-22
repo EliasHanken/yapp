@@ -54,7 +54,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 24] = [
+    const TOP_FIRST: [Layer; 25] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,

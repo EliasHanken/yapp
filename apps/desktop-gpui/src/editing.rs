@@ -44,7 +44,7 @@ pub struct Editing {
     /// Whether the edit box, not the composer, is where you were last typing: the
     /// composer's emoji button then writes here.
     pub typing_here: bool,
-    _subs: [Subscription; 5],
+    _subs: [Subscription; 4],
 }
 
 impl Editing {

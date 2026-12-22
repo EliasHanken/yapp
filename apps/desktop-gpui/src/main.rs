@@ -46,6 +46,7 @@ mod composer_palette;
 mod composer_tools;
 mod confirm;
 mod confirming;
+mod connection;
 mod crash;
 mod crash_offer;
 mod crash_sheet;
