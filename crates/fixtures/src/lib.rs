@@ -483,6 +483,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 muted: false,
                 muted_until: None,
                 slow_mode_s: 0,
+                room: None,
             });
         }
         workspaces.push(WorkspaceDto {
@@ -495,6 +496,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
             timed_out_until: None,
             rules_pending: false,
             everyone_moves: false,
+            may_start_rooms: false,
         });
     }
     for threads in &spec.threads {

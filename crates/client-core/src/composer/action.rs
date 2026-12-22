@@ -105,6 +105,8 @@ pub enum Symbol {
     Clock,
     Silent,
     Poll,
+    Voice,
+    PrivateVoice,
 }
 
 /// What picking an action does to the draft.

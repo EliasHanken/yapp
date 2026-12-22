@@ -180,6 +180,7 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Apps => "app change",
         RateLimitKind::FriendRequests => "friend request",
         RateLimitKind::VoiceHost => "voice hosting",
+        RateLimitKind::Rooms => "voice room",
         RateLimitKind::Unknown => "other",
     }
 }

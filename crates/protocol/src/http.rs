@@ -522,6 +522,10 @@ pub struct WorkspaceDto {
     /// up. Only to apps with `voice.host.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub everyone_moves: bool,
+    /// You may make a temporary room here (`rooms.v1`), going by the workspace's choice
+    /// and your role. Older apps ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_start_rooms: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,6 +559,10 @@ pub struct ChannelDto {
     /// Only to apps with `moderation.v1`.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub slow_mode_s: u32,
+    /// It's a temporary room (`rooms.v1`): it ends once empty, with its messages. Older
+    /// apps ignore this and show the voice channel it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<crate::rooms::RoomDto>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -1326,6 +1334,12 @@ pub enum AuditAction {
     VoiceUnmuted,
     /// Who may move people changed; the detail says to whom.
     VoiceSettingsChanged,
+    /// Who may make temporary rooms, or how many may be open, changed; the detail says
+    /// to what (`rooms.v1`).
+    RoomSettingsChanged,
+    /// Someone else's temporary room was ended; `target` made it, `detail` is its name, or
+    /// [`crate::rooms::A_PRIVATE_ROOM`].
+    RoomEnded,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1437,6 +1451,8 @@ pub enum RateLimitKind {
     /// Hosting voice (`voice.host.v1`): moving, disconnecting and muting people, all
     /// together.
     VoiceHost,
+    /// Making and renaming temporary rooms (`rooms.v1`).
+    Rooms,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

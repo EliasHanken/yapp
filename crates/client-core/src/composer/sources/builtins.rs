@@ -1,7 +1,7 @@
 //! The app's own actions, for the ⌘J palette (#165): attach a file, insert an emoji, a
 //! GIF or a sticker, mention someone, edit your last message, reply to the last one (or
-//! in a thread under it), open the latest thread, create a poll, send later and send
-//! silently. Each is data: a name,
+//! in a thread under it), open the latest thread, create a poll, send later, send
+//! silently and start a voice room. Each is data: a name,
 //! what it does, its picture and its shortcut. The desktop app says which it offers
 //! where (only what works there), and runs the one picked.
 
@@ -148,6 +148,27 @@ pub const CREATE_POLL: Builtin = Builtin {
     description: "Ask a question with 2 to 10 answers. Everyone here sees the votes live, \
                   and you can end it when you like. /poll in the composer does the same.",
     symbol: Symbol::Poll,
+    keys: None,
+    hints_presence: false,
+    shows_times: false,
+};
+
+pub const START_ROOM: Builtin = Builtin {
+    id: "start-room",
+    name: "Start a voice room",
+    description: "Open a voice room for whoever joins, and join it. It ends 3 minutes after \
+                  everyone has left, and its messages are deleted then.",
+    symbol: Symbol::Voice,
+    keys: None,
+    hints_presence: false,
+    shows_times: false,
+};
+
+pub const START_PRIVATE_ROOM: Builtin = Builtin {
+    id: "start-private-room",
+    name: "Start a private voice room",
+    description: "The same, but only the people you add see it.",
+    symbol: Symbol::PrivateVoice,
     keys: None,
     hints_presence: false,
     shows_times: false,

@@ -187,20 +187,25 @@ impl ClientHandle {
         Ok(Some(scope))
     }
 
-    /// The channels called `name` you have, in `workspace` or in all of them.
+    /// The channels called `name` you have, in `workspace` or in all of them. Anyone may
+    /// give a room a channel's name, so rooms are only meant if no channel has it.
     fn channels_named(
         &self,
         name: &str,
         workspace: Option<WorkspaceId>,
     ) -> Result<Vec<ChannelId>, ClientError> {
-        let workspaces = self.workspaces()?;
-        Ok(workspaces
+        let (rooms, channels): (Vec<_>, Vec<_>) = self
+            .workspaces()?
             .iter()
             .filter(|w| workspace.is_none_or(|ws| ws == w.id))
             .flat_map(|w| &w.channels)
             .filter(|c| c.name == name)
             .map(|c| c.id)
-            .collect())
+            .partition(|&id| self.room(id).is_some());
+        Ok(match channels.is_empty() {
+            true => rooms,
+            false => channels,
+        })
     }
 
     /// Search `scope` for `text` keeping only what's in `named`, page after page: for
