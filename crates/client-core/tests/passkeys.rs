@@ -158,7 +158,7 @@ async fn a_passkey_is_added_named_and_removed(pool: PgPool) {
     assert!(!laptop.take_passkey_added());
 }
 
-/// T96: the hand-back names no origin, so anything on this computer can send one. Only
+/// T97: the hand-back names no origin, so anything on this computer can send one. Only
 /// the page this app started counts, and nothing else ends the wait for it.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_code_from_elsewhere_doesnt_end_an_adding(pool: PgPool) {

@@ -19,9 +19,9 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{ProfileDto, UpdateProfileRequest, UserDto};
 
 use crate::app::AppState;
-use crate::attachments::{screen, served_file_headers};
+use crate::attachments::{screen_image, served_file_headers};
 use crate::error::AppError;
-use crate::storage::{PutError, PutLimits};
+use crate::storage::PutLimits;
 
 /// Pictures and banners are small: a profile image is shown often, to many people.
 pub const MAX_PROFILE_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
@@ -145,36 +145,20 @@ pub async fn set_image(
         max_bytes: MAX_PROFILE_IMAGE_BYTES,
         idle: UPLOAD_IDLE,
     };
-    let screened = state
+    let received = state
         .objects
-        .put(&key, body.into_data_stream(), limits, screen)
-        .await
-        .map_err(|e| match e {
-            PutError::TooLarge { .. } => AppError::PayloadTooLarge,
-            PutError::Idle => AppError::InvalidRequest("the upload stalled".into()),
-            PutError::Body(why) => AppError::InvalidRequest(why),
-            PutError::Io(e) => AppError::Internal(e.into()),
-        })?;
-    if screened.image.is_none() {
-        let _ = state.objects.delete(&key).await;
-        return Err(AppError::InvalidRequest(
-            "a profile picture or banner must be a PNG, JPEG, GIF or WebP image".into(),
-        ));
-    }
-    // Stored: record it in a task of its own, so a client hanging up now can't leave
-    // the file without a row.
+        .receive(&key, body.into_data_stream(), limits, |path, size| {
+            screen_image(path, size, "a profile picture or banner")
+        })
+        .await?;
     let state = state.clone();
-    let content_type = screened.content_type;
-    let size = i64::try_from(screened.size).map_err(|e| AppError::Internal(e.into()))?;
-    tokio::spawn(async move {
-        let recorded = replace_image(&state, me, which, Some((id, content_type, size))).await;
-        if recorded.is_err() {
-            let _ = state.objects.delete(&key).await;
-        }
-        recorded
-    })
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("recording a profile image: {e}")))?
+    received
+        .keep(move |(screened, _)| async move {
+            let size = i64::try_from(screened.size).map_err(|e| AppError::Internal(e.into()))?;
+            let new = (id, screened.content_type, size);
+            replace_image(&state, me, which, Some(new)).await
+        })
+        .await
 }
 
 /// Remove your picture or banner.

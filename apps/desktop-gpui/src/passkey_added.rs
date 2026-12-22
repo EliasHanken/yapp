@@ -1,5 +1,5 @@
 //! "A passkey was added. Was this you?": what your other devices ask when one is added to
-//! your account (T96), so nobody adds one to stay in unseen. Asked once on each device,
+//! your account (T97), so nobody adds one to stay in unseen. Asked once on each device,
 //! when its window is in front; one that was away or closed asks when it's back.
 
 use gpui::{Context, Window};

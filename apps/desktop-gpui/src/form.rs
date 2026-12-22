@@ -29,22 +29,6 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// Focus the field `by` places after the focused one (wrapping); the first field when
-/// none is focused.
-pub fn step_focus(fields: &[Entity<TextInput>], by: isize, window: &mut Window, cx: &mut App) {
-    if fields.is_empty() {
-        return;
-    }
-    let next = match fields
-        .iter()
-        .position(|f| f.focus_handle(cx).is_focused(window))
-    {
-        Some(current) => (current as isize + by).rem_euclid(fields.len() as isize) as usize,
-        None => 0,
-    };
-    window.focus(&fields[next].focus_handle(cx), cx);
-}
-
 /// Tab (`forward`) or Shift+Tab inside a dialog whose root tracks `scope`: to the next
 /// or previous control, wrapping round inside the dialog instead of reaching what's
 /// behind it.
@@ -121,6 +105,29 @@ pub fn field(
     window: &Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
+    framed(label, input, None, t, window, cx)
+}
+
+/// [`field`] with a control at its end, inside the frame.
+pub fn field_ending(
+    label: &'static str,
+    input: &Entity<TextInput>,
+    end: AnyElement,
+    t: &Theme,
+    window: &Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    framed(label, input, Some(end), t, window, cx)
+}
+
+fn framed(
+    label: &'static str,
+    input: &Entity<TextInput>,
+    end: Option<AnyElement>,
+    t: &Theme,
+    window: &Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
     let c = t.colors;
     input.update(cx, |input, cx| input.set_label(label, cx));
     let focused = input.focus_handle(cx).is_focused(window);
@@ -143,7 +150,11 @@ pub fn field(
                 .border_1()
                 .border_color(if focused { c.focus_ring } else { c.line })
                 .bg(c.bg)
-                .child(input.clone()),
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .child(div().flex_1().min_w_0().child(input.clone()))
+                .children(end),
         )
 }
 

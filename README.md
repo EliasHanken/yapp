@@ -8,8 +8,8 @@ from server to pixels: an [axum](https://github.com/tokio-rs/axum) server on Pos
 portable client core with an offline cache, and a desktop app on
 [GPUI](https://www.gpui.rs).
 
-**Status: pre-alpha.** Chat (M1, with threads), expression (M1.5) and voice (M2a) work;
-screen sharing (M2b) is being built. See [the roadmap](docs/roadmap.md). Nothing here is production-ready: don't expose a server from this
+**Status: pre-alpha.** Chat with threads, voice, cameras, screen sharing and bots work, and
+test builds are out for Windows and Linux. See [the roadmap](docs/roadmap.md). Nothing here is production-ready: don't expose a server from this
 repository to the internet.
 
 ## Install
@@ -88,6 +88,7 @@ scripts/sandbox.sh up                                   # or: a throwaway copy, 
 | [`crates/domain`](crates/domain) | Domain types and rules: identifiers, entities, validation. No I/O. |
 | [`crates/app-manifest`](crates/app-manifest) | The app manifest (`yapp-app.toml`): parsed, validated field by field, canonical JSON out ([ADR-0016](docs/adr/0016-extensions.md)). |
 | [`crates/official-bots`](crates/official-bots) | YAPP's own bots, run beside the server by `yapp-server bots`. |
+| [`crates/ogg-opus`](crates/ogg-opus) | Reads and writes the files voice messages are (Ogg Opus), without a codec; the server and the app both use it. |
 | `crates/fixtures`, `crates/marks`, [`benchmarks/`](benchmarks) | Deterministic benchmark data, timing marks, the harness and the load generator. |
 | [`deployment/`](deployment) | Docker Compose for development. |
 | [`scripts/`](scripts) | The quality gate (`check.sh`), a sandbox for testing on screen, backup and restore, benchmarks, cross-platform runs. |

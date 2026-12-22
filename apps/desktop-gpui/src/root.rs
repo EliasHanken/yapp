@@ -453,7 +453,7 @@ impl Render for Root {
 }
 
 /// A server's host (and port) as people read it.
-fn host_of(origin: &url::Url) -> String {
+pub(crate) fn host_of(origin: &url::Url) -> String {
     let host = origin.host_str().unwrap_or_default();
     match origin.port() {
         Some(port) => format!("{host}:{port}"),

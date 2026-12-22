@@ -1,4 +1,4 @@
-//! Hearing a passkey page hand back (T96). The page runs in the person's browser, and
+//! Hearing a passkey page hand back (T97). The page runs in the person's browser, and
 //! ends by posting a form with a one-use code to a port of 127.0.0.1 that this app
 //! listens on while it waits.
 //!

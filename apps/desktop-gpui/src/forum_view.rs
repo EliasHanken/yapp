@@ -218,7 +218,7 @@ impl Shell {
                         let sent = Sent {
                             files: sent_files,
                             gif: None,
-                            reply_to: None,
+                            answered: None,
                         };
                         s.clear_sent(timeline, sent, window, cx);
                         if let Some(forum) = s.forum.as_ref().filter(|f| f.channel == channel) {

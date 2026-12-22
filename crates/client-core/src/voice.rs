@@ -352,7 +352,7 @@ impl ClientHandle {
     }
 }
 
-fn voice_changed(sh: &Shared) {
+pub(crate) fn voice_changed(sh: &Shared) {
     let _ = sh.events.send(ClientEvent::VoiceChanged);
     crate::declines::recheck(sh);
 }
@@ -478,10 +478,12 @@ fn voice_input(sh: &Shared) -> VoiceInput {
     }
 }
 
-/// Whether the microphone should send now ([`mic_open`] with this device's state).
+/// Whether the microphone should send now ([`mic_open`] with this device's state), and
+/// the call isn't kept quiet ([`crate::call::CallQuiet`]).
 pub(crate) fn mic_open_now(sh: &Shared) -> bool {
     let here = sh.voice.here().is_some() && !sh.voice.arriving();
-    mic_open(here, sh.voice.choice(), voice_input(sh), sh.voice.talking())
+    let quiet = sh.calls.quiet.now().is_some();
+    !quiet && mic_open(here, sh.voice.choice(), voice_input(sh), sh.voice.talking())
 }
 
 /// See [`ClientHandle::media_grant`].

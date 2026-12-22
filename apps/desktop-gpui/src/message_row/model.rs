@@ -59,7 +59,7 @@ impl Tool {
         match self {
             Tool::React => (Icon::React, "React"),
             Tool::Reply => (Icon::Reply, "Reply"),
-            Tool::Thread => (Icon::Thread, "Reply in thread"),
+            Tool::Thread => (Icon::Thread, "Open the thread"),
             Tool::Save { saved: false } => (Icon::Save, "Save"),
             Tool::Save { saved: true } => (Icon::Saved, "Unsave"),
             Tool::Pin { pinned: false } => (Icon::Pin, "Pin"),
@@ -123,7 +123,14 @@ pub fn pressed(key: ToolKey, tools: &[Tool]) -> Option<Tool> {
     tools.iter().copied().find(|t| t.key() == key)
 }
 
-/// The tools on the bar, in order: react, reply, thread, save, pin.
+/// Whether `tool` is drawn on the bar. Not the thread: Reply asks where the answer goes
+/// once you're writing it (`reply_place.rs`), and T still opens the thread.
+pub fn on_bar(tool: Tool) -> bool {
+    tool != Tool::Thread
+}
+
+/// What a row's keys may do and its bar shows ([`on_bar`]), in order: react, reply,
+/// thread, save, pin.
 pub fn tools(can: &RowActions, saved: bool, pinned: bool) -> Vec<Tool> {
     [
         (can.react, Tool::React),
@@ -237,13 +244,15 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_shows_the_frequent_tools_in_order() {
+    fn the_bar_shows_the_frequent_tools_in_order_with_one_reply() {
+        let bar: Vec<_> = (tools(&all(), false, false).into_iter())
+            .filter(|t| on_bar(*t))
+            .collect();
         assert_eq!(
-            tools(&all(), false, false),
+            bar,
             [
                 Tool::React,
                 Tool::Reply,
-                Tool::Thread,
                 Tool::Save { saved: false },
                 Tool::Pin { pinned: false }
             ]

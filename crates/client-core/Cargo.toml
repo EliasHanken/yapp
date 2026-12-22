@@ -70,6 +70,7 @@ path = "tests/friends_logs.rs"
 # crate's distributed form, so its Apache-2.0 OR MIT licence is unaffected (ADR-0001).
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-client-core = { path = ".", features = ["testing"] }
+yapp-ogg-opus = { path = "../ogg-opus" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 rusqlite = "0.43"
 anyhow = "1"

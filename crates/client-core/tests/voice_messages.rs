@@ -1,0 +1,190 @@
+//! Voice messages from the client (`voice_messages.v1`): uploaded, sent, and held by
+//! others as what they are. The recording here only looks like Opus: nothing decodes it.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/mod.rs"]
+mod support;
+
+use std::time::Duration;
+
+use sqlx::PgPool;
+use support::{Env, eventually};
+use yapp_client_core::cache::MessageView;
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
+use yapp_domain::{ChannelId, UserId};
+use yapp_ogg_opus::Writer;
+use yapp_protocol::voice_messages::{FILE_NAME, MAX_BYTES, Waveform};
+
+const T: Duration = Duration::from_secs(5);
+
+async fn online(c: &ClientHandle) {
+    assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);
+}
+
+fn last(c: &ClientHandle, ch: ChannelId) -> Option<MessageView> {
+    let view = c.open_channel(ch).ok()?;
+    view.rows(0..view.len()).unwrap().pop()
+}
+
+/// Two seconds.
+fn recording() -> Vec<u8> {
+    let mut file = Writer::new(0);
+    for _ in 0..100 {
+        file.push(&[31 << 3; 80]).unwrap();
+    }
+    file.finish(96_000).unwrap()
+}
+
+fn waveform() -> Waveform {
+    Waveform::new(std::array::from_fn(|part| part as u8 % 16))
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_voice_message_arrives_as_one_and_is_still_one_after_a_restart(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    assert!(alice.server_has_voice_messages());
+    let ch = env.s.a_general;
+
+    let file = alice
+        .upload_voice_message(ch, recording(), waveform())
+        .await
+        .unwrap();
+    assert_eq!(file.name, FILE_NAME);
+    let voice = file.voice.expect("a voice message");
+    assert_eq!((voice.duration_ms, voice.waveform), (2_000, waveform()));
+
+    let sent = vec![file.clone()];
+    alice
+        .send_message_with(ch, "listen", sent.clone())
+        .await
+        .unwrap();
+    assert!(
+        eventually(T, || async {
+            last(&bob, ch).is_some_and(|m| m.attachments == sent)
+        })
+        .await
+    );
+    let here = bob.attachment_file(&file).await.unwrap();
+    assert_eq!(std::fs::read(here).unwrap(), recording());
+
+    bob.shutdown().await;
+    let again = ClientHandle::restore(env.config(env.origin(), "bob"))
+        .await
+        .unwrap()
+        .expect("a stored session");
+    assert_eq!(
+        last(&again, ch).unwrap().attachments,
+        sent,
+        "from the cache"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_server_without_voice_messages_is_not_asked(pool: PgPool) {
+    let env = Env::new(pool.clone()).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    // Online, to a server that would take it: only the gate refuses.
+    alice.pretend_server_has_voice_messages(false);
+    let refused = alice
+        .upload_voice_message(env.s.a_general, recording(), waveform())
+        .await;
+    assert!(matches!(refused, Err(ClientError::ServerOutdated)));
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+#[tokio::test]
+async fn before_a_connection_there_are_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = ClientHandle::open_offline(&dir.path().join("c.sqlite3"), UserId::new())
+        .await
+        .unwrap();
+    assert!(!client.server_has_voice_messages());
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_recording_too_large_is_refused_before_sending(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    // With the server gone, only the client can refuse.
+    env.stop_server().await;
+    let refused = alice
+        .upload_voice_message(env.s.a_general, vec![0; MAX_BYTES as usize + 1], waveform())
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(ClientError::FileTooLarge {
+                max_bytes: Some(MAX_BYTES),
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+}
+
+/// Every file under `dir`.
+fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let paths = entries.map(|entry| entry.unwrap().path());
+    paths
+        .flat_map(|path| match path.is_dir() {
+            true => files_under(&path),
+            false => vec![path],
+        })
+        .collect()
+}
+
+/// Signing out leaves nothing here, not even by an upload that ends after it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_upload_that_ends_after_signing_out_leaves_no_recording(pool: PgPool) {
+    let env = Env::new(pool.clone()).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let (uploading, ch) = (alice.clone(), env.s.a_general);
+
+    // The server has the recording, but can't note it down until this is let go.
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE attachments IN SHARE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let upload = tokio::spawn(async move {
+        uploading
+            .upload_voice_message(ch, recording(), waveform())
+            .await
+    });
+    let waiting = "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+                   JOIN pg_database d ON d.oid = l.database \
+                   WHERE NOT l.granted AND c.relname = 'attachments' \
+                   AND d.datname = current_database()";
+    assert!(
+        eventually(T, || async {
+            let n: i64 = sqlx::query_scalar(waiting).fetch_one(&pool).await.unwrap();
+            n > 0
+        })
+        .await,
+        "the upload is with the server"
+    );
+
+    alice.logout().await.unwrap();
+    held.rollback().await.unwrap();
+    let ended = upload.await.unwrap();
+    let left = files_under(&env.dir.path().join("alice"));
+    let sound: Vec<_> = left
+        .iter()
+        .filter(|path| std::fs::read(path).unwrap() == recording())
+        .collect();
+    assert!(sound.is_empty(), "{sound:?}");
+    assert!(matches!(ended, Err(ClientError::Closed)), "{ended:?}");
+}

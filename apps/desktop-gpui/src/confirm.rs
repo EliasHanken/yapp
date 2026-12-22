@@ -115,6 +115,11 @@ pub struct ConfirmDialog {
 }
 
 impl ConfirmDialog {
+    #[cfg(test)]
+    pub fn asks(&self) -> &Ask {
+        &self.ask
+    }
+
     pub fn new(ask: Ask, theme: Theme, cx: &mut Context<Self>) -> Self {
         ConfirmDialog {
             ask,

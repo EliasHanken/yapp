@@ -22,8 +22,12 @@ type Finishing = JoinHandle<Result<ClientHandle, ClientError>>;
 
 impl SignIn {
     /// Ask the server in the form whether passkeys can sign in there. Asked when the form
-    /// opens and when the server's field is left, not of half an address being typed.
+    /// opens and when the server's field is left, not of half an address being typed. Only
+    /// while signing in: joining asks an invite's server nothing before you go on.
     pub(super) fn ask_for_passkeys(&mut self, cx: &mut Context<Self>) {
+        if self.mode != Mode::SignIn {
+            return;
+        }
         let server = self.server_typed(cx);
         if self.passkeys_at.as_ref() == Some(&server) {
             return;

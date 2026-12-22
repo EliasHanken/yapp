@@ -98,6 +98,7 @@ pub fn app_command_action(command: &CommandDto) -> Action {
         visual: Visual::App(command.bot.display_name.clone()),
         heading: Some(command.bot.display_name.clone()),
         terms: vec![command.name.clone()],
+        also: "",
         effect: Effect::UseCommand(PickedCommand::of(command)),
     }
 }
@@ -213,7 +214,7 @@ mod tests {
         let mut editing = in_channel();
         editing.chip = Some(Chip::Edit(message()));
         let mut replying = in_channel();
-        replying.chip = Some(Chip::Reply(message()));
+        replying.chip = Some(Chip::Reply(crate::composer::Answer::here(message())));
         let found = |cx: &ActionContext| {
             registry
                 .suggest(query, cx, &Recents::default(), Scope::All)

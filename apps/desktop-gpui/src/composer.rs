@@ -7,17 +7,18 @@
 //! Delivery state of sent messages is shown on the rows themselves.
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Role, StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Role, StatefulInteractiveElement as _, Styled, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use yapp_client_core::SendOptions;
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::commands::{OptionForm, PickedCommand, command_text};
-use yapp_client_core::composer::{Chip, ChipMessage, Composer, Suggesting};
+use yapp_client_core::composer::{Answer, Chip, Composer, Suggesting};
 use yapp_domain::{InstallationId, MessageBody, MessageId};
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::draft_gif::DraftGif;
 use crate::icons::{Icon, icon};
@@ -139,32 +140,41 @@ impl ComposerState {
         });
     }
 
-    /// The message its next send answers.
-    pub(crate) fn replying_to(&self) -> Option<&ChipMessage> {
+    /// The message its next send answers, and where that goes.
+    pub(crate) fn replying_to(&self) -> Option<&Answer> {
         match self.model.chip()? {
-            Chip::Reply(message) => Some(message),
+            Chip::Reply(answer) => Some(answer),
             Chip::Edit(_) => None,
         }
     }
 
-    /// Answer `message` with the next send.
-    pub(crate) fn reply_to(&mut self, message: ChipMessage) {
-        self.model.set_chip(Some(Chip::Reply(message)));
+    /// The next send is `answer`.
+    pub(crate) fn reply_to(&mut self, answer: Answer) {
+        self.model.set_chip(Some(Chip::Reply(answer)));
+    }
+
+    /// Say the answer in the thread under its message, or here.
+    pub(crate) fn go_in_thread(&mut self, in_thread: bool) {
+        if let Some(mut answer) = self.take_reply() {
+            answer.go_in_thread(in_thread);
+            self.reply_to(answer);
+        }
     }
 
     /// The reply, taken off the draft (it's being sent, or cancelled).
-    pub(crate) fn take_reply(&mut self) -> Option<ChipMessage> {
+    pub(crate) fn take_reply(&mut self) -> Option<Answer> {
         self.replying_to()?;
         match self.model.take_chip() {
-            Some(Chip::Reply(message)) => Some(message),
+            Some(Chip::Reply(answer)) => Some(answer),
             _ => None,
         }
     }
 
-    /// A send failed: answer `message` again, unless another reply was begun meanwhile.
-    pub(crate) fn reply_again(&mut self, message: Option<ChipMessage>) {
+    /// A send failed or was taken back: it's `answer` again, unless another reply was
+    /// begun meanwhile.
+    pub(crate) fn reply_again(&mut self, answer: Option<Answer>) {
         if self.model.chip().is_none() {
-            self.model.set_chip(message.map(Chip::Reply));
+            self.model.set_chip(answer.map(Chip::Reply));
         }
     }
 
@@ -219,7 +229,8 @@ impl ComposerState {
 pub(crate) struct Sent {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) gif: Option<DraftGif>,
-    pub(crate) reply_to: Option<MessageId>,
+    /// The message it answered.
+    pub(crate) answered: Option<MessageId>,
 }
 
 /// How the composer's draft goes out.
@@ -345,6 +356,9 @@ impl Shell {
         let Some(text) = self.command_or_message(target, &draft, window, cx) else {
             return;
         };
+        if self.voice_message_ready(timeline) {
+            return self.send_voice_message(target, timeline, text, silent, window, cx);
+        }
         let gif = self.draft_gifs.get(timeline).cloned();
         let files = self
             .composer(target)
@@ -393,6 +407,7 @@ impl Shell {
         }
         self.drop_problem_in(target);
         let also_in_channel = self.also_send_wanted(target);
+        let goes = self.goes(target);
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
@@ -400,8 +415,8 @@ impl Shell {
         let replying_to = composer.take_reply();
         // Undo Send: held as long as this device says, with Undo meanwhile.
         let options = SendOptions {
-            reply_to: replying_to.as_ref().map(|r| r.id),
-            thread_root: timeline.thread_root(),
+            reply_to: goes.reply_to,
+            thread_root: goes.thread_root,
             also_in_channel,
             silent,
             hold: self.client.undo_send().hold(),
@@ -418,7 +433,7 @@ impl Shell {
                 match result {
                     Ok(Ok(queued)) => {
                         if let Some(until) = queued.undo_until {
-                            s.offer_undo_send(timeline, queued.message, until, cx);
+                            s.offer_undo_send(timeline, queued.message, until, replying_to, cx);
                         }
                         return s.also_send_done(timeline);
                     }
@@ -440,6 +455,7 @@ impl Shell {
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
+        self.show_answered_thread(target, goes, window, cx);
     }
 
     /// With files or a GIF: upload the files, then send them with `text` and `gif` as
@@ -465,7 +481,8 @@ impl Shell {
         let files: Vec<PathBuf> = (composer.model().attachments().iter())
             .map(|f| f.path.clone())
             .collect();
-        let reply_to = composer.replying_to().map(|r| r.id);
+        let answered = composer.replying_to().map(|r| r.message.id);
+        let goes = self.goes(target);
         self.sending.insert(timeline);
         self.drop_problem_in(target);
         let sent_files = files.clone();
@@ -473,8 +490,8 @@ impl Shell {
         let channel = timeline.channel();
         // Files and GIFs go at once: Undo Send holds text alone.
         let options = SendOptions {
-            reply_to,
-            thread_root: timeline.thread_root(),
+            reply_to: goes.reply_to,
+            thread_root: goes.thread_root,
             also_in_channel: self.also_send_wanted(target),
             silent,
             hold: None,
@@ -508,9 +525,12 @@ impl Shell {
                         let sent = Sent {
                             files: sent_files,
                             gif: sent_gif,
-                            reply_to,
+                            answered,
                         };
-                        s.clear_sent(timeline, sent, window, cx)
+                        s.clear_sent(timeline, sent, window, cx);
+                        if s.composer_showing(timeline) == Some(target) {
+                            s.show_answered_thread(target, goes, window, cx);
+                        }
                     }
                     Ok(Err(e)) => s.show_failure_in(at, "Not sent", &e, cx),
                     Err(e) => s.show_problem_in(at, format!("Not sent: {e}")),
@@ -534,7 +554,7 @@ impl Shell {
         let Sent {
             files,
             gif,
-            reply_to,
+            answered,
         } = sent;
         self.also_send_done(timeline);
         if gif.is_some() && self.draft_gifs.get(timeline) == gif.as_ref() {
@@ -547,7 +567,7 @@ impl Shell {
         {
             Some(composer) => {
                 composer.model_mut().forget_files(&files);
-                if reply_to.is_some() && composer.replying_to().map(|r| r.id) == reply_to {
+                if answered.is_some() && composer.replying_to().map(|r| r.message.id) == answered {
                     composer.take_reply();
                 }
                 composer.input.update(cx, |c, cx| c.clear(window, cx));
@@ -558,7 +578,7 @@ impl Shell {
                     .parked_drafts
                     .get(timeline)
                     .and_then(|d| d.chip.as_ref());
-                if reply_to.is_some() && parked.map(|c| c.message().id) == reply_to {
+                if answered.is_some() && parked.map(|c| c.message().id) == answered {
                     self.parked_drafts.forget_chip(timeline);
                 }
                 // Its text was saved as its draft: it has gone out.
@@ -600,13 +620,16 @@ impl Shell {
             text: !composer.is_blank(cx),
             extras: model.chip().is_some()
                 || model.form().is_some()
-                || !model.attachments().is_empty(),
+                || !model.attachments().is_empty()
+                || (self.timeline_of(target)).is_some_and(|t| self.voice_message_ready(t)),
         }
         .opened();
-        let status = match target {
-            ComposeTarget::Channel => self.render_channel_status(cx),
-            ComposeTarget::Thread => self.render_thread_status(cx),
-        };
+        let status = self
+            .render_voice_message_status(target)
+            .or_else(|| match target {
+                ComposeTarget::Channel => self.render_channel_status(cx),
+                ComposeTarget::Thread => self.render_thread_status(cx),
+            });
         let (id, label) = match target {
             ComposeTarget::Channel => ("composer", "Message composer"),
             ComposeTarget::Thread => ("thread-composer", "Thread composer"),
@@ -621,9 +644,12 @@ impl Shell {
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                 window.prevent_default()
             });
-        let frame = if writing {
+        let frame = if let Some(recording) = self.render_recording_bar(target, window, cx) {
+            recording
+        } else if writing {
             frame
                 .children(self.render_reply_bar(target, cx))
+                .children(self.render_voice_message_draft(target, cx))
                 .child(match self.render_form(target, cx) {
                     Some(form) => form,
                     None => div()
@@ -639,6 +665,7 @@ impl Shell {
                 .when(model.form().is_none(), |d| {
                     d.child(self.render_composer_strip(target, cx))
                 })
+                .into_any_element()
         } else {
             frame
                 .h(px(46.0))
@@ -666,8 +693,21 @@ impl Shell {
                         .text_color(c.faint)
                         .child("/ commands"),
                 )
+                .into_any_element()
         };
+        // The mouse may come up anywhere after holding the microphone button down.
+        let let_go = cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
+            this.voice_button_let_go(Instant::now(), cx)
+        });
+        let let_go = std::rc::Rc::new(let_go);
+        let let_go_outside = let_go.clone();
         div()
+            .on_mouse_up(MouseButton::Left, move |up, window, cx| {
+                let_go(up, window, cx)
+            })
+            .on_mouse_up_out(MouseButton::Left, move |up, window, cx| {
+                let_go_outside(up, window, cx)
+            })
             .flex_none()
             .px(Theme::space(4))
             .pb(Theme::space(3))

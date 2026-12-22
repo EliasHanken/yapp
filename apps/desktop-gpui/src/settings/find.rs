@@ -261,7 +261,7 @@ impl Found {
 
 /// How well `query` fits: 0 when its words all begin words of `name`, 1 when they need
 /// `words` too, `None` when one is in neither.
-fn fit(query: &str, name: &str, words: &str) -> Option<u8> {
+pub(crate) fn fit(query: &str, name: &str, words: &str) -> Option<u8> {
     let begins = |text: &str, typed: &str| {
         text.to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
