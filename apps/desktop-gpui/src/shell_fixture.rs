@@ -98,18 +98,14 @@ pub(crate) fn open(
         crate::tabbing::bind_keys(cx);
         crate::bind_keys(cx);
     });
-    let mut kept = None;
-    let slot = &mut kept;
-    let (rt, client, dir) = offline_client_with(move |cache| {
-        *slot = Some(cache.clone());
-        async move {
-            cache
-                .upsert_directory(workspaces, Vec::new())
-                .await
-                .expect("workspaces kept");
-            cache.apply_messages(messages).await.expect("messages kept");
-        }
+    let (rt, client, dir) = offline_client_with(|cache| async move {
+        cache
+            .upsert_directory(workspaces, Vec::new())
+            .await
+            .expect("workspaces kept");
+        cache.apply_messages(messages).await.expect("messages kept");
     });
+    let cache = client.cache_for_tests();
     let handle = rt.handle().clone();
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, client, false, None, Rc::default(), window, cx)
@@ -119,7 +115,7 @@ pub(crate) fn open(
         shell,
         cx,
         rt,
-        cache: kept.expect("the cache was opened"),
+        cache,
         _dir: dir,
     }
 }

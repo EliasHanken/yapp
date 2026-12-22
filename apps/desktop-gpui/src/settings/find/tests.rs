@@ -25,7 +25,7 @@ pub(super) fn drew(name: &'static str, cx: &mut App) {
 }
 
 /// Not settings: what a page says of itself, or what only a developer's build has.
-const NOT_SETTINGS: [&str; 2] = ["Crash now (dev)", "On this device"];
+const NOT_SETTINGS: [&str; 3] = ["Crash now (dev)", "On this device", "Video"];
 
 /// Something to choose, or a named card of it.
 fn is_setting(node: &A11yNode) -> bool {

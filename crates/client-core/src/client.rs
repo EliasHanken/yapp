@@ -2034,6 +2034,12 @@ impl ClientHandle {
         wiped
     }
 
+    /// This client's cache, to put things in as a server would, for an app's tests.
+    #[cfg(feature = "testing")]
+    pub fn cache_for_tests(&self) -> Cache {
+        self.shared.cache.clone()
+    }
+
     /// Stop syncing and close the cache. Pending sends stay queued on disk.
     pub async fn shutdown(self) {
         self.stop().await;
