@@ -1,6 +1,7 @@
 //! Asking before something that can't be undone (#143): one dialog for every removal,
 //! ban, block, revoke, sign-out and delete. It names the person or thing, says what
-//! happens, and puts the action in red; Enter says yes, Escape no.
+//! happens, and puts the action in red; Enter says yes, Escape no. A question can offer
+//! another way out beside the action, one that undoes nothing: then Enter takes that.
 //!
 //! The shell shows it, above everything else: a view that wants to ask hands it a
 //! [`Confirmation`] (the question and what to do on yes).
@@ -48,6 +49,8 @@ pub type OnYes = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct Confirmation {
     pub ask: Ask,
     pub on_yes: OnYes,
+    /// Another way out: its button, and what it runs.
+    pub other: Option<(&'static str, OnYes)>,
 }
 
 impl Confirmation {
@@ -57,14 +60,34 @@ impl Confirmation {
         cx: &Context<V>,
         yes: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     ) -> Self {
-        let view = cx.entity().downgrade();
         Confirmation {
             ask,
-            on_yes: Rc::new(move |window, cx| {
-                let _ = view.update(cx, |view, cx| yes(view, window, cx));
-            }),
+            on_yes: on_view(cx, yes),
+            other: None,
         }
     }
+
+    /// Offer `label` too, which runs `other`: something that can be undone.
+    pub fn or<V: 'static>(
+        mut self,
+        label: &'static str,
+        cx: &Context<V>,
+        other: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        self.other = Some((label, on_view(cx, other)));
+        self
+    }
+}
+
+/// `run` on the view `cx` belongs to, if it's still open.
+fn on_view<V: 'static>(
+    cx: &Context<V>,
+    run: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> OnYes {
+    let view = cx.entity().downgrade();
+    Rc::new(move |window, cx| {
+        let _ = view.update(cx, |view, cx| run(view, window, cx));
+    })
 }
 
 /// The answer, for whoever showed the dialog.
@@ -72,6 +95,8 @@ impl Confirmation {
 pub enum Answer {
     Yes,
     No,
+    /// The other way out ([`Confirmation::or`]).
+    Other,
 }
 
 impl EventEmitter<Answer> for ConfirmDialog {}
@@ -81,8 +106,12 @@ pub struct ConfirmDialog {
     ask: Ask,
     theme: Theme,
     focus: FocusHandle,
+    /// The other way out's button, if there is one.
+    other: Option<&'static str>,
     /// Cancel's own handle: Enter on it means No, not the action.
     cancel: FocusHandle,
+    /// The action's: with another way out, Enter means the action only there.
+    action: FocusHandle,
 }
 
 impl ConfirmDialog {
@@ -91,7 +120,27 @@ impl ConfirmDialog {
             ask,
             theme,
             focus: cx.focus_handle(),
+            other: None,
             cancel: cx.focus_handle().tab_stop(true),
+            action: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    /// With `other` as another way out.
+    pub fn or(mut self, other: Option<&'static str>) -> Self {
+        self.other = other;
+        self
+    }
+
+    /// What Enter answers: the button that has focus, and with none of them the action,
+    /// or the other way out when there is one.
+    fn enter(&self, window: &Window) -> Answer {
+        if self.cancel.is_focused(window) {
+            Answer::No
+        } else if self.other.is_some() && !self.action.is_focused(window) {
+            Answer::Other
+        } else {
+            Answer::Yes
         }
     }
 }
@@ -112,11 +161,7 @@ impl Render for ConfirmDialog {
             .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
             .role(Role::AlertDialog)
             .aria_label(title.clone())
-            .on_action(cx.listener(|this, _: &Yes, window, cx| {
-                // Enter presses what has focus: Cancel when Tab moved there.
-                let on_cancel = this.cancel.is_focused(window);
-                cx.emit(if on_cancel { Answer::No } else { Answer::Yes })
-            }))
+            .on_action(cx.listener(|this, _: &Yes, window, cx| cx.emit(this.enter(window))))
             .on_action(cx.listener(|_, _: &No, _, cx| cx.emit(Answer::No)))
             .w(px(400.0))
             .p(Theme::space(5))
@@ -148,8 +193,13 @@ impl Render for ConfirmDialog {
                             .track_focus(&self.cancel)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::No))),
                     )
+                    .children(self.other.map(|label| {
+                        button::secondary_button("confirm-other", label, &t)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::Other)))
+                    }))
                     .child(
                         button::danger_button("confirm-yes", self.ask.action, &t)
+                            .track_focus(&self.action)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::Yes))),
                     ),
             )
@@ -175,9 +225,17 @@ mod tests {
 
     /// The dialog, focused, and the answers it gave.
     fn dialog(cx: &mut TestAppContext) -> (&mut gpui::VisualTestContext, Rc<RefCell<Vec<Answer>>>) {
+        dialog_with(None, cx)
+    }
+
+    /// [`dialog`], with `other` as another way out.
+    fn dialog_with<'a>(
+        other: Option<&'static str>,
+        cx: &'a mut TestAppContext,
+    ) -> (&'a mut gpui::VisualTestContext, Rc<RefCell<Vec<Answer>>>) {
         cx.update(bind_keys);
         let (dialog, cx) =
-            cx.add_window_view(|_, cx| ConfirmDialog::new(ask(), Theme::load(false), cx));
+            cx.add_window_view(|_, cx| ConfirmDialog::new(ask(), Theme::load(false), cx).or(other));
         let answers = Rc::new(RefCell::new(Vec::new()));
         let log = answers.clone();
         cx.update(|window, cx| {
@@ -254,6 +312,16 @@ mod tests {
         cx.simulate_keystrokes("tab tab");
         press_enter(cx);
         assert_eq!(*answers.borrow(), [Answer::Yes]);
+    }
+
+    #[gpui::test]
+    fn another_way_out_is_what_enter_takes_until_you_tab_to_the_action(cx: &mut TestAppContext) {
+        let (cx, answers) = dialog_with(Some("Go to it"), cx);
+        cx.update(|_, cx| crate::form::bind_keys(cx));
+        press_enter(cx);
+        cx.simulate_keystrokes("tab tab tab");
+        press_enter(cx);
+        assert_eq!(*answers.borrow(), [Answer::Other, Answer::Yes]);
     }
 
     #[gpui::test]

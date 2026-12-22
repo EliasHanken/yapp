@@ -1,6 +1,6 @@
 //! Composer drafts: what you typed in a channel or a thread and haven't sent, kept on
 //! this device between switches and runs. Never synced. A channel that leaves the cache
-//! takes its drafts with it, its threads' included.
+//! takes its drafts with it, its threads' included ([`super::unsent`] has them then).
 
 use rusqlite::{OptionalExtension, params};
 

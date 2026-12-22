@@ -19,6 +19,7 @@ mod presence;
 mod profile;
 mod reaction;
 mod release;
+mod rooms;
 mod scheduling;
 mod sticker;
 mod template;
@@ -64,6 +65,7 @@ pub use profile::{
 };
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
 pub use release::release_label;
+pub use rooms::{RoomMakers, room_name};
 pub use scheduling::{
     MAX_REMINDERS, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at,
 };

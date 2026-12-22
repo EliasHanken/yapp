@@ -145,6 +145,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     WorkspaceDto {
         id,
@@ -156,6 +157,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         timed_out_until: None,
         rules_pending: false,
         everyone_moves: false,
+        may_start_rooms: false,
     }
 }
 

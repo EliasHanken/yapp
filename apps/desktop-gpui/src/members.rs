@@ -48,6 +48,7 @@ mod moderation;
 mod peace;
 mod person;
 mod reports;
+mod room_settings;
 mod welcome_editor;
 
 /// Whose members the panel shows.
@@ -122,6 +123,8 @@ pub struct MembersPanel {
     /// Whether the server has welcome pages, and their editor for owners and admins.
     welcome: bool,
     welcome_editor: Option<gpui::Entity<welcome_editor::WelcomeEditor>>,
+    /// Who may make temporary voice rooms, for owners and admins.
+    room_settings: Option<gpui::Entity<room_settings::RoomSettings>>,
     tz: TimeZone,
     busy: bool,
     error: Option<String>,
@@ -191,6 +194,11 @@ impl MembersPanel {
             let (rt, client, ws) = (rt.clone(), client.clone(), target.workspace);
             cx.new(|cx| welcome_editor::WelcomeEditor::new(rt, client, theme, ws, cx))
         });
+        let sets_rooms = client.server_has_rooms() && target.my_role.may(Power::ManageSettings);
+        let room_settings = sets_rooms.then(|| {
+            let (rt, client, ws) = (rt.clone(), client.clone(), target.workspace);
+            cx.new(|cx| room_settings::RoomSettings::new(rt, client, theme, ws, cx))
+        });
         let mut panel = MembersPanel {
             theme,
             rt,
@@ -221,6 +229,7 @@ impl MembersPanel {
             emoji_name,
             welcome,
             welcome_editor,
+            room_settings,
             tz: TimeZone::system(),
             target,
             members: Remote::Loading,
@@ -246,13 +255,15 @@ impl MembersPanel {
     /// The landing picker's options, from the channels held here. If the picked channel
     /// is gone, the pick goes back to the default and the form says so: then false.
     fn refresh_landing_choices(&mut self, cx: &mut Context<Self>) -> bool {
-        let channels = self
+        let mut channels = self
             .client
             .workspaces()
             .ok()
             .and_then(|all| all.into_iter().find(|w| w.id == self.target.workspace))
             .map(|w| w.channels)
             .unwrap_or_default();
+        // An invite outlives a temporary room.
+        channels.retain(|c| self.client.room(c.id).is_none());
         self.landing_choices = invite_form::landing_choices(&channels);
         let kept = self.invite_form.keep_landing_among(&self.landing_choices);
         if !kept {
@@ -682,7 +693,10 @@ impl MembersPanel {
         let in_channel = self.channel_members.as_ref()?;
         let t = self.theme;
         let c = t.colors;
-        let manages = self.target.my_role.manages_channels();
+        // Its maker takes people out of a room, as those who manage channels do.
+        let room = self.client.room(channel);
+        let manages = self.target.my_role.manages_channels()
+            || room.is_some_and(|r| r.made_by == Some(self.me));
         let body = match in_channel {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
@@ -978,6 +992,9 @@ impl MembersPanel {
             self.render_word_filter(cx),
             self.render_welcome(cx),
             self.render_voice(cx),
+            self.room_settings
+                .clone()
+                .map(IntoElement::into_any_element),
             reports_later,
             self.render_bans(cx).map(IntoElement::into_any_element),
             self.render_log(cx).map(IntoElement::into_any_element),

@@ -412,3 +412,11 @@ fn an_inbox_kind_from_a_newer_server_is_unknown() {
         "the rest reads on"
     );
 }
+
+#[test]
+fn a_newer_choice_of_who_makes_rooms_reads_as_unknown() {
+    use yapp_protocol::rooms::RoomSettingsDto;
+    let settings: RoomSettingsDto =
+        serde_json::from_str(r#"{ "who": "robots", "max_open": 3 }"#).unwrap();
+    assert_eq!(settings.who, yapp_domain::RoomMakers::Unknown);
+}

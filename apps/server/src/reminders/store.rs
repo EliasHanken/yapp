@@ -9,6 +9,7 @@ use yapp_domain::{ChannelId, MAX_REMINDERS, MessageId, UserId, check_send_at};
 use yapp_protocol::reminders::ReminderDto;
 
 use crate::authz::{self, readable_predicate};
+use crate::db;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::messaging;
@@ -113,7 +114,8 @@ pub async fn set(
     .bind(at)
     .bind(only_if_no_reply)
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(db::not_found_if_gone)?;
     // Answered as it was set, from the same transaction.
     let set = list_in(&mut tx, owner, features, Some(message)).await?;
     let set = set.into_iter().next().ok_or(AppError::NotFound)?;

@@ -52,6 +52,7 @@ mod recovery_codes;
 pub mod reminders;
 mod reports;
 mod rings;
+mod rooms;
 pub mod scheduled;
 mod search;
 mod server_version;

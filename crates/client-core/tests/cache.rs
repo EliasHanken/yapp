@@ -81,6 +81,7 @@ async fn fixture() -> Fx {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     cache
         .upsert_directory(
@@ -94,6 +95,7 @@ async fn fixture() -> Fx {
                 timed_out_until: None,
                 rules_pending: false,
                 everyone_moves: false,
+                may_start_rooms: false,
             }],
             vec![],
         )
@@ -612,6 +614,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     f.cache
         .upsert_directory(
@@ -625,6 +628,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 timed_out_until: None,
                 rules_pending: false,
                 everyone_moves: false,
+                may_start_rooms: false,
             }],
             vec![],
         )
@@ -656,6 +660,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
         muted: true,
         muted_until: until,
         slow_mode_s: 0,
+        room: None,
     };
     let later = now + time::Duration::hours(1);
     let past = now - time::Duration::seconds(1);
@@ -671,6 +676,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 rules_pending: false,
                 everyone_moves: false,
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
+                may_start_rooms: false,
             }],
             vec![],
         )
@@ -1392,6 +1398,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     let ws = WorkspaceDto {
         id: f.ws,
@@ -1403,6 +1410,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         timed_out_until: None,
         rules_pending: false,
         everyone_moves: false,
+        may_start_rooms: false,
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(
