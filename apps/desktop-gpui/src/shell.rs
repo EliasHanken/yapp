@@ -1367,6 +1367,12 @@ impl Shell {
             .and_then(|m| m.view.clone().downcast::<SettingsPanel>().ok())
     }
 
+    #[cfg(test)]
+    pub(crate) fn search_overlay(&self) -> Option<Entity<SearchOverlay>> {
+        let modal = self.modal.as_ref()?;
+        modal.view.clone().downcast::<SearchOverlay>().ok()
+    }
+
     pub(crate) fn modal_is(&self, kind: ModalKind) -> bool {
         self.modal.as_ref().is_some_and(|m| m.kind == kind)
     }
@@ -1688,7 +1694,7 @@ impl Shell {
         self.open_modal(ModalKind::Members, panel, sub, window, cx);
     }
 
-    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Search) {
             return self.close_modal(window, cx);
         }

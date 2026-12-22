@@ -476,6 +476,17 @@ impl SearchOverlay {
         self.channels.iter().find(|c| c.id == id).cloned()
     }
 
+    /// Where to search the server for `query`. Whoever its `from:` names, by id: this
+    /// device may hold nothing of theirs to know the name from.
+    fn scope(&self, query: &ParsedQuery) -> SearchScope {
+        let from = query.from.as_deref();
+        let named = |p: &UserDto| from.is_some_and(|name| p.username.eq_ignore_ascii_case(name));
+        SearchScope {
+            author: self.everyone().into_iter().find(named).map(|p| p.id),
+            ..Default::default()
+        }
+    }
+
     /// After a pause in typing, search the server and put its message hits in place of
     /// the cached ones (it sees every channel you can read, the cache only some).
     fn ask_server(&mut self, query: String, cx: &mut Context<Self>) {
@@ -483,7 +494,9 @@ impl SearchOverlay {
         let generation = self.generation;
         let since = since(&query);
         // The server needs words; the filters only narrow them.
-        let words = ParsedQuery::parse(&query).text;
+        let parsed = ParsedQuery::parse(&query);
+        let scope = self.scope(&parsed);
+        let words = parsed.text;
         let searchable = words
             .split(|ch: char| !ch.is_alphanumeric())
             .any(|w| w.chars().count() >= 2);
@@ -497,11 +510,7 @@ impl SearchOverlay {
         self._server_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SERVER_PAUSE).await;
             let q = query.clone();
-            let job = rt.spawn(async move {
-                client
-                    .search_messages(&q, SearchScope::default(), None)
-                    .await
-            });
+            let job = rt.spawn(async move { client.search_messages(&q, scope, None).await });
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -1120,6 +1129,25 @@ mod tests {
         let hit = &results(&tree)[0];
         assert!(hit.starts_with("Mira, "), "{hit}");
         assert!(hit.ends_with(", in #design: hello there"), "{hit}");
+    }
+
+    /// Someone this device never saw a message of is only in the list of people.
+    #[gpui::test]
+    fn from_someone_picked_searches_by_their_id(cx: &mut gpui::TestAppContext) {
+        use crate::shell_fixture::{open, workspace};
+
+        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
+        let mut o = open(cx, vec![home], vec![]);
+        o.shell(|s, window, cx| s.toggle_search(window, cx));
+        let search = o.shell(|s, _, _| s.search_overlay()).expect("open");
+        let mira = person("mira");
+        search.update(o.cx, |s, _| {
+            s.people = vec![person("tom"), mira.clone()];
+            let author = |query| s.scope(&ParsedQuery::parse(query)).author;
+            assert_eq!(author("plan from:@Mira"), Some(mira.id));
+            assert_eq!(author("plan from:nobody"), None);
+            assert_eq!(author("plan"), None);
+        });
     }
 
     #[test]

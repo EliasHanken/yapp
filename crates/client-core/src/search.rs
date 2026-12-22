@@ -12,6 +12,13 @@ use crate::error::ClientError;
 /// the API's page size), so a hit years back doesn't download a whole channel.
 pub const MAX_REVEAL_PAGES: usize = 20;
 
+/// The most requests one search makes: the server counts each against how often you may
+/// search.
+const MAX_ASKS: usize = 5;
+
+/// The most messages in one answer, as from the server.
+const PAGE: usize = 25;
+
 /// What [`ClientHandle::reveal`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Revealed {
@@ -28,7 +35,7 @@ pub enum Revealed {
 pub struct SearchScope {
     pub workspace: Option<WorkspaceId>,
     pub channel: Option<ChannelId>,
-    /// Only messages by this person.
+    /// Only messages by this person, whoever a `from:` in the query names.
     pub author: Option<UserId>,
 }
 
@@ -111,10 +118,21 @@ impl ParsedQuery {
     }
 }
 
+/// `pages` as one, newest first.
+fn newest_of(pages: Vec<SearchResponse>) -> SearchResponse {
+    let more = pages.iter().any(|p| p.has_more);
+    let mut messages: Vec<_> = pages.into_iter().flat_map(|p| p.messages).collect();
+    messages.sort_by_key(|m| std::cmp::Reverse(m.id));
+    let has_more = more || messages.len() > PAGE;
+    messages.truncate(PAGE);
+    SearchResponse { messages, has_more }
+}
+
 impl ClientHandle {
     /// Messages matching every word of `query` (each as a word or its start), newest
     /// first; `before` pages back from a hit. `from:` and `in:` in it narrow `scope` (a
-    /// name you don't know, or no words, finds nothing). Needs a connection.
+    /// name you don't know, or no words, finds nothing). `in:` means every channel of
+    /// that name you have in `scope`. Needs a connection.
     pub async fn search_messages(
         &self,
         query: &str,
@@ -126,42 +144,89 @@ impl ClientHandle {
             messages: Vec::new(),
             has_more: false,
         };
-        let Some(scope) = self.narrow(&parsed, scope)? else {
+        let Some(scope) = self.written_by(&parsed, scope)? else {
             return Ok(nothing);
         };
         if parsed.text.is_empty() {
             return Ok(nothing);
         }
-        Ok(self.shared.api.search(&parsed.text, scope, before).await?)
+        let api = &self.shared.api;
+        let text = parsed.text.as_str();
+        let Some(name) = &parsed.channel else {
+            return Ok(api.search(text, scope, before).await?);
+        };
+        let named = self.channels_named(name, scope.workspace)?;
+        if named.len() > MAX_ASKS {
+            return self.search_among(text, scope, &named, before).await;
+        }
+        let asks = named.into_iter().map(|channel| {
+            let scope = SearchScope {
+                channel: Some(channel),
+                ..scope
+            };
+            api.search(text, scope, before)
+        });
+        let pages = futures_util::future::try_join_all(asks).await?;
+        Ok(newest_of(pages))
     }
 
-    /// `scope` narrowed by `parsed`'s filters, or `None` if one names nobody or no
-    /// channel you have. A channel name in several workspaces means the one in
-    /// `scope.workspace` if set, else the first.
-    fn narrow(
+    /// `scope` narrowed to `parsed`'s `from:`, or `None` if that's nobody known here. An
+    /// author already in `scope` is who it means: the app may know people this device
+    /// holds nothing from.
+    fn written_by(
         &self,
         parsed: &ParsedQuery,
         mut scope: SearchScope,
     ) -> Result<Option<SearchScope>, ClientError> {
-        if let Some(username) = &parsed.from {
-            let Some(id) = self.shared.cache.user_id_by_username(username)? else {
+        if let (Some(username), None) = (&parsed.from, scope.author) {
+            scope.author = self.shared.cache.user_id_by_username(username)?;
+            if scope.author.is_none() {
                 return Ok(None);
-            };
-            scope.author = Some(id);
-        }
-        if let Some(name) = &parsed.channel {
-            let workspaces = self.workspaces()?;
-            let mut named = workspaces
-                .iter()
-                .filter(|w| scope.workspace.is_none_or(|ws| ws == w.id))
-                .flat_map(|w| &w.channels)
-                .filter(|c| c.name == *name);
-            let Some(channel) = named.next() else {
-                return Ok(None);
-            };
-            scope.channel = Some(channel.id);
+            }
         }
         Ok(Some(scope))
+    }
+
+    /// The channels called `name` you have, in `workspace` or in all of them.
+    fn channels_named(
+        &self,
+        name: &str,
+        workspace: Option<WorkspaceId>,
+    ) -> Result<Vec<ChannelId>, ClientError> {
+        let workspaces = self.workspaces()?;
+        Ok(workspaces
+            .iter()
+            .filter(|w| workspace.is_none_or(|ws| ws == w.id))
+            .flat_map(|w| &w.channels)
+            .filter(|c| c.name == name)
+            .map(|c| c.id)
+            .collect())
+    }
+
+    /// Search `scope` for `text` keeping only what's in `named`, page after page: for
+    /// more channels than may be asked one by one.
+    async fn search_among(
+        &self,
+        text: &str,
+        scope: SearchScope,
+        named: &[ChannelId],
+        mut before: Option<MessageId>,
+    ) -> Result<SearchResponse, ClientError> {
+        let mut found = SearchResponse {
+            messages: Vec::new(),
+            has_more: true,
+        };
+        for _ in 0..MAX_ASKS {
+            let page = self.shared.api.search(text, scope, before).await?;
+            before = page.messages.last().map(|m| m.id);
+            found.has_more = page.has_more;
+            let here = page.messages.into_iter();
+            (found.messages).extend(here.filter(|m| named.contains(&m.channel_id)));
+            if !found.has_more || found.messages.len() >= PAGE {
+                break;
+            }
+        }
+        Ok(newest_of(vec![found]))
     }
 
     /// Load `channel`'s history back to `message` (at `seq`) so it can be shown.
