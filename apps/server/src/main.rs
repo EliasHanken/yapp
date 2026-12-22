@@ -102,7 +102,8 @@ enum Command {
         /// The domain passkeys belong to, such as `example.org`: the name in
         /// --public-origin, or a parent of it. Choose it once: a passkey works only with
         /// the domain it was made for, so changing this later ends everyone's. Without
-        /// it, this server has no passkeys.
+        /// it, or with one that doesn't fit (an error in the log), this server has no
+        /// passkeys.
         #[arg(long, env = "YAPP_PASSKEY_DOMAIN")]
         passkey_domain: Option<String>,
         /// Where the invite page sends people to download the app, such as the releases
@@ -418,16 +419,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 Some(origin) => tracing::info!(%origin, "invite links name this address"),
                 None => {}
             }
-            let passkeys = passkey_domain
-                .as_deref()
-                .map(str::trim)
-                .filter(|domain| !domain.is_empty())
-                .map(|domain| yapp_server::passkeys::Site::new(domain, public_origin.as_deref()))
-                .transpose()
-                .context("--passkey-domain / YAPP_PASSKEY_DOMAIN")?;
-            if let Some(site) = &passkeys {
-                tracing::info!(domain = site.domain(), "passkeys are on");
-            }
+            let passkeys = yapp_server::passkeys::Site::from_settings(
+                passkey_domain.as_deref(),
+                public_origin.as_deref(),
+            );
             let trusted_proxies = TrustedProxies::parse(&trusted_proxies)
                 .context("--trusted-proxy / YAPP_TRUSTED_PROXIES")?;
             let per_address_ipv6 = PerAddressIpv6::parse(&per_address_ipv6)

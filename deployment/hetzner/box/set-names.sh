@@ -10,7 +10,8 @@
 #
 #   --drop NAME     stop answering on an old name
 #   --back-to NAME  make an old name the main one again (site.conf must name it)
-#   --check         only check site.conf against what is served; change nothing
+#   --check         only check site.conf against what is served, and that the passkey domain
+#                   in yapp.env fits the public address; change nothing
 #
 # site.conf (not secret):
 #   YAPP_DOMAIN=chat.example.com
@@ -86,6 +87,28 @@ names_for() {
     echo "$list"
 }
 
+# Passkeys belong to a name for good: the one in the public address, or a parent of it.
+fits() { # NAME DOMAIN: whether passkeys of DOMAIN work on NAME
+    is_name "$2" || return 1
+    case .$1 in *".$2") return 0 ;; *) return 1 ;; esac
+}
+# The passkey domain that stood in yapp.env while NAME was the main name. It's kept there
+# in a comment, written with the move, so going back to NAME makes its passkeys work again.
+passkeys_at() { # NAME
+    sed -n "s/^# passkeys at ${1//./\\.}: //p" "$env_file" | tail -n 1
+}
+check_passkeys() { # with any other domain the server turns passkeys off
+    local domain origin
+    domain=$(setting YAPP_PASSKEY_DOMAIN)
+    origin=$(setting YAPP_PUBLIC_ORIGIN)
+    [ -n "$domain" ] || return 0
+    case $origin in
+        https://*) origin=${origin#https://}; origin=${origin%%/*}; origin=${origin%%:*} ;;
+        *) origin='' ;;
+    esac
+    fits "$origin" "$domain" || refuse "Passkeys won't work: YAPP_PASSKEY_DOMAIN=$domain in $env_file must be the name in YAPP_PUBLIC_ORIGIN (${origin:-an https address, which is missing}) or a parent of it. Passwords still work. Correct it, then restart yapp-server."
+}
+
 # Everything is checked before anything changes.
 for name in "$YAPP_DOMAIN" "$MEDIA_DOMAIN" ${UPDATES_DOMAIN:+"$UPDATES_DOMAIN"} $OLD_YAPP_DOMAINS $OLD_MEDIA_DOMAINS; do
     is_name "$name" || refuse "site.conf: '$name' isn't a plain lower-case host name, such as chat.example.org"
@@ -120,7 +143,10 @@ for name in $chat $media $updates; do
     ! has "$seen" "$name" || refuse "$name can't be used for two things (chat, media, updates)"
     seen="$seen $name"
 done
-[ "$check" = no ] || exit 0
+if [ "$check" = yes ]; then
+    check_passkeys
+    exit 0
+fi
 
 umask 077
 new=''
@@ -172,9 +198,8 @@ answers() {
 
 # KEY SCHEME NAMES: moves one address in yapp.env from an old name to the main one, once
 # that answers. An address that isn't one of ours was written by hand and stays.
-# Passkeys belong to the name in the public address or a parent of it, and the server
-# doesn't start with any other: so that line moves in the same write.
-moved=no waiting=no passkeys_moved=no
+# The passkey domain moves in the same write when it doesn't fit the new name.
+moved=no waiting=no passkeys_were='' left='' kept=''
 move_address() {
     local main=${3%% *} now name passkeys=''
     now=$(setting "$1")
@@ -184,17 +209,28 @@ move_address() {
         if answers "$main"; then
             if [ "$1" = YAPP_PUBLIC_ORIGIN ]; then
                 passkeys=$(setting YAPP_PASSKEY_DOMAIN)
-                case .$main in *".$passkeys") passkeys='' ;; esac
+                if [ -n "$passkeys" ] && ! fits "$main" "$passkeys"; then
+                    passkeys_were=$passkeys left=$name
+                    passkeys=$main
+                    kept=$(passkeys_at "$main")
+                    if fits "$main" "$kept"; then passkeys=$kept; else kept=''; fi
+                else
+                    passkeys=''
+                fi
             fi
             new=$(mktemp "$env_file.new.XXXXXX")
             cp -p "$env_file" "$new"
             sed -e "s|^$1=.*|$1=$2$main|" \
-                ${passkeys:+-e "s|^YAPP_PASSKEY_DOMAIN=.*|YAPP_PASSKEY_DOMAIN=$main|"} \
+                ${passkeys:+-e "s|^YAPP_PASSKEY_DOMAIN=.*|YAPP_PASSKEY_DOMAIN=$passkeys|"} \
+                ${passkeys:+-e "/^# passkeys at ${name//./\\.}: /d"} \
                 "$env_file" > "$new"
+            if [ -n "$passkeys" ]; then
+                [ -z "$(tail -c 1 "$new")" ] || echo >> "$new"      # its last line may lack an end
+                echo "# passkeys at $name: $passkeys_were" >> "$new"
+            fi
             mv "$new" "$env_file"
             new=''
             moved=yes
-            [ -z "$passkeys" ] || passkeys_moved=yes
         else
             waiting=yes
         fi
@@ -209,9 +245,11 @@ say "Served: $chat $media${updates:+ $updates}"
 if [ "$waiting" = yes ]; then
     say "What doesn't answer isn't used in links or calls yet. Run this again when it does."
 fi
-if [ "$passkeys_moved" = yes ]; then
-    say "Passkeys now belong to ${chat%% *}: after the restart people sign in with their password and add their passkey again."
+if [ -n "$passkeys_were" ]; then
+    say "Passkeys now belong to $(setting YAPP_PASSKEY_DOMAIN), and before to $passkeys_were: after the restart people sign in with their password and add their passkey again.${kept:+ The ones made for $kept before work again.}"
+    say "Going --back-to $left makes those of $passkeys_were work again."
 fi
 if [ "$moved" = yes ]; then
     say "New links and calls use the new name after: sudo systemctl restart yapp-server (when nobody is in a call)."
 fi
+check_passkeys

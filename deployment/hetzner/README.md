@@ -431,8 +431,11 @@ the server moves from `chat.example.org` to `chat.example.com`.
    fine too. `setup.sh` with the new `site.conf` does the same, but also restarts Postgres.
    Passkeys belong to one name. If `YAPP_PASSKEY_DOMAIN` in `yapp.env` isn't the new name or
    a parent of it, it moves with the links, and the script says so: people then sign in with
-   their password and add their passkey again. Going `--back-to` the old name makes the old
-   ones work again.
+   their password and add their passkey again. The script prints which name they belonged to
+   and keeps it in a comment in `yapp.env`, so going `--back-to` the old name puts it back
+   and those passkeys work again. A `YAPP_PASSKEY_DOMAIN` that doesn't fit the public
+   address turns passkeys off at the next restart (passwords go on working): the script,
+   also with `--check`, then says so and exits with 1.
 3. **[Lead]** When nobody is in a call: `sudo systemctl restart yapp-server`. New invite
    links and calls now use the new name. Invites, webhooks and apps with the old one
    still work.

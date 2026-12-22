@@ -45,6 +45,27 @@ impl Site {
         })
     }
 
+    /// Passkeys as the operator's settings have them; none without a domain. A domain that
+    /// doesn't fit is logged as an error and turns passkeys off, no more: they never are
+    /// the only way in, and a server that doesn't start locks out everyone.
+    pub fn from_settings(domain: Option<&str>, public_origin: Option<&str>) -> Option<Site> {
+        let domain = domain.map(str::trim).filter(|domain| !domain.is_empty())?;
+        match Site::new(domain, public_origin) {
+            Ok(site) => {
+                tracing::info!(domain, "passkeys are on");
+                Some(site)
+            }
+            Err(why) => {
+                tracing::error!(
+                    domain,
+                    "PASSKEYS ARE OFF, and people sign in with their password: \
+                     --passkey-domain / YAPP_PASSKEY_DOMAIN doesn't fit: {why:#}"
+                );
+                None
+            }
+        }
+    }
+
     pub fn domain(&self) -> &str {
         &self.domain
     }
@@ -85,5 +106,21 @@ mod tests {
         assert!(Site::new("example.org", Some("http://chat.example.org")).is_err());
         assert!(Site::new("127.0.0.1", Some("https://127.0.0.1")).is_err());
         assert!(Site::new("localhost", Some("http://localhost:7171")).is_ok());
+    }
+
+    #[test]
+    fn a_domain_that_doesnt_fit_only_turns_passkeys_off() {
+        let origin = Some("https://chat.example.org");
+        let on = |domain| Site::from_settings(domain, origin).map(|s| s.domain().to_owned());
+        assert_eq!(on(Some(" example.org ")).as_deref(), Some("example.org"));
+        for off in [
+            None,
+            Some(" "),
+            Some("chat.example.com"),
+            Some("Example.org"),
+        ] {
+            assert_eq!(on(off), None, "{off:?}");
+        }
+        assert!(Site::from_settings(Some("example.org"), None).is_none());
     }
 }
