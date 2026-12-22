@@ -121,13 +121,21 @@ mod tests {
         for what in [REACTION, BUTTON, LINK, WORDS] {
             o.shell(|s, window, cx| {
                 s.drop_problem();
-                s.focus_composer(window, cx)
+                s.focus_composer(window, cx);
+                cx.notify();
             });
             press(&mut o, what);
             assert!(
                 what == WORDS || counted(&mut o),
                 "the press on {what} counts"
             );
+            if [REACTION, BUTTON].contains(&what) {
+                let writing = o.shell(|s, window, cx| {
+                    let caret = s.composer.input.focus_handle(cx);
+                    caret.is_focused(window)
+                });
+                assert!(writing, "after {what} you write on");
+            }
         }
     }
 
