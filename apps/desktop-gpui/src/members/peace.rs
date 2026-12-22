@@ -198,7 +198,7 @@ impl MembersPanel {
     }
 
     /// Time out… was chosen for `user`: ask how long and why, at the top of the panel.
-    pub(super) fn start_time_out(&mut self, user: UserDto, cx: &mut Context<Self>) {
+    pub(crate) fn start_time_out(&mut self, user: UserDto, cx: &mut Context<Self>) {
         self.peace.timing_out = Some((user, TIME_OUT_FOR[1].0));
         self.peace
             .timeout_reason

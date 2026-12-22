@@ -22,7 +22,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 
-pub use context::{ContextMenu, ShowMenu};
+pub use context::{ContextMenu, Edge, ShowMenu};
 pub use model::MenuModel;
 
 use crate::icons::{Icon, icon};

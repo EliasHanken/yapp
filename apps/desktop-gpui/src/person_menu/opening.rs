@@ -2,18 +2,20 @@
 //! or picture, in the channel or a thread), a one-to-one conversation in the sidebar,
 //! someone in a voice list or on a call's stage, or a friend on the Friends page opens it at the pointer; the Menu key or ⇧F10 on the conversation's
 //! sidebar row opens it under the row. It's the shared `ui::menu::ContextMenu`, as the
-//! members panel's and a channel's are. It runs the everyday actions; Block asks first,
+//! members panel's and a channel's are. Authors and faces in a call have the keys too
+//! (`by_keyboard`). It runs the everyday actions; Block asks first,
 //! as the conversation's Block button does, and so does Remove friend
 //! (`crate::friends::FriendAction`).
 
 use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window};
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use super::{PersonAction, card_more_actions, everyday_actions, mention_text, person_menu};
+use crate::composer::ComposeTarget;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
-use crate::ui::menu::MenuEvent;
+use crate::ui::menu::{Edge, MenuEvent};
 use crate::voice_host::{Page, VoiceAction, move_page, mute_page, opens, voice_actions};
 
 /// What a person's menu hangs from.
@@ -25,6 +27,12 @@ pub(crate) enum MenuPlace {
     Conversation(ChannelId),
     /// Their row among the people in a voice room, in the sidebar.
     VoiceList(UserId),
+    /// The author's name on a message, or where it would be.
+    Author(ComposeTarget, i64),
+    /// The author's name at the top of the open thread.
+    ThreadAuthor,
+    /// Their tile or face on a call's stage.
+    Stage(UserId),
 }
 
 /// Whose menu is open, and where.
@@ -34,15 +42,18 @@ pub(crate) struct PersonMenuTarget {
     pub place: MenuPlace,
     /// Opened from their profile card's More: it offers what the card has no button for.
     pub from_card: bool,
+    /// Where they may be moderated: the open channel's workspace, for a message's author.
+    pub workspace: Option<WorkspaceId>,
     pub page: Page,
 }
 
 impl PersonMenuTarget {
-    fn new(user: UserDto, place: MenuPlace) -> Self {
+    pub(super) fn new(user: UserDto, place: MenuPlace) -> Self {
         PersonMenuTarget {
             user,
             place,
             from_card: false,
+            workspace: None,
             page: Page::Main,
         }
     }
@@ -58,6 +69,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.person_right_clicked(user, MenuPlace::Window, press, window, cx);
+    }
+
+    /// A right-click on `user`, who wrote a message in the open channel.
+    pub(crate) fn author_right_clicked(
+        &mut self,
+        user: UserDto,
+        press: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.author_target(user, MenuPlace::Window, cx);
+        self.person_menu.right_clicked(target, press, window, cx);
+        cx.notify();
     }
 
     /// A right-click on `user`, in the sidebar if `place` says so.
@@ -144,10 +168,12 @@ impl Shell {
         // Where the menu was, for the card View profile opens beside it.
         let at = self.person_menu.point();
         let target = self.person_menu.close(window, cx);
-        let (MenuEvent::Chose(action), Some(PersonMenuTarget { user, .. })) = (event, target)
-        else {
+        let (MenuEvent::Chose(action), Some(target)) = (event, target) else {
             return;
         };
+        let PersonMenuTarget {
+            user, workspace, ..
+        } = target;
         match action {
             PersonAction::ViewProfile => {
                 let at = at.unwrap_or_default();
@@ -162,13 +188,16 @@ impl Shell {
             PersonAction::Block => self.ask_to_block(&user, window, cx),
             PersonAction::Unblock => self.toggle_block(user.id, cx),
             PersonAction::Voice(action) => self.voice_chose(action, &user, window, cx),
-            // Only the members panel offers these: it knows each person's role and
-            // workspace.
-            PersonAction::Report
-            | PersonAction::SetRole(_)
+            PersonAction::SetRole(_)
             | PersonAction::TimeOut
             | PersonAction::Remove
-            | PersonAction::Ban => {}
+            | PersonAction::Ban => {
+                if let Some(workspace) = workspace {
+                    self.moderate(action, user, workspace, window, cx)
+                }
+            }
+            // Only the members panel offers it.
+            PersonAction::Report => {}
         }
     }
 
@@ -247,6 +276,9 @@ impl Shell {
         };
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
+        if let Some(workspace) = target.workspace {
+            actions.extend(self.may_moderate(user, workspace));
+        }
         let name = crate::blocking::shown_name(user);
         let menu = match (target.page, guest) {
             (Page::MoveTo, Some(guest)) => move_page(name, self.rooms_for(user.id, guest.room)),
@@ -254,7 +286,12 @@ impl Shell {
             // Also once they've left voice, whatever the page.
             _ => person_menu(user, &actions),
         };
-        self.person_menu.render(
+        let edge = match place {
+            MenuPlace::Author(..) | MenuPlace::ThreadAuthor | MenuPlace::Stage(_) => Edge::Left,
+            _ => Edge::Right,
+        };
+        self.person_menu.render_along(
+            edge,
             menu,
             |this: &mut Self| &mut this.person_menu,
             |this, event, window, cx| this.person_menu_chose(event, window, cx),

@@ -1,9 +1,10 @@
 //! Moving through a message list by keyboard (#238). ⇧Tab in a composer puts the
 //! keyboard on its list's newest row; ↑ ↓ Home End move; the row reached shows its bar
 //! and the bar's keys act on it (`toolbar.rs`); Enter opens its thread, ⌘E edits it, M
-//! opens More, and Escape closes what's open (not the composer's own), else goes back
-//! to the composer (Tab moves focus on). Focus stays on the list, and
-//! the row is reported to screen readers as the focused item (`aria_active_descendant`).
+//! (or the Menu key) opens More, A its author's menu, and Escape closes what's open (not
+//! the composer's own), else goes back to the composer (Tab moves focus on). Focus stays
+//! on the list, and the row is reported to screen readers as the focused item
+//! (`aria_active_descendant`).
 
 use gpui::{
     App, Context, FocusHandle, Focusable as _, InteractiveElement, KeyBinding, Subscription,
@@ -15,6 +16,7 @@ use super::toolbar::LIST_CONTEXT;
 use crate::composer::ComposeTarget;
 use crate::search::Reply;
 use crate::shell::Shell;
+use crate::ui::menu::ShowMenu;
 
 actions!(
     yapp_rows,
@@ -27,6 +29,7 @@ actions!(
         OpenRowThread,
         EditRow,
         RowMore,
+        RowAuthor,
         LeaveRows
     ]
 );
@@ -38,12 +41,12 @@ pub fn keys_hint(pane: ComposeTarget) -> &'static str {
         ComposeTarget::Channel => {
             "Up and Down move through messages. Enter opens a thread. \
              E reacts, R replies, T replies in a thread, S saves, P pins, Command E edits, \
-             M opens more, Backspace deletes. Escape goes back to writing."
+             M opens more, A opens the author's menu, Backspace deletes. Escape goes back to writing."
         }
         ComposeTarget::Thread => {
             "Up and Down move through replies. \
              E reacts, R replies, S saves, P pins, Command E edits, \
-             M opens more, Backspace deletes. Escape goes back to writing."
+             M opens more, A opens the author's menu, Backspace deletes. Escape goes back to writing."
         }
     }
 }
@@ -71,6 +74,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-e", EditRow, list),
         KeyBinding::new("ctrl-e", EditRow, list),
         KeyBinding::new("m", RowMore, list),
+        KeyBinding::new("a", RowAuthor, list),
         // Tab and ⇧Tab move focus as anywhere else.
         KeyBinding::new("escape", LeaveRows, list),
     ]);
@@ -158,6 +162,13 @@ impl Shell {
         ))
         .on_action(Self::row_key::<EditRow>(pane, Self::edit_cursor_row, cx))
         .on_action(Self::row_key::<RowMore>(pane, Self::open_cursor_more, cx))
+        // The message's own menu, as a right-click on it.
+        .on_action(Self::row_key::<ShowMenu>(pane, Self::open_cursor_more, cx))
+        .on_action(Self::row_key::<RowAuthor>(
+            pane,
+            Self::open_cursor_author,
+            cx,
+        ))
         // Escape closes what's open first, as anywhere (`escape.rs`), but not what the
         // composer holds (a reply, a command, a GIF): with that, or nothing, open it
         // goes back to writing.

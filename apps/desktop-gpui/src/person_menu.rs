@@ -8,9 +8,13 @@
 //!
 //! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
 //! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
-//! Mention; `opening` is the shell's side of it. For someone in a workspace's voice room
-//! it also has what you may do with them there (`crate::voice_host`).
+//! Mention; `opening` is the shell's side of it, `by_keyboard` how the keys open it. From
+//! a message's author it has the moderation ones too (`moderating`). For someone in a
+//! workspace's voice room it also has what you may do with them there
+//! (`crate::voice_host`).
 
+mod by_keyboard;
+mod moderating;
 mod opening;
 
 pub(crate) use opening::{MenuPlace, PersonMenuTarget};
@@ -89,6 +93,19 @@ pub fn person_actions(
     if moderation && !member.user.bot {
         actions.push(PersonAction::Report);
     }
+    actions.extend(moderation_actions(viewer, viewer_role, member, moderation));
+    actions
+}
+
+/// The role, time-out, remove and ban actions `viewer` (with `viewer_role`) may use on
+/// `member`, in menu order; none on yourself or a bot.
+pub fn moderation_actions(
+    viewer: UserId,
+    viewer_role: Role,
+    member: &MemberDto,
+    moderation: bool,
+) -> Vec<PersonAction> {
+    let mut actions = Vec::new();
     let may = actions_for(viewer, viewer_role, member, moderation);
     actions.extend(may.roles.into_iter().map(PersonAction::SetRole));
     let times_out = moderation
@@ -104,8 +121,7 @@ pub fn person_actions(
 /// panel, in menu order: View profile, Message, Mention (where there's a composer to
 /// put it in, `can_mention`), Copy username, the friend actions for where you stand
 /// (`friend`, `None` where friends aren't offered), then Block or Unblock (`blocked`
-/// says which). Your own name offers View profile and Copy username. The moderation
-/// actions stay in the members panel, which knows each person's role.
+/// says which). Your own name offers View profile and Copy username.
 pub fn everyday_actions(
     viewer: UserId,
     user: &UserDto,
@@ -222,6 +238,9 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
         _ => item,
     }
 }
+
+#[cfg(test)]
+mod shell_tests;
 
 #[cfg(test)]
 mod tests {

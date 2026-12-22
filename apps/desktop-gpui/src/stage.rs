@@ -398,8 +398,8 @@ impl Shell {
             true => ring,
             false => c.line,
         };
-        let menu_for = tile.person.clone();
-        div()
+        let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
+        let element = div()
             .id(SharedString::from(format!("stage-{}", tile.person.id)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -421,6 +421,7 @@ impl Shell {
             .bg(c.panel)
             .border_1()
             .border_color(frame)
+            .focus_visible(|s| s.border_color(c.focus_ring))
             .when(tile.ghost, |d| d.opacity(0.55))
             .child(speaking_ring(picture, face, tile.level, ring))
             .child(
@@ -438,7 +439,8 @@ impl Shell {
                     .text_size(px(t.size.caption))
                     .text_color(c.muted)
                     .children(tile.caption),
-            )
+            );
+        self.face_with_menu(element, &tile_person, cx)
             .into_any_element()
     }
 
@@ -457,18 +459,25 @@ impl Shell {
                 let level = self.speaking_level(state.user_id, cx);
                 let ring = self.voice_ring(state.user_id);
                 let picture = self.render_avatar(&person, 28.0, cx);
-                div()
+                let menu_for = person.clone();
+                let element = div()
                     .id(SharedString::from(format!("strip-{}", person.id)))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(describe(&person.display_name, state)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, press, window, cx| {
                             cx.stop_propagation();
-                            this.open_person_menu(person.clone(), press, window, cx)
+                            this.open_person_menu(menu_for.clone(), press, window, cx)
                         }),
                     )
-                    .m(px(3.0))
-                    .child(speaking_ring(picture, 28.0, level, ring))
-                    .into_any_element()
+                    .m(px(1.0))
+                    .border_2()
+                    .rounded_full()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(c.focus_ring))
+                    .child(speaking_ring(picture, 28.0, level, ring));
+                self.face_with_menu(element, &person, cx).into_any_element()
             })
             .collect();
         let count = match people.len() {
