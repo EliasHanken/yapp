@@ -65,6 +65,7 @@ impl Shell {
             let (emoji, me) = (r.emoji.clone(), r.me);
             div()
                 .id(SharedString::from(format!("reaction-{local_id}-{i}")))
+                .debug_selector(move || format!("reaction-{i}"))
                 .role(Role::Button)
                 .aria_label(SharedString::from(describe(r)))
                 .aria_selected(me)

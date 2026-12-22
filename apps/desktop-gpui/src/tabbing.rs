@@ -27,9 +27,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.has_modal() || self.confirming.is_some() {
+            return;
+        }
+        if self.step_in_image_viewer(forward, window, cx) {
+            return;
+        }
+        self.let_boxes_rest();
         match forward {
-            _ if self.has_modal() || self.confirming.is_some() => {}
-            _ if self.step_in_image_viewer(forward, window, cx) => {}
             true => window.focus_next(cx),
             false => window.focus_prev(cx),
         }

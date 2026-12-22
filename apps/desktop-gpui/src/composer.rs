@@ -69,6 +69,9 @@ pub(crate) struct ComposerState {
     /// The chip's command's options as pills, when it has options (M3 slice 11): the
     /// input holds the focused pill's value.
     pub(crate) options: Option<OptionForm>,
+    /// You've been writing in it here: it stays open when something else gets the keys
+    /// (`composer_rest`).
+    pub(crate) stays_open: bool,
 }
 
 impl ComposerState {
@@ -85,6 +88,7 @@ impl ComposerState {
             form_busy: false,
             form_stash: None,
             options: None,
+            stays_open: false,
         }
     }
 
@@ -614,8 +618,7 @@ impl Shell {
             ComposeTarget::Thread => &self.thread_composer_focus,
         };
         let writing = Open {
-            // Or one of its tools has the keys (Tab): the row must stay for them.
-            focused: focused || around.contains_focused(window, cx),
+            focused: composer.stays_open,
             palette: self.actions.as_ref().is_some_and(|a| a.target == target),
             send_menu: (in_channel && self.send_menu.is_open())
                 || (self.tools_for == target
@@ -777,7 +780,7 @@ impl Shell {
 /// What keeps the channel's composer open rather than resting as one slim line.
 #[derive(Debug, Default, Clone, Copy)]
 struct Open {
-    /// The caret is in it.
+    /// The caret is in it, or was since you came here.
     focused: bool,
     /// The ⌘J palette is open over it.
     palette: bool,

@@ -1275,6 +1275,7 @@ impl Shell {
     pub(crate) fn leave_place(&mut self, cx: &mut Context<Self>) {
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
+        self.let_boxes_rest();
         self.drop_problem();
         self.writing_in = ComposeTarget::Channel;
         self.hovered_row = None;
@@ -2932,6 +2933,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window);
+        self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
         self.return_keys(window, cx);
         let t = self.theme;

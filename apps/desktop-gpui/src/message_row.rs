@@ -179,6 +179,7 @@ impl Shell {
         };
         let delivery = self.render_delivery(&state, local_id, cx);
         let text = div()
+            .debug_selector(move || format!("text-{ix}"))
             .text_size(px(t.size.body))
             .line_height(relative(1.45))
             .when(

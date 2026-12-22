@@ -43,6 +43,7 @@ mod command_options;
 mod composer;
 mod composer_notice;
 mod composer_palette;
+mod composer_rest;
 mod composer_tools;
 mod confirm;
 mod confirming;
