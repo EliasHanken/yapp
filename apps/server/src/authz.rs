@@ -8,7 +8,9 @@
 //! may read its history to decide ([`can_read_history`]).
 
 use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
 use yapp_domain::{ChannelId, DmRequest, Seq, UserId, WorkspaceId};
+use yapp_protocol::voice_host::HeldBackBy;
 
 use crate::error::AppError;
 
@@ -166,7 +168,7 @@ pub async fn can_post(
 /// What someone may send into a voice room (M2b). Each right is its own hook, so a
 /// workspace or a role can restrict one later without touching the others or the
 /// protocol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MediaRights {
     /// Be in the room at all, listening.
     pub join: bool,
@@ -176,6 +178,51 @@ pub struct MediaRights {
     pub share_screen: bool,
     /// Send their camera (`camera.v1`).
     pub camera: bool,
+    /// What holds them back from sending anything at all, if something does.
+    pub held_back: Option<HeldBack>,
+    /// Muted for everyone until then (`voice.host.v1`): `speak` is off.
+    pub muted_until: Option<OffsetDateTime>,
+}
+
+/// Why someone who may be in a room may only listen ([`crate::peace::Gate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldBack {
+    TimedOut(OffsetDateTime),
+    Lockdown,
+    Rules,
+}
+
+impl MediaRights {
+    /// Nothing held back.
+    pub const ALL: MediaRights = MediaRights {
+        join: true,
+        speak: true,
+        share_screen: true,
+        camera: true,
+        held_back: None,
+        muted_until: None,
+    };
+
+    /// When these change by themselves next: a time-out or a mute ends.
+    pub fn until(&self) -> Option<OffsetDateTime> {
+        let timed_out = match self.held_back {
+            Some(HeldBack::TimedOut(until)) => Some(until),
+            _ => None,
+        };
+        timed_out.into_iter().chain(self.muted_until).min()
+    }
+
+    /// Why they may send less than usual, and until when if known: what holds back the
+    /// most comes first.
+    pub fn reason(&self) -> Option<(HeldBackBy, Option<OffsetDateTime>)> {
+        match (self.held_back, self.muted_until) {
+            (Some(HeldBack::TimedOut(until)), _) => Some((HeldBackBy::TimeOut, Some(until))),
+            (Some(HeldBack::Lockdown), _) => Some((HeldBackBy::Lockdown, None)),
+            (Some(HeldBack::Rules), _) => Some((HeldBackBy::Rules, None)),
+            (None, Some(until)) => Some((HeldBackBy::Mute, Some(until))),
+            (None, None) => None,
+        }
+    }
 }
 
 /// What `user` may do in `channel`'s voice room. Joining needs read access and, in a
@@ -187,19 +234,63 @@ pub async fn media_rights(
     user: UserId,
     channel: ChannelId,
 ) -> Result<MediaRights, AppError> {
-    let join = can_read(conn, user, channel).await?
-        && !crate::blocks::blocks_direct(conn, user, channel).await?;
-    // Timed out (beta slice 5b): they may listen, not be heard or seen.
-    let may_act = join
-        && crate::peace::ensure_may_act(conn, user, channel)
-            .await
-            .is_ok();
-    Ok(MediaRights {
-        join,
-        speak: may_act,
-        share_screen: may_act,
-        camera: may_act,
-    })
+    let rights = media_rights_of_each(conn, &[(user, channel)]).await?;
+    rights.into_iter().next().ok_or(AppError::NotFound)
+}
+
+/// [`media_rights`] for each of `who`, in their order: as many queries for a whole
+/// server's calls as for one person.
+pub async fn media_rights_of_each(
+    conn: &mut PgConnection,
+    who: &[(UserId, ChannelId)],
+) -> Result<Vec<MediaRights>, AppError> {
+    const MAY_JOIN: &str = concat!(
+        "SELECT c.id IS NOT NULL AND ",
+        readable_predicate!("s.user_id"),
+        " AND NOT ",
+        crate::blocks::blocks_direct_predicate!("s.user_id"),
+        " FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS s(user_id, channel_id, n) ",
+        "LEFT JOIN channels c ON c.id = s.channel_id ORDER BY s.n"
+    );
+    let (users, channels): (Vec<_>, Vec<_>) =
+        (who.iter().map(|(u, c)| (u.as_uuid(), c.as_uuid()))).unzip();
+    let may_join: Vec<Option<bool>> = sqlx::query_scalar(MAY_JOIN)
+        .bind(users)
+        .bind(channels)
+        .fetch_all(&mut *conn)
+        .await?;
+    // The gate is read here, so an answer that didn't come isn't taken for "they may not".
+    let gates = crate::peace::Gate::of_each(&mut *conn, who).await?;
+    let mutes = crate::voice::mutes::muted_until_each(conn, who).await?;
+    let each = may_join.into_iter().zip(gates).zip(mutes);
+    Ok(each
+        .map(|((join, gate), muted_until)| match join {
+            Some(true) => MediaRights::of(&gate, muted_until),
+            _ => MediaRights::default(),
+        })
+        .collect())
+}
+
+impl MediaRights {
+    /// For someone who may join, held back by `gate` (timed out, say, they may listen,
+    /// not be heard or seen; beta slice 5b) or muted for everyone.
+    fn of(gate: &crate::peace::Gate, muted_until: Option<OffsetDateTime>) -> MediaRights {
+        let held_back = match gate.may_act() {
+            Ok(()) => None,
+            Err(AppError::TimedOut(until)) => Some(HeldBack::TimedOut(until)),
+            Err(AppError::RulesNotAccepted) => Some(HeldBack::Rules),
+            Err(_) => Some(HeldBack::Lockdown),
+        };
+        let may_act = held_back.is_none();
+        MediaRights {
+            join: true,
+            speak: may_act && muted_until.is_none(),
+            share_screen: may_act,
+            camera: may_act,
+            held_back,
+            muted_until,
+        }
+    }
 }
 
 /// Every channel `user` may read, with its latest sequence number.

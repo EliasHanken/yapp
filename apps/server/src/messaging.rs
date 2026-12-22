@@ -543,8 +543,10 @@ async fn post_within(
     let (last_seq, last_rev, medium): (i64, i64, String) =
         sqlx::query_as("SELECT last_seq, last_rev, medium FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            // A temporary room may have ended since.
+            .ok_or(PostError::App(AppError::NotFound))?;
     let forum = medium == ChannelMedium::Forum.as_str();
     check_forum_rules(forum, content).map_err(PostError::App)?;
 
@@ -962,8 +964,10 @@ async fn lock_message(
     let (last_rev, workspace): (i64, Option<Uuid>) =
         sqlx::query_as("SELECT last_rev, workspace_id FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            // A temporary room may have ended since.
+            .ok_or(AppError::NotFound)?;
     let found: Option<(Uuid, bool, bool, bool, Option<Uuid>, bool)> = sqlx::query_as(
         "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL, seq IS NULL, thread_root, \
          forwarded IS NOT NULL FROM messages WHERE id = $1 AND channel_id = $2",
@@ -1241,17 +1245,14 @@ pub(crate) async fn delete_message_in(
             .await?
             .may_on(Power::DeleteOthersMessages, author_role)?;
         if !found.deleted {
-            let name: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
-                .bind(channel.as_uuid())
-                .fetch_one(&mut *tx)
-                .await?;
+            let place = moderation::name_in_log(&mut *tx, channel).await?;
             moderation::record_in_channel(
                 &mut *tx,
                 ws,
                 actor,
                 AuditAction::MessageDeleted,
                 Some(found.author),
-                &moderated_where(&name, found.thread_only),
+                &moderated_where(place, found.thread_only),
                 channel,
             )
             .await?;
@@ -1348,12 +1349,12 @@ async fn erase(
     })
 }
 
-/// Where a moderator deleted a message, for the audit log: the channel, and whether it
-/// was a reply only in a thread (never its text).
-fn moderated_where(channel_name: &str, thread_only: bool) -> String {
+/// Where a moderator deleted a message, for the audit log: the channel, as it's called
+/// there, and whether it was a reply only in a thread (never its text).
+fn moderated_where(channel: String, thread_only: bool) -> String {
     match thread_only {
-        true => format!("#{channel_name}, in a thread"),
-        false => format!("#{channel_name}"),
+        true => format!("{channel}, in a thread"),
+        false => channel,
     }
 }
 
@@ -1452,6 +1453,9 @@ struct ChannelRow {
     muted: bool,
     muted_until: Option<time::OffsetDateTime>,
     slow_mode_s: i32,
+    /// It's a temporary room, and who made it.
+    is_room: bool,
+    room_maker: Option<Uuid>,
 }
 
 /// A workspace as listed for its viewer.
@@ -1467,6 +1471,8 @@ struct WorkspaceRow {
     /// The rules' version, 0 while there are none, and the one `viewer` agreed to.
     rules_version: i32,
     rules_accepted: i32,
+    everyone_moves: bool,
+    room_makers: String,
 }
 
 /// What the app asking for the workspace list is told, beyond what every app is.
@@ -1479,6 +1485,8 @@ pub struct Listing {
     pub moderation: bool,
     /// The app speaks `welcome.v1`: where rules wait for the viewer.
     pub welcome: bool,
+    /// The app speaks `voice.host.v1`: where everyone may move people.
+    pub voice_host: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
@@ -1492,12 +1500,13 @@ pub async fn list_workspaces(
         sign_up,
         moderation,
         welcome,
+        voice_host,
     } = listing;
     let workspaces: Vec<WorkspaceRow> = sqlx::query_as(
         "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted FROM workspaces w \
+         m.rules_accepted_version AS rules_accepted, w.everyone_moves, w.room_makers FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
@@ -1510,14 +1519,17 @@ pub async fn list_workspaces(
     let channels: Vec<ChannelRow> = sqlx::query_as(concat!(
         "SELECT c.id, c.workspace_id, c.name, c.kind, c.medium, c.last_seq, \
          coalesce(rs.seq, 0) AS last_read, c.topic, c.slow_mode_s, \
-         cm.user_id IS NOT NULL AS muted, cm.until AS muted_until \
+         cm.user_id IS NOT NULL AS muted, cm.until AS muted_until, \
+         r.channel_id IS NOT NULL AS is_room, r.made_by AS room_maker \
          FROM channels c \
+         LEFT JOIN temporary_rooms r ON r.channel_id = c.id \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          LEFT JOIN channel_mutes cm ON cm.channel_id = c.id AND cm.user_id = $1 \
              AND (cm.until IS NULL OR cm.until > now()) \
          WHERE c.kind <> 'direct' AND ",
         authz::readable_predicate!("$1"),
-        " ORDER BY c.created_at, c.name"
+        // Temporary rooms last, whatever is made after them.
+        " ORDER BY r.channel_id IS NOT NULL, c.created_at, c.name"
     ))
     .bind(viewer.as_uuid())
     .fetch_all(pool)
@@ -1555,6 +1567,9 @@ pub async fn list_workspaces(
                             true => u32::try_from(c.slow_mode_s).unwrap_or(0),
                             false => 0,
                         },
+                        room: c.is_room.then(|| yapp_protocol::rooms::RoomDto {
+                            made_by: c.room_maker.map(UserId::from_uuid),
+                        }),
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
@@ -1577,6 +1592,9 @@ pub async fn list_workspaces(
                         u32::try_from(w.rules_version).unwrap_or(0),
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
+                everyone_moves: voice_host && w.everyone_moves,
+                may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
+                    .is_some_and(|who| who.include(role)),
             })
         })
         .collect()

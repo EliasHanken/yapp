@@ -163,10 +163,19 @@ impl From<crate::api::ApiError> for ClientError {
                 code: ErrorCode::TimedOut,
                 ..
             } => ClientError::Refused("You're timed out here for now".into()),
-            // The server says what to do: agree to the rules, or read them again
-            // (beta slice 6).
             ApiError::Status {
-                code: ErrorCode::RulesNotAccepted | ErrorCode::Conflict,
+                code: ErrorCode::VoiceMuted,
+                ..
+            } => ClientError::Refused("A moderator muted you here for now".into()),
+            // Said as for a refused post (beta slice 6).
+            ApiError::Status {
+                code: code @ ErrorCode::RulesNotAccepted,
+                message,
+                ..
+            } => ClientError::Refused(refusal_reason(code, &message)),
+            // The server says what to do: read the rules again (beta slice 6).
+            ApiError::Status {
+                code: ErrorCode::Conflict,
                 message,
                 ..
             } => ClientError::Refused(message),
@@ -474,6 +483,18 @@ mod tests {
         assert_eq!(sticker.to_string(), "stickers can be up to 512 KB");
     }
 
+    /// It's over until they're unmuted: said as it is, and nothing offers to try again
+    /// ([`crate::voice`] takes a refusal so).
+    #[test]
+    fn unmuting_while_a_moderator_muted_you_is_refused_not_failed() {
+        let muted = status(
+            403,
+            ErrorCode::VoiceMuted,
+            "a moderator muted you here until",
+        );
+        assert_eq!(refusal(muted), "A moderator muted you here for now");
+    }
+
     #[test]
     fn a_refused_send_says_why_in_words_not_codes() {
         // The server's note is for people: no wire code before it.
@@ -488,5 +509,12 @@ mod tests {
         );
         assert_eq!(rules, "agree to this workspace's rules first, then retry");
         assert!(!rules.contains("rules_not_accepted"));
+        // The same for anything else they hold back, such as unmuting in a call.
+        let refused = refusal(status(
+            403,
+            ErrorCode::RulesNotAccepted,
+            "read and agree to this workspace's rules first (update YAPP if you can't see them)",
+        ));
+        assert_eq!(refused, rules);
     }
 }

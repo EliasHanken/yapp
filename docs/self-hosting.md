@@ -291,7 +291,47 @@ the server again.
 server, backs it up, restores it, checks every table and file, and signs in on the copy.
 Run it after changing anything about backups.
 
-## 8. Upgrading
+## 8. Moving to a new address
+
+Each app remembers the address it signed in to. If that address just stops, its person
+can't connect and has to sign in again at the new one. So let both work for a while. Here
+you move from `chat.example.org` to `chat.example.com`:
+
+1. Point the new name at the same server, and leave the old one as it is. If your DNS
+   provider can put a proxy in front of a name (Cloudflare's orange cloud), turn that off:
+   calls don't go through it.
+2. Let the server answer on both names:
+   - **The server does TLS itself:** get one certificate for both. The first `-d` is the
+     name you have, and `--cert-name` keeps certbot renewing the same certificate:
+
+     ```sh
+     sudo certbot certonly --standalone --cert-name chat.example.org \
+       -d chat.example.org -d chat.example.com \
+       --deploy-hook 'install -o yapp -m 0600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" /etc/yapp/tls/'
+     ```
+
+     The server picks it up within 10 minutes.
+   - **Behind a proxy:** give the new name the same settings as the old one. In Caddy, put
+     both on one line: `chat.example.com, chat.example.org {`. If you have voice, do the
+     same for the media name.
+3. Check that `curl https://chat.example.com/healthz` and the same on the old name both
+   print `ok`.
+4. In `/etc/yapp/yapp.env`, set `YAPP_PUBLIC_ORIGIN=https://chat.example.com`, and
+   `YAPP_MEDIA_URL` if the media name changed. When nobody is in a call, `sudo systemctl
+   restart yapp`. New invite links use the new name; old links and apps keep working.
+5. Tell people the new address. An app moves when its person signs in there. Look over
+   webhooks set up elsewhere, such as at GitHub: they still call the old name.
+
+If you built the apps yourself with an update address on the old name, that address is
+built in: keep publishing there until everyone has a newer app.
+
+Take the old name away last, when nobody uses it, and keep the domain itself for a good
+while after. Whoever gets it next could pose as your server to an app that still knows it.
+
+If you used the scripts in `deployment/hetzner`, `box/set-names.sh` does steps 2 to 4 except
+the restart ([its README](../deployment/hetzner/README.md#11-moving-to-a-new-domain)).
+
+## 9. Upgrading
 
 Back up, install the new binary, then `sudo systemctl restart yapp`. `--migrate` in the
 unit applies database changes on start. Desktop apps reconnect by themselves.

@@ -6,6 +6,7 @@ use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::http::MessageDto;
 
 use crate::authz::{self, readable_predicate};
+use crate::db;
 use crate::error::AppError;
 use crate::messaging::{MessageRow, select_messages};
 
@@ -43,7 +44,8 @@ pub async fn set(
     .bind(message.as_uuid())
     .bind(channel.as_uuid())
     .execute(&mut *conn)
-    .await?
+    .await
+    .map_err(db::not_found_if_gone)?
     .rows_affected();
     if saved == 0 {
         // Already saved, or not there to save.

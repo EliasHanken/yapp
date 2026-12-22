@@ -10,6 +10,7 @@ use gpui::Context;
 use tokio::sync::{mpsc, oneshot};
 use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::Timeline;
+use yapp_client_core::composer::Composer;
 use yapp_domain::ChannelId;
 
 use crate::composer::ComposeTarget;
@@ -64,12 +65,19 @@ impl DraftStore {
         })
     }
 
-    fn put(&mut self, timeline: Timeline, text: String) {
+    pub(crate) fn put(&mut self, timeline: Timeline, text: String) {
         if self.known.get(&timeline) == Some(&text) {
             return;
         }
         self.known.insert(timeline, text.clone());
         let _ = self.saves.send(Save::Draft(timeline, text));
+    }
+
+    /// This session's drafts in `channel` and its threads, taken out: '' for one emptied.
+    pub(crate) fn take_in(&mut self, channel: ChannelId) -> HashMap<Timeline, String> {
+        (self.known)
+            .extract_if(|timeline, _| timeline.channel() == channel)
+            .collect()
     }
 
     /// Resolves once every draft put so far is saved (before a restart).
@@ -160,6 +168,9 @@ impl Shell {
         if let Some(from) = from {
             let (from, to) = (Timeline::Channel(from), Timeline::Channel(to));
             (self.composer.model_mut()).switch(&mut self.parked_drafts, from, to);
+        } else {
+            let model = Composer::resumed(&mut self.parked_drafts, Timeline::Channel(to));
+            self.composer.put_model(model, cx);
         }
         self.composer.drop_command(cx);
         self.composer.only_app = None;
@@ -262,10 +273,13 @@ mod tests {
                         muted: false,
                         muted_until: None,
                         slow_mode_s: 0,
+                        room: None,
                     }],
                     lockdown: None,
                     timed_out_until: None,
                     rules_pending: false,
+                    everyone_moves: false,
+                    may_start_rooms: false,
                 }],
                 vec![],
             )

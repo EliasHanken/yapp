@@ -24,7 +24,8 @@ end.
 | `render-user-data.sh` | Fills the template from the SSH public key and the Tailscale key file (0600) | The Mac; writes `out/user-data.yaml` (0600, git-ignored) |
 | `firewall-rules.json` | The Hetzner Cloud firewall: 80, 443, 7881/tcp, 50000–60000/udp, ICMP. Never 22 | `hcloud firewall create --rules-file` |
 | `box/setup.sh` | Postgres, Caddy, LiveKit 1.14.0 (pinned, SHA-256 checked), Borg, the users and units, the YAPP server's settings | On the server as root, once or again |
-| `Caddyfile`, `systemd/caddy-yapp.conf` | TLS, security headers, request size limits; logs without credentials or query strings, and without invite paths | `/etc/caddy/` |
+| `box/set-names.sh` | The names the server answers on: a new one beside the old one, and an old one gone only when told (section 11) | On the server as root; `setup.sh` runs it |
+| `Caddyfile`, `Caddyfile.updates`, `systemd/caddy-yapp.conf` | TLS, security headers, request size limits; logs without credentials or query strings, and without invite paths | `/etc/caddy/` |
 | `livekit.yaml`, `systemd/livekit.service` | LiveKit on its documented ports, TURN off, no secrets in the file | `/etc/livekit/`, `/etc/systemd/system/` |
 | `systemd/yapp-server.service` | The YAPP server on 127.0.0.1:7171 behind Caddy, sandboxed, blind to the backup's credentials | `/etc/systemd/system/` |
 | `box/deploy.sh`, `box/rollback.sh` | Deploy a CI-built release (SHA-256 checked, unpacked as root's, backup first); go back | On the server |
@@ -386,14 +387,69 @@ database. The team's data must go in **before** that, while the database is stil
   the first release that has it installs no unit: run `sudo
   /opt/yapp/current/deployment/hetzner/box/deploy.sh` once more afterwards with the same
   tag and digest. Check with `systemctl show yapp-server -p LimitNOFILE -p MemoryMax`.
-- **The Caddyfile** isn't part of a deploy. When a release changes it: `sudo install -o
-  root -g caddy -m 0640 /opt/yapp/current/deployment/hetzner/Caddyfile
-  /etc/caddy/Caddyfile && sudo systemctl reload caddy`.
+- **The Caddyfile** isn't part of a deploy. When a release changes it: `sudo
+  /opt/yapp/current/deployment/hetzner/box/set-names.sh site.conf`, with the `site.conf`
+  from step 5. It keeps every name being served and restarts Caddy, so apps reconnect.
+  Don't copy the file by hand: that loses the updates name (section 11).
 - **LiveKit:** pinned to 1.14.0, the version the project tests against. Upgrading means
   changing `LIVEKIT_VERSION` and both digests in `box/setup.sh`, from the GitHub release
   page, and running it again.
 - **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `/var/log/caddy/`. Kept
   14 days. Caddy's logs keep paths but never query strings.
+
+## 11. Moving to a new domain
+
+Apps remember the address they signed in to, and the address they get updates from is
+built into them. So the old name keeps working beside the new one, and goes last. Here
+the server moves from `chat.example.org` to `chat.example.com`.
+
+1. **[Founder]** At the domain's DNS: A and AAAA records for `chat`, `media` and
+   `updates`, pointing at the server's two addresses. At Cloudflare, each one **DNS
+   only** (grey cloud): its proxy doesn't carry calls. Leave the old name's records alone.
+2. **[Lead]** Put the new names in `site.conf` and run `set-names.sh`. It takes a
+   minute, restarts only Caddy (apps reconnect), and never touches the database:
+
+   ```sh
+   printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nUPDATES_DOMAIN=%s\nACME_EMAIL=%s\n' \
+     chat.example.com media.example.com updates.example.com ops@example.com > site.conf
+   sudo /opt/yapp/current/deployment/hetzner/box/set-names.sh site.conf
+   ```
+
+   Caddy now serves both names and asks for certificates for the new ones. Links and
+   calls move to a new name only once it answers. If the script says a name doesn't
+   answer yet, fix its records and run the same command again. Stopping it half-way is
+   fine too. `setup.sh` with the new `site.conf` does the same, but also restarts Postgres.
+3. **[Lead]** When nobody is in a call: `sudo systemctl restart yapp-server`. New invite
+   links and calls now use the new name. Invites, webhooks and apps with the old one
+   still work.
+4. **[Lead]** From outside: `curl -sI https://chat.example.com/healthz` and the same on
+   the old name both answer `200`. Then try an old invite link, a call from an app on the old
+   name, and its update check.
+5. **[Founder]** Keep publishing updates for the apps people have now **with the old
+   address** (`YAPP_UPDATE_SOURCE=https://chat.example.org/desktop/`, into
+   `/srv/yapp-updates/`): they refuse a download from any other. Apps built for the new
+   address (`https://updates.example.com/`) get theirs from `/srv/yapp-updates-domain/`.
+   The same release is signed once for each.
+
+**Taking the old name away.** Not before a month has passed without an app on it. Caddy
+keeps 14 days of logs, so look every two weeks:
+
+```sh
+sudo sh -c 'zgrep -h "\"host\":\"chat.example.org\"" /var/log/caddy/yapp*.log*' \
+  | grep -cE '"uri":"/(v1/gateway|desktop/)'
+```
+
+Then name each one: `sudo …/box/set-names.sh site.conf --drop chat.example.org --drop
+media.example.org`. It refuses a name that links or calls still use. Apps that only know
+the old name are cut off for good, so **[Founder]** says yes first. **Keep the server's IP
+address and the old name until then**: whoever gets them next could pose as this server.
+
+- **An old `site.conf`** is refused, so it can't turn the server back by accident. To go
+  back on purpose: `--back-to chat.example.org --back-to media.example.org`. Both names
+  stay served.
+- **A new machine** (section 9) doesn't know the old names. Until they're gone, name them
+  in its `site.conf`: `OLD_YAPP_DOMAINS=chat.example.org` and
+  `OLD_MEDIA_DOMAINS=media.example.org`.
 
 ## Not done yet (slice 1's remaining work)
 
@@ -437,7 +493,9 @@ Each of these is an assumption in the files above, not a checked fact:
 7. Caddy: the admin socket (`admin unix//run/caddy/admin.sock`) with `caddy reload` from
    the packaged unit; the `{args[0]}` snippet syntax; that the `regexp` log filter also
    covers request URIs in Caddy's error logs (the default logger);
-   `caddy validate` on the Caddyfile (`check.sh` runs it where Caddy is installed).
+   `caddy validate` on the Caddyfile (`check.sh` runs it where Caddy is installed);
+   certificates for two names at once, and systemd passing on a `site.env` line with two
+   names (`a, b`), which [its docs](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) allow.
 8. GitHub: on the release workflow's first run, that its asset names match `deploy.sh`
    (`yapp-server-<version>-x86_64-linux.tar.gz` and `…-aarch64-linux.tar.gz`), and that
    the server builds on the `ubuntu-24.04-arm` runner.

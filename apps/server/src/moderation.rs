@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
+use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
 use crate::calendar;
 use crate::error::AppError;
@@ -64,6 +65,13 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::AiToolsDisabled => "ai_tools_disabled",
         AuditAction::AiTokenCreated => "ai_token_created",
         AuditAction::AiTokenRevoked => "ai_token_revoked",
+        AuditAction::VoiceMoved => "voice_moved",
+        AuditAction::VoiceDisconnected => "voice_disconnected",
+        AuditAction::VoiceMuted => "voice_muted",
+        AuditAction::VoiceUnmuted => "voice_unmuted",
+        AuditAction::VoiceSettingsChanged => "voice_settings_changed",
+        AuditAction::RoomSettingsChanged => "room_settings_changed",
+        AuditAction::RoomEnded => "room_ended",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -136,11 +144,12 @@ pub(crate) async fn record(
     target: Option<UserId>,
     detail: &str,
 ) -> Result<(), AppError> {
-    insert(db, workspace, Some(actor), action, target, detail, None).await
+    insert(db, workspace, Some(actor), action, target, detail, &[]).await
 }
 
 /// [`record`] something done in `channel`: only those who may read the channel, or
-/// manage channels, see it in the log.
+/// manage channels, see it in the log ([`audit_log`]; who was in a voice room, only the
+/// former).
 pub(crate) async fn record_in_channel(
     db: &mut PgConnection,
     workspace: WorkspaceId,
@@ -150,16 +159,41 @@ pub(crate) async fn record_in_channel(
     detail: &str,
     channel: ChannelId,
 ) -> Result<(), AppError> {
-    insert(
-        db,
-        workspace,
-        Some(actor),
-        action,
-        target,
-        detail,
-        Some(channel),
-    )
-    .await
+    let channels = &[channel];
+    insert(db, workspace, Some(actor), action, target, detail, channels).await
+}
+
+/// [`record`] `actor` moving `target` between two voice rooms: only those who may read
+/// both see it. To anyone else, even that `target` left the one they can read would say
+/// that there is another.
+pub(crate) async fn record_move(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: UserId,
+    target: UserId,
+    detail: &str,
+    (from, to): (ChannelId, ChannelId),
+) -> Result<(), AppError> {
+    let moved = AuditAction::VoiceMoved;
+    let (actor, target, rooms) = (Some(actor), Some(target), &[from, to]);
+    insert(db, workspace, actor, moved, target, detail, rooms).await
+}
+
+/// What an entry calls `channel`: `#name`, or that it's a private room, whose name is for
+/// those in it.
+pub(crate) async fn name_in_log(
+    db: &mut PgConnection,
+    channel: ChannelId,
+) -> Result<String, AppError> {
+    let (name, private_room): (String, bool) =
+        sqlx::query_as("SELECT name, is_room AND kind <> 'public' FROM channels WHERE id = $1")
+            .bind(channel.as_uuid())
+            .fetch_one(db)
+            .await?;
+    Ok(match private_room {
+        true => A_PRIVATE_ROOM.to_owned(),
+        false => format!("#{name}"),
+    })
 }
 
 /// Record something no one in the workspace did, such as an app's developer uploading a
@@ -171,9 +205,10 @@ pub(crate) async fn record_without_actor(
     target: Option<UserId>,
     detail: &str,
 ) -> Result<(), AppError> {
-    insert(db, workspace, None, action, target, detail, None).await
+    insert(db, workspace, None, action, target, detail, &[]).await
 }
 
+/// `channels`: where it was done, if somewhere; both rooms for a move.
 async fn insert(
     db: &mut PgConnection,
     workspace: WorkspaceId,
@@ -181,18 +216,20 @@ async fn insert(
     action: AuditAction,
     target: Option<UserId>,
     detail: &str,
-    channel: Option<ChannelId>,
+    channels: &[ChannelId],
 ) -> Result<(), AppError> {
+    let channel = |i: usize| channels.get(i).map(|c| c.as_uuid());
     sqlx::query(
         "INSERT INTO audit_log (workspace_id, actor_id, action, target_user_id, detail, \
-         channel_id) VALUES ($1, $2, $3, $4, $5, $6)",
+         channel_id, to_channel_id) VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(workspace.as_uuid())
     .bind(actor.map(|a| a.as_uuid()))
     .bind(action_name(action))
     .bind(target.map(|t| t.as_uuid()))
     .bind(detail)
-    .bind(channel.map(|c| c.as_uuid()))
+    .bind(channel(0))
+    .bind(channel(1))
     .execute(db)
     .await?;
     Ok(())
@@ -231,7 +268,7 @@ pub(crate) async fn lock_bans(
 ) -> Result<(), AppError> {
     let sql = match how {
         BanLock::Check => "SELECT 1 FROM workspaces WHERE id = $1 FOR SHARE",
-        BanLock::Change => "SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE",
+        BanLock::Change => "SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE",
     };
     sqlx::query(sql)
         .bind(workspace.as_uuid())
@@ -443,9 +480,12 @@ pub async fn audit_log(
          AND ($6::uuid IS NULL OR l.target_user_id = $6) \
          AND ($7::timestamptz IS NULL OR l.created_at >= $7) \
          AND ($8::timestamptz IS NULL OR l.created_at <= $8) \
-         AND ($10 \
+         AND (($10 AND l.action NOT IN ('voice_moved', 'voice_disconnected')) \
            OR (l.channel_id IS NULL AND l.action <> 'message_deleted') \
            OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
+        crate::authz::readable_predicate!("$9"),
+        ")) AND (l.to_channel_id IS NULL \
+           OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.to_channel_id AND ",
         crate::authz::readable_predicate!("$9"),
         ")) ORDER BY l.id DESC LIMIT $3"
     ))
@@ -460,7 +500,9 @@ pub async fn audit_log(
     .bind(actor.as_uuid())
     // Those who manage channels see every channel's name already. Others see an entry
     // made in a channel only if they can read it; a deleted message's entry from before
-    // entries kept their channel names it only in its text, so it stays hidden.
+    // entries kept their channel names it only in its text, so it stays hidden. Who was in
+    // a voice room is for those who can read it, whatever they manage; a move, for those
+    // who can read both.
     .bind(role.manages_channels())
     .fetch_all(&mut *conn)
     .await?;

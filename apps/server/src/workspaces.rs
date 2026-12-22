@@ -106,8 +106,42 @@ pub async fn create_channel(
     }
     let mut tx = pool.begin().await?;
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageChannels).await?;
+    let new = NewChannel {
+        name,
+        kind,
+        medium,
+        is_room: false,
+    };
+    let made = insert_channel(&mut tx, actor, workspace, new).await?;
+    tx.commit().await?;
+    Ok(made)
+}
+
+/// A channel to make.
+pub(crate) struct NewChannel<'a> {
+    pub name: &'a ChannelName,
+    pub kind: ChannelKind,
+    pub medium: ChannelMedium,
+    /// A temporary room, whose name needn't be free.
+    pub is_room: bool,
+}
+
+/// The part of [`create_channel`] that makes it, in the caller's transaction: the caller
+/// has decided that `maker` may.
+pub(crate) async fn insert_channel(
+    tx: &mut PgConnection,
+    maker: UserId,
+    workspace: WorkspaceId,
+    new: NewChannel<'_>,
+) -> Result<(ChannelDto, Vec<UserId>), AppError> {
+    let NewChannel {
+        name,
+        kind,
+        medium,
+        is_room,
+    } = new;
     // Serialize channel creation per workspace so the cap holds under concurrency.
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
         .bind(workspace.as_uuid())
         .execute(&mut *tx)
         .await?;
@@ -122,14 +156,16 @@ pub async fn create_channel(
     }
     let id = ChannelId::new();
     let inserted = sqlx::query(
-        "INSERT INTO channels (id, workspace_id, name, kind, medium) VALUES ($1, $2, $3, $4, $5) \
-         ON CONFLICT (workspace_id, name) DO NOTHING",
+        "INSERT INTO channels (id, workspace_id, name, kind, medium, is_room) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (workspace_id, name) WHERE NOT is_room DO NOTHING",
     )
     .bind(id.as_uuid())
     .bind(workspace.as_uuid())
     .bind(name.as_str())
     .bind(kind.as_str())
     .bind(medium.as_str())
+    .bind(is_room)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -140,14 +176,13 @@ pub async fn create_channel(
         ChannelKind::Private | ChannelKind::Unknown => {
             sqlx::query("INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)")
                 .bind(id.as_uuid())
-                .bind(actor.as_uuid())
+                .bind(maker.as_uuid())
                 .execute(&mut *tx)
                 .await?;
-            vec![actor]
+            vec![maker]
         }
-        ChannelKind::Public => member_ids(&mut tx, workspace).await?,
+        ChannelKind::Public => member_ids(&mut *tx, workspace).await?,
     };
-    tx.commit().await?;
     let channel = ChannelDto {
         id,
         workspace_id: workspace,
@@ -160,6 +195,7 @@ pub async fn create_channel(
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     Ok((channel, can_see))
 }

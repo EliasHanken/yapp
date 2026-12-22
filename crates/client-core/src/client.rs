@@ -238,6 +238,12 @@ pub enum ClientEvent {
     /// Someone joined or left a voice channel you can see, changed their mute or
     /// deafen, or started or stopped sharing; or you did; or we lost track (offline).
     VoiceChanged,
+    /// `by` disconnected you from the voice room `channel_id` (`voice.host.v1`). You may
+    /// join again.
+    VoiceDisconnected {
+        by: UserId,
+        channel_id: ChannelId,
+    },
     /// Who else is typing in a channel changed (see [`ClientHandle::typing_in`]).
     TypingChanged {
         channel_id: ChannelId,
@@ -749,6 +755,7 @@ impl ClientHandle {
             blocks,
             peace: Default::default(),
             welcome: Default::default(),
+            rooms: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),
@@ -773,6 +780,7 @@ impl ClientHandle {
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
             server_webhooks: Default::default(),
+            server_rooms: Default::default(),
             server_dm_requests: Default::default(),
             server_voice_ping: Default::default(),
             server_camera: Default::default(),
@@ -780,6 +788,7 @@ impl ClientHandle {
             server_apps_dev: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
+            hosting: Default::default(),
             friends,
             inbox,
             follow_fetch: Default::default(),
@@ -1260,6 +1269,21 @@ impl ClientHandle {
     /// Keep `text` as `timeline`'s unsent draft on this device ('' drops it).
     pub async fn save_draft(&self, timeline: Timeline, text: &str) -> Result<()> {
         self.shared.cache.save_draft(timeline, text).await
+    }
+
+    /// Take what you hadn't sent in channels that went, once: those `known` doesn't know
+    /// any more, as the lists last read here say.
+    pub fn take_unsent(&self, known: impl Fn(ChannelId) -> bool) -> Vec<crate::cache::Unsent> {
+        self.shared.cache.take_unsent(known)
+    }
+
+    /// Take `dir` as the server's list, for tests of apps built on this.
+    #[cfg(feature = "testing")]
+    pub async fn list_for_tests(
+        &self,
+        dir: yapp_protocol::http::ListWorkspacesResponse,
+    ) -> Result<()> {
+        self.shared.store_directory(dir).await
     }
 
     /// Others' messages in `channel` you haven't read (as in the sidebar lists).

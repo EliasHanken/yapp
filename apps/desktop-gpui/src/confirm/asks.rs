@@ -70,6 +70,40 @@ pub fn leave_channel(channel: &str) -> Ask {
     }
 }
 
+/// Ending the temporary room `name`, with `others` in voice there besides you.
+pub fn end_room(name: &str, others: usize) -> Ask {
+    Ask {
+        title: format!("End {name}?"),
+        detail: what_ending_does(others),
+        action: "End room",
+    }
+}
+
+fn what_ending_does(others: usize) -> String {
+    let out = match others {
+        0 => String::new(),
+        1 => "1 other person in it is taken out of the call. ".to_owned(),
+        n => format!("{n} other people in it are taken out of the call. "),
+    };
+    format!("{out}Its messages and files are deleted for everyone. This can't be undone.")
+}
+
+/// You asked for an open room and have a `private` one open, or the other way round.
+pub fn room_open_already(name: &str, private: bool, others: usize) -> Ask {
+    let (is, wanted) = match private {
+        true => ("private", "an open one"),
+        false => ("open to everyone in the workspace", "a private one"),
+    };
+    Ask {
+        title: "You already have a room open".into(),
+        detail: format!(
+            "{name} is {is}. To start {wanted}, end it first. {}",
+            what_ending_does(others)
+        ),
+        action: "End room",
+    }
+}
+
 pub fn block(name: &str) -> Ask {
     Ask {
         title: format!("Block {name}?"),
@@ -234,6 +268,17 @@ fn quote(text: &str) -> String {
     }
 }
 
+/// Before ending someone's place in a voice room.
+pub fn disconnect_from_voice(name: &str, room: &str) -> Ask {
+    Ask {
+        title: format!("Disconnect {name} from {room}?"),
+        detail: "They can join again right away. To keep them quiet, mute them for everyone \
+                 instead."
+            .into(),
+        action: "Disconnect",
+    }
+}
+
 /// Before a lockdown (beta slice 5b): everything it does, said up front.
 pub fn lock_down(workspace: &str) -> Ask {
     Ask {
@@ -306,5 +351,26 @@ mod tests {
         assert!(!ask.title.contains('\n'));
         assert!(ask.title.chars().count() < QUOTE_CHARS + 15);
         assert_eq!(delete_message("  ").title, "Delete this message?");
+    }
+
+    #[test]
+    fn ending_a_room_says_what_is_lost_and_who_is_put_out() {
+        let alone = end_room("adas-room", 0);
+        assert_eq!(alone.title, "End adas-room?");
+        assert!(
+            alone
+                .detail
+                .starts_with("Its messages and files are deleted")
+        );
+        assert!(
+            end_room("adas-room", 1)
+                .detail
+                .starts_with("1 other person ")
+        );
+        assert!(
+            end_room("adas-room", 4)
+                .detail
+                .starts_with("4 other people ")
+        );
     }
 }

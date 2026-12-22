@@ -430,6 +430,7 @@ mod tests {
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
             camera: false,
+            muted_by_staff: false,
         };
         let wanted = HashSet::from([ada, bob, cy, me]);
         let watchable = still_watchable(

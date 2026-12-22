@@ -169,10 +169,13 @@ fn golden_workspaces() {
                     muted: false,
                     muted_until: None,
                     slow_mode_s: 0,
+                    room: None,
                 }],
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                everyone_moves: false,
+                may_start_rooms: false,
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -477,7 +480,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::INBOX),
+        Some(&yapp_protocol::version::ROOMS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -488,6 +491,8 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::FRIENDS, "friends.v1");
     assert_eq!(yapp_protocol::version::CALLS_DIRECT, "calls.direct.v1");
     assert_eq!(yapp_protocol::version::INBOX, "inbox.v1");
+    assert_eq!(yapp_protocol::version::CAMERA, "camera.v1");
+    assert_eq!(yapp_protocol::version::ROOMS, "rooms.v1");
 }
 
 #[test]
@@ -757,6 +762,7 @@ fn workspace_management_types() {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     check(
         "create_workspace_request",
@@ -777,6 +783,8 @@ fn workspace_management_types() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                everyone_moves: false,
+                may_start_rooms: false,
             },
         },
     );
@@ -791,6 +799,8 @@ fn workspace_management_types() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: false,
+            everyone_moves: false,
+            may_start_rooms: false,
         },
     );
     check(
@@ -852,6 +862,7 @@ fn timed_mute_types() {
             muted: true,
             muted_until: Some(datetime!(2026-12-18 17:00 UTC)),
             slow_mode_s: 0,
+            room: None,
         },
     );
     check(
@@ -1335,6 +1346,7 @@ fn voice_types() {
             muted: false,
             muted_until: None,
             slow_mode_s: 0,
+            room: None,
         },
     );
     check(
@@ -1351,6 +1363,7 @@ fn voice_types() {
         self_deaf: false,
         sharing: None,
         camera: false,
+        muted_by_staff: false,
     };
     check(
         "join_voice_response",
@@ -1460,6 +1473,7 @@ fn share_types() {
                 since: datetime!(2026-12-15 18:30 UTC),
             }),
             camera: false,
+            muted_by_staff: false,
         }),
     );
     check(
@@ -1493,6 +1507,7 @@ fn camera_types() {
             self_deaf: false,
             sharing: None,
             camera: true,
+            muted_by_staff: false,
         }),
     );
     check(
@@ -1537,6 +1552,7 @@ fn a_camera_that_is_off_is_left_out() {
         self_deaf: false,
         sharing: None,
         camera: false,
+        muted_by_staff: false,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1545,6 +1561,136 @@ fn a_camera_that_is_off_is_left_out() {
     )
     .unwrap();
     assert_eq!(from_an_older_server, state, "no field reads as off");
+}
+
+// Hosting voice (`voice.host.v1`).
+
+#[test]
+fn voice_host_types() {
+    use yapp_protocol::share::MediaSource;
+    use yapp_protocol::voice_host::*;
+    let (kim, mira) = (UserId::from_uuid(uid(1)), UserId::from_uuid(uid(6)));
+    let (lounge, studio) = (ChannelId::from_uuid(uid(3)), ChannelId::from_uuid(uid(4)));
+    check(
+        "move_people_request",
+        &MovePeopleRequest {
+            to: studio,
+            user_ids: vec![kim, mira],
+        },
+    );
+    let outcomes = [
+        MoveOutcome::Moved,
+        MoveOutcome::NotThere,
+        MoveOutcome::CannotJoin,
+        MoveOutcome::RoomFull,
+        MoveOutcome::AboveYou,
+        MoveOutcome::Reconnecting,
+        MoveOutcome::AppTooOld,
+        MoveOutcome::TooOften,
+    ];
+    let people = outcomes.map(|outcome| MovedDto {
+        user_id: kim,
+        outcome,
+    });
+    check(
+        "move_people_response",
+        &MovePeopleResponse {
+            people: people.to_vec(),
+        },
+    );
+    check("voice_mute_request", &VoiceMuteRequest { minutes: 15 });
+    check(
+        "voice_settings_request",
+        &VoiceSettingsRequest {
+            everyone_moves: true,
+        },
+    );
+    check(
+        "frame_voice_moved",
+        &ServerFrame::VoiceMoved {
+            by: mira,
+            from: lounge,
+            to: studio,
+        },
+    );
+    check(
+        "frame_voice_disconnected",
+        &ServerFrame::VoiceDisconnected {
+            by: mira,
+            channel_id: lounge,
+        },
+    );
+    check(
+        "frame_voice_rights_muted",
+        &ServerFrame::VoiceRights {
+            channel_id: lounge,
+            sources: vec![
+                MediaSource::ScreenShare,
+                MediaSource::ScreenShareAudio,
+                MediaSource::Camera,
+            ],
+            reason: Some(HeldBackBy::Mute),
+            until: Some(datetime!(2026-12-22 15:40 UTC)),
+        },
+    );
+    check(
+        "frame_voice_rights_back",
+        &ServerFrame::VoiceRights {
+            channel_id: lounge,
+            sources: vec![MediaSource::Microphone],
+            reason: None,
+            until: None,
+        },
+    );
+    check(
+        "held_back_by",
+        &[
+            HeldBackBy::TimeOut,
+            HeldBackBy::Mute,
+            HeldBackBy::Lockdown,
+            HeldBackBy::Rules,
+        ],
+    );
+    check(
+        "frame_voice_joined_muted_by_staff",
+        &ServerFrame::VoiceJoined(VoiceStateDto {
+            user_id: kim,
+            channel_id: lounge,
+            self_mute: true,
+            self_deaf: false,
+            sharing: None,
+            camera: false,
+            muted_by_staff: true,
+        }),
+    );
+    check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
+    check(
+        "error_voice_muted",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::VoiceMuted,
+                message: "a moderator muted you here until 2026-12-22 15:40".into(),
+                limit: None,
+            },
+        },
+    );
+    check(
+        "voice_audit_actions",
+        &[
+            AuditAction::VoiceMoved,
+            AuditAction::VoiceDisconnected,
+            AuditAction::VoiceMuted,
+            AuditAction::VoiceUnmuted,
+            AuditAction::VoiceSettingsChanged,
+        ],
+    );
+    use yapp_protocol::version::{FEATURES, VOICE_HOST, app_features};
+    assert_eq!(VOICE_HOST, "voice.host.v1");
+    assert!(FEATURES.contains(&VOICE_HOST));
+    assert!(
+        app_features().contains(&VOICE_HOST),
+        "the app says who moved you before your microphone opens"
+    );
 }
 
 #[test]
@@ -2629,11 +2775,14 @@ fn keep_the_peace_types() {
                 muted: false,
                 muted_until: None,
                 slow_mode_s: 30,
+                room: None,
             }],
             sign_up_allowed: false,
             lockdown: Some(lockdown),
             timed_out_until: Some(since),
             rules_pending: false,
+            everyone_moves: false,
+            may_start_rooms: false,
         },
     );
 }
@@ -2840,6 +2989,8 @@ fn golden_welcome() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: true,
+            everyone_moves: false,
+            may_start_rooms: false,
         },
     );
     check(
@@ -3559,4 +3710,61 @@ fn an_older_app_reads_a_direct_offer_as_a_plain_join_and_skips_its_frames() {
         );
         assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
     }
+}
+
+// Temporary voice rooms (`rooms.v1`, docs/plans/2026-12-22-temporary-rooms.md).
+
+#[test]
+fn room_types() {
+    use yapp_domain::RoomMakers;
+    use yapp_protocol::rooms::{
+        RoomDto, RoomSettingsDto, StartRoomRequest, StartRoomResponse, UpdateRoomSettingsRequest,
+    };
+    check("start_room_request", &StartRoomRequest::default());
+    check(
+        "start_room_request_private",
+        &StartRoomRequest { private: true },
+    );
+    check(
+        "start_room_response",
+        &StartRoomResponse {
+            channel: ChannelDto {
+                id: ChannelId::from_uuid(uid(3)),
+                workspace_id: WorkspaceId::from_uuid(uid(2)),
+                name: "adas-room".into(),
+                kind: ChannelKind::Public,
+                medium: ChannelMedium::Voice,
+                latest_seq: Seq::ZERO,
+                last_read_seq: Seq::ZERO,
+                topic: "A room for now.".into(),
+                muted: false,
+                muted_until: None,
+                slow_mode_s: 0,
+                room: Some(RoomDto {
+                    made_by: Some(UserId::from_uuid(uid(1))),
+                }),
+            },
+        },
+    );
+    check(
+        "room_settings",
+        &RoomSettingsDto {
+            who: RoomMakers::Moderators,
+            max_open: 10,
+        },
+    );
+    check(
+        "audit_actions_rooms",
+        &[AuditAction::RoomSettingsChanged, AuditAction::RoomEnded],
+    );
+    check("rate_limit_rooms", &RateLimitKind::Rooms);
+
+    // Asking is strict: a choice this server doesn't know isn't taken for another.
+    let set = |who: &str| {
+        serde_json::from_value::<UpdateRoomSettingsRequest>(
+            serde_json::json!({ "who": who, "max_open": 5 }),
+        )
+    };
+    assert_eq!(set("nobody").unwrap().who, RoomMakers::Nobody);
+    assert!(set("robots").is_err());
 }

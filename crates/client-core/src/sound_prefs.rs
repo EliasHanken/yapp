@@ -15,7 +15,7 @@ pub enum SoundGroup {
     Calls,
     /// Others joining and leaving your call.
     People,
-    /// Your own joining and leaving, mute and deafen.
+    /// Your own joining, leaving and being moved, mute and deafen.
     Yours,
     /// Mentions and direct messages while the app isn't in front.
     Messages,
