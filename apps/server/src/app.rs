@@ -1076,6 +1076,15 @@ pub fn router(state: AppState) -> Router {
             get(crate::direct_calls::http::settings).put(crate::direct_calls::http::set_settings),
         )
         .route(
+            "/v1/channels/{id}/bans",
+            get(crate::channel_bans::http::list),
+        )
+        .route(
+            "/v1/channels/{id}/bans/{user_id}",
+            axum::routing::put(crate::channel_bans::http::keep_out)
+                .delete(crate::channel_bans::http::let_back_in),
+        )
+        .route(
             "/v1/channels/{id}/members/{user_id}",
             axum::routing::put(http::add_channel_member).delete(http::remove_channel_member),
         )
@@ -1305,6 +1314,7 @@ async fn spawn_inner(
     crate::media::spawn_follower(state.clone());
     crate::voice::rights::spawn_clock(state.clone());
     crate::rooms::spawn_keeper(state.clone());
+    crate::channel_bans::spawn_sweeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());

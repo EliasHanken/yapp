@@ -317,6 +317,21 @@ pub async fn list(
     Ok(rows.into_iter().map(Row::into_dto).collect())
 }
 
+/// Whether `bot` is a webhook's that posts into `channel`.
+pub(crate) async fn posts_into(
+    db: &mut PgConnection,
+    bot: UserId,
+    channel: ChannelId,
+) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM webhooks WHERE bot_id = $1 AND channel_id = $2)",
+    )
+    .bind(bot.as_uuid())
+    .bind(channel.as_uuid())
+    .fetch_one(db)
+    .await?)
+}
+
 /// Lock webhook `id` for a change by `actor`, who must manage its workspace's webhooks
 /// and read its channel: renewing hands out a URL that posts there (T72).
 async fn managed(db: &mut PgConnection, actor: UserId, id: WebhookId) -> Result<Row, AppError> {

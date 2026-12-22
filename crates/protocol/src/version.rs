@@ -193,6 +193,12 @@ pub const MESSAGE_CARDS: &str = "message_cards.v1";
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
 
+/// Keeping someone out of one channel ([`crate::channel_bans`]): the routes under
+/// `/v1/channels/{id}/bans`, and `kept_out` on `WorkspaceDto`, which says where someone
+/// keeps you out. A server without it has no such routes; an app without it is answered
+/// as on an unknown route, and only sees that the channel is gone.
+pub const CHANNEL_BANS: &str = "channel.bans.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -230,6 +236,7 @@ pub const FEATURES: &[&str] = &[
     ROOMS,
     MESSAGE_CARDS,
     LINK_CARDS,
+    CHANNEL_BANS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

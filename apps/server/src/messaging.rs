@@ -1515,6 +1515,8 @@ pub struct Listing {
     pub welcome: bool,
     /// The app speaks `voice.host.v1`: where everyone may move people.
     pub voice_host: bool,
+    /// The app speaks `channel.bans.v1`: where someone keeps the viewer out.
+    pub channel_bans: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
@@ -1529,6 +1531,7 @@ pub async fn list_workspaces(
         moderation,
         welcome,
         voice_host,
+        channel_bans,
     } = listing;
     let workspaces: Vec<WorkspaceRow> = sqlx::query_as(
         "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
@@ -1562,6 +1565,11 @@ pub async fn list_workspaces(
     .bind(viewer.as_uuid())
     .fetch_all(pool)
     .await?;
+
+    let mut kept_out = match channel_bans {
+        true => crate::channel_bans::kept_out_of(pool, viewer).await?,
+        false => Default::default(),
+    };
 
     workspaces
         .into_iter()
@@ -1624,6 +1632,7 @@ pub async fn list_workspaces(
                 may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
                     .is_some_and(|who| who.include(role)),
                 link_cards_off: !w.link_cards,
+                kept_out: (kept_out.remove(&WorkspaceId::from_uuid(id))).unwrap_or_default(),
             })
         })
         .collect()

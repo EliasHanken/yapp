@@ -356,6 +356,7 @@ CREATE TABLE channel_bans (
     banned_by  uuid REFERENCES users (id) ON DELETE SET NULL,
     reason     text NOT NULL DEFAULT '' CHECK (char_length(reason) <= 200),
     created_at timestamptz NOT NULL DEFAULT now(),
+    until      timestamptz,          -- added when built: none, until it's lifted
     PRIMARY KEY (channel_id, user_id)
 );
 CREATE INDEX channel_bans_user ON channel_bans (user_id);
@@ -392,7 +393,8 @@ AND EXISTS (SELECT 1 FROM memberships m
                AND (m.role = ANY (r.held_by)
                  OR EXISTS (SELECT 1 FROM member_roles mr
                             WHERE mr.role_id = r.id AND mr.user_id = $u)))))
-AND NOT EXISTS (SELECT 1 FROM channel_bans b WHERE b.channel_id = c.id AND b.user_id = $u)
+AND EXISTS (SELECT 1 FROM channel_bans b WHERE b.channel_id = c.id AND b.user_id = $u
+            AND (b.until IS NULL OR b.until > now())) IS NOT TRUE
 ```
 
 The conversation half doesn't change. Everything in the "Who uses that rule" row above
@@ -539,8 +541,22 @@ moderator the name of a room they can't see. Moving yourself is a join and isn't
 `PUT` and `DELETE /v1/channels/{id}/bans/{user}` `{ "reason": "" }`, and `GET …/bans`, for
 "Keep people out of a channel", on someone below you, in a channel you can read.
 
-- It beats every way in: public, listed by name, or through a role. In a private channel
-  their `channel_members` row goes too, and adding them again is refused until it's lifted.
+**As built (slice 5)**, where it differs from what was planned here:
+
+- It may end by itself: 5 minutes to 30 days, or until it's lifted (`until`).
+- In a private channel their `channel_members` row stays, and counts again once the ban
+  ends: deleting it would make every timed ban there last for ever. Adding them meanwhile is
+  refused.
+- Its own capability, `channel.bans.v1`, since `roles.v1` comes with slice 6. The list of
+  workspaces says which channels you're kept out of and until when (`kept_out`), so an app
+  that was offline learns it too.
+- Connections stay open: the hub takes just the channel out of them (`channel_lost`).
+- Refused on someone's own temporary room, which can be ended instead.
+- Changes count towards the limit on small changes (60 a minute) that is there already.
+
+What holds:
+
+- It beats every way in: public, listed by name, or through a role.
 - They lose it at once (table above) and get one notice: "A moderator is keeping you out of
   #general." In the app the channel then just isn't there.
 - It outlives leaving and rejoining. Deleting an account clears it explicitly, since a
@@ -600,8 +616,8 @@ Today's look. No permission matrix with 40 rows of ticks and crosses.
   `Role::may`; without `voice.host.v1` nothing can be dragged.
 - **New fields**, only for apps with the feature: `WorkspaceDto.standing`,
   `MemberDto.roles` and `level`, `ChannelDto.limited` and `you_cant`.
-- **Going back to an older server binary** after slice 5 forgets channel bans, since the
-  old rule doesn't know the table. The deploy notes say so.
+- **Going back to an older server binary** after slice 5 means restoring the backup from
+  before it (docs/self-hosting.md §8), so channel bans made since are lost with the rest.
 - **Templates** (`crates/domain/src/template.rs`) make public channels and no roles. They
   may gain roles in slice 11: a *Host* for gaming, *Announcers* and a limited
   #announcements for communities. Only for new workspaces.
@@ -620,7 +636,7 @@ Today's look. No permission matrix with 40 rows of ticks and crosses.
 | Roles on one person | 20 |
 | Roles listed on one channel, per use | 20 |
 | Role names | 1–32 characters, one line, no hidden characters (`has_hidden_characters`), unique |
-| Changing roles, lists and channel bans | 30 a minute per person (new `RateLimitKind::Roles`) |
+| Changing roles, lists and channel bans | 30 a minute per person (new `RateLimitKind::Roles`); channel bans came first and count as small changes, 60 a minute |
 | Moves | 30 a minute per mover; 3 a minute per person moved |
 | Disconnects and mutes | 30 a minute per person, with moves (`RateLimitKind::VoiceHost`) |
 
@@ -664,8 +680,8 @@ T84 is being built with slice 3. The other row takes the next free number when s
 | next | Roles and channel access (`roles.v1`): someone giving themselves or a friend more than they have; a role used to enter a private channel unseen; acting on someone above; a path that doesn't know the new rule (search, a file, an app's queue, an AI tool, a list of readers written by hand); access kept after it was taken (an open connection, a voice seat, a queued event, a cache); a deleted role opening a channel; a channel ban dodged by rejoining or a role; the "why" view telling about channels or bans |
 |---|---|
 | **Planned** | One predicate and `readers!` made from it; no hand-written audience. Roles only add; unknown switches count for nothing; a limit stays when its last role goes. You can't give a switch you lack or a role that opens a private channel you can't read, the owner included; "Manage roles" only from the owner or an admin; Everyone never gets staff switches. Tenant keys on every table. Every change works out who lost access in its transaction and rechecks connections, seats and passes. Bans have no key to the membership. "Why" answers `404` for a channel the asker can't read, and doesn't name who banned you. All changes audited, channel ones only to those who can read it. |
-| **Residual** | What was seen or saved can't be recalled, and an offline device keeps its copy until it connects. Anyone in a private channel who can give out a listed role can let people in (the app says who). The refusal to give a role tells you a private channel exists. Two people with "Manage roles" can give each other what each has. A server rolled back to before slice 5 forgets channel bans. |
-| **Tests (to write)** | `apps/server/tests/roles_matrix.rs` (`every_door_asks_the_same_rule`, `a_role_never_takes_anything_away`, `nobody_gives_what_they_dont_have`, `the_owner_cant_enter_a_private_channel_through_a_role`, `deleting_the_last_listed_role_keeps_it_limited`), `channel_bans.rs` (`a_ban_beats_every_way_in`, `rejoining_doesnt_lift_it`, `a_bot_can_be_kept_out`), `migration_readers.rs` |
+| **Residual** | What was seen or saved can't be recalled, and an offline device keeps its copy until it connects. Anyone in a private channel who can give out a listed role can let people in (the app says who). The refusal to give a role tells you a private channel exists. Two people with "Manage roles" can give each other what each has. |
+| **Tests (to write)** | `apps/server/tests/roles_matrix.rs` (`every_door_asks_the_same_rule`, `a_role_never_takes_anything_away`, `nobody_gives_what_they_dont_have`, `the_owner_cant_enter_a_private_channel_through_a_role`, `deleting_the_last_listed_role_keeps_it_limited`), `migration_readers.rs`; channel bans have theirs (T97) |
 
 | T84 | Hosting voice (`voice.host.v1`): someone moved to where they're heard by people they didn't choose; a microphone, camera or share opened by someone else; being thrown between rooms; a move used to get into a room, or to find who is in a private call; a mute that a changed app ignores |
 |---|---|
@@ -684,7 +700,7 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 | 2 | `feat(server): a time-out reaches a call already going` (`recheck` on `media_rights`, `MediaBackend::restrict`, `voice.rights`; T66's residual closed) | M |
 | 3 | `feat(server): move, disconnect and mute people in voice` (three powers for moderators up, `voice_mutes`, `Hub::move_seat`, limits, audit, `voice.host.v1`, T84) | M |
 | 4 | `feat(desktop): drag people between voice rooms` (client-core, the toast and the one-second wait, dragging, person menu, ⌘J, screen readers), walked with two accounts | M |
-| 5 | `feat(server): keep someone out of a channel` (`channel_bans` in the predicate, `readers!` replacing the hand-written audiences, measurements). With `feat(desktop)`: menu, dialog, list | M + S |
+| ✅ 5 | `feat(server): keep someone out of a channel` (`channel_bans` in the predicate, `readers!` replacing the hand-written audiences, measurements). With `feat(desktop)`: menu, dialog, list | M + S |
 | 6 | `feat(server): custom roles` (first commit: every check asks for its own power through `Standing`, no behaviour change; then tables, giving, levels, limits, `roles.v1`) | L |
 | 7 | `feat(server): who can see and use a channel` (`channel_roles`, `limited`, closing a channel, `can_post` and what isn't posting, `mcp_reach!`, "why", measurements, its threat row) | M |
 | 8 | `feat(client-core): standing and roles`, and moving the app's checks to it | S–M |

@@ -24,6 +24,7 @@ mod bot_gateway;
 mod bot_load;
 mod calls;
 mod camera;
+mod channel_bans;
 mod crash_reports;
 mod custom_emoji;
 mod db;

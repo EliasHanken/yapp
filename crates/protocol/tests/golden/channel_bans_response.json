@@ -1,0 +1,27 @@
+{
+  "bans": [
+    {
+      "at": "2026-12-22T14:05:00Z",
+      "banned_by": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      },
+      "reason": "spam",
+      "until": "2026-12-22T15:05:00Z",
+      "user": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      }
+    },
+    {
+      "at": "2026-12-22T14:05:00Z",
+      "user": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      }
+    }
+  ]
+}
