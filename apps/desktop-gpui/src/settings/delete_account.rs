@@ -18,6 +18,7 @@ use crate::shell::input_colors;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::problem;
 
 pub(super) struct DeleteSection {
     pub(super) username: Entity<TextInput>,
@@ -137,14 +138,11 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
         let state = &self.delete_account;
-        let problem = state.problem.clone().map(|e| {
-            div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e)
-        });
+        let problem = state
+            .problem
+            .clone()
+            .map(|e| problem(e, &t).font_weight(FontWeight::MEDIUM));
         let typed = state.username.read(cx).text().to_owned();
         let ready = username_matches(&typed, &self.client.user().username) && !state.busy;
         let label = if state.busy {

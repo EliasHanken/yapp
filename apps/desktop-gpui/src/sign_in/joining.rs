@@ -131,8 +131,10 @@ impl SignIn {
         }
     }
 
-    /// The link or the server changed: an answer about another one no longer counts.
+    /// The link or the server changed: an answer about another one no longer counts, nor
+    /// does why that one didn't work.
     pub(super) fn invite_changed(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
         let (invite, server) = (self.text(&self.invite, cx), self.text(&self.server, cx));
         let stale = match &self.joining {
             Joining::Link => false,

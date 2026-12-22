@@ -18,6 +18,7 @@ use crate::segmented::{segment, segmented};
 use crate::settings::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use crate::updates::{self, UpdateAction};
 
@@ -180,12 +181,7 @@ impl SettingsPanel {
                     .text_color(c.muted)
                     .child(note)
             }))
-            .children(restart_failed.map(|e| {
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            .children(restart_failed.map(|e| problem(e, &t).text_size(px(t.size.small))))
             .when_some(channels, |d, channels| d.child(channels))
     }
 

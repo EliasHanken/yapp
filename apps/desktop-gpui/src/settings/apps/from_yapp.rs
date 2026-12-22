@@ -22,6 +22,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button, secondary_button};
 use crate::ui::pill;
+use crate::ui::problem::problem;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 
@@ -101,13 +102,10 @@ impl AppsPage {
         let body = match self.from_yapp.as_ref()? {
             Remote::Loading => muted("Loading…"),
             Remote::Failed(why) => div()
-                .id("from-yapp-failed")
-                .role(Role::Alert)
-                .aria_label(SharedString::from(why.clone()))
                 .flex()
                 .items_center()
                 .gap(Theme::space(3))
-                .child(div().text_color(c.danger).child(why.clone()))
+                .child(problem(why.clone(), &t))
                 .child(
                     secondary_button("from-yapp-again", "Try again", &t)
                         .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),

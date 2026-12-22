@@ -4,9 +4,9 @@
 //! "Save and ask again".
 
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_domain::{
@@ -20,6 +20,7 @@ use crate::text_input::{Changed, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::check_box::check_row;
+use crate::ui::problem::{outcome, problem};
 
 pub(crate) struct WelcomeEditor {
     theme: Theme,
@@ -209,10 +210,7 @@ impl Render for WelcomeEditor {
                 .text_color(c.muted)
                 .child("Loading…")
                 .into_any_element(),
-            Remote::Failed(e) => div()
-                .text_color(c.danger)
-                .child(e.clone())
-                .into_any_element(),
+            Remote::Failed(e) => problem(e.clone(), &t).into_any_element(),
             Remote::Loaded(()) => {
                 let description = self.description.read(cx).text().to_owned();
                 let rules = self.rules.read(cx).text().to_owned();
@@ -262,17 +260,7 @@ impl Render for WelcomeEditor {
                              before they post again.",
                         ))
                     })
-                    .when_some(self.note.clone(), |d, note| {
-                        d.child(match note {
-                            Ok(said) => div().text_color(c.muted).child(said).into_any_element(),
-                            Err(why) => div()
-                                .id("welcome-editor-error")
-                                .role(gpui::Role::Alert)
-                                .text_color(c.danger)
-                                .child(why)
-                                .into_any_element(),
-                        })
-                    })
+                    .when_some(self.note.clone(), |d, note| d.child(outcome(note, &t)))
                     .child(
                         div().flex().child(
                             button::primary_button("welcome-save", save_label, !self.busy, &t)
