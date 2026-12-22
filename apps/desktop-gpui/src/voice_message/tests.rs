@@ -4,6 +4,7 @@
 mod by_itself;
 mod in_a_call;
 mod leaving;
+mod listening;
 mod on_its_way;
 mod out_of_sight;
 
@@ -14,6 +15,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::{ClientHandle, UndoSend};
 use yapp_domain::{ChannelId, Role, WorkspaceId};
+use yapp_protocol::http::MessageDto;
 
 use super::{HELD, Stage, TICK};
 use crate::a11y_tree;
@@ -36,11 +38,22 @@ struct Opened<'a> {
 
 /// A chat with a channel open, on a server with voice messages, connected or not.
 fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
+    open_with(cx, online, |_| Vec::new())
+}
+
+/// [`open`], with the messages `said` makes for its channel.
+fn open_with(
+    cx: &mut TestAppContext,
+    online: bool,
+    said: impl FnOnce(ChannelId) -> Vec<MessageDto>,
+) -> Opened<'_> {
     let here = workspace("Acme", Role::Member, &["general", "design"]);
     let (workspace, channel, elsewhere) = (here.id, here.channels[0].id, here.channels[1].id);
+    let said = said(channel);
     let (rt, client, dir) = offline_client_with(|cache| async move {
         let kept = cache.upsert_directory(vec![here], Vec::new()).await;
         kept.expect("workspaces kept");
+        cache.apply_messages(said).await.expect("messages kept");
     });
     client.pretend_server_has_voice_messages(true);
     if online {
@@ -50,6 +63,8 @@ fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
         crate::form::bind_keys(cx);
         crate::text_input::bind_keys(cx);
         crate::confirm::bind_keys(cx);
+        crate::message_row::bind_keys(cx);
+        crate::tabbing::bind_keys(cx);
         crate::bind_keys(cx);
     });
     let (handle, for_shell) = (rt.handle().clone(), client.clone());

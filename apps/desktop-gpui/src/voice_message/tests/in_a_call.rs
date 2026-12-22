@@ -5,10 +5,11 @@ use yapp_client_core::VoiceChoice;
 use yapp_client_core::call::CallQuiet;
 use yapp_protocol::http::VoiceStateDto;
 
+use super::super::LAST_SOUND;
 use super::*;
 
 /// You, in a call.
-fn join(o: &mut Opened<'_>) {
+pub(super) fn join(o: &mut Opened<'_>) {
     let room = ChannelId::new();
     let you = VoiceStateDto {
         user_id: o.client.user_id(),
@@ -47,9 +48,18 @@ fn it_hears_neither_and_is_silent_while_you_record(cx: &mut TestAppContext) {
     o.update(|s, window, cx| s.play_voice_message(window, cx));
     assert_eq!(o.client.call_quiet(), Some(CallQuiet::Microphone));
     assert!(o.says("The call can't hear you while you listen"));
-    // From one straight into the next: never open in between.
+    // Its last sound is in the air still.
     o.update(|s, window, cx| s.play_voice_message(window, cx));
+    assert_eq!(o.client.call_quiet(), Some(CallQuiet::Microphone));
+    assert!(!o.says("while you listen"));
+    o.cx.executor().advance_clock(LAST_SOUND);
+    o.cx.run_until_parked();
     assert_eq!(o.client.call_quiet(), None);
+    // From one straight into the next: never open in between.
+    o.update(|s, window, cx| {
+        s.play_voice_message(window, cx);
+        s.play_voice_message(window, cx);
+    });
     o.clear();
     o.record();
     assert_eq!(o.client.call_quiet(), Some(CallQuiet::Everything));
@@ -86,4 +96,23 @@ fn unmuting_meanwhile_says_that_it_counts_for_afterwards(cx: &mut TestAppContext
     let toast = o.toast().unwrap_or_default();
     assert!(toast.contains("can't hear you until"), "{toast}");
     assert!(!o.client.mic_open());
+}
+
+/// Listening to a message is as private to you, wherever its line is.
+#[gpui::test]
+fn it_doesnt_hear_a_message_you_play(cx: &mut TestAppContext) {
+    let mut o = listening::open(cx);
+    join(&mut o);
+    o.update(|s, window, cx| s.press_play(&listening::heard(s, 0), window, cx));
+    assert_eq!(o.client.call_quiet(), None, "nothing sounds while it loads");
+    o.wait_until("the sound", |o| listening::is_playing(o));
+    assert_eq!(o.client.call_quiet(), Some(CallQuiet::Microphone));
+    assert!(o.says("The call can't hear you while you listen"));
+    let elsewhere = o.elsewhere;
+    o.update(|s, _, cx| s.select_channel(elsewhere, cx));
+    o.wait_until("the line on top", |o| {
+        o.says("Playing. The call can't hear you while you listen")
+    });
+    o.update(|s, _, cx| s.stop_listening(cx));
+    o.wait_until("the call", |o| o.client.call_quiet().is_none());
 }

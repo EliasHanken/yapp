@@ -12,6 +12,7 @@ use gpui::{
 use yapp_client_core::call::CallQuiet;
 use yapp_protocol::voice_messages::{LONGEST, Waveform};
 
+use super::listening::bars_played;
 use super::{LEVELS, NOTHING_HEARD, NOTHING_HEARD_AFTER, Stage};
 use crate::command_chip::key_hint;
 use crate::composer::{ComposeTarget, frame};
@@ -22,7 +23,8 @@ use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
 
-const BAR_HEIGHT: f32 = 24.0;
+pub(super) const BAR_HEIGHT: f32 = 24.0;
+pub(super) const CALL_CANT_HEAR: &str = "The call can't hear you while you listen.";
 /// From here on it says how much time is left.
 const ENDING_SOON: Duration = Duration::from_secs(30);
 
@@ -54,17 +56,19 @@ fn bars(levels: impl Iterator<Item = (f32, Hsla)>) -> gpui::Div {
         .gap(px(2.0))
         .h(px(BAR_HEIGHT))
         .overflow_hidden()
-        .children(levels.map(|(level, colour)| {
-            div()
-                .flex_none()
-                .w(px(2.0))
-                .h(px((level * BAR_HEIGHT).max(2.0)))
-                .rounded(px(1.0))
-                .bg(colour)
-        }))
+        .children(levels.map(|(level, colour)| bar(level, colour)))
 }
 
-fn time(length: Duration, t: &Theme) -> gpui::Div {
+pub(super) fn bar(level: f32, colour: Hsla) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(2.0))
+        .h(px((level * BAR_HEIGHT).max(2.0)))
+        .rounded(px(1.0))
+        .bg(colour)
+}
+
+pub(super) fn time(length: Duration, t: &Theme) -> gpui::Div {
     div()
         .flex_none()
         .w(px(34.0))
@@ -175,28 +179,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let timeline = self.timeline_of(target)?;
-        let Stage::Ready {
-            recorded,
-            playing,
-            silent,
-        } = self.voice_messages.stage_in(timeline)?
-        else {
+        let Stage::Ready { recorded, silent } = self.voice_messages.stage_in(timeline)? else {
             return None;
         };
         let t = self.theme;
         let c = t.colors;
-        let position = playing.as_ref().map(|p| p.position());
-        // How many of the bars have been played.
-        let played = position.map_or(0, |at| {
-            let part = at.as_secs_f32() / recorded.length.as_secs_f32().max(0.001);
-            (part * Waveform::PARTS as f32).round() as usize
-        });
+        let position = self.voice_messages.listener.draft_at();
+        let played = position.map_or(0, |at| bars_played(at, recorded.length));
         let levels = recorded.waveform.levels().iter().enumerate();
         let levels = levels.map(|(i, level)| {
             let height = f32::from(*level) / f32::from(Waveform::LOUDEST);
             (height, if i < played { c.accent } else { c.soft })
         });
-        let (glyph, label) = match playing {
+        let (glyph, label) = match position {
             Some(_) => (Icon::Stop, "Stop playing"),
             None => (Icon::Play, "Play"),
         };
@@ -270,7 +265,7 @@ impl Shell {
         };
         let call = self.call_quiet_for(target).map(|quiet| match quiet {
             CallQuiet::Everything => "The call can't hear you, and is silent, while you record.",
-            CallQuiet::Microphone => "The call can't hear you while you listen.",
+            CallQuiet::Microphone => CALL_CANT_HEAR,
         });
         let read_out = [says.warning_aloud, call, says.calm];
         let read_out: Vec<&str> = read_out.into_iter().flatten().collect();
