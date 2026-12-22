@@ -136,6 +136,11 @@ fn a_pause_shows_nothing_of_what_happens_in_it() {
     assert!(!app.received(0).contains("hunter2"));
 }
 
+/// Its parts meet only here, so that nothing that looks for keys finds one.
+fn made_up_key() -> String {
+    ["ghp", "Qz7Rw2Xk9Tv4Bn6Hm3Jd8Lf5Pg1Ys0Cu4AeW"].join("_")
+}
+
 /// The promise itself. A secret is printed in every state in which nothing may be sent, and
 /// just before a pause or a stop, when it's still on its way to the app. And in every way
 /// that could keep it for later: scrolled away, cleared (with the cursor on the second row,
@@ -151,18 +156,18 @@ fn a_secret_printed_while_nothing_may_be_sent_never_leaves() {
     let window = Window::open(&home, SHARES);
     let app = App::welcome(&listener);
     window.wait_for("$");
-    let mut rows = 24;
+    let rows = std::cell::Cell::new(24);
     // Goes on, and shows `mark`; then someone comes late and the window grows.
-    let mut goes_on = |tell: Tell, mark: &str| {
+    let goes_on = |tell: Tell, mark: &str| {
         app.tell(tell);
         let (start, end) = mark.split_at(3);
         window.runs(&format!("printf '\\033[?2026l'; echo {start}''{end}"));
         app.wait_for(mark);
         app.late();
-        rows += 20;
-        window.resize(80, rows);
+        rows.set(rows.get() + 20);
+        window.resize(80, rows.get());
         until("the new size", || {
-            app.view.lock().unwrap().size() == [80, rows]
+            app.view.lock().unwrap().size() == [80, rows.get()]
         });
         app.late();
     };
@@ -216,6 +221,51 @@ fn a_secret_printed_while_nothing_may_be_sent_never_leaves() {
     app.late();
     assert!(app.received(told).contains("empty"));
     assert!(!app.received(told).contains("cleared"));
+
+    // Nothing may be sent of a key at any time. From a file, typed, wrapped, scrolled away,
+    // half overwritten, in a window that changes.
+    let key = made_up_key();
+    std::fs::write(home.path().join("key"), format!("{key}\n")).unwrap();
+    let from = app.told();
+    window.runs("cat key; echo from a fi''le");
+    app.wait_for("from a file");
+    window
+        .runs("printf '%s\\r\\033[6C   \\n' \"$(cat key)\"; printf '%s\\rover\\n' \"$(cat key)\"");
+    app.late();
+    window.runs("clear; echo type he''re");
+    app.wait_for("type here");
+    window.types(b": ");
+    for letter in key.as_bytes().chunks(1) {
+        window.types(letter);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    window.wait_for(&key);
+    window.resize(50, rows.get());
+    until("the new size", || {
+        app.view.lock().unwrap().size() == [50, rows.get()]
+    });
+    app.late();
+    window.types(b"\r");
+    window.runs("i=0; while [ $i -lt 300 ]; do cat key; i=$((i+1)); done; echo many ti''mes");
+    app.wait_for("many times");
+    app.late();
+    let sent = app.received(from);
+    assert!(sent.contains("\u{2022}\u{2022}\u{2022}\u{2022} hidden"));
+    for piece in key.as_bytes()[4..].windows(3) {
+        let piece = std::str::from_utf8(piece).unwrap();
+        assert!(!sent.contains(piece), "{piece} of a key left");
+    }
+
+    // What everyone saw and the person then hid.
+    window.runs("clear; echo oo''ps");
+    app.wait_for("oops");
+    app.tell(Tell::Hide { lines: 20 });
+    until("hidden", || !app.rows().concat().contains("oops"));
+    let told = app.told();
+    window.runs("echo go''ing on");
+    app.wait_for("going on");
+    app.late();
+    assert!(!app.received(told).contains("oops"));
 
     window.types(b"exit\r");
     until("the app hears", || app.is_over());

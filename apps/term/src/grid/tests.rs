@@ -5,6 +5,10 @@ use super::*;
 
 const SMALL: Size = Size { cols: 20, rows: 4 };
 
+fn sent(update: &Update) -> String {
+    String::from_utf8(update.clone().packets().concat()).unwrap()
+}
+
 fn give(view: &mut View, update: Update) -> Took {
     let mut took = Took::Waiting;
     for packet in update.packets() {
@@ -18,6 +22,8 @@ fn give(view: &mut View, update: Update) -> Took {
 struct Pair {
     grid: Grid,
     view: View,
+    /// Every byte that left, also for someone who came late after each update.
+    all: String,
 }
 
 impl Pair {
@@ -25,6 +31,7 @@ impl Pair {
         let mut pair = Pair {
             grid: Grid::new(size),
             view: View::default(),
+            all: String::new(),
         };
         pair.tell();
         pair
@@ -32,6 +39,8 @@ impl Pair {
 
     fn tell(&mut self) {
         if let Some(update) = self.grid.update() {
+            self.all += &sent(&update);
+            self.all += &sent(&self.grid.whole());
             assert_eq!(give(&mut self.view, update), Took::Current);
         }
     }
@@ -328,6 +337,8 @@ const PIECES: [&str; 42] = [
     "\x1b[?2026l",
 ];
 
+const WIDE: [&str; 2] = ["\u{4f60}\u{597d}", "\u{1f600}"];
+
 /// Another terminal, that gets everything as it is.
 struct Other {
     term: Term<VoidListener>,
@@ -509,9 +520,13 @@ fn a_viewer_has_the_sharers_screen_whatever_was_printed() {
         let mut late = View::default();
         for step in 0..150 {
             for _ in 0..random.below(30) {
-                let piece = PIECES[random.below(PIECES.len())].as_bytes();
-                pair.grid.feed(piece);
-                other.feed(piece);
+                let piece = PIECES[random.below(PIECES.len())];
+                // The other one blanks letters beside half of a wide character.
+                if !resizes && WIDE.contains(&piece) {
+                    continue;
+                }
+                pair.grid.feed(piece.as_bytes());
+                other.feed(piece.as_bytes());
             }
             if resizes && random.below(40) == 0 {
                 let (cols, rows) = (random.below(60) as u16, random.below(20) as u16);
@@ -540,6 +555,327 @@ fn a_viewer_has_the_sharers_screen_whatever_was_printed() {
             if step >= 70 {
                 assert_eq!(late.screen(), now, "late, seed {seed}, step {step}");
             }
+        }
+    }
+}
+
+/// What makes a made-up key secret: no three characters of it come twice, or anywhere else.
+const BODY: &str = "Qz7Rw2Xk9Tv4Bn6Hm3Jd8Lf5Pg1Ys0Cu4AeW";
+
+/// A made-up key. Its parts meet only here, so that nothing that looks for keys finds one.
+fn key(kind: &str) -> String {
+    format!("{kind}{BODY}")
+}
+
+/// Three characters of [`BODY`] that got out, if any.
+fn leak(all: &str) -> Option<&'static str> {
+    (0..BODY.len() - 2)
+        .map(|i| &BODY[i..i + 3])
+        .find(|piece| all.contains(piece))
+}
+
+const SHOWN: &str = "\u{2022}\u{2022}\u{2022}\u{2022} hidden";
+
+#[test]
+fn a_key_typed_letter_by_letter_shows_its_first_letters_and_never_its_length() {
+    for kind in [
+        "ghp_",
+        "github_pat_",
+        "xoxb-",
+        "sk_live_",
+        "eyJ",
+        "AKIA",
+        "MY_TOKEN=",
+    ] {
+        let mut pair = Pair::new(Size { cols: 80, rows: 4 });
+        pair.print(b"$ echo ");
+        for c in kind.chars() {
+            pair.print(c.to_string().as_bytes());
+        }
+        assert_eq!(pair.screen()[0], format!("$ echo {kind}"));
+        // Capitals and digits, as AWS has them.
+        let body = BODY.to_uppercase();
+        let mut n = None;
+        for c in body.chars() {
+            // As a shell with colours does it: the letter, and again with the whole word.
+            pair.print(format!("\x1b[4m{c}\x1b[24m\x08\x1b[4m{c}\x1b[24m").as_bytes());
+            let n = *n.get_or_insert(pair.grid.n);
+            assert_eq!(pair.grid.n, n, "{kind}: nothing leaves for another letter");
+        }
+        let name = if kind.ends_with('=') { kind } else { "" };
+        assert_eq!(pair.screen()[0], format!("$ echo {name}{SHOWN}"));
+        let end = pair.screen()[0].chars().count() as u16;
+        assert_eq!(pair.view.cursor(), Some([0, end]));
+        assert!(!pair.all.contains(&format!("{kind}{}", &body[..1])));
+        pair.print(b" && ls");
+        assert_eq!(pair.screen()[0], format!("$ echo {name}{SHOWN} && ls"));
+    }
+}
+
+#[test]
+fn a_key_is_hidden_in_whatever_pieces_and_places_it_comes() {
+    let key = key("ghp_");
+    for size in [
+        SMALL,
+        Size { cols: 80, rows: 4 },
+        Size { cols: 3, rows: 30 },
+    ] {
+        for column in 0..size.cols.min(30) {
+            for split in 1..key.len() {
+                let (one, two) = key.split_at(split);
+                for (before, between) in [("", ""), ("\x1b[?2026h", "\x1b[?2026l"), ("", "\x1b[1m")]
+                {
+                    let mut pair = Pair::new(size);
+                    pair.print(format!("\x1b[{column}C{before}{one}").as_bytes());
+                    pair.print(format!("{between}{two} and more").as_bytes());
+                    pair.grid.resize(Size::nearest(size.cols + 7, size.rows));
+                    pair.tell();
+                    pair.grid.resize(Size::nearest(size.cols - 1, size.rows));
+                    pair.tell();
+                    pair.print(b"\r\n\n");
+                    assert_eq!(
+                        leak(&pair.all),
+                        None,
+                        "{size:?} {column} {split} {between:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_left_of_a_key_is_hidden_too() {
+    let key = key("ghp_");
+    // In one go, so that no update sees the key as it was.
+    for spoils in [
+        "\rfoo",
+        "\r\x1b[4Cx",
+        "\r\x1b[6C   ",
+        "\r\x1b[6C\x1b[1K",
+        "\r\x1b[5X",
+        "\r\x1b[5P",
+        "\r\x1b[2C\x1b[@",
+        "\r\x1b[4h  gh\x1b[4l",
+        "\x1b[10D ",
+        "\x08\x08\x08\x08\x08 ",
+        "\x1b[A\x1b[2K",
+        "\x1b[A\x1b[L",
+        "\x1b[A\x1b[M",
+        "\x1b[H\x1b[M",
+        "\x1b[H\x1b[1J",
+        "\x1b[2;4r\x1b[2;1H\x1bM",
+        "\x1b[3S",
+        "\x1b[2T",
+        "\r\n\n\n\n\x1b[3J",
+        "\x1b[1;2r\x1b[2;1H\n",
+    ] {
+        for (cols, first) in [(20, ""), (20, "\r\n"), (80, ""), (20, "\x1b[?1049h\x1b[H")] {
+            let mut pair = Pair::new(Size { cols, rows: 4 });
+            pair.print(format!("{first}{key}{spoils}").as_bytes());
+            pair.print(b"\x1b[4;1H\n\n");
+            assert_eq!(leak(&pair.all), None, "{first:?} {spoils:?} on {cols}");
+        }
+    }
+}
+
+#[test]
+fn the_tail_of_a_key_stays_hidden_when_its_beginning_is_gone() {
+    let key = key("ghp_");
+    // Above the screen when the yes comes, or a clear.
+    let mut pair = Pair::new(SMALL);
+    pair.grid.feed(format!("{key}\r\n\n").as_bytes());
+    pair.grid.forget_past();
+    pair.tell();
+    assert_eq!(leak(&pair.all), None);
+    // Cut off by a narrower window, in a full-screen program that wraps by itself.
+    let mut pair = Pair::new(Size { cols: 20, rows: 4 });
+    pair.grid.feed(b"\x1b[?1049h\x1b[H");
+    let rows: Vec<&[u8]> = key.as_bytes().chunks(20).collect();
+    pair.grid.feed(&[rows[0], b"\x1b[2;1H", rows[1]].concat());
+    pair.grid.resize(Size { cols: 15, rows: 4 });
+    pair.tell();
+    pair.print(b"\x1b[1;1Hx\x1b[4;1H\n");
+    assert_eq!(leak(&pair.all), None);
+}
+
+#[test]
+fn keys_are_hidden_in_a_flood() {
+    let mut pair = Pair::new(SMALL);
+    let line = format!("a line with {} in it\r\n", key("sk_live_"));
+    for _ in 0..50 {
+        pair.grid.feed(line.repeat(100).as_bytes());
+        pair.tell();
+    }
+    assert!(pair.all.contains(SHOWN));
+    assert_eq!(leak(&pair.all), None);
+}
+
+#[test]
+fn a_private_key_is_hidden_line_by_line() {
+    let lines: Vec<String> = (0..12).map(|i| format!("{BODY}{i:028}")).collect();
+    let (begins, ends) = (
+        format!("-----BEGIN {} KEY-----", "RSA PRIVATE"),
+        format!("-----END {} KEY-----", "RSA PRIVATE"),
+    );
+    let block = |gutter: &str| -> String {
+        let all = [
+            &[begins.clone()][..],
+            &lines[..],
+            &[format!("{BODY}=="), ends.clone()],
+        ]
+        .concat();
+        all.iter().map(|l| format!("{gutter}{l}\r\n")).collect()
+    };
+    for (gutter, cols) in [("", 80), ("", 64), ("", 40), (" 12 | ", 90)] {
+        // At once, and as it comes, on a screen that it scrolls off.
+        for step in [usize::MAX, 50, 1] {
+            let mut pair = Pair::new(Size { cols, rows: 6 });
+            pair.print(b"$ cat key\r\n");
+            for piece in block(gutter).as_bytes().chunks(step.min(9_999)) {
+                pair.print(piece);
+            }
+            pair.print(b"$ ls\r\nfile\r\n");
+            assert_eq!(leak(&pair.all), None, "{gutter:?} {cols} {step}");
+            assert!(pair.all.contains(&begins));
+            let screen = pair.screen();
+            assert!(screen.contains(&"$ ls".to_owned()) && screen.contains(&"file".to_owned()));
+        }
+    }
+    // Only its end, and only its beginning.
+    let mut pair = Pair::new(Size { cols: 80, rows: 9 });
+    pair.print(format!("$ tail\r\n{}\r\n{}\r\n{ends}\r\n", lines[0], lines[1]).as_bytes());
+    pair.print(format!("$ head\r\n{begins}\r\n{}\r\n$ ls\r\nfile", lines[0]).as_bytes());
+    assert_eq!(leak(&pair.all), None);
+    assert_eq!(pair.screen()[7..], ["$ ls", "file"]);
+}
+
+#[test]
+fn hiding_the_last_lines_takes_them_off_everywhere_for_good() {
+    for full in ["", "\x1b[?1049hvim", "\x1b[?1049h\x1b[Hsecret"] {
+        let mut pair = Pair::new(SMALL);
+        pair.print(b"one\r\ntwo\r\nsecret\r\nsecret\r\nsecret\r\n$ ");
+        pair.print(full.as_bytes());
+        pair.grid.hide_last(20);
+        pair.all.clear();
+        pair.tell();
+        assert!(pair.past().is_empty());
+        assert!(
+            !pair.all.contains("secret"),
+            "{full:?}: {:?}",
+            pair.screen()
+        );
+        pair.print(b"\x1b[?1049l");
+        assert_eq!(pair.screen(), [SHOWN; 4]);
+        pair.grid.resize(Size { cols: 4, rows: 9 });
+        pair.tell();
+        pair.grid.resize(Size { cols: 30, rows: 9 });
+        pair.print(b"\r\nnew\r\n\n\n\n\n\n\n\n\n\n");
+        assert!(!pair.all.contains("secret"), "{full:?}");
+        assert!(pair.all.contains("new"));
+    }
+    // Only as many as were asked for.
+    let mut pair = Pair::new(SMALL);
+    pair.print(b"one\r\nsecret\r\n$ ");
+    pair.grid.hide_last(2);
+    pair.tell();
+    assert_eq!(pair.screen(), ["one", SHOWN, SHOWN, ""]);
+}
+
+#[test]
+fn a_letter_beside_half_of_a_wide_character_stays() {
+    let mut pair = Pair::new(SMALL);
+    // The first half is deleted, and the letters go over the second.
+    pair.print("a\u{4f60}b\x1b[2G\x1b[P\x1b[Hxyz".as_bytes());
+    assert_eq!(pair.screen()[0], "xyz");
+    // Inserted, with a wide character at the end of the row.
+    pair.print("\r\n\x1b[19G\u{4f60}\r\x1b[4hxyz".as_bytes());
+    assert!(pair.screen()[1].starts_with("xyz"), "{:?}", pair.screen());
+    // Only its first half is left, in the last column.
+    pair.print("\x1b[4l\r\n\x1b[18G\u{4f60}\x1b[18G\x1b[@\x1b[18Gxyz".as_bytes());
+    assert!(pair.screen()[2].ends_with("xyz"), "{:?}", pair.screen());
+}
+
+#[test]
+fn a_key_that_the_same_line_goes_on_over_stays_hidden() {
+    // Below the part that scrolls, a wrapped line goes on at its own beginning.
+    let short = &key("ghp_")[..19];
+    let long = key("ghp_") + &BODY.repeat(3);
+    for output in [
+        format!("{short}\u{4f60}\u{4f60}"),
+        format!("{short}xand more"),
+        long,
+    ] {
+        let mut pair = Pair::new(SMALL);
+        pair.print(format!("\x1b[1;2r\x1b[4;1H{output}").as_bytes());
+        assert_eq!(leak(&pair.all), None, "{:?}", pair.screen());
+    }
+}
+
+#[test]
+fn whatever_becomes_of_a_key_no_piece_of_it_leaves() {
+    let key = format!(" {}", key("ghp_"));
+    for seed in 1..400u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut pair = Pair::new(Size { cols: 23, rows: 7 });
+        let mut log = Vec::new();
+        for _ in 0..60 {
+            for _ in 0..random.below(12) {
+                let piece = match random.below(4) {
+                    0 => &key,
+                    _ => PIECES[random.below(PIECES.len())],
+                };
+                log.push(piece);
+                pair.grid.feed(piece.as_bytes());
+            }
+            if random.below(12) == 0 {
+                let (cols, rows) = (random.below(60) as u16, random.below(20) as u16);
+                log.push("(resize)");
+                pair.grid.resize(Size::nearest(2 + cols, 1 + rows));
+            }
+            if random.below(20) == 0 {
+                log.push("(forget)");
+                pair.grid.forget_past();
+            }
+            pair.all.clear();
+            pair.tell();
+            log.push("(look)");
+            let last = &log[log.len().saturating_sub(40)..];
+            assert_eq!(
+                leak(&pair.all),
+                None,
+                "seed {seed}: {:?}\n{last:?}",
+                pair.screen()
+            );
+        }
+    }
+}
+
+/// Only prints numbers (docs/benchmarks/terminal.md).
+#[test]
+#[ignore = "measures"]
+fn how_fast_the_grid_reads() {
+    let log = "2026-12-22T10:00:00Z INFO server: a request came in path=/v1/things ms=12\r\n";
+    let long = "words and x=1 in one line that never ends, ";
+    let keys = format!("export MY_TOKEN={} # and more\r\n", key("ghp_"));
+    for (what, output) in [
+        ("a log", log),
+        ("one long line", long),
+        ("nothing but keys", &keys),
+        ("back and forth", "\x08x"),
+        ("a colour a letter", "\x1b[31mx\x1b[32my"),
+    ] {
+        for (cols, rows) in [(20, 4), (80, 24), (250, 70)] {
+            let mut grid = Grid::new(Size { cols, rows });
+            let piece = output.repeat(65_536 / output.len());
+            let began = Instant::now();
+            let mut bytes = 0;
+            while began.elapsed() < Duration::from_secs(1) {
+                grid.feed(piece.as_bytes());
+                bytes += piece.len();
+            }
+            let speed = bytes as f64 / began.elapsed().as_secs_f64() / 1e6;
+            println!("{what}, {cols}x{rows}: {speed:.0} MB/s");
         }
     }
 }

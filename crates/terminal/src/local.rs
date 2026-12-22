@@ -76,12 +76,29 @@ pub enum Tell {
     Pause,
     /// Go on after a pause, with a full screen and an empty past.
     Resume,
+    /// Hide the last lines from everyone, for good: up to so many on the screen, or all of a
+    /// full-screen program's. Every viewer gets a full screen without them and an empty
+    /// past, or a blank one during a pause. Counts at once, like [`Tell::Stop`].
+    ///
+    /// A program that draws them again shows them again, and what viewers have read or
+    /// copied stays with them.
+    Hide {
+        /// How many.
+        lines: u16,
+    },
     /// Someone needs a full screen. The answer is [`Told::Fresh`]; one answers every
     /// request made before it.
     Fresh,
     /// Something a newer app says.
     #[serde(other)]
     Unknown,
+}
+
+impl Tell {
+    /// Whether nothing sent before this was heard counts any more.
+    pub fn hushes(self) -> bool {
+        matches!(self, Tell::Stop | Tell::Pause | Tell::Hide { .. })
+    }
 }
 
 /// Why the app won't share a terminal.
@@ -168,7 +185,7 @@ impl Drop for Listener {
 pub struct Terminal {
     stream: UnixStream,
     hello: Hello,
-    /// Stops and pauses it was told and hasn't answered. Until it has, what comes was sent
+    /// Tells that [hush](Tell::hushes) it was sent and hasn't answered. Until it has, what comes was sent
     /// before it heard.
     unheard: Arc<AtomicU64>,
 }
@@ -203,10 +220,10 @@ impl Terminal {
 
     /// Tells it something. Fails when it's gone, or hasn't listened for two seconds.
     ///
-    /// From a [`Tell::Stop`] or [`Tell::Pause`] on, [`Terminal::next`] returns nothing that
+    /// From a [`Tell::Stop`], [`Tell::Pause`] or [`Tell::Hide`] on, [`Terminal::next`] returns nothing that
     /// was sent before the terminal heard it, on any handle and also if this fails.
     pub fn tell(&self, tell: Tell) -> io::Result<()> {
-        if matches!(tell, Tell::Stop | Tell::Pause) {
+        if tell.hushes() {
             self.unheard.fetch_add(1, Ordering::SeqCst);
         }
         write(&self.stream, TELL, &serde_json::to_vec(&tell)?)
@@ -284,7 +301,7 @@ impl App {
         }
     }
 
-    /// Answers one [`Tell::Stop`] or [`Tell::Pause`], also one that changed nothing. The app
+    /// Answers one tell that [hushes](Tell::hushes), also one that changed nothing. The app
     /// drops everything sent before this, so it goes first, then what is sent after.
     pub fn quiet(&self) -> io::Result<()> {
         write(&self.stream, QUIET, &[])
@@ -542,8 +559,9 @@ mod tests {
         let terminal = listener.accept().unwrap();
         let update = |text: &str| Told::Update(text.into());
         app.send(&update("early")).unwrap();
-        // Three on another handle, before the first is heard.
-        let tells = [Tell::Stop, Tell::Pause, Tell::Resume, Tell::Pause];
+        // All on another handle, before the first is heard.
+        let hide = Tell::Hide { lines: 20 };
+        let tells = [Tell::Stop, hide, Tell::Pause, Tell::Resume, Tell::Pause];
         let other = terminal.handle().unwrap();
         tells.iter().for_each(|tell| other.tell(*tell).unwrap());
         app.send(&Told::Fresh(b"early".to_vec())).unwrap();
