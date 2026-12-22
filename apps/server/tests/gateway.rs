@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use yapp_domain::{ChannelId, ClientMessageId, MessageBody, Seq};
-use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame, close};
+use yapp_protocol::gateway::{ClientFrame, Hello, Ready, ServerFrame, close};
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::create_session;
 use yapp_server::messaging::post_message;
@@ -27,9 +27,11 @@ struct Ctx {
     s: Seeded,
 }
 
+/// The product's own time to say hello (5 s) stays. It was 300 ms here, and a busy machine
+/// took longer between a test's connecting and its hello: the server closed with
+/// HELLO_TIMEOUT, which on Windows arrives as a connection reset and no close code.
 fn test_config() -> Config {
     Config {
-        hello_timeout: Duration::from_millis(300),
         sends_per_user: (100_000, Duration::from_secs(1)),
         ..Config::default()
     }
@@ -80,8 +82,7 @@ impl Ctx {
         resume: BTreeMap<ChannelId, Seq>,
         revisions: BTreeMap<ChannelId, u64>,
     ) -> Ws {
-        // The session first: the server allows only `hello_timeout` between connecting
-        // and saying hello, which a slow database write could otherwise eat.
+        // The session first, so no database write comes between connecting and hello.
         let token = self.token(user).await;
         let mut ws = self.connect_raw().await;
         let hello = ClientFrame::Hello(Hello {
@@ -94,10 +95,7 @@ impl Ctx {
         ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
             .await
             .unwrap();
-        match next_frame(&mut ws, Duration::from_secs(10)).await {
-            Some(ServerFrame::Ready(r)) => assert_eq!(r.features, vec!["resume.v1".to_string()]),
-            other => panic!("expected ready, got {other:?}"),
-        }
+        assert_eq!(ready(&mut ws).await.features, vec!["resume.v1".to_string()]);
         ws
     }
     async fn post(&self, user: yapp_domain::UserId, ch: ChannelId, text: &str) -> Seq {
@@ -139,6 +137,19 @@ async fn next_frame(ws: &mut Ws, wait: Duration) -> Option<ServerFrame> {
     }
 }
 
+/// The server's `ready`, which must be the first frame. It waits long enough for a busy
+/// machine, and a failure says what came instead: another frame, a close code, a reset
+/// connection or nothing.
+async fn ready(ws: &mut Ws) -> Ready {
+    let came = tokio::time::timeout(Duration::from_secs(10), ws.next()).await;
+    if let Ok(Some(Ok(Message::Text(t)))) = &came
+        && let Ok(Some(ServerFrame::Ready(ready))) = ServerFrame::decode(t)
+    {
+        return ready;
+    }
+    panic!("expected ready, got {came:?}");
+}
+
 /// Read until the socket closes; return the close code.
 async fn close_code(ws: &mut Ws, wait: Duration) -> Option<u16> {
     let deadline = Instant::now() + wait;
@@ -173,7 +184,11 @@ async fn drain(ws: &mut Ws, wait: Duration) -> Vec<ServerFrame> {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn hello_timeout_closes_4005(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let config = Config {
+        hello_timeout: Duration::from_millis(300),
+        ..test_config()
+    };
+    let c = Ctx::with_config(pool, config).await;
     let mut ws = c.connect_raw().await;
     assert_eq!(
         close_code(&mut ws, Duration::from_secs(3)).await,
@@ -344,6 +359,7 @@ async fn slow_consumer_is_disconnected_without_blocking_others(pool: PgPool) {
         ..test_config()
     };
     let c = Ctx::with_config(pool, config).await;
+    let token = c.token(c.s.bob).await;
 
     // A client with a tiny receive buffer that never reads after `ready`.
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
@@ -356,7 +372,7 @@ async fn slow_consumer_is_disconnected_without_blocking_others(pool: PgPool) {
         .unwrap();
     let hello = ClientFrame::Hello(Hello {
         protocol: 1,
-        token: c.token(c.s.bob).await,
+        token,
         features: vec![],
         resume: BTreeMap::new(),
         revisions: BTreeMap::new(),
@@ -364,10 +380,7 @@ async fn slow_consumer_is_disconnected_without_blocking_others(pool: PgPool) {
     slow.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
         .unwrap();
-    assert!(matches!(
-        next_frame(&mut slow, Duration::from_secs(2)).await,
-        Some(ServerFrame::Ready(_))
-    ));
+    ready(&mut slow).await;
 
     // A healthy reader collects concurrently.
     let fast = c.connect(c.s.alice, BTreeMap::new()).await;
@@ -441,10 +454,7 @@ async fn logout_closes_gateway_with_4004(pool: PgPool) {
     ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
         .unwrap();
-    assert!(matches!(
-        next_frame(&mut ws, Duration::from_secs(2)).await,
-        Some(ServerFrame::Ready(_))
-    ));
+    ready(&mut ws).await;
     let r = support::http()
         .delete(format!("http://{}/v1/sessions/current", c.srv().addr))
         .bearer_auth(&token)
@@ -488,10 +498,7 @@ async fn logout_closes_gateway_even_without_channels(pool: PgPool) {
     ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
         .unwrap();
-    assert!(matches!(
-        next_frame(&mut ws, Duration::from_secs(2)).await,
-        Some(ServerFrame::Ready(_))
-    ));
+    ready(&mut ws).await;
     let r = support::http()
         .delete(format!("http://{}/v1/sessions/current", c.srv().addr))
         .bearer_auth(&token)
@@ -527,10 +534,7 @@ async fn session_expiry_closes_open_gateway(pool: PgPool) {
     ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
         .unwrap();
-    assert!(matches!(
-        next_frame(&mut ws, Duration::from_secs(2)).await,
-        Some(ServerFrame::Ready(_))
-    ));
+    ready(&mut ws).await;
     assert_eq!(
         close_code(&mut ws, Duration::from_secs(4)).await,
         Some(close::SESSION_REVOKED)
@@ -625,9 +629,8 @@ fn access_changed_after_reading_channels_resyncs_on_register() {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn database_error_during_handshake_is_retryable_not_auth_failure(pool: PgPool) {
-    // Closing the pool waits for its connections, which on a busy machine outlasts the
-    // usual 300 ms to say hello: the server then closes with HELLO_TIMEOUT (4005) before
-    // it ever reaches authentication (#278). This test isn't about that timeout.
+    // Closing the pool waits for its connections, which on a busy machine can outlast the
+    // time to say hello (#278). This test isn't about that timeout.
     let config = Config {
         hello_timeout: Duration::from_secs(10),
         ..test_config()
@@ -665,6 +668,7 @@ async fn blocked_non_reading_client_is_dropped(pool: PgPool) {
         ..test_config()
     };
     let c = Ctx::with_config(pool, config).await;
+    let bob_token = c.token(c.s.bob).await;
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
     socket.set_recv_buffer_size(4096).unwrap();
     socket.connect(&c.srv().addr.into()).unwrap();
@@ -675,7 +679,7 @@ async fn blocked_non_reading_client_is_dropped(pool: PgPool) {
         .unwrap();
     let hello = ClientFrame::Hello(Hello {
         protocol: 1,
-        token: c.token(c.s.bob).await,
+        token: bob_token,
         features: vec![],
         resume: BTreeMap::new(),
         revisions: BTreeMap::new(),
@@ -683,10 +687,7 @@ async fn blocked_non_reading_client_is_dropped(pool: PgPool) {
     slow.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
         .unwrap();
-    assert!(matches!(
-        next_frame(&mut slow, Duration::from_secs(2)).await,
-        Some(ServerFrame::Ready(_))
-    ));
+    ready(&mut slow).await;
     let deadline = Instant::now() + Duration::from_secs(2);
     while c.srv().state().hub.connection_count() != 1 {
         assert!(Instant::now() < deadline, "never registered");
@@ -1129,10 +1130,11 @@ fn a_grant_older_than_a_loss_of_access_resyncs_instead_of_subscribing() {
 #[sqlx::test(migrations = "./migrations")]
 async fn ready_says_the_servers_version_and_nothing_about_its_build_host(pool: PgPool) {
     let c = Ctx::new(pool).await;
+    let token = c.token(c.s.alice).await;
     let mut ws = c.connect_raw().await;
     let hello = ClientFrame::Hello(Hello {
         protocol: 1,
-        token: c.token(c.s.alice).await,
+        token,
         features: vec![],
         resume: BTreeMap::new(),
         revisions: BTreeMap::new(),
@@ -1140,9 +1142,7 @@ async fn ready_says_the_servers_version_and_nothing_about_its_build_host(pool: P
     ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
         .await
         .unwrap();
-    let Some(ServerFrame::Ready(ready)) = next_frame(&mut ws, Duration::from_secs(10)).await else {
-        panic!("expected ready");
-    };
+    let ready = ready(&mut ws).await;
     let version = ready.server_version.expect("the server says its version");
     assert!(
         version.starts_with(env!("CARGO_PKG_VERSION")),
