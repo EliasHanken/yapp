@@ -22,6 +22,8 @@ yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-client-core = { path = "../../crates/client-core" }
 yapp-crash = { path = "../../crates/crash", features = ["native"] }
 yapp-domain = { path = "../../crates/domain" }
+# The quick capture shortcut, which works in any app.
+yapp-global-keys = { path = "../../crates/global-keys" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-protocol = { path = "../../crates/protocol" }
@@ -72,6 +74,11 @@ gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 # How long since the last keyboard or mouse input anywhere, for going idle on its own.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
+# Quick capture's windows show while the app is hidden (src/quick_capture/mac.rs): the
+# window behind GPUI's handle, and the one setting GPUI lacks. Already in the tree
+# through GPUI.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
+raw-window-handle = "0.6"
 
 [features]
 # Compile Metal shaders at startup instead of at build time. On by default because the

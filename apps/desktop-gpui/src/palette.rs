@@ -25,10 +25,11 @@ pub enum Command {
     ToggleMute,
     ToggleDeafen,
     LeaveVoice,
+    CaptureScreen,
 }
 
 impl Command {
-    const ALL: [Command; 16] = [
+    const ALL: [Command; 17] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -45,6 +46,7 @@ impl Command {
         Command::ToggleMute,
         Command::ToggleDeafen,
         Command::LeaveVoice,
+        Command::CaptureScreen,
     ];
 
     /// What it does, in words: shown in the palette and matched against the query.
@@ -66,6 +68,7 @@ impl Command {
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",
+            Command::CaptureScreen => "Send part of your screen",
         }
     }
 
@@ -96,6 +99,7 @@ impl Command {
             Command::ToggleMute => Icon::Muted,
             Command::ToggleDeafen => Icon::Deafen,
             Command::LeaveVoice => Icon::LeaveVoice,
+            Command::CaptureScreen => crate::quick_capture::ICON,
         }
     }
 

@@ -11,6 +11,7 @@ mod apps;
 mod backlog;
 pub mod cache;
 pub mod call;
+mod capture_prefs;
 mod client;
 pub mod commands;
 pub mod composer;
@@ -34,12 +35,14 @@ pub mod gifs;
 mod inbox;
 mod input_sensitivity;
 pub mod interactions;
+mod kept_files;
 mod landing;
 mod left_at;
 mod moderation;
 mod notification_prefs;
 pub mod paths;
 mod peace;
+mod pictures;
 pub mod polls;
 mod presence;
 pub mod profile_extras;
@@ -68,6 +71,7 @@ mod word_filter;
 
 pub use appearance::Appearance;
 pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+pub use capture_prefs::QuickCapturePrefs;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
     NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
@@ -78,6 +82,7 @@ pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRo
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use left_at::LeftAt;
 pub use notification_prefs::NotificationPrefs;
+pub use pictures::{Picture, PictureHold, PictureSent, PictureTo};
 pub use profiles::ProfileImage;
 pub use recovery_codes::RecoveryCodes;
 pub use rings::IncomingCall;
