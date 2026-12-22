@@ -475,7 +475,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::CAMERA),
+        Some(&yapp_protocol::version::INBOX),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -485,6 +485,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::APPS_DEV, "apps.dev.v1");
     assert_eq!(yapp_protocol::version::FRIENDS, "friends.v1");
     assert_eq!(yapp_protocol::version::CALLS_DIRECT, "calls.direct.v1");
+    assert_eq!(yapp_protocol::version::INBOX, "inbox.v1");
 }
 
 #[test]
@@ -2471,6 +2472,32 @@ fn golden_reminders() {
     check("frame_reminders_changed", &ServerFrame::RemindersChanged);
 }
 
+/// Activity (`inbox.v1`).
+#[test]
+fn golden_inbox() {
+    use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse};
+    let mention = InboxItemDto {
+        message: message(),
+        kind: InboxKind::Mention,
+        since: datetime!(2026-12-13 10:24:00 UTC),
+        seen: false,
+    };
+    check(
+        "inbox_response",
+        &InboxResponse {
+            items: vec![
+                mention.clone(),
+                InboxItemDto {
+                    kind: InboxKind::Reply,
+                    seen: true,
+                    ..mention
+                },
+            ],
+            next_cursor: Some("1765621440000000.01900000000070008000000000000004".into()),
+        },
+    );
+}
+
 #[test]
 fn a_reminder_request_refuses_fields_it_doesnt_know() {
     use yapp_protocol::reminders::SetReminderRequest;
@@ -3416,15 +3443,17 @@ fn direct_call_types() {
 }
 
 #[test]
-fn the_app_doesnt_name_direct_calls_before_it_speaks_them() {
-    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
+    use yapp_protocol::version::{
+        CALLS_DIRECT, FEATURES, INBOX, SERVER_ONLY_FEATURES, app_features,
+    };
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, INBOX]);
     let named = app_features();
-    assert!(!named.contains(&CALLS_DIRECT));
+    assert!(!named.contains(&CALLS_DIRECT) && !named.contains(&INBOX));
     let rest: Vec<&str> = FEATURES
         .iter()
         .copied()
-        .filter(|f| *f != CALLS_DIRECT)
+        .filter(|f| ![CALLS_DIRECT, INBOX].contains(f))
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
 }

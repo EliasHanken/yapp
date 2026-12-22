@@ -1,6 +1,8 @@
 //! Message persistence: idempotent, sequenced writes, paged history, and edits and
 //! deletes stamped with the channel's next revision (ADR-0004 and its amendment).
 
+use std::collections::HashMap;
+
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -22,6 +24,7 @@ use crate::authz;
 use crate::blocks;
 use crate::db::is_unique_violation;
 use crate::error::AppError;
+use crate::inbox;
 use crate::moderation;
 use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
@@ -187,6 +190,23 @@ macro_rules! select_messages {
     };
 }
 pub(crate) use select_messages;
+
+/// The messages `ids`, as anyone reading them sees them. The caller checks who may.
+pub(crate) async fn by_ids(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<MessageId, MessageDto>, AppError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<MessageRow> = sqlx::query_as(concat!(select_messages!(), "WHERE m.id = ANY($1)"))
+        .bind(ids)
+        .fetch_all(conn)
+        .await?;
+    rows.into_iter()
+        .map(|row| row.into_dto().map(|m| (m.id, m)))
+        .collect()
+}
 
 /// What a new message carries: text, files, a GIF, or a mix; and what it answers, if
 /// anything.
@@ -683,6 +703,19 @@ async fn post_within(
         .map_err(PostError::App)?,
         _ => Vec::new(),
     };
+    // A forwarded copy's words are someone else's, said elsewhere: they name nobody here.
+    if content.forwarded.is_none() {
+        inbox::after_post(
+            &mut *tx,
+            channel,
+            id,
+            author,
+            &content.body,
+            content.reply_to,
+        )
+        .await
+        .map_err(PostError::App)?;
+    }
     if let Some(poll) = &content.poll {
         polls::create(&mut *tx, id, poll)
             .await
@@ -1080,20 +1113,23 @@ pub async fn edit_message(
         GifEdit::Remove => (true, None),
         GifEdit::Replace(g) => (true, Some(sqlx::types::Json(g))),
     };
-    sqlx::query(
-        "UPDATE messages SET body = $2, edited_at = now(), rev = $3,
-         gif = CASE WHEN $4 THEN $5 ELSE gif END,
-         components = CASE WHEN $6 THEN $7 ELSE components END WHERE id = $1",
+    let text = body.as_ref().map_or("", MessageBody::as_str);
+    let old_text: String = sqlx::query_scalar(
+        "UPDATE messages m SET body = $2, edited_at = now(), rev = $3,
+         gif = CASE WHEN $4 THEN $5 ELSE m.gif END,
+         components = CASE WHEN $6 THEN $7 ELSE m.components END
+         FROM messages old WHERE m.id = $1 AND old.id = m.id RETURNING old.body",
     )
     .bind(message.as_uuid())
-    .bind(body.as_ref().map_or("", MessageBody::as_str))
+    .bind(text)
     .bind(found.rev)
     .bind(change_gif)
     .bind(new_gif)
     .bind(components.is_some())
     .bind(components.as_ref().and_then(components_json))
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
+    inbox::after_edit(&mut tx, channel, message, actor, &old_text, text).await?;
     let message = finish_change(&mut tx, channel, message, found.rev, Change::Edited).await?;
     tx.commit().await?;
     Ok(Edited {
@@ -1228,6 +1264,7 @@ async fn erase(
         .bind(message.as_uuid())
         .execute(&mut *tx)
         .await?;
+    inbox::after_delete(&mut *tx, message).await?;
     let files: Vec<Uuid> =
         sqlx::query_scalar("DELETE FROM attachments WHERE message_id = $1 RETURNING id")
             .bind(message.as_uuid())

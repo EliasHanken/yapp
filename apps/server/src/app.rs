@@ -909,6 +909,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(crate::reminders::clear_reminder),
         )
         .route("/v1/reminders", get(crate::reminders::list_reminders))
+        .route("/v1/inbox", get(crate::inbox::list_inbox))
         .route(
             "/v1/scheduled/{id}",
             axum::routing::patch(crate::scheduled::edit_scheduled)

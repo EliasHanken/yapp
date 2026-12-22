@@ -1,0 +1,21 @@
+-- Activity (docs/plans/2026-12-22-activity-inbox.md): the messages that need someone, one
+-- row a person and message. Only a pointer: the text stays in the message, and whether
+-- they may see it is asked each time the list is read. Written in the message's own
+-- transaction; nothing from before this table is brought in.
+CREATE TABLE inbox_items (
+    -- Points at `users`, without a foreign key: checking one waits for any change
+    -- holding that person's row, while the message being sent holds its channel's, so
+    -- one busy person would hold up everyone writing there. A `users` row is never
+    -- deleted, and deleting an account empties this table of theirs.
+    user_id    uuid NOT NULL,
+    message_id uuid NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    -- `reaction` isn't written yet (slice 7).
+    kind       text NOT NULL CHECK (kind IN ('mention', 'reply', 'reaction')),
+    -- When it came to need them.
+    since      timestamptz NOT NULL DEFAULT now(),
+    -- When they finished it; NULL while it's open.
+    done_at    timestamptz,
+    PRIMARY KEY (user_id, message_id)
+);
+-- A deleted or edited message's rows.
+CREATE INDEX inbox_items_message ON inbox_items (message_id);

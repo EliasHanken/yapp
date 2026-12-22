@@ -8,7 +8,7 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, CALLS_DIRECT, CAMERA, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, MODERATION,
+    ACCOUNT, CALLS_DIRECT, CAMERA, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, INBOX, MODERATION,
     ONBOARDING, PROFILE_EXTRAS, THREADS, TWO_FACTOR, VOICE_PING, WELCOME, header_names,
 };
 
@@ -47,6 +47,8 @@ pub struct ClientFeatures {
     pub direct_calls: bool,
     /// `camera.v1`: it may say its camera is on (`PUT`/`DELETE /v1/voice/camera`).
     pub camera: bool,
+    /// `inbox.v1`: it shows Activity.
+    pub inbox: bool,
 }
 
 impl ClientFeatures {
@@ -72,6 +74,7 @@ impl ClientFeatures {
             friends: named(FRIENDS),
             direct_calls: named(CALLS_DIRECT),
             camera: named(CAMERA),
+            inbox: named(INBOX),
         }
     }
 }

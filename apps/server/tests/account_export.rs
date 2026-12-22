@@ -227,6 +227,7 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
         .say_with(&bob, c.s.a_general, "hello everyone", &[file.id])
         .await;
     c.say_in(&alice, c.s.a_general, "alice in general").await;
+    c.say_in(&alice, c.s.a_general, "@bob your turn").await;
     let dm = c.dm(&bob, &[c.s.alice]).await;
     c.say_in(&bob, dm, "hi alice").await;
     c.say_in(&alice, dm, "hi bob, from alice").await;
@@ -324,6 +325,13 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
             .to_string()
             .contains("hello everyone")
     );
+    let inbox = &json_of(&zip, "inbox.json")["inbox"];
+    assert_eq!(inbox[0]["kind"], "mention");
+    assert_eq!(inbox[0]["author"], "alice");
+    assert!(
+        !all_text(&zip).contains("your turn"),
+        "which message needs him, not its words"
+    );
     for name in [
         "scheduled.json",
         "reminders.json",
@@ -353,6 +361,7 @@ async fn an_export_holds_nothing_you_could_not_read(pool: sqlx::PgPool) {
         .await
         .unwrap();
     c.say_in(&bob, c.s.a_private, "said in private").await;
+    c.say_in(&alice, c.s.a_private, "@bob in private").await;
     c.sql("DELETE FROM channel_members WHERE user_id = $1", c.s.bob)
         .await;
     // Alice and Carol's conversation isn't his.
@@ -391,6 +400,11 @@ async fn an_export_holds_nothing_you_could_not_read(pool: sqlx::PgPool) {
     ] {
         assert!(!text.contains(gone), "{gone:?} is in the export");
     }
+    assert_eq!(
+        json_of(&zip, "inbox.json")["inbox"],
+        json!([]),
+        "nor that something there needed him"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

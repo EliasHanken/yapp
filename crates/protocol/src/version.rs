@@ -155,6 +155,10 @@ pub const CALLS_DIRECT: &str = "calls.direct.v1";
 /// room (`cameras_full`). Older apps ignore the field. A server without it has no such
 /// routes; an app without it is answered as on an unknown route.
 pub const CAMERA: &str = "camera.v1";
+/// Activity (docs/plans/2026-12-22-activity-inbox.md, see [`crate::inbox`]): the messages
+/// that need you, kept by the server: `GET /v1/inbox`. A server without it has no such
+/// route; an app without it is answered as on an unknown route.
+pub const INBOX: &str = "inbox.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -188,13 +192,15 @@ pub const FEATURES: &[&str] = &[
     FRIENDS,
     CALLS_DIRECT,
     CAMERA,
+    INBOX,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
 /// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+/// `inbox.v1` leaves it when the app keeps the list (Activity slice 3).
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, INBOX];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

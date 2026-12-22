@@ -1,0 +1,473 @@
+//! Activity (`inbox.v1`): the messages that need you. Mentions and replies come to it when
+//! they're written, for people who can read them; it lists each only while they still can,
+//! and it is theirs alone.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/mod.rs"]
+mod support;
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use support::{Ctx, PW, error_code};
+use yapp_domain::{ChannelId, ClientMessageId, MAX_MENTIONED, MessageId, UserId, WorkspaceId};
+use yapp_protocol::http::{MessageDto, OpenDirectResponse};
+use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse, MAX_INBOX_PAGE};
+use yapp_server::app::Config;
+use yapp_server::auth::hash_password;
+use yapp_server::testing::{add_channel_member, add_member, insert_user};
+
+const APP: &str = "threads.v1, forum.v1, inbox.v1";
+
+/// Room to send more than a person would.
+fn busy() -> Config {
+    Config {
+        sends_per_user: (10_000, std::time::Duration::from_secs(1)),
+        changes: (10_000, std::time::Duration::from_secs(1)),
+        ..Config::default()
+    }
+}
+
+impl Ctx {
+    async fn write(&self, token: &str, ch: ChannelId, body: Value) -> MessageDto {
+        let mut body = body;
+        body["client_message_id"] = json!(ClientMessageId::new());
+        let r = self
+            .http
+            .post(self.url(&format!("/v1/channels/{ch}/messages")))
+            .bearer_auth(token)
+            .header("yapp-features", APP)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::CREATED);
+        r.json().await.unwrap()
+    }
+
+    async fn says(&self, token: &str, ch: ChannelId, text: &str) -> MessageDto {
+        self.write(token, ch, json!({ "body": text })).await
+    }
+
+    async fn quotes(&self, token: &str, of: &MessageDto, text: &str) -> MessageDto {
+        let body = json!({ "body": text, "reply_to": of.id });
+        self.write(token, of.channel_id, body).await
+    }
+
+    async fn in_thread(&self, token: &str, root: &MessageDto, text: &str) -> MessageDto {
+        let body = json!({ "body": text, "thread_root": root.id });
+        self.write(token, root.channel_id, body).await
+    }
+
+    async fn edits(&self, token: &str, of: &MessageDto, text: &str) {
+        let r = self
+            .http
+            .patch(self.url(&format!(
+                "/v1/channels/{}/messages/{}",
+                of.channel_id, of.id
+            )))
+            .bearer_auth(token)
+            .json(&json!({ "body": text }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    async fn deletes(&self, token: &str, of: &MessageDto) {
+        let r = self
+            .http
+            .delete(self.url(&format!(
+                "/v1/channels/{}/messages/{}",
+                of.channel_id, of.id
+            )))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success());
+    }
+
+    async fn inbox_as(&self, token: &str, features: &str, query: &str) -> reqwest::Response {
+        self.http
+            .get(self.url(&format!("/v1/inbox{query}")))
+            .bearer_auth(token)
+            .header("yapp-features", features)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn page(&self, token: &str, query: &str) -> InboxResponse {
+        let r = self.inbox_as(token, APP, query).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+
+    /// The first page of what needs them.
+    async fn needs(&self, token: &str) -> Vec<InboxItemDto> {
+        self.page(token, "").await.items
+    }
+
+    /// What needs them, as message ids and why.
+    async fn listed(&self, token: &str) -> Vec<(MessageId, InboxKind)> {
+        let items = self.needs(token).await;
+        items.iter().map(|i| (i.message.id, i.kind)).collect()
+    }
+
+    /// Someone new in `ws`, signed in.
+    async fn joins(&self, name: &str, ws: WorkspaceId) -> (UserId, String) {
+        let id = insert_user(&self.pool, name, &hash_password(PW).unwrap()).await;
+        add_member(&self.pool, ws, id, "member").await;
+        (id, self.login(name).await)
+    }
+
+    async fn talks(&self, token: &str, with: &[UserId]) -> ChannelId {
+        let r = self
+            .post_json(token, "/v1/dms", &json!({ "user_ids": with }))
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<OpenDirectResponse>().await.unwrap().direct.id
+    }
+
+    async fn blocks(&self, token: &str, who: UserId, on: bool) {
+        let url = self.url(&format!("/v1/account/blocks/{who}"));
+        let request = match on {
+            true => self.http.put(url),
+            false => self.http.delete(url),
+        };
+        let r = request.bearer_auth(token).send().await.unwrap();
+        assert!(r.status().is_success());
+    }
+
+    /// Run `sql` with a channel's or workspace's id and a person's.
+    async fn change(&self, sql: &'static str, place: uuid::Uuid, who: UserId) {
+        sqlx::query(sql)
+            .bind(place)
+            .bind(who.as_uuid())
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn rows(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM inbox_items")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mention_and_a_reply_come_to_the_person_they_are_for_alone(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let asked = c.says(&bob, ch, "who picks the cover?").await;
+    let named = c.says(&alice, ch, "@bob, can you before six?").await;
+    let answered = c.quotes(&alice, &asked, "Mira does").await;
+    c.says(&alice, ch, "just talking").await;
+
+    let needs = c.needs(&bob).await;
+    assert_eq!(
+        needs
+            .iter()
+            .map(|i| (i.message.id, i.kind))
+            .collect::<Vec<_>>(),
+        [
+            (answered.id, InboxKind::Reply),
+            (named.id, InboxKind::Mention)
+        ],
+        "newest first, and no ordinary talk"
+    );
+    assert_eq!(needs[1].message.body, "@bob, can you before six?");
+    assert_eq!(needs[1].message.author.username, "alice");
+    assert!(!needs[0].seen && needs[1].since == named.created_at);
+    assert!(c.needs(&alice).await.is_empty(), "nothing needs its author");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_message_is_one_item_and_your_own_are_none(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let asked = c.says(&bob, c.s.a_general, "note to @bob").await;
+    c.quotes(&bob, &asked, "and again, @bob").await;
+    assert!(c.needs(&bob).await.is_empty(), "naming or quoting yourself");
+    let both = c.quotes(&alice, &asked, "yes @bob @Bob").await;
+    assert_eq!(c.listed(&bob).await, [(both.id, InboxKind::Reply)]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_name_only_reaches_someone_who_can_read_the_channel(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    c.says(&alice, c.s.a_private, "don't tell @bob").await;
+    c.says(&alice, c.s.a_general, "nor @carol, nor @nobody")
+        .await;
+    assert_eq!(c.rows().await, 0, "nothing is even written");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn losing_access_hides_an_item_until_it_comes_back(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    add_channel_member(&c.pool, c.s.a_private, c.s.bob).await;
+    let private = c.says(&alice, c.s.a_private, "@bob the salary list").await;
+    let public = c.says(&alice, c.s.a_general, "@bob hello").await;
+    let (private, public) = (
+        (private.id, InboxKind::Mention),
+        (public.id, InboxKind::Mention),
+    );
+    assert_eq!(c.listed(&bob).await, [public, private]);
+
+    c.change(
+        "DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2",
+        c.s.a_private.as_uuid(),
+        c.s.bob,
+    )
+    .await;
+    assert_eq!(c.listed(&bob).await, [public], "out of the private channel");
+    c.change(
+        "DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2",
+        c.s.ws_a.as_uuid(),
+        c.s.bob,
+    )
+    .await;
+    let nothing = InboxResponse {
+        items: Vec::new(),
+        next_cursor: None,
+    };
+    assert_eq!(c.page(&bob, "").await, nothing, "out of the workspace");
+
+    add_member(&c.pool, c.s.ws_a, c.s.bob, "member").await;
+    add_channel_member(&c.pool, c.s.a_private, c.s.bob).await;
+    assert_eq!(c.listed(&bob).await, [public, private], "back in");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn blocking_someone_hides_their_items_and_being_blocked_shows_nothing(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let named = c.says(&alice, c.s.a_general, "@bob hi").await;
+    let listed = [(named.id, InboxKind::Mention)];
+    c.blocks(&bob, c.s.alice, true).await;
+    assert!(c.needs(&bob).await.is_empty());
+    let meanwhile = c.says(&alice, c.s.a_general, "@bob still there?").await;
+    assert!(c.needs(&bob).await.is_empty());
+    c.blocks(&bob, c.s.alice, false).await;
+    assert_eq!(
+        c.listed(&bob).await,
+        [(meanwhile.id, InboxKind::Mention), listed[0]],
+        "unblocking shows them again"
+    );
+    // The other way round nothing changes: a gap would tell bob he's blocked.
+    c.blocks(&alice, c.s.bob, true).await;
+    assert_eq!(c.listed(&bob).await.len(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_message_leaves_for_good(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let named = c.says(&alice, c.s.a_general, "@bob oops").await;
+    c.deletes(&alice, &named).await;
+    assert!(c.needs(&bob).await.is_empty());
+    assert_eq!(c.rows().await, 0, "not only hidden");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_edit_brings_who_it_names_and_takes_back_who_it_no_longer_does(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (_, eve) = c.joins("eve", c.s.ws_a).await;
+    let asked = c.says(&bob, c.s.a_general, "anyone?").await;
+    let m = c.says(&alice, c.s.a_general, "hey @bob").await;
+
+    c.edits(&alice, &m, "hey @eve").await;
+    assert!(c.needs(&bob).await.is_empty(), "no longer named");
+    let now = c.needs(&eve).await;
+    assert_eq!((now[0].message.id, now[0].kind), (m.id, InboxKind::Mention));
+    assert!(now[0].since > m.created_at, "it needs her since the edit");
+
+    // A reply stays a reply, whoever it names.
+    let reply = c.quotes(&alice, &asked, "@bob me").await;
+    c.edits(&alice, &reply, "me").await;
+    assert_eq!(c.listed(&bob).await, [(reply.id, InboxKind::Reply)]);
+}
+
+/// Fixing a typo in a message from before Activity, or one tidied away since, isn't news
+/// to someone it named all along.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_edit_brings_nothing_to_someone_it_already_named(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let m = c.says(&alice, c.s.a_general, "hey @bob, teh plan").await;
+    sqlx::query("DELETE FROM inbox_items")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    c.edits(&alice, &m, "hey @bob, the plan").await;
+    assert!(c.needs(&bob).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_one_to_one_conversation_has_no_items_and_a_group_has_them(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (eve, _) = c.joins("eve", c.s.ws_a).await;
+    let two = c.talks(&alice, &[c.s.bob]).await;
+    let asked = c.says(&bob, two, "lunch?").await;
+    c.quotes(&alice, &asked, "@bob yes").await;
+    c.edits(&alice, &c.says(&alice, two, "or not").await, "@bob or not")
+        .await;
+    assert_eq!(c.rows().await, 0, "its unread mark says it");
+
+    let three = c.talks(&alice, &[c.s.bob, eve]).await;
+    let named = c.says(&alice, three, "@bob lunch?").await;
+    assert_eq!(c.listed(&bob).await, [(named.id, InboxKind::Mention)]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn replies_in_threads_come_too_and_only_to_apps_that_show_them(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let root = c.says(&alice, c.s.a_general, "release plan").await;
+    let named = c.in_thread(&alice, &root, "@bob your part").await;
+    assert_eq!(c.listed(&bob).await, [(named.id, InboxKind::Mention)]);
+
+    let r = c.inbox_as(&bob, "inbox.v1", "").await;
+    let without: InboxResponse = r.json().await.unwrap();
+    assert!(without.items.is_empty(), "an app without threads");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn seen_follows_your_read_marks(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let root = c.says(&alice, ch, "@bob first").await;
+    c.says(&alice, ch, "@bob second").await;
+    let in_thread = c.in_thread(&alice, &root, "@bob third").await;
+    let seen = async || -> Vec<bool> { c.needs(&bob).await.iter().map(|i| i.seen).collect() };
+    let read = async |path: String, seq| {
+        let r = c
+            .http
+            .put(c.url(&path))
+            .bearer_auth(&bob)
+            .header("yapp-features", APP)
+            .json(&json!({ "seq": seq }))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{path}: {}", r.status());
+    };
+    assert_eq!(seen().await, [false, false, false]);
+    read(format!("/v1/channels/{ch}/read"), root.seq).await;
+    assert_eq!(seen().await, [false, false, true]);
+    read(
+        format!("/v1/channels/{ch}/threads/{}/read", root.id),
+        in_thread.thread_seq,
+    )
+    .await;
+    assert_eq!(seen().await, [true, false, true]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn pages_go_back_without_missing_or_repeating_one(pool: PgPool) {
+    let c = Ctx::with_config(pool, busy()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let mut written = Vec::new();
+    for i in 0..MAX_INBOX_PAGE + 5 {
+        let text = format!("@bob {i}");
+        written.push(c.says(&alice, c.s.a_general, &text).await.id);
+    }
+    // Several at one moment, as an import or a sweep leaves them: still each once.
+    sqlx::query("UPDATE inbox_items SET since = date_trunc('day', since)")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let first = c.page(&bob, "").await;
+    assert_eq!(first.items.len(), MAX_INBOX_PAGE);
+    let cursor = first.next_cursor.unwrap();
+    let last = c.page(&bob, &format!("?before={cursor}")).await;
+    assert_eq!((last.items.len(), last.next_cursor), (5, None));
+    let listed: Vec<MessageId> = first
+        .items
+        .iter()
+        .chain(&last.items)
+        .map(|i| i.message.id)
+        .collect();
+    written.reverse();
+    assert_eq!(listed, written);
+
+    for bad in ["x", "1", "1.x", "", "99999999999999999999.0"] {
+        let r = c.inbox_as(&bob, APP, &format!("?before={bad}")).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad:?}");
+        assert_eq!(error_code(r).await, "invalid_request");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_without_it_finds_no_such_route_and_no_one_reads_it_signed_out(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    let r = c.inbox_as(&bob, "threads.v1", "").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(error_code(r).await, "unknown_endpoint");
+    let r = c.inbox_as("not-a-token", APP, "").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// The most rows one message writes, in a big channel.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_message_naming_a_crowd_reaches_the_first_fifty(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    sqlx::query(
+        "WITH crowd AS (INSERT INTO users (id, username, display_name, password_hash) \
+         SELECT gen_random_uuid(), 'crowd' || n, 'Crowd', '!' FROM generate_series(1, 200) n \
+         RETURNING id) \
+         INSERT INTO memberships (workspace_id, user_id, role) SELECT $1, id, 'member' FROM crowd",
+    )
+    .bind(c.s.ws_a.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let everyone: Vec<String> = (1..=200).map(|n| format!("@crowd{n}")).collect();
+    c.says(&alice, c.s.a_general, &everyone.join(" ")).await;
+    assert_eq!(c.rows().await, MAX_MENTIONED as i64);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bots_name_gets_nothing(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let bot = insert_user(&c.pool, "helper", "!").await;
+    add_member(&c.pool, c.s.ws_a, bot, "member").await;
+    sqlx::query("UPDATE users SET kind = 'bot' WHERE id = $1")
+        .bind(bot.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    c.says(&alice, c.s.a_general, "@helper hi").await;
+    assert_eq!(c.rows().await, 0);
+}
+
+/// Sending never waits for a change to someone it names: the channel is locked
+/// meanwhile, for everyone.
+#[sqlx::test(migrations = "./migrations")]
+async fn naming_someone_waits_for_nothing(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE username = 'bob' FOR UPDATE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let named = c.says(&alice, c.s.a_general, "@bob hi");
+    let named = tokio::time::timeout(std::time::Duration::from_secs(5), named)
+        .await
+        .expect("sent while his row is held");
+    held.rollback().await.unwrap();
+    assert_eq!(c.listed(&bob).await, [(named.id, InboxKind::Mention)]);
+}

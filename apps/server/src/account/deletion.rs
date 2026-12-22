@@ -349,6 +349,7 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM read_states WHERE user_id = $1",
         "DELETE FROM saved_messages WHERE user_id = $1",
         "DELETE FROM message_reminders WHERE user_id = $1",
+        "DELETE FROM inbox_items WHERE user_id = $1",
         "DELETE FROM scheduled_messages WHERE author_id = $1",
         "DELETE FROM channel_mutes WHERE user_id = $1",
         "DELETE FROM thread_follows WHERE user_id = $1",
