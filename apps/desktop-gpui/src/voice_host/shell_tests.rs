@@ -520,7 +520,7 @@ fn being_disconnected_behind_something_else_is_notified(cx: &mut TestAppContext)
     r.with_notifications();
     r.come_back();
     let (shell, kim, lounge) = (r.shell.clone(), r.kim, r.lounge);
-    let mut disconnect = |r: &mut Rooms<'_>| {
+    let disconnect = |r: &mut Rooms<'_>| {
         let shell = shell.clone();
         r.cx.update(|_, cx| shell.update(cx, |s, cx| s.tell_of_disconnect(kim, lounge, cx)));
     };

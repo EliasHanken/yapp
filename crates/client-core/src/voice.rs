@@ -272,8 +272,11 @@ impl ClientHandle {
         Ok(())
     }
 
-    /// Unmuting does nothing while [`Self::microphone_held_back`].
+    /// Unmuting is refused, with the reason, while [`Self::microphone_held_back`].
     pub async fn set_self_mute(&self, self_mute: bool) -> Result<(), ClientError> {
+        if !self_mute && let Some(why) = self.microphone_held_back() {
+            return Err(why.refusal());
+        }
         self.change_choice(|c| VoiceChoice { self_mute, ..c }).await
     }
 

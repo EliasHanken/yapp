@@ -41,6 +41,18 @@ impl HeldBack {
             until,
         })
     }
+
+    /// What unmuting says meanwhile.
+    pub(crate) fn refusal(&self) -> ClientError {
+        let why = match self.by {
+            HeldBackBy::TimeOut => "You're timed out here for now",
+            HeldBackBy::Mute => "A moderator muted you here for now",
+            HeldBackBy::Lockdown => "You can speak once the lockdown is lifted",
+            HeldBackBy::Rules => "Agree to the rules to speak",
+            HeldBackBy::Unknown => return ClientError::Forbidden,
+        };
+        ClientError::Refused(why.into())
+    }
 }
 
 /// What you may do with someone in a workspace's voice rooms.
