@@ -11,7 +11,7 @@ use yapp_domain::{
 };
 use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
 
-use crate::form::testing::{offline_client_with, run_jobs_until};
+use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
 use crate::shell::Shell;
 
 /// An open shell; keep it all for the length of the test.
@@ -64,6 +64,11 @@ impl Opened<'_> {
         run_jobs_until(&self.rt, self.cx, |cx| {
             cx.update(|_, cx| shell.update(cx, |s, _| done(s)))
         })
+    }
+
+    /// Run the shell's jobs for about a second, for what isn't to happen.
+    pub fn wait(&mut self) {
+        run_jobs(&self.rt, self.cx);
     }
 }
 

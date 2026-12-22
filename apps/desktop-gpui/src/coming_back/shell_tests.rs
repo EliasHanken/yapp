@@ -44,7 +44,7 @@ fn the_next_start_is_where_you_left_with_the_panel_as_it_was(cx: &mut TestAppCon
     go(&mut o, design);
     o.shell(|s, _, cx| s.toggle_details(cx));
     // What a next start reads.
-    o.until(|_| false);
+    o.wait();
     let kept = o.shell(|s, _, _| s.client.left_at());
     assert!(!kept.details_open);
     o.shell(|s, _, _| {
