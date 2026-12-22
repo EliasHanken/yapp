@@ -84,6 +84,8 @@ pub struct CardContent {
     /// Where you stand as friends; `None` where friends aren't offered (your own card,
     /// an app's bot, someone you blocked, a server without them).
     pub friend: Option<FriendState>,
+    /// One of YAPP's own bots.
+    pub official: bool,
 }
 
 type OnAction = Rc<dyn Fn(CardAction, &ClickEvent, &mut Window, &mut App)>;
@@ -252,7 +254,7 @@ fn plate(content: &CardContent, t: &Theme) -> Div {
                         .child(shown_name(&content.user)),
                 )
                 .when(content.user.bot, |row| {
-                    row.child(crate::ui::pill::bot_tag(t))
+                    row.child(crate::ui::pill::bot_tag(content.official, t))
                 }),
         )
         .child(status_line(
@@ -640,6 +642,7 @@ mod tests {
                 call_label: "Call Alice".into(),
                 extras: shown.extras,
                 friend: shown.friend,
+                official: false,
             };
             div().size_full().child(card(
                 content,

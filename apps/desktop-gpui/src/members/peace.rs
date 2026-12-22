@@ -429,12 +429,13 @@ impl MembersPanel {
                             .flex_col()
                             .gap(Theme::space(1))
                             .child(
-                                super::person_row(&to.user, None, None, &self.images, &t).child(
-                                    form::link(("lift-timeout", i), "Lift", c.accent_text, &t)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.lift_timeout(id, cx)
-                                        })),
-                                ),
+                                super::person_row(&to.user, None, None, &self.images, false, &t)
+                                    .child(
+                                        form::link(("lift-timeout", i), "Lift", c.accent_text, &t)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.lift_timeout(id, cx)
+                                            })),
+                                    ),
                             )
                             .child(div().pl(Theme::space(8)).text_color(c.muted).child(why))
                     }),

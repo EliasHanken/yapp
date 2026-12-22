@@ -148,6 +148,10 @@ pub struct InstallationDto {
     /// until the server is updated. It can still be switched off and removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_newer_server: bool,
+    /// It comes with YAPP and runs on this server ([`crate::official`]): there's no token
+    /// to make for its bot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub official: bool,
 }
 
 /// One try at sending a bot an event, by webhook or over its gateway.

@@ -94,6 +94,10 @@ fn golden_bot_api() {
             components: None,
         },
     );
+    let ids = vec![UserId::from_uuid(uid(1)), UserId::from_uuid(uid(2))];
+    check("bot_readers_request", &BotReadersRequest { ids });
+    let ids = vec![UserId::from_uuid(uid(1))];
+    check("bot_readers_response", &BotReadersResponse { ids });
     check(
         "bot_members_response",
         &BotMembersResponse {

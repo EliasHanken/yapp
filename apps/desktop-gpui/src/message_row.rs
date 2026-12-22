@@ -41,6 +41,7 @@ use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::pill;
 use crate::ui::tooltip::Tooltip;
 use crate::unread;
 
@@ -106,7 +107,8 @@ impl Shell {
             row.author.display_name.clone().into()
         };
         let collapsed = self.is_collapsed(&row);
-        let label = row_label(&row, &name, &time, collapsed);
+        let official = self.is_official(&row.author, cx);
+        let label = row_label(&row, &name, &time, collapsed, official);
         let being_edited = self.editing.as_ref().is_some_and(|e| e.is(row.id));
         let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
             (true, _) => None,
@@ -296,7 +298,13 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .when(layout.header, |d| {
-                                d.child(self.render_row_header(&row, name.clone(), &time, cx))
+                                d.child(self.render_row_header(
+                                    &row,
+                                    name.clone(),
+                                    &time,
+                                    official,
+                                    cx,
+                                ))
                             })
                             .when(collapsed, |d| d.child(self.render_collapsed(local_id, cx)))
                             .when_some(row.reply_to.as_ref().filter(|_| !collapsed), |d, quote| {
@@ -430,6 +438,7 @@ impl Shell {
         row: &MessageView,
         name: SharedString,
         time: &str,
+        official: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
@@ -455,7 +464,20 @@ impl Shell {
                     .hover(|s| s.underline())
                     .on_click(cx.listener(move |this, click, window, cx| {
                         cx.stop_propagation();
-                        this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)
+                        // What the badge means, and what the bot can do, is on its app card.
+                        let app = this.workspace_apps.of_bot(author.id).cloned();
+                        match app.filter(|_| official) {
+                            Some(app) => {
+                                this.toggle_app_card(app, Opener::Author, click, window, cx)
+                            }
+                            None => this.toggle_profile_card(
+                                author.clone(),
+                                Opener::Author,
+                                click,
+                                window,
+                                cx,
+                            ),
+                        }
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -467,7 +489,7 @@ impl Shell {
                     .child(name),
             )
             .when(row.author.bot, |head| {
-                head.child(crate::ui::pill::bot_tag(&t))
+                head.child(pill::bot_tag(official, &t))
             })
             .child(
                 div()
@@ -576,9 +598,11 @@ pub(crate) fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
 
 /// What a screen reader says for a row: who (and that it's a bot: "Poll (bot), 14:02:
 /// …"), when, what (and its files or GIF).
-fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> String {
-    let bot = if row.author.bot { " (bot)" } else { "" };
-    let name = format!("{name}{bot}");
+fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool, official: bool) -> String {
+    let name = match row.author.bot {
+        true => format!("{name} {}", pill::spoken(official)),
+        false => name.to_owned(),
+    };
     // Said for a bot's edits too, where "(edited)" isn't drawn.
     let time = match row.edited {
         true => format!("{time}, edited"),

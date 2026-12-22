@@ -377,6 +377,7 @@ pub struct Shell {
     pub(crate) nodes: crate::app_nodes::NodeState,
     /// Apps' commands in each channel opened, for `/` suggestions (see `app_commands.rs`).
     pub(crate) channel_commands: HashMap<ChannelId, Vec<yapp_protocol::interactions::CommandDto>>,
+    pub(crate) command_fetches: crate::app_commands::CommandFetches,
     /// What you picked lately from the composer's suggestions: ranked higher next time.
     pub(crate) suggestion_recents: yapp_client_core::composer::Recents,
     /// The pointer is on the answer cards above the composer: they don't fade meanwhile.
@@ -646,6 +647,7 @@ impl Shell {
             people_fetches: Default::default(),
             nodes: Default::default(),
             channel_commands: HashMap::new(),
+            command_fetches: Default::default(),
             suggestion_recents: Default::default(),
             channel_widgets: HashMap::new(),
             open_select: None,
@@ -1603,6 +1605,7 @@ impl Shell {
                 }
                 SettingsEvent::AccountDeletionRefused => this.stayed(cx),
                 SettingsEvent::PreviewSound(sound) => this.sounds.preview(*sound, &this.client),
+                SettingsEvent::AppsChanged => this.apps_changed(cx),
             },
         );
         self.open_modal(ModalKind::Settings, panel.clone(), sub, window, cx);
