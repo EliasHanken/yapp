@@ -409,7 +409,7 @@ fn mention_isnt_offered_while_a_page_covers_the_composer(cx: &mut TestAppContext
 #[gpui::test]
 fn a_friend_action_from_the_members_panel_closes_it_so_its_answer_shows(cx: &mut TestAppContext) {
     use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
-    use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, WorkspaceId};
+    use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, Standing, WorkspaceId};
     let mut o = open(cx);
     let (workspace, channel) = (WorkspaceId::new(), ChannelId::new());
     let general = ChannelSummary {
@@ -431,7 +431,7 @@ fn a_friend_action_from_the_members_panel_closes_it_so_its_answer_shows(cx: &mut
             s.workspaces = vec![WorkspaceView {
                 id: workspace,
                 name: "W".into(),
-                role: Role::Member,
+                standing: Standing::before_roles(Role::Member),
                 channels: vec![general],
             }]
         })

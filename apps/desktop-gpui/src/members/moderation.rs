@@ -255,7 +255,7 @@ impl MembersPanel {
 
     pub(super) fn render_bans(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let bans = self.bans.as_ref()?;
-        let lifts = self.target.my_role.may(Power::LiftBan);
+        let lifts = self.target.standing.may(Power::LiftBan);
         let t = self.theme;
         let c = t.colors;
         let body = match bans {

@@ -25,11 +25,11 @@ pub(crate) struct RoomPowers {
 }
 
 impl RoomPowers {
-    /// Its maker does both; else it's by role.
-    pub(crate) fn of(mine: bool, role: yapp_domain::Role) -> RoomPowers {
+    /// Its maker does both; else it's by what you may do in the workspace.
+    pub(crate) fn of(mine: bool, standing: yapp_domain::Standing) -> RoomPowers {
         RoomPowers {
-            rename: mine || role.may(Power::ManageChannels),
-            end: mine || role.may(Power::EndRooms),
+            rename: mine || standing.may(Power::ManageChannels),
+            end: mine || standing.may(Power::EndRooms),
         }
     }
 }
@@ -184,7 +184,10 @@ impl Shell {
     pub(crate) fn room_powers(&self, channel: ChannelId) -> Option<RoomPowers> {
         let room = self.client.room(channel)?;
         let mine = room.made_by == Some(self.client.user_id());
-        Some(RoomPowers::of(mine, self.role_in_workspace_of(channel)?))
+        Some(RoomPowers::of(
+            mine,
+            self.standing_in_workspace_of(channel)?,
+        ))
     }
 
     /// End the room `channel` for everyone, once you've said yes to losing what's in it.
@@ -235,6 +238,7 @@ mod tests {
     use gpui::{IntoElement, Render, TestAppContext, VisualTestContext};
 
     use yapp_domain::Role::{Admin, Member, Moderator};
+    use yapp_domain::Standing;
 
     use super::*;
     use crate::a11y_tree;
@@ -245,17 +249,18 @@ mod tests {
             rename: true,
             end: true,
         };
-        assert_eq!(RoomPowers::of(true, Member), both);
-        assert_eq!(RoomPowers::of(false, Admin), both);
+        let powers = |mine, role| RoomPowers::of(mine, Standing::before_roles(role));
+        assert_eq!(powers(true, Member), both);
+        assert_eq!(powers(false, Admin), both);
         assert_eq!(
-            RoomPowers::of(false, Moderator),
+            powers(false, Moderator),
             RoomPowers {
                 rename: false,
                 end: true
             }
         );
         assert_eq!(
-            RoomPowers::of(false, Member),
+            powers(false, Member),
             RoomPowers {
                 rename: false,
                 end: false

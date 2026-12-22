@@ -16,7 +16,7 @@ mod opening;
 pub(crate) use opening::{MenuPlace, PersonMenuTarget};
 
 use yapp_client_core::friends::FriendState;
-use yapp_domain::{Role, UserId};
+use yapp_domain::{Role, Standing, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
 
 use crate::friends::FriendAction;
@@ -44,6 +44,8 @@ pub enum PersonAction {
     Report,
     /// Give them a workspace role.
     SetRole(Role),
+    /// Choose which of the workspace's own roles they have.
+    Roles,
     /// Stop them posting for a while (beta slice 5b); asks how long first.
     TimeOut,
     /// Remove them from the workspace.
@@ -64,13 +66,13 @@ fn friend_actions(friend: Option<FriendState>) -> impl Iterator<Item = PersonAct
         .map(PersonAction::Friend)
 }
 
-/// What `viewer` (with `viewer_role` in the workspace) may do with `member`, in menu
+/// What `viewer` (who has `standing` in the workspace) may do with `member`, in menu
 /// order; `blocked` says whether the viewer has them blocked now, `moderation` whether
 /// the server has moderators and reports, `friend` where you stand with them (`None`
 /// where friends aren't offered). Your own row offers only Copy username.
 pub fn person_actions(
     viewer: UserId,
-    viewer_role: Role,
+    standing: Standing,
     member: &MemberDto,
     blocked: bool,
     moderation: bool,
@@ -89,11 +91,11 @@ pub fn person_actions(
     if moderation && !member.user.bot {
         actions.push(PersonAction::Report);
     }
-    let may = actions_for(viewer, viewer_role, member, moderation);
+    let may = actions_for(viewer, standing, member, moderation);
     actions.extend(may.roles.into_iter().map(PersonAction::SetRole));
     let times_out = moderation
         && !member.user.bot
-        && viewer_role.may_on(yapp_domain::Power::TimeOut, Some(member.role));
+        && standing.may_on(yapp_domain::Power::TimeOut, Some(member.stands_at()));
     actions.extend(times_out.then_some(PersonAction::TimeOut));
     actions.extend(may.remove.then_some(PersonAction::Remove));
     actions.extend(may.ban.then_some(PersonAction::Ban));
@@ -149,6 +151,14 @@ pub fn card_more_actions(
         .collect()
 }
 
+/// `actions` with Roles… before what else you may do about them there.
+pub fn with_roles(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
+    let first = |a: &PersonAction| group(*a) == Group::Moderation;
+    let at = actions.iter().position(first).unwrap_or(actions.len());
+    actions.insert(at, PersonAction::Roles);
+    actions
+}
+
 /// What to type into a composer to mention `username` with the caret after `before`:
 /// `@username` and a space, with a space in front unless the caret is at the start or
 /// after a space already.
@@ -189,6 +199,7 @@ fn group(action: PersonAction) -> Group {
     match action {
         PersonAction::Voice(_) => Group::Voice,
         PersonAction::SetRole(_)
+        | PersonAction::Roles
         | PersonAction::TimeOut
         | PersonAction::Remove
         | PersonAction::Ban => Group::Moderation,
@@ -209,6 +220,7 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
         PersonAction::SetRole(Role::Admin) => (Icon::MakeAdmin, "Make admin"),
         PersonAction::SetRole(Role::Moderator) => (Icon::MakeAdmin, "Make moderator"),
         PersonAction::SetRole(_) => (Icon::MakeMember, "Make member"),
+        PersonAction::Roles => (Icon::Account, "Roles…"),
         PersonAction::TimeOut => (Icon::Limited, "Time out…"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
@@ -254,7 +266,7 @@ mod tests {
     fn a_member_can_message_copy_block_and_report_someone_else_but_not_moderate() {
         let actions = person_actions(
             UserId::new(),
-            Role::Member,
+            Standing::before_roles(Role::Member),
             &member(Role::Member),
             false,
             true,
@@ -271,7 +283,7 @@ mod tests {
         );
         let older = person_actions(
             UserId::new(),
-            Role::Member,
+            Standing::before_roles(Role::Member),
             &member(Role::Member),
             false,
             false,
@@ -284,10 +296,30 @@ mod tests {
     }
 
     #[test]
+    fn roles_come_before_what_else_you_may_do_about_someone() {
+        let of = |mine| {
+            let standing = Standing::before_roles(mine);
+            with_roles(person_actions(
+                UserId::new(),
+                standing,
+                &member(Role::Member),
+                false,
+                true,
+                None,
+            ))
+        };
+        let admins = of(Role::Admin);
+        let at = |a| admins.iter().position(|x| *x == a).unwrap();
+        assert!(at(PersonAction::Report) < at(PersonAction::Roles));
+        assert!(at(PersonAction::Roles) < at(PersonAction::TimeOut));
+        assert_eq!(of(Role::Member).last(), Some(&PersonAction::Roles));
+    }
+
+    #[test]
     fn someone_you_blocked_offers_unblock_instead() {
         let actions = person_actions(
             UserId::new(),
-            Role::Member,
+            Standing::before_roles(Role::Member),
             &member(Role::Member),
             true,
             true,
@@ -301,7 +333,7 @@ mod tests {
     fn the_owner_also_gets_the_role_remove_and_ban() {
         let actions = person_actions(
             UserId::new(),
-            Role::Owner,
+            Standing::before_roles(Role::Owner),
             &member(Role::Member),
             false,
             true,
@@ -319,7 +351,7 @@ mod tests {
         );
         let admin = person_actions(
             UserId::new(),
-            Role::Owner,
+            Standing::before_roles(Role::Owner),
             &member(Role::Admin),
             false,
             true,
@@ -332,8 +364,15 @@ mod tests {
     fn a_moderator_can_time_out_members_but_not_admins_and_only_on_a_server_that_has_it() {
         let me = UserId::new();
         let times_out = |role, on, moderation| {
-            person_actions(me, role, &member(on), false, moderation, None)
-                .contains(&PersonAction::TimeOut)
+            person_actions(
+                me,
+                Standing::before_roles(role),
+                &member(on),
+                false,
+                moderation,
+                None,
+            )
+            .contains(&PersonAction::TimeOut)
         };
         assert!(times_out(Role::Moderator, Role::Member, true));
         assert!(!times_out(Role::Moderator, Role::Admin, true));
@@ -345,7 +384,14 @@ mod tests {
     #[test]
     fn an_admin_can_remove_and_ban_members_but_not_other_admins_or_the_owner() {
         let me = UserId::new();
-        let on_member = person_actions(me, Role::Admin, &member(Role::Member), false, true, None);
+        let on_member = person_actions(
+            me,
+            Standing::before_roles(Role::Admin),
+            &member(Role::Member),
+            false,
+            true,
+            None,
+        );
         assert_eq!(
             &on_member[4..],
             [
@@ -356,7 +402,15 @@ mod tests {
         );
         for role in [Role::Admin, Role::Owner] {
             assert_eq!(
-                person_actions(me, Role::Admin, &member(role), false, true, None).len(),
+                person_actions(
+                    me,
+                    Standing::before_roles(Role::Admin),
+                    &member(role),
+                    false,
+                    true,
+                    None
+                )
+                .len(),
                 4
             );
         }
@@ -422,7 +476,14 @@ mod tests {
         let me = myself.user.id;
         myself.role = Role::Owner;
         assert_eq!(
-            person_actions(me, Role::Owner, &myself, false, true, None),
+            person_actions(
+                me,
+                Standing::before_roles(Role::Owner),
+                &myself,
+                false,
+                true,
+                None
+            ),
             [PersonAction::CopyUsername]
         );
     }
@@ -456,7 +517,7 @@ mod tests {
             assert_eq!(friend_labels(&everyday), want, "{state:?}");
             let panel = person_actions(
                 me,
-                Role::Member,
+                Standing::before_roles(Role::Member),
                 &member(Role::Member),
                 false,
                 true,
@@ -486,7 +547,14 @@ mod tests {
         let markus = member(Role::Member).user;
         let me = UserId::new();
         assert!(friend_labels(&everyday_actions(me, &markus, false, true, None)).is_empty());
-        let panel = person_actions(me, Role::Member, &member(Role::Member), false, true, None);
+        let panel = person_actions(
+            me,
+            Standing::before_roles(Role::Member),
+            &member(Role::Member),
+            false,
+            true,
+            None,
+        );
         assert!(friend_labels(&panel).is_empty());
         // Your own name never offers them.
         assert!(
@@ -535,7 +603,7 @@ mod tests {
             let markus = member(Role::Member);
             let actions = person_actions(
                 UserId::new(),
-                Role::Owner,
+                Standing::before_roles(Role::Owner),
                 &markus,
                 false,
                 true,

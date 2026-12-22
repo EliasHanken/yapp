@@ -1078,6 +1078,7 @@ impl Shell {
                 if let Some(channel) = self.channel {
                     self.load_member_roles(channel, cx);
                 }
+                self.load_card_roles(cx);
                 self.load_roles_in_voice(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
@@ -1568,8 +1569,9 @@ impl Shell {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let open = self.workspaces.get(self.ws_ix);
         let workspace = open.map(|w| (w.id, w.name.clone()));
-        let role = open.map(|w| w.role);
-        let panel = cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, role, window, cx));
+        let standing = open.map(|w| w.standing);
+        let panel =
+            cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, standing, window, cx));
         let sub = cx.subscribe_in(
             &panel,
             window,
@@ -1600,10 +1602,10 @@ impl Shell {
         self.channel.is_some_and(|c| self.may_edit(c))
     }
 
-    /// May you edit `channel`'s name and topic? Owners and admins of its workspace.
+    /// May you edit `channel`'s name and topic? Those who manage its workspace's channels.
     fn may_edit(&self, channel: ChannelId) -> bool {
-        self.role_in_workspace_of(channel)
-            .is_some_and(|r| r.manages_channels())
+        self.standing_in_workspace_of(channel)
+            .is_some_and(|me| me.may(yapp_domain::Power::ManageChannels))
     }
 
     /// May you set `channel`'s slow mode? Moderators, admins and the owner, on a server
@@ -1611,8 +1613,8 @@ impl Shell {
     fn may_slow(&self, channel: ChannelId) -> bool {
         self.client.server_has_moderation()
             && self
-                .role_in_workspace_of(channel)
-                .is_some_and(|r| r.may(yapp_domain::Power::SetSlowMode))
+                .standing_in_workspace_of(channel)
+                .is_some_and(|me| me.may(yapp_domain::Power::SetSlowMode))
     }
 
     /// The "Edit channel" dialog for the open channel, starting in the topic field if
@@ -1629,12 +1631,15 @@ impl Shell {
         }
     }
 
-    /// Your role in the workspace `channel` is in, if it's a workspace channel.
-    pub(crate) fn role_in_workspace_of(&self, channel: ChannelId) -> Option<yapp_domain::Role> {
+    /// Where you stand in the workspace `channel` is in, if it's a workspace channel.
+    pub(crate) fn standing_in_workspace_of(
+        &self,
+        channel: ChannelId,
+    ) -> Option<yapp_domain::Standing> {
         self.workspaces
             .iter()
             .find(|w| w.channels.iter().any(|c| c.id == channel))
-            .map(|w| w.role)
+            .map(|w| w.standing)
     }
 
     /// The "Edit channel" dialog for `channel`, if you may edit it (owners and admins).
@@ -1740,7 +1745,8 @@ impl Shell {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let may = MayFind {
             add_friends: self.friends_shown,
-            invite: (self.workspaces.get(self.ws_ix)).is_some_and(|w| w.role.manages_channels()),
+            invite: (self.workspaces.get(self.ws_ix))
+                .is_some_and(|w| w.standing.may(yapp_domain::Power::ManageInvites)),
         };
         let dialog = cx.new(|cx| NewDirectDialog::new(rt, client, theme, window, cx).offering(may));
         let sub = cx.subscribe_in(
@@ -1817,7 +1823,7 @@ impl Shell {
         let target = MembersTarget {
             workspace: w.id,
             workspace_name: w.name.clone(),
-            my_role: w.role,
+            standing: w.standing,
             private_channel,
             landing,
         };
@@ -1865,9 +1871,9 @@ impl Shell {
         let channels = self.channel_entries();
         let theme = self.theme;
         let rt = self.rt.clone();
-        let role = self.workspaces.get(self.ws_ix).map(|w| w.role);
-        let pages = crate::settings::find::known_pages(&client, role);
-        let workspace = self.workspace_and_role();
+        let standing = self.workspaces.get(self.ws_ix).map(|w| w.standing);
+        let pages = crate::settings::find::known_pages(&client, standing);
+        let workspace = self.workspace_and_standing();
         let (been, in_composer) = (self.been(), self.composers_actions(cx));
         let overlay = cx.new(|cx| {
             SearchOverlay::new(client, rt, channels, workspace, theme, window, cx)
@@ -2133,13 +2139,14 @@ impl Shell {
         .detach();
     }
 
-    /// Your role where the open channel lives, for moderation; `None` in a conversation.
-    pub(crate) fn moderator_role(&self) -> Option<yapp_domain::Role> {
+    /// Where you stand where the open channel lives, for moderation; `None` in a
+    /// conversation.
+    pub(crate) fn standing_here(&self) -> Option<yapp_domain::Standing> {
         let channel = self.channel?;
         self.workspaces
             .iter()
             .find(|w| w.channels.iter().any(|c| c.id == channel))
-            .map(|w| w.role)
+            .map(|w| w.standing)
     }
 
     pub(crate) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2399,7 +2406,10 @@ impl Shell {
                     .child(
                         group()
                             .child(label("Channels").when(
-                                !self.fixture && ws.is_some_and(|w| w.role.manages_channels()),
+                                !self.fixture
+                                    && ws.is_some_and(|w| {
+                                        w.standing.may(yapp_domain::Power::ManageChannels)
+                                    }),
                                 |d| {
                                     d.child(
                                         icon_button("new-channel", Icon::Add, "New channel", &t)

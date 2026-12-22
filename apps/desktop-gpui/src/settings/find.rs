@@ -12,7 +12,7 @@ use gpui::{
     Styled, Task, Window, canvas, fill, outline, point, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{Power, Role as WorkspaceRole};
+use yapp_domain::{Power, Standing};
 
 use super::SettingsTab;
 
@@ -34,12 +34,16 @@ const FROM_EDGE: Pixels = px(20.0);
 
 /// The settings pages there are for you before Settings opens and asks the server, for
 /// ⌘K. The rest (invites, rate limits, AI tools) are found once it's open.
-pub(crate) fn known_pages(client: &ClientHandle, role: Option<WorkspaceRole>) -> Vec<SettingsTab> {
+pub(crate) fn known_pages(client: &ClientHandle, standing: Option<Standing>) -> Vec<SettingsTab> {
     let mut workspace = Vec::new();
-    if role.is_some_and(WorkspaceRole::manages_channels) {
+    let may = |power| standing.is_some_and(|me| me.may(power));
+    if may(Power::ManageRoles) && client.server_has_roles() {
+        workspace.push(SettingsTab::Roles);
+    }
+    if may(Power::ManageApps) {
         workspace.push(SettingsTab::Apps);
     }
-    if role.is_some_and(|r| r.may(Power::ManageWebhooks)) && client.server_has_webhooks() {
+    if may(Power::ManageWebhooks) && client.server_has_webhooks() {
         workspace.push(SettingsTab::Webhooks);
     }
     SettingsTab::groups(
@@ -169,6 +173,7 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
         SettingsTab::Blocked
         | SettingsTab::AiTools
         | SettingsTab::Developer
+        | SettingsTab::Roles
         | SettingsTab::Apps
         | SettingsTab::Webhooks
         | SettingsTab::GitHub
@@ -222,6 +227,7 @@ fn page_words(tab: SettingsTab) -> &'static str {
         SettingsTab::Sounds => "audio",
         SettingsTab::Notifications => "alerts",
         SettingsTab::Privacy => "safety",
+        SettingsTab::Roles => "permissions admin moderator rights groups people who can",
         SettingsTab::Apps => "bots integrations",
         SettingsTab::Webhooks => "integration github url post",
         SettingsTab::GitHub => "link cards preview pull request issue pr run",

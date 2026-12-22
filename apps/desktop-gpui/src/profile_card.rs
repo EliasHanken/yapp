@@ -35,6 +35,7 @@ use crate::avatar::{self, Paint};
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::friends::FriendAction;
 use crate::icons::{Icon, icon};
+use crate::role_look::{self, RoleLook};
 use crate::status;
 use crate::status_sentence;
 use crate::theme::Theme;
@@ -48,6 +49,8 @@ pub const WIDTH: f32 = 340.0;
 /// The picture's size on the card.
 pub const PICTURE: f32 = 64.0;
 const BANNER_HEIGHT: f32 = 150.0;
+/// Roles shown on a card before the rest is counted.
+const MAX_ROLES: usize = 6;
 /// How far the picture and plate sit in from the banner's edges.
 const INSET: f32 = 16.0;
 
@@ -84,6 +87,8 @@ pub struct CardContent {
     /// Where you stand as friends; `None` where friends aren't offered (your own card,
     /// an app's bot, someone you blocked, a server without them).
     pub friend: Option<FriendState>,
+    /// Their roles in the open workspace, beyond what every member has.
+    pub roles: Vec<RoleLook>,
 }
 
 type OnAction = Rc<dyn Fn(CardAction, &ClickEvent, &mut Window, &mut App)>;
@@ -125,6 +130,7 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                 .flex_col()
                 .gap(Theme::space(3))
                 .children(content.now.clone().map(|now| now_line(now, t)))
+                .children(role_look::tags("card-roles", &content.roles, MAX_ROLES, t))
                 .children(bio(&content.bio, t))
                 .children(chips(&content, on.clone(), t))
                 .children(friend_line(&content, on.clone(), t))
@@ -597,6 +603,7 @@ mod tests {
         now: Option<String>,
         extras: CardExtras,
         friend: Option<FriendState>,
+        roles: Vec<RoleLook>,
         dark: bool,
     }
 
@@ -610,6 +617,7 @@ mod tests {
                 now: None,
                 extras: CardExtras::default(),
                 friend: None,
+                roles: Vec::new(),
                 dark: false,
             }
         }
@@ -640,6 +648,7 @@ mod tests {
                 call_label: "Call Alice".into(),
                 extras: shown.extras,
                 friend: shown.friend,
+                roles: shown.roles,
             };
             div().size_full().child(card(
                 content,
@@ -977,5 +986,31 @@ mod tests {
                 "More for Alice"
             ]
         );
+    }
+
+    #[gpui::test]
+    fn a_card_says_which_roles_they_have(cx: &mut TestAppContext) {
+        let look = |name: &str| RoleLook {
+            name: name.to_owned().into(),
+            icon: yapp_domain::RoleIcon::Smile,
+            colour: Some(yapp_domain::ProfileColour::Rose),
+        };
+        let roles = vec![look("Moderator"), look("Raid team")];
+        let shown = Shown {
+            roles,
+            ..Shown::default()
+        };
+        let (cx, _) = draw(cx, shown);
+        let tree = crate::a11y_tree::tree(cx);
+        assert!(tree.has("Label", "Roles: Moderator, Raid team"));
+    }
+
+    #[gpui::test]
+    fn someone_without_roles_has_no_empty_line_for_them(cx: &mut TestAppContext) {
+        let (cx, _) = draw(cx, Shown::default());
+        let labels = crate::a11y_tree::tree(cx);
+        let labels = labels.with_role("Label").into_iter();
+        let mut labels = labels.filter_map(|n| n.label.as_deref());
+        assert!(!labels.any(|l| l.starts_with("Role")));
     }
 }

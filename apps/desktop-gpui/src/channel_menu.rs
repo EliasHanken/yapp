@@ -18,7 +18,7 @@ pub(crate) mod opening;
 use std::time::Duration;
 
 use time::PrimitiveDateTime;
-use yapp_domain::{ChannelKind, ChannelMedium, Role};
+use yapp_domain::{ChannelKind, ChannelMedium, Power, Standing};
 
 use crate::icons::Icon;
 use crate::rooms::RoomPowers;
@@ -157,8 +157,8 @@ pub(crate) struct ChannelFacts {
     pub name: String,
     pub kind: ChannelKind,
     pub medium: ChannelMedium,
-    /// Your role in its workspace.
-    pub role: Role,
+    /// Where you stand in its workspace.
+    pub standing: Standing,
     pub unread: u32,
     pub muted: bool,
     /// When the mute ends by itself, as you'd read it ("today 17:00").
@@ -195,16 +195,18 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
         rows.push(if f.muted { Unmute } else { Mute });
         rows.push(NotifyAbout);
     }
-    // Owners and admins make invites; anyone in a private channel may add people to it.
+    // Those who invite people make invites; anyone in a private channel may add people to it.
     // An invite outlives a room, so an open room has none of its own.
-    let invites = f.role.manages_channels() && f.room.is_none();
+    let invites = f.standing.may(Power::ManageInvites) && f.room.is_none();
     if invites || f.kind == ChannelKind::Private {
         rows.push(InvitePeople);
     }
     if f.linkable {
         rows.push(CopyLink);
     }
-    if f.room.map_or(f.role.manages_channels(), |r| r.rename) {
+    if f.room
+        .map_or(f.standing.may(Power::ManageChannels), |r| r.rename)
+    {
         rows.push(Edit);
     }
     if f.kind == ChannelKind::Private {
@@ -369,6 +371,7 @@ mod tests {
     use crate::theme::Theme;
     use crate::ui::menu::{self, MenuEvent, MenuState};
     use ChannelAction::*;
+    use yapp_domain::Role;
 
     const NOW: PrimitiveDateTime = datetime!(2026-12-18 14:10);
 
@@ -377,7 +380,7 @@ mod tests {
             name: "#general".into(),
             kind,
             medium: ChannelMedium::Text,
-            role,
+            standing: Standing::before_roles(role),
             unread: 0,
             muted: false,
             muted_until: None,
@@ -436,7 +439,7 @@ mod tests {
     fn a_room_is_renamed_and_ended_by_those_who_may() {
         let room = |role, kind, mine| ChannelFacts {
             kind,
-            room: Some(RoomPowers::of(mine, role)),
+            room: Some(RoomPowers::of(mine, Standing::before_roles(role))),
             ..voice(role, Seat::Here)
         };
         let rows = |role, kind, mine| channel_actions(&room(role, kind, mine));

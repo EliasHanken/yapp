@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{HeldMessageId, Power, UserId, WordFilterEntryId, WorkspaceId};
+use yapp_domain::{HeldMessageId, Power, Standing, UserId, WordFilterEntryId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::peace::{FilterAction, HeldForReviewDto, TimeoutDto, WordFilterResponse};
 
@@ -58,7 +58,7 @@ pub(super) struct PeaceState {
     timeout_reason: Entity<TextInput>,
 }
 
-/// Who may do what here, from your role and whether the server has it.
+/// What you may do here, and whether the server has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PeacePowers {
     pub time_out: bool,
@@ -68,8 +68,8 @@ pub struct PeacePowers {
 }
 
 impl PeacePowers {
-    pub fn of(role: yapp_domain::Role, moderation: bool) -> PeacePowers {
-        let may = |p| moderation && role.may(p);
+    pub fn of(standing: Standing, moderation: bool) -> PeacePowers {
+        let may = |p| moderation && standing.may(p);
         PeacePowers {
             time_out: may(Power::TimeOut),
             lockdown: may(Power::Lockdown),
@@ -373,7 +373,7 @@ impl MembersPanel {
 
     /// The lockdown and who is timed out now.
     pub(super) fn render_keep_the_peace(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let powers = PeacePowers::of(self.target.my_role, self.client.server_has_moderation());
+        let powers = PeacePowers::of(self.target.standing, self.client.server_has_moderation());
         if !powers.lockdown && !powers.time_out {
             return None;
         }
@@ -617,17 +617,20 @@ mod tests {
 
     #[test]
     fn who_keeps_the_peace_follows_their_role_on_a_server_that_has_it() {
-        let owner = PeacePowers::of(Role::Owner, true);
+        let owner = PeacePowers::of(Standing::before_roles(Role::Owner), true);
         assert!(owner.time_out && owner.lockdown && owner.held && owner.filter);
-        let moderator = PeacePowers::of(Role::Moderator, true);
+        let moderator = PeacePowers::of(Standing::before_roles(Role::Moderator), true);
         assert!(moderator.time_out && moderator.lockdown && moderator.held);
         assert!(
             !moderator.filter,
             "the word filter is the owner's and admins'"
         );
-        assert_eq!(PeacePowers::of(Role::Member, true), PeacePowers::default());
         assert_eq!(
-            PeacePowers::of(Role::Owner, false),
+            PeacePowers::of(Standing::before_roles(Role::Member), true),
+            PeacePowers::default()
+        );
+        assert_eq!(
+            PeacePowers::of(Standing::before_roles(Role::Owner), false),
             PeacePowers::default(),
             "an older server has none of it"
         );

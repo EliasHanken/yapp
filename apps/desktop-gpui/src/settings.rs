@@ -12,7 +12,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
-use yapp_domain::{InviteId, Power, Role as WorkspaceRole, SessionId, WorkspaceId};
+use yapp_domain::{InviteId, Power, SessionId, Standing, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
 use crate::confirm::{Confirmation, asks};
@@ -45,6 +45,7 @@ mod messages;
 mod notifications;
 pub(crate) mod privacy;
 mod recovery;
+pub(crate) mod roles;
 mod safety;
 mod sharing;
 mod sounds;
@@ -80,6 +81,8 @@ pub enum SettingsTab {
     Sounds,
     Notifications,
     Privacy,
+    /// The open workspace's roles, for those who manage them (`roles.v1`).
+    Roles,
     Apps,
     Webhooks,
     /// The open workspace's AI tools switch and members' tokens (`mcp.v1`).
@@ -178,6 +181,7 @@ impl SettingsTab {
             SettingsTab::Sounds => Icon::Voice,
             SettingsTab::Notifications => Icon::Bell,
             SettingsTab::Privacy => Icon::PrivateChannel,
+            SettingsTab::Roles => Icon::Account,
             SettingsTab::Apps => Icon::Apps,
             SettingsTab::Webhooks => Icon::Link,
             SettingsTab::GitHub => Icon::PullRequest,
@@ -206,6 +210,7 @@ impl SettingsTab {
             SettingsTab::Sounds => "Which sounds play on this device, and how loud.",
             SettingsTab::Notifications => "What notifies you on this device, and what it shows.",
             SettingsTab::Privacy => "Who can message you or ask to be friends, and crash reports.",
+            SettingsTab::Roles => "What people may do here, and who belongs together.",
             SettingsTab::Apps => "The apps in this workspace, and adding new ones.",
             SettingsTab::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
             SettingsTab::WorkspaceAiTools => "Whether members' AI tools may read this workspace.",
@@ -232,6 +237,7 @@ impl SettingsTab {
             SettingsTab::Sounds => "Sounds",
             SettingsTab::Notifications => "Notifications",
             SettingsTab::Privacy => "Privacy",
+            SettingsTab::Roles => "Roles",
             SettingsTab::Apps => "Apps",
             SettingsTab::Webhooks => "Webhooks",
             SettingsTab::GitHub => "GitHub",
@@ -322,6 +328,9 @@ pub struct SettingsPanel {
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
+    /// The open workspace's roles; `None` unless you manage them. Its tab shows on a
+    /// server that has them.
+    roles: Option<Entity<roles::RolesPage>>,
     /// The open workspace's apps; `None` unless you own or administer it.
     apps: Option<Entity<apps::AppsPage>>,
     /// The open workspace's webhooks; `None` unless you own or administer it and the
@@ -394,10 +403,11 @@ impl SettingsPanel {
         client: ClientHandle,
         theme: Theme,
         workspace: Option<(WorkspaceId, String)>,
-        role: Option<WorkspaceRole>,
+        standing: Option<Standing>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let may = |power| standing.is_some_and(|me| me.may(power));
         let colors = input_colors(&theme);
         let current = cx.new(|cx| TextInput::new("Current password", colors, cx).masked());
         let new = cx.new(|cx| TextInput::new("At least 8 characters", colors, cx).masked());
@@ -431,10 +441,10 @@ impl SettingsPanel {
         if let Some(updates) = &updates {
             subs.push(cx.observe(updates, |_, _, cx| cx.notify()));
         }
-        // Owners and admins manage apps, as they do channels (the server checks again).
+        // The server checks again.
         let apps = workspace
             .clone()
-            .filter(|_| role.is_some_and(WorkspaceRole::manages_channels))
+            .filter(|_| may(Power::ManageApps))
             .map(|ws| cx.new(|_| apps::AppsPage::new(rt.clone(), client.clone(), theme, ws)));
         if let Some(apps) = &apps {
             subs.push(
@@ -445,7 +455,7 @@ impl SettingsPanel {
         }
         let webhooks = workspace
             .clone()
-            .filter(|_| role.is_some_and(|r| r.may(Power::ManageWebhooks)))
+            .filter(|_| may(Power::ManageWebhooks))
             .filter(|_| client.server_has_webhooks())
             .map(|ws| {
                 cx.new(|cx| webhooks::WebhooksPage::new(rt.clone(), client.clone(), theme, ws, cx))
@@ -499,13 +509,31 @@ impl SettingsPanel {
             // Its tab shows once the page knows a workspace allows AI tools.
             subs.push(cx.observe(page, |_, _, cx| cx.notify()));
         }
+        let roles = standing
+            .filter(|_| may(Power::ManageRoles))
+            .zip(workspace.clone())
+            .map(|(standing, (ws, _))| {
+                cx.new(|cx| {
+                    roles::RolesPage::new(rt.clone(), client.clone(), theme, ws, standing, cx)
+                })
+            });
+        if let Some(page) = &roles {
+            // The save bar under the page follows what's changed on it.
+            subs.push(cx.observe(page, |_, _, cx| cx.notify()));
+            subs.push(
+                cx.subscribe(page, |this, _, event: &roles::RolesEvent, cx| match event {
+                    roles::RolesEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+                    roles::RolesEvent::Turned => this.page_scroll.set_offset(Default::default()),
+                }),
+            );
+        }
         let github = workspace
             .clone()
-            .filter(|_| github::manages(role))
+            .filter(|_| github::manages(standing))
             .map(|ws| cx.new(|_| github::GitHubPage::new(rt.clone(), client.clone(), theme, ws)));
         let workspace_ai = workspace
             .clone()
-            .filter(|_| ai_tools::workspace::manages(role))
+            .filter(|_| ai_tools::workspace::manages(standing))
             .map(|ws| {
                 cx.new(|_| {
                     ai_tools::workspace::WorkspaceAiToolsPage::new(
@@ -609,6 +637,7 @@ impl SettingsPanel {
             finder,
             profile,
             developer,
+            roles,
             apps,
             webhooks,
             ai_tools: Some(ai_tools),
@@ -660,6 +689,9 @@ impl SettingsPanel {
         self.video.update(cx, |p, cx| p.set_theme(theme, cx));
         if let Some(developer) = &self.developer {
             developer.update(cx, |d, cx| d.set_theme(theme, cx));
+        }
+        if let Some(page) = &self.roles {
+            page.update(cx, |p, cx| p.set_theme(theme, cx));
         }
         if let Some(apps) = &self.apps {
             apps.update(cx, |a, cx| a.set_theme(theme, cx));
@@ -1202,6 +1234,9 @@ impl SettingsPanel {
     /// The open workspace's pages this person manages, in the menu's order.
     fn workspace_tabs(&self, cx: &App) -> Vec<SettingsTab> {
         let mut tabs = Vec::new();
+        if self.roles.as_ref().is_some_and(|p| p.read(cx).offered()) {
+            tabs.push(SettingsTab::Roles);
+        }
         if self.apps.is_some() {
             tabs.push(SettingsTab::Apps);
         }
@@ -1284,6 +1319,9 @@ impl SettingsPanel {
         if let (SettingsTab::Developer, Some(developer)) = (tab, &self.developer) {
             developer.update(cx, |d, cx| d.reload(cx));
         }
+        if let (SettingsTab::Roles, Some(page)) = (tab, &self.roles) {
+            page.update(cx, |p, cx| p.reload(cx));
+        }
         if let (SettingsTab::Apps, Some(apps)) = (tab, &self.apps) {
             apps.update(cx, |a, cx| a.reload(cx));
         }
@@ -1334,6 +1372,7 @@ impl SettingsPanel {
             | SettingsTab::Sounds
             | SettingsTab::Notifications
             | SettingsTab::Privacy
+            | SettingsTab::Roles
             | SettingsTab::Apps
             | SettingsTab::Webhooks
             | SettingsTab::AiTools
@@ -1510,6 +1549,9 @@ impl Render for SettingsPanel {
         let c = t.colors;
         let footer = match self.tab {
             SettingsTab::Profile => self.profile.update(cx, |profile, cx| profile.save_bar(cx)),
+            SettingsTab::Roles => {
+                (self.roles.as_ref()).and_then(|page| page.update(cx, |page, cx| page.save_bar(cx)))
+            }
             _ => None,
         };
         let content: AnyElement = match self.tab {
@@ -1544,6 +1586,10 @@ impl Render for SettingsPanel {
             SettingsTab::About => self.render_about(cx).into_any_element(),
             SettingsTab::Developer => match &self.developer {
                 Some(developer) => developer.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            SettingsTab::Roles => match &self.roles {
+                Some(page) => page.clone().into_any_element(),
                 None => div().into_any_element(),
             },
             SettingsTab::Apps => match &self.apps {
@@ -1659,12 +1705,13 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
+    use yapp_domain::Role as WorkspaceRole;
     use yapp_protocol::http::ProfileDto;
 
     use super::*;
     use crate::a11y_tree;
 
-    pub(super) const ALL_TABS: [SettingsTab; 21] = [
+    pub(super) const ALL_TABS: [SettingsTab; 22] = [
         SettingsTab::Profile,
         SettingsTab::Account,
         SettingsTab::Devices,
@@ -1679,6 +1726,7 @@ mod tests {
         SettingsTab::Sounds,
         SettingsTab::Notifications,
         SettingsTab::Privacy,
+        SettingsTab::Roles,
         SettingsTab::Apps,
         SettingsTab::Webhooks,
         SettingsTab::WorkspaceAiTools,
@@ -1751,7 +1799,7 @@ mod tests {
                 panel_client,
                 Theme::load(false),
                 workspace,
-                role,
+                role.map(Standing::before_roles),
                 window,
                 cx,
             )
@@ -2751,7 +2799,7 @@ mod tests {
         let tree = a11y_tree::tree(cx);
         let switch = tree.labelled("Show cards for GitHub links in Friends");
         assert!(switch.accepts("Click"));
-        assert!(!github::manages(Some(WorkspaceRole::Moderator)));
-        assert!(github::manages(Some(WorkspaceRole::Admin)));
+        let manages = |role| github::manages(Some(Standing::before_roles(role)));
+        assert!(!manages(WorkspaceRole::Moderator) && manages(WorkspaceRole::Admin));
     }
 }

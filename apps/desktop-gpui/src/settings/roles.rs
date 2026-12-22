@@ -1,0 +1,494 @@
+//! Settings › This workspace › Roles (`roles.v1`, docs/plans/2026-12-22-roles-and-permissions.md),
+//! for those who manage them: the roles of the workspace, and one of them open, with its
+//! name and look, what it turns on in five cards that fold, a preview of the menu it gives,
+//! and who has it. What a role is and does waits for Save; giving it counts at once.
+//!
+//! What may be done is decided in [`rules`], what's changed in [`draft`], how the switches
+//! are shown in [`catalog`], and how it all looks in `view` and `preview`.
+
+use std::collections::{HashMap, HashSet};
+
+use gpui::{AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
+use yapp_client_core::{ClientError, ClientHandle};
+use yapp_domain::{
+    ProfileColour, RoleIcon, RoleId, RoleName, Standing, Switch, UserId, WorkspaceId,
+};
+use yapp_protocol::http::MemberDto;
+use yapp_protocol::roles::{BuiltInRole, CreateRoleRequest, RoleDto, WentRoleDto};
+
+use crate::blocking::shown_name;
+use crate::confirm::{Confirmation, asks};
+use crate::errors;
+use crate::remote::Remote;
+use crate::shell::input_colors;
+use crate::text_input::{Changed, TextInput};
+use crate::theme::Theme;
+
+mod catalog;
+mod draft;
+mod preview;
+mod rules;
+mod starting;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use catalog::Category;
+use draft::Draft;
+pub(crate) use draft::turns_on;
+pub(crate) use rules::{may_give, may_take};
+
+/// At most this many cards are unfolded when a role opens.
+const UNFOLDED: usize = 2;
+
+pub(crate) enum RolesEvent {
+    /// Ask this before doing it (the shell shows the question).
+    Confirm(Confirmation),
+    /// Another role, or the list, is on the page: it starts at its top.
+    Turned,
+}
+
+impl EventEmitter<RolesEvent> for RolesPage {}
+
+/// The role on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Open {
+    /// It isn't in the server's list: nobody gives or changes it.
+    Owner,
+    Role(RoleId),
+}
+
+/// The roles and the people who have them, fetched together.
+struct Here {
+    roles: Vec<RoleDto>,
+    /// Everyone in the workspace, apps' bots aside: they hold no roles.
+    people: Vec<MemberDto>,
+}
+
+pub(crate) struct RolesPage {
+    theme: Theme,
+    rt: tokio::runtime::Handle,
+    client: ClientHandle,
+    me: UserId,
+    workspace: WorkspaceId,
+    standing: Standing,
+    here: Remote<Here>,
+    open: Option<Open>,
+    /// What's changed and not saved, by role: going to another role keeps it.
+    drafts: HashMap<RoleId, Draft>,
+    unfolded: HashSet<&'static str>,
+    /// The icons and colours to pick from are shown.
+    picking_look: bool,
+    /// The starting points for a new role are shown.
+    starting: bool,
+    name: Entity<TextInput>,
+    find: Entity<TextInput>,
+    give_to: Entity<TextInput>,
+    notice: Option<Result<String, String>>,
+    /// What you gave to whom on this page: yours to take back, whatever it made them.
+    gave: HashSet<(RoleId, UserId)>,
+    /// An action is under way: others wait for it.
+    busy: bool,
+    /// Counts fetches, so an older answer never replaces a newer one.
+    reloads: u64,
+    _subs: Vec<Subscription>,
+    _tasks: Vec<Task<()>>,
+}
+
+impl RolesPage {
+    /// The page for `workspace`. Nothing is fetched until it's shown ([`Self::reload`]).
+    pub(crate) fn new(
+        rt: tokio::runtime::Handle,
+        client: ClientHandle,
+        theme: Theme,
+        workspace: WorkspaceId,
+        standing: Standing,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = |placeholder: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut input = TextInput::new(placeholder, input_colors(&theme), cx);
+                input.set_label(label, cx);
+                input
+            })
+        };
+        let name = input("Name", "The role's name. Everyone can read it", cx);
+        let find = input("Find a permission", "Find a permission", cx);
+        let give_to = input("Give it to…", "Give it to someone, by name", cx);
+        let subs = vec![
+            cx.subscribe(&name, |this, input, _: &Changed, cx| {
+                let typed = input.read(cx).text().to_owned();
+                this.change(|draft| draft.name = typed, cx);
+            }),
+            cx.subscribe(&find, |_, _, _: &Changed, cx| cx.notify()),
+            cx.subscribe(&give_to, |_, _, _: &Changed, cx| cx.notify()),
+        ];
+        RolesPage {
+            theme,
+            rt,
+            me: client.user_id(),
+            client,
+            workspace,
+            standing,
+            here: Remote::Loading,
+            open: None,
+            drafts: HashMap::new(),
+            unfolded: HashSet::new(),
+            picking_look: false,
+            starting: false,
+            name,
+            find,
+            give_to,
+            notice: None,
+            gave: HashSet::new(),
+            busy: false,
+            reloads: 0,
+            _subs: subs,
+            _tasks: Vec::new(),
+        }
+    }
+
+    /// The server has custom roles: the tab shows only then.
+    pub(super) fn offered(&self) -> bool {
+        self.client.server_has_roles()
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let colors = input_colors(&theme);
+        for input in [&self.name, &self.find, &self.give_to] {
+            input.update(cx, |i, cx| i.set_colors(colors, cx));
+        }
+        cx.notify();
+    }
+
+    // ---- what's here -----------------------------------------------------------------
+
+    /// Fetch the roles and the people, and read again where you stand.
+    pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        let listed = self.client.workspaces().unwrap_or_default();
+        if let Some(w) = listed.iter().find(|w| w.id == self.workspace) {
+            self.standing = w.standing;
+        }
+        let (client, workspace) = (self.client.clone(), self.workspace);
+        self.reloads += 1;
+        let this_reload = self.reloads;
+        let job = self.rt.spawn(async move {
+            let roles = client.roles(workspace).await?;
+            let people = client.members(workspace).await?;
+            Ok::<_, ClientError>((roles, people))
+        });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if this_reload != this.reloads {
+                    return;
+                }
+                match result {
+                    Ok(Ok((roles, people))) => this.arrived(roles, people, cx),
+                    Ok(Err(e)) => {
+                        this.here = Remote::Failed(errors::user_message(&e, "the server"))
+                    }
+                    Err(e) => this.here = Remote::Failed(e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn arrived(&mut self, roles: Vec<RoleDto>, people: Vec<MemberDto>, cx: &mut Context<Self>) {
+        let people = people.into_iter().filter(|m| !m.user.bot).collect();
+        self.drafts.retain(|id, draft| {
+            (roles.iter().find(|r| r.id == *id)).is_some_and(|r| draft.changes(r) > 0)
+        });
+        let gone = |id: RoleId| roles.iter().all(|r| r.id != id);
+        let open_is_gone = matches!(self.open, Some(Open::Role(id)) if gone(id));
+        self.here = Remote::Loaded(Here { roles, people });
+        if open_is_gone {
+            self.close_role(cx);
+        }
+        self.show_name(cx);
+    }
+
+    fn roles(&self) -> &[RoleDto] {
+        self.here.loaded().map_or(&[], |h| &h.roles)
+    }
+
+    fn people(&self) -> &[MemberDto] {
+        self.here.loaded().map_or(&[], |h| &h.people)
+    }
+
+    /// The role on the page, unless that's the owner's or none.
+    fn open_role(&self) -> Option<&RoleDto> {
+        let Some(Open::Role(id)) = self.open else {
+            return None;
+        };
+        self.roles().iter().find(|r| r.id == id)
+    }
+
+    fn holders<'a>(&'a self, role: &'a RoleDto) -> impl Iterator<Item = &'a MemberDto> {
+        self.people().iter().filter(|m| rules::holds(m, role))
+    }
+
+    /// `role` as it is on the page: with what's changed and not saved.
+    fn draft_of(&self, role: &RoleDto) -> Draft {
+        self.drafts
+            .get(&role.id)
+            .cloned()
+            .unwrap_or_else(|| Draft::of(role))
+    }
+
+    // ---- going around ----------------------------------------------------------------
+
+    fn open_a_role(&mut self, open: Open, cx: &mut Context<Self>) {
+        self.open = Some(open);
+        (self.starting, self.picking_look) = (false, false);
+        self.notice = None;
+        for input in [&self.find, &self.give_to] {
+            input.update(cx, |i, cx| i.set_text("", cx));
+        }
+        self.unfolded = match self.open_role() {
+            Some(role) => first_unfolded(&self.draft_of(role)),
+            None => HashSet::new(),
+        };
+        self.show_name(cx);
+        cx.emit(RolesEvent::Turned);
+        cx.notify();
+    }
+
+    fn close_role(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        cx.emit(RolesEvent::Turned);
+        cx.notify();
+    }
+
+    /// Put the open role's name, as changed so far, in its field.
+    fn show_name(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.open_role().map(|r| self.draft_of(r).name) else {
+            return;
+        };
+        self.name.update(cx, |i, cx| i.set_text(name, cx));
+    }
+
+    fn fold(&mut self, category: Category, cx: &mut Context<Self>) {
+        let title = category.title();
+        if !self.unfolded.remove(title) {
+            self.unfolded.insert(title);
+        }
+        cx.notify();
+    }
+
+    // ---- changing the open role --------------------------------------------------------
+
+    fn change(&mut self, change: impl FnOnce(&mut Draft), cx: &mut Context<Self>) {
+        let Some(role) = self.open_role().cloned() else {
+            return;
+        };
+        let mut draft = self.draft_of(&role);
+        change(&mut draft);
+        match draft.changes(&role) {
+            0 => self.drafts.remove(&role.id),
+            _ => self.drafts.insert(role.id, draft),
+        };
+        if matches!(self.notice, Some(Err(_))) {
+            self.notice = None;
+        }
+        cx.notify();
+    }
+
+    fn flip(&mut self, switch: Switch, cx: &mut Context<Self>) {
+        self.change(|draft| draft.flip(switch), cx);
+    }
+
+    fn pick_icon(&mut self, icon: RoleIcon, cx: &mut Context<Self>) {
+        self.change(|draft| draft.icon = icon, cx);
+    }
+
+    fn pick_colour(&mut self, colour: Option<ProfileColour>, cx: &mut Context<Self>) {
+        self.change(|draft| draft.colour = colour, cx);
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if let Some(Open::Role(id)) = self.open {
+            self.drafts.remove(&id);
+        }
+        self.show_name(cx);
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(role) = self.open_role().cloned() else {
+            return;
+        };
+        let draft = self.draft_of(&role);
+        let request = draft.request(&role);
+        if let Some(Err(why)) = request.name.as_deref().map(RoleName::parse) {
+            self.notice = Some(Err(sentence(&why.to_string())));
+            return cx.notify();
+        }
+        let (client, workspace, id) = (self.client.clone(), self.workspace, role.id);
+        self.act(
+            async move { client.edit_role(workspace, id, &request).await },
+            move |this, (), _| {
+                // As saved from now on, without waiting for the list.
+                if let Remote::Loaded(here) = &mut this.here
+                    && let Some(role) = here.roles.iter_mut().find(|r| r.id == id)
+                {
+                    role.name = draft.name.trim().to_owned();
+                    (role.icon, role.colour) = (draft.icon, draft.colour);
+                    role.switches = Some(draft.switches.iter().collect());
+                }
+                this.drafts.remove(&id);
+                this.notice = Some(Ok("Saved. It counts from now on.".into()));
+            },
+            cx,
+        );
+    }
+
+    /// Run `job`, one at a time; what came of it goes to `done`, a failure on the page.
+    fn act<T: Send + 'static>(
+        &mut self,
+        job: impl Future<Output = Result<T, ClientError>> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if std::mem::replace(&mut self.busy, true) {
+            return;
+        }
+        self.notice = None;
+        let job = self.rt.spawn(job);
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(Ok(value)) => done(this, value, cx),
+                    Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
+                    Err(e) => this.notice = Some(Err(e.to_string())),
+                }
+                this.reload(cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    // ---- making and deleting -----------------------------------------------------------
+
+    fn make(&mut self, request: CreateRoleRequest, cx: &mut Context<Self>) {
+        let (client, workspace) = (self.client.clone(), self.workspace);
+        self.act(
+            async move { client.create_role(workspace, &request).await },
+            |this, made, cx| {
+                let id = made.id;
+                if let Remote::Loaded(here) = &mut this.here {
+                    here.roles.push(made);
+                }
+                this.open_a_role(Open::Role(id), cx);
+                this.notice = Some(Ok(
+                    "Your new role is ready. Name it, and choose what it may do.".into(),
+                ));
+            },
+            cx,
+        );
+    }
+
+    fn ask_to_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(role) = self.open_role() else {
+            return;
+        };
+        let (id, name) = (role.id, role.name.clone());
+        let ask = asks::delete_role(&name, self.holders(role).count());
+        cx.emit(RolesEvent::Confirm(Confirmation::new(
+            ask,
+            cx,
+            move |this: &mut Self, _, cx| this.delete(id, name.clone(), cx),
+        )));
+    }
+
+    fn delete(&mut self, id: RoleId, name: String, cx: &mut Context<Self>) {
+        let (client, workspace) = (self.client.clone(), self.workspace);
+        self.act(
+            async move { client.delete_role(workspace, id).await },
+            move |this, (), cx| {
+                this.close_role(cx);
+                this.notice = Some(Ok(format!("{name} is deleted.")));
+            },
+            cx,
+        );
+    }
+
+    // ---- giving -------------------------------------------------------------------------
+
+    /// Give the open role to `person` (`held`), or take it from them, at once.
+    fn give(&mut self, person: &MemberDto, held: bool, cx: &mut Context<Self>) {
+        let Some(role) = self.open_role() else {
+            return;
+        };
+        let (user, who) = (person.user.id, shown_name(&person.user).to_owned());
+        let (id, name) = (role.id, role.name.clone());
+        let (client, workspace) = (self.client.clone(), self.workspace);
+        self.act(
+            async move { client.set_role_held(workspace, user, id, held).await },
+            move |this, went, cx| {
+                match held {
+                    true => this.gave.insert((id, user)),
+                    false => this.gave.remove(&(id, user)),
+                };
+                this.give_to.update(cx, |i, cx| i.set_text("", cx));
+                this.notice = Some(Ok(match held {
+                    true => format!("{who} has {name} now."),
+                    false => taken_line(&who, &name, &went),
+                }));
+            },
+            cx,
+        );
+    }
+}
+
+/// The cards unfolded when a role opens: the first ones with something on.
+fn first_unfolded(draft: &Draft) -> HashSet<&'static str> {
+    let on = |c: &Category| c.switches().iter().any(|s| draft.switches.has(*s));
+    let first = Category::ALL.into_iter().filter(on).take(UNFOLDED);
+    first.map(Category::title).collect()
+}
+
+/// `text`, an error's words, as a sentence.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+/// What to say once `who` lost the role `name`, with the roles that `went` along: those
+/// they gave themselves with a right to manage roles they no longer have.
+pub(crate) fn taken_line(who: &str, name: &str, went: &[WentRoleDto]) -> String {
+    match went {
+        [] => format!("{who} no longer has {name}."),
+        went => format!("{who} no longer has {name}, nor {}.", listed(went)),
+    }
+}
+
+/// "Helper", "Helper and Host", "Helper, Host and Lead".
+pub(crate) fn listed(roles: &[WentRoleDto]) -> String {
+    let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// Which categories `role` has cards for: Everyone's have nothing that makes people staff.
+fn categories(role: Option<&RoleDto>) -> Vec<Category> {
+    let everyone = role.is_some_and(|r| r.built_in == Some(BuiltInRole::Everyone));
+    Category::ALL
+        .into_iter()
+        .filter(|c| !everyone || c.everyday())
+        .collect()
+}

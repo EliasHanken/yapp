@@ -15,7 +15,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, Stickers};
-use yapp_domain::WorkspaceId;
+use yapp_domain::{Power, WorkspaceId};
 use yapp_protocol::http::StickerDto;
 
 use crate::confirm::{Confirmation, asks};
@@ -504,7 +504,7 @@ impl Shell {
                 .workspaces
                 .iter()
                 .find(|w| w.id == ws)
-                .is_some_and(|w| w.role.manages_channels());
+                .is_some_and(|w| w.standing.may(Power::ManageEmoji));
             (ws, keeps)
         });
         let (client, rt, theme) = (self.client.clone(), self.rt.clone(), self.theme);

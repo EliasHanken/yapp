@@ -166,6 +166,7 @@ impl Shell {
             // workspace.
             PersonAction::Report
             | PersonAction::SetRole(_)
+            | PersonAction::Roles
             | PersonAction::TimeOut
             | PersonAction::Remove
             | PersonAction::Ban => {}

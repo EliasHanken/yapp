@@ -8,9 +8,10 @@ use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, MouseDownEvent, Windo
 use yapp_domain::UserId;
 use yapp_protocol::http::MemberDto;
 
+use super::roles_of::may_set_roles;
 use super::{MembersEvent, MembersPanel};
 use crate::errors;
-use crate::person_menu::{PersonAction, person_actions, person_menu};
+use crate::person_menu::{PersonAction, person_actions, person_menu, with_roles};
 use crate::report_sheet::ReportSubject;
 use crate::ui::menu::MenuEvent;
 
@@ -78,7 +79,8 @@ impl MembersPanel {
                 user: user.id,
                 name: crate::blocking::shown_name(&user).to_owned(),
             })),
-            PersonAction::SetRole(role) => self.set_role(user.id, role, cx),
+            PersonAction::SetRole(role) => self.set_role(&user, role, cx),
+            PersonAction::Roles => self.show_roles_of(user.id, cx),
             PersonAction::TimeOut => self.start_time_out(user, cx),
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),
@@ -120,12 +122,15 @@ impl MembersPanel {
             .then(|| self.client.friend_state(user));
         let actions = person_actions(
             self.me,
-            self.target.my_role,
+            self.target.standing,
             member,
             blocked,
             moderation,
             friend,
         );
+        let sets =
+            self.client.server_has_roles() && may_set_roles(self.me, self.target.standing, member);
+        let actions = if sets { with_roles(actions) } else { actions };
         self.person_menu.render(
             person_menu(&member.user, &actions),
             |this: &mut Self| &mut this.person_menu,

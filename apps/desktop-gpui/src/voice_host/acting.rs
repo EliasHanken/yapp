@@ -12,23 +12,23 @@ use super::{CantTake, Guest, RoomFor, cant_take, moved_line, mute_length};
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
-use crate::member_roles::RoleHere;
+use crate::member_roles::LevelHere;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
 
 impl Shell {
     /// What you may do with `user` in the voice room they're in; `None` if that's
-    /// nothing, they're in none you can see, or their role isn't known yet.
+    /// nothing, they're in none you can see, or how high they stand isn't known yet.
     pub(crate) fn guest(&self, user: UserId) -> Option<Guest> {
         if user == self.client.user_id() {
             return None;
         }
         let room = self.client.voice_channel_of(user)?;
         let workspace = self.workspace_of(room)?;
-        let RoleHere::Known(role) = self.member_roles.role_here(workspace, user) else {
+        let LevelHere::Known(level) = self.member_roles.level_here(workspace, user) else {
             return None;
         };
-        let powers = self.client.voice_powers(workspace, role);
+        let powers = self.client.voice_powers(workspace, level);
         let seat = self.client.voice_in(room);
         let muted = seat.iter().any(|s| s.user_id == user && s.muted_by_staff);
         (powers != VoicePowers::default()).then_some(Guest {

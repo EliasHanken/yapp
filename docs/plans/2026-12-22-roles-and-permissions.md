@@ -1023,6 +1023,31 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
   server's lists; mentioning is slice 9c. So is what a role is mentioned as, which no two
   roles in a workspace share.
 
+**As built, slice 8** (`crates/client-core`): the app names `roles.v1` and keeps what the
+server says of your standing in each workspace, also offline. Everything the app offers asks
+`Standing`, as the server does; on a server from before roles it's worked out from the four
+built-in ones. Changing someone's role answers which others went with it.
+
+**As built, slice 9, the first part** (the Roles page, giving, icon and colour in the lists):
+
+- **One role at a time**, with "All roles" back to the list: the Settings window is too
+  narrow for the two side by side. By keyboard it's Tab, Space and Enter as elsewhere in
+  Settings; ↑ ↓ through the roles and ⌘S aren't there yet.
+- **What you changed is kept** for each role while Settings is open, not after it's closed.
+- **New role** makes the role at once under a free name ("Helper 2"), and its name field is
+  next. A starting point with more than you have yourself isn't offered.
+- **Giving counts at once**, from the role ("Add people") and from Roles… in someone's menu
+  in the Members panel. The same switch takes it back; there's no toast with Undo. The
+  app remembers what you gave only until the page or the panel closes: after that a helper
+  can't take a role in the app from someone it made level with them. An admin can. The
+  built-in roles are still given from that menu, not on the page.
+- **What went along** is said where it happened: "Kim is a member now, and no longer has
+  Helper", with their roles open under it to give one back.
+- **In lists** a row shows three roles and counts the rest; the profile card shows six.
+  Pressing one doesn't explain it yet, and the card has no Roles… of its own.
+- **Not yet**: Try it out, what a role opens (there's nothing to open before slice 7), the
+  page around it (People, Channels), and "why can or can't they?".
+
 Slices 1–5 give moving, channel bans and mutes to every workspace. 6–9 are one feature and
 should land close together: 6 and 7 without 9 can be used only through the API.
 

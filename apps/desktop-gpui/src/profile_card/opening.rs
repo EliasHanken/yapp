@@ -173,7 +173,16 @@ impl Shell {
         if !yours {
             self.fetch_in_common(user, cx);
         }
+        self.load_card_roles(cx);
         cx.notify();
+    }
+
+    /// Fetch the roles in the workspace on screen, for the open card, if they aren't here.
+    pub(crate) fn load_card_roles(&mut self, cx: &mut Context<Self>) {
+        let workspace = self.workspaces.get(self.ws_ix).map(|w| w.id);
+        if let (Some(workspace), true) = (workspace, self.profile_card.open.is_some()) {
+            self.load_roles_of(workspace, cx);
+        }
     }
 
     /// A focus for a card about to open, given the keys, and what to give them back to.
@@ -343,6 +352,9 @@ impl Shell {
         self.profile_card.minute_turns.follow(turns, cx);
         let friend = self.friend_state_for(&latest);
         let me = self.client.user_id();
+        let roles = (self.workspaces.get(self.ws_ix))
+            .map(|w| self.member_roles.roles_of(w.id, latest.id).to_vec())
+            .unwrap_or_default();
         let content = CardContent {
             extras,
             friend,
@@ -359,6 +371,7 @@ impl Shell {
             bio,
             in_common,
             in_common_open,
+            roles,
         };
         let shell = cx.entity().downgrade();
         let on = Rc::new(

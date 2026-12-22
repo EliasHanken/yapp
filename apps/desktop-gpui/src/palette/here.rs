@@ -4,7 +4,7 @@ use gpui::App;
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::CallState;
 use yapp_client_core::composer::sources::Builtin;
-use yapp_domain::{Role, WorkspaceId};
+use yapp_domain::{Power, Standing, WorkspaceId};
 
 use crate::share::{ShareAction, share_button};
 
@@ -37,11 +37,11 @@ pub struct Here {
 
 impl Here {
     /// Asked each time a list is made: you may join or leave a call while it's open.
-    /// `workspace` is the one on screen and what you are there, and `in_composer` what
+    /// `workspace` is the one on screen and where you stand there, and `in_composer` what
     /// the composer offers.
     pub fn now(
         client: &ClientHandle,
-        workspace: Option<(WorkspaceId, Role)>,
+        workspace: Option<(WorkspaceId, Standing)>,
         in_composer: &[Builtin],
         cx: &App,
     ) -> Here {
@@ -56,7 +56,7 @@ impl Here {
             may_share: share.is_some() && !sharing,
             sharing,
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),
-            invites: workspace.is_some_and(|(_, role)| role.manages_channels()),
+            invites: workspace.is_some_and(|(_, me)| me.may(Power::ManageInvites)),
             camera: crate::camera::camera_shown() && client.has_camera(),
             capture: crate::quick_capture::available(cx),
             friends: client.server_has_friends(),

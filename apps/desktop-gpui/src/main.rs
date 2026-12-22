@@ -123,6 +123,7 @@ mod reply_place;
 mod report_sheet;
 mod reporting;
 mod rich_text;
+mod role_look;
 mod room_row;
 mod rooms;
 mod root;

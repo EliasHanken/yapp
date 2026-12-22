@@ -9,7 +9,7 @@ use gpui::{
     px,
 };
 use yapp_client_core::cache::WorkspaceView;
-use yapp_domain::{ChannelKind, ChannelMedium, Role, WorkspaceId};
+use yapp_domain::{ChannelKind, ChannelMedium, Level, Power, Standing, WorkspaceId};
 
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
@@ -33,7 +33,7 @@ pub(crate) enum Action {
 /// What the menu needs to know about the workspace and you.
 #[derive(Debug, Clone, Copy)]
 struct Facts {
-    role: Role,
+    standing: Standing,
     /// Something in one of its channels is unread.
     unread: bool,
     /// Reports waiting for a moderator; none unless you're one.
@@ -45,16 +45,23 @@ struct Facts {
 /// The rows, in groups with a line between two; only what you may do.
 fn actions(f: &Facts) -> Vec<Vec<Action>> {
     use Action::*;
-    let manages = f.role.manages_channels();
+    let may = |power| f.standing.may(power);
+    let making: Vec<Action> = [
+        (may(Power::ManageInvites), InvitePeople),
+        (may(Power::ManageChannels), NewChannel),
+    ]
+    .into_iter()
+    .filter_map(|(may, action)| may.then_some(action))
+    .collect();
     let groups = [
         f.unread.then_some(vec![MarkRead]),
-        manages.then_some(vec![InvitePeople, NewChannel]),
+        (!making.is_empty()).then_some(making),
         Some(match f.welcome {
             true => vec![Members, Welcome],
             false => vec![Members],
         }),
         // An owner has to hand the workspace over first, which YAPP can't do yet.
-        (f.role != Role::Owner).then_some(vec![Leave]),
+        (f.standing.level() != Level::Owner).then_some(vec![Leave]),
     ];
     groups.into_iter().flatten().collect()
 }
@@ -93,7 +100,7 @@ fn item(action: Action, f: &Facts) -> MenuItem<Action> {
 impl Shell {
     fn workspace_facts(&self, ws: &WorkspaceView) -> Facts {
         Facts {
-            role: ws.role,
+            standing: ws.standing,
             unread: ws.channels.iter().any(|c| c.unread > 0),
             reports: self.client.open_reports(ws.id),
             welcome: self.client.server_has_welcome(),
@@ -252,10 +259,11 @@ mod tests {
     use crate::a11y_tree;
     use crate::shell::ModalKind;
     use crate::shell_fixture::{Opened, message, open, person, workspace};
+    use yapp_domain::Role;
 
     fn facts(role: Role) -> Facts {
         Facts {
-            role,
+            standing: Standing::before_roles(role),
             unread: false,
             reports: 0,
             welcome: true,

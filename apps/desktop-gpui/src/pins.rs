@@ -22,7 +22,7 @@ pub(crate) struct PinnedHere {
 impl Shell {
     /// May you pin in the open channel?
     pub(crate) fn may_pin(&self) -> bool {
-        self.channel.is_some() && message_actions::may_pin(self.moderator_role())
+        self.channel.is_some() && message_actions::may_pin(self.standing_here())
     }
 
     /// Learn which messages are pinned in `channel`, if you may pin there (others
