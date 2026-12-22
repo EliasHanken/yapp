@@ -212,6 +212,8 @@ async fn an_export_downloads_to_a_file(pool: PgPool) {
     let env = Env::new(pool).await;
     let bob = env.client("bob").await;
     let mut events = bob.events();
+    // Signing in doesn't wait for the live connection, which brings the news below.
+    support::back_online(&[&bob]).await;
     assert_eq!(bob.export().await.unwrap(), None);
 
     let wrong = bob.request_export("not it").await.unwrap_err();

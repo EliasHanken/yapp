@@ -9,7 +9,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
-use yapp_client_core::{ClientError, ClientEvent};
+use yapp_client_core::{ClientError, ClientEvent, ConnectionState};
 use yapp_protocol::account::ExportDto;
 
 use super::{SettingsPanel, section};
@@ -95,6 +95,23 @@ fn day_and_time(at: time::OffsetDateTime, tz: &TimeZone) -> String {
         .unwrap_or_default()
 }
 
+/// What an event means for the export shown.
+#[derive(Debug, PartialEq)]
+enum ExportNews {
+    Changed(ExportDto),
+    /// It may have changed unheard: read it again.
+    MaybeMissed,
+}
+
+fn export_news(event: ClientEvent) -> Option<ExportNews> {
+    match event {
+        ClientEvent::ExportChanged(export) => Some(ExportNews::Changed(export)),
+        // The server doesn't repeat what it said while this app was away.
+        ClientEvent::Connection(ConnectionState::Online) => Some(ExportNews::MaybeMissed),
+        _ => None,
+    }
+}
+
 /// Words for a failed step of the export.
 fn problem_text(e: &ClientError) -> String {
     match e {
@@ -122,20 +139,21 @@ impl SettingsPanel {
         let mut events = self.client.events();
         self._tasks.push(cx.spawn(async move |this, cx| {
             loop {
-                let heard = match events.recv().await {
-                    Ok(ClientEvent::ExportChanged(export)) => Some(export),
-                    Ok(_) => continue,
-                    // Missed some: read it again.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
+                let news = match events.recv().await {
+                    Ok(event) => export_news(event),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        Some(ExportNews::MaybeMissed)
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 };
+                let Some(news) = news else { continue };
                 let gone = this
-                    .update(cx, |this, cx| match heard {
-                        Some(export) => {
+                    .update(cx, |this, cx| match news {
+                        ExportNews::Changed(export) => {
                             this.your_data.export = Remote::Loaded(Some(export));
                             cx.notify();
                         }
-                        None => this.load_export(cx),
+                        ExportNews::MaybeMissed => this.load_export(cx),
                     })
                     .is_err();
                 if gone {
@@ -301,6 +319,23 @@ fn reveal_label() -> &'static str {
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn being_back_online_reads_the_export_again() {
+        let built = ExportDto::Failed {
+            requested_at: datetime!(2026-12-18 10:00:00 UTC),
+        };
+        assert_eq!(
+            export_news(ClientEvent::ExportChanged(built.clone())),
+            Some(ExportNews::Changed(built))
+        );
+        let connection = |state| export_news(ClientEvent::Connection(state));
+        assert_eq!(
+            connection(ConnectionState::Online),
+            Some(ExportNews::MaybeMissed)
+        );
+        assert_eq!(connection(ConnectionState::Connecting), None);
+    }
 
     #[test]
     fn the_export_line_says_where_it_is() {
