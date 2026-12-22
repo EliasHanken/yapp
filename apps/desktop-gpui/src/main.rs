@@ -111,6 +111,7 @@ mod root;
 mod saved;
 mod scheduling;
 mod search;
+mod sections;
 mod segmented;
 mod selectable_text;
 mod selection;
