@@ -120,6 +120,7 @@ async fn fixture() -> Fx {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     cache
         .upsert_directory(
@@ -133,6 +134,7 @@ async fn fixture() -> Fx {
                 timed_out_until: None,
                 rules_pending: false,
                 everyone_moves: false,
+                may_start_rooms: false,
             }],
             vec![],
         )

@@ -325,6 +325,7 @@ impl Outbox {
     /// `user`'s seat in `channel` is gone (they're already out of the seats).
     fn left(&mut self, inner: &mut Inner, user: UserId, channel: ChannelId) {
         self.changed.push((user, channel, SeatChange::Ended));
+        inner.rooms.left(channel);
         let frame = ServerFrame::VoiceLeft {
             user_id: user,
             channel_id: channel,

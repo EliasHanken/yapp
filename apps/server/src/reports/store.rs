@@ -14,8 +14,9 @@ use yapp_protocol::reports::{
 };
 
 use crate::authz;
+use crate::db;
 use crate::error::AppError;
-use crate::moderation::{self, maybe_user};
+use crate::moderation::{self, BanLock, maybe_user};
 use crate::standing::{self, Standing};
 use crate::workspaces::role_of;
 
@@ -539,7 +540,6 @@ pub struct OpenReport {
 struct OpenRow {
     workspace_id: Option<Uuid>,
     channel_id: Option<Uuid>,
-    message_id: Option<Uuid>,
     target_user_id: Option<Uuid>,
     subject: Uuid,
 }
@@ -559,6 +559,8 @@ pub struct Claim {
 struct GroupRow {
     id: Uuid,
     status: String,
+    channel_id: Option<Uuid>,
+    message_id: Option<Uuid>,
 }
 
 /// Lock report `id`'s group (every report on the same message, or the same person) for
@@ -568,7 +570,7 @@ struct GroupRow {
 pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, AppError> {
     let mut tx = pool.begin().await?;
     let row: OpenRow = sqlx::query_as(
-        "SELECT workspace_id, channel_id, message_id, target_user_id, subject, status \
+        "SELECT workspace_id, channel_id, target_user_id, subject, status \
          FROM reports WHERE id = $1",
     )
     .bind(id.as_uuid())
@@ -589,21 +591,29 @@ pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, 
     if !shown(&mut tx, worker, id).await? {
         return Err(AppError::NotFound);
     }
+    // Its workspace first, as a ban takes it, which this may end in.
+    if let Queue::Workspace(ws) = queue {
+        moderation::lock_bans(&mut tx, ws, BanLock::Change).await?;
+    }
+    // Then its channel: resolving may delete the message, and an ending room deletes both
+    // and lets the reports go on without them, so what they're about is read again below.
+    if let Some(channel) = row.channel_id {
+        db::lock_channel(&mut tx, ChannelId::from_uuid(channel)).await?;
+    }
     // In id order, so two claims of one group never deadlock.
     let group: Vec<GroupRow> = sqlx::query_as(
-        "SELECT id, status FROM reports WHERE workspace_id IS NOT DISTINCT FROM $1 \
+        "SELECT id, status, channel_id, message_id FROM reports \
+         WHERE workspace_id IS NOT DISTINCT FROM $1 \
          AND subject = $2 ORDER BY id FOR UPDATE",
     )
     .bind(queue.workspace())
     .bind(row.subject)
     .fetch_all(&mut *tx)
     .await?;
-    if !group
+    let claimed = group
         .iter()
-        .any(|r| r.id == id.as_uuid() && r.status == "open")
-    {
-        return Err(AppError::Conflict("this report was closed already"));
-    }
+        .find(|r| r.id == id.as_uuid() && r.status == "open")
+        .ok_or(AppError::Conflict("this report was closed already"))?;
     let open: Vec<Uuid> = group
         .iter()
         .filter(|r| r.status == "open")
@@ -622,8 +632,8 @@ pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, 
         tx,
         report: OpenReport {
             queue,
-            channel: row.channel_id.map(ChannelId::from_uuid),
-            message: row.message_id.map(MessageId::from_uuid),
+            channel: claimed.channel_id.map(ChannelId::from_uuid),
+            message: claimed.message_id.map(MessageId::from_uuid),
             target: row.target_user_id.map(UserId::from_uuid),
         },
         ids,

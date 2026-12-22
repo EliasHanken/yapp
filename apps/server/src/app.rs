@@ -52,8 +52,8 @@ pub struct Config {
     /// Frames buffered per gateway connection before it is evicted as slow.
     pub gateway_queue: usize,
     /// Small changes one account may make in a window, of every kind together: blocking,
-    /// pinning, reminders, invite links, new channels and workspaces. Far more than anyone
-    /// does by hand.
+    /// pinning, reminders, invite links, new channels and workspaces, who is in a private
+    /// channel. Far more than anyone does by hand.
     pub changes: (usize, Duration),
     /// Gateway connections one account may have at once, across its devices: a new one
     /// past that is refused, and those open stay. Closing the oldest instead would have
@@ -93,6 +93,15 @@ pub struct Config {
     pub sign_ups_per_workspace_per_hour: usize,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
+    /// How long a temporary room stays with nobody in voice in it, and how often the open
+    /// ones are looked at (docs/plans/2026-12-22-temporary-rooms.md).
+    pub room_empty_for: Duration,
+    pub rooms_every: Duration,
+    /// Rooms one person may make or rename: each redraws everyone's channel list.
+    pub rooms_per_user: (usize, Duration),
+    /// Times one person may add the same other person to a room or take them out of one:
+    /// each time out makes that person's apps connect again.
+    pub room_moves_per_person: (usize, Duration),
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
     /// come without a way to connect audio.
     pub media: Option<Arc<dyn MediaBackend>>,
@@ -224,6 +233,10 @@ impl Default for Config {
             workspace_sign_ups_per_hour: 30,
             sign_ups_per_workspace_per_hour: 10,
             voice_grace: crate::voice::DEFAULT_GRACE,
+            room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
+            rooms_every: crate::rooms::LOOK_EVERY,
+            rooms_per_user: (10, Duration::from_secs(10 * 60)),
+            room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
             voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
@@ -308,6 +321,8 @@ pub struct AppState {
     pub voice_host_limiter: Arc<LoginLimiter>,
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
+    pub room_limiter: Arc<LoginLimiter>,
+    pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
     /// Crash reports kept from each account, and from every account together, over a
     /// rolling day; and which crashes each account sent today.
@@ -442,6 +457,14 @@ impl AppState {
             voice_moved_limiter: Arc::new(LoginLimiter::new(
                 config.voice_moves_per_person.0,
                 config.voice_moves_per_person.1,
+            )),
+            room_limiter: Arc::new(LoginLimiter::new(
+                config.rooms_per_user.0,
+                config.rooms_per_user.1,
+            )),
+            room_people_limiter: Arc::new(LoginLimiter::new(
+                config.room_moves_per_person.0,
+                config.room_moves_per_person.1,
             )),
             crash_report_limiter: Arc::new(LoginLimiter::new(
                 config.crash_reports_per_user.0,
@@ -605,6 +628,7 @@ impl AppState {
             RateLimitKind::Reports => &self.report_limiter,
             RateLimitKind::FriendRequests => &self.friend_request_limiter,
             RateLimitKind::VoiceHost => &self.voice_host_limiter,
+            RateLimitKind::Rooms => &self.room_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -712,6 +736,13 @@ pub fn router(state: AppState) -> Router {
             get(http::list_workspaces).post(http::create_workspace),
         )
         .route("/v1/workspaces/{id}/channels", post(http::create_channel))
+        .route("/v1/workspaces/{id}/rooms", post(crate::rooms::http::start))
+        .route(
+            "/v1/workspaces/{id}/room-settings",
+            get(crate::rooms::http::settings).put(crate::rooms::http::set_settings),
+        )
+        .route("/v1/rooms/{id}", delete(crate::rooms::http::end))
+        .route("/v1/rooms/{id}/name", put(crate::rooms::http::rename))
         .route("/v1/dms", post(http::open_direct))
         .route("/v1/dms/requests", get(crate::dm_requests::http::list))
         .route(
@@ -1256,6 +1287,7 @@ async fn spawn_inner(
     crate::inbox::spawn_sweeper(state.clone());
     crate::media::spawn_follower(state.clone());
     crate::voice::rights::spawn_clock(state.clone());
+    crate::rooms::spawn_keeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
