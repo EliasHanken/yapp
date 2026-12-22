@@ -196,11 +196,12 @@ pub async fn set_welcome(
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageSettings).await?;
     check_suggestions(&mut tx, workspace, &req.suggested).await?;
     // One save at a time per workspace, so versions go up by one.
-    let (old_rules, old_version): (String, i32) =
-        sqlx::query_as("SELECT rules, rules_version FROM workspaces WHERE id = $1 FOR UPDATE")
-            .bind(workspace.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+    let (old_rules, old_version): (String, i32) = sqlx::query_as(
+        "SELECT rules, rules_version FROM workspaces WHERE id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(workspace.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
     let new_version = (old_rules != rules.as_str()).then_some(old_version + 1);
     sqlx::query(
         "UPDATE workspaces SET description = $2, rules = $3, \

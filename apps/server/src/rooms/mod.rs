@@ -375,7 +375,7 @@ async fn settings_of(
     lock: bool,
 ) -> Result<RoomSettingsDto, AppError> {
     let sql = match lock {
-        true => "SELECT room_makers, max_open_rooms FROM workspaces WHERE id = $1 FOR UPDATE",
+        true => "SELECT room_makers, max_open_rooms FROM workspaces WHERE id = $1 FOR NO KEY UPDATE",
         false => "SELECT room_makers, max_open_rooms FROM workspaces WHERE id = $1",
     };
     let (who, max_open): (String, i32) = sqlx::query_as(sql)

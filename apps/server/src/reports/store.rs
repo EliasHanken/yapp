@@ -591,8 +591,7 @@ pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, 
     if !shown(&mut tx, worker, id).await? {
         return Err(AppError::NotFound);
     }
-    // Its workspace first, all of it: it may end in a ban, which needs that, and two claims
-    // that each held part of it would wait for each other.
+    // Its workspace first, as a ban takes it, which this may end in.
     if let Queue::Workspace(ws) = queue {
         moderation::lock_bans(&mut tx, ws, BanLock::Change).await?;
     }

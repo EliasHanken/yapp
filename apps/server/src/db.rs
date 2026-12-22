@@ -44,7 +44,12 @@ pub async fn pending_migrations(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> 
 /// channel takes the channel first and the rest after: taken the other way round, it and
 /// an ending room would wait for each other. Only its workspace comes before it, which an
 /// audit entry holds: whoever changes the workspace takes that first, then its channels.
-/// It's held in part here, so what may go on to change it holds it whole before this.
+///
+/// To change a workspace, or do one thing at a time in it, take it `FOR NO KEY UPDATE`,
+/// never `FOR UPDATE`. That keeps out others who do and joins (`FOR SHARE`), but not what's
+/// only written down under it, as a post does while it holds its channel (an audit entry,
+/// an event for apps): that would wait for the workspace as the workspace's holder waits for
+/// the channel.
 pub(crate) async fn lock_channel(
     conn: &mut PgConnection,
     channel: ChannelId,

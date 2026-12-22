@@ -141,7 +141,7 @@ pub(crate) async fn insert_channel(
         is_room,
     } = new;
     // Serialize channel creation per workspace so the cap holds under concurrency.
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
         .bind(workspace.as_uuid())
         .execute(&mut *tx)
         .await?;

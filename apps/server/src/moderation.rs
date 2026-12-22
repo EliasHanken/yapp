@@ -233,7 +233,7 @@ pub(crate) async fn lock_bans(
 ) -> Result<(), AppError> {
     let sql = match how {
         BanLock::Check => "SELECT 1 FROM workspaces WHERE id = $1 FOR SHARE",
-        BanLock::Change => "SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE",
+        BanLock::Change => "SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE",
     };
     sqlx::query(sql)
         .bind(workspace.as_uuid())
