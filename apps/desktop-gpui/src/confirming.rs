@@ -56,7 +56,9 @@ impl Shell {
             window.focus(focus, cx);
         }
         if answer == Answer::Yes {
-            (confirming.confirmation.on_yes)(window, cx);
+            // Afterwards: it may change the shell, which is being changed now.
+            let on_yes = confirming.confirmation.on_yes;
+            window.defer(cx, move |window, cx| on_yes(window, cx));
         }
         cx.notify();
     }
@@ -86,5 +88,38 @@ impl Shell {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::confirm::asks;
+    use crate::form::testing::offline_client;
+
+    #[gpui::test]
+    fn a_question_the_shell_asks_itself_does_what_was_answered(cx: &mut TestAppContext) {
+        cx.update(crate::confirm::bind_keys);
+        let (rt, client, _dir) = offline_client();
+        let handle = rt.handle().clone();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Shell::new(handle, client, false, None, Rc::default(), window, cx)
+        });
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                let ask = asks::block("Ada");
+                let confirmation = Confirmation::new(ask, cx, |s: &mut Shell, _, cx| {
+                    s.show_toast("Yes", None, cx)
+                });
+                s.ask(confirmation, window, cx)
+            })
+        });
+        cx.simulate_keystrokes("enter");
+        let said = cx.update(|_, cx| shell.read(cx).toasts.showing().map(|(t, _)| t));
+        assert_eq!(said.as_deref(), Some("Yes"));
     }
 }
