@@ -1808,3 +1808,38 @@ async fn a_channel_with_voice_messages_kept_as_plain_files_is_fetched_again() {
     assert_eq!(cache.resume_map().unwrap()[&y], seq(2));
     assert!(cache.voice_played().unwrap().is_empty());
 }
+
+/// Rows whose files can't be read don't keep the app from starting, nor the others from
+/// being looked at.
+#[tokio::test]
+async fn unreadable_files_do_not_stop_the_update_for_voice_messages() {
+    for unreadable in ["", "[{", "7", "[7, \"x\", null]", "[\"{\"]"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.sqlite3");
+        let f = fixture_in(dir).await;
+        let kim = user("kim");
+        for channel in [f.x, f.y] {
+            let batch = vec![msg(channel, 1, &kim, "one"), msg(channel, 2, &kim, "two")];
+            f.cache.apply_messages(batch).await.unwrap();
+        }
+        let Fx {
+            _dir, cache, x, y, ..
+        } = f;
+        drop(cache);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let set = "UPDATE messages SET attachments = ?1 WHERE seq = ?2 AND channel_id = ?3";
+        let plain = r#"[{"name": "Voice message.ogg"}]"#;
+        for channel in [x, y] {
+            let id = channel.as_uuid().as_bytes().to_vec();
+            assert_eq!(conn.execute(set, (unreadable, 1, &id)).unwrap(), 1);
+        }
+        let id = y.as_uuid().as_bytes().to_vec();
+        assert_eq!(conn.execute(set, (plain, 2, &id)).unwrap(), 1);
+        conn.execute_batch("DROP TABLE voice_played; PRAGMA user_version = 34;")
+            .unwrap();
+        drop(conn);
+        let cache = Cache::open(&path).unwrap_or_else(|e| panic!("{unreadable}: {e}"));
+        assert_eq!(cache.resume_map().unwrap()[&x], seq(2), "{unreadable}");
+        assert_eq!(cache.resume_map().unwrap()[&y], Seq::ZERO, "{unreadable}");
+    }
+}

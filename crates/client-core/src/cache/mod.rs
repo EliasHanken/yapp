@@ -442,14 +442,18 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         34 => {
             // v35: the voice messages you've played here. And until now this app didn't
             // know voice messages, so it kept them as plain files: channels that hold one
-            // are fetched again, as if new here.
+            // are fetched again, as if new here. A row that can't be read is left alone:
+            // failing here would keep the app from starting.
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch("CREATE TABLE voice_played (attachment_id BLOB PRIMARY KEY) STRICT;")?;
             let plain: Vec<Vec<u8>> = tx
                 .prepare(
-                    "SELECT DISTINCT channel_id FROM messages, json_each(attachments) AS file
-                     WHERE state = 'sent' AND file.value ->> 'name' = ?1
-                     AND file.value -> 'voice' IS NULL",
+                    "SELECT DISTINCT channel_id FROM messages, json_each(
+                         CASE WHEN json_valid(attachments) THEN attachments ELSE '[]' END
+                     ) AS file
+                     WHERE state = 'sent' AND CASE file.type WHEN 'object' THEN
+                         file.value ->> 'name' = ?1 AND file.value -> 'voice' IS NULL
+                     END",
                 )?
                 .query_map([yapp_protocol::voice_messages::FILE_NAME], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
