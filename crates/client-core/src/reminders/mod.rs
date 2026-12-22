@@ -43,7 +43,7 @@ impl Reminders {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn list(&self) -> Vec<ReminderDto> {
+    pub(crate) fn list(&self) -> Vec<ReminderDto> {
         self.lock().list.clone()
     }
 

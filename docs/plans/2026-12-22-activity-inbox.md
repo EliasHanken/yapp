@@ -184,10 +184,9 @@ No row leaves the sidebar before what replaces it works.
   not have seen what came since you wrote it.
 - **A reply queued offline** can say how far you had read its thread
   (`thread_read_seq` in `POST /v1/channels/{id}/messages`, part of `inbox.v1`): what came
-  after stays unread and unfinished. The server takes it; **the app sends it from slice 3**:
-  the thread's last reply it held when the message was queued, kept with it in the outbox,
-  and left out for a server without `inbox.v1`. Until then such a reply finishes the whole
-  thread's items, as one sent on the spot does.
+  after stays unread and unfinished. The app sends it from slice 3: the thread's last reply
+  it held when the message was queued, kept with it, and left out for a server without
+  `inbox.v1`. A reply from an app that doesn't say finishes the whole thread's items.
 - **The 500** count only what you can see now, so nobody you blocked takes your room; what
   you can't see has 500 of its own. When a list is full, one author's items beyond their
   latest 100 go first (`MAX_OPEN_BY_ONE`), so one busy person pushes out nobody else's.
@@ -206,6 +205,43 @@ No row leaves the sidebar before what replaces it works.
   The sweep takes 3 s to bring that person back to 500, 0.3 s with nothing to do, and 7 s
   for 450,000 old rows; a message sent meanwhile took 10 ms on average, 160 ms at worst.
   It reads the whole table each time, which doesn't earn an index of its own.
+
+**As built, slice 3 (2026-12-22), the app's core and `yapp-cli inbox`; nothing on screen:**
+
+- `ClientHandle::inbox()` is the whole list in its groups, cheap enough to ask for on every
+  render; `ClientEvent::InboxChanged` says to ask again. `finish_inbox_row` finishes any
+  row in the way its kind is finished, `set_inbox_done` finishes or puts back mentions and
+  replies. The app now names `inbox.v1`. To a server without it nothing is sent and the
+  list stays empty.
+- **One row per message.** A due reminder on a mention is one row, which finishes both. A
+  mention with a reminder still waiting is away until that comes due: that's what **L**
+  will do. A thread's row leaves out replies with a row of their own, finished ones too,
+  and in a one-to-one conversation those also sent there.
+- **What you change offline** is kept in the cache, your last word on each message, and
+  sent after the list was read again, up to 100 together and at most every 2 seconds.
+- **Question 1** is one constant, `READING_FINISHES` in `crates/client-core/src/inbox/merge.rs`,
+  set to the pick, (a). Question 2 is slice 4's.
+
+Forks taken, each to look at again when friends use it:
+
+| Chosen | Why | Weak spot |
+|---|---|---|
+| When two devices say the opposite, the last to **reach the server** holds, on both | The server keeps no time of a Put back, and devices' clocks differ | A Done pressed offline this morning takes away what you put back on another device at noon |
+| An answer finishes its item as soon as it's queued; if it's taken back or refused, the item is open again | The page shouldn't ask for what you just did | The other devices see it only once it's sent |
+| What the server refuses goes back to how it has it, without a message | It can hardly happen: an unknown id isn't refused | The row reappears unexplained |
+| The number counts rows, but each of the requests folded in one row | One more request shouldn't make the number smaller | "4 requests" weighs as much as four mentions |
+| A hidden reports row comes back when the count rises, or is another one after reconnecting | The app only knows the count | One closed and one new while you were away look the same: it stays hidden |
+| Every change reads the server's whole list again | What left it can be anywhere in it | Up to 5 requests with 500 open, at most once a second |
+
+- **Not there after a restart without a connection:** reminders, message requests and
+  reports, which the cache doesn't hold. They come with the connection. Clearing a
+  reminder needs one too, as today.
+- **Cost**, with 500 open items, 50 workspaces of 20 channels, 200 one-to-one conversations
+  and 100 followed threads, in a debug build on the M5 Pro: 66 ms to put the list together
+  the first time; after that 4 ms to finish an item, 10 ms when a new one comes, 3 ms for a
+  message in a conversation, 11 ms for a reply in a thread, and 11 ms to store the server's
+  list. All off the screen's thread but the first and what you finish yourself. A change
+  reads one item again, and never goes through the messages held (both have a test).
 
 ## Decided here
 

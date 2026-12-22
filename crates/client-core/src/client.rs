@@ -329,6 +329,9 @@ pub enum ClientEvent {
     /// by the other person), or the lists were fetched on connecting. Read them with
     /// [`ClientHandle::friend_lists`].
     FriendsChanged,
+    /// What needs you changed ([`ClientHandle::inbox`]): something came, was finished,
+    /// put back, seen or taken away, on any of your devices.
+    InboxChanged,
     /// Your export (`account.v1`) is ready, or failed: read it with
     /// [`ClientHandle::export`], save it with [`ClientHandle::download_export`].
     ExportChanged(yapp_protocol::account::ExportDto),
@@ -666,11 +669,15 @@ impl ClientHandle {
             Some(session_storage(config)),
             false,
         );
+        // Listening before anything can happen, so nothing is missed.
+        let inbox_events = shared.events.subscribe();
         let mut tasks = vec![
             tokio::spawn(engine::gateway_loop(shared.clone())),
             tokio::spawn(engine::outbox_loop(shared.clone())),
             tokio::spawn(engine::hole_filler(shared.clone())),
             tokio::spawn(reads::read_sync_loop(shared.clone())),
+            tokio::spawn(crate::inbox::watch(shared.clone(), inbox_events)),
+            tokio::spawn(crate::inbox::run(shared.clone())),
             tokio::spawn(crate::profile_extras::local_time_loop(shared.clone())),
         ];
         shared.recovery_codes_unsaved.store(
@@ -706,6 +713,7 @@ impl ClientHandle {
         let (events, _) = broadcast::channel(1024);
         let (state, _) = watch::channel(initial);
         let friends = crate::friends::Friends::restored(&cache);
+        let inbox = crate::inbox::InboxState::restored(&cache);
         Arc::new(Shared {
             api,
             cache,
@@ -758,6 +766,7 @@ impl ClientHandle {
             dm_requests: Default::default(),
             server_friends: Default::default(),
             friends,
+            inbox,
             follow_fetch: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
@@ -778,6 +787,17 @@ impl ClientHandle {
     /// Open an existing cache with no network at all (benchmarks, fixtures). Reads work
     /// as usual; `connection()` stays `Offline` and sends stay `Pending`.
     pub async fn open_offline(cache_path: &Path, user: UserId) -> Result<ClientHandle> {
+        let nowhere = Url::parse("http://offline.invalid")
+            .map_err(|e| ClientError::Corrupt(e.to_string()))?;
+        Self::without_tasks(cache_path, user, nowhere)
+    }
+
+    /// A client for `origin` that nothing runs for: no gateway, outbox or other task.
+    pub(crate) fn without_tasks(
+        cache_path: &Path,
+        user: UserId,
+        origin: Url,
+    ) -> Result<ClientHandle> {
         let cache = Cache::open(cache_path)?;
         let user = cache.user(user)?.unwrap_or_else(|| UserDto {
             id: user,
@@ -786,11 +806,9 @@ impl ClientHandle {
             avatar: None,
             bot: false,
         });
-        let nowhere = Url::parse("http://offline.invalid")
-            .map_err(|e| ClientError::Corrupt(e.to_string()))?;
         let api = Api::new(
             api::http_client(Duration::from_secs(1), &api::user_agent("YAPP"), &[])?,
-            nowhere,
+            origin,
             Token::new(String::new()),
         );
         let shared = Self::shared(

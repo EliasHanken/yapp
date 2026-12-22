@@ -26,8 +26,9 @@
 //! thread, up to what you had seen there
 //! ([`PostMessageRequest::thread_read_seq`](crate::http::PostMessageRequest::thread_read_seq)).
 //! One the server sends for you later (scheduled, or released by a moderator) finishes
-//! only what it quotes. A reaction finishes nothing. In time the server finishes old ones itself, the oldest
-//! first, and forgets those finished long ago; how long isn't part of the protocol.
+//! only what it quotes. A reaction finishes nothing. In time the server finishes old ones
+//! itself, the oldest first, and forgets those finished long ago; how long isn't part of
+//! the protocol.
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;

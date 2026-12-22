@@ -36,6 +36,10 @@ impl DmRequests {
         self.list.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    pub(crate) fn list(&self) -> Vec<DmRequestDto> {
+        self.lock().clone()
+    }
+
     /// Hold `list`; returns whether it changed.
     fn replace(&self, list: Vec<DmRequestDto>) -> bool {
         let mut held = self.lock();
@@ -109,7 +113,7 @@ impl ClientHandle {
     /// Your message requests, the newest message first: conversations waiting on you
     /// that have something in them. Empty on a server without them.
     pub fn dm_requests(&self) -> Vec<DmRequestDto> {
-        self.shared.dm_requests.lock().clone()
+        self.shared.dm_requests.list()
     }
 
     /// Who can message you, from the server.

@@ -17,8 +17,8 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, MCP, MODERATION, MUTE_TIMED,
-    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
+    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, MCP, MODERATION,
+    MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
     THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME, app_features,
 };
 
@@ -133,6 +133,8 @@ pub(crate) struct Shared {
     pub(crate) server_friends: std::sync::atomic::AtomicBool,
     /// Your friends and friend requests, as the server last said (or the cache kept).
     pub(crate) friends: crate::friends::Friends,
+    /// Activity: everything that needs you.
+    pub(crate) inbox: crate::inbox::InboxState,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -579,6 +581,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::dm_requests::connected(sh, ready.features.iter().any(|f| f == DM_REQUESTS));
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
+            // What needs you may have changed on another device, or come, meanwhile.
+            crate::inbox::connected(sh, ready.features.iter().any(|f| f == INBOX));
             // The server registered this connection before Ready, so changes from now on
             // arrive as a resync; this fetch catches any made since the one before connecting.
             match sh.refresh_directory().await {
@@ -805,6 +809,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // conversation that became yours brings what was written before, too.
         ServerFrame::DirectoryChanged => match sh.refresh_directory().await {
             Ok(()) => {
+                // It hides what's in a channel you lost, and shows it again.
+                sh.inbox.want_read();
                 if let Err(e) = sh.catch_up_new_directs().await {
                     // The next connection's resume brings them instead.
                     tracing::debug!(error = %e, "fetching a new conversation's messages failed");
@@ -932,8 +938,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
-        // Activity (`inbox.v1`): not named yet either, until its slice 3.
-        ServerFrame::InboxChanged => {}
+        ServerFrame::InboxChanged => sh.inbox.want_read(),
     }
     None
 }
@@ -1069,9 +1074,8 @@ async fn send_message(sh: &Shared, it: &OutboxItem) -> Result<crate::api::Sent, 
                         .load(std::sync::atomic::Ordering::Relaxed),
                 poll: None,
                 silent: it.silent,
-                // Said once this app keeps Activity (its slice 3): a server without
-                // `inbox.v1` refuses the field.
-                thread_read_seq: None,
+                // A server without `inbox.v1` refuses the field.
+                thread_read_seq: it.thread_read_seq.filter(|_| sh.inbox.is_on()),
             },
         )
         .await
@@ -1090,6 +1094,7 @@ async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<crate::api:
             sh.peace.posted(it.channel_id, Instant::now());
             match sh.cache.apply_messages(vec![*message]).await {
                 Ok(delta) => {
+                    sh.inbox.answer_sent();
                     sh.applied(&delta);
                     Ok(())
                 }

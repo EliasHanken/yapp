@@ -27,6 +27,10 @@ impl Blocks {
         self.lock().contains(&user)
     }
 
+    pub(crate) fn all(&self) -> HashSet<UserId> {
+        self.lock().clone()
+    }
+
     /// Returns whether it changed.
     pub(crate) fn set(&self, user: UserId, on: bool) -> bool {
         let mut users = self.lock();

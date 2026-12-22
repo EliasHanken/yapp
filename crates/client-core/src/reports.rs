@@ -29,8 +29,17 @@ impl OpenReports {
         self.counts.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// What the server said on this connection; `None` if nothing yet.
+    fn told(&self, workspace: WorkspaceId) -> Option<u32> {
+        self.lock().get(&workspace).copied()
+    }
+
     fn get(&self, workspace: WorkspaceId) -> u32 {
-        self.lock().get(&workspace).copied().unwrap_or(0)
+        self.told(workspace).unwrap_or(0)
+    }
+
+    pub(crate) fn all(&self) -> HashMap<WorkspaceId, u32> {
+        self.lock().clone()
     }
 
     /// Forget every count. Returns the workspaces whose count that changed.
@@ -53,6 +62,7 @@ impl OpenReports {
 
 /// `reports.changed`: `open` groups wait for you in `workspace`.
 pub(crate) fn changed(sh: &Shared, workspace: WorkspaceId, open: u32) {
+    sh.hidden_reports_told(workspace, sh.open_reports.told(workspace), open);
     if sh.open_reports.set(workspace, open) {
         let _ = sh.events.send(ClientEvent::ReportsChanged {
             workspace_id: workspace,

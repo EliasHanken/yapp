@@ -8,6 +8,7 @@ mod drafts;
 mod follows;
 mod forums;
 mod friends;
+mod inbox;
 mod polls;
 mod prefs;
 mod read;
@@ -38,12 +39,13 @@ use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
 pub use follows::{FollowedThread, ThreadFollow};
 pub use forums::PostView;
+pub(crate) use inbox::{ChannelPlace, ThreadNews, UnreadNews};
 pub use polls::PollChanged;
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 31;
+const SCHEMA_VERSION: i64 = 32;
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
@@ -62,6 +64,8 @@ const DEVICE_TABLES: &[&str] = &[
     "workspaces",
     "users",
     "friends",
+    "inbox_changes",
+    "inbox_items",
     "prefs",
 ];
 
@@ -165,6 +169,9 @@ pub struct OutboxItem {
     pub silent: bool,
     /// A new forum post's title: it goes as a post, not a message.
     pub title: Option<String>,
+    /// With `thread_root`: the last reply held there when it was queued, so how far you
+    /// had read. `None` if it was queued before this was kept.
+    pub thread_read_seq: Option<Seq>,
 }
 
 /// A message that mentions you, and where.
@@ -403,6 +410,31 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        31 => {
+            // v32: Activity (its slice 3): what needs you as the server last listed it,
+            // your changes to it that wait, and how far you had read a thread when you
+            // wrote in it.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN thread_read_seq INTEGER;
+                 CREATE TABLE inbox_items (
+                     message_id  BLOB PRIMARY KEY,
+                     thread_root BLOB,
+                     thread_seq  INTEGER,
+                     open        INTEGER NOT NULL,
+                     stamp       INTEGER NOT NULL,
+                     item        TEXT NOT NULL
+                 ) STRICT;
+                 CREATE TABLE inbox_changes (
+                     turn       INTEGER PRIMARY KEY AUTOINCREMENT,
+                     message_id BLOB NOT NULL UNIQUE,
+                     done       INTEGER NOT NULL
+                 ) STRICT;
+                 PRAGMA user_version = 32;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         30 => {
@@ -1396,6 +1428,7 @@ impl Cache {
                         held_until_ms
                     ],
                 )?;
+                inbox::queued(&tx, local_id, thread_root.as_deref())?;
                 tx.commit()?;
                 Ok(local_id)
             })
@@ -1780,7 +1813,7 @@ impl Cache {
             let mut stmt = conn.prepare_cached(concat!(
                 "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
                  m.attachments, m.reply_to, o.thread_root, m.silent, m.also_in_channel,
-                 m.post_title
+                 m.post_title, m.thread_read_seq
                  FROM outbox o JOIN messages m ON m.local_id = o.local_id
                  WHERE ",
                 outbox_head!(),
@@ -1802,6 +1835,8 @@ impl Cache {
                     attempts: r.get(4)?,
                     silent: r.get(8)?,
                     title: r.get(10)?,
+                    thread_read_seq: (r.get::<_, Option<i64>>(11)?)
+                        .and_then(|seq| Seq::try_from(seq).ok()),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -2291,6 +2326,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             continue;
         }
         upsert_user(tx, &m.author)?;
+        inbox::message_changed(tx, m)?;
         if let Some(thread) = &m.thread
             && apply_thread_in(tx, thread)?
         {
@@ -2358,6 +2394,11 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             )
             .optional()?;
         if let Some(local_id) = pending {
+            // One that was held or failed isn't in the outbox: the server sent it later,
+            // and says itself what that finished.
+            if tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])? == 1 {
+                inbox::answered(tx, local_id)?;
+            }
             tx.execute(
                 "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
@@ -2388,7 +2429,6 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     forwarded_json(m.forwarded.as_ref())
                 ],
             )?;
-            tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
         } else {
             let n = tx.execute(

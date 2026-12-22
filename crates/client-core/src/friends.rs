@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use yapp_domain::{FriendRequestId, FriendRequestsFrom, Known, UserId};
 use yapp_protocol::friends::{
-    FriendRequestOutcome, FriendSettingsDto, FriendsResponse, SendFriendRequest,
-    SendFriendRequestResponse, UpdateFriendSettingsRequest,
+    FriendRequestOutcome, FriendSettingsDto, FriendsResponse, IncomingFriendRequestDto,
+    SendFriendRequest, SendFriendRequestResponse, UpdateFriendSettingsRequest,
 };
 use yapp_protocol::reports::{ReportReason, ReportRequest, ReportedFriendRequest};
 
@@ -109,6 +109,11 @@ impl Friends {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, FriendsResponse> {
         self.lists.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The requests waiting on you.
+    pub(crate) fn incoming(&self) -> Vec<IncomingFriendRequestDto> {
+        self.lock().incoming.clone()
     }
 
     fn refetch(&self) -> std::sync::MutexGuard<'_, Refetch> {

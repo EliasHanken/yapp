@@ -286,6 +286,8 @@ async fn migration_29_to_30_keeps_unsent_messages() {
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute_batch(
             "DROP TABLE friends;
+             DROP TABLE inbox_items; DROP TABLE inbox_changes;
+             ALTER TABLE messages DROP COLUMN thread_read_seq;
              DROP TABLE forum_posts;
              ALTER TABLE messages DROP COLUMN post_title;
              PRAGMA user_version = 29;",
