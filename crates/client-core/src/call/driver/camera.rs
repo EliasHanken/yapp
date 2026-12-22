@@ -25,6 +25,14 @@ const CAMERA_START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Your camera in a call that is up.
 pub(super) enum LiveCamera {
     Off,
+    /// The person is being asked for the camera by the system, if it hasn't asked
+    /// before. That takes as long as they take, so it comes before anything is said or
+    /// timed: until they say yes, nobody is told, nothing is published and no camera
+    /// opens.
+    Asking {
+        done: BoxFuture<'static, Result<(), CallError>>,
+        reply: oneshot::Sender<Result<(), CameraError>>,
+    },
     /// The server is being told it's on: nothing is published until it agrees, as that
     /// is where the room's cap is counted.
     Announcing {
@@ -43,6 +51,7 @@ impl LiveCamera {
     /// The next step of turning it on, once there is one.
     pub(super) async fn next(&mut self) -> FromCall {
         match self {
+            LiveCamera::Asking { done, .. } => FromCall::CameraAllowed(done.as_mut().await),
             LiveCamera::Announcing { done, .. } => FromCall::CameraAnnounced(done.as_mut().await),
             LiveCamera::Starting { done, .. } => FromCall::CameraStarted(done.as_mut().await),
             LiveCamera::Off | LiveCamera::On => std::future::pending().await,
@@ -51,8 +60,8 @@ impl LiveCamera {
 }
 
 impl Driver {
-    /// Turn your camera on: [`Self::camera_announced`] and [`Self::camera_started`]
-    /// finish it.
+    /// Turn your camera on: [`Self::camera_allowed`], [`Self::camera_announced`] and
+    /// [`Self::camera_started`] finish it, in that order.
     pub(super) fn start_camera(&mut self, reply: oneshot::Sender<Result<(), CameraError>>) {
         let Some(live) = self.live.as_mut() else {
             let _ = reply.send(Err(CameraError::NotInCall));
@@ -64,17 +73,41 @@ impl Driver {
                 let _ = reply.send(Ok(()));
                 return;
             }
-            LiveCamera::Announcing { .. } | LiveCamera::Starting { .. } => {
+            LiveCamera::Asking { .. }
+            | LiveCamera::Announcing { .. }
+            | LiveCamera::Starting { .. } => {
                 let _ = reply.send(Err(CameraError::Busy));
                 return;
             }
+        }
+        live.camera = LiveCamera::Asking {
+            done: self.engine.allow_camera(),
+            reply,
+        };
+        set(&self.sh, YourCamera::Starting);
+    }
+
+    /// The person may have been asked, and the camera may be used or not: tell the
+    /// server it's on, or say why not.
+    pub(super) fn camera_allowed(&mut self, allowed: Result<(), CallError>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let LiveCamera::Asking { reply, .. } = std::mem::replace(&mut live.camera, LiveCamera::Off)
+        else {
+            return;
+        };
+        if let Err(e) = allowed {
+            let (error, stop) = failed(e);
+            set(&self.sh, YourCamera::Stopped(stop));
+            let _ = reply.send(Err(error));
+            return;
         }
         let sh = self.sh.clone();
         live.camera = LiveCamera::Announcing {
             done: Box::pin(async move { sh.api.start_camera().await }),
             reply,
         };
-        set(&self.sh, YourCamera::Starting);
     }
 
     /// The server answered that your camera is on: publish it, or say why not.
@@ -123,14 +156,11 @@ impl Driver {
                 let _ = reply.send(Ok(()));
             }
             Err(e) => {
-                let why = e.to_string();
-                tracing::warn!(error = %why, "couldn't turn the camera on");
+                tracing::warn!(error = %e, "couldn't turn the camera on");
                 let _ = tokio::time::timeout(SHARE_STOP_TIMEOUT, live.call.stop_camera()).await;
-                set(
-                    &self.sh,
-                    YourCamera::Stopped(CameraStop::Failed(why.clone())),
-                );
-                let _ = reply.send(Err(CameraError::Failed(why)));
+                let (error, stop) = failed(e);
+                set(&self.sh, YourCamera::Stopped(stop));
+                let _ = reply.send(Err(error));
             }
         }
     }
@@ -143,6 +173,13 @@ impl Driver {
         };
         match std::mem::replace(&mut live.camera, LiveCamera::Off) {
             LiveCamera::Off => return,
+            // Nobody was told and nothing opened; a late yes to the system's question
+            // goes nowhere.
+            LiveCamera::Asking { reply, .. } => {
+                let _ = reply.send(Err(CameraError::Stopped));
+                set(&self.sh, YourCamera::Stopped(why));
+                return;
+            }
             // Nothing published yet; if the server took it, it's withdrawn.
             LiveCamera::Announcing { reply, .. } => {
                 let _ = reply.send(Err(CameraError::Stopped));
@@ -168,7 +205,7 @@ impl Driver {
         let want = match self.live.as_ref().map(|live| &live.camera) {
             Some(LiveCamera::On) => true,
             Some(LiveCamera::Announcing { .. } | LiveCamera::Starting { .. }) => return,
-            Some(LiveCamera::Off) | None => false,
+            Some(LiveCamera::Off | LiveCamera::Asking { .. }) | None => false,
         };
         // Only the device holding the seat knows what the server shows of it.
         let server = (sh.voice.here().is_some() && sh.voice.seats_known())
@@ -287,7 +324,9 @@ pub(super) fn forget(sh: &Shared, live: &mut Live) -> bool {
     }
     match std::mem::replace(&mut live.camera, LiveCamera::Off) {
         LiveCamera::Off => false,
-        LiveCamera::Announcing { reply, .. } | LiveCamera::Starting { reply, .. } => {
+        LiveCamera::Asking { reply, .. }
+        | LiveCamera::Announcing { reply, .. }
+        | LiveCamera::Starting { reply, .. } => {
             let _ = reply.send(Err(CameraError::Stopped));
             true
         }
@@ -318,6 +357,18 @@ pub(super) fn stop_of(why: Refusal) -> CameraStop {
     match why {
         Refusal::NotAllowed => CameraStop::NotAllowed,
         Refusal::Full => CameraStop::Full,
+    }
+}
+
+/// What the engine's reason for not turning the camera on says, to the app and as the
+/// camera's state.
+fn failed(e: CallError) -> (CameraError, CameraStop) {
+    match e {
+        CallError::CameraDenied => (CameraError::Denied, CameraStop::Denied),
+        e => {
+            let why = e.to_string();
+            (CameraError::Failed(why.clone()), CameraStop::Failed(why))
+        }
     }
 }
 

@@ -127,6 +127,8 @@ enum FromCall {
     HoldOver,
     /// Starting a share ended, either way.
     ShareStarted(Result<ShareStarted, CallError>),
+    /// The person said yes or no to the system's question about the camera.
+    CameraAllowed(Result<(), CallError>),
     /// The server answered that your camera is on.
     CameraAnnounced(Result<(), ApiError>),
     /// Starting your camera ended, either way.
@@ -385,6 +387,10 @@ impl Driver {
                         }
                         FromCall::ShareStarted(result) => {
                             self.share_started(result).await;
+                            return Next::Continue;
+                        }
+                        FromCall::CameraAllowed(result) => {
+                            self.camera_allowed(result);
                             return Next::Continue;
                         }
                         FromCall::CameraAnnounced(result) => {

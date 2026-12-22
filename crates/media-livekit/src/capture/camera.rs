@@ -35,7 +35,7 @@ pub struct CameraInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraPermission {
     Granted,
-    /// Not asked yet: the first open asks (macOS), from the person's click only.
+    /// Not asked yet: [`CameraSource::ask`] does (macOS), from the person's click only.
     NotAsked,
     /// Refused, in the system's settings.
     Denied,
@@ -62,7 +62,8 @@ pub trait CameraSource: Send + Sync + fmt::Debug {
     /// Open `camera` (`None`: the system's default) at about [`CameraIn::size`] and
     /// [`CameraIn::fps`], never scaled up, and send its frames into `into` until the
     /// [`Capture`] is dropped. If it stops by itself (unplugged), say so with
-    /// [`CameraIn::ended`]. May block.
+    /// [`CameraIn::ended`]. May block, but never asks the person: not allowed yet is
+    /// [`CaptureError::NotPermitted`], as a no is.
     fn start(&self, camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError>;
 }
 

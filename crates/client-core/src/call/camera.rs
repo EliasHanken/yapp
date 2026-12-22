@@ -40,7 +40,8 @@ pub enum YourCamera {
     #[default]
     Off,
     Stopped(CameraStop),
-    /// Being turned on: the server is told, then the camera opens and is published.
+    /// Being turned on: the system asks you if it hasn't before, the server is told,
+    /// then the camera opens and is published.
     Starting,
     /// Captured and sent to the call.
     On,
@@ -57,6 +58,8 @@ pub enum CameraStop {
     CallLost,
     /// The camera went away (unplugged, or taken by the system).
     SourceClosed,
+    /// The system doesn't let this app use the camera: you said no, or a setting does.
+    Denied,
     /// The server says you may not show a camera here.
     NotAllowed,
     /// The call has as many cameras on as it may.
@@ -92,6 +95,9 @@ pub enum CameraError {
         "this call has as many cameras on as it can take; someone has to turn theirs off first"
     )]
     Full,
+    /// The system doesn't let this app use the camera.
+    #[error("YAPP may not use the camera")]
+    Denied,
     /// You may not show a camera here (timed out, or no right to).
     #[error("you can't turn your camera on here")]
     NotAllowed,

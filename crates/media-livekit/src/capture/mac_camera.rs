@@ -8,8 +8,8 @@
 //! never scaled up; one that lists only bigger pictures is scaled down by the output.
 //!
 //! Permission: [`MacCamera::permission`] reads `authorizationStatus`, which never asks.
-//! Only [`MacCamera::ask`] and a [`MacCamera::start`] while not asked yet bring up the
-//! system's prompt, and both come only from the person's click. Without
+//! Only [`MacCamera::ask`] brings up the system's prompt, and it comes only from the
+//! person's click, before anything else is done about their camera. Without
 //! `NSCameraUsageDescription` in Info.plist (and, under the hardened runtime, the
 //! `com.apple.security.device.camera` entitlement) macOS ends the app on that prompt:
 //! both are in `packaging/macos/`.
@@ -126,16 +126,12 @@ impl CameraSource for MacCamera {
 
     fn start(&self, camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
         match self.permission() {
-            CameraPermission::Granted => {}
-            CameraPermission::Denied => return Err(CaptureError::NotPermitted),
-            // `start` comes only from the person's click: the prompt is theirs.
-            CameraPermission::NotAsked => {
-                if self.ask() != CameraPermission::Granted {
-                    return Err(CaptureError::NotPermitted);
-                }
+            CameraPermission::Granted => open(camera, into),
+            // Not asked: `ask` comes first, on its own (see CameraSource::start).
+            CameraPermission::Denied | CameraPermission::NotAsked => {
+                Err(CaptureError::NotPermitted)
             }
         }
-        open(camera, into)
     }
 }
 

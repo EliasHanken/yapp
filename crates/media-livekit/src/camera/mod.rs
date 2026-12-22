@@ -21,10 +21,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use livekit::options::{TrackPublishOptions, VideoEncoding, VideoPreset};
 use livekit::prelude::*;
 use livekit::webrtc::rtp_parameters::DegradationPreference;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 use yapp_client_core::call::{CallError, CallEvent, CallEvents, CameraLook, CaptureEnd};
 
-use crate::capture::{CameraSource, Capture, CaptureError, FrameSize, Preview};
+use crate::capture::{CameraPermission, CameraSource, Capture, CaptureError, FrameSize, Preview};
 use effects::masks::MakeSegmenter;
 use effects::{Effects, Looks};
 pub use stage::CameraIn;
@@ -107,8 +107,10 @@ impl CameraSender {
                 return Ok(());
             }
             if turns.load(Ordering::SeqCst) != turn {
-                return Err(CallError::Camera("turned off before it came on".into()));
+                return Err(called_off());
             }
+            let still = turns.clone();
+            let wanted = move || still.load(Ordering::SeqCst) == turn;
             let (ended_by, told_by, tells) = (turns.clone(), turns.clone(), events.clone());
             let ended = move |why: CaptureEnd| {
                 // Only for the camera still up: a closed one may say so late.
@@ -122,11 +124,11 @@ impl CameraSender {
                 }
             });
             let effects = Effects::new(looks, segmenter, tell);
-            let published = publish(&room, cameras, preview, effects, ended).await?;
+            let published = publish(&room, cameras, preview, effects, wanted, ended).await?;
             // Turned off, or the call closed, while this started.
             if turns.load(Ordering::SeqCst) != turn {
                 unpublish(&room, published).await;
-                return Err(CallError::Camera("turned off before it came on".into()));
+                return Err(called_off());
             }
             *now = Some(published);
             Ok(())
@@ -164,12 +166,13 @@ impl CameraSender {
 }
 
 /// Publish a camera track fed by a new stage with `effects`, then open the camera into
-/// that stage.
+/// that stage, if it's still `wanted`.
 async fn publish(
     room: &Room,
     cameras: Arc<dyn CameraSource>,
     preview: Preview,
     effects: Effects,
+    wanted: impl Fn() -> bool + Send + 'static,
     ended: impl Fn(CaptureEnd) + Send + Sync + 'static,
 ) -> Result<Published, CallError> {
     let (stage, track) = Stage::new(SIZE, preview, effects);
@@ -178,12 +181,7 @@ async fn publish(
         .publish_track(LocalTrack::Video(track), publish_options())
         .await
         .map_err(|e| CallError::Camera(format!("couldn't send the camera: {e}")))?;
-    let into = stage.input(FPS, ended);
-    // Opening a camera waits for the device: not on an async worker.
-    let opened = tokio::task::spawn_blocking(move || cameras.start(None, into))
-        .await
-        .map_err(|e| CallError::Camera(format!("opening the camera stopped: {e}")));
-    match opened.and_then(|c| c.map_err(camera_error)) {
+    match open(cameras, stage.input(FPS, ended), wanted).await {
         Ok(capture) => {
             tracing::info!(width = SIZE.width, height = SIZE.height, "camera on");
             Ok(Published {
@@ -197,6 +195,46 @@ async fn publish(
                 .unpublish_track(&publication.sid())
                 .await;
             Err(e)
+        }
+    }
+}
+
+/// Open the camera into `into`, unless by then it isn't `wanted` any more.
+async fn open(
+    cameras: Arc<dyn CameraSource>,
+    into: CameraIn,
+    wanted: impl Fn() -> bool + Send + 'static,
+) -> Result<Capture, CallError> {
+    // Opening a camera waits for the device: not on an async worker.
+    tokio::task::spawn_blocking(move || match wanted() {
+        true => cameras.start(None, into).map_err(camera_error),
+        false => Err(called_off()),
+    })
+    .await
+    .map_err(|e| CallError::Camera(format!("opening the camera stopped: {e}")))?
+}
+
+/// Turned off, or the call closed, before the camera was on.
+fn called_off() -> CallError {
+    CallError::Camera("turned off before it came on".into())
+}
+
+/// Have the system ask the person for the camera, if it hasn't yet, and wait for the
+/// answer. On a thread of its own: they may take minutes, or never answer, and nothing
+/// may wait for that when the app quits.
+pub(crate) async fn allow(cameras: Arc<dyn CameraSource>) -> Result<(), CallError> {
+    let (answered, answer) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("yapp-camera-ask".into())
+        .spawn(move || {
+            let _ = answered.send(cameras.ask());
+        })
+        .map_err(|e| CallError::Camera(format!("couldn't ask for the camera: {e}")))?;
+    match answer.await {
+        Ok(CameraPermission::Granted) => Ok(()),
+        // Not answered: a no for now, asked again the next time.
+        Ok(CameraPermission::Denied | CameraPermission::NotAsked) | Err(_) => {
+            Err(CallError::CameraDenied)
         }
     }
 }
@@ -236,18 +274,7 @@ fn publish_options() -> TrackPublishOptions {
 /// A capture error in camera words: [`CaptureError`]'s own speak of screens.
 fn camera_error(e: CaptureError) -> CallError {
     CallError::Camera(match e {
-        CaptureError::NotPermitted if cfg!(target_os = "macos") => "YAPP may not use the \
-             camera: allow it in System Settings › Privacy & Security › Camera"
-            .into(),
-        CaptureError::NotPermitted if cfg!(target_os = "windows") => "YAPP may not use the \
-             camera: turn on \u{201c}Let desktop apps access your camera\u{201d} in \
-             Settings › Privacy & security › Camera"
-            .into(),
-        CaptureError::NotPermitted => {
-            "YAPP may not use the camera: allow it in your system's privacy settings for the \
-             Camera"
-                .into()
-        }
+        CaptureError::NotPermitted => return CallError::CameraDenied,
         CaptureError::NotFound => "that camera isn't there any more".into(),
         other => other.to_string(),
     })
@@ -291,21 +318,85 @@ mod tests {
         );
     }
 
-    /// Only the stage names the track's source: everything sent goes through it.
+    /// A camera the person is asked about, and how often it was opened.
+    #[derive(Debug)]
+    struct Asked {
+        answer: CameraPermission,
+        opened: Arc<AtomicU64>,
+    }
+
+    impl CameraSource for Asked {
+        fn cameras(&self) -> Result<Vec<crate::capture::CameraInfo>, CaptureError> {
+            Ok(Vec::new())
+        }
+
+        fn permission(&self) -> CameraPermission {
+            CameraPermission::NotAsked
+        }
+
+        fn ask(&self) -> CameraPermission {
+            self.answer
+        }
+
+        fn start(&self, _: Option<&str>, _: CameraIn) -> Result<Capture, CaptureError> {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            Ok(Capture::new(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_yes_from_the_person_allows_the_camera() {
+        for (answer, allowed) in [
+            (CameraPermission::Granted, true),
+            (CameraPermission::Denied, false),
+            (CameraPermission::NotAsked, false),
+        ] {
+            let camera = Asked {
+                answer,
+                opened: Arc::default(),
+            };
+            let opened = camera.opened.clone();
+            let said = allow(Arc::new(camera)).await;
+            assert_eq!(said.is_ok(), allowed, "{answer:?}");
+            assert_eq!(opened.load(Ordering::SeqCst), 0, "asking opens nothing");
+        }
+    }
+
+    // A video source needs a runtime to be made in.
+    #[tokio::test]
+    async fn a_camera_no_longer_wanted_is_never_opened() {
+        let opened = Arc::<AtomicU64>::default();
+        let camera = Arc::new(Asked {
+            answer: CameraPermission::Granted,
+            opened: opened.clone(),
+        });
+        let (stage, _track) = Stage::new(SIZE, Preview::default(), Effects::none());
+        let late = open(camera.clone(), stage.input(FPS, |_| {}), || false).await;
+        assert!(late.is_err());
+        assert_eq!(opened.load(Ordering::SeqCst), 0);
+        assert!(
+            open(camera, stage.input(FPS, |_| {}), || true)
+                .await
+                .is_ok()
+        );
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn a_camera_that_may_not_be_used_or_is_gone_says_so_in_camera_words() {
         let said = |e| match camera_error(e) {
             CallError::Camera(said) => said,
             other => panic!("{other:?}"),
         };
-        let refused = said(CaptureError::NotPermitted);
-        assert!(refused.contains("privacy") || refused.contains("Privacy"));
-        assert!(refused.contains("Camera"), "{refused}");
-        assert!(!refused.contains("screen"), "{refused}");
+        assert!(matches!(
+            camera_error(CaptureError::NotPermitted),
+            CallError::CameraDenied
+        ));
         assert!(said(CaptureError::NotFound).contains("camera"));
         assert_eq!(said(CaptureError::Failed("busy".into())), "busy");
     }
 
+    /// Only the stage names the track's source: everything sent goes through it.
     #[test]
     fn only_the_stage_reaches_a_cameras_track() {
         let source_type = concat!("Native", "VideoSource");

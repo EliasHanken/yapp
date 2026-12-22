@@ -188,6 +188,13 @@ impl CallEngine for LiveKitEngine {
         self.cameras.is_some()
     }
 
+    fn allow_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+        match self.cameras.clone() {
+            Some(cameras) => Box::pin(camera::allow(cameras)),
+            None => Box::pin(async { Err(CallError::Camera("this app has no camera".into())) }),
+        }
+    }
+
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
         let screens = self.screens.clone();
         Box::pin(async move {

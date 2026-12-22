@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
+use tokio::sync::oneshot;
 use yapp_client_core::call::{
     AudioDeviceLists, BlurStrength, BoxFuture, BuiltinBackground, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect, CameraEffectFallback,
@@ -83,6 +84,9 @@ struct Placed {
 #[derive(Debug, Default)]
 struct FakeEngine {
     calls: Arc<Mutex<Vec<Placed>>>,
+    /// The person's answer to the system's question about the camera, still to come;
+    /// `None`: allowed already.
+    asking: Mutex<Option<oneshot::Receiver<bool>>>,
 }
 
 impl CallEngine for FakeEngine {
@@ -96,6 +100,17 @@ impl CallEngine for FakeEngine {
 
     fn has_camera(&self) -> bool {
         true
+    }
+
+    fn allow_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+        let asking = self.asking.lock().unwrap().take();
+        Box::pin(async move {
+            let yes = match asking {
+                Some(answer) => answer.await == Ok(true),
+                None => true,
+            };
+            yes.then_some(()).ok_or(CallError::CameraDenied)
+        })
     }
 
     fn connect(
@@ -185,6 +200,14 @@ impl Call for FakeCall {
 }
 
 impl FakeEngine {
+    /// The system asks the person the next time the camera is turned on; the sender is
+    /// their answer.
+    fn asks(&self) -> oneshot::Sender<bool> {
+        let (answer, asking) = oneshot::channel();
+        *self.asking.lock().unwrap() = Some(asking);
+        answer
+    }
+
     fn placed(&self) -> usize {
         self.calls.lock().unwrap().len()
     }
@@ -341,6 +364,55 @@ async fn a_full_room_refuses_one_more_camera_before_anything_is_sent(pool: PgPoo
         shows_camera(&alice, room, env.s.bob, true).await,
         "room for one now"
     );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn nothing_is_said_or_opened_until_the_person_allows_the_camera(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", &engine).await;
+    let room = lounge(&env, &alice).await;
+    join(&alice, room).await;
+    let start = || {
+        let alice = alice.clone();
+        tokio::spawn(async move { alice.start_camera().await })
+    };
+    let starting = || async { alice.camera() == YourCamera::Starting };
+    let mine = || alice.voice_in(room).iter().any(|s| s.camera);
+
+    // While the system's question is up: nobody is told, nothing opens.
+    let answer = engine.asks();
+    let turning_on = start();
+    assert!(eventually(T, starting).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!mine(), "the server isn't told yet");
+    engine.with(0, |c| assert_eq!(c.starts, 0, "nothing opens yet"));
+    // Turned off again before they answer: a late yes opens nothing.
+    alice.stop_camera().await;
+    assert_eq!(turning_on.await.unwrap(), Err(CameraError::Stopped));
+    let _ = answer.send(true);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(alice.camera(), YourCamera::Stopped(CameraStop::You));
+    assert!(!mine());
+    engine.with(0, |c| assert_eq!(c.starts, 0, "not wanted any more"));
+
+    // No: said as that, and still nobody was told.
+    let answer = engine.asks();
+    let turning_on = start();
+    assert!(eventually(T, starting).await);
+    answer.send(false).unwrap();
+    assert_eq!(turning_on.await.unwrap(), Err(CameraError::Denied));
+    assert_eq!(alice.camera(), YourCamera::Stopped(CameraStop::Denied));
+    engine.with(0, |c| assert_eq!(c.starts, 0));
+
+    // Yes: on.
+    let answer = engine.asks();
+    let turning_on = start();
+    assert!(eventually(T, starting).await);
+    answer.send(true).unwrap();
+    assert_eq!(turning_on.await.unwrap(), Ok(()));
+    engine.with(0, |c| assert_eq!(c.starts, 1));
+    assert!(shows_camera(&alice, room, env.s.alice, true).await);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

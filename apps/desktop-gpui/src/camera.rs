@@ -107,12 +107,29 @@ pub(crate) fn camera_note(before: &YourCamera, now: &YourCamera) -> Option<Strin
         CameraStop::CallLost => "Your camera turned off when the call dropped. Turn it on \
                                  again when you're ready."
             .to_owned(),
+        CameraStop::Denied => denied(std::env::consts::OS).to_owned(),
         CameraStop::NotAllowed => "You can't turn your camera on in this call.".to_owned(),
         CameraStop::Full => "This call has as many cameras on as it can take; someone has to \
                              turn theirs off first."
             .to_owned(),
     };
     Some(note)
+}
+
+/// What to say when the system doesn't let the app use the camera on `os`
+/// (`std::env::consts::OS`), and where that is changed.
+pub(crate) fn denied(os: &str) -> &'static str {
+    match os {
+        "macos" => {
+            "YAPP may not use your camera. Allow it in System Settings › Privacy & Security › \
+             Camera."
+        }
+        "windows" => {
+            "Windows doesn't let desktop apps use your camera. Turn it on in Settings › \
+             Privacy & security › Camera."
+        }
+        _ => "YAPP may not use your camera. Allow it in your system's privacy settings.",
+    }
 }
 
 /// What to tell you when turning the camera on was turned down before it began. A
@@ -123,8 +140,11 @@ pub(crate) fn start_error(e: &CameraError) -> Option<String> {
         CameraError::NotInCall => "You can turn your camera on once the call is connected.",
         CameraError::Busy => "Your camera is already turning on.",
         CameraError::Unavailable => "Cameras aren't available on this server or device.",
-        CameraError::Full | CameraError::NotAllowed | CameraError::Stopped => return None,
-        CameraError::Failed(_) => return None,
+        CameraError::Full
+        | CameraError::Denied
+        | CameraError::NotAllowed
+        | CameraError::Stopped
+        | CameraError::Failed(_) => return None,
     };
     Some(said.to_owned())
 }
@@ -290,15 +310,31 @@ mod tests {
             camera_note(&YourCamera::Starting, &stopped(CameraStop::NotAllowed)).as_deref(),
             Some("You can't turn your camera on in this call.")
         );
-        let failed = || stopped(CameraStop::Failed("YAPP may not use the camera".into()));
+        let failed = || {
+            stopped(CameraStop::Failed(
+                "another app is using that camera".into(),
+            ))
+        };
         assert_eq!(
             camera_note(&YourCamera::Starting, &failed()).as_deref(),
-            Some("Couldn't turn your camera on: YAPP may not use the camera")
+            Some("Couldn't turn your camera on: another app is using that camera")
         );
         assert_eq!(
             camera_note(&ON, &failed()).as_deref(),
-            Some("Your camera stopped: YAPP may not use the camera")
+            Some("Your camera stopped: another app is using that camera")
         );
+        assert!(
+            camera_note(&YourCamera::Starting, &stopped(CameraStop::Denied))
+                .is_some_and(|note| note.contains("may not use") || note.contains("doesn't let")),
+            "a no from the system"
+        );
+    }
+
+    #[test]
+    fn a_camera_the_system_refuses_says_where_to_allow_it() {
+        assert!(denied("macos").contains("System Settings › Privacy & Security › Camera"));
+        assert!(denied("windows").contains("Privacy & security › Camera"));
+        assert!(denied("linux").contains("privacy settings"));
     }
 
     #[test]
@@ -328,6 +364,7 @@ mod tests {
             Some("Cameras aren't available on this server or device.")
         );
         for said_by_the_note in [
+            CameraError::Denied,
             CameraError::Full,
             CameraError::NotAllowed,
             CameraError::Stopped,

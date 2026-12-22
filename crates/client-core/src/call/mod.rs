@@ -90,15 +90,25 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
         ShareSupport::unavailable("This app can't share a screen.")
     }
 
-    /// The windows and screens there are to share now, for the app's own picker
-    /// ([`SharePicking::List`]); none where the system picks ([`SharePicking::System`]).
-    /// Must never capture anything or ask for a permission.
     /// Whether this engine can send a camera ([`Call::start_camera`]). Must be quick and
     /// never open a camera or ask the OS for a permission. False by default.
     fn has_camera(&self) -> bool {
         false
     }
 
+    /// Have the system ask the person whether this app may use the camera, if it asks
+    /// and hasn't yet, and wait for the answer, however long that takes:
+    /// [`CallError::CameraDenied`] if not. Client-core calls it only when the person
+    /// turns their camera or its preview on, before anything else is done about it. It
+    /// never opens a camera, and neither [`Call::start_camera`] nor a preview may ask.
+    /// Fine by default, for engines whose system doesn't ask.
+    fn allow_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// The windows and screens there are to share now, for the app's own picker
+    /// ([`SharePicking::List`]); none where the system picks ([`SharePicking::System`]).
+    /// Must never capture anything or ask for a permission.
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -368,6 +378,9 @@ pub enum CallError {
     /// The camera couldn't be sent: opening or publishing failed, or the engine can't.
     #[error("{0}")]
     Camera(String),
+    /// The system doesn't let this app use the camera.
+    #[error("this app may not use the camera")]
+    CameraDenied,
 }
 
 /// The audio connection for the voice seat this device holds.
