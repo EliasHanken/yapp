@@ -1,0 +1,321 @@
+//! Joining with an invite, on the whole sign-in screen and against a server on this
+//! computer that answers as told.
+
+use std::sync::{Arc, Mutex};
+
+use gpui::{TestAppContext, VisualTestContext};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use yapp_client_core::ClientConfig;
+
+use super::SignIn;
+use crate::a11y_tree::{self, A11yTree};
+use crate::form::testing::{run_jobs, run_jobs_until};
+
+const NAME: &str = "What should we call you?";
+const PASSWORD: &str = "Choose a password";
+const LINK: &str = "Invite link";
+
+/// What was asked: the path, and what was sent.
+type Asked = Arc<Mutex<Vec<(String, String)>>>;
+
+struct Screen<'a> {
+    cx: &'a mut VisualTestContext,
+    rt: tokio::runtime::Runtime,
+    asked: Asked,
+    /// The server's address, `127.0.0.1:…`.
+    host: String,
+    _dir: tempfile::TempDir,
+}
+
+/// The whole request in `got`, once it's all there: its path and body.
+fn whole(got: &[u8]) -> Option<(String, String)> {
+    let text = std::str::from_utf8(got).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let length = (head.lines())
+        .filter_map(|l| l.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map_or(0, |(_, n)| n.trim().parse().expect("a length"));
+    let path = head.split(' ').nth(1)?.to_owned();
+    (body.len() >= length).then(|| (path, body.to_owned()))
+}
+
+/// Answer every request to `listener` as `answer` says: a status and a body.
+async fn serve(listener: TcpListener, asked: Asked, answer: fn(&str) -> (u16, String)) {
+    while let Ok((mut socket, _)) = listener.accept().await {
+        let mut got = Vec::new();
+        let request = loop {
+            let mut part = [0u8; 4096];
+            let n = socket.read(&mut part).await.unwrap_or(0);
+            got.extend_from_slice(&part[..n]);
+            match whole(&got) {
+                Some(request) => break Some(request),
+                None if n == 0 => break None,
+                None => {}
+            }
+        };
+        let Some(request) = request else { continue };
+        let (status, body) = answer(&request.0);
+        asked.lock().expect("a lock").push(request);
+        let text = format!(
+            "HTTP/1.1 {status} Told\r\ncontent-type: application/json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(text.as_bytes()).await;
+    }
+}
+
+/// The screen on "create an account", the caret where it starts, over a server that
+/// answers as `answer` says.
+fn open(cx: &mut TestAppContext, answer: fn(&str) -> (u16, String)) -> Screen<'_> {
+    cx.update(|cx| {
+        crate::form::bind_keys(cx);
+        crate::text_input::bind_keys(cx);
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let listener = (rt.block_on(TcpListener::bind("127.0.0.1:0"))).expect("a port");
+    let host = listener.local_addr().expect("an address").to_string();
+    let asked = Asked::default();
+    rt.spawn(serve(listener, asked.clone(), answer));
+    let dir = tempfile::tempdir().expect("a folder");
+    let usual = "http://127.0.0.1:1".parse().expect("an address");
+    let config = ClientConfig::new(usual, dir.path().to_owned());
+    let handle = rt.handle().clone();
+    let (_, cx) =
+        cx.add_window_view(|window, cx| SignIn::new(handle, config, None, None, window, cx));
+    let mut screen = Screen {
+        cx,
+        rt,
+        asked,
+        host,
+        _dir: dir,
+    };
+    screen.press("Have an invite? Create an account");
+    screen
+}
+
+impl Screen<'_> {
+    fn tree(&mut self) -> A11yTree {
+        a11y_tree::tree(self.cx)
+    }
+
+    /// Press the button called `label`, by the keyboard.
+    fn press(&mut self, label: &str) {
+        for _ in 0..20 {
+            let tree = self.tree();
+            let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+            if on.is_some_and(|n| n.label.as_deref() == Some(label)) {
+                self.cx.simulate_keystrokes("enter");
+                let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+                self.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                return;
+            }
+            self.cx.simulate_keystrokes("tab");
+        }
+        panic!("Tab never reached {label}: {:#?}", self.tree().nodes);
+    }
+
+    /// The labels of the fields shown, in order.
+    fn fields(&mut self) -> Vec<String> {
+        let tree = self.tree();
+        let inputs = (tree.nodes.iter()).filter(|n| n.role.contains("Input"));
+        inputs.filter_map(|n| n.label.clone()).collect()
+    }
+
+    fn says(&mut self, words: &str) -> bool {
+        self.tree().nodes.iter().any(|n| {
+            [&n.label, &n.value]
+                .into_iter()
+                .flatten()
+                .any(|t| t.contains(words))
+        })
+    }
+
+    /// Run the jobs until the screen says `words`; whether it did.
+    fn until_it_says(&mut self, words: &str) -> bool {
+        run_jobs_until(&self.rt, self.cx, |cx| {
+            a11y_tree::tree(cx).nodes.iter().any(|n| {
+                [&n.label, &n.value]
+                    .into_iter()
+                    .flatten()
+                    .any(|t| t.contains(words))
+            })
+        })
+    }
+
+    fn paths(&self) -> Vec<String> {
+        let asked = self.asked.lock().expect("a lock");
+        asked.iter().map(|(path, _)| path.clone()).collect()
+    }
+
+    /// Paste the server's invite link and go on.
+    fn paste_the_link(&mut self) {
+        let link = format!("http://{}/i/yapp_i_abcdefghijkl", self.host);
+        self.cx.simulate_input(&link);
+        self.cx.simulate_keystrokes("enter");
+    }
+}
+
+/// An invite to the workspace Board game club, that makes accounts; no name is free.
+fn board_games(path: &str) -> (u16, String) {
+    match path {
+        "/v1/invites/preview" => (
+            200,
+            r#"{"workspace_name":"Board game club","creates_accounts":true}"#.into(),
+        ),
+        _ => (
+            409,
+            r#"{"error":{"code":"username_taken","message":"taken"}}"#.into(),
+        ),
+    }
+}
+
+#[gpui::test]
+fn the_link_answers_with_the_place_and_two_questions(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    assert_eq!(s.fields(), [LINK], "the link comes first, alone");
+    s.paste_the_link();
+    assert!(s.until_it_says("Join Board game club"));
+    assert_eq!(s.fields(), [NAME, PASSWORD]);
+    let host = s.host.clone();
+    assert!(s.says(&host), "the address stays in view");
+}
+
+#[gpui::test]
+fn nothing_is_asked_of_a_server_until_you_go_on(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    let link = format!("http://{}/i/yapp_i_abcdefghijkl", s.host);
+    s.cx.simulate_input(&link);
+    run_jobs(&s.rt, s.cx);
+    assert_eq!(s.paths(), Vec::<String>::new());
+    let host = s.host.clone();
+    assert!(s.says(&host), "you see which one it is first");
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.until_it_says("Join Board game club"));
+    assert_eq!(s.paths(), ["/v1/invites/preview"], "and nothing is used");
+}
+
+#[gpui::test]
+fn the_username_comes_from_your_name_until_you_change_it(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    s.paste_the_link();
+    assert!(s.until_it_says(NAME));
+    s.cx.simulate_input("Ida Berg");
+    assert!(s.says("Your username will be @idaberg"));
+    s.press("Change your username");
+    assert_eq!(s.fields(), [NAME, "Username", PASSWORD]);
+    s.cx.simulate_keystrokes("cmd-a");
+    s.cx.simulate_input("ida");
+    assert!(!s.says("Your username will be"), "it's yours to say now");
+}
+
+/// Tab still goes from your name to the password, as every form you know does.
+#[gpui::test]
+fn tab_goes_from_your_name_to_the_password(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    s.paste_the_link();
+    assert!(s.until_it_says(NAME));
+    s.cx.simulate_input("Ida");
+    s.cx.simulate_keystrokes("tab");
+    let tree = s.tree();
+    let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+    assert_eq!(on.and_then(|n| n.label.as_deref()), Some(PASSWORD));
+}
+
+/// So does Enter, without calling an empty password wrong.
+#[gpui::test]
+fn enter_after_your_name_goes_on_to_the_password(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    s.paste_the_link();
+    assert!(s.until_it_says(NAME));
+    s.cx.simulate_input("Ida");
+    s.cx.simulate_keystrokes("enter");
+    let tree = s.tree();
+    let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+    assert_eq!(on.and_then(|n| n.label.as_deref()), Some(PASSWORD));
+    assert!(tree.with_role("Alert").is_empty());
+}
+
+#[gpui::test]
+fn a_taken_username_asks_for_another_and_keeps_the_rest(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    s.paste_the_link();
+    assert!(s.until_it_says(NAME));
+    s.cx.simulate_input("Ida Berg");
+    s.cx.simulate_keystrokes("tab");
+    s.cx.simulate_input("correct horse");
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.until_it_says("That username is taken"));
+    assert_eq!(s.fields(), [NAME, "Username", PASSWORD]);
+    let tree = s.tree();
+    let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+    assert_eq!(on.and_then(|n| n.label.as_deref()), Some("Username"));
+    let sent = s.asked.lock().expect("a lock").last().cloned();
+    let (path, body) = sent.expect("asked");
+    assert_eq!(path, "/v1/accounts");
+    assert!(body.contains(r#""username":"idaberg""#), "the one shown");
+}
+
+#[gpui::test]
+fn the_eye_shows_the_password_and_hides_it_again(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    s.paste_the_link();
+    assert!(s.until_it_says(NAME));
+    s.cx.simulate_keystrokes("tab");
+    s.cx.simulate_input("correct horse");
+    assert!(!s.says("correct horse"));
+    s.press("Show password");
+    assert!(s.says("correct horse"));
+    s.press("Hide password");
+    assert!(!s.says("correct horse"));
+}
+
+#[gpui::test]
+fn a_link_that_no_longer_works_says_so_and_stays(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {
+        (
+            400,
+            r#"{"error":{"code":"invalid_invite","message":"no"}}"#.into(),
+        )
+    });
+    s.paste_the_link();
+    assert!(s.until_it_says("doesn’t work"));
+    assert_eq!(s.fields(), [LINK]);
+}
+
+/// A server from before it could say what an invite is for.
+#[gpui::test]
+fn an_old_server_still_lets_you_join(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {
+        (
+            404,
+            r#"{"error":{"code":"unknown_endpoint","message":"no"}}"#.into(),
+        )
+    });
+    s.paste_the_link();
+    assert!(s.until_it_says("Create account"));
+    assert_eq!(s.fields(), [NAME, PASSWORD]);
+}
+
+/// A name the server chose never stands beside another server's address: a changed
+/// address is asked again.
+#[gpui::test]
+fn another_server_is_asked_anew(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    s.paste_the_link();
+    assert!(s.until_it_says("Join Board game club"));
+    s.press("Change the server");
+    assert_eq!(s.fields(), [LINK, "Server"]);
+    assert!(!s.says("Board game club"));
+}
+
+#[gpui::test]
+fn signing_in_asks_what_it_asked(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    s.press("Already have an account? Sign in");
+    assert_eq!(s.fields(), ["Server", "Username", "Password"]);
+}

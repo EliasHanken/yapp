@@ -19,6 +19,8 @@ pub struct Builtin {
     /// Its stable name, in its [`ActionKey`] (`builtin:<id>`).
     pub id: &'static str,
     pub name: &'static str,
+    /// The other words people use for it, small.
+    pub words: &'static str,
     /// What it does, for the preview pane.
     pub description: &'static str,
     pub symbol: Symbol,
@@ -43,6 +45,7 @@ impl Builtin {
 pub const ATTACH: Builtin = Builtin {
     id: "attach",
     name: "Attach a file",
+    words: "upload file image picture photo document",
     description: "Pick files to send with this message.",
     symbol: Symbol::Attach,
     keys: Some("mod-u"),
@@ -53,6 +56,7 @@ pub const ATTACH: Builtin = Builtin {
 pub const INSERT_EMOJI: Builtin = Builtin {
     id: "emoji",
     name: "Insert emoji",
+    words: "smiley reaction",
     description: "Open the emoji picker. The one you pick goes in at the caret.",
     symbol: Symbol::Emoji,
     keys: None,
@@ -63,6 +67,7 @@ pub const INSERT_EMOJI: Builtin = Builtin {
 pub const GIF: Builtin = Builtin {
     id: "gif",
     name: "Add a GIF",
+    words: "giphy animation funny",
     description: "Search GIFs and add one to this message.",
     symbol: Symbol::Gif,
     keys: None,
@@ -73,6 +78,7 @@ pub const GIF: Builtin = Builtin {
 pub const STICKER: Builtin = Builtin {
     id: "sticker",
     name: "Send a sticker",
+    words: "",
     description: "Pick one of the workspace's stickers. It's sent at once.",
     symbol: Symbol::Sticker,
     keys: None,
@@ -83,6 +89,7 @@ pub const STICKER: Builtin = Builtin {
 pub const MENTION: Builtin = Builtin {
     id: "mention",
     name: "Mention someone",
+    words: "ping tag at",
     description: "Start an @mention, then pick who from the list.",
     symbol: Symbol::Mention,
     keys: None,
@@ -93,6 +100,7 @@ pub const MENTION: Builtin = Builtin {
 pub const EDIT_LAST: Builtin = Builtin {
     id: "edit-last",
     name: "Edit your last message",
+    words: "fix typo change correct",
     description: "Open your newest message here for editing (↑ in an empty composer too).",
     symbol: Symbol::Edit,
     keys: None,
@@ -103,6 +111,7 @@ pub const EDIT_LAST: Builtin = Builtin {
 pub const REPLY_LAST: Builtin = Builtin {
     id: "reply-last",
     name: "Reply to the last message",
+    words: "answer respond",
     description: "Answer the newest message here. It's quoted above yours.",
     symbol: Symbol::Reply,
     keys: None,
@@ -113,6 +122,7 @@ pub const REPLY_LAST: Builtin = Builtin {
 pub const THREAD_LAST: Builtin = Builtin {
     id: "thread-last",
     name: "Reply in thread to the last message",
+    words: "answer",
     description: "Open a thread under the newest message here, with the caret in its reply.",
     symbol: Symbol::Thread,
     keys: Some("mod-shift-t"),
@@ -123,6 +133,7 @@ pub const THREAD_LAST: Builtin = Builtin {
 pub const OPEN_LATEST_THREAD: Builtin = Builtin {
     id: "latest-thread",
     name: "Open the latest thread",
+    words: "replies",
     description: "Open the thread here that had a reply most recently.",
     symbol: Symbol::Thread,
     keys: None,
@@ -133,6 +144,7 @@ pub const OPEN_LATEST_THREAD: Builtin = Builtin {
 pub const GO_TO_MESSAGES: Builtin = Builtin {
     id: "messages",
     name: "Go to the messages",
+    words: "keyboard read list",
     description: "Move through the messages with ↑ ↓ and act on one by key: Enter opens its \
                   thread, E reacts, R replies, T replies in a thread, S saves, P pins, ⌘E \
                   edits, M shows more, Backspace deletes. Esc comes back here.",
@@ -145,6 +157,7 @@ pub const GO_TO_MESSAGES: Builtin = Builtin {
 pub const CREATE_POLL: Builtin = Builtin {
     id: "poll",
     name: "Create poll",
+    words: "vote question survey ask",
     description: "Ask a question with 2 to 10 answers. Everyone here sees the votes live, \
                   and you can end it when you like. /poll in the composer does the same.",
     symbol: Symbol::Poll,
@@ -156,6 +169,7 @@ pub const CREATE_POLL: Builtin = Builtin {
 pub const START_ROOM: Builtin = Builtin {
     id: "start-room",
     name: "Start a voice room",
+    words: "call talk temporary",
     description: "Open a voice room for whoever joins, and join it. It ends 3 minutes after \
                   everyone has left, and its messages are deleted then.",
     symbol: Symbol::Voice,
@@ -167,6 +181,7 @@ pub const START_ROOM: Builtin = Builtin {
 pub const START_PRIVATE_ROOM: Builtin = Builtin {
     id: "start-private-room",
     name: "Start a private voice room",
+    words: "call talk temporary secret",
     description: "The same, but only the people you add see it.",
     symbol: Symbol::PrivateVoice,
     keys: None,
@@ -177,6 +192,7 @@ pub const START_PRIVATE_ROOM: Builtin = Builtin {
 pub const SEND_LATER: Builtin = Builtin {
     id: "send-later",
     name: "Send later",
+    words: "schedule timed tomorrow delay",
     description: "Send this message at a time you pick.",
     symbol: Symbol::Clock,
     keys: None,
@@ -187,6 +203,7 @@ pub const SEND_LATER: Builtin = Builtin {
 pub const SEND_SILENTLY: Builtin = Builtin {
     id: "send-silently",
     name: "Send silently",
+    words: "quiet mute no notification",
     description: "Send this message without notifying anyone.",
     symbol: Symbol::Silent,
     keys: None,
@@ -259,6 +276,7 @@ fn action(builtin: &Builtin, cx: &ActionContext) -> Action {
             .keys
             .filter(|k| !(cx.writing_command && *k == CHIP_KEY)),
         terms: vec![builtin.name.to_owned()],
+        also: builtin.words,
         effect: Effect::Run,
     }
 }

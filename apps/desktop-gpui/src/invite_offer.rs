@@ -310,6 +310,8 @@ pub(crate) struct FormFill {
     pub(crate) server: String,
     /// The sign-up form with this invite link; else signing in.
     pub(crate) register_with: Option<String>,
+    /// The workspace's name, as its server said it ([`shown_name`]).
+    pub(crate) workspace: Option<String>,
     /// A server the app doesn't use: the username typed for the usual one goes.
     pub(crate) clear_username: bool,
     /// Signing in to join: the invite to ask about again once signed in.
@@ -339,6 +341,7 @@ pub(crate) fn form_fill(
         server: invite.origin.clone(),
         then_ask: register_with.is_none().then(|| invite.clone()),
         register_with,
+        workspace: None,
         clear_username: !known,
         notice,
     })
@@ -449,7 +452,10 @@ impl InviteOffer {
         } else {
             let current = self.offer.current.clone().unwrap_or_default();
             match form_fill(&invite, creates_accounts, self.offer.known, &current) {
-                Some(fill) => cx.emit(OfferEvent::Fill(fill)),
+                Some(fill) => cx.emit(OfferEvent::Fill(FormFill {
+                    workspace: self.offer.workspace.clone(),
+                    ..fill
+                })),
                 None => cx.emit(OfferEvent::Dismiss),
             }
         }
