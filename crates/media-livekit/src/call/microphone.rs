@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
 
 use super::microphone_publish_options;
+use crate::taking_out::take_out;
 
 /// The waits before each try to bring the microphone back.
 const WAITS: [Duration; 4] = [
@@ -127,7 +128,7 @@ impl Microphone {
             // A full reconnect came in between: the server may know nothing of it.
             Ok(publication) if me.sid() != session => {
                 tracing::debug!("reconnected while publishing the microphone");
-                let _ = me.unpublish_track(&publication.sid()).await;
+                take_out(room, &publication.sid()).await;
             }
             Ok(_) => tracing::info!("the microphone is back in the room"),
             Err(e) => tracing::warn!(error = %e, "couldn't publish the microphone again"),
