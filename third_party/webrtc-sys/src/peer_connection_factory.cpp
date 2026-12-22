@@ -40,6 +40,7 @@
 #include "livekit/adm_proxy.h"
 #include "livekit/audio_track.h"
 #include "livekit/peer_connection.h"
+#include "livekit/playout_processing.h"
 #include "livekit/rtc_error.h"
 #include "livekit/rtp_parameters.h"
 #include "livekit/video_decoder_factory.h"
@@ -262,6 +263,9 @@ PeerConnectionFactory::PeerConnectionFactory(
   audio_processing->SetCapturePostProcessing(
       std::make_unique<CaptureProcessorForwarder>(capture_processor_));
   dependencies.audio_processing_builder = std::move(audio_processing);
+  // YAPP patch: runs tracks' playout processors; without one, a track plays as
+  // it would through libwebrtc's own mixer.
+  dependencies.audio_mixer = webrtc::make_ref_counted<PlayoutMixer>();
 
   webrtc::EnableMedia(dependencies);
   peer_factory_ =

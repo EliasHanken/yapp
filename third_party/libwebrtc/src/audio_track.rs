@@ -37,6 +37,24 @@ impl RtcAudioTrack {
     ) -> Result<(), crate::RtcError> {
         self.handle.set_audio_processing_options(options)
     }
+
+    /// Runs `processor` on this remote track's audio on its way to the mixer and the
+    /// speakers, in place of any before it, until the track is dropped or
+    /// [`Self::clear_playout_processor`]. Streams of the track still get the audio as
+    /// received.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_playout_processor(
+        &self,
+        processor: Box<dyn crate::native::playout_processing::PlayoutProcessor>,
+    ) {
+        self.handle.set_playout_processor(processor)
+    }
+
+    /// Plays this track's audio as received again.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn clear_playout_processor(&self) {
+        self.handle.clear_playout_processor()
+    }
 }
 
 impl Debug for RtcAudioTrack {

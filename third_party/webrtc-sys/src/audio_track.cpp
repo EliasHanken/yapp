@@ -20,6 +20,7 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <utility>
 
 #include "api/audio_options.h"
 #include "api/audio/audio_frame.h"
@@ -63,6 +64,21 @@ AudioTrack::~AudioTrack() {
   webrtc::MutexLock lock(&mutex_);
   for (auto& sink : sinks_) {
     track()->RemoveSink(sink.get());
+  }
+  if (playout_sink_) {
+    track()->RemoveSink(playout_sink_.get());
+  }
+}
+
+void AudioTrack::set_playout_sink(
+    std::shared_ptr<webrtc::AudioTrackSinkInterface> sink) const {
+  webrtc::MutexLock lock(&mutex_);
+  if (playout_sink_) {
+    track()->RemoveSink(playout_sink_.get());
+  }
+  playout_sink_ = std::move(sink);
+  if (playout_sink_) {
+    track()->AddSink(playout_sink_.get());
   }
 }
 

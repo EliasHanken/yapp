@@ -35,6 +35,14 @@ webrtc-sys (C++ glue and its cxx bridges):
   processing's capture post-processor, and returns it (`capture_processor()`).
 - `apm.{h,cpp,rs}`: the standalone `AudioProcessingModule` gets a slot too, so the hook
   can be tested without opening a microphone (`crates/media-livekit/tests/capture_hook.rs`).
+- `playout_processing.{h,cpp,rs}` (new): a `PlayoutProcessor` in Rust for one remote
+  track, run on each 10 ms frame after the jitter buffer and before the mixer (so the
+  echo canceller's reference, taken from the mix, has it too). `PlayoutMixer` wraps
+  libwebrtc's own mixer (`AudioMixerImpl`, through the factory's `audio_mixer`) and
+  hands each source's frame to its track's processor; the comment there says how a
+  source is matched to its track. A panic is caught, as in the capture hook. For making
+  everyone equally loud (`crates/media-livekit/src/even/`).
+- `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.
 - `build.rs`, `lib.rs`: the new files.
@@ -60,10 +68,13 @@ libwebrtc (safe Rust API):
 - `PeerConnectionFactoryExt::capture_post_processor()` and
   `AudioProcessingModule::capture_post_processor()`.
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
+- `native::playout_processing::PlayoutProcessor`, with
+  `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
 - `RtcConfiguration::audio_jitter_buffer_fast_accelerate` (default false, as
   upstream) and `PeerConnectionFactoryExt::field_trial(key)`.
 
-Nothing changes for code that doesn't use these: an empty slot leaves audio as it is.
+Nothing changes for code that doesn't use these: an empty slot, or a track without a
+playout processor, leaves audio as it is.
 The jitter buffer trial is the exception when switched on: it applies to every factory,
 so to all received audio.
 
@@ -91,9 +102,11 @@ as one PR. Once a release has it, drop the copies and the `[patch.crates-io]` li
    `cargo fetch` of the new `livekit`), delete `.cargo-ok`, and commit them verbatim.
 3. Apply the diff from step 1 (`git apply --3way`), fix what moved, and commit.
 4. Check that `BuiltinAudioProcessingBuilder::SetCapturePostProcessing` and
-   `AudioTrackInterface::SetAudioProcessingOptions` still exist in the new libwebrtc's
+   `AudioTrackInterface::SetAudioProcessingOptions` still exist (and
+   `PeerConnectionFactoryDependencies::audio_mixer`) in the new libwebrtc's
    headers (`.libwebrtc/<tag>/include/`), then run
-   `cargo test -p yapp-media-livekit --test capture_hook` and the noise tests.
+   `cargo test -p yapp-media-livekit --test capture_hook --test playout_hook` and the
+   noise tests.
 
 ### Platforms
 

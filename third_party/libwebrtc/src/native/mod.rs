@@ -31,6 +31,7 @@ pub mod media_stream_track;
 pub mod packet_trailer;
 pub mod peer_connection;
 pub mod peer_connection_factory;
+pub mod playout_processing;
 pub mod rtp_parameters;
 pub mod rtp_receiver;
 pub mod rtp_sender;
