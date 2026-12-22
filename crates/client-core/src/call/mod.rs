@@ -23,6 +23,7 @@
 mod announce;
 mod backgrounds;
 mod camera;
+mod camera_ask;
 mod camera_hold;
 mod camera_preview;
 mod camera_settings;
@@ -54,6 +55,7 @@ pub use backgrounds::{
 pub use camera::{
     CameraError, CameraStop, CameraView, MAX_CAMERAS, SelfView, TileSize, YourCamera,
 };
+use camera_ask::CameraAsk;
 pub use camera_hold::{CameraClosed, CameraHold};
 pub use camera_preview::{
     CameraPreview, OpenCamera, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest,
@@ -71,6 +73,8 @@ pub use effects::{
     CameraEffectFallback, CameraLook,
 };
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+#[cfg(feature = "testing")]
+pub use pretend::PretendCall;
 pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
@@ -473,7 +477,7 @@ pub(crate) enum CallCommand {
     /// The shares you want to watch, how your own is shown, or how cameras are
     /// drawn, changed.
     Follow,
-    CameraOn(oneshot::Sender<Result<(), CameraError>>),
+    CameraOn(CameraAsk, oneshot::Sender<Result<(), CameraError>>),
     CameraOff(oneshot::Sender<()>),
 }
 
@@ -505,6 +509,8 @@ struct CallsInner {
     hide_yours: Option<bool>,
     /// Your own camera.
     camera: YourCamera,
+    /// Counts asking for it and taking that back ([`camera_ask`]).
+    camera_asks: u64,
     /// How the app draws others' cameras.
     camera_view: CameraView,
     /// How the app shows your own camera now; `None` while it doesn't.
@@ -863,25 +869,53 @@ impl ClientHandle {
     /// may refuse with [`CameraError::Full`]), then the camera opens and is sent.
     /// Everyone in the call then sees it on ([`crate::ClientEvent::VoiceChanged`]).
     /// Only ever from the person's own action: nothing turns it on by itself.
-    pub async fn start_camera(&self) -> Result<(), CameraError> {
+    ///
+    /// Asked for when this is called, not once the future is awaited, so that
+    /// [`Self::stop_camera`] called next always comes after it. The camera shows as
+    /// [`YourCamera::Starting`] from then on. A preview open now closes by itself, and the
+    /// camera opens after that.
+    pub fn start_camera(&self) -> impl Future<Output = Result<(), CameraError>> + Send + use<> {
+        let asked = self.ask_for_camera(camera_settings::settings(&self.shared).setup());
+        async move { asked?.await.unwrap_or(Err(CameraError::Stopped)) }
+    }
+
+    fn ask_for_camera(
+        &self,
+        setup: CameraSetup,
+    ) -> Result<oneshot::Receiver<Result<(), CameraError>>, CameraError> {
         if !self.camera_available() {
             return Err(CameraError::Unavailable);
         }
+        let sh = &self.shared;
+        let (ask, changed) = sh.calls.ask_for_camera(sh.voice.here(), setup);
+        if changed {
+            let _ = sh.events.send(crate::ClientEvent::CameraChanged);
+        }
         let (reply, answer) = oneshot::channel();
-        if !self.shared.calls.command(CallCommand::CameraOn(reply)) {
+        if !sh.calls.command(CallCommand::CameraOn(ask, reply)) {
+            if sh.calls.settle_camera_ask(YourCamera::Off) {
+                let _ = sh.events.send(crate::ClientEvent::CameraChanged);
+            }
             return Err(CameraError::Unavailable);
         }
-        answer.await.unwrap_or(Err(CameraError::Stopped))
+        Ok(answer)
     }
 
-    /// Turn your camera off. It's out of the call at once, and the server is told; this
-    /// returns once the camera is closed too ([`YourCamera::Stopping`] until then).
-    pub async fn stop_camera(&self) {
+    /// Turn your camera off, or take back asking for it, wherever that got to. Done from
+    /// when this is called: the camera is out of the call, the server is told, and none
+    /// opens any more. The future returned is done once the camera is closed too
+    /// ([`YourCamera::Stopping`] until then).
+    pub fn stop_camera(&self) -> impl Future<Output = ()> + Send + use<> {
+        self.shared.calls.take_back_camera();
         let (reply, done) = oneshot::channel();
-        if self.shared.calls.command(CallCommand::CameraOff(reply)) {
-            let _ = done.await;
+        let told = self.shared.calls.command(CallCommand::CameraOff(reply));
+        let client = self.clone();
+        async move {
+            if told {
+                let _ = done.await;
+            }
+            client.until(|c| c.camera() != YourCamera::Stopping).await;
         }
-        self.until(|c| c.camera() != YourCamera::Stopping).await;
     }
 
     /// Wait until `done`, looking again whenever something changed.

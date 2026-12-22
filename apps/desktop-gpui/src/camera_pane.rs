@@ -4,7 +4,6 @@
 //! goes itself. What it shows went through your effect, as what others get does; nothing
 //! here can send a picture (client-core's `camera_preview`).
 
-use std::future::Future;
 use std::rc::Rc;
 
 use gpui::{
@@ -116,32 +115,20 @@ impl CameraPane {
         cx.notify();
     }
 
-    /// Let go of the camera. The future returned is done once it's closed.
-    pub(crate) fn close(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> impl Future<Output = ()> + Send + use<> {
-        let preview = self.preview.take();
-        self.finish(
-            match &preview {
-                Some(_) => Stage::Closing,
-                None => Stage::Closed,
-            },
-            cx,
-        );
-        let closed = preview.map(|preview| {
-            let closed = preview.close();
-            self._news = Some(cx.spawn(async move |this, cx| {
-                closed.await;
-                let _ = this.update(cx, |this, cx| this.finish(Stage::Closed, cx));
-            }));
-            preview.close()
-        });
-        async move {
-            if let Some(closed) = closed {
-                closed.await;
+    /// Let go of the camera. It says so until it's closed.
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = self.preview.take() else {
+            if self.stage != Stage::Closing {
+                self.finish(Stage::Closed, cx);
             }
-        }
+            return;
+        };
+        self.finish(Stage::Closing, cx);
+        let closed = preview.close();
+        self._news = Some(cx.spawn(async move |this, cx| {
+            closed.await;
+            let _ = this.update(cx, |this, cx| this.finish(Stage::Closed, cx));
+        }));
     }
 
     fn heard(&mut self, news: PreviewNews, cx: &mut Context<Self>) {
@@ -354,7 +341,7 @@ mod tests {
         let (pane, cx, _rt, _dir) = pane(cx);
         pane.update(cx, a_picture_comes);
         assert!(a11y_tree::tree(cx).has("Image", "Your camera preview"));
-        pane.update(cx, |p, cx| drop(p.close(cx)));
+        pane.update(cx, |p, cx| p.close(cx));
         let tree = a11y_tree::tree(cx);
         assert!(!tree.has("Image", "Your camera preview"));
         assert!(tree.has("Button", "Start preview"));

@@ -159,7 +159,7 @@ impl Shell {
             CameraAction::TurnOn if previews_first(&self.client.camera_settings()) => {
                 self.open_camera_dialog(window, cx)
             }
-            CameraAction::TurnOn => self.start_camera(async {}, cx),
+            CameraAction::TurnOn => self.start_camera(cx),
             CameraAction::TurnOff => self.stop_camera(cx),
         }
     }
@@ -186,11 +186,11 @@ impl Shell {
                     // You haven't seen yourself as you'd be seen.
                     return;
                 }
-                let closed = dialog.update(cx, |dialog, cx| dialog.close_preview(cx));
+                dialog.update(cx, |dialog, cx| dialog.close_preview(cx));
                 this.close_modal(window, cx);
                 if turn_on {
                     (this.client).change_camera_settings(|settings| settings.previewed = true);
-                    this.start_camera(closed, cx);
+                    this.start_camera(cx);
                 }
             },
         );
@@ -204,21 +204,14 @@ impl Shell {
         }
     }
 
-    /// Turn your camera on once `ready` (the preview's camera closed), with your effect.
-    /// How it goes arrives as
+    /// Turn your camera on, with your effect. Asked for here and now, so that whatever puts
+    /// it off next takes this back; a preview's camera that is still closing is waited for
+    /// where cameras are opened. How it goes arrives as
     /// [`yapp_client_core::ClientEvent::CameraChanged`]; only a refusal before it began is
     /// said here.
-    fn start_camera(
-        &mut self,
-        ready: impl Future<Output = ()> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_camera(&mut self, cx: &mut Context<Self>) {
         self.your_camera.note = None;
-        let client = self.client.clone();
-        let job = self.rt.spawn(async move {
-            ready.await;
-            client.start_camera().await
-        });
+        let job = self.rt.spawn(self.client.start_camera());
         cx.spawn(async move |this, cx| {
             let refused = match job.await {
                 Ok(Err(e)) => start_error(&e),
@@ -237,9 +230,8 @@ impl Shell {
 
     /// Turn your camera off, or call off one that is starting.
     fn stop_camera(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
         // Detached: it's done once the camera is closed, and says so with CameraChanged.
-        drop(self.rt.spawn(async move { client.stop_camera().await }));
+        drop(self.rt.spawn(self.client.stop_camera()));
         cx.notify();
     }
 
@@ -247,16 +239,17 @@ impl Shell {
     /// back. A preview closes too; it says so itself.
     pub(crate) fn camera_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
         if let Some(dialog) = self.modal_view::<CameraDialog>(ModalKind::Camera) {
-            // Detached: it closes whether or not anyone waits.
-            drop(dialog.update(cx, |dialog, cx| dialog.close_preview(cx)));
+            dialog.update(cx, |dialog, cx| dialog.close_preview(cx));
         }
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |settings, cx| settings.close_camera_preview(cx));
         }
-        if matches!(self.client.camera(), YourCamera::On | YourCamera::Starting) {
-            self.your_camera.put_away(away);
-            self.stop_camera(cx);
+        let now = self.client.camera();
+        if matches!(now, YourCamera::On | YourCamera::Starting) {
+            self.your_camera.put_away(away, now);
         }
+        // Whatever shows: this also takes back what is on its way.
+        self.stop_camera(cx);
     }
 
     /// The stage's camera button, where there is one (see [`camera_button`]).

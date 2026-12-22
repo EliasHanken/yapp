@@ -12,8 +12,8 @@ use std::time::Instant;
 use gpui::{Context, Entity, TestAppContext, VisualTestContext, Window, px, size};
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraEffect,
-    CameraLook, Connected, DeviceSelection, MediaPass, OpenCamera, Picture, PreviewRequest,
-    SelfView, ShareFrame, ShareFrames, YourCamera,
+    CameraHold, CameraLook, Connected, DeviceSelection, MediaPass, OpenCamera, Picture,
+    PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames, YourCamera,
 };
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
@@ -33,6 +33,8 @@ struct OneCamera {
     opened: Arc<AtomicUsize>,
     /// Where its pictures go now.
     frames: Arc<Mutex<Option<ShareFrames>>>,
+    /// Set, it isn't closed when it's let go of, but once these are.
+    slow: Arc<Mutex<Option<Vec<CameraHold>>>>,
 }
 
 impl OneCamera {
@@ -72,6 +74,9 @@ impl CallEngine for OneCamera {
         self.open.fetch_add(1, Ordering::SeqCst);
         self.opened.fetch_add(1, Ordering::SeqCst);
         *self.frames.lock().unwrap() = Some(request.frames.clone());
+        if let Some(slow) = self.slow.lock().unwrap().as_mut() {
+            slow.push(request.hold.clone());
+        }
         let open = Opened(self.clone(), request);
         Box::pin(async move { Ok(Box::new(open) as Box<dyn OpenCamera>) })
     }
@@ -111,6 +116,8 @@ struct InCall<'a> {
     cameras: Vec<UserId>,
     cx: &'a mut VisualTestContext,
     camera: OneCamera,
+    /// Who does in the call what the app asks for its camera.
+    heard: PretendCall,
     rt: tokio::runtime::Runtime,
     _dir: tempfile::TempDir,
 }
@@ -174,7 +181,7 @@ fn in_call_with(cx: &mut TestAppContext, cameras: usize, yours: YourCamera) -> I
     };
     client.pretend_in_call(room, cameras.iter().map(seat).collect(), yours);
     let camera = OneCamera::default();
-    client.pretend_engine(Arc::new(camera.clone()));
+    let heard = client.pretend_engine(Arc::new(camera.clone()));
     let handle = rt.handle().clone();
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, client, false, None, Rc::default(), window, cx)
@@ -186,6 +193,7 @@ fn in_call_with(cx: &mut TestAppContext, cameras: usize, yours: YourCamera) -> I
         cameras,
         cx,
         camera,
+        heard,
         rt,
         _dir: dir,
     }
@@ -407,4 +415,159 @@ fn a_preview_opened_in_a_call_closes_when_that_ends(cx: &mut TestAppContext) {
     call.act(|s, _, cx| s.camera_dialog_follows_call(cx));
     call.cx.run_until_parked();
     assert!(call.dialog().is_some());
+}
+
+/// How your camera was asked for, and how far that got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// With the button; the call hasn't got round to it.
+    ByButton,
+    /// With the button, and it's on.
+    On,
+    /// With Turn on camera, while the preview's own camera isn't closed.
+    FromPreview,
+    /// For the preview alone.
+    ForPreview,
+    /// With Start preview in Settings.
+    InSettings,
+}
+
+/// What puts it off again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Off {
+    /// The button; Escape for a preview.
+    You,
+    ScreenLocked,
+    WindowClosed,
+    Left,
+    JoinedAnother,
+    SignedOut,
+}
+
+impl InCall<'_> {
+    fn ask(&mut self, asked: Asked) {
+        let client = self.shell.read_with(self.cx, |s, _| s.client.clone());
+        match asked {
+            Asked::ByButton | Asked::On => {
+                client.change_camera_settings(|settings| settings.previewed = true);
+                self.act(|s, window, cx| s.press_camera(CameraAction::TurnOn, window, cx));
+                if asked == Asked::On {
+                    assert!(self.heard.catch_up());
+                }
+            }
+            Asked::FromPreview => {
+                *self.camera.slow.lock().unwrap() = Some(Vec::new());
+                self.act(|s, window, cx| s.open_camera_dialog(window, cx));
+                assert!(self.can_turn_on(true));
+                self.turn_on();
+            }
+            Asked::ForPreview => {
+                self.act(|s, window, cx| s.open_camera_dialog(window, cx));
+                assert!(self.camera_is(true));
+            }
+            Asked::InSettings => {
+                self.cx.dispatch_action(OpenSettings);
+                let settings = self.shell.read_with(self.cx, |s, _| s.settings_panel());
+                let settings = settings.expect("open");
+                self.cx.update(|_, cx| {
+                    settings.update(cx, |s, cx| {
+                        s.select_tab(SettingsTab::Video, cx);
+                        s.start_camera_preview(cx);
+                    })
+                });
+                assert!(self.camera_is(true));
+            }
+        }
+    }
+
+    fn put(&mut self, off: Off, asked: Asked) {
+        let previewing = matches!(asked, Asked::ForPreview | Asked::InSettings);
+        match off {
+            Off::You if previewing => self.cx.dispatch_action(CloseTopmost),
+            Off::You => self.act(|s, window, cx| s.press_camera(CameraAction::TurnOff, window, cx)),
+            Off::ScreenLocked => (self.cx).update(|_, cx| cx.set_global(PutAway::ScreenLocked)),
+            Off::WindowClosed => (self.cx).update(|_, cx| cx.set_global(PutAway::WindowClosed)),
+            Off::Left => self.act(|s, _, cx| s.leave_call(cx)),
+            Off::JoinedAnother => {
+                let client = self.shell.read_with(self.cx, |s, _| s.client.clone());
+                let seat = VoiceStateDto {
+                    user_id: client.user_id(),
+                    channel_id: ChannelId::new(),
+                    self_mute: false,
+                    self_deaf: false,
+                    sharing: None,
+                    camera: false,
+                };
+                client.pretend_in_call(seat.channel_id, vec![seat], client.camera());
+                self.act(|s, _, cx| s.camera_dialog_follows_call(cx));
+            }
+            Off::SignedOut => self.act(|s, _, cx| s.end_session(None, cx)),
+        }
+    }
+
+    /// Everything still under way gets where it's going.
+    fn settle(&mut self) {
+        let mut rounds = 0;
+        run_jobs_until(&self.rt, self.cx, |_| {
+            rounds += 1;
+            rounds > 10
+        });
+    }
+}
+
+/// Off means off, however the camera was asked for, wherever that got to and whatever puts
+/// it off.
+#[gpui::test]
+fn off_means_off_however_the_camera_was_asked_for(cx: &mut TestAppContext) {
+    use Asked::*;
+    let every = [
+        Off::You,
+        Off::ScreenLocked,
+        Off::WindowClosed,
+        Off::Left,
+        Off::JoinedAnother,
+        Off::SignedOut,
+    ];
+    for asked in [ByButton, On, FromPreview, ForPreview, InSettings] {
+        for off in every {
+            if asked == InSettings && matches!(off, Off::Left | Off::JoinedAnother) {
+                // Opened for no call, so it goes with none.
+                continue;
+            }
+            let mut call = in_call_with(cx, 1, YourCamera::Off);
+            call.ask(asked);
+            call.put(off, asked);
+            call.settle();
+            // Only now does the preview's camera close, and the call get round to it all.
+            call.camera.slow.lock().unwrap().take();
+            call.settle();
+            assert!(!call.heard.catch_up(), "{asked:?}, then {off:?}");
+            assert!(!call.camera.is_open(), "{asked:?}, then {off:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn turning_the_camera_on_doesnt_wait_for_the_previews_to_close(cx: &mut TestAppContext) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    call.ask(Asked::FromPreview);
+    assert!(call.heard.catch_up());
+}
+
+/// Before the app has even heard that the camera is on its way.
+#[gpui::test]
+fn a_camera_taken_back_by_a_lock_is_said_to_be_off_for_that(cx: &mut TestAppContext) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    let client = call.shell.read_with(call.cx, |s, _| s.client.clone());
+    client.change_camera_settings(|settings| settings.previewed = true);
+    call.act(|s, window, cx| {
+        s.press_camera(CameraAction::TurnOn, window, cx);
+        s.camera_put_away(PutAway::ScreenLocked, cx);
+    });
+    assert!(!call.heard.catch_up());
+    call.settle();
+    let note = call
+        .shell
+        .read_with(call.cx, |s, _| s.your_camera.note.clone());
+    assert!(note.is_some_and(|n| n.contains("lock")));
 }

@@ -86,6 +86,9 @@ struct Placed {
     looks: Vec<CameraLook>,
     /// How the call was last told to treat the microphone.
     controls: Option<CallControls>,
+    /// Your camera is open in it.
+    open: bool,
+    hung_up: bool,
 }
 
 /// Connects every call at once, has a camera, and records what each call is asked.
@@ -99,6 +102,8 @@ struct FakeEngine {
     previews: Arc<Mutex<Vec<Previewed>>>,
     /// The next camera to be turned off in a call closes once this says so.
     closing: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    /// The next camera to be opened, in a call or for a preview, opens once this says so.
+    opening: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
 /// What client-core asked of one camera opened for a preview.
@@ -175,7 +180,11 @@ impl CallEngine for FakeEngine {
         request: PreviewRequest,
     ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
         let previews = self.previews.clone();
+        let opening = self.opening.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(opens) = opening {
+                let _ = opens.await;
+            }
             let index = {
                 let mut all = previews.lock().unwrap();
                 assert!(all.iter().all(|p| !p.open), "one camera at a time");
@@ -215,6 +224,7 @@ impl CallEngine for FakeEngine {
                     calls: self.calls.clone(),
                     index: calls.len() - 1,
                     closing: self.closing.clone(),
+                    opening: self.opening.clone(),
                 }),
                 input: Ok(()),
                 output: Ok(()),
@@ -227,6 +237,7 @@ struct FakeCall {
     calls: Arc<Mutex<Vec<Placed>>>,
     index: usize,
     closing: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    opening: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
 impl FakeCall {
@@ -253,19 +264,33 @@ impl Call for FakeCall {
     }
 
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
+        self.with(|c| (c.open, c.hung_up) = (false, true));
         Box::pin(async {})
     }
 
     fn start_camera(&self, setup: CameraSetup) -> BoxFuture<'static, Result<(), CallError>> {
-        self.with(|c| {
+        let stops = self.with(|c| {
             c.starts += 1;
             c.setups.push(setup);
+            c.stops
         });
-        Box::pin(async { Ok(()) })
+        let opening = self.opening.lock().unwrap().take();
+        let (calls, index) = (self.calls.clone(), self.index);
+        Box::pin(async move {
+            if let Some(opens) = opening {
+                let _ = opens.await;
+            }
+            let call = &mut calls.lock().unwrap()[index];
+            // As an engine must: called off meanwhile, it doesn't open.
+            call.open = call.stops == stops && !call.hung_up;
+            (call.open)
+                .then_some(())
+                .ok_or(CallError::Camera("called off".into()))
+        })
     }
 
     fn stop_camera(&self) -> BoxFuture<'static, ()> {
-        self.with(|c| c.stops += 1);
+        self.with(|c| (c.open, c.stops) = (false, c.stops + 1));
         let closing = self.closing.lock().unwrap().take();
         Box::pin(async move {
             if let Some(closed) = closing {
@@ -309,6 +334,24 @@ impl FakeEngine {
         let (closed, closing) = oneshot::channel();
         *self.closing.lock().unwrap() = Some(closing);
         closed
+    }
+
+    /// The next camera to be opened isn't open until the sender says so.
+    fn opens_slowly(&self) -> oneshot::Sender<()> {
+        let (opened, opening) = oneshot::channel();
+        *self.opening.lock().unwrap() = Some(opening);
+        opened
+    }
+
+    /// Whether a camera is open, in any call or preview.
+    fn camera_open(&self) -> bool {
+        self.previews().1 || self.calls.lock().unwrap().iter().any(|c| c.open)
+    }
+
+    /// Cameras asked of any call or preview so far.
+    fn cameras_started(&self) -> usize {
+        let in_calls: u32 = self.calls.lock().unwrap().iter().map(|c| c.starts).sum();
+        self.previews().0 + in_calls as usize
     }
 
     /// The cameras opened for a preview so far, and whether one is open now.
@@ -357,6 +400,9 @@ async fn env(pool: PgPool, max_cameras: usize) -> Env {
     let config = yapp_server::app::Config {
         media: Some(Arc::new(FakeMediaServer)),
         voice_max_cameras: max_cameras,
+        // One test signs in over and over.
+        login_attempts: (1_000, Duration::from_secs(1)),
+        login_attempts_per_ip: (1_000, Duration::from_secs(1)),
         ..support::server_config()
     };
     Env::with_config(pool, config).await
@@ -987,4 +1033,220 @@ async fn someone_you_block_goes_from_the_screen_at_once(pool: PgPool) {
     alice.block(env.s.bob).await.unwrap();
     let gone = || async { on_alice.receives(0, env.s.bob).is_none() };
     assert!(eventually(Duration::from_secs(1), gone).await);
+}
+
+/// Not even the system's question, though the call was told of the ask before the word to
+/// turn it off.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_camera_taken_back_at_once_isnt_asked_for(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", &engine).await;
+    let room = lounge(&env, &alice).await;
+    join(&alice, room).await;
+
+    let _answer = engine.asks();
+    let asked = alice.start_camera();
+    alice.stop_camera().await;
+    assert_eq!(asked.await, Err(CameraError::Stopped));
+    assert_eq!(alice.camera(), YourCamera::Stopped(CameraStop::You));
+    let unasked = engine.asking.lock().unwrap().is_some();
+    assert!(unasked, "nobody was asked");
+}
+
+/// How your camera was asked for, and how far that got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// This very moment.
+    JustNow,
+    /// The system's question is up.
+    Question,
+    /// It's up for the second time: they said no first.
+    AfterANo,
+    /// The camera is opening.
+    Opening,
+    On,
+    /// In a call, while a preview's camera is still closing.
+    FromPreview,
+    /// For a preview alone, its question up.
+    PreviewQuestion,
+    PreviewOpening,
+    Preview,
+    /// The preview is going over to another camera.
+    PreviewSwitching,
+}
+
+/// What puts it off again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Off {
+    You,
+    Left,
+    JoinedAnother,
+    /// Your seat went to another device of yours.
+    Moved,
+    CallLost,
+    SignedOut,
+    Quit,
+}
+
+/// What's still to come of an ask: the person's yes, a camera that opens, and the preview
+/// it was for.
+#[derive(Default)]
+struct ToCome {
+    answer: Option<oneshot::Sender<bool>>,
+    opens: Option<oneshot::Sender<()>>,
+    preview: Option<CameraPreview>,
+}
+
+/// Ask for `alice`'s camera so.
+async fn ask(alice: &ClientHandle, engine: &FakeEngine, asked: Asked) -> ToCome {
+    let start = || drop(tokio::spawn(alice.start_camera()));
+    let starting = || async { alice.camera() == YourCamera::Starting };
+    let before = engine.cameras_started();
+    let started = || async { engine.cameras_started() > before };
+    let mut to_come = ToCome::default();
+    match asked {
+        Asked::JustNow => start(),
+        Asked::Question => {
+            to_come.answer = Some(engine.asks());
+            start();
+            assert!(eventually(T, starting).await);
+        }
+        Asked::AfterANo => {
+            engine.asks().send(false).unwrap();
+            assert_eq!(alice.start_camera().await, Err(CameraError::Denied));
+            to_come.answer = Some(engine.asks());
+            start();
+            assert!(eventually(T, starting).await);
+        }
+        Asked::Opening => {
+            to_come.opens = Some(engine.opens_slowly());
+            start();
+            assert!(eventually(T, started).await);
+        }
+        Asked::On => alice.start_camera().await.unwrap(),
+        Asked::FromPreview => {
+            let preview = alice.preview_camera(PANE);
+            assert!(eventually(T, started).await);
+            // As the app does: it closes meanwhile.
+            drop(preview.close());
+            start();
+        }
+        Asked::PreviewQuestion => {
+            to_come.answer = Some(engine.asks());
+            to_come.preview = Some(alice.preview_camera(PANE));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Asked::PreviewOpening => {
+            to_come.opens = Some(engine.opens_slowly());
+            to_come.preview = Some(alice.preview_camera(PANE));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Asked::Preview | Asked::PreviewSwitching => {
+            to_come.preview = Some(alice.preview_camera(PANE));
+            assert!(eventually(T, started).await);
+            if asked == Asked::PreviewSwitching {
+                alice.change_camera_settings(|settings| {
+                    settings.camera = Some(ChosenCamera {
+                        id: "2".into(),
+                        name: "Desk".into(),
+                    });
+                });
+            }
+        }
+    }
+    to_come
+}
+
+/// Off means off, however the camera was asked for, wherever that got to and whatever puts
+/// it off: whatever is still under way then opens none.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn off_means_off_wherever_asking_for_the_camera_got_to(pool: PgPool) {
+    use Asked::*;
+    let env = env(pool, 12).await;
+    let engine = Arc::new(FakeEngine::default());
+    let mut alice = device(&env, "alice", &engine).await;
+    let elsewhere = {
+        let config = ClientConfig {
+            call_engine: Some(Arc::new(FakeEngine::default())),
+            ..env.config(env.origin(), "alice's laptop")
+        };
+        ClientHandle::login(config, "alice", support::PW, None)
+            .await
+            .unwrap()
+    };
+    let (room, other) = (lounge(&env, &alice).await, {
+        let (name, voice) = ("den", ChannelMedium::Voice);
+        let made = alice.create_channel(env.s.ws_a, name, ChannelKind::Public, voice);
+        made.await.unwrap()
+    });
+    let in_call = [JustNow, Question, AfterANo, Opening, On, FromPreview];
+    let alone = [PreviewQuestion, PreviewOpening, Preview, PreviewSwitching];
+    let ends_a_call = [
+        Off::You,
+        Off::Left,
+        Off::JoinedAnother,
+        Off::Moved,
+        Off::CallLost,
+        Off::SignedOut,
+        Off::Quit,
+    ];
+    // A preview has no call to go with; the app closes one it opened in a call.
+    let ends_a_preview = [Off::You, Off::SignedOut, Off::Quit];
+    let pairs = in_call
+        .iter()
+        .flat_map(|asked| ends_a_call.iter().map(move |off| (*asked, *off)))
+        .chain(
+            (alone.iter()).flat_map(|asked| ends_a_preview.iter().map(move |off| (*asked, *off))),
+        );
+    for (asked, off) in pairs {
+        join(&alice, room).await;
+        let to_come = ask(&alice, &engine, asked).await;
+        let before = engine.cameras_started();
+        let mut gone = false;
+        match off {
+            Off::You => {
+                let closed = to_come.preview.as_ref().map(CameraPreview::close);
+                alice.stop_camera().await;
+                if let Some(closed) = closed.filter(|_| to_come.opens.is_none()) {
+                    closed.await;
+                }
+            }
+            Off::Left => alice.leave_voice().await.unwrap(),
+            Off::JoinedAnother => join(&alice, other).await,
+            Off::Moved => join(&elsewhere, room).await,
+            Off::CallLost => engine.report(engine.placed() - 1, CallEvent::Ended(CallEnd::Lost)),
+            Off::SignedOut => {
+                alice.clone().logout().await.unwrap();
+                gone = true;
+            }
+            Off::Quit => {
+                alice.clone().shutdown().await;
+                gone = true;
+            }
+        }
+        // Whoever was asked says yes now, and what was opening may open.
+        let _ = to_come.answer.map(|answer| answer.send(true));
+        let _ = to_come.opens.map(|opens| opens.send(()));
+        let off_now = || async {
+            !engine.camera_open()
+                && !matches!(alice.camera(), YourCamera::On | YourCamera::Starting)
+        };
+        assert!(eventually(T, off_now).await, "{asked:?}, then {off:?}");
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(off_now().await, "{asked:?}, then {off:?}: it came back");
+        if matches!(asked, Question | AfterANo | PreviewQuestion) {
+            let started = engine.cameras_started();
+            assert_eq!(started, before, "{asked:?}, then {off:?}: asked for after");
+        }
+        drop(to_come.preview);
+        // For the next pair: no leftovers, and alice here again.
+        engine.asking.lock().unwrap().take();
+        engine.opening.lock().unwrap().take();
+        if gone {
+            alice = device(&env, "alice", &engine).await;
+        } else {
+            alice.change_camera_settings(|settings| settings.camera = None);
+        }
+    }
 }

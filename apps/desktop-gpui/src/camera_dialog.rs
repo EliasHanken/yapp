@@ -3,8 +3,6 @@
 //! button opens it the first time, and every time if you chose that in Settings; the
 //! arrow beside the button and the actions palette open it whenever you like.
 
-use std::future::Future;
-
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
@@ -27,7 +25,7 @@ use crate::ui::section_label::section_label;
 
 pub(crate) enum CameraDialogEvent {
     Dismiss,
-    /// Turn your camera on in your call, once the preview's is closed. Heard only while
+    /// Turn your camera on in your call, in place of the preview. Heard only while
     /// [`CameraDialog::can_turn_on`].
     TurnOn,
 }
@@ -84,12 +82,9 @@ impl CameraDialog {
         }
     }
 
-    /// Let go of the camera. The future returned is done once it's closed.
-    pub(crate) fn close_preview(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> impl Future<Output = ()> + Send + use<> {
-        self.pane.update(cx, |pane, cx| pane.close(cx))
+    /// Let go of the camera.
+    pub(crate) fn close_preview(&self, cx: &mut Context<Self>) {
+        self.pane.update(cx, |pane, cx| pane.close(cx));
     }
 
     /// Whether there's a call to turn your camera on in, and it isn't on yet.

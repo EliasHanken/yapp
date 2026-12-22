@@ -12,6 +12,7 @@ use super::{Driver, FromCall, Live, answer_of};
 use crate::api::ApiError;
 use crate::call::announce::Refusal;
 use crate::call::camera::to_receive;
+use crate::call::camera_ask::{CameraAsk, is_wanted};
 use crate::call::camera_settings::settings;
 use crate::call::{
     BoxFuture, CallError, CameraError, CameraStop, CameraView, ShareFrames, ShareStop, YourCamera,
@@ -32,17 +33,20 @@ pub(super) enum LiveCamera {
     /// timed: until they say yes, nobody is told, nothing is published and no camera
     /// opens.
     Asking {
+        ask: CameraAsk,
         done: BoxFuture<'static, Result<(), CallError>>,
         reply: oneshot::Sender<Result<(), CameraError>>,
     },
     /// The server is being told it's on: nothing is published until it agrees, as that
     /// is where the room's cap is counted.
     Announcing {
+        ask: CameraAsk,
         done: BoxFuture<'static, Result<(), ApiError>>,
         reply: oneshot::Sender<Result<(), CameraError>>,
     },
     /// Told; the camera opens and is published.
     Starting {
+        ask: CameraAsk,
         done: BoxFuture<'static, Result<(), CallError>>,
         reply: oneshot::Sender<Result<(), CameraError>>,
     },
@@ -59,16 +63,40 @@ impl LiveCamera {
             LiveCamera::Off | LiveCamera::On => std::future::pending().await,
         }
     }
+
+    /// What it's on its way for; `None` once it's on, or without one.
+    fn ask(&self) -> Option<&CameraAsk> {
+        match self {
+            LiveCamera::Asking { ask, .. }
+            | LiveCamera::Announcing { ask, .. }
+            | LiveCamera::Starting { ask, .. } => Some(ask),
+            LiveCamera::Off | LiveCamera::On => None,
+        }
+    }
 }
 
 impl Driver {
-    /// Turn your camera on: [`Self::camera_allowed`], [`Self::camera_announced`] and
-    /// [`Self::camera_started`] finish it, in that order.
-    pub(super) fn start_camera(&mut self, reply: oneshot::Sender<Result<(), CameraError>>) {
-        let Some(live) = self.live.as_mut() else {
+    /// Turn your camera on for `ask`: [`Self::camera_allowed`], [`Self::camera_announced`]
+    /// and [`Self::camera_started`] finish it, in that order.
+    pub(super) fn start_camera(
+        &mut self,
+        ask: CameraAsk,
+        reply: oneshot::Sender<Result<(), CameraError>>,
+    ) {
+        let Some(live) = self.live.as_mut().filter(|_| ask.room.is_some()) else {
+            nothing_came(&self.sh, YourCamera::Off);
             let _ = reply.send(Err(CameraError::NotInCall));
             return;
         };
+        if !is_wanted(&self.sh, &ask) || ask.room != Some(live.room) {
+            // Taken back before it got here. One before it may still be there: that one
+            // has its own word on its way.
+            if matches!(live.camera, LiveCamera::Off) {
+                nothing_came(&self.sh, YourCamera::Stopped(CameraStop::You));
+            }
+            let _ = reply.send(Err(CameraError::Stopped));
+            return;
+        }
         if self.sh.calls.lock().camera == YourCamera::Stopping {
             // The last one is still closing.
             let _ = reply.send(Err(CameraError::Busy));
@@ -88,6 +116,7 @@ impl Driver {
             }
         }
         live.camera = LiveCamera::Asking {
+            ask,
             done: self.engine.allow_camera(),
             reply,
         };
@@ -97,10 +126,11 @@ impl Driver {
     /// The person may have been asked, and the camera may be used or not: tell the
     /// server it's on, or say why not.
     pub(super) fn camera_allowed(&mut self, allowed: Result<(), CallError>) {
-        let Some(live) = self.live.as_mut() else {
+        let Some(live) = still_wanted(&self.sh, &mut self.live) else {
             return;
         };
-        let LiveCamera::Asking { reply, .. } = std::mem::replace(&mut live.camera, LiveCamera::Off)
+        let LiveCamera::Asking { ask, reply, .. } =
+            std::mem::replace(&mut live.camera, LiveCamera::Off)
         else {
             return;
         };
@@ -112,6 +142,7 @@ impl Driver {
         }
         let sh = self.sh.clone();
         live.camera = LiveCamera::Announcing {
+            ask,
             done: Box::pin(async move { sh.api.start_camera().await }),
             reply,
         };
@@ -119,10 +150,14 @@ impl Driver {
 
     /// The server answered that your camera is on: publish it, or say why not.
     pub(super) fn camera_announced(&mut self, said: Result<(), ApiError>) {
-        let Some(live) = self.live.as_mut() else {
+        if said.is_ok() {
+            // Also when it isn't wanted any more: it's withdrawn then.
+            self.camera_announcer.accepted(true, Instant::now());
+        }
+        let Some(live) = still_wanted(&self.sh, &mut self.live) else {
             return;
         };
-        let LiveCamera::Announcing { reply, .. } =
+        let LiveCamera::Announcing { ask, reply, .. } =
             std::mem::replace(&mut live.camera, LiveCamera::Off)
         else {
             return;
@@ -133,8 +168,7 @@ impl Driver {
             let _ = reply.send(Err(error));
             return;
         }
-        self.camera_announcer.accepted(true, Instant::now());
-        let starting = live.call.start_camera(settings(&self.sh).setup());
+        let starting = live.call.start_camera(ask.setup.clone());
         let done = Box::pin(async move {
             tokio::time::timeout(CAMERA_START_TIMEOUT, starting)
                 .await
@@ -142,13 +176,13 @@ impl Driver {
                     Err(CallError::Camera("opening the camera took too long".into()))
                 })
         });
-        live.camera = LiveCamera::Starting { done, reply };
+        live.camera = LiveCamera::Starting { ask, done, reply };
     }
 
     /// Publishing your camera ended, either way. One that failed is withdrawn from the
     /// server by [`Self::announce_camera`].
     pub(super) fn camera_started(&mut self, result: Result<(), CallError>) {
-        let Some(live) = self.live.as_mut() else {
+        let Some(live) = still_wanted(&self.sh, &mut self.live) else {
             return;
         };
         let LiveCamera::Starting { reply, .. } =
@@ -298,6 +332,34 @@ fn frames(sh: &Shared, user: yapp_domain::UserId, watch: u64) -> ShareFrames {
             let _ = events.send(ClientEvent::CameraFrame { user_id: user });
         }
     })
+}
+
+/// The call in `live`, if a camera on its way in it is still wanted. One that was taken
+/// back goes no further: it's turned off here, ahead of the word to do so.
+fn still_wanted<'a>(sh: &Arc<Shared>, live: &'a mut Option<Live>) -> Option<&'a mut Live> {
+    let live = live.as_mut()?;
+    if live.camera.ask().is_some_and(|ask| !is_wanted(sh, ask)) {
+        turn_off(sh, live, CameraStop::You);
+        return None;
+    }
+    Some(live)
+}
+
+/// Your camera is over with the call in `live`, for `why`. It isn't turned on in what comes
+/// after it for an ask made before, whether that got here or not.
+pub(super) fn end(sh: &Arc<Shared>, live: Option<&mut Live>, why: CameraStop) {
+    sh.calls.take_back_camera();
+    if let Some(live) = live {
+        turn_off(sh, live, why.clone());
+    }
+    nothing_came(sh, YourCamera::Stopped(why));
+}
+
+/// An ask that got no further than here: your camera is `now`.
+fn nothing_came(sh: &Shared, now: YourCamera) {
+    if sh.calls.settle_camera_ask(now) {
+        let _ = sh.events.send(ClientEvent::CameraChanged);
+    }
 }
 
 /// Turn `live`'s camera off, if it's on or turning on, for `why`.

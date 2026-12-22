@@ -108,7 +108,7 @@ impl VideoPage {
     /// The page is no longer shown, or nobody can see the app: let go of the camera.
     pub(super) fn left(&self, cx: &mut Context<Self>) {
         // Detached: it closes whether or not anyone waits.
-        drop(self.pane.update(cx, |pane, cx| pane.close(cx)));
+        self.pane.update(cx, |pane, cx| pane.close(cx));
     }
 
     #[cfg(test)]

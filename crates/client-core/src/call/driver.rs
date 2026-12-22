@@ -27,9 +27,10 @@ use super::camera::{RecentSpeakers, TileSize};
 use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
-    CallState, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, NoiseSuppressionState,
-    PICK_WAIT, PreviewSize, ScreenShare, SelfView, ShareError, ShareFrames, ShareStarted,
-    ShareStop, ShareTarget, Speaker, delay, devices, effects, even_voices, noise, share, stats,
+    CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
+    NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView, ShareError, ShareFrames,
+    ShareStarted, ShareStop, ShareTarget, Speaker, delay, devices, effects, even_voices, noise,
+    share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -178,6 +179,9 @@ pub(crate) async fn run(
             break;
         }
     }
+    // What was asked and not looked at yet goes unanswered from here on.
+    driver.commands.close();
+    camera::end(&driver.sh, driver.live.as_mut(), CameraStop::Left);
     hang_up(&driver.sh, driver.live.take(), ShareStop::Left).await;
 }
 
@@ -488,6 +492,7 @@ impl Driver {
     /// The engine ended the call: forget it, and come back soon if still seated here.
     /// A share in it is over: it isn't started again by itself.
     async fn call_ended(&mut self) {
+        camera::end(&self.sh, self.live.as_mut(), CameraStop::CallLost);
         hang_up(&self.sh, self.live.take(), ShareStop::CallLost).await;
         set_state(&self.sh, CallState::Reconnecting);
         self.retry.back_off();
@@ -502,9 +507,9 @@ impl Driver {
             }
             // Followed once this returns.
             CallCommand::Follow => {}
-            CallCommand::CameraOn(reply) => self.start_camera(reply),
+            CallCommand::CameraOn(ask, reply) => self.start_camera(ask, reply),
             CallCommand::CameraOff(reply) => {
-                self.stop_camera(super::CameraStop::You);
+                self.stop_camera(CameraStop::You);
                 let _ = reply.send(());
             }
         }

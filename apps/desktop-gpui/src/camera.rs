@@ -221,6 +221,11 @@ impl YourCameraNote {
         }
         let put_away = match now {
             YourCamera::Stopped(_) => self.put_away.take().map(|a| put_away_note(a).to_owned()),
+            // It never got to be on its way.
+            YourCamera::Off => {
+                self.put_away = None;
+                None
+            }
             _ => None,
         };
         match put_away.or_else(|| camera_note(&self.seen, &now)) {
@@ -231,9 +236,12 @@ impl YourCameraNote {
         self.seen = now;
     }
 
-    /// Your camera is being turned off because the app went `away`.
-    pub(crate) fn put_away(&mut self, away: PutAway) {
+    /// Your camera, which is `now` on or on its way, is being turned off because the app
+    /// went `away`.
+    pub(crate) fn put_away(&mut self, away: PutAway, now: YourCamera) {
         self.put_away = Some(away);
+        // The news of it may not have been here yet.
+        self.seen = now;
     }
 
     /// Your effect falls back as `now` says. Slightly slower is no news in a call: the
@@ -431,7 +439,7 @@ mod tests {
 
         let mut yours = YourCameraNote::default();
         yours.changed(ON);
-        yours.put_away(PutAway::ScreenLocked);
+        yours.put_away(PutAway::ScreenLocked, ON);
         yours.changed(YourCamera::Stopping);
         assert_eq!(yours.note, None, "its light may still be on");
         yours.changed(YourCamera::Stopped(CameraStop::You));
