@@ -1252,8 +1252,6 @@ impl Shell {
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         self.highlighted = None;
         self.loading_older = false;
-        // An edit belongs to the channel being left.
-        self.editing = None;
         match crate::views::take_or_open(
             &mut self.views,
             channel,
@@ -1296,6 +1294,8 @@ impl Shell {
 
     /// Put away what belongs to the channel being left.
     pub(crate) fn leave_place(&mut self, cx: &mut Context<Self>) {
+        // An edit belongs to the channel being left.
+        self.editing = None;
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
         self.let_boxes_rest();

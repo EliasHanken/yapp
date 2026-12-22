@@ -407,7 +407,11 @@ impl Shell {
                 row.when(self.client.wave_with(id) == Wave::Theirs, |row| {
                     row.child(self.render_wave_back(i, user, cx))
                 })
-                .on_click(cx.listener(move |this, _, _, cx| this.message_friend(id, cx)))
+                .on_click(cx.listener(move |this, press, window, cx| {
+                    this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                        this.message_friend(id, cx)
+                    })
+                }))
                 .into_any_element()
             })
             .collect();

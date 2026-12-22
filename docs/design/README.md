@@ -143,6 +143,10 @@ mockup's colour keeps its other jobs:
   away. Drop in opens a microphone, so it goes by `ui::steady`. A wave makes no sound and
   no notification, rests until it's answered, and isn't passed on to someone who set Do
   Not Disturb. Calling and ending a friendship are in the ⋯ menu.
+- Where the caret goes: a click on a channel or conversation puts it in the message box
+  there; a click on a button leaves it where it was (`ui::focus::reachable`). Someone going
+  by Tab keeps their place, and nothing takes the caret out of a dialog, an edit or a
+  thread's reply box that stays open.
 - Tone: a workspace is Focus, Mixed or Play, and anyone may choose their own in Settings.
   It changes four things and nothing else: whether GIFs play by themselves (never, once,
   always), whether GIFs and stickers have buttons by the message box, how big a lone emoji

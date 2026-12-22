@@ -201,7 +201,7 @@ impl Shell {
         let state = self.state_of(on, &button.custom_id);
         let (channel, message, bot) = (on.channel, on.message, on.bot.clone());
         let (custom_id, label) = (button.custom_id.clone(), button.label.clone());
-        let for_tests = button.custom_id.clone();
+        let for_tests = custom_id.clone();
         chip(
             SharedString::from(format!("component-{}-{i}", on.local_id)),
             &button.label,
