@@ -15,6 +15,8 @@ pub struct RowActions {
     pub thread: bool,
     pub edit: bool,
     pub delete: bool,
+    /// It has link cards you may take off, for everyone.
+    pub only_links: bool,
     /// It has words to copy.
     pub copy: bool,
     /// It can be forwarded (`forward.v1`).
@@ -57,7 +59,7 @@ impl Tool {
         match self {
             Tool::React => (Icon::React, "React"),
             Tool::Reply => (Icon::Reply, "Reply"),
-            Tool::Thread => (Icon::Thread, "Reply in thread"),
+            Tool::Thread => (Icon::Thread, "Open the thread"),
             Tool::Save { saved: false } => (Icon::Save, "Save"),
             Tool::Save { saved: true } => (Icon::Saved, "Unsave"),
             Tool::Pin { pinned: false } => (Icon::Pin, "Pin"),
@@ -121,7 +123,14 @@ pub fn pressed(key: ToolKey, tools: &[Tool]) -> Option<Tool> {
     tools.iter().copied().find(|t| t.key() == key)
 }
 
-/// The tools on the bar, in order: react, reply, thread, save, pin.
+/// Whether `tool` is drawn on the bar. Not the thread: Reply asks where the answer goes
+/// once you're writing it (`reply_place.rs`), and T still opens the thread.
+pub fn on_bar(tool: Tool) -> bool {
+    tool != Tool::Thread
+}
+
+/// What a row's keys may do and its bar shows ([`on_bar`]), in order: react, reply,
+/// thread, save, pin.
 pub fn tools(can: &RowActions, saved: bool, pinned: bool) -> Vec<Tool> {
     [
         (can.react, Tool::React),
@@ -147,6 +156,8 @@ pub enum MoreAction {
     Report,
     /// Copy link to the message.
     CopyLink,
+    /// Show only the link: take its cards off.
+    OnlyLinks,
     Edit,
     Delete,
 }
@@ -167,7 +178,7 @@ impl MoreAction {
                 MoreGroup::Everyday
             }
             MoreAction::CopyText | MoreAction::CopyLink => MoreGroup::Copy,
-            MoreAction::Edit => MoreGroup::Settings,
+            MoreAction::Edit | MoreAction::OnlyLinks => MoreGroup::Settings,
             MoreAction::Report | MoreAction::Delete => MoreGroup::Danger,
         }
     }
@@ -183,6 +194,7 @@ pub fn more(can: &RowActions) -> Vec<MoreAction> {
         (can.copy, MoreAction::CopyText),
         (can.link, MoreAction::CopyLink),
         (can.edit, MoreAction::Edit),
+        (can.only_links, MoreAction::OnlyLinks),
         (can.report, MoreAction::Report),
         (can.delete, MoreAction::Delete),
     ]
@@ -221,6 +233,7 @@ mod tests {
             thread: true,
             edit: true,
             delete: true,
+            only_links: true,
             copy: true,
             forward: true,
             report: true,
@@ -231,13 +244,15 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_shows_the_frequent_tools_in_order() {
+    fn the_bar_shows_the_frequent_tools_in_order_with_one_reply() {
+        let bar: Vec<_> = (tools(&all(), false, false).into_iter())
+            .filter(|t| on_bar(*t))
+            .collect();
         assert_eq!(
-            tools(&all(), false, false),
+            bar,
             [
                 Tool::React,
                 Tool::Reply,
-                Tool::Thread,
                 Tool::Save { saved: false },
                 Tool::Pin { pinned: false }
             ]
@@ -306,6 +321,7 @@ mod tests {
                 MoreAction::CopyText,
                 MoreAction::CopyLink,
                 MoreAction::Edit,
+                MoreAction::OnlyLinks,
                 MoreAction::Report,
                 MoreAction::Delete
             ]
@@ -330,8 +346,8 @@ mod tests {
             .collect();
         assert_eq!(
             lines,
-            [false, false, true, false, true, true, false],
-            "everyday, the copies, Edit, then Report with Delete"
+            [false, false, true, false, true, false, true, false],
+            "everyday, the copies, Edit with the links, then Report with Delete"
         );
     }
 

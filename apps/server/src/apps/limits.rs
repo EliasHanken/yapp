@@ -1,7 +1,8 @@
 //! The bot API's limits (ADR-0016 section 6): per installation, writes a minute, writes a
 //! day, writes a second in each channel, and reads a minute. The instance sets them; an
 //! app's manifest may ask for less, never more. Every request is counted, before anything
-//! else about it is checked, when every window it falls in has room.
+//! else about it is checked, when every window it falls in has room. What a bot keeps
+//! has a limit of its own, and a bare acknowledgement counts only if it fails.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -22,6 +23,12 @@ pub struct Budget {
     pub writes_per_day: u32,
     /// Writes a second in any one channel.
     pub channel_writes_per_second: u32,
+    /// Changes to what it keeps ([`super::storage`]), counted apart from its other
+    /// writes, so a bot that saves each press can still answer it. Not a manifest's to
+    /// set.
+    pub storage_writes_per_minute: u32,
+    /// Bare acknowledgements of nothing: a press unknown, answered already or expired.
+    pub failed_acks_per_minute: u32,
 }
 
 impl Default for Budget {
@@ -33,6 +40,8 @@ impl Default for Budget {
             reads_per_minute: fit(bounds::READS_PER_MINUTE),
             writes_per_day: fit(bounds::WRITES_PER_DAY),
             channel_writes_per_second: 1,
+            storage_writes_per_minute: 60,
+            failed_acks_per_minute: 60,
         }
     }
 }
@@ -46,7 +55,7 @@ impl Budget {
             writes_per_minute: low(self.writes_per_minute, asked.writes_per_minute),
             reads_per_minute: low(self.reads_per_minute, asked.reads_per_minute),
             writes_per_day: low(self.writes_per_day, asked.writes_per_day),
-            channel_writes_per_second: self.channel_writes_per_second,
+            ..self
         }
     }
 }
@@ -75,9 +84,16 @@ pub enum Use {
     Read,
     /// Writing in a channel (posting, editing, deleting, reacting).
     Write(ChannelId),
-    /// Answering an interaction: a write a minute and a day, but not held to a
-    /// channel's writes a second, since people's clicks set the pace (each person's own
-    /// are limited).
+    /// Changing what the bot keeps.
+    Storage,
+    /// Acknowledging an interaction and nothing more. Counted until it's
+    /// [given back](BotLimiter::acknowledged): one that lands costs nothing, since it's
+    /// one a press at most and people's presses are limited, and the ones that fail run
+    /// out.
+    Acknowledge,
+    /// Answering an interaction with a message: a write a minute and a day, but not held
+    /// to a channel's writes a second, since people's clicks set the pace (each person's
+    /// own are limited).
     Answer,
 }
 
@@ -94,6 +110,8 @@ enum Counter {
     WritesMinute,
     WritesDay,
     Channel(ChannelId),
+    Storage,
+    FailedAcks,
 }
 
 /// Sliding windows per installation, in memory (like the per-person limits: a restart
@@ -143,6 +161,18 @@ impl BotLimiter {
                     "writes a day",
                 ),
             ],
+            Use::Storage => vec![(
+                Counter::Storage,
+                budget.storage_writes_per_minute,
+                MINUTE,
+                "storage writes a minute",
+            )],
+            Use::Acknowledge => vec![(
+                Counter::FailedAcks,
+                budget.failed_acks_per_minute,
+                MINUTE,
+                "failed acknowledgements a minute",
+            )],
             Use::Answer => vec![
                 (
                     Counter::WritesMinute,
@@ -196,11 +226,19 @@ impl BotLimiter {
         }
         Ok(())
     }
+
+    /// An acknowledgement landed: it doesn't count.
+    pub fn acknowledged(&self, installation: InstallationId) {
+        let mut all = self.windows.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(hits) = all.get_mut(&(installation, Counter::FailedAcks)) {
+            hits.pop_back();
+        }
+    }
 }
 
 fn span(counter: Counter) -> Duration {
     match counter {
-        Counter::Reads | Counter::WritesMinute => MINUTE,
+        Counter::Reads | Counter::WritesMinute | Counter::Storage | Counter::FailedAcks => MINUTE,
         Counter::WritesDay => DAY,
         Counter::Channel(_) => SECOND,
     }
@@ -222,6 +260,7 @@ mod tests {
             reads_per_minute: reads,
             writes_per_day: per_day,
             channel_writes_per_second: per_second,
+            ..Budget::default()
         }
     }
 
@@ -356,5 +395,39 @@ mod tests {
         );
         assert!(l.take(i, own, Use::Write(ChannelId::new()), t).is_ok());
         assert!(l.take(j, own, Use::Read, t).is_ok());
+    }
+
+    #[test]
+    fn acknowledgements_count_only_until_they_land() {
+        let l = BotLimiter::default();
+        let i = InstallationId::new();
+        let t = Instant::now();
+        let own = Budget {
+            failed_acks_per_minute: 1,
+            ..budget(1, 1, 1, 1)
+        };
+        for _ in 0..3 {
+            assert!(l.take(i, own, Use::Acknowledge, t).is_ok());
+            l.acknowledged(i);
+        }
+        assert!(l.take(i, own, Use::Acknowledge, t).is_ok());
+        assert!(l.take(i, own, Use::Acknowledge, t).is_err());
+        assert!(l.take(i, own, Use::Answer, t).is_ok(), "no write was used");
+        assert!(l.take(i, own, Use::Acknowledge, t + MINUTE).is_ok());
+    }
+
+    #[test]
+    fn keeping_things_is_counted_apart_from_writes() {
+        let l = BotLimiter::default();
+        let i = InstallationId::new();
+        let t = Instant::now();
+        let own = Budget {
+            storage_writes_per_minute: 1,
+            ..budget(1, 1, 1, 1)
+        };
+        assert!(l.take(i, own, Use::Storage, t).is_ok());
+        let r = l.take(i, own, Use::Storage, t).unwrap_err();
+        assert_eq!((r.retry_after_s, r.limit), (60, "storage writes a minute"));
+        assert!(l.take(i, own, Use::Answer, t).is_ok());
     }
 }

@@ -69,14 +69,16 @@ async fn managed(
     })
 }
 
-/// Who can see `channel`: the workspace's members if it's public, else its members.
-async fn audience(
+/// Who can see `channel` of `workspace`: the workspace's members if it's `public`, else
+/// its members.
+pub(crate) async fn audience(
     conn: &mut PgConnection,
     channel: ChannelId,
-    m: &Managed,
+    workspace: WorkspaceId,
+    public: bool,
 ) -> Result<Vec<UserId>, AppError> {
-    if m.public {
-        return workspaces::member_ids(conn, m.workspace).await;
+    if public {
+        return workspaces::member_ids(conn, workspace).await;
     }
     Ok(
         sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM channel_members WHERE channel_id = $1")
@@ -129,7 +131,7 @@ pub async fn set_slow_mode(
         )
         .await?;
     }
-    let can_see = audience(&mut tx, channel, &m).await?;
+    let can_see = audience(&mut tx, channel, m.workspace, m.public).await?;
     tx.commit().await?;
     Ok(can_see)
 }
@@ -150,7 +152,7 @@ pub async fn set_topic(
         .bind(topic)
         .execute(&mut *tx)
         .await?;
-    let can_see = audience(&mut tx, channel, &m).await?;
+    let can_see = audience(&mut tx, channel, m.workspace, m.public).await?;
     tx.commit().await?;
     Ok(can_see)
 }
@@ -165,18 +167,32 @@ pub async fn rename(
 ) -> Result<Vec<UserId>, AppError> {
     let mut tx = pool.begin().await?;
     let m = managed(&mut tx, actor, channel, "name", Power::ManageChannels).await?;
-    sqlx::query("UPDATE channels SET name = $2 WHERE id = $1")
+    set_name(&mut tx, channel, name).await?;
+    let can_see = audience(&mut tx, channel, m.workspace, m.public).await?;
+    tx.commit().await?;
+    Ok(can_see)
+}
+
+/// Store `channel`'s new name; it must be free in its workspace, unless it's a temporary
+/// room. The caller has checked that it may change.
+pub(crate) async fn set_name(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+    name: &ChannelName,
+) -> Result<(), AppError> {
+    let done = sqlx::query("UPDATE channels SET name = $2 WHERE id = $1")
         .bind(channel.as_uuid())
         .bind(name.as_str())
-        .execute(&mut *tx)
+        .execute(conn)
         .await
         .map_err(|e| match db::is_unique_violation(&e) {
             true => AppError::NameTaken,
             false => e.into(),
         })?;
-    let can_see = audience(&mut tx, channel, &m).await?;
-    tx.commit().await?;
-    Ok(can_see)
+    match done.rows_affected() {
+        0 => Err(AppError::NotFound),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

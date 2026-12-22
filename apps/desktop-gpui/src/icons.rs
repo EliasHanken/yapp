@@ -110,6 +110,8 @@ icons! {
     Enlarge => "maximize-2",
     Shrink => "minimize-2",
     StopWatching => "eye-off",
+    Show => "eye",
+    Hide => "eye-off",
     ShowYourShare => "eye",
     Window => "app-window",
     Screen => "monitor",
@@ -125,6 +127,9 @@ icons! {
     Link => "link",
     Copy => "copy",
     Message => "message-circle",
+    PullRequest => "git-pull-request",
+    Issue => "circle-dot",
+    Run => "workflow",
 }
 
 /// Serves the bundled icons to GPUI (`Application::with_assets`).

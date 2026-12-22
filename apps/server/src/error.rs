@@ -84,6 +84,9 @@ pub enum AppError {
     /// Timed out in this workspace until then (beta slice 5b).
     #[error("you're timed out here until {0}")]
     TimedOut(time::OffsetDateTime),
+    /// Muted for everyone in this workspace's voice rooms until then (`voice.host.v1`).
+    #[error("a moderator muted you here until {0}")]
+    VoiceMuted(time::OffsetDateTime),
     /// The word filter refused it (beta slice 5b): the workspace's note, for the sender.
     /// `400`, so older apps mark the message failed rather than send it again.
     #[error("{0}")]
@@ -141,6 +144,9 @@ pub enum AppError {
     /// A call has this many cameras on, as many as one call may (`camera.v1`).
     #[error("{0} cameras are on in this call: that's as many as a call may have")]
     CamerasFull(usize),
+    /// A bot keeps as much as one installation may ([`crate::apps::storage`]).
+    #[error("this bot keeps as much as it may: 500 keys, 1 MB in all. Delete some first")]
+    StorageFull,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -198,6 +204,7 @@ impl AppError {
             AppError::PollLocked => ErrorCode::PollLocked,
             AppError::Conflict(_) => ErrorCode::Conflict,
             AppError::TimedOut(_) => ErrorCode::TimedOut,
+            AppError::VoiceMuted(_) => ErrorCode::VoiceMuted,
             AppError::Filtered(_) | AppError::Held(_) => ErrorCode::Filtered,
             AppError::RulesNotAccepted => ErrorCode::RulesNotAccepted,
             AppError::TwoFactorRequired { .. } => ErrorCode::TwoFactorRequired,
@@ -208,6 +215,7 @@ impl AppError {
             AppError::TooManyRequestsOut => ErrorCode::TooManyRequestsOut,
             AppError::FriendsFull(_) => ErrorCode::FriendsFull,
             AppError::CamerasFull(_) => ErrorCode::CamerasFull,
+            AppError::StorageFull => ErrorCode::StorageFull,
             AppError::YouBlockedThem => ErrorCode::YouBlockedThem,
             AppError::Internal(_) => ErrorCode::Internal,
         }
@@ -225,6 +233,7 @@ impl AppError {
             | AppError::Forbidden
             | AppError::YouBlockedThem
             | AppError::TimedOut(_)
+            | AppError::VoiceMuted(_)
             | AppError::RulesNotAccepted
             | AppError::DmClosed(_)
             | AppError::DmFriendsOnly(_) => StatusCode::FORBIDDEN,
@@ -257,7 +266,8 @@ impl AppError {
             | AppError::AlreadyFriends
             | AppError::TooManyRequestsOut
             | AppError::FriendsFull(_)
-            | AppError::CamerasFull(_) => StatusCode::CONFLICT,
+            | AppError::CamerasFull(_)
+            | AppError::StorageFull => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

@@ -12,9 +12,10 @@
 use std::future::Future;
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role as AriaRole,
-    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    App, AppContext as _, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    Role as AriaRole, Stateful, StatefulInteractiveElement as _, Styled, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
@@ -47,6 +48,7 @@ mod moderation;
 mod peace;
 mod person;
 mod reports;
+mod room_settings;
 mod welcome_editor;
 
 /// Whose members the panel shows.
@@ -121,6 +123,8 @@ pub struct MembersPanel {
     /// Whether the server has welcome pages, and their editor for owners and admins.
     welcome: bool,
     welcome_editor: Option<gpui::Entity<welcome_editor::WelcomeEditor>>,
+    /// Who may make temporary voice rooms, for owners and admins.
+    room_settings: Option<gpui::Entity<room_settings::RoomSettings>>,
     tz: TimeZone,
     busy: bool,
     error: Option<String>,
@@ -190,6 +194,11 @@ impl MembersPanel {
             let (rt, client, ws) = (rt.clone(), client.clone(), target.workspace);
             cx.new(|cx| welcome_editor::WelcomeEditor::new(rt, client, theme, ws, cx))
         });
+        let sets_rooms = client.server_has_rooms() && target.my_role.may(Power::ManageSettings);
+        let room_settings = sets_rooms.then(|| {
+            let (rt, client, ws) = (rt.clone(), client.clone(), target.workspace);
+            cx.new(|cx| room_settings::RoomSettings::new(rt, client, theme, ws, cx))
+        });
         let mut panel = MembersPanel {
             theme,
             rt,
@@ -220,6 +229,7 @@ impl MembersPanel {
             emoji_name,
             welcome,
             welcome_editor,
+            room_settings,
             tz: TimeZone::system(),
             target,
             members: Remote::Loading,
@@ -245,13 +255,15 @@ impl MembersPanel {
     /// The landing picker's options, from the channels held here. If the picked channel
     /// is gone, the pick goes back to the default and the form says so: then false.
     fn refresh_landing_choices(&mut self, cx: &mut Context<Self>) -> bool {
-        let channels = self
+        let mut channels = self
             .client
             .workspaces()
             .ok()
             .and_then(|all| all.into_iter().find(|w| w.id == self.target.workspace))
             .map(|w| w.channels)
             .unwrap_or_default();
+        // An invite outlives a temporary room.
+        channels.retain(|c| self.client.room(c.id).is_none());
         self.landing_choices = invite_form::landing_choices(&channels);
         let kept = self.invite_form.keep_landing_among(&self.landing_choices);
         if !kept {
@@ -578,44 +590,17 @@ impl MembersPanel {
 
     /// "Let people without an account sign up": the owner's, where the server allows it.
     fn sign_up_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        let on = self.invite_form.sign_up();
-        const LABEL: &str = "Let people without an account sign up";
-        const DETAIL: &str = "Anyone with the link can make an account on this server.";
-        div()
-            .id("invite-sign-up")
-            .role(AriaRole::CheckBox)
-            .aria_label(format!("{LABEL}: {DETAIL}"))
-            .aria_toggled(if on {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
-            .focusable()
-            .tab_stop(true)
-            .flex()
-            .items_start()
-            .gap(Theme::space(3))
-            .px(Theme::space(2))
-            .py(px(6.0))
-            .rounded(px(t.radius.sm))
-            .cursor_pointer()
-            .hover(|s| s.bg(c.hover))
-            .focus_visible(|s| s.bg(c.hover))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.invite_form.toggle_sign_up();
-                cx.notify();
-            }))
-            .child(crate::ui::check_box::check_box(&t, on).mt(px(2.0)))
-            .child(
-                div().flex().flex_col().child(div().child(LABEL)).child(
-                    div()
-                        .text_size(px(t.size.caption))
-                        .text_color(c.muted)
-                        .child(DETAIL),
-                ),
-            )
+        check_row(
+            "invite-sign-up",
+            "Let people without an account sign up",
+            "Anyone with the link can make an account on this server.",
+            self.invite_form.sign_up(),
+            &self.theme,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.invite_form.toggle_sign_up();
+            cx.notify();
+        }))
     }
 
     fn render_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -708,7 +693,10 @@ impl MembersPanel {
         let in_channel = self.channel_members.as_ref()?;
         let t = self.theme;
         let c = t.colors;
-        let manages = self.target.my_role.manages_channels();
+        // Its maker takes people out of a room, as those who manage channels do.
+        let room = self.client.room(channel);
+        let manages = self.target.my_role.manages_channels()
+            || room.is_some_and(|r| r.made_by == Some(self.me));
         let body = match in_channel {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
@@ -912,7 +900,83 @@ fn person_row(
     )
 }
 
+/// A check box with what it does under its name; the caller adds the click.
+fn check_row(
+    id: &'static str,
+    label: &'static str,
+    detail: &'static str,
+    on: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let c = t.colors;
+    div()
+        .id(id)
+        .role(AriaRole::CheckBox)
+        .aria_label(format!("{label}: {detail}"))
+        .aria_toggled(if on {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .focusable()
+        .tab_stop(true)
+        .flex()
+        .items_start()
+        .gap(Theme::space(3))
+        .px(Theme::space(2))
+        .py(px(6.0))
+        .rounded(px(t.radius.sm))
+        .cursor_pointer()
+        .hover(|s| s.bg(c.hover))
+        .focus_visible(|s| s.bg(c.hover))
+        .child(crate::ui::check_box::check_box(t, on).mt(px(2.0)))
+        .child(
+            // As wide as what's left beside the box, so long words wrap.
+            div()
+                .flex_1()
+                .min_w_0()
+                .debug_selector(|| "check-row-words".to_owned())
+                .flex()
+                .flex_col()
+                .child(div().child(label))
+                .child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(detail),
+                ),
+        )
+}
+
 impl MembersPanel {
+    /// "Voice": whether everyone here may move people between the voice rooms, for the
+    /// owner and admins.
+    fn render_voice(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let ws = self.target.workspace;
+        let mine = self.target.my_role.may(yapp_domain::Power::ManageSettings);
+        if !mine || !self.client.server_has_voice_host() {
+            return None;
+        }
+        let on = self.client.everyone_moves(ws);
+        let row = check_row(
+            "everyone-moves",
+            "Everyone can move people",
+            "Between voice rooms, by dragging or from someone's menu, but nobody above them. Moderators always can.",
+            on,
+            &self.theme,
+        );
+        let flip = cx.listener(move |this, _, _, cx| {
+            let client = this.client.clone();
+            let job = async move { client.set_everyone_moves(ws, !on).await };
+            this.act(job, After::Stay, cx);
+        });
+        Some(
+            section("Voice".to_owned(), &self.theme)
+                .child(row.on_click(flip))
+                .into_any_element(),
+        )
+    }
+
     /// The sheet's sections in order; Reports leads while some are open
     /// ([`reports::reports_go_first`]).
     fn sections(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -935,6 +999,10 @@ impl MembersPanel {
             self.render_emoji(cx).map(IntoElement::into_any_element),
             self.render_word_filter(cx),
             self.render_welcome(cx),
+            self.render_voice(cx),
+            self.room_settings
+                .clone()
+                .map(IntoElement::into_any_element),
             reports_later,
             self.render_bans(cx).map(IntoElement::into_any_element),
             self.render_log(cx).map(IntoElement::into_any_element),
@@ -1024,6 +1092,48 @@ mod tests {
     use crate::form::testing::{distinct, offline_client, tab_stops};
     use gpui::TestAppContext;
     use yapp_protocol::http::UserDto;
+
+    /// Whether the panel offers "Everyone can move people" to someone who is `role`, on a
+    /// server that has it or not.
+    fn offers_the_voice_switch(cx: &mut TestAppContext, role: Role, server_has: bool) -> bool {
+        let (rt, client, _dir) = offline_client();
+        let target = MembersTarget {
+            workspace: WorkspaceId::new(),
+            workspace_name: "Gamers".into(),
+            my_role: role,
+            private_channel: None,
+            landing: None,
+        };
+        if server_has {
+            client.pretend_hosting(target.workspace, role, true);
+        }
+        let handle = rt.handle().clone();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            MembersPanel::new(handle, client, Theme::load(true), target, cx)
+        });
+        let tree = crate::a11y_tree::tree(cx);
+        let switch = (tree.with_role("CheckBox").into_iter())
+            .find(|n| (n.label.as_deref()).is_some_and(|l| l.starts_with("Everyone can move")));
+        if let Some(switch) = switch {
+            assert_eq!(
+                switch.toggled.as_deref(),
+                Some("True"),
+                "as the server said"
+            );
+        }
+        switch.is_some()
+    }
+
+    #[gpui::test]
+    fn who_may_move_people_is_for_the_owner_and_admins_to_say(cx: &mut TestAppContext) {
+        assert!(offers_the_voice_switch(cx, Role::Owner, true));
+        assert!(offers_the_voice_switch(cx, Role::Admin, true));
+        assert!(!offers_the_voice_switch(cx, Role::Moderator, true));
+        assert!(
+            !offers_the_voice_switch(cx, Role::Owner, false),
+            "an older server"
+        );
+    }
 
     #[gpui::test]
     fn tab_walks_the_members_dialog_and_wraps_inside_it(cx: &mut TestAppContext) {
@@ -1162,5 +1272,28 @@ mod tests {
         assert_eq!(expires_label(3_600), "expires in 1 hour");
         assert_eq!(expires_label(59 * 60), "expires in under an hour");
         assert_eq!(expires_label(-5), "expired");
+    }
+
+    /// A choice in a box as narrow as the sheet can get.
+    struct Narrow;
+
+    impl gpui::Render for Narrow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let words = "Between voice rooms, by dragging or from someone's menu.";
+            div().flex().flex_col().w(px(240.0)).child(check_row(
+                "choice",
+                "Everyone can move people",
+                words,
+                true,
+                &Theme::load(true),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_choices_words_wrap_instead_of_running_out(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Narrow);
+        let words = cx.debug_bounds("check-row-words").expect("drawn");
+        assert!(words.right() <= px(240.0), "{words:?}");
     }
 }

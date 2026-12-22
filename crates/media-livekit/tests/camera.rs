@@ -4,7 +4,9 @@
 //! turning it off leaves nothing published, and LiveKit refuses a camera from a pass
 //! that doesn't list one.
 //!
-//! Skipped unless a LiveKit is running; see tests/calls.rs's header.
+//! Skipped unless a LiveKit is running; see tests/calls.rs's header. The tests here run
+//! one at a time: the first one's server takes out everyone in the LiveKit who has no
+//! seat with it, the other test's people too.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
@@ -23,6 +25,8 @@ use yapp_client_core::call::{CameraView, ShareVideo, TileSize, YourCamera};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::{MediaBackend, Pass};
+
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const TILE: TileSize = TileSize {
     width: 320,
@@ -55,6 +59,7 @@ async fn a_frame_this_wide(c: &ClientHandle, user: UserId, width: u32) -> bool {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_camera_reaches_others_at_the_size_they_draw_and_costs_nothing_paused(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
     let stack = Stack::start(pool, &lk).await;
     let (alice, bob) = (
         stack.sign_in("alice", 440.0).await,
@@ -115,6 +120,7 @@ async fn a_camera_reaches_others_at_the_size_they_draw_and_costs_nothing_paused(
 #[tokio::test]
 async fn livekit_carries_a_camera_only_with_a_pass_that_allows_it() {
     let Some(lk) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
     let media =
         yapp_server::media::livekit::LiveKit::new(yapp_server::media::livekit::LiveKitConfig {
             public_url: lk.url.clone(),

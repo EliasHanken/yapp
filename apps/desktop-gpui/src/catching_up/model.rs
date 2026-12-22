@@ -33,11 +33,24 @@ pub(crate) struct CatchingUp {
     news: Option<News>,
     /// The last mark asked for, so drawing again meanwhile doesn't ask again.
     asked: Option<Seq>,
+    /// The channel was opened for one message, not to read it at its newest.
+    for_one: bool,
     /// "Go to the first" is loading older messages.
     pub(super) fetching: bool,
 }
 
 impl CatchingUp {
+    /// The channel just opened for one message in it.
+    pub(crate) fn opened_for_one(&mut self) {
+        self.for_one = true;
+    }
+
+    /// Whether the message at `seq` has been on the screen.
+    #[cfg(test)]
+    pub(crate) fn has_seen(&self, seq: Seq) -> bool {
+        (self.seen.iter()).any(|(from, to)| (from..=to).contains(&&seq))
+    }
+
     pub(super) fn news(&self) -> Option<News> {
         self.news
     }
@@ -47,7 +60,8 @@ impl CatchingUp {
     /// been on the screen, and the mark is one place in the channel, so it stops at the
     /// first you haven't had there, wherever you jump.
     pub(super) fn look(&mut self, view: View, next: impl Fn(Seq) -> Option<Seq>) -> Option<Seq> {
-        let first = match view.read == Seq::ZERO && self.seen.is_empty() && view.at_newest {
+        let never_read = view.read == Seq::ZERO && self.seen.is_empty();
+        let first = match never_read && view.at_newest && !self.for_one {
             // Nowhere you stopped reading: opening it at the newest reads it.
             true => Seq::ZERO,
             false => view.first,
@@ -193,6 +207,19 @@ mod tests {
         assert_eq!(up.news(), Some(News::Above));
         assert_eq!(look(&mut up, 590, 600, 0, 600), None, "the pill");
         assert_eq!(up.news(), Some(News::Above));
+    }
+
+    #[test]
+    fn nor_does_one_to_its_newest() {
+        let mut up = CatchingUp::default();
+        up.opened_for_one();
+        assert_eq!(look(&mut up, 590, 600, 0, 600), None);
+        assert_eq!(up.news(), Some(News::Above));
+        assert_eq!(
+            look(&mut up, 1, 10, 0, 600),
+            Some(10),
+            "reading on from there"
+        );
     }
 
     #[test]

@@ -1,8 +1,12 @@
-//! ⌘K / Ctrl+K search overlay: channels by name, people and actions (`palette`), and
-//! messages. Cached messages match at once as you type; once you pause, the server's
-//! search (every channel you can read) replaces them while online.
+//! ⌘K / Ctrl+K: channels by name, people, every action (`palette`), the settings, and
+//! messages, which come last so the rest stays put as they arrive. Cached messages match
+//! at once as you type; once you pause, the server's search (every channel you can read)
+//! replaces them while online. Before you type it shows where you were last, so ⌘K Enter
+//! goes back there, and what fits right now.
 
 mod filters;
+#[cfg(test)]
+mod shell_tests;
 
 use std::ops::Range;
 
@@ -14,15 +18,16 @@ use gpui::{
 };
 use std::time::Duration;
 
+use yapp_client_core::composer::sources::{Builtin, START_PRIVATE_ROOM, START_ROOM};
 use yapp_client_core::{ClientHandle, ConnectionState, ParsedQuery, SearchScope};
-use yapp_domain::{ChannelId, MessageId, Seq, UserId};
+use yapp_domain::{ChannelId, MessageId, Role as WorkspaceRole, Seq, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use crate::avatar::{self, ProfileImages};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::message_list::{now_ms, past_label};
-use crate::palette::{self, Command};
+use crate::palette::{self, Command, Here};
 use crate::ui::avatar::{self as ui_avatar, AvatarSize};
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
@@ -44,6 +49,10 @@ actions!(yapp_search, [SelectNext, SelectPrev]);
 /// How many settings are offered at most.
 const MAX_SETTINGS: usize = 5;
 const MAX_CHANNELS: usize = 8;
+/// How many of the places you were last are shown before you type.
+const MAX_BEEN: usize = 5;
+/// How many actions are offered at most: what's further down fits badly.
+const MAX_ACTIONS: usize = 6;
 const MAX_MESSAGES: usize = 20;
 /// Message search needs this many characters (the trigram index cannot match fewer).
 pub const MIN_QUERY_CHARS: usize = 3;
@@ -180,17 +189,23 @@ enum Hit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group {
     Choices(&'static str),
+    /// Before you type: where you were last.
+    Been,
     People,
     Channels,
-    Messages,
+    /// Before you type: what fits right now.
+    AtHand,
     Actions,
     Settings,
+    Messages,
 }
 
 impl Group {
     fn title(self) -> &'static str {
         match self {
             Group::Choices(title) => title,
+            Group::Been => "Where you were",
+            Group::AtHand => "Right now",
             Group::People => "People",
             Group::Channels => "Channels",
             Group::Messages => "Messages",
@@ -201,6 +216,15 @@ impl Group {
 }
 
 impl Hit {
+    /// The group it's in before you type.
+    fn group_at_rest(&self) -> Group {
+        match self {
+            Hit::Channel(_) => Group::Been,
+            Hit::Command(_) => Group::AtHand,
+            other => other.group(),
+        }
+    }
+
     fn group(&self) -> Group {
         match self {
             Hit::Choice(choice) => Group::Choices(choice.filter.title()),
@@ -241,11 +265,12 @@ fn arrange(hits: &mut Vec<Hit>) {
     hits.sort_by_key(Hit::group);
 }
 
-/// The group whose header goes above hit `ix`: set when it's the first of its group.
-fn header_above(hits: &[Hit], ix: usize) -> Option<Group> {
-    let group = hits.get(ix)?.group();
-    let previous = ix.checked_sub(1).and_then(|i| hits.get(i)).map(Hit::group);
-    (previous != Some(group)).then_some(group)
+/// The group whose header goes above hit `ix`, each hit being in `group`: set when it's
+/// the first of its group.
+fn header_above(hits: &[Hit], ix: usize, group: impl Fn(&Hit) -> Group) -> Option<Group> {
+    let this = group(hits.get(ix)?);
+    let previous = ix.checked_sub(1).and_then(|i| hits.get(i)).map(group);
+    (previous != Some(this)).then_some(this)
 }
 
 /// What ⌘K asks its owner to do.
@@ -287,6 +312,14 @@ pub struct SearchOverlay {
     channels: Vec<ChannelEntry>,
     /// The settings pages you have; what's on them is found too.
     settings_pages: Vec<SettingsTab>,
+    /// The workspace on screen, where an action works, and what you are there.
+    workspace: Option<(WorkspaceId, WorkspaceRole)>,
+    /// What the composer you were writing in offers.
+    in_composer: Vec<Builtin>,
+    /// Where you were, last first.
+    been: Vec<ChannelId>,
+    /// Nothing is typed: the list is where you were and what's at hand.
+    at_rest: bool,
     /// People you could message, once fetched.
     people: Vec<UserDto>,
     hits: Vec<Hit>,
@@ -314,6 +347,7 @@ impl SearchOverlay {
         client: ClientHandle,
         rt: tokio::runtime::Handle,
         channels: Vec<ChannelEntry>,
+        workspace: Option<(WorkspaceId, WorkspaceRole)>,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -347,6 +381,10 @@ impl SearchOverlay {
             images: ProfileImages::default(),
             channels,
             settings_pages: Vec::new(),
+            workspace,
+            in_composer: Vec::new(),
+            been: Vec::new(),
+            at_rest: false,
             people: Vec::new(),
             hits: Vec::new(),
             selected: 0,
@@ -368,6 +406,43 @@ impl SearchOverlay {
         self
     }
 
+    /// Offer `in_composer`, what the composer does where you were writing, and first the
+    /// places you've `been`, last first.
+    pub(crate) fn with_actions_and_places(
+        mut self,
+        in_composer: Vec<Builtin>,
+        been: Vec<ChannelId>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Starting a room is the app's own action already.
+        let rooms = [START_ROOM, START_PRIVATE_ROOM];
+        self.in_composer = in_composer;
+        self.in_composer.retain(|b| !rooms.contains(b));
+        self.been = been;
+        self.update_query(cx);
+        self
+    }
+
+    /// Before you type: where you were last, else the first places there are, and what
+    /// fits right now.
+    fn rest(&mut self, here: &Here) {
+        let been = self.been.iter().filter_map(|id| self.channel(*id));
+        let mut places: Vec<ChannelEntry> = been.take(MAX_BEEN).collect();
+        self.at_rest = !places.is_empty();
+        if places.is_empty() {
+            places = self.channels.iter().take(MAX_CHANNELS).cloned().collect();
+        }
+        let at_hand = palette::at_hand(here).into_iter().map(Hit::Command);
+        self.hits = places
+            .into_iter()
+            .map(Hit::Channel)
+            .chain(at_hand)
+            .collect();
+        if !self.at_rest {
+            arrange(&mut self.hits);
+        }
+    }
+
     /// Fetch who you could message; matches join the list when they arrive.
     fn load_people(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
@@ -386,12 +461,22 @@ impl SearchOverlay {
     }
 
     fn update_query(&mut self, cx: &mut Context<Self>) {
+        self.at_rest = false;
         if self.offer_choices(cx) {
             return;
         }
         let query = self.input.read(cx).text().trim().to_string();
         let since = since(&query);
         self.query_len = query.chars().count();
+        // Asked each time: you may join or leave voice while the palette is open.
+        let here = Here::now(&self.client, self.workspace, &self.in_composer, cx);
+        if query.is_empty() {
+            self.error = None;
+            self.rest(&here);
+            self.selected = 0;
+            self.ask_server(query, cx);
+            return cx.notify();
+        }
         let needle = query.to_lowercase();
         let mut hits: Vec<Hit> = self
             .channels
@@ -402,19 +487,8 @@ impl SearchOverlay {
             .map(Hit::Channel)
             .collect();
         let me = self.client.user_id();
-        // Asked each time: you may join or leave voice while the palette is open.
-        let offer = palette::Offers {
-            voice: self.client.my_voice_channel().is_some(),
-            camera: crate::camera::camera_shown() && self.client.has_camera(),
-        };
-        hits.extend(
-            palette::commands(&query, offer)
-                .into_iter()
-                .filter(|c| {
-                    *c != palette::Command::CaptureScreen || crate::quick_capture::available(cx)
-                })
-                .map(Hit::Command),
-        );
+        let commands = palette::commands(&query, &here).into_iter();
+        hits.extend(commands.take(MAX_ACTIONS).map(Hit::Command));
         let settings = find::matching(&query, &self.settings_pages, |tab, name| {
             find::offered(&self.client, tab, name, cx)
         });
@@ -860,29 +934,14 @@ fn shown_name(person: &UserDto) -> &str {
     }
 }
 
-/// Put the server's message hits in place of the cached ones, keeping every other hit,
-/// and the selection unless it was on a message.
+/// Put the server's message hits in place of the cached ones. They're last, so every
+/// other hit stays where it was, and so does the selection unless it was on a message.
 fn take_server_messages(hits: &mut Vec<Hit>, selected: &mut usize, found: Vec<Hit>) {
-    let is_message = |h: &Hit| matches!(h, Hit::Message { .. });
-    // Where the chosen hit is once the messages are out, if it isn't one.
-    let chosen = match hits.get(*selected) {
-        Some(h) if !is_message(h) => {
-            Some(hits[..*selected].iter().filter(|h| !is_message(h)).count())
-        }
-        _ => None,
-    };
-    hits.retain(|h| !is_message(h));
-    let at = hits
-        .iter()
-        .position(|h| h.group() > Group::Messages)
-        .unwrap_or(hits.len());
-    let found_len = found.len();
-    hits.splice(at..at, found);
-    *selected = match chosen {
-        Some(ix) if ix >= at => ix + found_len,
-        Some(ix) => ix,
-        None => 0,
-    };
+    hits.retain(|h| !matches!(h, Hit::Message { .. }));
+    if *selected >= hits.len() {
+        *selected = 0;
+    }
+    hits.extend(found);
 }
 
 /// Split an FTS snippet (match wrapped in `[` `]`) into display text and the highlighted
@@ -954,7 +1013,11 @@ impl Render for SearchOverlay {
         self.fetch_pictures(cx);
         let mut rows: Vec<AnyElement> = Vec::with_capacity(self.hits.len());
         for (i, hit) in self.hits.iter().enumerate() {
-            if let Some(group) = header_above(&self.hits, i) {
+            let group = match self.at_rest {
+                true => Hit::group_at_rest,
+                false => Hit::group,
+            };
+            if let Some(group) = header_above(&self.hits, i, group) {
                 rows.push(
                     section_label(group.title(), &t)
                         .px(Theme::space(2))
@@ -1248,7 +1311,7 @@ mod tests {
     }
 
     #[test]
-    fn results_are_grouped_as_people_channels_messages_then_actions() {
+    fn results_are_grouped_as_people_channels_actions_then_messages() {
         let (alice, bob) = (person("alice"), person("bob"));
         let mut hits = vec![
             Hit::Channel(general()),
@@ -1265,9 +1328,9 @@ mod tests {
                 "alice",
                 "bob",
                 "# general",
-                "hello",
                 "Open settings",
-                "New channel"
+                "New channel",
+                "hello"
             ]
         );
     }
@@ -1298,7 +1361,9 @@ mod tests {
             Hit::Command(Command::Settings),
             Hit::Command(Command::NewChannel),
         ];
-        let headers: Vec<_> = (0..hits.len()).map(|i| header_above(&hits, i)).collect();
+        let headers: Vec<_> = (0..hits.len())
+            .map(|i| header_above(&hits, i, Hit::group))
+            .collect();
         assert_eq!(
             headers,
             [
@@ -1309,7 +1374,7 @@ mod tests {
                 None
             ]
         );
-        assert_eq!(header_above(&hits, 9), None, "past the end");
+        assert_eq!(header_above(&hits, 9, Hit::group), None, "past the end");
     }
 
     fn kinds(hits: &[Hit]) -> Vec<String> {
@@ -1329,10 +1394,10 @@ mod tests {
     fn the_servers_messages_replace_only_messages() {
         let mut hits = vec![
             Hit::Channel(general()),
-            message("cached"),
             Hit::Command(Command::Settings),
+            message("cached"),
         ];
-        let mut selected = 2;
+        let mut selected = 1;
         take_server_messages(
             &mut hits,
             &mut selected,
@@ -1340,12 +1405,12 @@ mod tests {
         );
         assert_eq!(
             kinds(&hits),
-            ["# general", "from server", "and more", "Open settings"],
-            "in the messages' place, before the actions"
+            ["# general", "Open settings", "from server", "and more"],
+            "in the messages' place, under the actions"
         );
-        assert_eq!(selected, 3, "still on the action");
+        assert_eq!(selected, 1, "still on the action");
 
-        let mut selected = 1;
+        let mut selected = 2;
         take_server_messages(&mut hits, &mut selected, vec![]);
         assert_eq!(kinds(&hits), ["# general", "Open settings"]);
         assert_eq!(selected, 0, "the message it was on is gone");
@@ -1400,6 +1465,8 @@ mod tests {
         let mut o = open(cx, vec![home], Vec::new());
         o.shell(|s, window, cx| s.toggle_search(window, cx));
         o.cx.simulate_input("dark mode");
+        // Under the action that makes it dark at once.
+        o.cx.simulate_keystrokes("down");
         o.cx.run_until_parked();
         let tree = crate::a11y_tree::tree(o.cx);
         tree.labelled("Theme, Appearance");

@@ -68,7 +68,7 @@ impl Sent {
         self.set(None);
         let publications = room.local_participant().track_publications();
         for publication in publications.values().filter(|p| p.source() == self.source) {
-            take_out(room, &publication.sid()).await;
+            take_out(&room.local_participant(), &publication.sid()).await;
         }
     }
 
@@ -83,7 +83,7 @@ impl Sent {
         };
         if self.now().is_none_or(|now| now != track) {
             tracing::debug!(source = ?self.source, "came back after it was stopped");
-            take_out(room, &publication.sid()).await;
+            take_out(&room.local_participant(), &publication.sid()).await;
         }
     }
 

@@ -34,7 +34,7 @@ use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::receiving;
 use crate::sent::Sent;
 use crate::share::Sharer;
-use crate::share::watch::{Watchers, hear_everyone};
+use crate::share::watch::{Watchers, ask_again, hear_everyone};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
@@ -42,7 +42,7 @@ mod leaving;
 mod microphone;
 mod reception;
 
-use microphone::Microphone;
+use microphone::{Microphone, may_speak};
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
@@ -54,6 +54,8 @@ const VOICE_BITRATE: u64 = 64_000;
 pub(crate) struct LiveKitCall {
     /// Shared with each stats read, whose future must stand alone (`'static`).
     room: Arc<Room>,
+    /// Not in the room where the pass doesn't let us send it: a call to listen in. Getting
+    /// it there takes a new connection, with a fresh pass (the server ends this one then).
     microphone: Microphone,
     deafened: Arc<AtomicBool>,
     /// Follows the room's events: what to tell client-core, and deafen for new tracks.
@@ -172,10 +174,12 @@ impl LiveKitCall {
         // Muted before it is published, so a muted join never sends a sound.
         let microphone = Microphone::new(track.clone(), controls.send);
         let mut options = room_options();
-        options.publish_tracks = vec![(
-            LocalTrack::Audio(track.clone()),
-            microphone_publish_options(),
-        )];
+        if pass.microphone {
+            options.publish_tracks = vec![(
+                LocalTrack::Audio(track.clone()),
+                microphone_publish_options(),
+            )];
+        }
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
             .map_err(|e| CallError::Connect(without(&e.to_string(), &pass.token)))?;
@@ -188,7 +192,7 @@ impl LiveKitCall {
         );
         let publications = room.local_participant().track_publications();
         let published = (publications.values()).any(|p| p.source() == TrackSource::Microphone);
-        if !published {
+        if pass.microphone && !published {
             let _ = room.close().await;
             return Err(CallError::Connect(
                 "the room took the microphone track but has no publication for it".into(),
@@ -643,6 +647,16 @@ async fn follow(
                     sent.republished(&room, &publication).await;
                 }
             }
+            RoomEvent::ParticipantPermissionChanged {
+                participant: Participant::Local(_),
+                permission,
+            } => {
+                let may = permission.is_none_or(|may| {
+                    let sources = may.can_publish_sources().map(TrackSource::from);
+                    may_speak(may.can_publish, sources)
+                });
+                microphone.rights_changed(&room, may).await;
+            }
             RoomEvent::ActiveSpeakersChanged { .. } => {
                 events.send(CallEvent::Speakers(others_speaking(&room)));
             }
@@ -650,6 +664,7 @@ async fn follow(
             RoomEvent::Reconnected => {
                 // First, so the call is never said to be back with you in it when you aren't.
                 microphone.reconnected(&room, &events);
+                ask_again(&room);
                 events.send(CallEvent::Reconnected);
                 for sent in sent.iter().filter(|sent| sent.is_lost(&room)) {
                     tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");
@@ -800,6 +815,8 @@ fn without(message: &str, secret: &str) -> String {
 
 #[cfg(test)]
 mod microphone_tests;
+#[cfg(test)]
+mod receiving_tests;
 #[cfg(test)]
 mod reconnect_tests;
 

@@ -1,12 +1,24 @@
-//! What ⌘K offers besides channels and messages, making it a command palette: things
-//! to do in the app, and people to open a conversation with. Matching is plain: every
-//! word typed must appear in the name, case ignored.
+//! Everything there is to do in the app, in one list: ⌘K searches all of it beside
+//! channels, people, messages and settings, and ⌘J shows the composer's part first and
+//! goes on with the rest (`in_composer.rs`). Each action is found by its name and by the
+//! other words people use for it, and offered only where it does something ([`Here`]).
 
-use crate::icons::Icon;
-use yapp_domain::UserId;
+mod here;
+mod in_composer;
+mod running;
+
+pub use here::Here;
+pub(crate) use in_composer::AppWide;
+
+use yapp_client_core::Appearance;
+use yapp_client_core::composer::sources::Builtin;
+use yapp_domain::{Presence, UserId};
 use yapp_protocol::http::UserDto;
 
-/// An action the palette can run.
+use crate::composer_palette::symbol_icon;
+use crate::icons::Icon;
+
+/// An action the palettes can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Settings,
@@ -14,44 +26,87 @@ pub enum Command {
     NewConversation,
     NewWorkspace,
     JoinWorkspace,
+    InvitePeople,
     Members,
     WelcomePage,
+    Friends,
+    AddFriend,
+    Requests,
+    Activity,
     Mentions,
+    Threads,
+    Reminders,
     Saved,
     Pins,
     EditChannel,
     ToggleMuted,
     MarkWorkspaceRead,
+    Details,
     ToggleMute,
     ToggleDeafen,
     LeaveVoice,
+    ShareScreen,
+    StopSharing,
     CaptureScreen,
     Camera,
+    StartRoom,
+    StartPrivateRoom,
+    Status(Presence),
+    StatusSentence,
+    Theme(Appearance),
+    WhatsNew,
+    SignOut,
+    /// One of the composer's own.
+    InComposer(Builtin),
 }
 
 impl Command {
-    const ALL: [Command; 18] = [
+    /// All but the composer's own, whose list is the composer's
+    /// (`composer::sources::builtins`).
+    const ALL: [Command; 40] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
         Command::NewWorkspace,
         Command::JoinWorkspace,
+        Command::InvitePeople,
         Command::Members,
         Command::WelcomePage,
+        Command::Friends,
+        Command::AddFriend,
+        Command::Requests,
+        Command::Activity,
         Command::Mentions,
+        Command::Threads,
+        Command::Reminders,
         Command::Saved,
         Command::Pins,
         Command::EditChannel,
         Command::ToggleMuted,
         Command::MarkWorkspaceRead,
+        Command::Details,
         Command::ToggleMute,
         Command::ToggleDeafen,
         Command::LeaveVoice,
+        Command::ShareScreen,
+        Command::StopSharing,
         Command::CaptureScreen,
         Command::Camera,
+        Command::StartRoom,
+        Command::StartPrivateRoom,
+        Command::Status(Presence::Online),
+        Command::Status(Presence::Idle),
+        Command::Status(Presence::DoNotDisturb),
+        Command::Status(Presence::Invisible),
+        Command::StatusSentence,
+        Command::Theme(Appearance::System),
+        Command::Theme(Appearance::Light),
+        Command::Theme(Appearance::Dark),
+        Command::WhatsNew,
+        Command::SignOut,
     ];
 
-    /// What it does, in words: shown in the palette and matched against the query.
+    /// What it does, in words: shown in the palettes and matched first.
     pub fn label(self) -> &'static str {
         match self {
             Command::Settings => "Open settings",
@@ -59,19 +114,90 @@ impl Command {
             Command::NewConversation => "New conversation",
             Command::NewWorkspace => "New workspace",
             Command::JoinWorkspace => "Join a workspace with an invite link",
+            Command::InvitePeople => "Invite people",
             Command::Members => "Show members",
             Command::WelcomePage => "Show this workspace's welcome page and rules",
+            Command::Friends => "Friends",
+            Command::AddFriend => "Add a friend",
+            Command::Requests => "Show message requests",
+            Command::Activity => "Show Activity: what needs you",
             Command::Mentions => "Show your mentions",
+            Command::Threads => "Show the threads you follow",
+            Command::Reminders => "Show your reminders",
             Command::Saved => "Show saved messages",
             Command::Pins => "Show pinned messages",
             Command::EditChannel => "Edit the channel: name, topic or slow mode",
             Command::ToggleMuted => "Mute or unmute this channel or conversation",
             Command::MarkWorkspaceRead => "Mark this workspace as read",
+            Command::Details => "Show or hide the details panel",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",
+            Command::ShareScreen => "Share your screen",
+            Command::StopSharing => "Stop sharing your screen",
             Command::CaptureScreen => "Send part of your screen",
             Command::Camera => "Camera preview and effects…",
+            Command::StartRoom => "Start a voice room",
+            Command::StartPrivateRoom => "Start a private voice room",
+            Command::Status(Presence::Online) => "Status: online",
+            Command::Status(Presence::Idle) => "Status: idle",
+            Command::Status(Presence::DoNotDisturb) => "Status: do not disturb",
+            // The last can't be chosen, and isn't offered.
+            Command::Status(Presence::Invisible | Presence::Unknown) => "Status: invisible",
+            Command::StatusSentence => "Say what you're up to",
+            Command::Theme(Appearance::System) => "Theme: same as the system",
+            Command::Theme(Appearance::Light) => "Theme: light",
+            Command::Theme(Appearance::Dark) => "Theme: dark",
+            Command::WhatsNew => "What's new in YAPP",
+            Command::SignOut => "Sign out of this device…",
+            Command::InComposer(builtin) => builtin.name,
+        }
+    }
+
+    /// The other words people use for it, small, each found from its start.
+    pub fn words(self) -> &'static str {
+        match self {
+            Command::Settings => "preferences options",
+            Command::NewChannel => "create room forum add",
+            Command::NewConversation => "dm direct message chat write private group",
+            Command::NewWorkspace => "create server community add",
+            Command::JoinWorkspace => "server community code",
+            Command::InvitePeople => "add link friends members",
+            Command::Members => "people roles ban kick reports moderation",
+            Command::WelcomePage => "guidelines info",
+            Command::Friends => "contacts people buddies online",
+            Command::AddFriend => "new contact request username",
+            Command::Requests => "strangers dm accept",
+            Command::Activity => "inbox notifications unread catch up",
+            Command::Mentions => "ping pinged tagged",
+            Command::Threads => "replies following",
+            Command::Reminders => "remind later todo",
+            Command::Saved => "bookmarks bookmarked later",
+            Command::Pins => "important",
+            Command::EditChannel => "rename description settings delete",
+            Command::ToggleMuted => "quiet silence notifications unsubscribe",
+            Command::MarkWorkspaceRead => "clear unread all seen",
+            Command::Details => "sidebar right side about",
+            Command::ToggleMute => "mic talk silence",
+            Command::ToggleDeafen => "sound headphones speakers silence hear",
+            Command::LeaveVoice => "hang up end call disconnect quit",
+            Command::ShareScreen => "present stream show window",
+            Command::StopSharing => "present stream end",
+            Command::CaptureScreen => "screenshot snip picture capture",
+            Command::Camera => "video webcam blur background",
+            Command::StartRoom => "call talk temporary",
+            Command::StartPrivateRoom => "call talk temporary secret",
+            Command::Status(Presence::Online) => "available back here",
+            Command::Status(Presence::Idle) => "away afk lunch break brb",
+            Command::Status(Presence::DoNotDisturb) => "dnd busy focus quiet notifications",
+            Command::Status(Presence::Invisible | Presence::Unknown) => "hide offline hidden",
+            Command::StatusSentence => "status message set emoji custom",
+            Command::Theme(Appearance::System) => "appearance automatic colours colors",
+            Command::Theme(Appearance::Light) => "appearance bright day white colours colors",
+            Command::Theme(Appearance::Dark) => "appearance night black mode colours colors",
+            Command::WhatsNew => "changelog release notes version update news",
+            Command::SignOut => "log logout switch account",
+            Command::InComposer(builtin) => builtin.words,
         }
     }
 
@@ -80,6 +206,8 @@ impl Command {
     pub fn keys(self) -> Option<&'static str> {
         match self {
             Command::Settings => Some("mod-,"),
+            Command::Details => Some("mod-i"),
+            Command::InComposer(builtin) => builtin.keys,
             _ => None,
         }
     }
@@ -90,39 +218,64 @@ impl Command {
             Command::Settings => Icon::Settings,
             Command::NewChannel | Command::NewWorkspace => Icon::Add,
             Command::NewConversation => Icon::NewMessage,
-            Command::JoinWorkspace => Icon::Invites,
-            Command::Members => Icon::Members,
-            Command::WelcomePage => Icon::Info,
+            Command::JoinWorkspace | Command::InvitePeople => Icon::Invites,
+            Command::Members | Command::Friends => Icon::Members,
+            Command::WelcomePage | Command::WhatsNew => Icon::Info,
+            Command::AddFriend => Icon::AddFriend,
+            Command::Requests => Icon::NewMessage,
+            Command::Activity => Icon::Bell,
             Command::Mentions => Icon::AtSign,
+            Command::Threads => Icon::Thread,
+            Command::Reminders => Icon::Pending,
             Command::Saved => Icon::Saved,
             Command::Pins => Icon::Pin,
             Command::EditChannel => Icon::Edit,
             Command::ToggleMuted => Icon::BellOff,
             Command::MarkWorkspaceRead => Icon::Check,
+            Command::Details => Icon::Details,
             Command::ToggleMute => Icon::Muted,
             Command::ToggleDeafen => Icon::Deafen,
             Command::LeaveVoice => Icon::LeaveVoice,
+            Command::ShareScreen => Icon::Share,
+            Command::StopSharing => Icon::StopSharing,
             Command::CaptureScreen => crate::quick_capture::ICON,
             Command::Camera => Icon::Camera,
+            Command::StartRoom => Icon::Voice,
+            Command::StartPrivateRoom => Icon::PrivateChannel,
+            Command::Status(_) => Icon::Profile,
+            Command::StatusSentence => Icon::Emoji,
+            Command::Theme(_) => Icon::Appearance,
+            Command::SignOut => Icon::SignOut,
+            Command::InComposer(builtin) => symbol_icon(builtin.symbol),
         }
     }
 
-    /// Only some make sense in voice.
-    fn needs_voice(self) -> bool {
-        matches!(
-            self,
-            Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice
-        )
+    /// Whether it does something where you are.
+    fn fits(self, here: &Here) -> bool {
+        match self {
+            Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
+            Command::ShareScreen => here.may_share,
+            Command::StopSharing => here.sharing,
+            Command::StartRoom | Command::StartPrivateRoom => here.rooms,
+            Command::Camera => here.camera,
+            Command::CaptureScreen => here.capture,
+            Command::InvitePeople => here.invites,
+            Command::Friends | Command::AddFriend => here.friends,
+            Command::Requests => here.requests,
+            Command::Activity => here.activity,
+            Command::Threads => here.threads,
+            Command::Reminders => here.reminders,
+            Command::StatusSentence => here.sentences,
+            _ => true,
+        }
     }
 }
 
-/// What there is now that some actions need.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Offers {
-    /// You're in voice.
-    pub voice: bool,
-    /// This app offers a camera of yours.
-    pub camera: bool,
+/// How well `query` fits an action: 0 when its words begin words of the name, 1 when
+/// they need the other words, 2 when they're only somewhere inside the name.
+fn fit(query: &str, command: Command) -> Option<u8> {
+    crate::settings::find::fit(query, command.label(), command.words())
+        .or_else(|| matches(command.label(), query).then_some(2))
 }
 
 /// Whether every word of `query` (lower case) appears in `name`.
@@ -132,15 +285,42 @@ fn matches(name: &str, query: &str) -> bool {
     words.peek().is_some() && words.all(|w| name.contains(&w.to_lowercase()))
 }
 
-/// The commands for `query`, of those that make sense with what's on `offer`; none for an
-/// empty one.
-pub fn commands(query: &str, offer: Offers) -> Vec<Command> {
-    Command::ALL
-        .into_iter()
-        .filter(|c| offer.voice || !c.needs_voice())
-        .filter(|c| offer.camera || *c != Command::Camera)
-        .filter(|c| matches(c.label(), query))
-        .collect()
+/// Everything that does something here, in the order the lists show it: the app's, then
+/// the composer's own (`in_composer`).
+fn offered(here: &Here) -> impl Iterator<Item = Command> {
+    let composers = here.in_composer.iter().copied();
+    (Command::ALL.into_iter())
+        .filter(|c| c.fits(here))
+        .chain(composers.map(Command::InComposer))
+}
+
+/// The commands for `query`, those named so first; none for an empty one.
+pub fn commands(query: &str, here: &Here) -> Vec<Command> {
+    let mut found: Vec<_> = offered(here)
+        .filter_map(|c| Some((fit(query, c)?, c)))
+        .collect();
+    found.sort_by_key(|(fit, _)| *fit);
+    found.into_iter().map(|(_, command)| command).collect()
+}
+
+/// How many are at hand before anything is typed.
+const AT_HAND: usize = 5;
+
+/// What fits right now, before anything is typed: your call's, then what people start
+/// with.
+pub fn at_hand(here: &Here) -> Vec<Command> {
+    const LIKELY: [Command; 8] = [
+        Command::ToggleMute,
+        Command::ShareScreen,
+        Command::StopSharing,
+        Command::LeaveVoice,
+        Command::Activity,
+        Command::NewConversation,
+        Command::InvitePeople,
+        Command::StartRoom,
+    ];
+    let fitting = LIKELY.into_iter().filter(|c| c.fits(here));
+    fitting.take(AT_HAND).collect()
 }
 
 /// How many people are offered at most.
@@ -161,10 +341,12 @@ pub fn people<'a>(query: &str, everyone: &'a [UserDto], me: UserId) -> Vec<&'a U
 mod tests {
     use super::*;
 
-    const IN_VOICE: Offers = Offers {
-        voice: true,
-        camera: false,
-    };
+    fn in_voice() -> Here {
+        Here {
+            in_voice: true,
+            ..Here::default()
+        }
+    }
 
     fn person(username: &str, display: &str) -> UserDto {
         UserDto {
@@ -178,48 +360,63 @@ mod tests {
 
     #[test]
     fn every_word_typed_must_appear() {
-        assert_eq!(commands("new ch", Offers::default()), [Command::NewChannel]);
-        assert_eq!(commands("SETT", Offers::default()), [Command::Settings]);
+        let first = |query| commands(query, &Here::default()).first().copied();
+        assert_eq!(first("new ch"), Some(Command::NewChannel));
+        assert_eq!(first("SETT"), Some(Command::Settings));
         assert_eq!(
-            commands("new", Offers::default()),
+            commands("new", &Here::default()),
             [
                 Command::NewChannel,
                 Command::NewConversation,
-                Command::NewWorkspace
+                Command::NewWorkspace,
+                Command::WhatsNew,
             ]
         );
         assert!(
-            commands("", Offers::default()).is_empty(),
+            commands("", &Here::default()).is_empty(),
             "the plain list stays channels"
         );
-        assert!(commands("zzz", Offers::default()).is_empty());
+        assert!(commands("zzz", &Here::default()).is_empty());
     }
 
     #[test]
     fn the_camera_is_offered_where_there_is_one_in_voice_or_not() {
-        let with = Offers {
+        let with = Here {
             camera: true,
-            ..Offers::default()
+            ..Here::default()
         };
-        assert_eq!(commands("camera", with), [Command::Camera]);
-        assert_eq!(commands("effects", with), [Command::Camera]);
-        assert!(commands("camera", Offers::default()).is_empty());
+        assert_eq!(commands("camera", &with), [Command::Camera]);
+        assert_eq!(commands("effects", &with), [Command::Camera]);
+        assert!(commands("camera", &Here::default()).is_empty());
     }
 
     #[test]
     fn voice_commands_only_in_voice() {
-        assert!(commands("microphone", Offers::default()).is_empty());
-        assert_eq!(commands("microphone", IN_VOICE), [Command::ToggleMute]);
+        assert!(commands("microphone", &Here::default()).is_empty());
+        assert_eq!(commands("microphone", &in_voice()), [Command::ToggleMute]);
         assert_eq!(
-            commands("mute", Offers::default()),
+            commands("mute", &Here::default()),
             [Command::ToggleMuted],
             "the channel's"
         );
         assert_eq!(
-            commands("mute", IN_VOICE),
+            commands("mute", &in_voice()),
             [Command::ToggleMuted, Command::ToggleMute]
         );
-        assert_eq!(commands("leave", IN_VOICE), [Command::LeaveVoice]);
+        assert_eq!(commands("leave", &in_voice()), [Command::LeaveVoice]);
+    }
+
+    #[test]
+    fn a_room_is_offered_only_where_you_may_make_one() {
+        let rooms = Here {
+            rooms: true,
+            ..Here::default()
+        };
+        assert_eq!(
+            commands("voice room", &rooms),
+            [Command::StartRoom, Command::StartPrivateRoom]
+        );
+        assert!(commands("voice room", &Here::default()).is_empty());
     }
 
     #[test]
@@ -253,5 +450,53 @@ mod tests {
         assert_eq!(names("ali sm"), ["alice"]);
         assert!(names("myself").is_empty(), "not you");
         assert!(names("").is_empty());
+    }
+
+    /// A name that says it comes before one found by its other words.
+    #[test]
+    fn a_name_comes_before_other_words() {
+        let here = Here {
+            friends: true,
+            invites: true,
+            ..Here::default()
+        };
+        assert_eq!(
+            commands("friend", &here),
+            [Command::Friends, Command::AddFriend, Command::InvitePeople]
+        );
+        assert_eq!(
+            commands("night", &here),
+            [Command::Theme(Appearance::Dark)],
+            "a word it isn't called by"
+        );
+    }
+
+    /// Two actions of one name couldn't be told apart, by you or by ⌘J, which knows them
+    /// by it.
+    #[test]
+    fn every_action_has_its_own_name() {
+        let mut names: Vec<_> = Command::ALL.iter().map(|c| c.label()).collect();
+        let all = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), all);
+    }
+
+    #[test]
+    fn your_call_is_at_hand_before_you_type_and_nothing_that_does_nothing() {
+        let sharing = Here {
+            sharing: true,
+            ..in_voice()
+        };
+        assert_eq!(
+            at_hand(&sharing),
+            [
+                Command::ToggleMute,
+                Command::StopSharing,
+                Command::LeaveVoice,
+                Command::NewConversation,
+            ]
+        );
+        assert_eq!(at_hand(&Here::default()), [Command::NewConversation]);
     }
 }

@@ -14,8 +14,6 @@
 //!   needs; an answer only to the person is sent to their connections alone and never
 //!   stored.
 
-use std::time::Instant;
-
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -26,7 +24,8 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{MessageDto, RateLimitKind, UserDto};
 use yapp_protocol::interactions::{
     BotAnswerRequest, BotAnswerResponse, CommandsResponse, ComponentDto, EphemeralMessage,
-    InteractRequest, InteractResponse, InteractionAction, InteractionData,
+    InteractRequest, InteractResponse, InteractionAction, InteractionData, OptionValue,
+    OptionValueDto,
 };
 
 use crate::app::AppState;
@@ -97,6 +96,7 @@ pub async fn interact(
                 offset_minutes: utc_offset_minutes,
             };
             let options = command_options::resolve(&mut tx, &used, command, &text, options).await?;
+            screen(&mut tx, person.id, channel, &text, &options).await?;
             let action = InteractionAction::Command {
                 name,
                 text,
@@ -233,15 +233,12 @@ pub async fn answer(
     id: InteractionId,
     req: BotAnswerRequest,
 ) -> Result<BotAnswerResponse, AppError> {
-    state
-        .bot_limiter
-        .take(
-            bot.installation,
-            state.config.bot_limits.lowered_by(bot.asked),
-            Use::Answer,
-            Instant::now(),
-        )
-        .map_err(AppError::BotLimited)?;
+    let counted = if req.is_bare() {
+        Use::Acknowledge
+    } else {
+        Use::Answer
+    };
+    crate::apps::api::count(state, bot, counted)?;
     // Another installation's interaction is the same 404 as none at all.
     let pending: Pending = sqlx::query_as(
         "SELECT user_id, channel_id, scope FROM app_interactions \
@@ -311,7 +308,10 @@ pub async fn answer(
             state.hub.send_to_user(person, &frame);
             None
         }
-        Reply::Acknowledge => None,
+        Reply::Acknowledge => {
+            state.bot_limiter.acknowledged(bot.installation);
+            None
+        }
     };
     state.hub.send_to_user(
         person,
@@ -372,6 +372,25 @@ impl Reply {
     }
 }
 
+/// The word filter reads what's typed into a command as it reads a message: the bot may
+/// post it. Nothing here can wait for a moderator, so what would be held is refused.
+async fn screen(
+    conn: &mut PgConnection,
+    person: UserId,
+    channel: ChannelId,
+    text: &str,
+    options: &[OptionValueDto],
+) -> Result<(), AppError> {
+    let typed = options.iter().filter_map(|o| match &o.value {
+        OptionValue::Text { text } => Some(text.as_str()),
+        _ => None,
+    });
+    let texts: Vec<&str> = std::iter::once(text).chain(typed).collect();
+    crate::word_filter::screen(conn, person, channel, &texts, false)
+        .await
+        .map(drop)
+}
+
 /// The message only the person sees: shaped like any other, but with no seq, and stored
 /// nowhere.
 fn ephemeral(
@@ -404,5 +423,6 @@ fn ephemeral(
         components: Vec::new(),
         poll: None,
         silent: false,
+        link_cards: None,
     }
 }

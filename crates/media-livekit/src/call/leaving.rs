@@ -10,8 +10,9 @@ use crate::taking_out::take_out;
 /// (0.13) panic there. That ended the task that runs your calls, with the room still open
 /// and no way to close it again. Here such a track is out of the room before it's closed.
 pub(super) async fn leave(room: &Room) {
-    for sid in room.local_participant().track_publications().keys() {
-        take_out(room, sid).await;
+    let me = room.local_participant();
+    for sid in me.track_publications().keys() {
+        take_out(&me, sid).await;
     }
     if let Err(e) = room.close().await {
         tracing::debug!(error = %e, "closing the call's room");

@@ -8,13 +8,13 @@
 //! The SDK tries once to publish it anew; if that fails, the track is out of the room and
 //! nobody hears you. [`Microphone::keep`] then brings it back, and says how that goes
 //! ([`CallEvent::Microphone`]). If you may not speak any more, it isn't lost: there's
-//! nothing to try.
+//! nothing to try until you may again ([`Microphone::rights_changed`]).
 //!
 //! A track can also be in the room as far as the SDK knows, and not as far as the media
 //! server does. So after each reconnect, [`reception`] looks whether the server receives
 //! it; one that isn't goes out, and is brought back the same way.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,6 +46,8 @@ pub(super) struct Microphone {
     /// Whether it should send, as last applied. Held while carrying that out, so nothing
     /// that finishes late can undo a mute.
     sending: Arc<Mutex<bool>>,
+    /// How often the right to speak was taken away: a track published meanwhile is dead.
+    silenced: Arc<AtomicU64>,
     /// Asks [`Microphone::keep`] to look whether it's still in the room.
     look: Arc<Notify>,
     /// Muted when it was looked at, so whether the server receives it is still to be seen.
@@ -63,6 +65,7 @@ impl Microphone {
         let microphone = Microphone {
             track,
             sending: Arc::new(Mutex::new(send)),
+            silenced: Arc::default(),
             look: Arc::default(),
             unseen: Arc::default(),
             unanswered: Arc::default(),
@@ -118,6 +121,20 @@ impl Microphone {
         self.look();
     }
 
+    /// What you may send changed: whether you `may_speak`, as it was said then. By now it
+    /// may have changed again, but a track you might not send for a moment is out of the
+    /// room by the server's doing. The SDK (0.13) still counts it as published: it goes
+    /// here too, so it's published again once you may.
+    pub(super) async fn rights_changed(&self, room: &Room, may_speak: bool) {
+        if !may_speak {
+            // Before looking what's published: `publish` looks at this after publishing,
+            // so one of the two finds the track.
+            self.silenced.fetch_add(1, Ordering::SeqCst);
+            self.take_out(room).await;
+        }
+        self.look();
+    }
+
     /// Look whether it's in the room, and bring it back if not.
     pub(super) fn look(&self) {
         self.look.notify_one();
@@ -162,10 +179,10 @@ impl Microphone {
     }
 
     async fn take_out(&self, room: &Room) {
-        let publications = room.local_participant().track_publications();
-        for (sid, publication) in &publications {
+        let me = room.local_participant();
+        for (sid, publication) in &me.track_publications() {
             if publication.source() == TrackSource::Microphone {
-                take_out(room, sid).await;
+                take_out(&me, sid).await;
             }
         }
     }
@@ -190,6 +207,7 @@ impl Microphone {
     async fn publish_once(&self, room: &Room) {
         let me = room.local_participant();
         let session = me.sid();
+        let silenced = self.silenced.load(Ordering::SeqCst);
         let track = LocalTrack::Audio(self.track.clone());
         let published = me.publish_track(track, microphone_publish_options()).await;
         self.republished();
@@ -197,7 +215,12 @@ impl Microphone {
             // A full reconnect came in between: the server may know nothing of it.
             Ok(publication) if me.sid() != session => {
                 tracing::debug!("reconnected while publishing the microphone");
-                take_out(room, &publication.sid()).await;
+                take_out(&me, &publication.sid()).await;
+            }
+            // If you may again already, it's missing, and published once more.
+            Ok(publication) if self.silenced.load(Ordering::SeqCst) != silenced => {
+                tracing::debug!("the right to speak was taken away while publishing");
+                take_out(&me, &publication.sid()).await;
             }
             Ok(_) => tracing::info!("the microphone is back in the room"),
             Err(e) => tracing::warn!(error = %e, "couldn't publish the microphone again"),
@@ -224,21 +247,24 @@ pub(super) fn standing(room: &Room) -> Standing {
         Standing::Away
     } else if published {
         Standing::InTheRoom
-    } else if let Some(may) = me.permission()
-        && !may_speak(
-            may.can_publish,
-            may.can_publish_sources().map(TrackSource::from),
-        )
-    {
-        Standing::NotAllowed
-    } else {
+    } else if allowed(&me) {
         Standing::Missing
+    } else {
+        Standing::NotAllowed
     }
+}
+
+/// Whether the server lets `me` speak here, as far as it said.
+pub(super) fn allowed(me: &LocalParticipant) -> bool {
+    me.permission().is_none_or(|may| {
+        let sources = may.can_publish_sources().map(TrackSource::from);
+        may_speak(may.can_publish, sources)
+    })
 }
 
 /// Whether someone may send a microphone who may publish at all, or not, and `sources`;
 /// none named: all of them.
-fn may_speak(can_publish: bool, sources: impl Iterator<Item = TrackSource>) -> bool {
+pub(super) fn may_speak(can_publish: bool, sources: impl Iterator<Item = TrackSource>) -> bool {
     let mut sources = sources.peekable();
     can_publish && (sources.peek().is_none() || sources.any(|s| s == TrackSource::Microphone))
 }

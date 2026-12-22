@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use yapp_domain::ChannelId;
+
 use super::action::{ActionKey, Effect};
 use super::args::ArgForm;
 use super::context::{ActionContext, Chip};
@@ -290,6 +292,13 @@ impl Drafts {
         self.by_timeline.get(&timeline)
     }
 
+    /// Every draft in `channel` and its threads, taken out.
+    pub fn take_in(&mut self, channel: ChannelId) -> Vec<(Timeline, Draft)> {
+        (self.by_timeline)
+            .extract_if(|timeline, _| timeline.channel() == channel)
+            .collect()
+    }
+
     /// [`Composer::attach`] to `timeline`'s kept draft: a file picked or pasted for it
     /// that arrived after it closed.
     pub fn attach(&mut self, timeline: Timeline, file: Attachment, max: usize) -> Attached {
@@ -300,6 +309,13 @@ impl Drafts {
     /// The files at `paths` were sent from `timeline`'s draft while you were elsewhere.
     pub fn forget_files(&mut self, timeline: Timeline, paths: &[PathBuf]) {
         self.change(timeline, |draft| forget_files(draft, paths));
+    }
+
+    /// `chip` is `timeline`'s draft's again, unless it has another: what it was sent with
+    /// was taken back while you were elsewhere.
+    pub fn put_back_chip(&mut self, timeline: Timeline, chip: Chip) {
+        let draft = self.by_timeline.entry(timeline).or_default();
+        draft.chip.get_or_insert(chip);
     }
 
     /// The chip of `timeline`'s draft was sent while you were elsewhere.
@@ -340,7 +356,7 @@ mod tests {
     use super::*;
     use crate::composer::sources::People;
     use crate::composer::sources::testing::in_channel;
-    use crate::composer::{Action, ChipMessage, Section, Session, Trigger, Visual};
+    use crate::composer::{Action, Answer, ChipMessage, Section, Session, Trigger, Visual};
     use yapp_domain::{ChannelId, MessageId, UserId};
     use yapp_protocol::http::UserDto;
 
@@ -427,6 +443,7 @@ mod tests {
             spoken: "Send later".into(),
             keys: None,
             terms: vec!["Send later".into()],
+            also: "",
             effect: Effect::Run,
         };
         let session = Session {
@@ -444,11 +461,11 @@ mod tests {
     }
 
     fn reply_to(author: &str) -> Chip {
-        Chip::Reply(ChipMessage {
+        Chip::Reply(Answer::here(ChipMessage {
             id: MessageId::new(),
             author: author.into(),
             snippet: "flags show in colour now".into(),
-        })
+        }))
     }
 
     fn file(name: &str) -> Attachment {

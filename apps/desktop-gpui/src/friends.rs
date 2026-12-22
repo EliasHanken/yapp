@@ -199,16 +199,17 @@ impl Shell {
         self.friends.is_some()
     }
 
-    /// Whether a page (Friends, or message requests) covers the open channel: it isn't
-    /// on screen, read or marked read meanwhile.
+    /// Whether a page (Activity, Friends, or message requests) covers the open channel:
+    /// it isn't on screen, read or marked read meanwhile.
     pub(crate) fn page_open(&self) -> bool {
-        self.requests_open() || self.friends_open()
+        self.activity_open() || self.requests_open() || self.friends_open()
     }
 
     /// Put away whichever page covers the channel (choosing a channel does).
     pub(crate) fn close_pages(&mut self) {
         self.close_requests();
         self.friends = None;
+        self.close_activity();
     }
 
     /// The lists (may) have changed, or whether this server has friends: read them again
@@ -262,6 +263,7 @@ impl Shell {
         self.person_menu.dismiss();
         self.row_menu = None;
         self.close_requests();
+        self.close_activity();
         window.focus(&page.focus_handle(cx), cx);
         self.friends = Some(OpenFriends { page, _sub: sub });
         cx.notify();
@@ -315,10 +317,11 @@ impl Shell {
     /// Give the keys back to the page covering the channel, if one is open. Says whether
     /// one was.
     pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let scope = match (&self.friends, &self.requests) {
-            (Some(open), _) => open.page.focus_handle(cx),
-            (None, Some(open)) => open.page.focus_handle(cx),
-            (None, None) => return false,
+        let scope = match (self.activity_page(), &self.friends, &self.requests) {
+            (Some(page), ..) => page.focus_handle(cx),
+            (None, Some(open), _) => open.page.focus_handle(cx),
+            (None, None, Some(open)) => open.page.focus_handle(cx),
+            (None, None, None) => return false,
         };
         window.focus(&scope, cx);
         true

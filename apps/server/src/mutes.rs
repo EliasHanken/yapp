@@ -8,6 +8,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::MUTE_FOR_MAX_SECONDS;
 
 use crate::authz;
+use crate::db;
 use crate::error::AppError;
 
 /// What to do with a mute.
@@ -67,7 +68,8 @@ pub async fn set(
     .bind(channel.as_uuid())
     .bind(seconds)
     .execute(&mut *conn)
-    .await?;
+    .await
+    .map_err(db::not_found_if_gone)?;
     Ok(())
 }
 

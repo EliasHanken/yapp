@@ -1,8 +1,11 @@
 use std::time::Duration;
 
-use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use yapp_domain::ChannelId;
+
+use crate::error::AppError;
 
 /// Embedded, forward-only schema migrations.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -33,6 +36,61 @@ pub async fn pending_migrations(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> 
         .map(|m| m.version)
         .filter(|v| !applied.contains(v))
         .collect())
+}
+
+/// Hold `channel`'s row until the transaction ends; false if there's no such channel.
+///
+/// A temporary room's row goes with everything in it, so what changes something in a
+/// channel takes the channel first and the rest after: taken the other way round, it and
+/// an ending room would wait for each other. Only its workspace comes before it, which an
+/// audit entry holds: whoever changes the workspace takes that first, then its channels.
+///
+/// To change a workspace, or do one thing at a time in it, take it `FOR NO KEY UPDATE`,
+/// never `FOR UPDATE`. That keeps out others who do and joins (`FOR SHARE`), but not what's
+/// only written down under it, as a post does while it holds its channel (an audit entry,
+/// an event for apps): that would wait for the workspace as the workspace's holder waits for
+/// the channel.
+pub(crate) async fn lock_channel(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "SELECT 1 FROM workspaces WHERE id = (SELECT workspace_id FROM channels WHERE id = $1) \
+         FOR KEY SHARE",
+    )
+    .bind(channel.as_uuid())
+    .execute(&mut *conn)
+    .await?;
+    let there: Option<i32> = sqlx::query_scalar("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
+        .bind(channel.as_uuid())
+        .fetch_optional(conn)
+        .await?;
+    Ok(there.is_some())
+}
+
+/// Commit `tx`, then do `after`: all of it once it's begun, even if whoever asked hangs up
+/// or runs out of time meanwhile.
+pub(crate) async fn commit_then(
+    tx: Transaction<'static, Postgres>,
+    after: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), AppError> {
+    let both = tokio::spawn(async move {
+        tx.commit().await?;
+        after.await;
+        Ok(())
+    });
+    both.await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("what follows a commit: {e}")))?
+}
+
+/// The answer to `err`, met storing something about a channel or a message: `NotFound`
+/// when that's gone, as when a temporary room ended meanwhile.
+pub(crate) fn not_found_if_gone(err: sqlx::Error) -> AppError {
+    let gone = (err.as_database_error()).is_some_and(|d| d.is_foreign_key_violation());
+    match gone {
+        true => AppError::NotFound,
+        false => err.into(),
+    }
 }
 
 /// True if the error is a unique-constraint violation.

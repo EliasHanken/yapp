@@ -161,6 +161,9 @@ mod tests {
                     lockdown: None,
                     timed_out_until: None,
                     rules_pending,
+                    everyone_moves: false,
+                    may_start_rooms: false,
+                    link_cards_off: false,
                 })
                 .collect(),
             direct: Vec::new(),

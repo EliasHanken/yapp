@@ -108,6 +108,7 @@ pub(crate) fn tile_caption(state: &VoiceStateDto, speaking: bool) -> Option<&'st
         speaking,
     ) {
         (true, ..) => Some("Deafened"),
+        _ if state.muted_by_staff => Some("Muted by a moderator"),
         (_, true, ..) => Some("Muted"),
         (_, _, true, _) => Some("Sharing"),
         (_, _, _, true) => Some("Speaking"),
@@ -505,6 +506,7 @@ mod tests {
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
             camera: false,
+            muted_by_staff: false,
         }
     }
 
@@ -527,6 +529,14 @@ mod tests {
             tile_caption(&in_voice(true, true, true), false),
             Some("Deafened"),
             "deafened says the most: they hear nothing either"
+        );
+        let by_a_moderator = VoiceStateDto {
+            muted_by_staff: true,
+            ..in_voice(true, false, false)
+        };
+        assert_eq!(
+            tile_caption(&by_a_moderator, false),
+            Some("Muted by a moderator")
         );
         assert_eq!(
             tile_caption(&in_voice(false, true, false), false),

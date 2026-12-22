@@ -19,6 +19,7 @@ use gpui::{
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::format;
 use yapp_protocol::forward::ForwardedDto;
+use yapp_protocol::interactions::ComponentDto;
 
 pub(crate) use cursor::RowCursor;
 pub(crate) use keyboard::{COMPOSER_KIND, FocusRows, keys_hint};
@@ -133,6 +134,9 @@ impl Shell {
             .flatten();
         let poll = (!collapsed && !being_edited)
             .then(|| self.render_poll(&row, pane, cx))
+            .flatten();
+        let link_cards = (!collapsed && !being_edited)
+            .then(|| self.render_link_cards(&row, cx))
             .flatten();
         // A poll's question is its card's heading.
         let has_poll = poll.is_some();
@@ -311,6 +315,7 @@ impl Shell {
                             .children(components)
                             .children(answers)
                             .children(poll)
+                            .children(link_cards)
                             .children(reactions)
                             .children(quick_reactions)
                             .children(thread_summary)
@@ -365,6 +370,10 @@ impl Shell {
                 && crate::thread_summary::can_start_thread(row, self.client.server_has_threads()),
             edit: can_edit(row, me),
             delete: self.may_delete(row),
+            // Yours or one you may delete, as the server has it.
+            only_links: !collapsed
+                && !self.shown_link_cards(row).is_empty()
+                && self.may_delete(row),
             copy: !collapsed && !row.body.trim().is_empty(),
             forward: !collapsed
                 && !self.fixture
@@ -591,6 +600,9 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> Stri
         Some(g) => format!(" (GIF: {})", g.title.trim()),
         None => String::new(),
     };
+    // What it says is its own group, under the text.
+    let has_card = (row.components.iter()).any(|c| matches!(c, ComponentDto::Card(_)));
+    let card = if has_card { " (card)" } else { "" };
     let forwarded = match &row.forwarded {
         Some(f) => format!("{}: ", forwarded_label(f)),
         None => String::new(),
@@ -598,7 +610,7 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> Stri
     // As it shows: a screen reader reads no markup or code block fences.
     let text = format::rendered(&row.body).text;
     format!(
-        "{name}, {time}: {forwarded}{}{files}{gif}",
+        "{name}, {time}: {forwarded}{}{files}{gif}{card}",
         text.chars().take(280).collect::<String>()
     )
 }

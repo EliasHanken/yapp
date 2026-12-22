@@ -386,6 +386,10 @@ async fn a_new_report_shows_after_the_hidden_one_was_closed_while_away() {
     };
     crate::reports::changed(sh, id, 1);
     assert!(shown());
+    let undo = c.finish_inbox_row(row).await.unwrap();
+    assert!(!shown());
+    c.undo_inbox_done(undo.unwrap()).await.unwrap();
+    assert!(shown(), "put back");
     c.finish_inbox_row(row).await.unwrap();
     assert!(!shown());
     // Connected again, it's still waiting: still hidden.

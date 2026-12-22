@@ -518,6 +518,17 @@ pub struct WorkspaceDto {
     /// page and agree before you post. Only to apps with `welcome.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rules_pending: bool,
+    /// Every member may move people between voice rooms here, not only moderators and
+    /// up. Only to apps with `voice.host.v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everyone_moves: bool,
+    /// You may make a temporary room here (`rooms.v1`), going by the workspace's choice
+    /// and your role. Older apps ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_start_rooms: bool,
+    /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link_cards_off: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -551,6 +562,10 @@ pub struct ChannelDto {
     /// Only to apps with `moderation.v1`.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub slow_mode_s: u32,
+    /// It's a temporary room (`rooms.v1`): it ends once empty, with its messages. Older
+    /// apps ignore this and show the voice channel it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<crate::rooms::RoomDto>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -827,6 +842,11 @@ pub struct MessageDto {
     /// frames included (there without `mine`); gone once deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<crate::polls::PollDto>,
+    /// The cards of its links (`link_cards.v1`), in the links' order; empty: it has none.
+    /// Left out means "this doesn't say", as for `reactions`: live frames for new and
+    /// edited messages leave it out, and `link_card.changed` follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_cards: Option<Vec<crate::link_cards::LinkCardDto>>,
     /// Sent without notifying (#165): don't ping or count it as a mention. It's still
     /// unread.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1224,6 +1244,12 @@ pub enum ErrorCode {
     /// The call has as many cameras on as one call may (`camera.v1`): someone must turn
     /// theirs off first. `409`; the message says how many.
     CamerasFull,
+    /// Unmuting while a moderator's mute holds (`voice.host.v1`); the message says until
+    /// when.
+    VoiceMuted,
+    /// A bot keeps as many keys, or as much, as one installation may
+    /// ([`crate::bot_storage`]): it must delete some first. `409`.
+    StorageFull,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1308,6 +1334,29 @@ pub enum AuditAction {
     /// name. Never the token, and never what it was used for.
     AiTokenCreated,
     AiTokenRevoked,
+    /// Someone was moved between voice rooms, or disconnected from one
+    /// (`voice.host.v1`). Only those who can read the room see it; a move ("from lounge
+    /// to studio"), only those who can read both.
+    VoiceMoved,
+    VoiceDisconnected,
+    /// Someone was muted for everyone in voice (the detail says how long), or their mute
+    /// lifted early.
+    VoiceMuted,
+    VoiceUnmuted,
+    /// Who may move people changed; the detail says to whom.
+    VoiceSettingsChanged,
+    /// Who may make temporary rooms, or how many may be open, changed; the detail says
+    /// to what (`rooms.v1`).
+    RoomSettingsChanged,
+    /// Someone else's temporary room was ended; `target` made it, `detail` is its name, or
+    /// [`crate::rooms::A_PRIVATE_ROOM`].
+    RoomEnded,
+    /// A workspace's link cards were turned on or off (`link_cards.v1`).
+    LinkCardsEnabled,
+    LinkCardsDisabled,
+    /// A moderator left only the links on someone's message; `target` is its author,
+    /// `detail` the channel.
+    LinkCardsHidden,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1416,6 +1465,11 @@ pub enum RateLimitKind {
     Apps,
     /// Sending friend requests (`friends.v1`), counted before the name is looked up.
     FriendRequests,
+    /// Hosting voice (`voice.host.v1`): moving, disconnecting and muting people, all
+    /// together.
+    VoiceHost,
+    /// Making and renaming temporary rooms (`rooms.v1`).
+    Rooms,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,
@@ -1457,6 +1511,10 @@ pub struct VoiceStateDto {
     /// with the seat: a rejoin starts with it off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub camera: bool,
+    /// Muted for everyone by a moderator (`voice.host.v1`), so `self_mute` stays on
+    /// whatever they do; left out when not. Older apps show them as muted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub muted_by_staff: bool,
 }
 
 fn is_false(b: &bool) -> bool {

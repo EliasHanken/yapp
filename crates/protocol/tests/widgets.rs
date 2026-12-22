@@ -139,7 +139,7 @@ fn a_client_skips_node_kinds_it_doesnt_know() {
     assert_eq!(
         read,
         vec![
-            WidgetNode::Unknown,
+            WidgetNode::Unknown(serde_json::json!({ "type": "chart", "points": [1, 2] })),
             WidgetNode::Divider,
             WidgetNode::Text { text: "hi".into() }
         ]

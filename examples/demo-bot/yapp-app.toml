@@ -3,7 +3,7 @@
 manifest = 1
 id = "dev.yapp.demo"
 name = "Demo"
-version = "1.1.0"
+version = "1.2.0"
 description = "Rolls dice, reminds people and keeps a daily standup."
 host_api = "^1"
 scopes = ["commands", "members:read", "messages:write", "widgets"]
@@ -25,7 +25,7 @@ options = [
 
 [[commands]]
 name = "standup"
-description = "Open today's standup in the Details panel"
+description = "Open today's standup"
 
 [[widgets]]
 id = "standup"

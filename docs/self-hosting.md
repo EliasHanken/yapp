@@ -101,6 +101,19 @@ curl https://chat.example.org/healthz      # prints "ok"
 The server refuses plain HTTP on a public address. Without `YAPP_TLS_CERT` and
 `YAPP_TLS_KEY` it only binds to this machine (127.0.0.1).
 
+### What the server asks GitHub
+
+A link to a public pull request, issue or workflow run on GitHub, in a workspace's channel,
+shows a card with its title and state. The server asks `https://api.github.com` for it,
+without an account; people's apps don't. GitHub sees your server's address and which items
+are linked, never who linked them or where. It answers 60 such requests an hour for your
+address: past that, new links stay plain links until the next hour, and cards keep the time
+they're from. One person's links may cause 15 of them an hour and a workspace's 30; opening
+channels, which looks again at what's old, 5 and 10 more.
+
+A workspace's owner or admins turn this off in Settings › This workspace › GitHub. To turn
+it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
+
 ### Behind a reverse proxy instead
 
 If a proxy (Caddy, nginx, `tailscale serve`) on the same machine already does TLS, drop
@@ -203,6 +216,77 @@ rtc:
     downstream_enabled: true
 ```
 
+### YAPP's own bots (optional)
+
+YAPP comes with a few bots of its own, which a workspace's admin adds with one click. They
+run beside the server as a second process of the same program, `yapp-server bots`, with a
+user of its own, so a bot that fails can't stop chat. This version's list is still empty:
+the process then ends by itself, and you can set this up now or later. Without it, the
+server runs as before and offers no such bots.
+
+At each start the server writes a new key to a file, and the bots' process reads it. The key
+lets its holder act as every one of those bots, so only the two users may read the file.
+Make the second user and the folder:
+
+```sh
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin yapp-bots
+echo 'd /run/yapp-bots 2750 yapp yapp-bots -' | sudo tee /etc/tmpfiles.d/yapp-bots.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/yapp-bots.conf
+```
+
+(`2750`: only `yapp` writes there, and the files get the group `yapp-bots`, which may read
+them. The server refuses a folder others can write in.) Tell the server, in
+`/etc/yapp/yapp.env`:
+
+```sh
+YAPP_BOTS_KEY_FILE=/run/yapp-bots/key
+```
+
+and in `yapp.service` let it write there: `ReadWritePaths=/var/lib/yapp -/run/yapp-bots`.
+Then the second unit, `/etc/systemd/system/yapp-bots.service`:
+
+```ini
+[Unit]
+Description=YAPP's official bots
+After=yapp.service
+PartOf=yapp.service
+
+[Service]
+User=yapp-bots
+Group=yapp-bots
+Environment=YAPP_BOTS_KEY_FILE=/run/yapp-bots/key
+ExecStart=/usr/local/bin/yapp-server bots
+Restart=on-failure
+RestartSec=5
+MemoryMax=128M
+CPUQuota=20%
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
+RestrictAddressFamilies=AF_INET AF_INET6
+InaccessiblePaths=-/etc/yapp -/var/lib/yapp
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=yapp.service
+```
+
+```sh
+sudo systemctl daemon-reload && sudo systemctl enable yapp-bots
+sudo systemctl restart yapp          # starts both
+journalctl -u yapp -u yapp-bots -n 20
+```
+
+The bots reach the server on 127.0.0.1 alone, at a port the server picks at each start and
+writes beside the key; your proxy and your firewall need no change. This unit hasn't been
+tried on a real machine yet: report anything that doesn't match.
+
+To turn the bots off, set `YAPP_NO_OFFICIAL_BOTS=1` (or `--no-official-bots`) and restart
+the server: nobody can add one, and those already added stop answering until you turn them
+on again.
+
 ## 6. The first account
 
 ```sh
@@ -291,10 +375,52 @@ the server again.
 server, backs it up, restores it, checks every table and file, and signs in on the copy.
 Run it after changing anything about backups.
 
-## 8. Upgrading
+## 8. Moving to a new address
+
+Each app remembers the address it signed in to. If that address just stops, its person
+can't connect and has to sign in again at the new one. So let both work for a while. Here
+you move from `chat.example.org` to `chat.example.com`:
+
+1. Point the new name at the same server, and leave the old one as it is. If your DNS
+   provider can put a proxy in front of a name (Cloudflare's orange cloud), turn that off:
+   calls don't go through it.
+2. Let the server answer on both names:
+   - **The server does TLS itself:** get one certificate for both. The first `-d` is the
+     name you have, and `--cert-name` keeps certbot renewing the same certificate:
+
+     ```sh
+     sudo certbot certonly --standalone --cert-name chat.example.org \
+       -d chat.example.org -d chat.example.com \
+       --deploy-hook 'install -o yapp -m 0600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" /etc/yapp/tls/'
+     ```
+
+     The server picks it up within 10 minutes.
+   - **Behind a proxy:** give the new name the same settings as the old one. In Caddy, put
+     both on one line: `chat.example.com, chat.example.org {`. If you have voice, do the
+     same for the media name.
+3. Check that `curl https://chat.example.com/healthz` and the same on the old name both
+   print `ok`.
+4. In `/etc/yapp/yapp.env`, set `YAPP_PUBLIC_ORIGIN=https://chat.example.com`, and
+   `YAPP_MEDIA_URL` if the media name changed. When nobody is in a call, `sudo systemctl
+   restart yapp`. New invite links use the new name; old links and apps keep working.
+5. Tell people the new address. An app moves when its person signs in there. Look over
+   webhooks set up elsewhere, such as at GitHub: they still call the old name.
+
+If you built the apps yourself with an update address on the old name, that address is
+built in: keep publishing there until everyone has a newer app.
+
+Take the old name away last, when nobody uses it, and keep the domain itself for a good
+while after. Whoever gets it next could pose as your server to an app that still knows it.
+
+If you used the scripts in `deployment/hetzner`, `box/set-names.sh` does steps 2 to 4 except
+the restart ([its README](../deployment/hetzner/README.md#11-moving-to-a-new-domain)).
+
+## 9. Upgrading
 
 Back up, install the new binary, then `sudo systemctl restart yapp`. `--migrate` in the
-unit applies database changes on start. Desktop apps reconnect by themselves.
+unit applies database changes on start. Desktop apps reconnect by themselves. Your unit
+file keeps working as it is: YAPP's own bots need [a second one](#yapps-own-bots-optional),
+and without it the server runs without them.
 
 Going back to an older binary after a migration means restoring the backup you made
 first: an older binary refuses the newer schema. That matters for one release in

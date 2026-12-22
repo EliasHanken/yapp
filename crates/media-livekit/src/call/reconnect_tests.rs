@@ -10,7 +10,7 @@ use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{MediaBackend as _, Pass};
+use yapp_server::media::{MediaBackend as _, Occupant, Pass};
 
 use super::*;
 use crate::{Headless, Pace};
@@ -76,6 +76,7 @@ pub(super) fn pass(media: &LiveKit, channel: ChannelId, sources: &[MediaSource])
     MediaPass {
         url: pass.url,
         token: pass.token,
+        microphone: sources.contains(&MediaSource::Microphone),
     }
 }
 
@@ -88,6 +89,16 @@ pub(super) async fn placed_in(channel: ChannelId, audio: Headless) -> Option<Pla
         MediaSource::Camera,
     ];
     let pass = pass(&media, channel, &sources);
+    Some(placed_with(media, channel, pass, audio).await)
+}
+
+/// A call in `channel` with `pass` to it.
+pub(super) async fn placed_with(
+    media: LiveKit,
+    channel: ChannelId,
+    pass: MediaPass,
+    audio: Headless,
+) -> Placed {
     let (events, heard) = CallEvents::channel();
     let (call, _) = LiveKitCall::connect(
         LiveKitEngine::headless(audio),
@@ -103,12 +114,12 @@ pub(super) async fn placed_in(channel: ChannelId, audio: Headless) -> Option<Pla
     )
     .await
     .unwrap();
-    Some(Placed {
+    Placed {
         call,
         media,
         channel: channel.to_string(),
         heard,
-    })
+    }
 }
 
 impl Placed {
@@ -117,6 +128,16 @@ impl Placed {
         let all = self.call.room.local_participant().track_publications();
         let from = |p: &&LocalTrackPublication| p.source() == source;
         all.values().filter(from).map(|p| p.sid()).collect()
+    }
+
+    /// The server lets this call send `sources` from now on, and nothing else.
+    pub(super) async fn may_send(&self, sources: &[MediaSource]) {
+        let who = Occupant {
+            room: self.channel.clone(),
+            identity: self.call.room.local_participant().identity().to_string(),
+        };
+        let there = self.media.restrict(&who, sources).await.unwrap();
+        assert!(there.is_some(), "in the room");
     }
 
     /// Whether LiveKit carries a track of `source` (its name for it) from this call.

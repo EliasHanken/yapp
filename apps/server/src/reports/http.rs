@@ -18,6 +18,7 @@ use super::store::{self, OpenReport, Queue};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
+use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
 use crate::hub::Audience;
 use crate::messaging::{self, Deleted};
@@ -100,23 +101,26 @@ pub async fn resolve_report(
 ) -> Result<StatusCode, AppError> {
     let id = parse_id::<ReportId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
-    let actor = session.user.id;
-    // Claimed before acting, so two workers resolving at once can't both act. The
-    // action runs in the claim's transaction: if it fails, nothing is done and the
-    // report stays open; if it works, it commits with the report closed and audited.
-    let mut claim = store::claim(&state.pool, actor, id).await?;
-    let report = claim.report;
-    let done = act(claim.conn(), actor, &report, &req).await?;
-    store::finish(claim, actor, req.action).await?;
-    match done {
-        Done::Nothing => {}
-        Done::Deleted(channel, deleted) => {
-            chat::publish_delete(&state, channel, *deleted).await;
+    to_the_end(async move {
+        let actor = session.user.id;
+        // Claimed before acting, so two workers resolving at once can't both act. The
+        // action runs in the claim's transaction: if it fails, nothing is done and the
+        // report stays open; if it works, it commits with the report closed and audited.
+        let mut claim = store::claim(&state.pool, actor, id).await?;
+        let report = claim.report;
+        let done = act(claim.conn(), actor, &report, &req).await?;
+        store::finish(claim, actor, req.action).await?;
+        match done {
+            Done::Nothing => {}
+            Done::Deleted(channel, deleted) => {
+                chat::publish_delete(&state, channel, *deleted).await;
+            }
+            Done::AccessChanged(user) => state.access_changed(&[user]).await,
         }
-        Done::AccessChanged(user) => state.access_changed(&[user]).await,
-    }
-    tell_workers(&state, report.queue).await;
-    Ok(StatusCode::NO_CONTENT)
+        tell_workers(&state, report.queue).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// What an action did that others must hear of, once it's committed.

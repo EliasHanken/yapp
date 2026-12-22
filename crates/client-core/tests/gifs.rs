@@ -445,7 +445,7 @@ async fn a_gif_sent_during_a_hold_arrives_after_the_held_text(pool: PgPool) {
         order(&bob)
     );
     assert_eq!(
-        alice.take_back(first).await.unwrap(),
+        alice.take_back(ch, first).await.unwrap(),
         yapp_client_core::TakeBack::TooLate
     );
 }
