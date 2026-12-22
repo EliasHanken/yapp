@@ -139,7 +139,8 @@ pub async fn create(
     let fresh = Fresh::new(id, sealing)?;
     sqlx::query(
         "INSERT INTO webhooks (id, workspace_id, channel_id, bot_id, token_hash, secret_ct, \
-         secret_nonce, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         secret_nonce, created_by, secrets_holder) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)",
     )
     .bind(id.as_uuid())
     .bind(workspace.as_uuid())
@@ -360,12 +361,14 @@ pub async fn regenerate(
     let row = managed(&mut tx, actor, id).await?;
     let fresh = Fresh::new(id, sealing)?;
     sqlx::query(
-        "UPDATE webhooks SET token_hash = $2, secret_ct = $3, secret_nonce = $4 WHERE id = $1",
+        "UPDATE webhooks SET token_hash = $2, secret_ct = $3, secret_nonce = $4, \
+         secrets_holder = $5 WHERE id = $1",
     )
     .bind(id.as_uuid())
     .bind(&fresh.token_hash)
     .bind(&fresh.sealed.ciphertext)
     .bind(&fresh.sealed.nonce[..])
+    .bind(actor.as_uuid())
     .execute(&mut *tx)
     .await?;
     moderation::record(

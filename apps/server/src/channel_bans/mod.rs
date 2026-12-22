@@ -6,6 +6,11 @@
 //! who may read a channel holds to it. A ban leaves the person's place in a private
 //! channel alone: that counts again once the ban ends.
 //!
+//! It covers the bots that act for them too: those whose token they were handed, of the
+//! apps they develop, and webhooks whose address they were handed. That's looked up each
+//! time (`bot_keepers`), so it holds whichever came first, and ends when someone else makes
+//! a new token or address.
+//!
 //! [`authz::readable_predicate!`]: crate::authz
 
 pub mod http;
@@ -245,16 +250,17 @@ pub(crate) async fn kept_out_of(
     Ok(by_workspace)
 }
 
-/// Whether someone keeps `user` out of `channel` now.
+/// Whether someone keeps `user` out of `channel` now, or of a bot, whoever holds it.
 pub(crate) async fn is_kept_out(
     conn: &mut PgConnection,
     user: UserId,
     channel: ChannelId,
 ) -> Result<bool, AppError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM channel_bans WHERE channel_id = $1 AND user_id = $2 \
-         AND (until IS NULL OR until > now()))",
-    )
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM channels c WHERE c.id = $1 AND ",
+        authz::kept_out_predicate!("$2"),
+        ")"
+    ))
     .bind(channel.as_uuid())
     .bind(user.as_uuid())
     .fetch_one(conn)

@@ -26,9 +26,22 @@ matches 44,000 messages.
 compared with each of the person's bans. Written as a value, it's worked out with the rest
 of the channel's rule, once a channel.
 
+**With the bots of people kept out** (the rule as it is now; `bot_keepers`, 60 bots, each
+held by someone with 25 bans), measured later, average ± deviation of 2 s, two rounds:
+
+| ms | Before channel bans | A person | A bot |
+|---|---|---|---|
+| All channels someone reads | 0.25 ± 0.08 / 0.27 ± 0.07 | 0.32 ± 0.09 / 0.32 ± 0.09 | 0.20 ± 0.06 / 0.24 ± 0.07 |
+| One channel | 0.05 ± 0.03 / 0.07 ± 0.03 | 0.08 ± 0.04 / 0.08 ± 0.04 | 0.09 ± 0.05 / 0.08 ± 0.05 |
+| Search | 33.4 ± 3.5 / 30.5 ± 3.3 | 35.6 ± 3.3 / 33.6 ± 2.5 | 37.3 ± 6.3 / 33.8 ± 4.4 |
+| Everyone who reads a channel | 0.21 ± 0.07 / 0.20 ± 0.06 | 7.4 ± 1.7 / 6.7 ± 0.7 | |
+
+Search is 7 to 10 % slower for a person, at the edge of the target, on a search that
+matches a fifth of all messages.
+
 "Everyone who reads a channel" is asked when a topic, name or slow mode changes, when a
 room ends, and for the list of members. It used to be the workspace's members without a
-rule; now each of them is asked about, which costs 2 µs a person. Its first form read the
+rule; now each of them is asked about, which costs about 7 µs a person. Its first form read the
 members of every channel on the server for a private one (the 15 ms).
 
 Not measured: the painted app, and the `reconnect_burst` load scenario. Keeping someone out

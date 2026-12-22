@@ -559,6 +559,7 @@ const KEPT: &[(&str, &str)] = &[
     ("stickers", "created_by"),
     ("invites", "created_by"),
     ("app_installations", "installed_by"),
+    ("app_installations", "token_holder"),
     ("apps", "developer_id"),
     ("app_installations", "bot_id"),
     // A direct conversation keeps both its people, so the other keeps it.
@@ -572,6 +573,7 @@ const KEPT: &[(&str, &str)] = &[
     ("workspace_lockdowns", "started_by"),
     // Incoming webhooks: who made one, as with `invites.created_by`; its bot is no person.
     ("webhooks", "created_by"),
+    ("webhooks", "secrets_holder"),
     ("webhooks", "bot_id"),
 ];
 

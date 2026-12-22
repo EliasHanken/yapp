@@ -393,8 +393,9 @@ AND EXISTS (SELECT 1 FROM memberships m
                AND (m.role = ANY (r.held_by)
                  OR EXISTS (SELECT 1 FROM member_roles mr
                             WHERE mr.role_id = r.id AND mr.user_id = $u)))))
-AND EXISTS (SELECT 1 FROM channel_bans b WHERE b.channel_id = c.id AND b.user_id = $u
-            AND (b.until IS NULL OR b.until > now())) IS NOT TRUE
+AND EXISTS (SELECT 1 FROM channel_bans b WHERE b.channel_id = c.id
+            AND (b.until IS NULL OR b.until > now())
+            AND (b.user_id = $u OR …one of $u's bot_keepers…)) IS NOT TRUE
 ```
 
 The conversation half doesn't change. Everything in the "Who uses that rule" row above
@@ -553,6 +554,9 @@ moderator the name of a room they can't see. Moving yourself is a join and isn't
 - Connections stay open: the hub takes just the channel out of them (`channel_lost`).
 - Refused on someone's own temporary room, which can be ended instead.
 - Changes count towards the limit on small changes (60 a minute) that is there already.
+- It covers the bots that act for them: whose token they hold, of an app they develop, or a
+  webhook whose address they were handed (the `bot_keepers` view). Another admin making a
+  new token or address gives the bot the channel back.
 
 What holds:
 

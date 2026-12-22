@@ -18,6 +18,7 @@ mod voice;
 
 use std::time::Duration;
 
+use app_support::{SCOPES, manifest_for};
 use futures_util::StreamExt;
 use media::{Asked, FakeMedia, eventually};
 use reqwest::{Method, Response, StatusCode};
@@ -25,15 +26,20 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
 use uuid::Uuid;
-use yapp_domain::{ChannelId, ClientMessageId, MessageId, UserId};
+use yapp_domain::{AppId, ChannelId, ClientMessageId, MessageId, UserId};
+use yapp_protocol::apps::{BotTokenResponse, RegisterAppResponse};
+use yapp_protocol::bot_gateway::BotServerFrame;
 use yapp_protocol::channel_bans::{ChannelBanDto, ChannelBansResponse, KeptOutDto};
+use yapp_protocol::events::Event;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AttachmentDto, AuditAction, AuditLogResponse, CreateInviteResponse, ListWorkspacesResponse,
     MessageDto, WorkspaceDto,
 };
+use yapp_protocol::webhooks::WebhookCreatedResponse;
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
+use yapp_server::apps::limits::Budget;
 use yapp_server::channel_bans::forget_ended;
 use yapp_server::testing::{add_channel_member, add_member, insert_channel};
 
@@ -50,7 +56,63 @@ fn busy() -> Config {
     }
 }
 
+/// [`busy`], for bots too, with their events on their way at once.
+fn with_bots() -> Config {
+    Config {
+        delivery: DeliveryConfig {
+            poll: Duration::from_millis(50),
+            development: true,
+            ..DeliveryConfig::default()
+        },
+        bot_limits: Budget {
+            channel_writes_per_second: 1_000,
+            ..Budget::default()
+        },
+        ..busy()
+    }
+}
+
 impl Ctx {
+    /// An app of `developer`'s that is told of new messages, which any admin may install.
+    async fn shared_app(&self, developer: &str) -> AppId {
+        let events = "events = [\"message.created\"]\n";
+        let toml = manifest_for("com.example.poll", "1.0.0", &SCOPES, events);
+        let r = self.register(developer, &toml).await;
+        let app: RegisterAppResponse = r.json().await.unwrap();
+        let shared = json!({ "shared": true });
+        let r = self.patch_app(developer, app.app.id, shared).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        app.app.id
+    }
+
+    /// The messages the bot with `token` is told of, until nothing more comes.
+    async fn bot_heard(&self, token: &str) -> Vec<MessageId> {
+        let mut events = bot_ws::gateway(self, token).await;
+        let mut heard = Vec::new();
+        while let Some(frame) = bot_ws::next(&mut events, Duration::from_millis(500)).await {
+            if let BotServerFrame::Event { event } = frame {
+                if let Event::MessageCreated(m) = &event.event {
+                    heard.push(m.message.id);
+                }
+                bot_ws::ack(&mut events, event.delivery_id).await;
+            }
+        }
+        heard
+    }
+
+    async fn bot_says(&self, token: &str, channel: ChannelId) -> StatusCode {
+        let body = json!({ "client_message_id": Uuid::now_v7(), "body": "beep" });
+        let path = format!("/v1/bot/channels/{channel}/messages");
+        self.post_json(token, &path, &body).await.status()
+    }
+
+    async fn made_admin(&self, owner: &str, who: UserId) {
+        let path = format!("/v1/workspaces/{}/members/{who}/role", self.s.ws_a);
+        let admin = json!({ "role": "admin" });
+        let r = self.ask(owner, Method::PUT, &path, &admin).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
     async fn keep_out(&self, token: &str, ch: ChannelId, who: UserId, minutes: Value) -> Response {
         let body = json!({ "minutes": minutes, "reason": "spam" });
         let path = format!("/v1/channels/{ch}/bans/{who}");
@@ -175,10 +237,7 @@ async fn a_ban_beats_every_way_in(pool: PgPool) {
     let r = c.ask(&alice, Method::PUT, &path, &json!({})).await;
     assert_eq!(r.status(), StatusCode::CONFLICT);
     // A power over channels is none either.
-    let path = format!("/v1/workspaces/{}/members/{}/role", c.s.ws_a, c.s.bob);
-    let admin = json!({ "role": "admin" });
-    let r = c.ask(&alice, Method::PUT, &path, &admin).await;
-    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    c.made_admin(&alice, c.s.bob).await;
     assert!(!c.reads(&bob, public).await && !c.reads(&bob, private).await);
     assert_eq!(
         c.let_in(&bob, public, c.s.bob).await,
@@ -205,10 +264,7 @@ async fn every_door_is_shut(pool: PgPool) {
     );
     let lounge = c.room(&alice, c.s.ws_a, "lounge", "public").await;
     // An admin, so that every door was his to open.
-    let path = format!("/v1/workspaces/{}/members/{}/role", c.s.ws_a, c.s.bob);
-    let admin = json!({ "role": "admin" });
-    let r = c.ask(&alice, Method::PUT, &path, &admin).await;
-    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    c.made_admin(&alice, c.s.bob).await;
     let r = (c.http)
         .post(c.url(&format!("/v1/channels/{here}/attachments")))
         .query(&[("name", "notes.txt")])
@@ -659,15 +715,7 @@ async fn rejoining_doesnt_lift_it(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_bot_can_be_kept_out(pool: PgPool) {
-    let config = Config {
-        delivery: DeliveryConfig {
-            poll: Duration::from_millis(50),
-            development: true,
-            ..DeliveryConfig::default()
-        },
-        ..busy()
-    };
-    let c = Ctx::with_config(pool, config).await;
+    let c = Ctx::with_config(pool, with_bots()).await;
     let alice = c.login("alice").await;
     let scopes = ["messages:read", "messages:write"];
     let events = "events = [\"message.created\"]\n";
@@ -680,24 +728,87 @@ async fn a_bot_can_be_kept_out(pool: PgPool) {
     c.says(&alice, here, json!({ "body": "without it" })).await;
     let nearby = c.says(&alice, other, json!({ "body": "with it" })).await;
 
-    let mut events = bot_ws::gateway(&c, &app.token).await;
-    let mut heard = Vec::new();
-    while let Some(frame) = bot_ws::next(&mut events, Duration::from_millis(500)).await {
-        if let yapp_protocol::bot_gateway::BotServerFrame::Event { event } = frame {
-            if let yapp_protocol::events::Event::MessageCreated(m) = &event.event {
-                heard.push(m.message.id);
-            }
-            bot_ws::ack(&mut events, event.delivery_id).await;
-        }
-    }
-    assert_eq!(heard, [nearby.id]);
-    let post = async |channel: ChannelId| {
-        let body = json!({ "client_message_id": Uuid::now_v7(), "body": "beep" });
-        let path = format!("/v1/bot/channels/{channel}/messages");
-        c.post_json(&app.token, &path, &body).await.status()
+    assert_eq!(c.bot_heard(&app.token).await, [nearby.id]);
+    assert_eq!(c.bot_says(&app.token, other).await, StatusCode::CREATED);
+    assert_eq!(c.bot_says(&app.token, here).await, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bot_reads_no_more_than_whoever_holds_its_token(pool: PgPool) {
+    let c = Ctx::with_config(pool, with_bots()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (ws, here) = (c.s.ws_a, c.s.a_general);
+    let other = insert_channel(&c.pool, ws, "random", "public").await;
+    let app = c.shared_app(&alice).await;
+    c.made_admin(&alice, c.s.bob).await;
+    let bobs = c.installed(&bob, ws, app).await;
+    assert_eq!(c.bot_says(&bobs.token, here).await, StatusCode::CREATED);
+
+    // Kept out after the bot came: it counts from then on.
+    c.kept(&alice, here, c.s.bob).await;
+    let without = c.says(&alice, here, json!({ "body": "without it" })).await;
+    let nearby = c.says(&alice, other, json!({ "body": "with it" })).await;
+    let heard = c.bot_heard(&bobs.token).await;
+    assert!(heard.contains(&nearby.id) && !heard.contains(&without.id));
+    assert_eq!(c.bot_says(&bobs.token, here).await, StatusCode::NOT_FOUND);
+    assert_eq!(c.bot_says(&bobs.token, other).await, StatusCode::CREATED);
+    // Nor does a new token, or a new bot, change it.
+    let id = bobs.installation.id;
+    let again: BotTokenResponse = c.act(&bob, id, "token").await.json().await.unwrap();
+    assert_eq!(c.bot_says(&again.token, here).await, StatusCode::NOT_FOUND);
+    let path = format!("/v1/installations/{id}");
+    let gone = c.ask(&bob, Method::DELETE, &path, &json!({})).await;
+    assert_eq!(gone.status(), StatusCode::NO_CONTENT);
+    let second = c.installed(&bob, ws, app).await;
+    assert_eq!(c.bot_says(&second.token, here).await, StatusCode::NOT_FOUND);
+
+    // Let back in, so is the bot.
+    c.let_in(&alice, here, c.s.bob).await;
+    assert_eq!(c.bot_says(&second.token, here).await, StatusCode::CREATED);
+    // In someone else's hands it reads there, and they aren't given back.
+    c.kept(&alice, here, c.s.bob).await;
+    let id = second.installation.id;
+    let alices: BotTokenResponse = c.act(&alice, id, "token").await.json().await.unwrap();
+    assert_eq!(c.bot_says(&alices.token, here).await, StatusCode::CREATED);
+    let r = c.act(&bob, id, "token").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_isnt_told_of_a_channel_its_developer_is_kept_out_of(pool: PgPool) {
+    let c = Ctx::with_config(pool, with_bots()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let here = c.s.a_general;
+    let app = c.shared_app(&bob).await;
+    let app = c.installed(&alice, c.s.ws_a, app).await;
+    assert_eq!(c.bot_says(&app.token, here).await, StatusCode::CREATED);
+    c.kept(&alice, here, c.s.bob).await;
+    assert_eq!(c.bot_says(&app.token, here).await, StatusCode::NOT_FOUND);
+    c.let_in(&alice, here, c.s.bob).await;
+    assert_eq!(c.bot_says(&app.token, here).await, StatusCode::CREATED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_webhook_stops_while_whoever_holds_its_address_is_kept_out(pool: PgPool) {
+    let c = Ctx::with_config(pool, busy()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let here = c.s.a_general;
+    c.made_admin(&alice, c.s.bob).await;
+    let path = format!("/v1/workspaces/{}/webhooks", c.s.ws_a);
+    let body = json!({ "channel_id": here, "name": "Deploys" });
+    let r = c.ask(&bob, Method::POST, &path, &body).await;
+    let made: WebhookCreatedResponse = r.json().await.unwrap();
+    let post = async |path: &str| {
+        let r = c.http.post(c.url(path)).json(&json!({ "text": "done" }));
+        r.send().await.unwrap().status()
     };
-    assert_eq!(post(other).await, StatusCode::CREATED);
-    assert_eq!(post(here).await, StatusCode::NOT_FOUND);
+    assert!(post(&made.secrets.path).await.is_success());
+    c.kept(&alice, here, c.s.bob).await;
+    assert_eq!(post(&made.secrets.path).await, StatusCode::NOT_FOUND);
+    let path = format!("/v1/webhooks/{}/regenerate", made.webhook.id);
+    let r = c.ask(&alice, Method::POST, &path, &json!({})).await;
+    let renewed: WebhookCreatedResponse = r.json().await.unwrap();
+    assert!(post(&renewed.secrets.path).await.is_success());
 }
 
 #[sqlx::test(migrations = "./migrations")]

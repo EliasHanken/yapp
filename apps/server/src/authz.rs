@@ -31,20 +31,38 @@ macro_rules! belongs_predicate {
 }
 pub(crate) use belongs_predicate;
 
+/// SQL predicate over a `channels c` row: someone keeps the user `$u` out of it now
+/// ([`crate::channel_bans`]), or, of a bot, whoever gets what it reads or speaks through it
+/// (the `bot_keepers` view: who holds its token, its app's developer).
+macro_rules! kept_out_predicate {
+    ($u:literal) => {
+        concat!(
+            "(EXISTS (SELECT 1 FROM channel_bans kb WHERE kb.channel_id = c.id ",
+            "AND kb.user_id = ",
+            $u,
+            " AND (kb.until IS NULL OR kb.until > now())) ",
+            "OR EXISTS (SELECT 1 FROM bot_keepers bk JOIN channel_bans kb ",
+            "ON kb.user_id = bk.user_id WHERE bk.bot_id = ",
+            $u,
+            " AND kb.channel_id = c.id AND (kb.until IS NULL OR kb.until > now())))"
+        )
+    };
+}
+pub(crate) use kept_out_predicate;
+
 /// SQL predicate over a `channels c` row: the user bound at parameter `$u` may read it.
-/// They belong there, and nobody keeps them out ([`crate::channel_bans`]).
+/// They belong there, and nobody keeps them out ([`kept_out_predicate`]).
 ///
-/// `IS NOT TRUE` rather than `NOT EXISTS`: that would be made into a join with every
+/// `IS NOT TRUE` rather than `NOT`: Postgres would make that into a join with every
 /// message a search finds, where this is asked once a channel (docs/benchmarks/access.md).
 macro_rules! readable_predicate {
     ($u:literal) => {
         concat!(
             "(",
             $crate::authz::belongs_predicate!($u),
-            " AND EXISTS (SELECT 1 FROM channel_bans kb WHERE kb.channel_id = c.id ",
-            "AND kb.user_id = ",
-            $u,
-            " AND (kb.until IS NULL OR kb.until > now())) IS NOT TRUE)"
+            " AND ",
+            $crate::authz::kept_out_predicate!($u),
+            " IS NOT TRUE)"
         )
     };
 }

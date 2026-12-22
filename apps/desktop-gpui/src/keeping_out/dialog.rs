@@ -174,7 +174,7 @@ impl Render for KeepOutDialog {
             .child(form::field("Why", &self.reason, &t, window, cx))
             .child(div().text_color(c.muted).child(
                 "They're told that a moderator did this, not who or why. Other moderators can \
-                 see both.",
+                 see both. Bots and webhooks they set up lose the channel too.",
             ))
             .when_some(self.error.clone(), |d, e| {
                 d.child(

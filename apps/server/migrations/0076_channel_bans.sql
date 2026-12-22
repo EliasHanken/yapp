@@ -14,6 +14,31 @@ CREATE TABLE channel_bans (
 CREATE INDEX channel_bans_user ON channel_bans (user_id);
 CREATE INDEX channel_bans_until ON channel_bans (until) WHERE until IS NOT NULL;
 
+-- What a bot reads, someone gets: whoever was handed its token, and its app's developer,
+-- whose server is told of what happens. A webhook speaks for whoever was handed its
+-- address. So a bot is kept out of what any of them is kept out of (`bot_keepers`), also
+-- when that comes later. Handed over since they were made: the audit log knows.
+ALTER TABLE app_installations
+    ADD COLUMN token_holder uuid REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE webhooks
+    ADD COLUMN secrets_holder uuid REFERENCES users (id) ON DELETE SET NULL;
+UPDATE app_installations i SET token_holder = COALESCE(
+    (SELECT l.actor_id FROM audit_log l
+     WHERE l.action = 'app_token_rotated' AND l.target_user_id = i.bot_id
+     ORDER BY l.id DESC LIMIT 1),
+    i.installed_by);
+UPDATE webhooks w SET secrets_holder = COALESCE(
+    (SELECT l.actor_id FROM audit_log l
+     WHERE l.action = 'webhook_regenerated' AND l.target_user_id = w.bot_id
+     ORDER BY l.id DESC LIMIT 1),
+    w.created_by);
+CREATE VIEW bot_keepers AS
+    SELECT i.bot_id, i.token_holder AS user_id FROM app_installations i
+    UNION ALL
+    SELECT i.bot_id, a.developer_id FROM app_installations i JOIN apps a ON a.id = i.app_id
+    UNION ALL
+    SELECT w.bot_id, w.secrets_holder FROM webhooks w;
+
 -- Both changes are audited: the list from 0070_link_cards.sql, plus two.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
