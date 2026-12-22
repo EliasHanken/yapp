@@ -854,37 +854,58 @@ async fn old_items_are_finished_and_later_forgotten(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn the_oldest_beyond_the_most_are_finished(pool: PgPool) {
     let c = Ctx::new(pool).await;
-    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let alice = c.login("alice").await;
     let (_, eve) = c.joins("eve", c.s.ws_a).await;
     let hers = c.says(&alice, c.s.a_general, "@eve").await.id;
-    c.says(&alice, c.s.a_general, "from before").await;
-    // More messages than a person writes in a test, and each needs bob.
-    sqlx::query(
-        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body) \
-         SELECT gen_random_uuid(), $1, 1000 + n, $2, gen_random_uuid(), 'm' || n \
-         FROM generate_series(1, $3) n",
-    )
-    .bind(c.s.a_general.as_uuid())
-    .bind(c.s.alice.as_uuid())
-    .bind(MAX_OPEN as i32 + 3)
-    .execute(&c.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO inbox_items (user_id, message_id, kind, since) \
-         SELECT $1, id, 'mention', now() - make_interval(mins => (2000 - seq)::int) \
-         FROM messages WHERE seq > 1000",
-    )
-    .bind(c.s.bob.as_uuid())
-    .execute(&c.pool)
-    .await
-    .unwrap();
+    c.piles_up(c.s.bob, c.s.alice, ("m", MAX_OPEN + 3, 0), None)
+        .await;
     sweep(c.srv.state()).await.unwrap();
-    let finished = c.page(&bob, "?done=true").await.items;
-    let mut bodies: Vec<&str> = finished.iter().map(|i| i.message.body.as_str()).collect();
-    bodies.sort_unstable();
-    assert_eq!(bodies, ["m1", "m2", "m3"], "the oldest");
+    assert_eq!(
+        c.piled(c.s.bob, "m", true).await,
+        ["m3", "m2", "m1"],
+        "the oldest"
+    );
     assert_eq!(c.listed(&eve).await, [(hers, InboxKind::Mention)]);
+}
+
+/// Someone you blocked, or a channel you lost, takes no room in your list.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_you_cannot_see_pushes_nothing_out(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    let (eve, _) = c.joins("eve", c.s.ws_a).await;
+    c.piles_up(c.s.bob, c.s.alice, ("kept", 3, 60), None).await;
+    c.piles_up(c.s.bob, eve, ("hidden", MAX_OPEN + 2, 0), None)
+        .await;
+    c.blocks(&bob, eve, true).await;
+    sweep(c.srv.state()).await.unwrap();
+    assert_eq!(
+        c.piled(c.s.bob, "kept", false).await,
+        ["kept3", "kept2", "kept1"]
+    );
+    // What's hidden has a limit too, its own.
+    assert_eq!(
+        c.piled(c.s.bob, "hidden", true).await,
+        ["hidden2", "hidden1"]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_busy_person_pushes_out_nobody_else(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (eve, _) = c.joins("eve", c.s.ws_a).await;
+    c.piles_up(c.s.bob, c.s.alice, ("old", 3, 60), None).await;
+    c.piles_up(c.s.bob, eve, ("busy", MAX_OPEN, 0), None).await;
+    sweep(c.srv.state()).await.unwrap();
+    assert_eq!(
+        c.piled(c.s.bob, "old", false).await,
+        ["old3", "old2", "old1"]
+    );
+    assert_eq!(
+        c.piled(c.s.bob, "busy", true).await,
+        ["busy3", "busy2", "busy1"],
+        "the oldest of theirs make room"
+    );
 }
 
 /// The channel is locked while an answer is sent, so it finishes no more than a list
@@ -1001,4 +1022,31 @@ async fn an_answer_finishes_only_what_its_author_had_read(pool: PgPool) {
     assert_eq!(c.listed(&bob).await, [(unread.id, InboxKind::Mention)]);
     let finished = c.finished(&bob).await;
     assert!(finished.contains(&root.id) && finished.contains(&read.id));
+}
+
+/// A deleted account keeps its place in a group conversation, so its old messages can
+/// still be quoted there: that needs nobody.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_account_gets_nothing_and_keeps_nothing(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (eve, _) = c.joins("eve", c.s.ws_a).await;
+    let group = c.talks(&alice, &[c.s.bob, eve]).await;
+    let theirs = c.says(&bob, group, "I'm off").await;
+    let hers = c.says(&alice, group, "@eve @bob").await.id;
+    // As one written while the account was being emptied.
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    c.quotes(&alice, &theirs, "bye @bob").await;
+    assert_eq!(c.rows().await, 2, "nothing new");
+    sweep(c.srv.state()).await.unwrap();
+    let left: Vec<(uuid::Uuid, uuid::Uuid)> =
+        sqlx::query_as("SELECT user_id, message_id FROM inbox_items")
+            .fetch_all(&c.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, [(eve.as_uuid(), hers.as_uuid())]);
 }

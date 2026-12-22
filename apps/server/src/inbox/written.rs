@@ -151,9 +151,9 @@ pub(crate) async fn after_delete(
 }
 
 /// Write down that `message` needs those of `names`, and the author of `quoted`, who can
-/// read `channel`: people, not apps' bots, and not its own author. A one-to-one
-/// conversation has none: its unread mark already says it. One a person, a reply before a
-/// mention, so taking the name out again leaves the reply.
+/// read `channel`: people, not apps' bots or deleted accounts, and not its own author. A
+/// one-to-one conversation has none: its unread mark already says it. One a person, a
+/// reply before a mention, so taking the name out again leaves the reply.
 ///
 /// One statement, as the channel's row is locked meanwhile: at most
 /// [`yapp_domain::MAX_MENTIONED`] names and one author, each found by an index.
@@ -175,7 +175,7 @@ async fn add(
          FROM users u JOIN channels c ON c.id = $1 JOIN messages msg ON msg.id = $2 \
          WHERE (lower(u.username) = ANY($4) \
              OR u.id = (SELECT q.author_id FROM messages q WHERE q.id = $5)) \
-         AND u.id <> $3 AND u.kind <> 'bot' \
+         AND u.id <> $3 AND u.kind <> 'bot' AND u.deleted_at IS NULL \
          AND NOT (c.kind = 'direct' AND \
              (SELECT count(*) FROM channel_members t WHERE t.channel_id = c.id) <= 2) AND ",
         readable_predicate!("u.id"),

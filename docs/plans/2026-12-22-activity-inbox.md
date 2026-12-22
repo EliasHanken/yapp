@@ -162,7 +162,7 @@ place. Replies go through `can_post` and the peace-keeping gate like any message
 |---|---|---|
 | 1 | Server: the table, writing mentions and replies, `GET`, export and account deletion | Tests for access lost, blocks, deletes, edits, one-to-one |
 | 2 | Server: done, Put back, answering finishes it, `inbox.changed`, the sweep | Two devices agree; the sweep keeps to its limits |
-| 3 | Client-core: cache, offline Done, the merge, and `yapp inbox` in the CLI | The CLI lists real items from every source |
+| 3 | Client-core: cache, offline Done, the merge, how far you had read in a queued reply, and `yapp inbox` in the CLI | The CLI lists real items from every source |
 | 4 | App: the page and row with Open, Done and Undo; Your mentions goes | Walk it on screen |
 | 5 | Reply and Later from the page | Reply offline, then reconnect |
 | 6 | The Later tab; the Saved, Threads, Reminders and Requests rows go | Everything they did still has a way in |
@@ -179,6 +179,18 @@ No row leaves the sidebar before what replaces it works.
   An edit is news only to people it newly names.
 - An item you put back is left for 7 more days, however old it is; otherwise the next
   sweep would take it again. Question 3 is `OPEN_DAYS` in `apps/server/src/inbox/mod.rs`.
+- **Only what you send answers.** A scheduled message, or a held one a moderator released,
+  finishes at most the message it quotes, and marks nothing in its thread read: you may
+  not have seen what came since you wrote it.
+- **A reply queued offline** can say how far you had read its thread
+  (`thread_read_seq` in `POST /v1/channels/{id}/messages`, part of `inbox.v1`): what came
+  after stays unread and unfinished. The server takes it; **the app sends it from slice 3**:
+  the thread's last reply it held when the message was queued, kept with it in the outbox,
+  and left out for a server without `inbox.v1`. Until then such a reply finishes the whole
+  thread's items, as one sent on the spot does.
+- **The 500** count only what you can see now, so nobody you blocked takes your room; what
+  you can't see has 500 of its own. When a list is full, one author's items beyond their
+  latest 100 go first (`MAX_OPEN_BY_ONE`), so one busy person pushes out nobody else's.
 - Reactions have a place in the table (`kind`) and are neither written nor sent yet.
 - **Cost**, measured on the dev Mac (debug build, shared with other builds; 1,000 members,
   10,000 accounts, 100,000 messages): the write for a message naming 50 people, the most
@@ -186,6 +198,14 @@ No row leaves the sidebar before what replaces it works.
   same words without the names. A row is 170 bytes with its indexes. Answering with 500
   open isn't measurably slower than with none; the first page of 500 takes 15 ms. The
   beta server's size is still to be measured.
+- **A pile**, measured the same way with 100,000 open for one person and a million rows in
+  all: each statement stays small, whatever the list holds. Answering in a thread with
+  50,000 of them finishes the latest 500 and takes 60 ms at worst (before the index on
+  threads: 1.3 s, and 80 to 125 ms with nothing to finish). Quoting one is 2 to 3 ms over
+  plain talk.
+  The sweep takes 3 s to bring that person back to 500, 0.3 s with nothing to do, and 7 s
+  for 450,000 old rows; a message sent meanwhile took 10 ms on average, 160 ms at worst.
+  It reads the whole table each time, which doesn't earn an index of its own.
 
 ## Decided here
 

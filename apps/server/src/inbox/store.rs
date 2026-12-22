@@ -9,7 +9,6 @@ use yapp_domain::{MessageId, UserId};
 use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse, MAX_INBOX_PAGE};
 
 use super::{OPEN_DAYS, PUT_BACK_DAYS};
-use crate::authz::readable_predicate;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::messaging;
@@ -23,10 +22,11 @@ macro_rules! visible {
             "i.user_id = $1 AND msg.deleted_at IS NULL \
              AND NOT EXISTS (SELECT 1 FROM user_blocks b \
                  WHERE b.blocker_id = $1 AND b.blocked_id = msg.author_id) AND ",
-            readable_predicate!("$1")
+            $crate::authz::readable_predicate!("$1")
         )
     };
 }
+pub(super) use visible;
 
 /// An item and what decides whether it's [`visible!`].
 macro_rules! from_items {
@@ -35,6 +35,7 @@ macro_rules! from_items {
          JOIN channels c ON c.id = msg.channel_id "
     };
 }
+pub(super) use from_items;
 
 /// Which of someone's two lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

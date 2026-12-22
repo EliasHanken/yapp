@@ -46,6 +46,10 @@ pub const PUT_BACK_DAYS: i32 = 7;
 /// The most items that may need one person: the sweep finishes the oldest beyond it.
 pub const MAX_OPEN: i64 = 500;
 
+/// How many of those one author's messages keep once there are more: theirs beyond it
+/// make room first, so one busy person pushes out nobody else's.
+pub const MAX_OPEN_BY_ONE: i64 = 100;
+
 /// Tell each of `owners`' devices that speak Activity that their list changed. The frame
 /// says nothing else: each device reads the list as its app may be sent it.
 pub(crate) fn announce(state: &AppState, owners: &[UserId]) {
