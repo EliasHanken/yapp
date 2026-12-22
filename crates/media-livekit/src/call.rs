@@ -36,6 +36,10 @@ use crate::share::watch::{Watchers, hear_everyone};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
+mod microphone;
+
+use microphone::Microphone;
+
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
 /// about 30 kbit/s more sent per speaker (RED sends each packet twice). The encoder runs
@@ -46,7 +50,7 @@ const VOICE_BITRATE: u64 = 64_000;
 pub(crate) struct LiveKitCall {
     /// Shared with each stats read, whose future must stand alone (`'static`).
     room: Arc<Room>,
-    microphone: LocalTrackPublication,
+    microphone: Microphone,
     deafened: Arc<AtomicBool>,
     /// Follows the room's events: what to tell client-core, and deafen for new tracks.
     follower: JoinHandle<()>,
@@ -66,9 +70,6 @@ pub(crate) struct LiveKitCall {
     noise_watch: JoinHandle<()>,
     /// Devices only: our processor in libwebrtc's capture hook, taken out when dropped.
     hook: Option<Hook>,
-    /// Whether the microphone should send, as last applied. Held while applying, so a
-    /// switch finishing late can't undo a mute (see [`Call::use_device`]).
-    sending: Arc<Mutex<bool>>,
     /// The totals the last stats were read at, for the next one's rates.
     totals: Arc<Mutex<Totals>>,
     /// Your screen share.
@@ -163,9 +164,7 @@ impl LiveKitCall {
             events.clone(),
         );
         // Muted before it is published, so a muted join never sends a sound.
-        if !controls.send {
-            track.mute();
-        }
+        let microphone = Microphone::new(track.clone(), controls.send);
         let mut options = room_options();
         options.publish_tracks = vec![(
             LocalTrack::Audio(track.clone()),
@@ -181,17 +180,14 @@ impl LiveKitCall {
             room_ms = (started.elapsed() - devices_opened.unwrap_or_default()).as_millis(),
             "call connected"
         );
-        let microphone = room
-            .local_participant()
-            .track_publications()
-            .into_values()
-            .find(|p| p.source() == TrackSource::Microphone);
-        let Some(microphone) = microphone else {
+        let publications = room.local_participant().track_publications();
+        let published = (publications.values()).any(|p| p.source() == TrackSource::Microphone);
+        if !published {
             let _ = room.close().await;
             return Err(CallError::Connect(
                 "the room took the microphone track but has no publication for it".into(),
             ));
-        };
+        }
 
         let room = Arc::new(room);
         voices.enter(&room.name());
@@ -235,6 +231,7 @@ impl LiveKitCall {
                 voices: voices.clone(),
             },
             watchers.clone(),
+            microphone.clone(),
             vec![sharer.sent.clone()],
         ));
         let (platform, at_start) = match devices {
@@ -258,7 +255,6 @@ impl LiveKitCall {
             noise,
             noise_watch,
             hook,
-            sending: Arc::new(Mutex::new(controls.send)),
             totals: Arc::new(Mutex::new(Totals::default())),
         };
         Ok((call, at_start))
@@ -289,15 +285,7 @@ impl LiveKitCall {
 
 impl Call for LiveKitCall {
     fn apply(&self, controls: CallControls) {
-        {
-            let mut sending = self.sending.lock().unwrap_or_else(|p| p.into_inner());
-            if controls.send {
-                self.microphone.unmute();
-            } else {
-                self.microphone.mute();
-            }
-            *sending = controls.send;
-        }
+        self.microphone.send(controls.send);
         self.noise.apply(controls.noise_suppression);
         self.voices.set_on(controls.even_voices);
         let was = self.deafened.swap(controls.deafened, Ordering::SeqCst);
@@ -325,7 +313,7 @@ impl Call for LiveKitCall {
         device: Option<ChosenDevice>,
     ) -> BoxFuture<'static, Result<(), CallError>> {
         let platform = self.devices.clone();
-        let sending = self.sending.clone();
+        let microphone = self.microphone.clone();
         Box::pin(async move {
             // Headless: there are none to switch.
             let Some(platform) = platform else {
@@ -335,10 +323,11 @@ impl Call for LiveKitCall {
             tokio::task::spawn_blocking(move || {
                 let switched = devices::select(&platform, kind, device.as_ref(), IfGone::Fail);
                 if kind == DeviceKind::Input {
-                    let sending = sending.lock().unwrap_or_else(|p| p.into_inner());
-                    if !*sending && platform.is_recording_initialized() {
-                        let _ = platform.stop_recording();
-                    }
+                    microphone.with_sending(|sending| {
+                        if !*sending && platform.is_recording_initialized() {
+                            let _ = platform.stop_recording();
+                        }
+                    });
                 }
                 switched
             })
@@ -588,6 +577,7 @@ async fn follow(
     events: CallEvents,
     hearing: Hearing,
     watchers: Arc<Watchers>,
+    microphone: Microphone,
     sent: Vec<Sent>,
 ) {
     while let Some(event) = room_events.recv().await {
@@ -623,6 +613,9 @@ async fn follow(
                 }
             }
             RoomEvent::LocalTrackRepublished { publication, .. } => {
+                if publication.source() == TrackSource::Microphone {
+                    microphone.republished();
+                }
                 for sent in &sent {
                     sent.republished(&room, &publication).await;
                 }
@@ -761,6 +754,8 @@ fn without(message: &str, secret: &str) -> String {
     message.replace(secret, "<redacted>")
 }
 
+#[cfg(test)]
+mod microphone_tests;
 #[cfg(test)]
 mod reconnect_tests;
 
