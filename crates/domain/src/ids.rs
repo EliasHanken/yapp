@@ -82,6 +82,10 @@ id_type!(
     RecoveryBatchId
 );
 id_type!(
+    /// One share of a terminal in a call, from its start to its end.
+    TerminalId
+);
+id_type!(
     /// A file uploaded to be sent with a message.
     AttachmentId
 );

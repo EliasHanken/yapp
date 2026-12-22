@@ -205,6 +205,7 @@ mod tests {
             sharing: None,
             camera,
             muted_by_staff: false,
+            terminal: None,
         }
     }
 

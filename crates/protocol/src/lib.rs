@@ -38,6 +38,7 @@ pub mod reports;
 pub mod scheduled;
 pub mod share;
 pub mod strict;
+pub mod terminal;
 pub mod two_factor;
 pub mod version;
 pub mod voice_host;

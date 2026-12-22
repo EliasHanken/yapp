@@ -939,6 +939,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::VoiceMoved { .. }
         | ServerFrame::VoiceDisconnected { .. }
         | ServerFrame::VoiceRights { .. } => {}
+        // Shared terminals (`terminal.v1`): the same, until the app can show one.
+        ServerFrame::TerminalWatchers { .. } | ServerFrame::TerminalUnwatched { .. } => {}
     }
     None
 }

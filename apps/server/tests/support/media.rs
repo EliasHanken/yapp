@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use yapp_protocol::http::{MediaEngine, MediaGrantDto};
 use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
 use yapp_server::media::{
-    BoxFuture, Connection, Credential, MediaBackend, Occupant, Pass, Present,
+    BoxFuture, Connection, Credential, MaySend, MediaBackend, Occupant, Pass, Present,
 };
 
 /// Everything a pass may allow.
@@ -35,8 +35,8 @@ pub enum Asked {
 struct Rooms {
     /// Passes given out and not voided, by their token.
     passes: HashMap<String, Pass>,
-    /// Who is in, by which connection, and what they may publish.
-    present: HashMap<Occupant, (Connection, Vec<MediaSource>)>,
+    /// Who is in, by which connection, and what they may send.
+    present: HashMap<Occupant, (Connection, MaySend)>,
     asked: Vec<Asked>,
 }
 
@@ -47,6 +47,11 @@ pub struct FakeMedia {
     pub broken: AtomicBool,
     /// It never answers a request.
     pub silent: AtomicBool,
+    /// The next change to what someone may send takes this many milliseconds to arrive.
+    pub next_takes_ms: AtomicU64,
+    /// The next change to what someone may send is made, and it's this many milliseconds
+    /// until the answer.
+    pub next_answers_after_ms: AtomicU64,
 }
 
 impl FakeMedia {
@@ -71,8 +76,27 @@ impl FakeMedia {
         };
         let who = Occupant::of(pass.user, pass.channel);
         let connection = Connection(uuid::Uuid::now_v7().to_string());
-        rooms.present.insert(who, (connection, pass.sources));
+        let may = MaySend {
+            sources: pass.sources,
+            data: false,
+        };
+        rooms.present.insert(who, (connection, may));
         true
+    }
+
+    /// Someone in the room may send data, as with a token from while they shared a
+    /// terminal.
+    pub fn let_send_data(&self, user: UserId, channel: ChannelId) {
+        let mut rooms = self.rooms();
+        let there = rooms.present.get_mut(&Occupant::of(user, channel));
+        there.unwrap().1.data = true;
+    }
+
+    /// Whether `user` may send data in `channel`'s room; `None` while they aren't in it.
+    pub fn may_send_data(&self, user: UserId, channel: ChannelId) -> Option<bool> {
+        let rooms = self.rooms();
+        let there = rooms.present.get(&Occupant::of(user, channel));
+        there.map(|(_, may)| may.data)
     }
 
     /// Someone's app disconnects by itself.
@@ -84,7 +108,7 @@ impl FakeMedia {
     pub fn may_send(&self, user: UserId, channel: ChannelId) -> Option<Vec<MediaSource>> {
         let rooms = self.rooms();
         let there = rooms.present.get(&Occupant::of(user, channel));
-        there.map(|(_, may)| may.clone())
+        there.map(|(_, may)| may.sources.clone())
     }
 
     /// What it was asked about `user` in `channel`, in order.
@@ -144,17 +168,24 @@ impl MediaBackend for FakeMedia {
     fn restrict<'a>(
         &'a self,
         who: &'a Occupant,
-        sources: &'a [MediaSource],
+        may: &'a MaySend,
     ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
         Box::pin(async move {
             self.answers().await?;
-            let mut rooms = self.rooms();
-            let asked = Asked::Restrict(who.clone(), sources.to_vec());
-            rooms.asked.push(asked);
-            Ok(rooms.present.get_mut(who).map(|(connection, may)| {
-                *may = sources.to_vec();
-                connection.clone()
-            }))
+            let takes = self.next_takes_ms.swap(0, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(takes)).await;
+            let connection = {
+                let mut rooms = self.rooms();
+                let asked = Asked::Restrict(who.clone(), may.sources.clone());
+                rooms.asked.push(asked);
+                rooms.present.get_mut(who).map(|(connection, now)| {
+                    *now = may.clone();
+                    connection.clone()
+                })
+            };
+            let after = self.next_answers_after_ms.swap(0, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(after)).await;
+            Ok(connection)
         })
     }
 

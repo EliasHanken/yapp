@@ -178,6 +178,25 @@ pub enum ServerFrame {
         )]
         until: Option<OffsetDateTime>,
     },
+    /// Who watches the terminal you share as `id` now (`terminal.v1`, see
+    /// [`crate::terminal`]): send what's on it to them and to nobody else. To the device
+    /// that shares it only, when it starts and at each change. `fresh` are those of them
+    /// who need the whole screen now: they just came, or lost track.
+    #[serde(rename = "terminal.watchers")]
+    TerminalWatchers {
+        id: yapp_domain::TerminalId,
+        watchers: Vec<UserId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fresh: Vec<UserId>,
+    },
+    /// You no longer watch the terminal `user_id` shares as `id`, though it's still
+    /// shared (`terminal.v1`): clear its screen. To the device that watched. It doesn't
+    /// say why.
+    #[serde(rename = "terminal.unwatched")]
+    TerminalUnwatched {
+        user_id: UserId,
+        id: yapp_domain::TerminalId,
+    },
     /// The latest round trips people in your call reported (`voice.ping.v1`, see
     /// [`crate::ping`]), sent only to the device holding your seat there, a moment after
     /// one came in. It replaces what you held for that call: someone missing has none.
@@ -461,6 +480,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.moved",
     "voice.disconnected",
     "voice.rights",
+    "terminal.watchers",
+    "terminal.unwatched",
     "typing.started",
     "directory.changed",
     "reaction.changed",

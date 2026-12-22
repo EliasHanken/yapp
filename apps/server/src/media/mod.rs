@@ -11,7 +11,9 @@
 //! media server is told too: a pass says what holds only as they connect.
 //! That check also holds cameras to what the seats say: the pass lets anyone
 //! with the right publish one, but only a seat that said its camera is on
-//! (`PUT /v1/voice/camera`, which counts the room's cap) may keep one.
+//! (`PUT /v1/voice/camera`, which counts the room's cap) may keep one. Data is for a
+//! shared terminal (`terminal.v1`, T91): no pass allows it, and the media server is told
+//! to take it from someone only for as long as their seat says they share one.
 //!
 //! Adapters: [`livekit`] (ADR-0009). Our own SFU on str0m would be another
 //! (docs/research/own-sfu.md); nothing outside an adapter names a media server.
@@ -69,19 +71,44 @@ pub trait MediaBackend: Send + Sync + fmt::Debug {
         })
     }
 
-    /// From now on `who`, connected to their room, may publish `sources` there and
+    /// From now on `who`, connected to their room, may send what `may` says there and
     /// nothing else; what they publish of the rest is taken down. They stay connected,
     /// and hear on. A pass from before still says what it said: whoever comes back with
     /// it isn't held to this. Returns the connection that is; `None` if they aren't there.
     fn restrict<'a>(
         &'a self,
         who: &'a Occupant,
-        sources: &'a [MediaSource],
+        may: &'a MaySend,
     ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>>;
 
     /// Disconnect `who` from their room, and void the passes they hold there. Someone not
     /// there is already out: not an error, and their passes are voided all the same.
     fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>>;
+}
+
+/// What someone connected to a room may send there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MaySend {
+    /// The tracks they may publish ([`sources`]).
+    pub sources: Vec<MediaSource>,
+    /// Data, to whom they address it: only while they share a terminal, which is all
+    /// it's for (`terminal.v1`). No pass ever says it.
+    pub data: bool,
+}
+
+impl MaySend {
+    /// What someone's `seat` says.
+    fn of(seat: SeatRights) -> MaySend {
+        MaySend {
+            sources: sources(seat.rights),
+            data: seat.shares_terminal,
+        }
+    }
+
+    /// Whether `allowed` allows all of it.
+    fn within(&self, allowed: &MaySend) -> bool {
+        within(&self.sources, &allowed.sources) && (allowed.data || !self.data)
+    }
 }
 
 /// Permission for one person to connect to one voice channel's room, for a short time.
@@ -149,8 +176,8 @@ pub struct Connection(pub String);
 pub struct Present {
     pub who: Occupant,
     pub connection: Connection,
-    /// What the media server lets them publish, if it says.
-    pub may_send: Option<Vec<MediaSource>>,
+    /// What the media server lets them send, if it says.
+    pub may_send: Option<MaySend>,
     /// What they publish.
     pub sends: Vec<MediaSource>,
 }
@@ -231,20 +258,52 @@ fn within(sources: &[MediaSource], allowed: &[MediaSource]) -> bool {
     sources.iter().all(|s| allowed.contains(s))
 }
 
-/// Bring what the media server lets `who` publish from `can` to what their `seat` says.
-/// Returns their connection if it was told and they're there.
+/// Bring what the media server lets `user` send in `channel`'s room from `can` to what
+/// their `seat` says. Returns their connection if it was told and they're there.
 async fn follow_rights(
     media: &dyn MediaBackend,
-    who: &Occupant,
-    can: &[MediaSource],
+    hub: &Hub,
+    (user, channel): (UserId, ChannelId),
+    can: &MaySend,
     seat: SeatRights,
 ) -> anyhow::Result<Option<Connection>> {
-    let may = sources(seat.rights);
-    match remedy(can, &may, seat.republishes) {
-        None => Ok(None),
+    let may = MaySend::of(seat);
+    match remedy(&can.sources, &may.sources, seat.republishes) {
+        None if can.data == may.data => Ok(None),
         // Someone not there yet gets a pass, or a check of the rooms, that says the same.
-        Some(Remedy::Restrict) => media.restrict(who, &may).await,
-        Some(Remedy::Reconnect) => media.evict(who).await.map(|()| None),
+        None | Some(Remedy::Restrict) => tell(media, hub, user, channel).await,
+        Some(Remedy::Reconnect) => {
+            let who = Occupant::of(user, channel);
+            media.evict(&who).await.map(|()| None)
+        }
+    }
+}
+
+/// Tell the media server what `user` may send in `channel`'s room, as their seat has it.
+/// Several may tell it about one person at once, and what was read first can arrive last:
+/// so whoever told it looks again, until what it was told is what holds. Returns their
+/// connection, or `None` if they aren't there or their seat isn't.
+pub(crate) async fn tell(
+    media: &dyn MediaBackend,
+    hub: &Hub,
+    user: UserId,
+    channel: ChannelId,
+) -> anyhow::Result<Option<Connection>> {
+    let who = Occupant::of(user, channel);
+    let mut told = None;
+    loop {
+        // Without a seat its end follows, which takes them out.
+        let Some(seat) = hub.seat_rights(user, channel) else {
+            return Ok(None);
+        };
+        let may = MaySend::of(seat);
+        match told {
+            Some((before, connection)) if before == may => return Ok(connection),
+            _ => {
+                let connection = media.restrict(&who, &may).await?;
+                told = Some((may, connection));
+            }
+        }
     }
 }
 
@@ -332,13 +391,14 @@ pub async fn reconcile(
         };
         // Not read yet: they're sitting down just now.
         if let Some(seat) = hub.seat_rights(user, channel) {
-            let may = sources(seat.rights);
+            let may = MaySend::of(seat);
             let can = person.may_send.unwrap_or_else(|| may.clone());
-            if !within(&can, &may) || !within(&person.sends, &may) {
+            if !can.within(&may) || !within(&person.sends, &may.sources) {
                 how = Found::PastRights;
             }
             // Like taking out: tried again by the next check, and nobody waits for it.
-            if let Err(e) = follow_rights(media, &who, &can, seat).await {
+            let followed = follow_rights(media, hub, (user, channel), &can, seat).await;
+            if let Err(e) = followed {
                 tracing::warn!(error = %e, room = %who.room, identity = %who.identity, "holding someone in a room to their rights failed");
             }
         }
@@ -378,6 +438,7 @@ async fn follow_seat(
             older.ended(&who);
             Ok(())
         }
+        SeatChange::Terminal => tell(media, hub, user, channel).await.map(drop),
         SeatChange::Rights { before } => {
             // What holds now, which may be newer than this change. Without a seat its
             // end follows.
@@ -396,7 +457,12 @@ async fn follow_seat(
                 }
                 None => SOURCES.map(|(s, _)| s).to_vec(),
             };
-            let held = follow_rights(media, &who, &can, seat).await?;
+            // A terminal shared or stopped comes as a change of its own.
+            let now = MaySend {
+                sources: can.clone(),
+                data: seat.shares_terminal,
+            };
+            let held = follow_rights(media, hub, (user, channel), &now, seat).await?;
             if !within(&can, &may) {
                 older.told(&who, held);
             }
@@ -627,7 +693,7 @@ mod tests {
         fn restrict<'a>(
             &'a self,
             _: &'a Occupant,
-            _: &'a [MediaSource],
+            _: &'a MaySend,
         ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
             Box::pin(async { Ok(None) })
         }

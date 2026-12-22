@@ -178,6 +178,10 @@ pub struct MediaRights {
     pub share_screen: bool,
     /// Send their camera (`camera.v1`).
     pub camera: bool,
+    /// Share a terminal (`terminal.v1`).
+    pub share_terminal: bool,
+    /// Watch a terminal shared there.
+    pub watch_terminal: bool,
     /// What holds them back from sending anything at all, if something does.
     pub held_back: Option<HeldBack>,
     /// Muted for everyone until then (`voice.host.v1`): `speak` is off.
@@ -199,6 +203,8 @@ impl MediaRights {
         speak: true,
         share_screen: true,
         camera: true,
+        share_terminal: true,
+        watch_terminal: true,
         held_back: None,
         muted_until: None,
     };
@@ -287,6 +293,9 @@ impl MediaRights {
             speak: may_act && muted_until.is_none(),
             share_screen: may_act,
             camera: may_act,
+            share_terminal: may_act,
+            // Stricter than a shared screen, which anyone in the room may watch.
+            watch_terminal: may_act,
             held_back,
             muted_until,
         }

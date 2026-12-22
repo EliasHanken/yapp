@@ -606,6 +606,7 @@ mod tests {
             }),
             camera: false,
             muted_by_staff: false,
+            terminal: None,
         }
     }
 

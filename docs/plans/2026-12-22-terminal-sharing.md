@@ -236,6 +236,14 @@ sending "these rows moved".
   receives nothing by listening. This is stricter than screens, on purpose.
 - **Leaving the list**: leaving the call, losing access, a block, a time-out or the sharer
   removing you takes you off at once. What you already saw stays seen.
+- **As built (slice 1)**, where it says more than the above: a share exists only once
+  LiveKit confirmed the right, and a failed confirmation ends one that went on. Both devices
+  need a live connection that speaks `terminal.v1`: when the sharer's goes, the share ends
+  at once instead of after the 30 s a seat is held, and a watcher's place goes with theirs.
+  Whoever the sharer removed stays off for that share, and gets the same answer as someone
+  blocked. Watching again asks for a fresh screen, since viewers can't send data. In place of
+  `allow_data`, `MediaBackend::restrict` takes the tracks and data together
+  (`MaySend`), so nothing can send half a set. Only the sharer is told who watches.
 - **A viewer trusts an update only** from the identity whose seat says it shares a terminal.
   LiveKit's server writes the sender's identity on user packets (`participant.go`, 1.14.0).
 - **Who can read it**: LiveKit and so our server could, as with voice and shares today. No
@@ -514,7 +522,7 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 | # | PR | Size |
 |---|---|---|
 | 0 | **Done, go.** `spike(terminal)`: LiveKit's live data permission and addressing on our version, the helper's size and cost, Ctrl+Y in zsh. bash 4+ and fish move to slice 6, PowerShell and ConPTY to slice 9 | S–M |
-| 1 | `feat(server): who shares a terminal and who watches` (`terminal.v1`, `share_terminal`, seat state, watch list, `allow_data`, the data right in `reconcile`, rechecks, goldens) | M |
+| 1 | **Built.** `feat(server): who shares a terminal and who watches` (`terminal.v1`, `share_terminal`, seat state, watch list, `allow_data`, the data right in `reconcile`, rechecks, goldens) | M |
 | 2 | **Built.** `feat(term): yapp-term on macOS and Linux` (`apps/term`, `crates/terminal`: pty, pass-through, grid, updates, local socket) | M |
 | 3 | `feat(client-core): send and watch a terminal` (LiveKit data, catching up, measured bandwidth) | M |
 | 4 | `feat(desktop): terminals in a call` (tile, view, copying, start and stop, **Pause**, keyboard, screen readers), walked on screen | M |

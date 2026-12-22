@@ -1,0 +1,742 @@
+//! Terminals shared in calls (`terminal.v1`, T91): who may share one, when the media
+//! server lets them send, who is listed as watching, and that all of it ends the moment
+//! it may no longer be. The media server is a fake that keeps to what it's told
+//! (`support/media.rs`); `crates/media-livekit/tests/terminal.rs` asks a real one.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/media.rs"]
+mod media;
+#[path = "support/peace.rs"]
+mod peace;
+#[path = "support/mod.rs"]
+mod support;
+#[path = "support/voice.rs"]
+mod voice;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use media::{ALL, FakeMedia, eventually};
+use reqwest::{Method, Response, StatusCode};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use support::{Ctx, Ws, error_code, next_matching};
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use voice::{VOICE_APP, state_where};
+use yapp_domain::{ChannelId, TerminalId, UserId};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::terminal::{MAX_TERMINALS, TerminalShareDto};
+use yapp_protocol::version::FEATURES_HEADER;
+use yapp_server::app::Config;
+
+const APP: &[&str] = &[
+    "resume.v1",
+    "directory.v1",
+    "voice.v1",
+    "moderation.v1",
+    "voice.host.v1",
+    "terminal.v1",
+];
+/// Rooms aren't checked against the seats during a test that doesn't wait for it.
+const NEVER: Duration = Duration::from_secs(3600);
+const OFTEN: Duration = Duration::from_millis(50);
+/// Long enough for a frame that was coming to have come.
+const QUIET: Duration = Duration::from_millis(300);
+
+const TERMINAL: &str = "/v1/voice/terminal";
+
+/// Who watches a share, as its device was told.
+#[derive(Debug, PartialEq, Eq)]
+struct Listed {
+    id: TerminalId,
+    watchers: Vec<UserId>,
+    fresh: Vec<UserId>,
+}
+
+struct Person {
+    id: UserId,
+    token: String,
+    ws: Ws,
+}
+
+impl Person {
+    async fn new(c: &Ctx, id: UserId, token: String) -> Person {
+        let ws = c.gateway_with(&token, APP).await;
+        Person { id, token, ws }
+    }
+
+    /// The next list of who watches their terminal.
+    async fn listed(&mut self) -> Listed {
+        self.listed_before_leaves(None).await
+    }
+
+    /// The next list, which has to come before word that `who` left the room.
+    async fn listed_before_leaves(&mut self, who: Option<UserId>) -> Listed {
+        next_matching(&mut self.ws, "who watches", |f| match f {
+            ServerFrame::VoiceLeft { user_id, .. } if Some(user_id) == who => {
+                panic!("they left, and the list still has them")
+            }
+            ServerFrame::TerminalWatchers {
+                id,
+                watchers,
+                fresh,
+            } => Some(Listed {
+                id,
+                watchers,
+                fresh,
+            }),
+            _ => None,
+        })
+        .await
+    }
+}
+
+/// Alice (the owner), mira (a moderator), bob and kim in a private room of workspace A,
+/// all connected to its media room.
+struct Call {
+    c: Ctx,
+    media: Arc<FakeMedia>,
+    room: ChannelId,
+    other: ChannelId,
+    alice: Person,
+    mira: Person,
+    bob: Person,
+    kim: Person,
+}
+
+impl Call {
+    async fn start(pool: PgPool) -> Call {
+        Call::checked_every(pool, NEVER).await
+    }
+
+    async fn checked_every(pool: PgPool, reconcile: Duration) -> Call {
+        let media = FakeMedia::new();
+        let config = Config {
+            voice_recheck: NEVER,
+            voice_changes_per_user: (1000, Duration::from_secs(10)),
+            login_attempts: (1000, Duration::from_secs(60)),
+            ..media.config(reconcile)
+        };
+        let c = Ctx::with_config(pool, config).await;
+        let ws = c.s.ws_a;
+        let alice = Person::new(&c, c.s.alice, c.login("alice").await).await;
+        let room = c.room(&alice.token, ws, "lounge", "private").await;
+        let other = c.room(&alice.token, ws, "studio", "public").await;
+        let (id, token) = c.joined("mira", ws, "moderator").await;
+        let mira = Person::new(&c, id, token).await;
+        let bob = Person::new(&c, c.s.bob, c.login("bob").await).await;
+        let (id, token) = c.joined("kim", ws, "member").await;
+        let kim = Person::new(&c, id, token).await;
+        let call = Call {
+            c,
+            media,
+            room,
+            other,
+            alice,
+            mira,
+            bob,
+            kim,
+        };
+        for person in [&call.mira, &call.bob, &call.kim] {
+            call.let_in(person).await;
+        }
+        for person in [&call.alice, &call.mira, &call.bob, &call.kim] {
+            call.sit(person).await;
+        }
+        call
+    }
+
+    async fn let_in(&self, person: &Person) {
+        let path = format!("/v1/channels/{}/members/{}", self.room, person.id);
+        let r = self.ask(&self.alice, Method::PUT, &path).await;
+        assert!(r.status().is_success(), "{}", r.status());
+    }
+
+    async fn sit(&self, person: &Person) {
+        let pass = self.c.sit(&person.token, self.room).await.media.unwrap();
+        assert!(self.media.enter(&pass));
+    }
+
+    async fn ask(&self, who: &Person, method: Method, path: &str) -> Response {
+        self.c.ask(&who.token, method, path, &json!({})).await
+    }
+
+    /// `person` shares a terminal.
+    async fn share(&self, person: &Person) -> TerminalShareDto {
+        let r = self.ask(person, Method::PUT, TERMINAL).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+
+    async fn stop(&self, person: &Person) {
+        let r = self.ask(person, Method::DELETE, TERMINAL).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    async fn watch(&self, who: &Person, whose: &Person) -> Response {
+        let path = format!("{TERMINAL}/{}/watch", whose.id);
+        self.ask(who, Method::PUT, &path).await
+    }
+
+    async fn unwatch(&self, who: &Person, whose: &Person) {
+        let path = format!("{TERMINAL}/{}/watch", whose.id);
+        let r = self.ask(who, Method::DELETE, &path).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// The share others see `person` have.
+    fn shown(&self, person: &Person) -> Option<TerminalId> {
+        let seat = self.c.seat(self.room, person.id)?;
+        seat.terminal.map(|t| t.id)
+    }
+
+    fn may_send_data(&self, person: &Person) -> Option<bool> {
+        self.media.may_send_data(person.id, self.room)
+    }
+
+    /// The media server takes nothing from `person` now: not there, or no data.
+    async fn sends_nothing(&self, person: &Person) -> bool {
+        eventually(|| self.may_send_data(person) != Some(true)).await
+    }
+
+    async fn block(&self, who: &Person, whom: &Person, on: bool) {
+        let path = format!("/v1/account/blocks/{}", whom.id);
+        let method = if on { Method::PUT } else { Method::DELETE };
+        let r = self.ask(who, method, &path).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+}
+
+/// No frame about a terminal comes for a moment.
+async fn nothing_about_terminals(ws: &mut Ws, why: &str) {
+    let deadline = tokio::time::Instant::now() + QUIET;
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, ws.next()).await {
+        if let Message::Text(text) = frame {
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            let kind = frame["t"].as_str().unwrap();
+            assert!(!kind.starts_with("terminal."), "{why}: got {text}");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_sharers_device_alone_hears_who_watches(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let share = call.share(&call.alice).await;
+    let id = share.id;
+    let seen = state_where(&mut call.bob.ws, call.alice.id, "her terminal", |s| {
+        s.terminal.is_some()
+    })
+    .await;
+    assert_eq!((seen.terminal, seen.sharing), (Some(share), None));
+    let listed = |watchers: Vec<UserId>, fresh: Vec<UserId>| Listed {
+        id,
+        watchers,
+        fresh,
+    };
+    assert_eq!(call.alice.listed().await, listed(vec![], vec![]));
+
+    let (bob, kim) = (call.bob.id, call.kim.id);
+    let watching = call.watch(&call.bob, &call.alice).await;
+    assert_eq!(watching.status(), StatusCode::NO_CONTENT);
+    assert_eq!(call.alice.listed().await, listed(vec![bob], vec![bob]));
+    call.watch(&call.kim, &call.alice).await;
+    let mut both = vec![bob, kim];
+    both.sort();
+    assert_eq!(
+        call.alice.listed().await,
+        listed(both, vec![kim]),
+        "only whoever just came gets a fresh screen"
+    );
+
+    // Shared again (her app connected to the media server anew): the same share.
+    assert_eq!(call.share(&call.alice).await, share);
+    assert_eq!(call.alice.listed().await.watchers.len(), 2);
+
+    call.unwatch(&call.bob, &call.alice).await;
+    assert_eq!(call.alice.listed().await, listed(vec![kim], vec![]));
+    nothing_about_terminals(&mut call.bob.ws, "he stopped by himself").await;
+    nothing_about_terminals(&mut call.kim.ws, "who watches is alice's to know").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn data_is_allowed_only_while_sharing(pool: PgPool) {
+    let call = Call::start(pool).await;
+    assert_eq!(call.may_send_data(&call.alice), Some(false));
+    call.share(&call.alice).await;
+    assert_eq!(call.may_send_data(&call.alice), Some(true));
+    let sources = call.media.may_send(call.alice.id, call.room);
+    assert_eq!(sources.as_deref(), Some(&ALL[..]), "and all the rest still");
+    call.watch(&call.bob, &call.alice).await;
+    assert_eq!(call.may_send_data(&call.bob), Some(false), "watching");
+
+    call.stop(&call.alice).await;
+    assert!(call.sends_nothing(&call.alice).await);
+    let sources = call.media.may_send(call.alice.id, call.room);
+    assert_eq!(sources.as_deref(), Some(&ALL[..]), "she's heard as before");
+    call.stop(&call.alice).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nothing_is_shared_unless_the_media_server_says_she_may_send(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    // It fails.
+    call.media.broken.store(true, Ordering::SeqCst);
+    let r = call.ask(&call.alice, Method::PUT, TERMINAL).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    call.media.broken.store(false, Ordering::SeqCst);
+    assert_eq!(call.shown(&call.alice), None);
+    let watching = call.watch(&call.bob, &call.alice).await;
+    assert_eq!(watching.status(), StatusCode::NOT_FOUND);
+    // It doesn't answer: nobody sees a share meanwhile, nor after.
+    call.media.silent.store(true, Ordering::SeqCst);
+    let waiting = call.ask(&call.alice, Method::PUT, TERMINAL);
+    let look = async {
+        tokio::time::sleep(QUIET).await;
+        let watching = call.watch(&call.bob, &call.alice).await;
+        (call.shown(&call.alice), watching.status())
+    };
+    let (r, meanwhile) = tokio::join!(waiting, look);
+    assert_eq!(meanwhile, (None, StatusCode::NOT_FOUND));
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(call.shown(&call.alice), None);
+    call.media.silent.store(false, Ordering::SeqCst);
+    // She isn't in its room yet.
+    call.media.leave(call.alice.id, call.room);
+    let r = call.ask(&call.alice, Method::PUT, TERMINAL).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(call.shown(&call.alice), None);
+    nothing_about_terminals(&mut call.alice.ws, "nothing was shared").await;
+
+    // One that went on is over when it can't be confirmed again.
+    call.sit(&call.alice).await;
+    let share = call.share(&call.alice).await;
+    call.watch(&call.bob, &call.alice).await;
+    state_where(&mut call.bob.ws, call.alice.id, "her terminal", |s| {
+        s.terminal == Some(share)
+    })
+    .await;
+    call.media.broken.store(true, Ordering::SeqCst);
+    let r = call.ask(&call.alice, Method::PUT, TERMINAL).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    state_where(&mut call.bob.ws, call.alice.id, "it's over", |s| {
+        s.terminal.is_none()
+    })
+    .await;
+}
+
+/// Two requests about one person can cross on their way to the media server. What was
+/// read first and arrives last isn't what stays.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_yes_that_arrives_after_the_stop_doesnt_stay(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.media.next_takes_ms.store(400, Ordering::SeqCst);
+    let sharing = call.ask(&call.alice, Method::PUT, TERMINAL);
+    let stopping = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        call.stop(&call.alice).await;
+    };
+    let (r, ()) = tokio::join!(sharing, stopping);
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "stopped meanwhile");
+    assert_eq!(call.shown(&call.alice), None);
+    assert!(call.sends_nothing(&call.alice).await);
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(call.may_send_data(&call.alice), Some(false));
+}
+
+/// Her app gave up on the request, or lost its connection: she may not be left with the
+/// right to send while nobody sees a share.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_request_given_up_on_leaves_no_right_to_send(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let after = &call.media.next_answers_after_ms;
+    after.store(60_000, Ordering::SeqCst);
+    let mut app = TcpStream::connect(call.c.srv.addr).await.unwrap();
+    let ask = format!(
+        "PUT {TERMINAL} HTTP/1.1\r\nhost: yapp\r\n{FEATURES_HEADER}: terminal.v1\r\n\
+         authorization: Bearer {}\r\n\r\n",
+        call.alice.token
+    );
+    app.write_all(ask.as_bytes()).await.unwrap();
+    assert!(eventually(|| call.may_send_data(&call.alice) == Some(true)).await);
+    drop(app);
+    assert_eq!(call.shown(&call.alice), None);
+    // As long as the media server may take to answer.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(call.sends_nothing(&call.alice).await);
+}
+
+/// Ways for bob not to be there, or not to be allowed, any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    Leaves,
+    JoinsAgain,
+    GoesElsewhere,
+    TimedOut,
+    Disconnected,
+    Moved,
+    LosesTheRoom,
+    RemovedFromTheWorkspace,
+    SignsOut,
+    LosesTheConnection,
+    TakesTheCallToAnotherDevice,
+}
+
+const EVERY_WAY: [Gone; 11] = [
+    Gone::Leaves,
+    Gone::JoinsAgain,
+    Gone::GoesElsewhere,
+    Gone::TimedOut,
+    Gone::Disconnected,
+    Gone::Moved,
+    Gone::LosesTheRoom,
+    Gone::SignsOut,
+    Gone::LosesTheConnection,
+    Gone::TakesTheCallToAnotherDevice,
+    Gone::RemovedFromTheWorkspace,
+];
+
+impl Call {
+    /// It happens to bob.
+    async fn bob_goes(&mut self, way: Gone) {
+        let (ws, room, bob) = (self.c.s.ws_a, self.room, self.bob.id);
+        let ok = |r: Response| assert!(r.status().is_success(), "{way:?}: {}", r.status());
+        match way {
+            Gone::Leaves => ok(self.ask(&self.bob, Method::DELETE, "/v1/voice").await),
+            Gone::JoinsAgain => {
+                self.c.sit(&self.bob.token, room).await;
+            }
+            Gone::GoesElsewhere => {
+                self.c.sit(&self.bob.token, self.other).await;
+            }
+            Gone::TimedOut => {
+                let done = self.c.time_out(&self.mira.token, ws, bob, 60).await;
+                assert_eq!(done, StatusCode::NO_CONTENT);
+            }
+            Gone::Disconnected => {
+                let path = format!("/v1/channels/{room}/voice/{bob}");
+                ok(self.ask(&self.mira, Method::DELETE, &path).await);
+            }
+            Gone::Moved => {
+                let body = json!({ "to": self.other, "user_ids": [bob] });
+                let path = format!("/v1/channels/{room}/voice/move");
+                let token = &self.mira.token;
+                ok(self.c.ask(token, Method::POST, &path, &body).await);
+            }
+            Gone::LosesTheRoom => {
+                let path = format!("/v1/channels/{room}/members/{bob}");
+                ok(self.ask(&self.alice, Method::DELETE, &path).await);
+            }
+            Gone::RemovedFromTheWorkspace => {
+                let path = format!("/v1/workspaces/{ws}/members/{bob}");
+                ok(self.ask(&self.alice, Method::DELETE, &path).await);
+            }
+            Gone::SignsOut => {
+                ok(self
+                    .ask(&self.bob, Method::DELETE, "/v1/sessions/current")
+                    .await);
+            }
+            Gone::LosesTheConnection => self.bob.ws.close(None).await.unwrap(),
+            Gone::TakesTheCallToAnotherDevice => {
+                let token = self.c.login("bob").await;
+                let there = Person::new(&self.c, bob, token).await;
+                self.c.sit(&there.token, room).await;
+            }
+        }
+    }
+
+    /// Bob is back in the room as before.
+    async fn bob_comes_back(&mut self) {
+        let lifted = (self.c)
+            .lift_timeout(&self.alice.token, self.c.s.ws_a, self.bob.id)
+            .await;
+        assert_eq!(lifted, StatusCode::NO_CONTENT);
+        self.let_in(&self.bob).await;
+        let token = self.c.login("bob").await;
+        self.bob = Person::new(&self.c, self.bob.id, token).await;
+        self.sit(&self.bob).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_may_no_longer_watch_is_off_the_list_at_once(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    for way in EVERY_WAY {
+        let id = call.share(&call.alice).await.id;
+        assert_eq!(call.alice.listed().await.watchers, []);
+        let watching = call.watch(&call.bob, &call.alice).await;
+        assert_eq!(watching.status(), StatusCode::NO_CONTENT, "{way:?}");
+        assert_eq!(call.alice.listed().await.watchers, [call.bob.id]);
+
+        call.bob_goes(way).await;
+        let after = call.alice.listed_before_leaves(Some(call.bob.id)).await;
+        assert_eq!((after.id, after.watchers), (id, vec![]), "{way:?}");
+        assert_eq!(call.shown(&call.alice), Some(id), "{way:?}: hers goes on");
+        if way == Gone::TimedOut {
+            // He's still in the room, so he's told to clear it, and may not come back.
+            let told = next_matching(&mut call.bob.ws, "it's gone", |f| match f {
+                ServerFrame::TerminalUnwatched { user_id, id } => Some((user_id, id)),
+                _ => None,
+            });
+            assert_eq!(told.await, (call.alice.id, id));
+            let again = call.watch(&call.bob, &call.alice).await;
+            assert_eq!(again.status(), StatusCode::FORBIDDEN);
+        }
+        call.stop(&call.alice).await;
+        if way != Gone::RemovedFromTheWorkspace {
+            call.bob_comes_back().await;
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_ends_with_whatever_let_her_have_it(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    for way in EVERY_WAY {
+        let id = call.share(&call.bob).await.id;
+        call.watch(&call.kim, &call.bob).await;
+        assert_eq!(call.may_send_data(&call.bob), Some(true), "{way:?}");
+        state_where(&mut call.kim.ws, call.bob.id, "his terminal", |s| {
+            s.terminal.is_some_and(|t| t.id == id)
+        })
+        .await;
+
+        call.bob_goes(way).await;
+        // Kim's app clears it by this, whatever became of bob's.
+        let bob = call.bob.id;
+        next_matching(&mut call.kim.ws, "it's over", |f| match f {
+            ServerFrame::VoiceJoined(s) if s.user_id == bob => s.terminal.is_none().then_some(()),
+            ServerFrame::VoiceLeft { user_id, .. } => (user_id == bob).then_some(()),
+            _ => None,
+        })
+        .await;
+        assert!(call.sends_nothing(&call.bob).await, "{way:?}");
+        let watching = call.watch(&call.kim, &call.bob).await;
+        assert_eq!(watching.status(), StatusCode::NOT_FOUND, "{way:?}");
+        if way == Gone::TimedOut {
+            let r = call.ask(&call.bob, Method::PUT, TERMINAL).await;
+            assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        }
+        if way != Gone::RemovedFromTheWorkspace {
+            call.bob_comes_back().await;
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_block_either_way_ends_watching_and_isnt_told(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    for bob_blocks in [true, false] {
+        let id = call.share(&call.alice).await.id;
+        call.watch(&call.bob, &call.alice).await;
+        call.watch(&call.kim, &call.alice).await;
+        while call.alice.listed().await.watchers.len() < 2 {}
+
+        let (who, whom) = match bob_blocks {
+            true => (&call.bob, &call.alice),
+            false => (&call.alice, &call.bob),
+        };
+        call.block(who, whom, true).await;
+        assert_eq!(call.alice.listed().await.watchers, [call.kim.id]);
+        next_matching(&mut call.bob.ws, "it's gone", |f| {
+            matches!(f, ServerFrame::TerminalUnwatched { id: gone, .. } if gone == id).then_some(())
+        })
+        .await;
+        let again = call.watch(&call.bob, &call.alice).await;
+        assert_eq!(again.status(), StatusCode::FORBIDDEN);
+        // As for someone she took off herself.
+        let path = format!("{TERMINAL}/watchers/{}", call.kim.id);
+        call.ask(&call.alice, Method::DELETE, &path).await;
+        let removed = call.watch(&call.kim, &call.alice).await;
+        assert_eq!(removed.status(), StatusCode::FORBIDDEN);
+        assert_eq!(removed.text().await.unwrap(), again.text().await.unwrap());
+
+        let (who, whom) = match bob_blocks {
+            true => (&call.bob, &call.alice),
+            false => (&call.alice, &call.bob),
+        };
+        call.block(who, whom, false).await;
+        call.stop(&call.alice).await;
+        while !call.alice.listed().await.watchers.is_empty() {}
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_taken_off_stays_off_for_that_share(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let id = call.share(&call.alice).await.id;
+    call.watch(&call.bob, &call.alice).await;
+    while call.alice.listed().await.watchers.is_empty() {}
+    let path = format!("{TERMINAL}/watchers/{}", call.bob.id);
+    let not_hers = call.ask(&call.kim, Method::DELETE, &path).await;
+    assert_eq!(not_hers.status(), StatusCode::NOT_FOUND, "kim shares none");
+    let r = call.ask(&call.alice, Method::DELETE, &path).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(call.alice.listed().await.watchers, []);
+    next_matching(&mut call.bob.ws, "it's gone", |f| {
+        matches!(f, ServerFrame::TerminalUnwatched { id: gone, .. } if gone == id).then_some(())
+    })
+    .await;
+    call.sit(&call.bob).await;
+    let again = call.watch(&call.bob, &call.alice).await;
+    assert_eq!(again.status(), StatusCode::FORBIDDEN, "joining again too");
+
+    call.stop(&call.alice).await;
+    let another = call.share(&call.alice).await;
+    assert_ne!(another.id, id);
+    let watching = call.watch(&call.bob, &call.alice).await;
+    assert_eq!(watching.status(), StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_fresh_screen_comes_at_most_every_two_seconds(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    call.share(&call.alice).await;
+    let bob = call.bob.id;
+    call.watch(&call.bob, &call.alice).await;
+    while call.alice.listed().await.fresh != [bob] {}
+    // Going and coming back is no way round it.
+    call.unwatch(&call.bob, &call.alice).await;
+    let soon = call.watch(&call.bob, &call.alice).await;
+    assert_eq!(soon.status(), StatusCode::TOO_MANY_REQUESTS);
+    let wait: u64 = soon.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=2).contains(&wait), "{wait}");
+    let other = call.watch(&call.kim, &call.alice).await;
+    assert_eq!(other.status(), StatusCode::NO_CONTENT, "kim's is hers");
+    tokio::time::sleep(Duration::from_secs(wait)).await;
+    let later = call.watch(&call.bob, &call.alice).await;
+    assert_eq!(later.status(), StatusCode::NO_CONTENT);
+    while call.alice.listed().await.fresh != [bob] {}
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_someone_in_the_room_on_that_device_watches(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.share(&call.alice).await;
+    let (c, watch) = (&call.c, format!("{TERMINAL}/{}/watch", call.alice.id));
+    let nobody = c.login("carol").await;
+    let elsewhere = c.login("bob").await;
+    c.sit(&call.kim.token, call.other).await;
+    for (token, why) in [
+        (&nobody, "carol isn't in the workspace"),
+        (&elsewhere, "bob's other device isn't in the call"),
+        (&call.kim.token, "kim is in another room"),
+        (&call.alice.token, "her own"),
+    ] {
+        let r = c.ask(token, Method::PUT, &watch, &json!({})).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{why}");
+    }
+    let none = call.watch(&call.bob, &call.mira).await;
+    assert_eq!(none.status(), StatusCode::NOT_FOUND, "mira shares nothing");
+    let other_device = c.ask(&elsewhere, Method::PUT, TERMINAL, &json!({})).await;
+    assert_eq!(other_device.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn four_terminals_at_most_in_a_call(pool: PgPool) {
+    let call = Call::start(pool).await;
+    for person in [&call.alice, &call.mira, &call.bob, &call.kim] {
+        call.share(person).await;
+    }
+    let (id, token) = call.c.joined("max", call.c.s.ws_a, "member").await;
+    let max = Person::new(&call.c, id, token).await;
+    call.let_in(&max).await;
+    call.sit(&max).await;
+    let r = call.ask(&max, Method::PUT, TERMINAL).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(MAX_TERMINALS, 4);
+    assert_eq!(call.may_send_data(&max), Some(false));
+    call.share(&call.kim).await;
+    call.stop(&call.kim).await;
+    call.share(&max).await;
+}
+
+/// An app from before `terminal.v1` in the same room: it sees the call as ever, is sent
+/// nothing it doesn't know, and can't be listed as watching.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_old_app_sees_no_terminal(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let c = &call.c;
+    let token = c.login("bob").await;
+    let mut old = c.gateway_with(&token, VOICE_APP).await;
+    let pass = c.sit(&token, call.room).await.media.unwrap();
+    assert!(call.media.enter(&pass));
+    call.share(&call.alice).await;
+    let state = state_where(&mut old, call.alice.id, "her seat", |s| {
+        s.terminal.is_some()
+    })
+    .await;
+    // The rest of it is as if she only sat there.
+    assert!(state.sharing.is_none() && !state.camera && !state.self_mute);
+
+    let watch = format!("{TERMINAL}/{}/watch", call.alice.id);
+    let watchers = format!("{TERMINAL}/watchers/{}", call.alice.id);
+    for (method, path) in [
+        (Method::PUT, TERMINAL),
+        (Method::DELETE, TERMINAL),
+        (Method::PUT, &watch),
+        (Method::DELETE, &watch),
+        (Method::DELETE, &watchers),
+    ] {
+        let r = c.http.request(method.clone(), c.url(path));
+        let r = r.bearer_auth(&token).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(error_code(r).await, "unknown_endpoint", "{method} {path}");
+    }
+    // Naming it over HTTP only isn't enough: it couldn't be told whom to send to, nor
+    // that it's over.
+    for path in [TERMINAL, &watch] {
+        let r = c.ask(&token, Method::PUT, path, &json!({})).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{path}");
+    }
+    assert_eq!(call.may_send_data(&call.bob), Some(false));
+    call.stop(&call.alice).await;
+    nothing_about_terminals(&mut old, "it doesn't know them").await;
+}
+
+/// The media server hands out tokens that say what held when it did. Whoever comes back
+/// with one from while they shared may send again, until the next check of the rooms.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_check_of_the_rooms_takes_back_a_right_to_send(pool: PgPool) {
+    let call = Call::checked_every(pool, OFTEN).await;
+    let id = call.share(&call.alice).await.id;
+    tokio::time::sleep(OFTEN * 4).await;
+    assert_eq!(call.may_send_data(&call.alice), Some(true), "hers stays");
+    assert_eq!(call.shown(&call.alice), Some(id));
+
+    call.media.let_send_data(call.bob.id, call.room);
+    assert!(eventually(|| call.may_send_data(&call.bob) == Some(false)).await);
+    // Again, and he's taken out, which voids the tokens he has.
+    call.media.let_send_data(call.bob.id, call.room);
+    assert!(eventually(|| call.may_send_data(&call.bob).is_none()).await);
+
+    // And it gives back what a new connection of hers lost.
+    let pass = call.c.media_pass(&call.alice.token).await;
+    assert!(call.media.enter(&pass.json().await.unwrap()));
+    assert_eq!(call.may_send_data(&call.alice), Some(false));
+    assert!(eventually(|| call.may_send_data(&call.alice) == Some(true)).await);
+}
+
+/// A device whose connection was replaced before the old one was given up on: the new one
+/// knows who watches, and losing the old one ends nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_second_connection_of_the_device_hears_who_watches(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let id = call.share(&call.alice).await.id;
+    call.watch(&call.bob, &call.alice).await;
+    let ws = call.c.gateway_with(&call.alice.token, APP).await;
+    let mut old = std::mem::replace(&mut call.alice.ws, ws);
+    let listed = call.alice.listed().await;
+    assert_eq!((listed.id, listed.watchers), (id, vec![call.bob.id]));
+    old.close(None).await.unwrap();
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(call.shown(&call.alice), Some(id));
+}

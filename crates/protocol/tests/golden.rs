@@ -478,7 +478,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_HOST),
+        Some(&yapp_protocol::version::TERMINAL),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -1355,6 +1355,7 @@ fn voice_types() {
         sharing: None,
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     };
     check(
         "join_voice_response",
@@ -1465,6 +1466,7 @@ fn share_types() {
             }),
             camera: false,
             muted_by_staff: false,
+            terminal: None,
         }),
     );
     check(
@@ -1499,6 +1501,7 @@ fn camera_types() {
             sharing: None,
             camera: true,
             muted_by_staff: false,
+            terminal: None,
         }),
     );
     check(
@@ -1544,6 +1547,7 @@ fn a_camera_that_is_off_is_left_out() {
         sharing: None,
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1652,6 +1656,7 @@ fn voice_host_types() {
             sharing: None,
             camera: false,
             muted_by_staff: true,
+            terminal: None,
         }),
     );
     check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
@@ -1682,6 +1687,65 @@ fn voice_host_types() {
         !app_features().contains(&VOICE_HOST),
         "the app can't say who moved it yet"
     );
+}
+
+// Terminals shared in calls (`terminal.v1`).
+
+#[test]
+fn terminal_types() {
+    use yapp_domain::TerminalId;
+    use yapp_protocol::terminal::*;
+    let (kim, mira) = (UserId::from_uuid(uid(1)), UserId::from_uuid(uid(6)));
+    let id = TerminalId::from_uuid(uid(9));
+    let share = TerminalShareDto {
+        id,
+        since: datetime!(2026-12-22 15:40 UTC),
+    };
+    check("terminal_share", &share);
+    let sharing = VoiceStateDto {
+        user_id: kim,
+        channel_id: ChannelId::from_uuid(uid(3)),
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: Some(share),
+    };
+    check(
+        "frame_voice_joined_terminal",
+        &ServerFrame::VoiceJoined(sharing),
+    );
+    check(
+        "frame_terminal_watchers",
+        &ServerFrame::TerminalWatchers {
+            id,
+            watchers: vec![kim, mira],
+            fresh: vec![mira],
+        },
+    );
+    check(
+        "frame_terminal_watchers_nobody",
+        &ServerFrame::TerminalWatchers {
+            id,
+            watchers: Vec::new(),
+            fresh: Vec::new(),
+        },
+    );
+    check(
+        "frame_terminal_unwatched",
+        &ServerFrame::TerminalUnwatched { user_id: mira, id },
+    );
+    let stopped = VoiceStateDto {
+        terminal: None,
+        ..sharing
+    };
+    let text = serde_json::to_string(&stopped).unwrap();
+    assert!(!text.contains("terminal"), "left out when not: {text}");
+    use yapp_protocol::version::{FEATURES, TERMINAL, app_features};
+    assert_eq!(TERMINAL, "terminal.v1");
+    assert!(FEATURES.contains(&TERMINAL));
+    assert!(!app_features().contains(&TERMINAL), "no app shows one yet");
 }
 
 #[test]
@@ -3619,9 +3683,9 @@ fn direct_call_types() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, INBOX, SERVER_ONLY_FEATURES, VOICE_HOST, app_features,
+        CALLS_DIRECT, FEATURES, INBOX, SERVER_ONLY_FEATURES, TERMINAL, VOICE_HOST, app_features,
     };
-    let not_yet = [CALLS_DIRECT, INBOX, VOICE_HOST];
+    let not_yet = [CALLS_DIRECT, INBOX, VOICE_HOST, TERMINAL];
     assert_eq!(SERVER_ONLY_FEATURES, not_yet);
     let named = app_features();
     assert!(!named.iter().any(|f| not_yet.contains(f)));

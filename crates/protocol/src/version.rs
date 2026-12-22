@@ -170,6 +170,13 @@ pub const INBOX: &str = "inbox.v1";
 /// `voice.rights` says it may. A server without it has no such routes; an app without it
 /// is answered as on an unknown route, and nobody is moved on one.
 pub const VOICE_HOST: &str = "voice.host.v1";
+/// Terminals shared in calls ([`crate::terminal`]): the routes under `/v1/voice/terminal`,
+/// `terminal` in voice states, and the `terminal.watchers` and `terminal.unwatched`
+/// frames. An app that names it promises to send a terminal only to those the server
+/// lists, and to clear one it watches when the server says it's over. Older apps ignore
+/// the field, and are never sent what's on a terminal. A server without it has no such
+/// routes; an app without it is answered as on an unknown route.
+pub const TERMINAL: &str = "terminal.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -205,6 +212,7 @@ pub const FEATURES: &[&str] = &[
     CAMERA,
     INBOX,
     VOICE_HOST,
+    TERMINAL,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -214,7 +222,8 @@ pub const FEATURES: &[&str] = &[
 /// `inbox.v1` leaves it when the app keeps the list (Activity slice 3).
 /// `voice.host.v1` leaves it when the app keeps the promises above: named before that,
 /// someone moved would be heard in a room they don't know they're in.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, INBOX, VOICE_HOST];
+/// `terminal.v1` leaves it when the app can show one (terminal sharing slice 4).
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, INBOX, VOICE_HOST, TERMINAL];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

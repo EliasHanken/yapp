@@ -70,6 +70,11 @@ yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-domain = { path = "../domain" }
 anyhow = "1"
 hound = "3.5"
+# For the server's own test helpers (apps/server/tests/support), as the server has them.
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false }
+serde_json = "1"
+tokio-tungstenite = "0.30"
 sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 tempfile = "3"
