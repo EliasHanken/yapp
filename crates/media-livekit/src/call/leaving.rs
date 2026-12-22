@@ -3,7 +3,7 @@
 use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt as _;
-use livekit::prelude::Room;
+use livekit::prelude::{LocalParticipant, Room, TrackSid};
 
 /// Take what you send out of `room`, one track at a time, then close it.
 ///
@@ -14,12 +14,17 @@ use livekit::prelude::Room;
 pub(super) async fn leave(room: &Room) {
     let me = room.local_participant();
     for sid in me.track_publications().keys() {
-        let out = AssertUnwindSafe(me.unpublish_track(sid)).catch_unwind();
-        if out.await.is_err() {
-            tracing::debug!("a track's sender was gone before it was taken out of the room");
-        }
+        take_out(&me, sid).await;
     }
     if let Err(e) = room.close().await {
         tracing::debug!(error = %e, "closing the call's room");
+    }
+}
+
+/// Take the track `sid` of `me` out of the room, also if its sender is gone already.
+pub(super) async fn take_out(me: &LocalParticipant, sid: &TrackSid) {
+    let out = AssertUnwindSafe(me.unpublish_track(sid)).catch_unwind();
+    if out.await.is_err() {
+        tracing::debug!("a track's sender was gone before it was taken out of the room");
     }
 }

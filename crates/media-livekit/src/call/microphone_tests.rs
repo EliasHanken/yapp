@@ -9,7 +9,7 @@ use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
 use super::microphone::{Standing, standing};
-use super::reconnect_tests::{Placed, T, livekit, pass, placed_in};
+use super::reconnect_tests::{Placed, T, livekit, pass, placed_in, placed_with};
 use super::*;
 use crate::{Headless, Pace};
 
@@ -60,6 +60,10 @@ async fn heard() -> Option<Heard> {
 }
 
 impl Heard {
+    async fn may_send(&self, sources: &[MediaSource]) {
+        self.you.may_send(sources).await;
+    }
+
     fn send(&self, send: bool) {
         self.you.call.apply(CallControls {
             send,
@@ -283,6 +287,46 @@ async fn a_microphone_whose_sender_is_gone_doesnt_keep_you_in_the_call() {
     let tracks = you.media.published(&you.channel).await.unwrap();
     assert_eq!(tracks.len(), 1, "the listener's own: {tracks:?}");
     Box::new(heard.listener.call).hang_up().await;
+}
+
+/// A right to speak taken away and given back while you're in the call, as a mute for
+/// everyone does: the track is published again, and sends only what it should by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_to_speak_given_back_brings_the_microphone_back() {
+    let Some(mut heard) = heard().await else {
+        return;
+    };
+    heard.may_send(&[MediaSource::Camera]).await;
+    heard.said_until(MicrophoneState::NotAllowed).await;
+    assert!(heard.silent_for(A_WHILE).await, "heard without the right");
+    heard.send(false);
+    heard.may_send(&[MediaSource::Microphone]).await;
+    heard.said_until(MicrophoneState::InTheCall).await;
+    assert!(heard.silent_for(A_WHILE).await, "heard while muted");
+    heard.send(true);
+    assert!(heard.comes_through().await, "not heard once unmuted");
+    heard.over().await;
+}
+
+/// Let in to listen only, as someone muted for everyone is, then allowed to speak.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_begun_without_the_right_to_speak_gets_its_microphone_later() {
+    let Some(media) = livekit() else { return };
+    let channel = ChannelId::new();
+    let listening = pass(&media, channel, &[MediaSource::Camera]);
+    let speaking = Headless {
+        say: Headless::tone(440.0),
+        hear: None,
+        pace: Pace::default(),
+    };
+    let mut you = placed_with(media, channel, listening, speaking).await;
+    assert!(you.sids(TrackSource::Microphone).is_empty());
+    you.may_send(&[MediaSource::Microphone]).await;
+    you.wait(|you| !you.sids(TrackSource::Microphone).is_empty())
+        .await;
+    let back = |heard| (heard == CallEvent::Microphone(MicrophoneState::InTheCall)).then_some(());
+    you.hears(back).await;
+    Box::new(you.call).hang_up().await;
 }
 
 /// As LiveKit itself says what you may send.

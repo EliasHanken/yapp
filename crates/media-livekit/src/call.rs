@@ -636,6 +636,10 @@ async fn follow(
                     sent.republished(&room, &publication).await;
                 }
             }
+            RoomEvent::ParticipantPermissionChanged {
+                participant: Participant::Local(_),
+                ..
+            } => microphone.rights_changed(&room).await,
             RoomEvent::ActiveSpeakersChanged { .. } => {
                 events.send(CallEvent::Speakers(others_speaking(&room)));
             }
