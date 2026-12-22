@@ -34,7 +34,7 @@ mod effects;
 mod even_voices;
 mod microphone;
 mod noise;
-mod person_volume;
+pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
 mod report;
@@ -76,8 +76,8 @@ pub use effects::{
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+use person_volume::Choices;
 pub use person_volume::PersonVolume;
-use person_volume::PersonVolumes;
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
 pub use share::{
@@ -524,8 +524,8 @@ struct CallsInner {
     noise: Option<NoiseSuppressionState>,
     /// Whether everyone is made equally loud, once read or set; `None` until then.
     even_voices: Option<bool>,
-    /// Whoever isn't as loud as usual for you, once read; `None` until then.
-    person_volumes: Option<PersonVolumes>,
+    /// How loud you chose people to be, once read; `None` until then.
+    person_volumes: Option<Arc<Choices>>,
     /// Your own share.
     share: ScreenShare,
     /// Whose shares you asked to watch (see [`share::still_watchable`]).
@@ -644,27 +644,21 @@ impl Calls {
         self.lock().even_voices.get_or_insert(on);
     }
 
-    pub(crate) fn person_volumes(&self) -> Option<PersonVolumes> {
+    pub(crate) fn person_volumes(&self) -> Option<Arc<Choices>> {
         self.lock().person_volumes.clone()
     }
 
-    /// Keeps `volume` for `user`; the usual is nothing to keep. Returns everyone's.
-    pub(crate) fn set_person_volume(&self, user: UserId, volume: PersonVolume) -> PersonVolumes {
+    /// Changes how loud you chose people to be, one change at a time.
+    pub(crate) fn change_person_volumes<T>(&self, change: impl FnOnce(&mut Choices) -> T) -> T {
         let mut inner = self.lock();
-        let volumes = inner.person_volumes.get_or_insert_default();
-        let changed = Arc::make_mut(volumes);
-        match volume == PersonVolume::default() {
-            true => changed.remove(&user),
-            false => changed.insert(user, volume),
-        };
-        volumes.clone()
+        change(Arc::make_mut(inner.person_volumes.get_or_insert_default()))
     }
 
-    /// Keeps `volumes` as read from the preferences, unless some were set meanwhile.
+    /// Keeps `choices` as read from the preferences, unless some were made meanwhile.
     /// Returns those that stand.
-    pub(crate) fn remember_person_volumes(&self, volumes: PersonVolumes) -> PersonVolumes {
+    pub(crate) fn remember_person_volumes(&self, choices: Arc<Choices>) -> Arc<Choices> {
         let mut inner = self.lock();
-        inner.person_volumes.get_or_insert(volumes).clone()
+        inner.person_volumes.get_or_insert(choices).clone()
     }
 
     /// The engine, and where the driver hears about sharing from now on.

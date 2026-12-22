@@ -3,6 +3,9 @@
 //! and after a restart; signing out deletes it with the rest of the cache. Playing it is
 //! the engine's ([`super::Call::set_person_volume`]).
 //!
+//! Someone you've blocked is muted for you until you choose otherwise. That's only for
+//! you as well: they aren't told, and they still hear you.
+//!
 //! It's about their voice. The sound of something they share isn't part of it.
 
 use std::collections::BTreeMap;
@@ -93,44 +96,121 @@ impl PersonVolume {
     }
 }
 
-/// Everyone who isn't as loud as usual.
-pub(crate) type PersonVolumes = Arc<BTreeMap<UserId, PersonVolume>>;
+/// How loud people are, for whoever isn't as loud as usual.
+pub(crate) type PersonVolumes = BTreeMap<UserId, PersonVolume>;
+
+/// What you chose, as kept.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Choices {
+    /// For whoever isn't as loud as usual.
+    own: PersonVolumes,
+    /// For people while you have them blocked, who are muted until you choose otherwise.
+    /// Apart, so that unblocking someone brings back how loud they were.
+    while_blocked: PersonVolumes,
+}
+
+impl Choices {
+    /// How loud `user` is for you, `blocked` or not.
+    fn of(&self, user: UserId, blocked: bool) -> PersonVolume {
+        let own = self.own.get(&user).copied().unwrap_or_default();
+        match blocked {
+            true => {
+                let chosen = self.while_blocked.get(&user).copied();
+                chosen.unwrap_or(own.muted(true))
+            }
+            false => own,
+        }
+    }
+
+    fn set(&mut self, user: UserId, volume: PersonVolume, blocked: bool) {
+        if blocked {
+            self.while_blocked.insert(user, volume);
+        } else if volume == PersonVolume::default() {
+            self.own.remove(&user);
+        } else {
+            self.own.insert(user, volume);
+        }
+    }
+}
 
 impl ClientHandle {
-    /// How loud `user` is for you, in every call on this device.
+    /// How loud `user` is for you, in every call on this device. Someone you've blocked
+    /// is muted, unless you chose otherwise since.
     pub fn person_volume(&self, user: UserId) -> PersonVolume {
-        chosen(&self.shared).get(&user).copied().unwrap_or_default()
+        heard_at(&self.shared, user)
     }
 
     /// Hear `user` at `volume`: kept on this device, told to nobody, and applied at once
-    /// to a call that is up. Nothing to set for yourself.
+    /// to a call that is up. For someone you've blocked it holds until you unblock them;
+    /// then they're as loud as before. Nothing to set for yourself.
     /// [`ClientEvent::PersonVolumesChanged`] follows.
     pub fn set_person_volume(&self, user: UserId, volume: PersonVolume) {
         let sh = &self.shared;
         if user == sh.user.id || self.person_volume(user) == volume {
             return;
         }
-        let all = sh.calls.set_person_volume(user, volume);
-        let kept = serde_json::to_string(&*all).map_err(|e| e.to_string());
-        let kept =
-            kept.and_then(|json| sh.cache.queue_pref(PREF, &json).map_err(|e| e.to_string()));
-        if let Err(error) = kept {
-            tracing::warn!(error, "couldn't keep how loud someone is");
-        }
+        change(sh, |choices| {
+            choices.set(user, volume, sh.blocks.contains(user));
+            true
+        });
         // A call that is up applies it when it hears this.
         let _ = sh.events.send(ClientEvent::PersonVolumesChanged);
     }
 }
 
+/// How loud `user` is for you.
+pub(crate) fn heard_at(sh: &Shared, user: UserId) -> PersonVolume {
+    chosen(sh).of(user, sh.blocks.contains(user))
+}
+
+/// How loud everyone is for you who isn't as loud as usual.
+pub(crate) fn all(sh: &Shared) -> PersonVolumes {
+    let (choices, blocked) = (chosen(sh), sh.blocks.all());
+    let people = choices.own.keys().chain(&blocked);
+    people
+        .map(|user| (*user, choices.of(*user, blocked.contains(user))))
+        .filter(|(_, volume)| *volume != PersonVolume::default())
+        .collect()
+}
+
+/// Whom you've blocked changed: what you chose for someone while they were ends with it.
+/// Before [`ClientEvent::BlocksChanged`], when a call that is up looks again.
+pub(crate) fn blocks_changed(sh: &Shared) {
+    change(sh, |choices| {
+        let (blocked, before) = (sh.blocks.all(), choices.while_blocked.len());
+        choices
+            .while_blocked
+            .retain(|user, _| blocked.contains(user));
+        choices.while_blocked.len() != before
+    });
+}
+
+/// Changes your choices, and keeps them if `change` says it did.
+fn change(sh: &Shared, change: impl FnOnce(&mut Choices) -> bool) {
+    chosen(sh);
+    // Queued before letting go, so the cache gets changes in the order made.
+    let kept = sh.calls.change_person_volumes(|choices| {
+        if !change(choices) {
+            return Ok(());
+        }
+        let json = serde_json::to_string(choices).map_err(|e| e.to_string())?;
+        sh.cache.queue_pref(PREF, &json).map_err(|e| e.to_string())
+    });
+    if let Err(error) = kept {
+        tracing::warn!(error, "couldn't keep how loud someone is");
+    }
+}
+
 /// Your choices, as set this run or kept from an earlier one.
-pub(crate) fn chosen(sh: &Shared) -> PersonVolumes {
-    if let Some(volumes) = sh.calls.person_volumes() {
-        return volumes;
+fn chosen(sh: &Shared) -> Arc<Choices> {
+    if let Some(choices) = sh.calls.person_volumes() {
+        return choices;
     }
     let stored = sh.cache.pref(PREF).ok().flatten();
-    let volumes = stored.and_then(|json| serde_json::from_str(&json).ok());
+    let choices = stored.and_then(|json| serde_json::from_str(&json).ok());
     sh.calls
-        .remember_person_volumes(Arc::new(volumes.unwrap_or_default()))
+        .remember_person_volumes(Arc::new(choices.unwrap_or_default()))
 }
 
 #[cfg(test)]
@@ -146,6 +226,18 @@ mod tests {
         assert!(PersonVolume::new(0).is_silent());
         assert!(!PersonVolume::new(0).is_muted());
         assert!(!PersonVolume::default().is_silent());
+    }
+
+    #[test]
+    fn a_block_mutes_until_you_choose_otherwise_and_leaves_your_own_choice_alone() {
+        let (ann, mut choices) = (UserId::new(), Choices::default());
+        assert_eq!(choices.of(ann, true), PersonVolume::default().muted(true));
+        let (quiet, usual) = (PersonVolume::new(40), PersonVolume::default());
+        choices.set(ann, quiet, false);
+        assert_eq!(choices.of(ann, true), quiet.muted(true));
+        choices.set(ann, usual, true);
+        assert_eq!(choices.of(ann, true), usual, "the usual is a choice too");
+        assert_eq!(choices.of(ann, false), quiet);
     }
 
     #[test]

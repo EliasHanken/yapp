@@ -21,6 +21,7 @@ media server knows whose voice it doesn't send you, as it does when you deafen.)
 | Muted for you, they get no speaking ring | A ring says "you could be hearing this". A lit ring in silence looks like broken sound. Weak spot: you don't see that they're talking to you, so the sign beside them stays |
 | Moving the slider unmutes them | You move it to hear a difference |
 | Kept per person in the account's cache on this device (`voice.person_volumes`) | Signing out deletes it. Weak spot: your laptop doesn't know what you chose on your desktop |
+| Someone you've blocked is muted for you, until you choose otherwise | Their messages are folded and their camera hidden, so hearing them was the odd one out. The sign says "Blocked: muted for you". What you choose while they're blocked is kept apart, so unblocking brings back what they had before. The list of blocks is your account's; the choice is this device's, as every volume is. Weak spot: it isn't a ban. They still hear you, and aren't told |
 | It's about their voice only | The sound of a share gets a slider of its own under this one, in the same group of the menu |
 
 ## Slice 2: Deafen for everyone (not built)

@@ -24,13 +24,14 @@ mod camera;
 
 use super::announce::{Announcer, Answer, Claim, Outcome, Refusal};
 use super::camera::{RecentSpeakers, TileSize};
+use super::person_volume::PersonVolumes;
 use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
     CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, MicrophoneState,
-    NoiseSuppressionState, PICK_WAIT, PersonVolume, PersonVolumes, PreviewSize, ScreenShare,
-    SelfView, ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, Speaker, delay,
-    devices, effects, even_voices, microphone, noise, person_volume, share, stats,
+    NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView, ShareError, ShareFrames,
+    ShareStarted, ShareStop, ShareTarget, Speaker, delay, devices, effects, even_voices,
+    microphone, noise, person_volume, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -39,6 +40,9 @@ use crate::voice;
 
 /// Connecting takes a few round trips; past this the media server isn't answering.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long a call waits to know whom you've blocked, where that was never read.
+const BLOCKS_TIMEOUT: Duration = Duration::from_secs(2);
 /// Waits between attempts to connect, doubling up to the cap, with jitter so that a
 /// room full of people dropped at once don't all come back in the same instant.
 const RETRY_FIRST: Duration = Duration::from_millis(500);
@@ -781,7 +785,9 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
     if sh.voice.joining() == Some(room) {
         return Err(NoCall::Joining);
     }
-    let pass = match voice::media_grant(sh).await {
+    // Known before anyone is heard: someone you've blocked is muted from the start.
+    let (pass, ()) = tokio::join!(voice::media_grant(sh), blocks_read(sh));
+    let pass = match pass {
         Ok(Some(pass)) => pass,
         // No seat here any more (the frame saying so is on its way), or no media service.
         Ok(None) if sh.voice.here() != Some(room) => return Err(NoCall::Moved),
@@ -986,6 +992,20 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
     }
 }
 
+/// Done once it's known whom you've blocked: at once, but for the first call on a new
+/// device. A server that doesn't say in time doesn't keep you from the call; they're
+/// muted when it does, as whoever you blocked on another device meanwhile.
+async fn blocks_read(sh: &Shared) {
+    if sh.blocks.known() {
+        return;
+    }
+    match tokio::time::timeout(BLOCKS_TIMEOUT, sh.refresh_blocks()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "a call starts without knowing your blocks"),
+        Err(_) => tracing::warn!("a call starts without knowing your blocks: no answer yet"),
+    }
+}
+
 fn controls(sh: &Shared) -> CallControls {
     CallControls {
         send: voice::mic_open_now(sh),
@@ -1027,13 +1047,12 @@ fn muted(sh: &Shared, user: UserId) -> bool {
 /// Whether nothing of `user` is to be heard: muted by themselves, or silent for you. A
 /// ring says there's something to hear.
 fn quiet(sh: &Shared, user: UserId) -> bool {
-    let for_you = person_volume::chosen(sh).get(&user).copied();
-    muted(sh, user) || for_you.is_some_and(PersonVolume::is_silent)
+    muted(sh, user) || person_volume::heard_at(sh, user).is_silent()
 }
 
 /// Tells `live` how loud you want people, where that changed.
 fn follow_volumes(sh: &Shared, live: &mut Live) {
-    let volumes = person_volume::chosen(sh);
+    let volumes = person_volume::all(sh);
     if volumes == live.volumes {
         return;
     }
