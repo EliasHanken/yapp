@@ -1,0 +1,7 @@
+[
+  "voice_moved",
+  "voice_disconnected",
+  "voice_muted",
+  "voice_unmuted",
+  "voice_settings_changed"
+]

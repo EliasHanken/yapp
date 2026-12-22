@@ -1,6 +1,6 @@
 //! Unread state in the desktop app (M1 slice 6): sidebar badges, the "New messages"
-//! line, and marking a channel read while you're looking at its newest messages, or
-//! unread from a message on (right-click menus, slice 2).
+//! line, and marking a channel read while you're looking at it (what counts as read is
+//! `catching_up.rs`'s), or unread from a message on (right-click menus, slice 2).
 
 use gpui::Context;
 use yapp_client_core::cache::{ChannelSummary, MessageView};
@@ -40,6 +40,10 @@ pub fn row_badge(unread: u32, mentions: u32, muted: bool) -> Option<RowBadge> {
     }
 }
 
+/// Whether a workspace's tile counts the mentions of you in it on a server with Activity,
+/// whose row has the number already: without, the tile has its plain dot.
+const MENTIONS_ON_TILES: bool = false;
+
 /// What a workspace's tile in the rail shows about its channels.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Attention {
@@ -50,12 +54,13 @@ pub enum Attention {
     Mentions(String),
 }
 
-pub fn workspace_attention(channels: &[ChannelSummary]) -> Attention {
+/// `counted`: mentions show as their number, else as the dot anything unread gets.
+pub fn workspace_attention(channels: &[ChannelSummary], counted: bool) -> Attention {
     let mentions: u32 = channels.iter().map(|c| c.mentions).sum();
-    if let Some(m) = mention_badge(mentions) {
+    if let Some(m) = mention_badge(mentions).filter(|_| counted) {
         return Attention::Mentions(m);
     }
-    match channels.iter().any(|c| c.unread > 0 && !c.muted) {
+    match mentions > 0 || channels.iter().any(|c| c.unread > 0 && !c.muted) {
         true => Attention::Unread,
         false => Attention::None,
     }
@@ -181,7 +186,7 @@ impl Shell {
                         if !marked.keeps_unread() {
                             this.release_kept_unread(channel);
                         } else if this.channel == Some(channel) {
-                            this.new_after = this.client.read_up_to(channel).ok();
+                            this.keep_unread(channel);
                         }
                         this.show_toast(marked.toast(), None, cx);
                     }
@@ -198,6 +203,31 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Where you've read `channel` up to moved, here or on another device. Marked unread
+    /// while it's open here, it stays so as if you had marked it on this one.
+    pub(crate) fn read_changed(
+        &mut self,
+        channel: ChannelId,
+        marked_unread: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_unread(channel);
+        let unread = MarkedUnread::of(self.unread_of(channel));
+        if !unread.keeps_unread() {
+            self.release_kept_unread(channel);
+        } else if marked_unread && self.channel == Some(channel) {
+            self.keep_unread(channel);
+        }
+        self.notification_read(channel, cx);
+    }
+
+    /// The open `channel` stays unread while you stay in it, the "New messages" line
+    /// above what is.
+    fn keep_unread(&mut self, channel: ChannelId) {
+        self.kept_unread = Some(channel);
+        self.new_after = self.client.read_up_to(channel).ok();
     }
 
     /// `channel` is marked read again while you look at its newest messages, unless you
@@ -223,10 +253,18 @@ impl Shell {
             .unwrap_or(0)
     }
 
-    /// Re-read one channel's unread count into the sidebar lists.
+    /// Whether workspace tiles count mentions of you.
+    pub(crate) fn counts_on_tiles(&self) -> bool {
+        MENTIONS_ON_TILES || !self.client.server_has_inbox()
+    }
+
+    /// Re-read one channel's unread count, and how many of those mention you, into the
+    /// sidebar lists.
     pub(crate) fn refresh_unread(&mut self, channel: ChannelId) {
-        let n = match self.client.unread(channel) {
-            Ok(n) => n,
+        let counts = (self.client.unread(channel))
+            .and_then(|unread| Ok((unread, self.client.unread_mentions(channel)?)));
+        let (unread, mentions) = match counts {
+            Ok(counts) => counts,
             Err(e) => {
                 log::warn!("reading unread count: {e}");
                 return;
@@ -237,10 +275,10 @@ impl Shell {
             .iter_mut()
             .flat_map(|w| w.channels.iter_mut());
         for c in in_workspaces.filter(|c| c.id == channel) {
-            c.unread = n;
+            (c.unread, c.mentions) = (unread, mentions);
         }
         for d in self.directs.iter_mut().filter(|d| d.id == channel) {
-            d.unread = n;
+            d.unread = unread;
         }
     }
 
@@ -248,45 +286,38 @@ impl Shell {
     /// line. No line when nothing was unread, so messages arriving while you watch
     /// don't get one.
     pub(crate) fn note_new_after(&mut self, channel: ChannelId) {
+        self.catching_up = Default::default();
         self.new_after = None;
         if self.unread_of(channel) > 0 {
             self.new_after = self.client.read_up_to(channel).ok();
         }
     }
 
-    /// Mark the open channel read if you are looking at its newest messages in the
-    /// active window, and the open thread if any.
+    /// Read what you're looking at in the active window: the open channel's messages on
+    /// the screen, and the open thread if any.
     pub(crate) fn mark_seen_if_watching(&mut self, cx: &mut Context<Self>) {
-        // Under the requests or Friends page nothing is on screen to read.
-        if self.page_open() {
+        // Under a page, a dialog or the image viewer nothing is on screen to read.
+        if self.page_open() || self.window_covered() {
             return;
         }
         self.read_thread_if_watching(cx);
-        let Some(channel) = self.channel else { return };
+        let Some(channel) = self.channel.filter(|_| !self.channel_covered(cx)) else {
+            return;
+        };
         if self.kept_unread == Some(channel) {
             // You marked it unread: it stays so until you leave it.
             return;
         }
-        let at_newest = self
-            .list
-            .as_ref()
-            .is_some_and(|l| l.state.is_following_tail());
-        if !self.window_active || !at_newest || self.unread_of(channel) == 0 {
+        if !self.window_active || self.unread_of(channel) == 0 {
             return;
         }
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.mark_read(channel).await });
-        cx.background_executor()
-            .spawn(async move {
-                match job.await {
-                    Ok(Err(e)) => log::warn!("marking read: {e}"),
-                    Err(e) => log::warn!("marking read: {e}"),
-                    Ok(Ok(())) => {}
-                }
-            })
-            .detach();
+        // A forum shows its posts, not the messages: opening it reads them.
+        if self.is_forum(channel) {
+            self.mark_seen(channel, None, cx);
+        } else {
+            // Messages are read as they're drawn (`catching_up.rs`).
+            cx.notify();
+        }
     }
 }
 
@@ -337,6 +368,7 @@ mod tests {
             silent: false,
             deleted: false,
             forwarded: None,
+            link_cards: Vec::new(),
         }
     }
 
@@ -380,24 +412,29 @@ mod tests {
 
     #[test]
     fn a_workspace_shows_mentions_then_unread_and_ignores_muted_chatter() {
-        assert_eq!(workspace_attention(&[]), Attention::None);
+        assert_eq!(workspace_attention(&[], true), Attention::None);
         assert_eq!(
-            workspace_attention(&[channel(0, 0, false)]),
+            workspace_attention(&[channel(0, 0, false)], true),
             Attention::None
         );
         assert_eq!(
-            workspace_attention(&[channel(0, 0, false), channel(4, 0, false)]),
+            workspace_attention(&[channel(0, 0, false), channel(4, 0, false)], true),
             Attention::Unread
         );
         assert_eq!(
-            workspace_attention(&[channel(9, 0, true)]),
+            workspace_attention(&[channel(9, 0, true)], true),
             Attention::None,
             "muted"
         );
         assert_eq!(
-            workspace_attention(&[channel(3, 1, false), channel(9, 2, true)]),
+            workspace_attention(&[channel(3, 1, false), channel(9, 2, true)], true),
             Attention::Mentions("@3".into()),
             "mentions count everywhere"
+        );
+        // Where Activity has the number, the tile has the dot, for a muted channel too.
+        assert_eq!(
+            workspace_attention(&[channel(9, 2, true)], false),
+            Attention::Unread
         );
     }
 

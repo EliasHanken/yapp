@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, header};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use yapp_domain::{AttachmentId, ChannelId, UserId, clean_file_name};
@@ -26,6 +26,7 @@ use yapp_protocol::voice_messages::{self, VoiceDto, Waveform};
 
 use crate::app::AppState;
 use crate::authz::{self, readable_predicate};
+use crate::db;
 use crate::error::AppError;
 use crate::frames::frame_count;
 use crate::storage::PutLimits;
@@ -215,7 +216,8 @@ pub(crate) async fn record_upload(
     .bind(screened.voice.map(|v| v.duration_ms as i32))
     .bind(screened.voice.map(|v| v.waveform.to_string()))
     .execute(&state.pool)
-    .await?;
+    .await
+    .map_err(db::not_found_if_gone)?;
     Ok(AttachmentDto {
         id,
         name,
@@ -292,6 +294,35 @@ pub async fn delete_objects(state: &AppState, ids: &[AttachmentId]) {
             tracing::warn!(error = %e, attachment = %id, "deleting a stored file failed");
         }
     }
+}
+
+/// Say in the transaction that deletes the rows of the files `ids` that they're to be
+/// deleted from the store too: [`delete_unlisted`], once it's committed.
+pub(crate) async fn unlist(tx: &mut PgConnection, ids: &[Uuid]) -> Result<(), AppError> {
+    sqlx::query("INSERT INTO unlisted_files (id) SELECT unnest($1::uuid[])")
+        .bind(ids)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+/// Delete the stored files that [`unlist`] named. One that can't be deleted now stays
+/// named, for the next time.
+pub(crate) async fn delete_unlisted(state: &AppState) -> Result<(), AppError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM unlisted_files")
+        .fetch_all(&state.pool)
+        .await?;
+    for id in ids {
+        if let Err(e) = state.objects.delete(&id.to_string()).await {
+            tracing::warn!(error = %e, attachment = %id, "deleting a stored file failed");
+            continue;
+        }
+        sqlx::query("DELETE FROM unlisted_files WHERE id = $1")
+            .bind(id)
+            .execute(&state.pool)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Delete uploads older than [`UNSENT_TTL_HOURS`] that were never sent, and staging

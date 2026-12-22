@@ -101,6 +101,7 @@ impl Shell {
             timed_mute: self.client.server_has_timed_mute(),
             seat,
             linkable: self.client.channel_link(ch.id).is_some(),
+            room: self.room_powers(ch.id),
         })
     }
 
@@ -142,18 +143,15 @@ impl Shell {
         match action {
             ChannelAction::MarkRead => self.mark_channel_read(channel, cx),
             ChannelAction::JoinVoice => self.join_voice(channel, cx),
-            ChannelAction::JoinMuted => {
-                // Muted in the new call only: the call you're leaving isn't muted on the
-                // way, and a join that fails leaves no mute behind.
-                let client = self.client.clone();
-                self.voice_job(async move { client.join_voice_muted(channel).await }, cx);
-            }
+            ChannelAction::JoinMuted => self.join_voice_muted(channel, cx),
             ChannelAction::LeaveVoice => self.leave_call(cx),
             // Only where the server mutes on and off: otherwise Mute opens a page.
             ChannelAction::Mute => self.mute_channel(channel, MuteFor::Unmuted, cx),
             ChannelAction::MuteFor(how_long) => self.mute_channel(channel, how_long, cx),
             ChannelAction::Unmute => self.unmute_channel(channel, cx),
-            ChannelAction::Notify(Notify::All) if facts.muted => self.unmute_channel(channel, cx),
+            ChannelAction::Notify(Notify::WithCount) if facts.muted => {
+                self.unmute_channel(channel, cx)
+            }
             ChannelAction::Notify(Notify::Mentions) if !facts.muted => {
                 self.mute_channel(channel, MuteFor::Unmuted, cx)
             }
@@ -162,13 +160,14 @@ impl Shell {
             ChannelAction::CopyLink => self.copy_channel_link(channel, &facts, cx),
             ChannelAction::Edit => self.open_channel_editor_for(channel, false, window, cx),
             ChannelAction::Leave => self.ask_to_leave(channel, &facts, window, cx),
+            ChannelAction::EndRoom => self.ask_to_end_room(channel, window, cx),
             // Pages: handled above.
             ChannelAction::NotifyAbout | ChannelAction::Back => {}
         }
     }
 
     /// Mark everything in `channel` read, here and on your other devices.
-    fn mark_channel_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+    pub(crate) fn mark_channel_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self
             .rt
@@ -249,6 +248,7 @@ impl Shell {
         }
         self.channel_menu.settle(window, cx);
         self.person_menu.settle(window, cx);
+        self.settle_workspace_menu(window, cx);
     }
 
     /// The open menu, if it's `channel`'s and was opened at `place`: draw it in what was

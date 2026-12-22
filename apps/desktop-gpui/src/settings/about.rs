@@ -15,6 +15,7 @@ use yapp_client_core::updater::swap::CodeRequirement;
 use super::{SettingsEvent, SettingsPanel};
 use crate::form;
 use crate::segmented::{segment, segmented};
+use crate::settings::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::section_label::section_label;
@@ -78,6 +79,7 @@ impl SettingsPanel {
                     .id(heading)
                     .role(Role::Group)
                     .aria_label(heading)
+                    .findable(heading)
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
@@ -159,6 +161,7 @@ impl SettingsPanel {
             .id("updates")
             .role(Role::Group)
             .aria_label("Updates")
+            .findable("Updates")
             .flex()
             .flex_col()
             .gap(Theme::space(3))

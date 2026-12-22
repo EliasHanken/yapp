@@ -67,7 +67,7 @@ struct Outbox {
 }
 
 enum Packet {
-    /// Something of the screen, as of so many stops and pauses. One more, and it stays here.
+    /// Something of the screen, as of so many hushes. One more, and it stays here.
     Shows(Told, u64),
     /// That the share is paused or over.
     Says(Told),
@@ -106,7 +106,7 @@ impl Outbox {
         self.waiting.load(Ordering::Acquire) == 0
     }
 
-    /// Something of the screen, as of `hushes` stops and pauses. Returns how many bytes that
+    /// Something of the screen, as of `hushes` hushes. Returns how many bytes that
     /// took.
     fn show(&self, update: Update, told: fn(Vec<u8>) -> Told, hushes: u64) -> usize {
         let packets = update.packets();
@@ -138,7 +138,7 @@ impl Outbox {
 
 struct Share {
     queue: Arc<Queue>,
-    /// Stops and pauses heard. While the queue counts more, one is on its way.
+    /// Hushes heard ([`Tell::hushes`]). While the queue counts more, one is on its way.
     hushes: u64,
     grid: Grid,
     outbox: Outbox,
@@ -151,6 +151,10 @@ struct Share {
     last: Instant,
     /// Someone waits for a full screen.
     fresh: bool,
+    /// The person hid something once. An app that is told to pause or stop right after
+    /// that may have dropped the screen without it, so from then on viewers are left with
+    /// a blank one.
+    hid: bool,
 }
 
 /// Shares until the shell ends, or the queue says the sharing has.
@@ -167,6 +171,7 @@ pub fn run(queue: &Arc<Queue>, app: App, size: Size) {
         resizing: now,
         last: now,
         fresh: false,
+        hid: false,
     };
     let mut due = None;
     loop {
@@ -202,10 +207,17 @@ impl Share {
                     self.stage = Stage::Live;
                 }
                 (Tell::Pause, Stage::Live) => {
-                    self.outbox.say(Update::Paused, Told::Update);
                     // The last screen may not have come further than the app.
                     self.grid.forget_all();
                     self.stage = Stage::Paused;
+                    self.leave_screen();
+                }
+                (Tell::Hide { lines }, stage) => {
+                    self.grid.hide_last(lines.into());
+                    if stage != Stage::Private {
+                        self.hid = true;
+                        self.leave_screen();
+                    }
                 }
                 (Tell::Stop, Stage::Live | Stage::Paused) => self.stop(),
                 (Tell::Fresh, Stage::Live | Stage::Paused) => self.fresh = true,
@@ -213,6 +225,16 @@ impl Share {
             },
         }
         self.changed.get_or_insert(now);
+    }
+
+    /// What viewers are left with, now that the grid forgot all they had.
+    fn leave_screen(&mut self) {
+        if self.hid {
+            self.outbox.say(self.grid.whole(), Told::Update);
+        }
+        if self.stage == Stage::Paused {
+            self.outbox.say(Update::Paused, Told::Update);
+        }
     }
 
     /// Tells the app what is due, and returns when to look again.
@@ -276,9 +298,10 @@ impl Share {
     /// The person stopped it. Nobody sees anything from here on, also of what they missed,
     /// and the next share knows nothing of this one.
     fn stop(&mut self) {
-        self.outbox.say(Update::Ended, Told::Update);
         self.grid.forget_all();
         self.stage = Stage::Private;
+        self.leave_screen();
+        self.outbox.say(Update::Ended, Told::Update);
         self.fresh = false;
     }
 }
@@ -417,6 +440,35 @@ mod tests {
         s.tell(Tell::Resume);
         s.watch_for("after");
         assert_eq!(s.view.state(), State::Live);
+    }
+
+    #[test]
+    fn hiding_reaches_every_viewer_whatever_comes_next() {
+        let hide = Tell::Hide { lines: 20 };
+        for (tells, state) in [
+            (&[hide][..], State::Live),
+            (&[hide, Tell::Pause], State::Paused),
+            (&[Tell::Pause, hide], State::Paused),
+            (&[hide, hide, Tell::Stop], State::Ended),
+        ] {
+            let mut s = Sharing::start(SIZE);
+            s.tell(Tell::Share);
+            s.print("secret");
+            s.watch_for("secret");
+            s.print("\r\nsecret");
+            // As the app does it, which then drops what was on its way.
+            for tell in tells {
+                s.app.tell(*tell).unwrap();
+                s.tell(*tell);
+            }
+            let mut left = String::new();
+            let shows = |view: &View| view.screen().iter().any(|r| r.text() == "secret");
+            while s.view.state() != state || (state == State::Live && shows(&s.view)) {
+                left += &s.next().1;
+            }
+            assert!(!left.contains("secret"), "{tells:?}: {left}");
+            assert!(!shows(&s.view), "{tells:?}");
+        }
     }
 
     #[test]

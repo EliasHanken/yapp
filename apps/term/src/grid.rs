@@ -2,7 +2,8 @@
 //!
 //! Output is hostile until shown otherwise: a program can print anything. Of what it says,
 //! only what [`Screen`] passes on reaches the grid; sequences that carry text are gone
-//! before that ([`Strings`]). What a program can make this keep has a ceiling.
+//! before that ([`Strings`]). What a program can make this keep has a ceiling. What looks
+//! like a key is hidden before a row is made of it ([`hide`]).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -19,16 +20,20 @@ use alacritty_terminal::vte::ansi::{
 use unicode_width::UnicodeWidthChar as _;
 use yapp_terminal::wire::{self, Attrs, Color, Look, MARKS, Row, Run, SCROLL, Update};
 
+use crate::hide::{self, Watch};
 use crate::strings::Strings;
 
 /// Lines the grid keeps above the screen. They are [taken](Gone::take) before it is full.
-const HISTORY: usize = 1_024;
-/// Taken at the latest when there are more than this many.
-const TAKE: usize = HISTORY / 2;
+const HISTORY: usize = 1_536;
+/// Taken at the latest when there are more than this many. In a flood only the last
+/// [`SCROLL`] of them are worth drawing, so more at a time cost less.
+const TAKE: usize = HISTORY / 3 * 2;
 /// Output is read in pieces of this size: as many newlines still fit above the screen.
 const PIECE: usize = HISTORY - TAKE;
 /// How long a screen may be left half drawn, as in other terminals.
 pub const HOLD: Duration = Duration::from_millis(150);
+/// What viewers see for something hidden, however long that is.
+const HIDDEN: &str = "\u{2022}\u{2022}\u{2022}\u{2022} hidden";
 
 /// Columns and rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +87,7 @@ pub struct Grid {
     n: u64,
     sent: Sent,
     gone: Gone,
+    watch: Watch,
     /// Since when a program is drawing a screen it will say is done.
     drawing: Option<Instant>,
 }
@@ -165,14 +171,19 @@ fn shorten(term: &mut Term<VoidListener>, most: usize) {
 /// Leaves the grid no line above the screen, nor above the shell's while a full-screen
 /// program covers it.
 fn purge(term: &mut Term<VoidListener>) {
+    on_shells(term, |term| shorten(term, 0));
+}
+
+/// Does something to the shell's grid, also while a full-screen program covers it.
+fn on_shells(term: &mut Term<VoidListener>, act: impl FnOnce(&mut Term<VoidListener>)) {
     if !is_full(term) {
-        return shorten(term, 0);
+        return act(term);
     }
-    // The shell's grid can be reached only by going back to it, and the way there again
-    // starts with an empty screen.
+    // It can be reached only by going back to it, and the way there again starts with an
+    // empty screen.
     let covering = term.grid().clone();
     term.swap_alt();
-    shorten(term, 0);
+    act(term);
     term.swap_alt();
     *term.grid_mut() = covering;
 }
@@ -209,6 +220,7 @@ impl Grid {
                 past: VecDeque::new(),
                 whole_due: true,
             },
+            watch: Watch::default(),
             drawing: None,
         }
     }
@@ -222,6 +234,7 @@ impl Grid {
             let mut screen = Screen {
                 term: &mut self.term,
                 gone: &mut self.gone,
+                watch: &mut self.watch,
                 drawing: &mut self.drawing,
             };
             self.parser.advance(&mut screen, piece);
@@ -235,6 +248,7 @@ impl Grid {
     /// Lines above the screen until now are nobody's business any more: the next update is
     /// a full screen without them, and a larger window doesn't bring them back.
     pub fn forget_past(&mut self) {
+        self.watch.leave(&mut self.term);
         purge(&mut self.term);
         self.gone.forget(&self.term);
     }
@@ -246,9 +260,20 @@ impl Grid {
         self.sent.cursor = None;
     }
 
+    /// Hides the last `lines` rows for good, all of them if a full-screen program shows, and
+    /// everything above the screen. As if nobody had seen anything yet.
+    pub fn hide_last(&mut self, lines: usize) {
+        if is_full(&self.term) {
+            hide::wipe(&mut self.term, usize::MAX);
+        }
+        on_shells(&mut self.term, |term| hide::wipe(term, lines));
+        self.forget_all();
+    }
+
     /// The terminal has another size now. Older lines were wrapped for the old one, so the
     /// past starts again.
     pub fn resize(&mut self, size: Size) {
+        self.watch.leave(&mut self.term);
         self.term.resize(size);
         self.size = size;
         self.gone.forget(&self.term);
@@ -261,6 +286,7 @@ impl Grid {
 
     /// What changed since the last update, if anything.
     pub fn update(&mut self) -> Option<Update> {
+        self.watch.look(&mut self.term);
         self.gone.take(&mut self.term);
         let rows: Vec<Row> = (0..i32::from(self.size.rows))
             .map(|l| row(&self.term, l))
@@ -344,28 +370,174 @@ impl Grid {
 
     fn cursor(&self) -> Option<[u16; 2]> {
         let at = self.term.grid().cursor.point;
-        self.term
-            .mode()
-            .contains(TermMode::SHOW_CURSOR)
-            .then(|| [at.line.0.max(0) as u16, at.column.0 as u16])
+        self.term.mode().contains(TermMode::SHOW_CURSOR).then(|| {
+            let col = Layout::of(&self.term, at.line.0).place(at.column.0);
+            [
+                at.line.0.max(0) as u16,
+                col.min(self.term.columns() - 1) as u16,
+            ]
+        })
     }
 }
 
+/// Where the cells of a row stand for viewers: something hidden takes the room of
+/// [`HIDDEN`], so that nothing after it tells how long it is.
+struct Layout {
+    /// What isn't a gap after something hidden.
+    spans: Vec<Span>,
+}
+
+struct Span {
+    from: usize,
+    to: usize,
+    /// Where the first of its cells stands.
+    at: usize,
+    hidden: bool,
+}
+
+impl Layout {
+    fn of(term: &Term<VoidListener>, line: i32) -> Layout {
+        let cells = &term.grid()[Line(line)][..];
+        let end = cells.iter().rposition(|c| !is_gap(c)).map_or(0, |i| i + 1);
+        let mut layout = Layout { spans: Vec::new() };
+        let mut after_hidden = false;
+        let mut from = 0;
+        while from < end {
+            let hidden = hide::is_hidden(&cells[from]);
+            let same = |c: &&Cell| hide::is_hidden(c) == hidden;
+            let mut to = from + cells[from..end].iter().take_while(same).count();
+            if after_hidden && !hidden {
+                from += cells[from..to].iter().take_while(|c| is_gap(c)).count();
+                let gap = |i: &usize| is_gap(&cells[*i]) && is_gap(&cells[*i + 1]);
+                to = (from..to.saturating_sub(1)).find(gap).unwrap_or(to);
+            }
+            after_hidden |= hidden;
+            if from < to {
+                let at = layout.place(from);
+                layout.spans.push(Span {
+                    from,
+                    to,
+                    at,
+                    hidden,
+                });
+            }
+            from = to;
+        }
+        layout
+    }
+
+    /// Where cell `col` stands. What comes after a gap wider than one blank stays in its
+    /// column if there is room, as in a table or beside a border.
+    fn place(&self, col: usize) -> usize {
+        let Some(span) = self.spans.iter().rfind(|span| span.from <= col) else {
+            return col;
+        };
+        let end = span.at
+            + if span.hidden {
+                HIDDEN_WIDTH
+            } else {
+                span.to - span.from
+            };
+        match col.checked_sub(span.to) {
+            None if span.hidden => end,
+            None => span.at + col - span.from,
+            Some(gap @ 0..2) => end + gap,
+            Some(_) => (end + 1).max(col),
+        }
+    }
+}
+
+/// Columns of [`HIDDEN`].
+const HIDDEN_WIDTH: usize = 11;
+
 /// Row `line`, from 0 at the top of the screen; -1 is the newest above it.
 fn row(term: &Term<VoidListener>, line: i32) -> Row {
-    let cells = &term.grid()[Line(line)];
-    let cols = term.columns();
+    let cells = &term.grid()[Line(line)][..];
     let mut row = Row {
         runs: Vec::new(),
-        wraps: cells[Column(cols - 1)].flags.contains(Flags::WRAPLINE),
+        wraps: cells[cells.len() - 1].flags.contains(Flags::WRAPLINE),
     };
-    let Some(last) = (0..cols).rev().find(|c| !blank(&cells[Column(*c)])) else {
+    if !cells.iter().any(hide::is_hidden) {
+        draw(cells, 0..cells.len(), &mut row);
         return row;
+    }
+    let mut width = 0;
+    for span in Layout::of(term, line).spans {
+        if span.at > width {
+            let look = under(&cells[span.from.saturating_sub(1)]);
+            push(&mut row, &" ".repeat(span.at - width), look);
+        }
+        if span.hidden {
+            push(&mut row, HIDDEN, Look::default());
+        } else {
+            draw(cells, span.from..span.to, &mut row);
+        }
+        width = row.runs.iter().map(Run::width).sum();
+    }
+    // A background goes on to the edge: where it ended would tell the length.
+    let look = under(&cells[cells.len() - 1]);
+    if width < cells.len() && look != Look::default() {
+        push(&mut row, &" ".repeat(cells.len() - width), look);
+    }
+    cut(&mut row, cells.len());
+    row
+}
+
+/// What is seen of a cell where nothing is written.
+fn under(cell: &Cell) -> Look {
+    if is_gap(cell) && !blank(cell) {
+        look(cell)
+    } else {
+        Look {
+            bg: color(cell.bg),
+            ..Look::default()
+        }
+    }
+}
+
+fn push(row: &mut Row, text: &str, look: Look) {
+    match row.runs.last_mut() {
+        Some(run) if run.look == look => run.text.push_str(text),
+        _ => row.runs.push(Run {
+            text: text.into(),
+            look,
+        }),
+    }
+}
+
+/// Cuts off what doesn't fit into `cols`.
+fn cut(row: &mut Row, cols: usize) {
+    let mut left = cols;
+    for run in &mut row.runs {
+        if run.width() <= left {
+            left -= run.width();
+            continue;
+        }
+        let cell = if run.look.attrs.has(Attrs::WIDE) {
+            2
+        } else {
+            1
+        };
+        let fits = if run.look.attrs.has(Attrs::ONE_CELL) {
+            0
+        } else {
+            left / cell
+        };
+        run.text = run.text.chars().take(fits).collect();
+        left = 0;
+    }
+    row.runs.retain(|run| !run.text.is_empty());
+}
+
+/// Adds the cells of `range` to `row`, without blank ones at the end.
+fn draw(cells: &[Cell], range: std::ops::Range<usize>, row: &mut Row) {
+    let Some(last) = range.clone().rev().find(|c| !blank(&cells[*c])) else {
+        return;
     };
-    let spacer = |c: usize| c < cols && cells[Column(c)].flags.contains(Flags::WIDE_CHAR_SPACER);
-    let mut c = 0;
+    let spacer = |c: usize| c < range.end && cells[c].flags.contains(Flags::WIDE_CHAR_SPACER);
+    let mut c = range.start;
     while c <= last {
-        let cell = &cells[Column(c)];
+        let cell = &cells[c];
         let mut look = look(cell);
         let mut marks = cell
             .zerowidth()
@@ -403,7 +575,12 @@ fn row(term: &Term<VoidListener>, line: i32) -> Row {
         }
         c += if wide { 2 } else { 1 };
     }
-    row
+}
+
+/// Whether nothing is written in a cell, whatever its background.
+fn is_gap(cell: &Cell) -> bool {
+    let half = Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER;
+    matches!(cell.c, ' ' | '\t') && !hide::is_hidden(cell) && !cell.flags.intersects(half)
 }
 
 /// Whether a cell shows nothing, not even a background.
@@ -464,14 +641,39 @@ fn color(color: Ansi) -> Option<Color> {
 struct Screen<'a> {
     term: &'a mut Term<VoidListener>,
     gone: &'a mut Gone,
+    watch: &'a mut Watch,
     drawing: &'a mut Option<Instant>,
 }
 
 impl Screen<'_> {
+    /// Before anything becomes of what was printed: finds the keys in it.
+    fn look(&mut self) {
+        self.watch.leave(self.term);
+    }
+
     /// `clear` is also how people get rid of something they don't want seen.
     fn forget_past(&mut self) {
         purge(self.term);
         self.gone.forget(self.term);
+    }
+
+    /// Writing over the second half of a wide character, or a first one at the row's end, the
+    /// grid blanks the cell before it, also when that is a letter by now: half of a key would
+    /// be left, and nothing to know it by. So such a half goes first. While characters are
+    /// inserted, it's the one at the row's end that comes by the cursor.
+    fn clear_half(&mut self) {
+        let at = self.term.grid().cursor.point;
+        let last = self.term.last_column();
+        let inserts = self.term.mode().contains(TermMode::INSERT) && at.column < last;
+        let col = if inserts { last } else { at.column };
+        let cells = &self.term.grid()[at.line];
+        let is = |col: Column, flag| cells[col].flags.contains(flag);
+        let second = is(col, Flags::WIDE_CHAR_SPACER)
+            && (inserts || col == 0 || !is(col - 1, Flags::WIDE_CHAR));
+        if second || (col == last && is(col, Flags::WIDE_CHAR)) {
+            let halves = Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER;
+            self.term.grid_mut()[at.line][col].flags.remove(halves);
+        }
     }
 
     /// Marks on the cell the next combining character would join; the grid itself keeps
@@ -495,22 +697,60 @@ impl Screen<'_> {
     }
 }
 
+/// Passed on as they are.
 macro_rules! passes {
     ($($name:ident($($arg:ident: $kind:ty),*);)*) => {
         $(fn $name(&mut self, $($arg: $kind),*) { self.term.$name($($arg),*); })*
     };
 }
 
+/// Passed on once what was printed has been [looked](Screen::look) through.
+macro_rules! moves {
+    ($($name:ident($($arg:ident: $kind:ty),*);)*) => {
+        $(fn $name(&mut self, $($arg: $kind),*) {
+            self.look();
+            self.term.$name($($arg),*);
+        })*
+    };
+}
+
+/// The same for what can bring two parts of a line together, which may make a key.
+macro_rules! edits {
+    ($($name:ident($($arg:ident: $kind:ty),*);)*) => {
+        $(fn $name(&mut self, $($arg: $kind),*) {
+            self.look();
+            self.term.$name($($arg),*);
+            self.watch.printed = true;
+        })*
+    };
+}
+
 impl Handler for Screen<'_> {
     fn input(&mut self, c: char) {
-        let mark = !c.is_ascii() && c.width() == Some(0);
+        let width = if c.is_ascii() { Some(1) } else { c.width() };
+        let mark = width == Some(0);
         if mark && (wire::hidden(c) || self.marks() >= MARKS) {
             return;
         }
-        self.term.input(c);
+        let cursor = &self.term.grid().cursor;
+        let wraps = cursor.input_needs_wrap
+            || (width == Some(2) && cursor.point.column == self.term.last_column());
+        if mark {
+            self.term.input(c);
+        } else if wraps {
+            // The row may leave the screen now.
+            let hidden = self.watch.wrap(self.term);
+            self.term.input(c);
+            self.watch.wrapped(self.term, hidden);
+        } else {
+            self.clear_half();
+            self.term.input(c);
+        }
+        self.watch.printed = true;
     }
 
     fn clear_screen(&mut self, mode: ClearMode) {
+        self.look();
         match mode {
             // The grid would keep what was on the screen as past lines, and so show viewers
             // what someone just cleared. Most terminals don't.
@@ -534,6 +774,7 @@ impl Handler for Screen<'_> {
     }
 
     fn delete_lines(&mut self, rows: usize) {
+        self.look();
         // From the top row, the grid would keep them as past lines.
         let keeps = self.term.grid().cursor.point.line == 0 && !is_full(self.term);
         if keeps {
@@ -547,6 +788,7 @@ impl Handler for Screen<'_> {
     }
 
     fn set_private_mode(&mut self, mode: PrivateMode) {
+        self.look();
         match mode {
             PrivateMode::Named(NamedPrivateMode::SyncUpdate) => {
                 self.drawing.get_or_insert_with(Instant::now);
@@ -560,6 +802,7 @@ impl Handler for Screen<'_> {
     }
 
     fn unset_private_mode(&mut self, mode: PrivateMode) {
+        self.look();
         match mode {
             PrivateMode::Named(NamedPrivateMode::SyncUpdate) => *self.drawing = None,
             PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor)
@@ -573,11 +816,10 @@ impl Handler for Screen<'_> {
         }
     }
 
-    passes! {
+    moves! {
         goto(line: i32, col: usize);
         goto_line(line: i32);
         goto_col(col: usize);
-        insert_blank(count: usize);
         move_up(rows: usize);
         move_down(rows: usize);
         move_forward(cols: usize);
@@ -590,27 +832,34 @@ impl Handler for Screen<'_> {
         linefeed();
         newline();
         substitute();
-        set_horizontal_tabstop();
         scroll_up(rows: usize);
         scroll_down(rows: usize);
         insert_blank_lines(rows: usize);
-        erase_chars(count: usize);
-        delete_chars(count: usize);
         move_backward_tabs(count: u16);
         move_forward_tabs(count: u16);
-        save_cursor_position();
         restore_cursor_position();
-        clear_line(mode: LineClearMode);
-        clear_tabs(mode: TabulationClearMode);
-        set_tabs(interval: u16);
         reverse_index();
-        terminal_attribute(attr: Attr);
         set_mode(mode: Mode);
         unset_mode(mode: Mode);
         set_scrolling_region(top: usize, bottom: Option<usize>);
+        decaln();
+    }
+
+    edits! {
+        insert_blank(count: usize);
+        erase_chars(count: usize);
+        delete_chars(count: usize);
+        clear_line(mode: LineClearMode);
+    }
+
+    passes! {
+        set_horizontal_tabstop();
+        save_cursor_position();
+        clear_tabs(mode: TabulationClearMode);
+        set_tabs(interval: u16);
+        terminal_attribute(attr: Attr);
         set_active_charset(index: CharsetIndex);
         configure_charset(index: CharsetIndex, charset: StandardCharset);
-        decaln();
     }
 }
 

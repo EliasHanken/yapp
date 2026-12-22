@@ -15,17 +15,32 @@ use yapp_protocol::http::UserDto;
 
 use crate::errors;
 use crate::form;
+use crate::icons::Icon;
 use crate::people::matches_query;
 use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
 
 pub enum NewDirectEvent {
     Dismiss,
     Opened(ChannelId),
+    /// Nobody to message: look for them by username.
+    AddFriend,
+    /// Nobody to message: invite them to the open workspace.
+    InvitePeople,
+}
+
+/// How whoever opened the dialog may find someone, when there's nobody to message.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MayFind {
+    /// The server has friends.
+    pub add_friends: bool,
+    /// They may invite people to the open workspace.
+    pub invite: bool,
 }
 
 impl EventEmitter<NewDirectEvent> for NewDirectDialog {}
@@ -34,6 +49,7 @@ pub struct NewDirectDialog {
     theme: Theme,
     rt: tokio::runtime::Handle,
     client: ClientHandle,
+    may: MayFind,
     filter: Entity<TextInput>,
     people: Remote<Vec<UserDto>>,
     chosen: BTreeSet<UserId>,
@@ -78,6 +94,7 @@ impl NewDirectDialog {
             theme,
             rt,
             client,
+            may: MayFind::default(),
             filter,
             people: Remote::Loading,
             chosen: BTreeSet::new(),
@@ -87,6 +104,12 @@ impl NewDirectDialog {
             _subs: subs,
             _tasks: vec![load],
         }
+    }
+
+    /// With what whoever opened it `may` do when there's nobody to message.
+    pub fn offering(mut self, may: MayFind) -> Self {
+        self.may = may;
+        self
     }
 
     /// People shown for the current filter.
@@ -211,6 +234,34 @@ impl NewDirectDialog {
     }
 }
 
+impl NewDirectDialog {
+    /// Nobody to message: the ways to find someone.
+    fn render_nobody(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let title = "No one to message yet";
+        let hint = match (self.may.add_friends, self.may.invite) {
+            (false, false) => "People you share a workspace with show up here.",
+            _ => "Friends and people you share a workspace with show up here.",
+        };
+        let friend = self.may.add_friends.then(|| {
+            button::secondary_button("new-direct-add-friend", "Add a friend", &t)
+                .debug_selector(|| "new-direct-add-friend".to_owned())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(NewDirectEvent::AddFriend)))
+        });
+        let invite = self.may.invite.then(|| {
+            button::secondary_button("new-direct-invite", "Invite people", &t)
+                .debug_selector(|| "new-direct-invite".to_owned())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(NewDirectEvent::InvitePeople)))
+        });
+        empty_state(Icon::Members, title, Some(hint.into()), &t)
+            .children(moves_row(friend.into_iter().chain(invite)))
+            .id("new-direct-nobody")
+            .role(Role::Status)
+            .aria_label(title)
+            .aria_description(hint)
+    }
+}
+
 impl Focusable for NewDirectDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.filter.focus_handle(cx)
@@ -224,9 +275,7 @@ impl Render for NewDirectDialog {
         let body = match &self.people {
             Remote::Loading => div().text_color(c.muted).child("Loading people…"),
             Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
-            Remote::Loaded(all) if all.is_empty() => div()
-                .text_color(c.muted)
-                .child("No one to message yet: invite people to one of your workspaces."),
+            Remote::Loaded(all) if all.is_empty() => div().child(self.render_nobody(cx)),
             Remote::Loaded(_) => {
                 let visible = self.visible(cx);
                 if visible.is_empty() {
@@ -323,6 +372,65 @@ mod tests {
             avatar: None,
             bot: false,
         }
+    }
+
+    /// The dialog once it knows there's nobody, opened by someone who `may`, and what it
+    /// asked for.
+    fn alone(
+        cx: &mut TestAppContext,
+        may: MayFind,
+        press: &'static str,
+    ) -> (Vec<String>, Vec<&'static str>) {
+        let (rt, client, _dir) = offline_client();
+        let handle = rt.handle().clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            NewDirectDialog::new(handle, client, Theme::load(true), window, cx).offering(may)
+        });
+        let heard: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>> = Default::default();
+        let log = heard.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &NewDirectEvent, _| {
+                log.borrow_mut().push(match event {
+                    NewDirectEvent::Dismiss => "dismiss",
+                    NewDirectEvent::Opened(_) => "opened",
+                    NewDirectEvent::AddFriend => "add",
+                    NewDirectEvent::InvitePeople => "invite",
+                });
+            })
+            .detach();
+        });
+        view.update(cx, |d, cx| {
+            d._tasks.clear();
+            d.people = Remote::Loaded(Vec::new());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let offered = crate::a11y_tree::tree(cx).buttons_in("No one to message yet");
+        if let Some(at) = cx.debug_bounds(press) {
+            cx.simulate_click(at.center(), gpui::Modifiers::none());
+        }
+        let heard = heard.borrow().clone();
+        (offered, heard)
+    }
+
+    #[gpui::test]
+    fn with_nobody_to_message_it_offers_the_ways_to_find_someone(cx: &mut TestAppContext) {
+        let may = MayFind {
+            add_friends: true,
+            invite: true,
+        };
+        let (offered, heard) = alone(cx, may, "new-direct-invite");
+        assert_eq!(offered, ["Add a friend", "Invite people"]);
+        assert_eq!(heard, ["invite"]);
+        let may = MayFind {
+            add_friends: true,
+            invite: false,
+        };
+        let (offered, heard) = alone(cx, may, "new-direct-add-friend");
+        assert_eq!(offered, ["Add a friend"]);
+        assert_eq!(heard, ["add"]);
+        let (offered, _) = alone(cx, MayFind::default(), "new-direct-invite");
+        assert!(offered.is_empty(), "neither is theirs to do");
     }
 
     #[gpui::test]

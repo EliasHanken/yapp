@@ -1,8 +1,11 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
+//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
 //! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
+//!
+//! Escape and every other shortcut reach the shell through what has the keys. When that
+//! leaves the screen (the composer, under an enlarged camera), the shell takes them.
 
 use gpui::{Context, Window};
 
@@ -11,6 +14,8 @@ use crate::shell::Shell;
 /// What can be open, topmost first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layer {
+    /// Someone carried to another voice room: put back.
+    Carried,
     Confirm,
     Panel,
     /// The image viewer, over the whole app.
@@ -25,6 +30,7 @@ pub(crate) enum Layer {
     /// The composer's Aa menu.
     FormatMenu,
     CallDetails,
+    /// A share or a camera filling the main area.
     EnlargedShare,
     Edit,
     QuickReactions,
@@ -45,7 +51,8 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 23] = [
+    const TOP_FIRST: [Layer; 24] = [
+        Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
         Layer::ImageViewer,
@@ -99,6 +106,30 @@ pub(crate) fn topmost_outside_composer(open: impl Fn(Layer) -> bool) -> Option<L
 }
 
 impl Shell {
+    /// Whether a dialog, a question or the image viewer covers the whole window.
+    pub(crate) fn window_covered(&self) -> bool {
+        self.has_modal() || self.confirming.is_some() || self.image_viewer.is_some()
+    }
+
+    /// Whether the open channel's messages are out of sight: behind any of those, under a
+    /// page, or with something enlarged in their place. Nothing there is read meanwhile.
+    pub(crate) fn channel_covered(&self, cx: &gpui::App) -> bool {
+        self.window_covered() || self.page_open() || self.is_open(Layer::EnlargedShare, cx)
+    }
+
+    /// Give the keys back to what had them before a share or camera was enlarged, once
+    /// none is, unless something else took them meanwhile.
+    pub(crate) fn return_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keys_before_enlarged.is_none() || self.is_open(Layer::EnlargedShare, cx) {
+            return;
+        }
+        if let Some(before) = self.keys_before_enlarged.take()
+            && self.focus.is_focused(window)
+        {
+            cx.defer_in(window, move |_, window, cx| window.focus(&before, cx));
+        }
+    }
+
     /// Escape away from the composer (on a message list): close the topmost open thing
     /// that isn't the composer's, which is kept (#270). Returns whether something closed.
     pub(crate) fn escape_outside_composer(
@@ -128,6 +159,7 @@ impl Shell {
             Layer::Panel => self.close_modal(window, cx),
             Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::Actions => self.close_actions(window, cx),
+            Layer::Carried => self.put_back(window, cx),
             Layer::ProfileCard => self.close_profile_card(window, cx),
             Layer::StatusMenu => {
                 self.status_menu.close();
@@ -137,7 +169,10 @@ impl Shell {
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
-            Layer::EnlargedShare => self.enlarged_share = None,
+            Layer::EnlargedShare => {
+                self.enlarged_share = None;
+                self.enlarged_camera = None;
+            }
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),
@@ -208,7 +243,11 @@ mod tests {
     #[test]
     fn the_topmost_open_layer_goes_first() {
         assert_eq!(topmost(|_| false), None);
-        assert_eq!(topmost(|_| true), Some(Layer::Confirm));
+        assert_eq!(
+            topmost(|_| true),
+            Some(Layer::Carried),
+            "someone being dragged is let go before anything closes"
+        );
         let open = [Layer::Panel, Layer::Confirm];
         assert_eq!(
             topmost(|l| open.contains(&l)),

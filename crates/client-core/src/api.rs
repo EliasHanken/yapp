@@ -622,6 +622,17 @@ impl Api {
         check(resp).await.map(drop)
     }
 
+    /// [`Self::send_json`], decoding the JSON reply.
+    pub(crate) async fn ask_json<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, ApiError> {
+        let resp = self.send_json(method, path, body).await?;
+        resp.json().await.map_err(transport)
+    }
+
     /// Authenticated request with a JSON body.
     pub(crate) async fn send_json(
         &self,

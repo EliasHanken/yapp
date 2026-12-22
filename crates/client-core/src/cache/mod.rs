@@ -9,12 +9,14 @@ mod follows;
 mod forums;
 mod friends;
 mod inbox;
+mod link_cards;
 mod polls;
 mod prefs;
 mod read;
 mod read_state;
 mod reminders;
 mod threads;
+mod unsent;
 mod view;
 mod writer;
 
@@ -41,11 +43,12 @@ pub use follows::{FollowedThread, ThreadFollow};
 pub use forums::PostView;
 pub(crate) use inbox::{ChannelPlace, ThreadNews, UnreadNews};
 pub use polls::PollChanged;
+pub use unsent::{Unsent, UnsentMessage};
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 32;
+const SCHEMA_VERSION: i64 = 34;
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
@@ -89,6 +92,8 @@ macro_rules! outbox_head {
 pub(crate) struct Inner {
     writer: writer::Writer,
     reads: read::ReadPool,
+    /// What wasn't sent in channels that went.
+    left: unsent::Left,
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -239,6 +244,8 @@ impl Draft {
 pub struct SearchHit {
     pub channel_id: ChannelId,
     pub local_id: i64,
+    pub author: UserDto,
+    pub created_at_ms: i64,
     /// Matching excerpt with the match wrapped in `[` and `]` (for a word search), or
     /// the message's start.
     pub snippet: String,
@@ -255,6 +262,8 @@ pub struct MessageQuery<'a> {
     pub from: Option<&'a str>,
     /// In channels of this name (lowercase).
     pub channel: Option<&'a str>,
+    /// Sent at this Unix time in milliseconds or later.
+    pub since_ms: Option<i64>,
 }
 
 /// How much of a message a search hit shows when there's no word match to centre on.
@@ -292,6 +301,22 @@ pub(crate) fn forwarded_from(json: Option<String>) -> Option<yapp_protocol::forw
 /// A message's GIF from its `gif` column; one this app can't read shows as none.
 pub(crate) fn gif_from(json: Option<String>) -> Option<yapp_protocol::http::GifDto> {
     json.and_then(|j| serde_json::from_str(&j).ok())
+}
+
+/// Drop what the server can send again of `channel`: its sent messages, thread summaries
+/// and cursors. What you wrote and haven't sent stays.
+fn forget_history(conn: &Connection, channel: &[u8]) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'",
+        [channel],
+    )?;
+    conn.execute("DELETE FROM threads WHERE channel_id = ?1", [channel])?;
+    conn.execute("DELETE FROM forum_posts WHERE channel_id = ?1", [channel])?;
+    conn.execute(
+        "UPDATE channels SET base_seq = 0, contiguous_seq = 0, latest_seq = 0 WHERE id = ?1",
+        [channel],
+    )?;
+    Ok(())
 }
 
 /// A message's components as stored in its `components` column: none when empty.
@@ -410,6 +435,36 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        33 => {
+            // v34: the cards of links to GitHub (link cards, slice 2).
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN link_cards TEXT;
+                 ALTER TABLE messages ADD COLUMN link_cards_rev INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 34;
+                 COMMIT;",
+            )?;
+            Ok(())
+        }
+        32 => {
+            // v33: until now a component this app didn't know was kept as just "unknown",
+            // so what the bot sent is lost. Channels that hold one are fetched again, as
+            // if new here; from now on the cache keeps what came.
+            let tx = conn.unchecked_transaction()?;
+            let lost: Vec<Vec<u8>> = tx
+                .prepare(
+                    "SELECT DISTINCT channel_id FROM messages
+                     WHERE instr(components, '\"type\":\"unknown\"') > 0",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for channel in &lost {
+                forget_history(&tx, channel)?;
+            }
+            tx.pragma_update(None, "user_version", 33)?;
+            tx.commit()?;
             Ok(())
         }
         31 => {
@@ -895,6 +950,7 @@ impl Cache {
             inner: Arc::new(Inner {
                 writer: writer::Writer::spawn(conn)?,
                 reads: read::ReadPool::new(path.to_path_buf()),
+                left: unsent::Left::default(),
             }),
         })
     }
@@ -907,17 +963,19 @@ impl Cache {
     /// anything it no longer lists.
     /// Store the server's workspaces, channels and conversations, dropping any no
     /// longer listed. Returns the channels read further here than the server knows
-    /// (read while offline), to send it.
+    /// (read while offline), to send it. What wasn't sent in those dropped is kept for
+    /// [`Cache::take_unsent`].
     pub async fn upsert_directory(
         &self,
         workspaces: Vec<WorkspaceDto>,
         directs: Vec<DirectDto>,
     ) -> Result<Vec<(ChannelId, Seq)>> {
+        let left = self.inner.left.clone();
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                let ahead = upsert_workspaces_in_tx(&tx, &workspaces, &directs)?;
+                let ahead = upsert_workspaces_in_tx(&tx, &workspaces, &directs, &left)?;
                 tx.commit()?;
                 Ok(ahead)
             })
@@ -1058,11 +1116,12 @@ impl Cache {
         users: Vec<UserDto>,
         messages: Vec<MessageDto>,
     ) -> Result<()> {
+        let left = self.inner.left.clone();
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                upsert_workspaces_in_tx(&tx, &workspaces, &[])?;
+                upsert_workspaces_in_tx(&tx, &workspaces, &[], &left)?;
                 for u in &users {
                     upsert_user(&tx, u)?;
                 }
@@ -1167,14 +1226,7 @@ impl Cache {
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                let id = blob(channel.as_uuid());
-                tx.execute("DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'", [&id])?;
-                tx.execute("DELETE FROM threads WHERE channel_id = ?1", [&id])?;
-                tx.execute("DELETE FROM forum_posts WHERE channel_id = ?1", [&id])?;
-                tx.execute(
-                    "UPDATE channels SET base_seq = 0, contiguous_seq = 0, latest_seq = 0 WHERE id = ?1",
-                    [&id],
-                )?;
+                forget_history(&tx, &blob(channel.as_uuid()))?;
                 tx.commit()?;
                 Ok(())
             })
@@ -1508,15 +1560,16 @@ impl Cache {
             .await
     }
 
-    /// Forget a channel the user can no longer read, with its cached and queued messages.
+    /// Forget a channel the user can no longer read, with its cached messages; what
+    /// wasn't sent there is kept for [`Cache::take_unsent`].
     pub async fn remove_channel(&self, channel: ChannelId) -> Result<()> {
+        let left = self.inner.left.clone();
         self.inner
             .writer
             .run(move |conn| {
-                conn.execute(
-                    "DELETE FROM channels WHERE id = ?1",
-                    [blob(channel.as_uuid())],
-                )?;
+                let tx = conn.transaction()?;
+                left.delete(&tx, &[channel])?;
+                tx.commit()?;
                 Ok(())
             })
             .await
@@ -1905,6 +1958,11 @@ impl Cache {
         })
     }
 
+    /// Whether this device holds `channel`: it was listed when the lists were last read.
+    pub fn has_channel(&self, channel: ChannelId) -> Result<bool> {
+        self.inner.reads.with(|conn| channel_exists(conn, channel))
+    }
+
     /// Whether any server-sequenced message of the channel is cached.
     pub fn has_sent_messages(&self, channel: ChannelId) -> Result<bool> {
         self.inner.reads.with(|conn| {
@@ -1944,8 +2002,11 @@ impl Cache {
         // are found once, there.
         const FILTERS: &str = "m.call IS NULL AND (?3 IS NULL OR m.author_id IN
                  (SELECT id FROM users WHERE lower(username) = ?3))
-             AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))";
-        let filtered = query.from.is_some() || query.channel.is_some();
+             AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))
+             AND (?5 IS NULL OR m.created_at_ms >= ?5)";
+        const ROW: &str = "m.thread_root, m.seq, m.created_at_ms, u.id, u.username, \
+             u.display_name, u.avatar_id, u.bot";
+        let filtered = query.from.is_some() || query.channel.is_some() || query.since_ms.is_some();
         let indexed = query.text.chars().count() >= 3;
         if !indexed && !filtered {
             return Ok(Vec::new());
@@ -1954,15 +2015,16 @@ impl Cache {
             let phrase = format!("\"{}\"", query.text.replace('"', "\"\""));
             let sql = format!(
                 "SELECT m.channel_id, m.local_id, snippet(messages_fts, 0, '[', ']', '…', 12),
-                     m.thread_root, m.seq
+                     {ROW}
                  FROM messages_fts JOIN messages m ON m.local_id = messages_fts.rowid
+                 JOIN users u ON u.id = m.author_id
                  WHERE messages_fts MATCH ?1 AND {FILTERS} ORDER BY rank LIMIT ?2"
             );
             (phrase, sql)
         } else {
             let sql = format!(
-                "SELECT m.channel_id, m.local_id, m.body, m.thread_root, m.seq
-                 FROM messages m
+                "SELECT m.channel_id, m.local_id, m.body, {ROW}
+                 FROM messages m JOIN users u ON u.id = m.author_id
                  WHERE m.deleted = 0 AND instr(lower(m.body), lower(?1)) > 0 AND {FILTERS}
                  ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?2"
             );
@@ -1970,7 +2032,13 @@ impl Cache {
         };
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&sql)?;
-            let args = params![matching, limit as i64, query.from, query.channel];
+            let args = params![
+                matching,
+                limit as i64,
+                query.from,
+                query.channel,
+                query.since_ms
+            ];
             let rows = stmt.query_map(args, |r| {
                 let text: String = r.get(2)?;
                 let in_channel = r.get::<_, Option<i64>>(4)?.is_some();
@@ -1980,11 +2048,42 @@ impl Cache {
                 Ok(SearchHit {
                     channel_id: ChannelId::from_uuid(uuid_at(r, 0)?),
                     local_id: r.get(1)?,
+                    author: UserDto {
+                        id: UserId::from_uuid(uuid_at(r, 6)?),
+                        username: r.get(7)?,
+                        display_name: r.get(8)?,
+                        avatar: opt_uuid_at(r, 9)?.map(ProfileImageId::from_uuid),
+                        bot: r.get(10)?,
+                    },
+                    created_at_ms: r.get(5)?,
                     snippet: if indexed { text } else { plain_snippet(&text) },
                     in_thread,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// The channels and conversations `me` wrote in last, newest first, at most `limit`:
+    /// each by their newest message there. One without a seq (still waiting to go, or in
+    /// a thread) is looked for apart: two lookups in `messages_author` a channel.
+    pub fn last_written_in(&self, me: UserId, limit: usize) -> Result<Vec<ChannelId>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, max(
+                     coalesce((SELECT created_at_ms FROM messages
+                         WHERE channel_id = c.id AND author_id = ?1 AND seq IS NOT NULL
+                         AND NOT deleted ORDER BY seq DESC LIMIT 1), 0),
+                     coalesce((SELECT max(created_at_ms) FROM messages
+                         WHERE channel_id = c.id AND author_id = ?1 AND seq IS NULL
+                         AND NOT deleted), 0)) AS wrote
+                 FROM channels c WHERE wrote > 0 ORDER BY wrote DESC, id LIMIT ?2",
+            )?;
+            let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+            let found = stmt.query_map((blob(me.as_uuid()), limit), |r| uuid_at(r, 0))?;
+            found
+                .map(|id| Ok(ChannelId::from_uuid(id?)))
+                .collect::<Result<_>>()
         })
     }
 
@@ -2141,6 +2240,7 @@ fn upsert_workspaces_in_tx(
     tx: &Transaction<'_>,
     workspaces: &[WorkspaceDto],
     directs: &[DirectDto],
+    left: &unsent::Left,
 ) -> Result<Vec<(ChannelId, Seq)>> {
     let mut ahead = Vec::new();
     let mut keep_ws = BTreeSet::new();
@@ -2219,7 +2319,7 @@ fn upsert_workspaces_in_tx(
             )?;
         }
     }
-    delete_missing(tx, "channels", &keep_ch)?;
+    left.delete(tx, &unsent::missing(tx, &keep_ch)?)?;
     delete_missing(tx, "workspaces", &keep_ws)?;
     Ok(ahead)
 }
@@ -2346,6 +2446,11 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 revised.insert(m.channel_id);
             }
         };
+        // A deleted message has none, whether or not its copy says so.
+        let cards = match m.deleted {
+            true => Some(&[][..]),
+            false => m.link_cards.as_deref(),
+        };
         let id = blob(m.id.as_uuid());
         let already: bool = tx
             .query_row("SELECT 1 FROM messages WHERE id = ?1", [&id], |_| Ok(()))
@@ -2378,7 +2483,8 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 None => 0,
             };
             let polled = polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
-            if changed == 1 || reacted == 1 || polled {
+            let carded = link_cards::take(tx, &id, cards, m.rev)?;
+            if changed == 1 || reacted == 1 || polled || carded {
                 changed_in(&mut revised);
             }
             continue;
@@ -2432,6 +2538,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 ],
             )?;
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            link_cards::take(tx, &id, cards, m.rev)?;
         } else {
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages
@@ -2473,6 +2580,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                 continue;
             }
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
+            link_cards::take(tx, &id, cards, m.rev)?;
             delta.inserted += 1;
         }
         changed_in(&mut revised);

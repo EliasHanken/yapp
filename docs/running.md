@@ -90,6 +90,7 @@ the password changed) does the same and returns to sign-in.
 - On macOS, `scripts/dev-app.sh` wraps the debug build as `target/debug/YAPP Dev.app` (bundle id `dev.yapp.desktop.dev`), so accessibility and screen-capture tools can find it; run its `Contents/MacOS/yapp-gpui` with the same variables.
   Useful while developing: macOS asks for keychain permission again after each rebuild,
   because the binary's signature changes.
+- `YAPP_TEST_SCREEN=1`: quick capture (⌘K › "Send part of your screen", macOS) gets drawn pictures of the displays, never the real ones, and macOS isn't asked for permission; `denied` behaves as if it had been refused and `fails` as if no picture came. Debug builds only.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
 
 ## Voice audio

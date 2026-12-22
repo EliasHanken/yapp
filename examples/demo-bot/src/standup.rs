@@ -1,6 +1,6 @@
-//! `/standup`: a live widget in the channel's Details panel. The command opens today's
-//! standup and shows it; the widget's **Check in** button adds whoever pressed it and
-//! redraws the widget for everyone, through the interaction.
+//! `/standup`: a message in the channel with a card, and a live widget in its Details
+//! panel, both showing who has checked in today. The command opens today's standup; the
+//! **Check in** button on either adds whoever pressed it and redraws both in place.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -9,7 +9,7 @@ use time::{Date, OffsetDateTime};
 use yapp_bot::types::{ChannelId, ErrorCode};
 use yapp_bot::{Client, Error, Interaction, Result};
 
-use crate::board::{Boards, CheckedIn, Opened, WIDGET};
+use crate::board::{Boards, CheckedIn, Opened, Opening, WIDGET};
 
 /// The standups, shared by the handlers.
 pub type Shared = Arc<Mutex<Boards>>;
@@ -17,27 +17,38 @@ pub type Shared = Arc<Mutex<Boards>>;
 /// How many times a redraw waits out the channel's rate limit before giving up.
 const REDRAW_TRIES: u32 = 5;
 
-/// `/standup`. Answers first (the person is waiting, and has 3 s), then draws.
+/// `/standup`. Answers before it draws anything else: the person is waiting, 3 s at most.
 pub async fn command(boards: Shared, i: Interaction) -> Result<()> {
     let (channel, client) = (i.channel_id(), i.client().clone());
-    let opened = lock(&boards).open(channel, today()).0;
-    match opened {
-        Opened::New => {
-            let who = i.user().display_name.clone();
-            i.reply(format!(
-                "{who} opened today's standup: check in from this channel's Details panel."
-            ))
-            .await?;
+    let people = people(&client).await;
+    let announcement = {
+        let mut boards = lock(&boards);
+        match boards.open(channel, today()).0 {
+            Opened::AlreadyOpen => None,
+            Opened::New => {
+                let opening = Opening {
+                    who: i.user().display_name.clone(),
+                    at: OffsetDateTime::now_utc(),
+                };
+                boards.opened(channel, opening);
+                boards.board(channel).and_then(|b| b.announcement(people))
+            }
         }
-        Opened::AlreadyOpen => {
+    };
+    match announcement {
+        Some(message) => {
+            let posted = i.reply(message).await?;
+            lock(&boards).announced(channel, posted.id);
+        }
+        None => {
             i.reply_private("Today's standup is open in this channel's Details panel.")
                 .await?;
         }
     }
-    redraw(&client, channel, &boards).await
+    redraw(&client, channel, &boards, people).await
 }
 
-/// The widget's **Check in** button. Answers first, then redraws for everyone.
+/// **Check in**, on the message or the widget. Answers first, then redraws for everyone.
 pub async fn check_in(boards: Shared, i: Interaction) -> Result<()> {
     let (channel, client) = (i.channel_id(), i.client().clone());
     let checked = {
@@ -50,34 +61,65 @@ pub async fn check_in(boards: Shared, i: Interaction) -> Result<()> {
         CheckedIn::New => {
             i.reply_private("You're checked in. Have a good day!")
                 .await?;
-            redraw(&client, channel, &boards).await
+            let people = people(&client).await;
+            redraw(&client, channel, &boards, people).await
         }
         CheckedIn::Already => i.reply_private("You've already checked in today.").await,
     }
 }
 
-/// Draw `channel`'s board as it is now, out of the workspace's people. A bot may write
-/// once a second in a channel, so two check-ins in the same second meet the limit: the
-/// later one waits as the server asks, then draws the board as it is by then, which
-/// has both.
-async fn redraw(client: &Client, channel: ChannelId, boards: &Shared) -> Result<()> {
-    let people = people(client).await;
-    for attempt in 1..=REDRAW_TRIES {
-        let Some(content) = lock(boards).board(channel).map(|b| b.widget(people)) else {
-            return Ok(());
-        };
-        match client.set_widget(channel, WIDGET, content).await {
+/// Draw `channel`'s board as it is now, out of the workspace's `people`: the message's
+/// card, then the widget, which is drawn whatever became of the message.
+async fn redraw(client: &Client, channel: ChannelId, boards: &Shared, people: usize) -> Result<()> {
+    let message = patiently(|| async {
+        let shown = lock(boards)
+            .board(channel)
+            .and_then(|b| b.message.zip(b.announcement(people)));
+        match shown {
+            Some((message, now)) => match client.edit(channel, message, now).await {
+                // Someone deleted it, a moderator say.
+                Err(Error::Api {
+                    code: ErrorCode::NotFound,
+                    ..
+                }) => {
+                    lock(boards).message_gone(channel, message);
+                    Ok(())
+                }
+                edited => edited.map(drop),
+            },
+            None => Ok(()),
+        }
+    })
+    .await;
+    let widget = patiently(|| async {
+        let content = lock(boards).board(channel).map(|b| b.widget(people));
+        match content {
+            Some(content) => (client.set_widget(channel, WIDGET, content).await).map(drop),
+            None => Ok(()),
+        }
+    })
+    .await;
+    message.and(widget)
+}
+
+/// `draw`, waiting out the channel's limit: a bot may write once a second in a channel,
+/// so two check-ins in the same second meet it. The later one waits as the server asks,
+/// then draws the board as it is by then, which has both.
+async fn patiently<F>(mut draw: impl FnMut() -> F) -> Result<()>
+where
+    F: Future<Output = Result<()>>,
+{
+    for _ in 1..REDRAW_TRIES {
+        match draw().await {
             Err(Error::Api {
                 code: ErrorCode::RateLimited,
                 retry_after,
                 ..
-            }) if attempt < REDRAW_TRIES => {
-                tokio::time::sleep(retry_after.unwrap_or(Duration::from_secs(1))).await;
-            }
-            other => return other.map(drop),
+            }) => tokio::time::sleep(retry_after.unwrap_or(Duration::from_secs(1))).await,
+            other => return other,
         }
     }
-    Ok(())
+    draw().await
 }
 
 /// The workspace's members who aren't bots; without `members:read`, nobody beyond who

@@ -62,6 +62,7 @@ fn message() -> MessageDto {
         thread: None,
         poll: None,
         silent: false,
+        link_cards: None,
     }
 }
 
@@ -169,10 +170,14 @@ fn golden_workspaces() {
                     muted: false,
                     muted_until: None,
                     slow_mode_s: 0,
+                    room: None,
                 }],
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                everyone_moves: false,
+                may_start_rooms: false,
+                link_cards_off: false,
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -488,6 +493,10 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::FRIENDS, "friends.v1");
     assert_eq!(yapp_protocol::version::CALLS_DIRECT, "calls.direct.v1");
     assert_eq!(yapp_protocol::version::INBOX, "inbox.v1");
+    assert_eq!(yapp_protocol::version::CAMERA, "camera.v1");
+    assert_eq!(yapp_protocol::version::ROOMS, "rooms.v1");
+    assert_eq!(yapp_protocol::version::MESSAGE_CARDS, "message_cards.v1");
+    assert_eq!(yapp_protocol::version::LINK_CARDS, "link_cards.v1");
     assert_eq!(yapp_protocol::version::VOICE_MESSAGES, "voice_messages.v1");
 }
 
@@ -758,6 +767,7 @@ fn workspace_management_types() {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     check(
         "create_workspace_request",
@@ -778,6 +788,9 @@ fn workspace_management_types() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                everyone_moves: false,
+                may_start_rooms: false,
+                link_cards_off: false,
             },
         },
     );
@@ -792,6 +805,9 @@ fn workspace_management_types() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: false,
+            everyone_moves: false,
+            may_start_rooms: false,
+            link_cards_off: false,
         },
     );
     check(
@@ -853,6 +869,7 @@ fn timed_mute_types() {
             muted: true,
             muted_until: Some(datetime!(2026-12-18 17:00 UTC)),
             slow_mode_s: 0,
+            room: None,
         },
     );
     check(
@@ -1399,6 +1416,7 @@ fn voice_types() {
             muted: false,
             muted_until: None,
             slow_mode_s: 0,
+            room: None,
         },
     );
     check(
@@ -1415,6 +1433,7 @@ fn voice_types() {
         self_deaf: false,
         sharing: None,
         camera: false,
+        muted_by_staff: false,
     };
     check(
         "join_voice_response",
@@ -1524,6 +1543,7 @@ fn share_types() {
                 since: datetime!(2026-12-15 18:30 UTC),
             }),
             camera: false,
+            muted_by_staff: false,
         }),
     );
     check(
@@ -1557,6 +1577,7 @@ fn camera_types() {
             self_deaf: false,
             sharing: None,
             camera: true,
+            muted_by_staff: false,
         }),
     );
     check(
@@ -1601,6 +1622,7 @@ fn a_camera_that_is_off_is_left_out() {
         self_deaf: false,
         sharing: None,
         camera: false,
+        muted_by_staff: false,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1609,6 +1631,136 @@ fn a_camera_that_is_off_is_left_out() {
     )
     .unwrap();
     assert_eq!(from_an_older_server, state, "no field reads as off");
+}
+
+// Hosting voice (`voice.host.v1`).
+
+#[test]
+fn voice_host_types() {
+    use yapp_protocol::share::MediaSource;
+    use yapp_protocol::voice_host::*;
+    let (kim, mira) = (UserId::from_uuid(uid(1)), UserId::from_uuid(uid(6)));
+    let (lounge, studio) = (ChannelId::from_uuid(uid(3)), ChannelId::from_uuid(uid(4)));
+    check(
+        "move_people_request",
+        &MovePeopleRequest {
+            to: studio,
+            user_ids: vec![kim, mira],
+        },
+    );
+    let outcomes = [
+        MoveOutcome::Moved,
+        MoveOutcome::NotThere,
+        MoveOutcome::CannotJoin,
+        MoveOutcome::RoomFull,
+        MoveOutcome::AboveYou,
+        MoveOutcome::Reconnecting,
+        MoveOutcome::AppTooOld,
+        MoveOutcome::TooOften,
+    ];
+    let people = outcomes.map(|outcome| MovedDto {
+        user_id: kim,
+        outcome,
+    });
+    check(
+        "move_people_response",
+        &MovePeopleResponse {
+            people: people.to_vec(),
+        },
+    );
+    check("voice_mute_request", &VoiceMuteRequest { minutes: 15 });
+    check(
+        "voice_settings_request",
+        &VoiceSettingsRequest {
+            everyone_moves: true,
+        },
+    );
+    check(
+        "frame_voice_moved",
+        &ServerFrame::VoiceMoved {
+            by: mira,
+            from: lounge,
+            to: studio,
+        },
+    );
+    check(
+        "frame_voice_disconnected",
+        &ServerFrame::VoiceDisconnected {
+            by: mira,
+            channel_id: lounge,
+        },
+    );
+    check(
+        "frame_voice_rights_muted",
+        &ServerFrame::VoiceRights {
+            channel_id: lounge,
+            sources: vec![
+                MediaSource::ScreenShare,
+                MediaSource::ScreenShareAudio,
+                MediaSource::Camera,
+            ],
+            reason: Some(HeldBackBy::Mute),
+            until: Some(datetime!(2026-12-22 15:40 UTC)),
+        },
+    );
+    check(
+        "frame_voice_rights_back",
+        &ServerFrame::VoiceRights {
+            channel_id: lounge,
+            sources: vec![MediaSource::Microphone],
+            reason: None,
+            until: None,
+        },
+    );
+    check(
+        "held_back_by",
+        &[
+            HeldBackBy::TimeOut,
+            HeldBackBy::Mute,
+            HeldBackBy::Lockdown,
+            HeldBackBy::Rules,
+        ],
+    );
+    check(
+        "frame_voice_joined_muted_by_staff",
+        &ServerFrame::VoiceJoined(VoiceStateDto {
+            user_id: kim,
+            channel_id: lounge,
+            self_mute: true,
+            self_deaf: false,
+            sharing: None,
+            camera: false,
+            muted_by_staff: true,
+        }),
+    );
+    check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
+    check(
+        "error_voice_muted",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::VoiceMuted,
+                message: "a moderator muted you here until 2026-12-22 15:40".into(),
+                limit: None,
+            },
+        },
+    );
+    check(
+        "voice_audit_actions",
+        &[
+            AuditAction::VoiceMoved,
+            AuditAction::VoiceDisconnected,
+            AuditAction::VoiceMuted,
+            AuditAction::VoiceUnmuted,
+            AuditAction::VoiceSettingsChanged,
+        ],
+    );
+    use yapp_protocol::version::{FEATURES, VOICE_HOST, app_features};
+    assert_eq!(VOICE_HOST, "voice.host.v1");
+    assert!(FEATURES.contains(&VOICE_HOST));
+    assert!(
+        app_features().contains(&VOICE_HOST),
+        "the app says who moved you before your microphone opens"
+    );
 }
 
 #[test]
@@ -2450,6 +2602,8 @@ fn report_types() {
                         name: "a.png".into(),
                         size: 1024,
                     }],
+                    people: Vec::new(),
+                    channels: Vec::new(),
                     sent_at: datetime!(2026-12-13 10:24:00 UTC),
                     deleted_since: true,
                 }),
@@ -2694,11 +2848,15 @@ fn keep_the_peace_types() {
                 muted: false,
                 muted_until: None,
                 slow_mode_s: 30,
+                room: None,
             }],
             sign_up_allowed: false,
             lockdown: Some(lockdown),
             timed_out_until: Some(since),
             rules_pending: false,
+            everyone_moves: false,
+            may_start_rooms: false,
+            link_cards_off: false,
         },
     );
 }
@@ -2905,6 +3063,9 @@ fn golden_welcome() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: true,
+            everyone_moves: false,
+            may_start_rooms: false,
+            link_cards_off: false,
         },
     );
     check(
@@ -3624,4 +3785,165 @@ fn an_older_app_reads_a_direct_offer_as_a_plain_join_and_skips_its_frames() {
         );
         assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
     }
+}
+
+// Temporary voice rooms (`rooms.v1`, docs/plans/2026-12-22-temporary-rooms.md).
+
+#[test]
+fn room_types() {
+    use yapp_domain::RoomMakers;
+    use yapp_protocol::rooms::{
+        RoomDto, RoomSettingsDto, StartRoomRequest, StartRoomResponse, UpdateRoomSettingsRequest,
+    };
+    check("start_room_request", &StartRoomRequest::default());
+    check(
+        "start_room_request_private",
+        &StartRoomRequest { private: true },
+    );
+    check(
+        "start_room_response",
+        &StartRoomResponse {
+            channel: ChannelDto {
+                id: ChannelId::from_uuid(uid(3)),
+                workspace_id: WorkspaceId::from_uuid(uid(2)),
+                name: "adas-room".into(),
+                kind: ChannelKind::Public,
+                medium: ChannelMedium::Voice,
+                latest_seq: Seq::ZERO,
+                last_read_seq: Seq::ZERO,
+                topic: "A room for now.".into(),
+                muted: false,
+                muted_until: None,
+                slow_mode_s: 0,
+                room: Some(RoomDto {
+                    made_by: Some(UserId::from_uuid(uid(1))),
+                }),
+            },
+        },
+    );
+    check(
+        "room_settings",
+        &RoomSettingsDto {
+            who: RoomMakers::Moderators,
+            max_open: 10,
+        },
+    );
+    check(
+        "audit_actions_rooms",
+        &[AuditAction::RoomSettingsChanged, AuditAction::RoomEnded],
+    );
+    check("rate_limit_rooms", &RateLimitKind::Rooms);
+
+    // Asking is strict: a choice this server doesn't know isn't taken for another.
+    let set = |who: &str| {
+        serde_json::from_value::<UpdateRoomSettingsRequest>(
+            serde_json::json!({ "who": who, "max_open": 5 }),
+        )
+    };
+    assert_eq!(set("nobody").unwrap().who, RoomMakers::Nobody);
+    assert!(set("robots").is_err());
+}
+
+fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
+    use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
+    LinkCardDto {
+        url: "https://github.com/acme/app/pull/412".into(),
+        kind: LinkCardKind::PullRequest,
+        repo: "acme/app".into(),
+        number: 412,
+        title: "Make the login faster".into(),
+        state: LinkCardState::Open,
+        assignees: Vec::new(),
+        workflow: None,
+        branch: None,
+        as_of: datetime!(2026-12-22 14:05:00 UTC),
+    }
+}
+
+#[test]
+fn golden_link_cards() {
+    use yapp_protocol::link_cards::{
+        LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange, SetLinkCardsRequest,
+    };
+    check("link_card_pull_request", &link_card());
+    check(
+        "link_card_issue",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/issues/7".into(),
+            kind: LinkCardKind::Issue,
+            number: 7,
+            title: "The login is slow".into(),
+            state: LinkCardState::NotPlanned,
+            assignees: vec!["ada".into(), "bo".into()],
+            ..link_card()
+        },
+    );
+    check(
+        "link_card_run",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/actions/runs/50963213819".into(),
+            kind: LinkCardKind::Run,
+            number: 1201,
+            state: LinkCardState::TimedOut,
+            workflow: Some("CI".into()),
+            branch: Some("faster-login".into()),
+            ..link_card()
+        },
+    );
+    check(
+        "frame_link_card_changed",
+        &ServerFrame::LinkCardChanged(LinkCardsChange {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            message_id: MessageId::from_uuid(uid(4)),
+            rev: 9,
+            cards: vec![link_card()],
+        }),
+    );
+    check(
+        "set_link_cards_request",
+        &SetLinkCardsRequest { enabled: false },
+    );
+    for (action, name) in [
+        (AuditAction::LinkCardsEnabled, "link_cards_enabled"),
+        (AuditAction::LinkCardsDisabled, "link_cards_disabled"),
+        (AuditAction::LinkCardsHidden, "link_cards_hidden"),
+    ] {
+        assert_eq!(serde_json::to_value(action).unwrap(), name);
+    }
+    assert!(
+        serde_json::from_str::<SetLinkCardsRequest>(r#"{"enabled":true,"x":1}"#).is_err(),
+        "requests are strict"
+    );
+}
+
+#[test]
+fn an_app_from_before_link_cards_skips_the_frame() {
+    let frame = ServerFrame::LinkCardChanged(yapp_protocol::link_cards::LinkCardsChange {
+        channel_id: ChannelId::from_uuid(uid(3)),
+        message_id: MessageId::from_uuid(uid(4)),
+        rev: 9,
+        cards: Vec::new(),
+    });
+    let text = serde_json::to_string(&frame).unwrap();
+    assert_eq!(
+        ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap(),
+        None
+    );
+    assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
+}
+
+/// Asked again and told the same is no news, though it's from later.
+#[test]
+fn a_card_says_the_same_whenever_it_was_looked_at() {
+    use yapp_protocol::link_cards::{LinkCardDto, LinkCardState};
+    let later = LinkCardDto {
+        as_of: datetime!(2026-12-22 16:05:00 UTC),
+        ..link_card()
+    };
+    assert!(link_card().says_the_same(&later));
+    let merged = LinkCardDto {
+        state: LinkCardState::Merged,
+        ..later
+    };
+    assert!(!link_card().says_the_same(&merged));
 }

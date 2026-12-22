@@ -30,6 +30,9 @@ pub struct Moment {
     pub ringing: BTreeSet<ChannelId>,
     /// The call or voice room this device holds a seat in.
     pub seat: Option<Seat>,
+    /// Someone moved you to that seat: a sound of its own says so
+    /// ([`super::Sounds::moved`]).
+    pub moved: bool,
     /// Your mute and deafen choice.
     pub choice: VoiceChoice,
 }
@@ -152,7 +155,9 @@ impl Cues {
         match is {
             Some(_) => {
                 self.seated_at = Some(at);
-                cues.push(Cue::Play(Sound::JoinSelf));
+                if !now.moved {
+                    cues.push(Cue::Play(Sound::JoinSelf));
+                }
             }
             None => {
                 self.seated_at = None;
@@ -419,6 +424,23 @@ mod tests {
         let mut s = Script::new(room(1, &[2]));
         assert_eq!(s.after(10, room(9, &[2])), vec![Play(Sound::JoinSelf)]);
         assert_eq!(s.after(10, Moment::default()), vec![Play(Sound::LeaveSelf)]);
+    }
+
+    #[test]
+    fn a_room_someone_moved_you_to_isnt_one_you_joined() {
+        let mut s = Script::new(room(1, &[2]));
+        let moved = Moment {
+            moved: true,
+            ..room(9, &[])
+        };
+        assert_eq!(s.after(10, moved.clone()), vec![]);
+        // Those already there show up a moment later, as after joining.
+        let with_people = Moment {
+            moved: true,
+            ..room(9, &[3])
+        };
+        assert_eq!(s.after(200, with_people), vec![]);
+        assert_eq!(s.after(5000, room(1, &[2])), vec![Play(Sound::JoinSelf)]);
     }
 
     #[test]

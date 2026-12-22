@@ -78,9 +78,9 @@ pub struct Queue {
     hushes: AtomicU64,
 }
 
-/// Whether nothing more may leave after `event`.
+/// Whether nothing made before `event` may leave after it.
 pub fn hushes(event: &Event) -> bool {
-    matches!(event, Event::Tell(Tell::Stop | Tell::Pause))
+    matches!(event, Event::Tell(tell) if tell.hushes())
 }
 
 fn size(event: &Event) -> usize {

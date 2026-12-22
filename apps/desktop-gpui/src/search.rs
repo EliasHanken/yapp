@@ -2,6 +2,8 @@
 //! messages. Cached messages match at once as you type; once you pause, the server's
 //! search (every channel you can read) replaces them while online.
 
+mod filters;
+
 use std::ops::Range;
 
 use gpui::{
@@ -13,28 +15,40 @@ use gpui::{
 use std::time::Duration;
 
 use yapp_client_core::{ClientHandle, ConnectionState, ParsedQuery, SearchScope};
-use yapp_domain::{ChannelId, MessageId, Seq, UserId};
+use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use crate::avatar::{self, ProfileImages};
+use crate::form;
 use crate::icons::{Icon, icon};
-use crate::palette::{self, Command};
+use crate::message_list::{now_ms, past_label};
+use crate::palette::{self, Command, Here};
 use crate::ui::avatar::{self as ui_avatar, AvatarSize};
+use crate::ui::button::secondary_button;
+use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::focus::reachable;
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;
 use crate::ui::shortcut;
 
 use crate::errors;
 
+use crate::settings::SettingsTab;
+use crate::settings::find::{self, Found};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
+use filters::{Choice, Filter};
 
 actions!(yapp_search, [SelectNext, SelectPrev]);
 
+/// How many settings are offered at most.
+const MAX_SETTINGS: usize = 5;
 const MAX_CHANNELS: usize = 8;
 const MAX_MESSAGES: usize = 20;
 /// Message search needs this many characters (the trigram index cannot match fewer).
 pub const MIN_QUERY_CHARS: usize = 3;
+/// A long name gives way to where and when.
+const MAX_AUTHOR_WIDTH: f32 = 200.0;
 
 /// A channel or direct-message conversation that search can jump to.
 #[derive(Clone)]
@@ -63,6 +77,22 @@ impl ChannelEntry {
         match &self.kind {
             EntryKind::Channel(icon) => *icon,
             EntryKind::Conversation(_) => Icon::Members,
+        }
+    }
+
+    /// A channel's name as `in:` takes it; none for a conversation.
+    fn channel_name(&self) -> Option<&str> {
+        match self.kind {
+            EntryKind::Channel(_) => Some(self.label.trim_start_matches('#').trim()),
+            EntryKind::Conversation(_) => None,
+        }
+    }
+
+    /// Where a message was sent, after its author's name: "in #general".
+    fn place(&self) -> String {
+        match self.kind {
+            EntryKind::Channel(_) => format!("in {}", self.label),
+            EntryKind::Conversation(_) => format!("in your messages with {}", self.label),
         }
     }
 
@@ -131,10 +161,16 @@ impl Target {
 enum Hit {
     Channel(ChannelEntry),
     Command(Command),
+    /// A setting, or a page of them.
+    Setting(Found),
     Person(UserDto),
+    /// What the filter being typed can be completed with; listed alone.
+    Choice(Choice),
     Message {
         channel: ChannelEntry,
         target: Target,
+        author: UserDto,
+        sent_at_ms: i64,
         text: String,
         highlight: Option<Range<usize>>,
     },
@@ -143,19 +179,23 @@ enum Hit {
 /// The groups results are listed in, each under its header, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group {
+    Choices(&'static str),
     People,
     Channels,
     Messages,
     Actions,
+    Settings,
 }
 
 impl Group {
     fn title(self) -> &'static str {
         match self {
+            Group::Choices(title) => title,
             Group::People => "People",
             Group::Channels => "Channels",
             Group::Messages => "Messages",
             Group::Actions => "Actions",
+            Group::Settings => "Settings",
         }
     }
 }
@@ -163,6 +203,7 @@ impl Group {
 impl Hit {
     fn group(&self) -> Group {
         match self {
+            Hit::Choice(choice) => Group::Choices(choice.filter.title()),
             Hit::Person(_) => Group::People,
             Hit::Channel(c) => match c.kind {
                 EntryKind::Conversation(_) => Group::People,
@@ -170,15 +211,17 @@ impl Hit {
             },
             Hit::Message { .. } => Group::Messages,
             Hit::Command(_) => Group::Actions,
+            Hit::Setting(_) => Group::Settings,
         }
     }
 
     /// The person whose picture goes beside it, if it's about one person.
     fn person(&self) -> Option<&UserDto> {
         match self {
-            Hit::Person(p) => Some(p),
-            Hit::Channel(c) | Hit::Message { channel: c, .. } => c.other_person(),
-            Hit::Command(_) => None,
+            Hit::Person(p) | Hit::Message { author: p, .. } => Some(p),
+            Hit::Choice(choice) => choice.person.as_ref(),
+            Hit::Channel(c) => c.other_person(),
+            Hit::Command(_) | Hit::Setting(_) => None,
         }
     }
 }
@@ -214,6 +257,7 @@ pub enum SearchEvent {
     /// Open (or start) the one-to-one conversation with this person.
     OpenPerson(UserId),
     Run(Command),
+    OpenSetting(Found),
     Dismiss,
 }
 
@@ -241,12 +285,20 @@ pub struct SearchOverlay {
     /// The pictures of the people listed.
     images: ProfileImages,
     channels: Vec<ChannelEntry>,
+    /// The settings pages you have; what's on them is found too.
+    settings_pages: Vec<SettingsTab>,
+    /// The workspace on screen, where an action would make a voice room.
+    workspace: Option<WorkspaceId>,
     /// People you could message, once fetched.
     people: Vec<UserDto>,
     hits: Vec<Hit>,
     selected: usize,
     error: Option<String>,
     query_len: usize,
+    /// The filter being typed, while its choices are what's listed.
+    choosing: Option<Filter>,
+    /// The dialog, which Tab stays in.
+    scope: FocusHandle,
     theme: Theme,
     _subs: Vec<Subscription>,
 }
@@ -264,13 +316,14 @@ impl SearchOverlay {
         client: ClientHandle,
         rt: tokio::runtime::Handle,
         channels: Vec<ChannelEntry>,
+        workspace: Option<WorkspaceId>,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
             TextInput::new(
-                "Search channels, people, messages and actions",
+                "Search channels, people, messages, actions and settings",
                 crate::shell::input_colors(&theme),
                 cx,
             )
@@ -296,17 +349,27 @@ impl SearchOverlay {
             _people_task: None,
             images: ProfileImages::default(),
             channels,
+            settings_pages: Vec::new(),
+            workspace,
             people: Vec::new(),
             hits: Vec::new(),
             selected: 0,
             error: None,
             query_len: 0,
+            choosing: None,
+            scope: cx.focus_handle(),
             theme,
             _subs: subs,
         };
         this.update_query(cx);
         this.load_people(cx);
         this
+    }
+
+    /// Find the settings on these pages too.
+    pub(crate) fn with_settings(mut self, pages: Vec<SettingsTab>) -> Self {
+        self.settings_pages = pages;
+        self
     }
 
     /// Fetch who you could message; matches join the list when they arrive.
@@ -327,7 +390,11 @@ impl SearchOverlay {
     }
 
     fn update_query(&mut self, cx: &mut Context<Self>) {
+        if self.offer_choices(cx) {
+            return;
+        }
         let query = self.input.read(cx).text().trim().to_string();
+        let since = since(&query);
         self.query_len = query.chars().count();
         let needle = query.to_lowercase();
         let mut hits: Vec<Hit> = self
@@ -340,12 +407,27 @@ impl SearchOverlay {
             .collect();
         let me = self.client.user_id();
         // Asked each time: you may join or leave voice while the palette is open.
-        let in_voice = self.client.my_voice_channel().is_some();
+        let here = Here {
+            in_voice: self.client.my_voice_channel().is_some(),
+            camera: crate::camera::camera_shown() && self.client.has_camera(),
+            rooms: self
+                .workspace
+                .is_some_and(|ws| self.client.may_start_rooms(ws)),
+        };
+        let activity = self.client.server_has_inbox();
         hits.extend(
-            palette::commands(&query, in_voice)
+            palette::commands(&query, here)
                 .into_iter()
+                .filter(|c| {
+                    *c != palette::Command::CaptureScreen || crate::quick_capture::available(cx)
+                })
+                .filter(|command| activity || *command != palette::Command::Activity)
                 .map(Hit::Command),
         );
+        let settings = find::matching(&query, &self.settings_pages, |tab, name| {
+            find::offered(&self.client, tab, name, cx)
+        });
+        hits.extend(settings.into_iter().take(MAX_SETTINGS).map(Hit::Setting));
         hits.extend(
             palette::people(&query, &self.people, me)
                 .into_iter()
@@ -354,13 +436,15 @@ impl SearchOverlay {
         );
         self.error = None;
         if self.query_len >= MIN_QUERY_CHARS {
-            match self.client.search(&query, MAX_MESSAGES) {
+            match self.client.search_since(&query, since, MAX_MESSAGES) {
                 Ok(found) => hits.extend(found.into_iter().filter_map(|h| {
                     let channel = self.channel(h.channel_id)?;
                     let (text, highlight) = parse_snippet(&h.snippet);
                     Some(Hit::Message {
                         channel,
                         target: Target::of_cached(&h),
+                        author: h.author,
+                        sent_at_ms: h.created_at_ms,
                         text,
                         highlight,
                     })
@@ -375,8 +459,72 @@ impl SearchOverlay {
         cx.notify();
     }
 
+    /// While a filter is being typed, list what it can be completed with instead of
+    /// results. Not once it's complete, nor for a name nobody here has.
+    fn offer_choices(&mut self, cx: &mut Context<Self>) -> bool {
+        self.choosing = None;
+        let input = self.input.read(cx).text();
+        let Some((filter, typed)) = filters::being_typed(input) else {
+            return false;
+        };
+        let choices = match filter {
+            Filter::From => filters::people(typed, &self.everyone()),
+            Filter::In => filters::channels(typed, &self.channels),
+            Filter::When => filters::times(typed),
+        };
+        let complete = choices.iter().any(|c| c.value.eq_ignore_ascii_case(typed));
+        if complete || (choices.is_empty() && !typed.is_empty()) {
+            return false;
+        }
+        self.choosing = Some(filter);
+        self.hits = choices.into_iter().map(Hit::Choice).collect();
+        self.selected = 0;
+        self.error = None;
+        // An answer still on its way was to an older query.
+        self.generation += 1;
+        self.server = ServerSearch::NotAsked;
+        self._server_task = None;
+        cx.notify();
+        true
+    }
+
+    /// Everyone whose messages you could look for: who you can message, who you talk
+    /// with, and you.
+    fn everyone(&self) -> Vec<UserDto> {
+        let talked_with = self.channels.iter().flat_map(|c| match &c.kind {
+            EntryKind::Conversation(others) => others.as_slice(),
+            EntryKind::Channel(_) => &[],
+        });
+        let me = self.client.user();
+        let mut everyone: Vec<UserDto> = Vec::new();
+        for person in self.people.iter().chain(talked_with).chain([&me]) {
+            if !everyone.iter().any(|p| p.id == person.id) {
+                everyone.push(person.clone());
+            }
+        }
+        everyone
+    }
+
+    /// A filter's button: write the filter into the field and offer what completes it.
+    fn begin_filter(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
+        let query = filters::begin(self.input.read(cx).text(), filter);
+        self.input.update(cx, |input, cx| input.set_text(query, cx));
+        window.focus(&self.input.focus_handle(cx), cx);
+    }
+
     fn channel(&self, id: ChannelId) -> Option<ChannelEntry> {
         self.channels.iter().find(|c| c.id == id).cloned()
+    }
+
+    /// Where to search the server for `query`. Whoever its `from:` names, by id: this
+    /// device may hold nothing of theirs to know the name from.
+    fn scope(&self, query: &ParsedQuery) -> SearchScope {
+        let from = query.from.as_deref();
+        let named = |p: &UserDto| from.is_some_and(|name| p.username.eq_ignore_ascii_case(name));
+        SearchScope {
+            author: self.everyone().into_iter().find(named).map(|p| p.id),
+            ..Default::default()
+        }
     }
 
     /// After a pause in typing, search the server and put its message hits in place of
@@ -384,8 +532,11 @@ impl SearchOverlay {
     fn ask_server(&mut self, query: String, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
-        // The server needs words; `from:` and `in:` only narrow them.
-        let words = ParsedQuery::parse(&query).text;
+        let since = since(&query);
+        // The server needs words; the filters only narrow them.
+        let parsed = ParsedQuery::parse(&query);
+        let scope = self.scope(&parsed);
+        let words = parsed.text;
         let searchable = words
             .split(|ch: char| !ch.is_alphanumeric())
             .any(|w| w.chars().count() >= 2);
@@ -399,11 +550,7 @@ impl SearchOverlay {
         self._server_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SERVER_PAUSE).await;
             let q = query.clone();
-            let job = rt.spawn(async move {
-                client
-                    .search_messages(&q, SearchScope::default(), None)
-                    .await
-            });
+            let job = rt.spawn(async move { client.search_messages(&q, scope, None).await });
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -416,6 +563,12 @@ impl SearchOverlay {
                             .messages
                             .into_iter()
                             .filter_map(|m| {
+                                let sent_at_ms = unix_ms(m.created_at);
+                                // The server doesn't know `when:`; its hits are the
+                                // newest, so the recent ones are among them.
+                                if since.is_some_and(|since| sent_at_ms < since) {
+                                    return None;
+                                }
                                 let channel = this.channel(m.channel_id)?;
                                 // A reply only in a thread opens there (ADR-0015).
                                 let target = Target::of_server(&m)?;
@@ -425,6 +578,8 @@ impl SearchOverlay {
                                 Some(Hit::Message {
                                     channel,
                                     target,
+                                    author: m.author,
+                                    sent_at_ms,
                                     text,
                                     highlight,
                                 })
@@ -444,12 +599,20 @@ impl SearchOverlay {
 
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(hit) = self.hits.get(ix) else { return };
+        if let Hit::Choice(choice) = hit {
+            let query = filters::complete(self.input.read(cx).text(), choice);
+            self.input.update(cx, |input, cx| input.set_text(query, cx));
+            return;
+        }
         cx.emit(match hit {
             Hit::Channel(c) => SearchEvent::Open {
                 channel: c.id,
                 message: None,
             },
+            // Completed above.
+            Hit::Choice(_) => return,
             Hit::Command(command) => SearchEvent::Run(*command),
+            Hit::Setting(found) => SearchEvent::OpenSetting(*found),
             Hit::Person(person) => SearchEvent::OpenPerson(person.id),
             Hit::Message {
                 channel, target, ..
@@ -476,6 +639,45 @@ impl SearchOverlay {
 }
 
 impl SearchOverlay {
+    /// "From", "In" and "When" under the field, each naming what it's set to.
+    fn render_filters(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let c = t.colors;
+        let query = ParsedQuery::parse(self.input.read(cx).text());
+        let everyone = self.everyone();
+        let buttons = Filter::ALL.into_iter().enumerate().map(|(i, filter)| {
+            let label = filter.button(&query, &everyone);
+            let set = filter.is_set(&query);
+            div()
+                .id(("search-filter", i))
+                .role(Role::Button)
+                .aria_label(format!("Filter: {label}"))
+                .map(reachable)
+                .max_w(px(MAX_AUTHOR_WIDTH))
+                .truncate()
+                .px(Theme::space(2))
+                .py(px(2.0))
+                .rounded(px(t.radius.sm))
+                .border_1()
+                .border_color(c.line)
+                .text_size(px(t.size.small))
+                .text_color(if set { c.accent_text } else { c.soft })
+                .when(set, |d| d.bg(c.accent_pill))
+                .hover(|s| s.bg(c.hover))
+                .focus_visible(|s| s.border_color(c.focus_ring))
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.begin_filter(filter, window, cx)),
+                )
+                .child(label)
+        });
+        div()
+            .pt(Theme::space(2))
+            .flex()
+            .gap(Theme::space(2))
+            .children(buttons)
+    }
+
     /// Start fetching the pictures of the people listed, so their rows can show them.
     fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<_> = self
@@ -505,8 +707,10 @@ impl SearchOverlay {
         }
         let shown = match hit {
             Hit::Command(command) => command.icon(),
-            Hit::Channel(ch) | Hit::Message { channel: ch, .. } => ch.icon(),
-            Hit::Person(_) => Icon::Profile,
+            Hit::Setting(found) => found.tab.icon(),
+            Hit::Choice(choice) => choice.icon,
+            Hit::Channel(ch) => ch.icon(),
+            Hit::Person(_) | Hit::Message { .. } => Icon::Profile,
         };
         icon(shown, size.px(), self.theme.colors.muted)
             .flex_none()
@@ -533,11 +737,16 @@ impl SearchOverlay {
                 Some(format!("@{}", p.username)),
             ),
             Hit::Command(command) => (command.label().into(), command.keys().map(shortcut::label)),
+            Hit::Setting(found) => (found.name.into(), found.page().map(str::to_owned)),
+            Hit::Choice(choice) => (choice.label.clone().into(), choice.detail.clone()),
             Hit::Message {
-                channel, target, ..
+                author,
+                target,
+                sent_at_ms,
+                ..
             } => (
-                channel.label.clone().into(),
-                target.in_thread().then(|| "in a thread".to_owned()),
+                shown_name(author).to_owned().into(),
+                Some(when_and_where(*sent_at_ms, *target)),
             ),
         };
         let aria: SharedString = match &end {
@@ -545,7 +754,10 @@ impl SearchOverlay {
             None => title.clone(),
         };
         let Hit::Message {
-            text, highlight, ..
+            channel,
+            text,
+            highlight,
+            ..
         } = hit
         else {
             let mut row = Row::new(("search-hit", ix), title)
@@ -574,9 +786,10 @@ impl SearchOverlay {
                     },
                 )
             }));
+        let place = channel.place();
         div()
             .id(("search-hit", ix))
-            .aria_label(aria)
+            .aria_label(format!("{aria}, {place}: {text}"))
             .flex()
             .items_start()
             .gap(Theme::space(2))
@@ -596,8 +809,29 @@ impl SearchOverlay {
                         div()
                             .flex()
                             .gap(Theme::space(2))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .children(end.map(|end| div().text_color(c.muted).child(end))),
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(MAX_AUTHOR_WIDTH))
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.muted)
+                                    .child(place),
+                            )
+                            .children(end.map(|end| {
+                                div()
+                                    .flex_none()
+                                    .text_size(px(t.size.caption))
+                                    .text_color(c.muted)
+                                    .child(end)
+                            })),
                     )
                     .child(
                         div()
@@ -607,6 +841,31 @@ impl SearchOverlay {
                             .child(snippet),
                     ),
             )
+    }
+}
+
+/// Where a `when:` in `query` starts, in Unix milliseconds.
+fn since(query: &str) -> Option<i64> {
+    filters::since(ParsedQuery::parse(query).when?, &jiff::Zoned::now())
+}
+
+fn unix_ms(at: time::OffsetDateTime) -> i64 {
+    i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or_default()
+}
+
+/// A message row's right end: when it was sent, and that it's in a thread if so.
+fn when_and_where(sent_at_ms: i64, target: Target) -> String {
+    let when = past_label(sent_at_ms, now_ms(), &jiff::tz::TimeZone::system());
+    match target.in_thread() {
+        true => format!("{when} · in a thread"),
+        false => when,
+    }
+}
+
+fn shown_name(person: &UserDto) -> &str {
+    match person.display_name.is_empty() {
+        true => &person.username,
+        false => &person.display_name,
     }
 }
 
@@ -651,21 +910,55 @@ pub fn parse_snippet(snippet: &str) -> (String, Option<Range<usize>>) {
     (snippet.to_string(), None)
 }
 
+impl SearchOverlay {
+    /// Nothing found: where it looked, and searching wider if a filter narrowed it.
+    fn render_nothing(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let query = ParsedQuery::parse(self.input.read(cx).text());
+        let filtered = Filter::ALL.into_iter().any(|f| f.is_set(&query));
+        let title = match self.server {
+            ServerSearch::Done => "No matches",
+            _ => "No matches in the messages kept on this device",
+        };
+        let hint = match filtered {
+            true => "The filters may leave out what you're looking for.",
+            false => "Try fewer or other words.",
+        };
+        let wider = (filtered && !query.text.is_empty()).then(|| {
+            secondary_button("search-wider", "Search without the filters", &t).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    (this.input).update(cx, |input, cx| input.set_text(query.text.clone(), cx));
+                    window.focus(&this.input.focus_handle(cx), cx);
+                }),
+            )
+        });
+        empty_state(Icon::Search, title, Some(hint.into()), &t)
+            .children(moves_row(wider))
+            .id("search-nothing")
+            .role(Role::Status)
+            .aria_label(title)
+            .aria_description(hint)
+    }
+}
+
 impl Render for SearchOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
         let hint = match (&self.server, self.hits.is_empty()) {
+            (_, true) if self.choosing.is_some() => {
+                self.choosing.map(|filter| filter.nothing().to_owned())
+            }
             (ServerSearch::Failed(e), _) => Some(format!("Server search failed: {e}")),
             (_, false) => None,
             (_, true) if self.error.is_some() => self.error.clone(),
             (ServerSearch::Waiting, true) => Some("Searching…".into()),
-            (ServerSearch::Done, true) => Some("No matches".into()),
             (ServerSearch::NotAsked, true) if self.query_len < MIN_QUERY_CHARS => Some(format!(
                 "Type at least {MIN_QUERY_CHARS} characters to search messages"
             )),
-            (ServerSearch::NotAsked, true) => Some("No matches in cached messages".into()),
+            (ServerSearch::Done | ServerSearch::NotAsked, true) => None,
         };
+        let nothing = (hint.is_none() && self.hits.is_empty()).then(|| self.render_nothing(cx));
         self.images.set_scale(window.scale_factor());
         self.fetch_pictures(cx);
         let mut rows: Vec<AnyElement> = Vec::with_capacity(self.hits.len());
@@ -685,9 +978,9 @@ impl Render for SearchOverlay {
                 .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
             rows.push(row.into_any_element());
         }
-        div()
-            .id("search")
-            .key_context("Search")
+        // The field and the filters under it take Tab; the keys for the list keep working.
+        form::trap_focus(div().id("search"), &self.scope)
+            .key_context(format!("Search {}", form::KEY_CONTEXT).as_str())
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .role(Role::Dialog)
@@ -709,7 +1002,8 @@ impl Render for SearchOverlay {
                     .border_b_1()
                     .border_color(c.line)
                     .text_size(px(t.size.body))
-                    .child(self.input.clone()),
+                    .child(self.input.clone())
+                    .child(self.render_filters(cx)),
             )
             .child(
                 div()
@@ -721,6 +1015,7 @@ impl Render for SearchOverlay {
                     .p(Theme::space(2))
                     .overflow_y_scroll()
                     .children(rows)
+                    .children(nothing)
                     .when_some(hint, |d, h| {
                         d.child(
                             div()
@@ -820,6 +1115,8 @@ mod tests {
         let cached = yapp_client_core::cache::SearchHit {
             channel_id: ChannelId::new(),
             local_id: 7,
+            author: person("mira"),
+            created_at_ms: 0,
             snippet: "zebra".into(),
             in_thread: Some(root),
         };
@@ -845,6 +1142,8 @@ mod tests {
         Hit::Message {
             channel: general(),
             target: Target::Local(1),
+            author: person("mira"),
+            sent_at_ms: 0,
             text: text.into(),
             highlight: None,
         }
@@ -867,6 +1166,94 @@ mod tests {
             context: "Direct message".into(),
             kind: EntryKind::Conversation(people.to_vec()),
         })
+    }
+
+    #[gpui::test]
+    fn the_buttons_write_filters_and_hits_say_who_where_and_when(cx: &mut gpui::TestAppContext) {
+        use crate::a11y_tree;
+        use crate::shell_fixture::{message, open, person, seq, workspace};
+
+        let mira = person("Mira");
+        let mut home = workspace("Home", yapp_domain::Role::Member, &["general", "design"]);
+        home.channels[1].last_read_seq = seq(1);
+        let hello = message(home.channels[1].id, 1, &mira, "hello there");
+        let mut o = open(cx, vec![home], vec![hello]);
+        o.cx.simulate_keystrokes("cmd-k");
+        // Tab goes from the field to the buttons and stays in the dialog.
+        o.cx.simulate_keystrokes("tab tab");
+        let tree = a11y_tree::tree(o.cx);
+        let on = tree
+            .nodes
+            .iter()
+            .find(|n| Some(&n.key) == tree.focus.as_ref());
+        assert_eq!(on.unwrap().label.as_deref(), Some("Filter: In"));
+        o.press("enter");
+        let tree = a11y_tree::tree(o.cx);
+        let results = |tree: &a11y_tree::A11yTree| -> Vec<String> {
+            let rows = tree.children_of(tree.labelled("Results")).into_iter();
+            rows.filter(|n| n.role == "ListItem")
+                .filter_map(|n| n.label.clone())
+                .collect()
+        };
+        assert_eq!(results(&tree), ["#general, Home", "#design, Home"]);
+        o.cx.simulate_input("des");
+        o.cx.simulate_keystrokes("enter");
+        o.cx.simulate_input("hello");
+        let tree = a11y_tree::tree(o.cx);
+        tree.labelled("Filter: In #design");
+        let hit = &results(&tree)[0];
+        assert!(hit.starts_with("Mira, "), "{hit}");
+        assert!(hit.ends_with(", in #design: hello there"), "{hit}");
+    }
+
+    #[gpui::test]
+    fn when_a_filter_hides_everything_search_offers_to_drop_it(cx: &mut gpui::TestAppContext) {
+        use crate::a11y_tree;
+        use crate::shell_fixture::{message, open, person, workspace};
+
+        let home = workspace("Home", yapp_domain::Role::Member, &["general", "design"]);
+        let hello = message(home.channels[0].id, 1, &person("Mira"), "hello there");
+        let mut o = open(cx, vec![home], vec![hello]);
+        o.cx.simulate_keystrokes("cmd-k");
+        o.cx.simulate_input("hello in:design");
+        let tree = a11y_tree::tree(o.cx);
+        let none = "No matches in the messages kept on this device";
+        assert_eq!(tree.buttons_in(none), ["Search without the filters"]);
+        // Past the field and the three filters.
+        o.cx.simulate_keystrokes("tab tab tab tab");
+        o.press("enter");
+        let search = o.shell(|s, _, _| s.search_overlay()).expect("open");
+        let typed = search.read_with(o.cx, |s, cx| s.input.read(cx).text().to_owned());
+        assert_eq!(typed, "hello");
+        assert_eq!(
+            kinds(&search.read_with(o.cx, |s, _| s.hits.clone())),
+            ["hello there"]
+        );
+
+        o.cx.simulate_input("zzz");
+        assert!(
+            a11y_tree::tree(o.cx).buttons_in(none).is_empty(),
+            "no filter to drop"
+        );
+    }
+
+    /// Someone this device never saw a message of is only in the list of people.
+    #[gpui::test]
+    fn from_someone_picked_searches_by_their_id(cx: &mut gpui::TestAppContext) {
+        use crate::shell_fixture::{open, workspace};
+
+        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
+        let mut o = open(cx, vec![home], vec![]);
+        o.shell(|s, window, cx| s.toggle_search(window, cx));
+        let search = o.shell(|s, _, _| s.search_overlay()).expect("open");
+        let mira = person("mira");
+        search.update(o.cx, |s, _| {
+            s.people = vec![person("tom"), mira.clone()];
+            let author = |query| s.scope(&ParsedQuery::parse(query)).author;
+            assert_eq!(author("plan from:@Mira"), Some(mira.id));
+            assert_eq!(author("plan from:nobody"), None);
+            assert_eq!(author("plan"), None);
+        });
     }
 
     #[test]
@@ -939,7 +1326,9 @@ mod tests {
             .map(|h| match h {
                 Hit::Channel(c) => c.label.clone(),
                 Hit::Command(c) => c.label().to_owned(),
+                Hit::Setting(found) => found.name.to_owned(),
                 Hit::Person(p) => p.username.clone(),
+                Hit::Choice(c) => c.value.clone(),
                 Hit::Message { text, .. } => text.clone(),
             })
             .collect()
@@ -1011,5 +1400,34 @@ mod tests {
             parse_snippet("open [only"),
             ("open [only".to_string(), None)
         );
+    }
+
+    #[gpui::test]
+    fn a_setting_is_found_and_opens_marked(cx: &mut gpui::TestAppContext) {
+        use crate::shell_fixture::{open, workspace};
+        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
+        let mut o = open(cx, vec![home], Vec::new());
+        o.shell(|s, window, cx| s.toggle_search(window, cx));
+        o.cx.simulate_input("dark mode");
+        o.cx.run_until_parked();
+        let tree = crate::a11y_tree::tree(o.cx);
+        tree.labelled("Theme, Appearance");
+        o.press("enter");
+        o.cx.run_until_parked();
+        assert!(o.shell(|s, _, _| s.modal_is(crate::shell::ModalKind::Settings)));
+        assert!(o.shell(|_, _, cx| find::marked("Theme", cx)));
+    }
+
+    #[gpui::test]
+    fn someone_who_cant_manage_webhooks_isnt_offered_them(cx: &mut gpui::TestAppContext) {
+        use crate::shell_fixture::{open, workspace};
+        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
+        let mut o = open(cx, vec![home], Vec::new());
+        o.shell(|s, _, _| {
+            let pages = find::known_pages(&s.client, Some(yapp_domain::Role::Member));
+            assert!(!pages.contains(&SettingsTab::Apps) && !pages.contains(&SettingsTab::Webhooks));
+            let pages = find::known_pages(&s.client, Some(yapp_domain::Role::Owner));
+            assert!(pages.contains(&SettingsTab::Apps));
+        });
     }
 }

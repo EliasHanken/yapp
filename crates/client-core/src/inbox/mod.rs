@@ -27,16 +27,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
-use yapp_domain::{MessageId, Seq, WorkspaceId};
+use yapp_domain::{ChannelId, MessageId, Seq, WorkspaceId};
 
 pub(crate) use board::watch;
 use board::{Board, Look};
 use hidden::HiddenReports;
-pub use rows::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow};
+pub use rows::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};
 pub(crate) use sync::run;
 
 use crate::cache::Cache;
-use crate::client::{ClientEvent, ClientHandle};
+use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
 
@@ -231,6 +231,24 @@ impl ClientHandle {
         ready.then(|| self.inbox())
     }
 
+    /// Pretend the server has Activity and lists `items`, or (`None`) that it has none,
+    /// for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub async fn pretend_inbox(
+        &self,
+        items: Option<Vec<yapp_protocol::inbox::InboxItemDto>>,
+    ) -> Result<()> {
+        let sh = &self.shared;
+        sh.inbox.on.store(items.is_some(), Ordering::Relaxed);
+        let (items, now) = (items.unwrap_or_default(), sh.cache.inbox_stamp()?);
+        sh.cache
+            .replace_inbox(items, Default::default(), now)
+            .await?;
+        sh.look_at_inbox(Look::everything());
+        let _ = sh.events.send(ClientEvent::InboxChanged);
+        Ok(())
+    }
+
     /// Everything that needs you, as held here. Cheap but for the first time, which
     /// reads the cache if nothing did yet: see [`Self::inbox_if_ready`] for a render.
     /// Empty on a server without Activity.
@@ -264,39 +282,49 @@ impl ClientHandle {
     /// a due reminder cleared, a conversation or thread read, a reports row hidden on
     /// this device until a new report comes. Clearing a reminder needs a connection
     /// ([`InboxRow::done_needs_connection`]); the rest works offline. Requests are
-    /// answered, not finished: they're refused here.
-    pub async fn finish_inbox_row(&self, key: InboxKey) -> Result<()> {
+    /// answered, not finished: they're refused here. The list shows it when this returns.
+    ///
+    /// Returns how to take it back, if it can be: not a reminder, whose time has passed,
+    /// nor a thread, which can't be marked unread; a conversation only while connected.
+    pub async fn finish_inbox_row(&self, key: InboxKey) -> Result<Option<InboxUndo>> {
         self.need_inbox()?;
         let inbox = self.inbox();
         let Some(row) = inbox.row(key) else {
-            return Ok(());
+            return Ok(None);
         };
         match &row.about {
-            InboxAbout::Message(item) => self.set_inbox_done(&[item.message.id], true).await,
+            InboxAbout::Message(item) => {
+                let items = vec![item.message.id];
+                self.set_inbox_done(&items, true).await?;
+                Ok(Some(InboxUndo::Items(items)))
+            }
             InboxAbout::Reminder { reminder, item } => {
                 let message = &reminder.message;
                 self.clear_reminder(message.channel_id, message.id).await?;
-                match item {
-                    Some(item) => self.set_inbox_done(&[item.message.id], true).await,
-                    None => Ok(()),
+                self.shared.look_at_inbox(Look::reminders());
+                if let Some(item) = item {
+                    self.set_inbox_done(&[item.message.id], true).await?;
                 }
+                Ok(None)
             }
-            InboxAbout::Conversation { channel, .. } => self.mark_read(*channel).await,
-            InboxAbout::Thread { root, .. } => match &row.place {
-                Some(place) => self.read_thread(place.channel, *root).await,
-                None => Ok(()),
-            },
+            InboxAbout::Conversation { channel, .. } => {
+                let undo = self.unread_again(*channel)?;
+                self.mark_read(*channel).await?;
+                (self.shared).look_at_inbox(Look::channel(*channel, false));
+                Ok(undo)
+            }
+            InboxAbout::Thread { root, .. } => {
+                if let Some(place) = &row.place {
+                    self.read_thread(place.channel, *root).await?;
+                    (self.shared).look_at_inbox(Look::channel(place.channel, true));
+                }
+                Ok(None)
+            }
             InboxAbout::Reports {
                 workspace, open, ..
             } => {
-                let sh = &self.shared;
-                {
-                    let mut hidden = sh.inbox.hidden();
-                    hidden.hide(*workspace, *open);
-                    sh.store_hidden_reports(&hidden)?;
-                }
-                sh.look_at_inbox(Look::reports());
-                Ok(())
+                self.change_hidden_reports(|hidden| hidden.hide(*workspace, *open))?;
+                Ok(Some(InboxUndo::Reports(*workspace)))
             }
             InboxAbout::MessageRequest { .. }
             | InboxAbout::FriendRequest { .. }
@@ -304,6 +332,43 @@ impl ClientHandle {
                 "Accept or decline it on the Requests page.".into(),
             )),
         }
+    }
+
+    /// Take back what finished a row, as [`Self::finish_inbox_row`] said how. The list
+    /// shows it when this returns.
+    pub async fn undo_inbox_done(&self, undo: InboxUndo) -> Result<()> {
+        self.need_inbox()?;
+        match undo {
+            InboxUndo::Items(items) => self.set_inbox_done(&items, false).await,
+            InboxUndo::Conversation { channel, from } => {
+                self.mark_unread(channel, from).await?;
+                (self.shared).look_at_inbox(Look::channel(channel, false));
+                Ok(())
+            }
+            InboxUndo::Reports(workspace) => {
+                self.change_hidden_reports(|hidden| hidden.show(workspace))
+            }
+        }
+    }
+
+    /// How to have `channel` unread again from where it is now, if that can be done.
+    fn unread_again(&self, channel: ChannelId) -> Result<Option<InboxUndo>> {
+        let can = self.server_has_mark_unread() && self.connection() == ConnectionState::Online;
+        let first_unread = Seq::try_from(self.read_up_to(channel)?.get() + 1).ok();
+        Ok(first_unread
+            .filter(|_| can)
+            .map(|from| InboxUndo::Conversation { channel, from }))
+    }
+
+    fn change_hidden_reports(&self, change: impl FnOnce(&mut HiddenReports)) -> Result<()> {
+        let sh = &self.shared;
+        {
+            let mut hidden = sh.inbox.hidden();
+            change(&mut hidden);
+            sh.store_hidden_reports(&hidden)?;
+        }
+        sh.look_at_inbox(Look::reports());
+        Ok(())
     }
 
     /// Read every source from the server now, for a tool that can't wait to be told.

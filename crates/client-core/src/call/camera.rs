@@ -16,8 +16,9 @@
 //! - only while the app draws them ([`CameraView`]): the stage folded, another channel
 //!   open or the window hidden, every camera is paused, so the media server sends none;
 //! - at the size they're drawn, so the media server sends the smallest layer that fits;
-//! - at most [`MAX_CAMERAS`] at once: the one enlarged first, then the most recent
-//!   speakers, then in the order the room lists them.
+//! - one alone while it's enlarged, as nothing else is drawn then; in tiles at most
+//!   [`MAX_CAMERAS`] at once: the most recent speakers first, then in the order the room
+//!   lists them.
 //!
 //! Frames travel as a share's do ([`super::share`]): the newest waits for the UI, and
 //! [`crate::ClientEvent::CameraFrame`] says one is there.
@@ -27,7 +28,7 @@ use std::collections::HashMap;
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
-use super::CaptureEnd;
+use super::{CaptureEnd, PreviewSize};
 
 /// The most cameras received at once.
 pub const MAX_CAMERAS: usize = 9;
@@ -39,10 +40,15 @@ pub enum YourCamera {
     #[default]
     Off,
     Stopped(CameraStop),
-    /// Being turned on: the server is told, then the camera opens and is published.
+    /// Being turned on: the system asks you if it hasn't before, the server is told,
+    /// then the camera opens and is published.
     Starting,
     /// Captured and sent to the call.
     On,
+    /// Being turned off: nothing more is sent, and nobody is shown it any more, but the
+    /// camera may still be closing (or a start called off still opening it), so its light
+    /// may be on. [`Self::Stopped`] follows once it's closed.
+    Stopping,
 }
 
 /// Why your camera went off.
@@ -56,6 +62,8 @@ pub enum CameraStop {
     CallLost,
     /// The camera went away (unplugged, or taken by the system).
     SourceClosed,
+    /// The system doesn't let this app use the camera: you said no, or a setting does.
+    Denied,
     /// The server says you may not show a camera here.
     NotAllowed,
     /// The call has as many cameras on as it may.
@@ -91,6 +99,9 @@ pub enum CameraError {
         "this call has as many cameras on as it can take; someone has to turn theirs off first"
     )]
     Full,
+    /// The system doesn't let this app use the camera.
+    #[error("YAPP may not use the camera")]
+    Denied,
     /// You may not show a camera here (timed out, or no right to).
     #[error("you can't turn your camera on here")]
     NotAllowed,
@@ -110,6 +121,15 @@ pub struct TileSize {
     pub height: u32,
 }
 
+/// How you see your own camera: how big, and as in a mirror or as others see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SelfView {
+    pub size: PreviewSize,
+    /// Flipped left to right, by the engine, off the UI thread. Only what you see: what
+    /// is sent never is.
+    pub mirrored: bool,
+}
+
 /// How the app draws others' cameras now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CameraView {
@@ -117,11 +137,10 @@ pub enum CameraView {
     /// minimised): every camera is paused, and nothing is sent to this device.
     #[default]
     Hidden,
-    /// Drawn in tiles of `tile`; `enlarged`, if any, at its own size.
-    Tiles {
-        tile: TileSize,
-        enlarged: Option<(UserId, TileSize)>,
-    },
+    /// Drawn in tiles of this size.
+    Tiles(TileSize),
+    /// This person's alone, enlarged to this size over the tiles.
+    Enlarged(UserId, TileSize),
 }
 
 /// The cameras to receive, and at what size: see the top for which.
@@ -132,19 +151,25 @@ pub(crate) fn to_receive(
     recent_speakers: &[UserId],
     blocked: impl Fn(UserId) -> bool,
 ) -> HashMap<UserId, TileSize> {
-    let CameraView::Tiles { tile, enlarged } = view else {
-        return HashMap::new();
-    };
     let on: Vec<UserId> = room
         .iter()
         .filter(|s| s.camera && s.user_id != me && !blocked(s.user_id))
         .map(|s| s.user_id)
         .collect();
-    let enlarged = enlarged.filter(|(user, _)| on.contains(user));
-    let first = enlarged.iter().map(|(user, _)| *user);
+    let tile = match view {
+        CameraView::Hidden => return HashMap::new(),
+        CameraView::Enlarged(user, size) => {
+            return on
+                .contains(&user)
+                .then_some((user, size))
+                .into_iter()
+                .collect();
+        }
+        CameraView::Tiles(tile) => tile,
+    };
     let speakers = recent_speakers.iter().copied().filter(|u| on.contains(u));
     let mut picked: Vec<UserId> = Vec::with_capacity(MAX_CAMERAS);
-    for user in first.chain(speakers).chain(on.iter().copied()) {
+    for user in speakers.chain(on.iter().copied()) {
         if picked.len() == MAX_CAMERAS {
             break;
         }
@@ -152,13 +177,7 @@ pub(crate) fn to_receive(
             picked.push(user);
         }
     }
-    picked
-        .into_iter()
-        .map(|user| match enlarged {
-            Some((big, size)) if big == user => (user, size),
-            _ => (user, tile),
-        })
-        .collect()
+    picked.into_iter().map(|user| (user, tile)).collect()
 }
 
 /// Who spoke last, most recent first; as long as the most there may be cameras.
@@ -204,15 +223,11 @@ mod tests {
             self_deaf: false,
             sharing: None,
             camera,
+            muted_by_staff: false,
         }
     }
 
-    fn tiles(enlarged: Option<(UserId, TileSize)>) -> CameraView {
-        CameraView::Tiles {
-            tile: TILE,
-            enlarged,
-        }
-    }
+    const TILES: CameraView = CameraView::Tiles(TILE);
 
     #[test]
     fn only_cameras_that_are_on_drawn_and_not_blocked_are_received() {
@@ -224,7 +239,7 @@ mod tests {
             seat(bob, room, false),
             seat(cy, room, true),
         ];
-        let got = to_receive(&seats, me, tiles(None), &[], |u| u == cy);
+        let got = to_receive(&seats, me, TILES, &[], |u| u == cy);
         assert_eq!(
             got,
             HashMap::from([(ada, TILE)]),
@@ -237,18 +252,35 @@ mod tests {
     }
 
     #[test]
-    fn at_most_nine_the_enlarged_one_and_recent_speakers_first() {
+    fn an_enlarged_camera_is_received_alone() {
+        let (me, ada, bob) = (UserId::new(), UserId::new(), UserId::new());
+        let room = ChannelId::new();
+        let seats = [
+            seat(me, room, true),
+            seat(ada, room, true),
+            seat(bob, room, true),
+        ];
+        let enlarged = |user| CameraView::Enlarged(user, BIG);
+        assert_eq!(
+            to_receive(&seats, me, enlarged(ada), &[bob], |_| false),
+            HashMap::from([(ada, BIG)]),
+            "nobody else is on screen"
+        );
+        assert!(to_receive(&seats, me, enlarged(me), &[], |_| false).is_empty());
+        assert!(to_receive(&seats, me, enlarged(ada), &[], |u| u == ada).is_empty());
+    }
+
+    #[test]
+    fn at_most_nine_recent_speakers_first() {
         let (me, room) = (UserId::new(), ChannelId::new());
         let people: Vec<UserId> = (0..12).map(|_| UserId::new()).collect();
         let seats: Vec<_> = people.iter().map(|u| seat(*u, room, true)).collect();
-        let (enlarged, spoke) = (people[11], [people[10], people[9]]);
-        let got = to_receive(&seats, me, tiles(Some((enlarged, BIG))), &spoke, |_| false);
+        let spoke = [people[11], people[10]];
+        let got = to_receive(&seats, me, TILES, &spoke, |_| false);
         assert_eq!(got.len(), MAX_CAMERAS);
-        assert_eq!(got[&enlarged], BIG, "the enlarged one at its own size");
-        assert_eq!(got[&people[10]], TILE);
-        assert!(got.contains_key(&people[9]));
-        assert!(got.contains_key(&people[0]), "then in the room's order");
-        assert!(!got.contains_key(&people[6]), "the rest show their avatar");
+        assert_eq!((got[&people[11]], got[&people[10]]), (TILE, TILE));
+        assert!(got.contains_key(&people[6]), "then in the room's order");
+        assert!(!got.contains_key(&people[7]), "the rest show their avatar");
     }
 
     #[test]

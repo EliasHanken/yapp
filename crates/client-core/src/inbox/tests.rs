@@ -386,6 +386,10 @@ async fn a_new_report_shows_after_the_hidden_one_was_closed_while_away() {
     };
     crate::reports::changed(sh, id, 1);
     assert!(shown());
+    let undo = c.finish_inbox_row(row).await.unwrap();
+    assert!(!shown());
+    c.undo_inbox_done(undo.unwrap()).await.unwrap();
+    assert!(shown(), "put back");
     c.finish_inbox_row(row).await.unwrap();
     assert!(!shown());
     // Connected again, it's still waiting: still hidden.
@@ -591,6 +595,7 @@ async fn one_change_reads_only_what_changed() {
     let mut look = Look::default();
     look.note(&ClientEvent::ReadChanged {
         channel_id: channels[0],
+        marked_unread: false,
     });
     assert_eq!(timed("a channel read", look), 0);
     let (channel_id, root_id) = roots[0];

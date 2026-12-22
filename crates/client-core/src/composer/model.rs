@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use yapp_domain::ChannelId;
+
 use super::action::{ActionKey, Effect};
 use super::args::ArgForm;
 use super::context::{ActionContext, Chip};
@@ -288,6 +290,13 @@ impl Drafts {
 
     pub fn get(&self, timeline: Timeline) -> Option<&Draft> {
         self.by_timeline.get(&timeline)
+    }
+
+    /// Every draft in `channel` and its threads, taken out.
+    pub fn take_in(&mut self, channel: ChannelId) -> Vec<(Timeline, Draft)> {
+        (self.by_timeline)
+            .extract_if(|timeline, _| timeline.channel() == channel)
+            .collect()
     }
 
     /// [`Composer::attach`] to `timeline`'s kept draft: a file picked or pasted for it

@@ -21,7 +21,8 @@ use time::OffsetDateTime;
 use yapp_client_core::{ClientError, two_factor};
 use yapp_protocol::two_factor::TwoFactorSetup;
 
-use super::{SettingsPanel, section};
+use super::find::available;
+use super::{SettingsPanel, SettingsTab, section};
 use crate::errors;
 use crate::form;
 use crate::selectable_text::{SelectEvent, SelectableText};
@@ -103,6 +104,12 @@ pub(super) struct TwoFactorSection {
 }
 
 impl TwoFactorSection {
+    /// It's on the server and off for you.
+    #[cfg(test)]
+    pub(super) fn pretend_off(&mut self) {
+        self.stage = Stage::Off;
+    }
+
     pub(super) fn new(theme: &Theme, cx: &mut Context<SettingsPanel>) -> TwoFactorSection {
         let colors = input_colors(theme);
         TwoFactorSection {
@@ -400,7 +407,8 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let state = &self.two_factor;
-        if matches!(state.stage, Stage::Unsupported) || !self.client.server_has_two_factor() {
+        let there = available(&self.client, SettingsTab::Account, "Two-step sign-in");
+        if matches!(state.stage, Stage::Unsupported) || !there {
             return None;
         }
         let t = self.theme;

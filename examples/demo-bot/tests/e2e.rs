@@ -4,7 +4,8 @@
 //!
 //! - `/roll 2d6` gets an answer in the channel with **Roll again** and **Only me**; Roll
 //!   again rolls once more, as whoever pressed it, changing that message in place.
-//! - `/standup` sets the Details widget; **Check in** adds the person and redraws it.
+//! - `/standup` posts a card and sets the Details widget; **Check in** on either adds the
+//!   person and redraws both.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
@@ -311,13 +312,13 @@ async fn the_standup_widget_updates_after_check_in(pool: PgPool) {
             ..
         }
     ));
-    let opened_in_channel = w.bot_messages(&alice).await;
-    assert!(
-        opened_in_channel
-            .iter()
-            .any(|m| m.body.starts_with("Alice opened today's standup")),
-        "said so in the channel"
+    let said = announcement(&w, &alice).await;
+    assert_eq!(
+        said.body,
+        "Alice opened today's standup: 0 of 2 checked in."
     );
+    assert_eq!(button_ids(&said), ["check-in"]);
+    assert_eq!(people_on_card(&said), []);
 
     let bob = w.login("bob").await;
     let check_in = json!({ "type": "widget_button", "installation_id": w.installation,
@@ -343,10 +344,84 @@ async fn the_standup_widget_updates_after_check_in(pool: PgPool) {
         }
     );
 
+    // The message's card changed in place too.
+    let now = announcement(&w, &alice).await;
+    assert_eq!((now.id, now.seq), (said.id, said.seq));
+    assert_eq!(now.body, "Alice opened today's standup: 1 of 2 checked in.");
+    assert_eq!(people_on_card(&now), [w.s.bob]);
+
     // Checking in twice changes nothing.
     w.interact(&bob, check_in).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(w.standup(&alice).await.unwrap().rev, updated.rev);
+
+    // The button on the message does the same as the widget's.
+    let press = json!({ "type": "button", "message_id": said.id, "custom_id": "check-in" });
+    w.interact(&alice, press).await;
+    let both = eventually(Duration::from_secs(6), || async {
+        let m = announcement(&w, &alice).await;
+        (people_on_card(&m).len() == 2).then_some(m)
+    })
+    .await
+    .expect("alice is on the card");
+    assert_eq!(people_on_card(&both), [w.s.bob, w.s.alice]);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_standup_goes_on_after_its_message_is_deleted(pool: PgPool) {
+    let (w, alice) = World::new(pool).await;
+    let mut opened = None;
+    for _ in 0..4 {
+        w.command(&alice, "standup", "").await;
+        opened = eventually(Duration::from_secs(4), || w.standup(&alice)).await;
+        if opened.is_some() {
+            break;
+        }
+    }
+    let opened = opened.expect("/standup set the widget");
+    let said = announcement(&w, &alice).await;
+    let path = format!("/v1/channels/{}/messages/{}", w.s.a_general, said.id);
+    let r = (w.http.delete(w.url(&path)).bearer_auth(&alice).send().await).unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+
+    let bob = w.login("bob").await;
+    let check_in = json!({ "type": "widget_button", "installation_id": w.installation,
+                           "widget_id": "standup", "custom_id": "check-in" });
+    w.interact(&bob, check_in).await;
+    let updated = eventually(Duration::from_secs(4), || async {
+        w.standup(&alice).await.filter(|s| s.rev > opened.rev)
+    })
+    .await
+    .expect("the widget still follows the board");
+    let bob_in = WidgetNode::Text { text: "Bob".into() };
+    assert_eq!(
+        updated.content[1],
+        WidgetNode::List {
+            items: vec![bob_in]
+        }
+    );
+}
+
+/// The message `/standup` posted.
+async fn announcement(w: &World, token: &str) -> MessageDto {
+    (w.bot_messages(token).await.into_iter())
+        .find(|m| m.body.starts_with("Alice opened today's standup"))
+        .expect("said so in the channel")
+}
+
+/// The people on `m`'s card, in order.
+fn people_on_card(m: &MessageDto) -> Vec<yapp_domain::UserId> {
+    let card = m.components.iter().find_map(|c| match c {
+        ComponentDto::Card(card) => Some(&card.content),
+        _ => None,
+    });
+    (card.expect("a card").iter())
+        .filter_map(|node| match node {
+            WidgetNode::People { ids, .. } => Some(ids.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

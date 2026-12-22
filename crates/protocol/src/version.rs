@@ -160,6 +160,39 @@ pub const CAMERA: &str = "camera.v1";
 /// `inbox.changed` frame. A server without it has none of these; an app without it is
 /// answered as on an unknown route, and never sent the frame.
 pub const INBOX: &str = "inbox.v1";
+/// Temporary voice rooms (docs/plans/2026-12-22-temporary-rooms.md, see
+/// [`crate::rooms`]): `POST /v1/workspaces/{id}/rooms`, `PUT /v1/rooms/{channel}/name`,
+/// `DELETE /v1/rooms/{channel}`, `GET`/`PUT /v1/workspaces/{id}/room-settings`, `room` on
+/// channels and `may_start_rooms` on workspaces. A server without it has none of these; an
+/// app without it is answered as on an unknown route, and shows a room as the voice
+/// channel it is.
+pub const ROOMS: &str = "rooms.v1";
+
+/// Hosting voice ([`crate::voice_host`]): moving people between a workspace's voice
+/// rooms, disconnecting them and muting them for everyone. The routes there, the
+/// `voice.moved`, `voice.disconnected` and `voice.rights` frames, `muted_by_staff` in
+/// voice states and `everyone_moves` in `WorkspaceDto`. An app that names it promises
+/// three things: it says who moved you before it opens a microphone in the new room; it
+/// can be in a call without a microphone; and it publishes the microphone again when
+/// `voice.rights` says it may. A server without it has no such routes; an app without it
+/// is answered as on an unknown route, and nobody is moved on one. Ours keeps the first in
+/// `crates/client-core/src/voice/arrival.rs`: change that only with its tests.
+pub const VOICE_HOST: &str = "voice.host.v1";
+
+/// Cards in messages (docs/plans/2026-12-22-official-bots.md): the `card` component
+/// ([`crate::interactions::CardDto`]), and the `time`, `people` and `channel` nodes in
+/// cards and widgets. An older app skips all of them and shows the message's text and
+/// buttons. A server without it refuses them, so a bot asks first
+/// ([`crate::apps::BotSelfDto::features`]).
+pub const MESSAGE_CARDS: &str = "message_cards.v1";
+
+/// Link cards ([`crate::link_cards`]): `link_cards` on `MessageDto`, the
+/// `link_card.changed` frame, and `link_cards_off` on `WorkspaceDto`. Listed only while
+/// the server makes them (an operator may run it with `--no-link-cards`); an app hides
+/// the cards it holds from a server that doesn't. Older apps ignore all of it and show the
+/// links.
+pub const LINK_CARDS: &str = "link_cards.v1";
+
 /// Voice messages (docs/plans/2026-12-22-voice-messages.md, see
 /// [`crate::voice_messages`]): `voice` when uploading a message's file, and
 /// [`crate::http::AttachmentDto::voice`]. A server without it would keep the recording as
@@ -200,6 +233,10 @@ pub const FEATURES: &[&str] = &[
     CALLS_DIRECT,
     CAMERA,
     INBOX,
+    VOICE_HOST,
+    ROOMS,
+    MESSAGE_CARDS,
+    LINK_CARDS,
     VOICE_MESSAGES,
 ];
 

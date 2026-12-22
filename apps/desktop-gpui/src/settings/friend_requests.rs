@@ -11,8 +11,9 @@ use gpui::{
 };
 use yapp_domain::FriendRequestsFrom;
 
+use super::find::available;
 use super::privacy::preview_rows;
-use super::{SettingsPanel, helper_text, section};
+use super::{SettingsPanel, SettingsTab, helper_text, section};
 use crate::form;
 use crate::icons::Icon;
 use crate::remote::Remote;
@@ -143,9 +144,13 @@ impl SettingsPanel {
 
     /// The "Who can send me friend requests" card, on a server with friends.
     pub(super) fn render_requests_from(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const NAME: &str = "Who can send me friend requests";
+        if !available(&self.client, SettingsTab::Privacy, NAME) {
+            return None;
+        }
         let t = self.theme;
         let c = t.colors;
-        let card = section(&t, "Who can send me friend requests");
+        let card = section(&t, NAME);
         let card = match self.privacy.requests_from.as_ref()? {
             Remote::Loading => card.child(div().text_color(c.muted).child("Loading…")),
             Remote::Failed(why) => card.child(load_failed(

@@ -15,7 +15,7 @@ unicode-width = "0.2"
 
 # The local channel; Windows gets its own (a named pipe) in slice 9 of the plan.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "net", "process"] }
+rustix = { version = "1", default-features = false, features = ["std", "event", "net", "process"] }
 
 # Who is at the other end of a socket, which rustix answers only on Linux.
 [target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]

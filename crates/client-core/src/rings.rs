@@ -46,6 +46,12 @@ impl ClientHandle {
         self.shared.rings.all()
     }
 
+    /// Pretend these calls ring you, for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_rings(&self, rings: Vec<IncomingCall>) {
+        self.shared.rings.replace(rings.into_iter());
+    }
+
     /// Stop the call in `channel` ringing you, on all your devices. It stops here once
     /// the server has it, as on the others; if the server can't be told, it rings on.
     pub async fn decline_call(&self, channel: ChannelId) -> Result<(), ClientError> {

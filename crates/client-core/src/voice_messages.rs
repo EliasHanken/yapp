@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use yapp_domain::ChannelId;
 use yapp_protocol::http::AttachmentDto;
-use yapp_protocol::voice_messages::{MAX_BYTES, Waveform};
+use yapp_protocol::voice_messages::Waveform;
 
 use crate::api::Upload;
 use crate::client::ClientHandle;
@@ -39,8 +39,7 @@ impl ClientHandle {
         if !self.server_has_voice_messages() {
             return Err(ClientError::ServerOutdated);
         }
-        let max = self.upload_limit().map_or(MAX_BYTES, |l| l.min(MAX_BYTES));
-        self.upload_bytes(channel, Upload::Voice(waveform), recording, Some(max))
+        self.upload_bytes(channel, Upload::Voice(waveform), recording)
             .await
     }
 }

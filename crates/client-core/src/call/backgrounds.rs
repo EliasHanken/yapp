@@ -116,6 +116,21 @@ fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::rename(&partial, path)
 }
 
+/// Your kept background, cropped to fill `size`, if there is one that can be read.
+pub(crate) fn thumbnail(path: &Path, size: (u32, u32)) -> Option<BackgroundPicture> {
+    let kept = image::RgbImage::from_raw(
+        BACKGROUND_SIZE.0,
+        BACKGROUND_SIZE.1,
+        path.exists()
+            .then(|| load(path).ok())
+            .flatten()?
+            .rgb()
+            .to_vec(),
+    )?;
+    let small = fill(&DynamicImage::ImageRgb8(kept), size).to_rgb8();
+    BackgroundPicture::new(small.width(), small.height(), small.into_raw())
+}
+
 /// Your kept background.
 pub(crate) fn load(path: &Path) -> Result<BackgroundPicture, BackgroundError> {
     let bytes = fs::read(path).map_err(|e| BackgroundError::Unreadable(e.to_string()))?;
@@ -124,6 +139,15 @@ pub(crate) fn load(path: &Path) -> Result<BackgroundPicture, BackgroundError> {
     let (w, h) = picture.dimensions();
     BackgroundPicture::new(w, h, picture.into_raw())
         .ok_or_else(|| BackgroundError::Unreadable("empty".into()))
+}
+
+/// A small picture of `builtin`, `width`×`height`, for choosing it by.
+pub fn background_thumbnail(
+    builtin: BuiltinBackground,
+    width: u32,
+    height: u32,
+) -> BackgroundPicture {
+    paint(builtin, width.max(1), height.max(1))
 }
 
 /// An sRGB colour from the palette.
@@ -249,6 +273,11 @@ fn design(builtin: BuiltinBackground) -> Design {
 /// A built-in background at [`BACKGROUND_SIZE`].
 pub(crate) fn draw(builtin: BuiltinBackground) -> BackgroundPicture {
     let (w, h) = BACKGROUND_SIZE;
+    paint(builtin, w, h)
+}
+
+/// `builtin`, `w`×`h`.
+fn paint(builtin: BuiltinBackground, w: u32, h: u32) -> BackgroundPicture {
     let Design {
         from,
         to,

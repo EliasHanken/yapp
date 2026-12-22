@@ -20,7 +20,7 @@ use yapp_domain::{ChannelId, ProfileImageId, UserId, WorkspaceId};
 use yapp_protocol::bot::BotMemberDto;
 use yapp_protocol::interactions::{ChannelRefDto, OptionInputDto, OptionValue, OptionValueDto};
 
-use crate::authz;
+use crate::authz::readable_predicate;
 use crate::error::AppError;
 
 /// The furthest a person's clock may be from UTC: 14 hours.
@@ -178,28 +178,28 @@ async fn member(
     )
 }
 
-/// The channel of the person's workspace called `name`, if they can read it.
+/// The channel of the person's workspace called `name` that they can read. Rooms may share
+/// a name: a channel that stays comes first, then the room there longest.
 async fn channel(
     conn: &mut PgConnection,
     used: &Used,
     name: &str,
 ) -> Result<Option<ChannelRefDto>, AppError> {
-    let row: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, name FROM channels WHERE workspace_id = $1 AND name = lower($2) \
-         AND kind <> 'direct'",
-    )
+    let row: Option<(Uuid, String)> = sqlx::query_as(concat!(
+        "SELECT c.id, c.name FROM channels c WHERE c.workspace_id = $2 AND c.name = lower($3) \
+         AND c.kind <> 'direct' AND ",
+        readable_predicate!("$1"),
+        " ORDER BY c.is_room, c.created_at, c.id LIMIT 1"
+    ))
+    .bind(used.person.as_uuid())
     .bind(used.workspace.as_uuid())
     .bind(name)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((id, name)) = row else {
-        return Ok(None);
-    };
-    let id = ChannelId::from_uuid(id);
-    if !authz::can_read(conn, used.person, id).await? {
-        return Ok(None);
-    }
-    Ok(Some(ChannelRefDto { id, name }))
+    Ok(row.map(|(id, name)| ChannelRefDto {
+        id: ChannelId::from_uuid(id),
+        name,
+    }))
 }
 
 fn said(option: &CommandOption, error: OptionError) -> AppError {

@@ -156,7 +156,7 @@ async fn record(
     // One add at a time per collection, so its cap holds.
     let (lock, count, cap, workspace, owner) = match collection {
         Collection::Workspace(ws) => (
-            "SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE",
+            "SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE",
             "SELECT count(*) FROM stickers WHERE workspace_id = $1",
             MAX_STICKERS_PER_WORKSPACE,
             Some(ws.as_uuid()),
