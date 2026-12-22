@@ -6,7 +6,9 @@
 //! again; this only helps the person get them right.
 
 use time::PrimitiveDateTime;
-use yapp_domain::command_option::{OptionKind, may_continue_time, split_line, time_prefix};
+use yapp_domain::command_option::{
+    EMPTY_VALUE, OptionKind, Slot, may_continue_time, split_line, time_prefix,
+};
 use yapp_protocol::interactions::{CommandOptionDto, OptionInputDto, OptionKindDto};
 
 /// The most a pill's list offers.
@@ -57,25 +59,28 @@ pub const PICK_A_TIME: &str = "Pick a time…";
 
 /// In a line, a pill left empty that has a filled one after it: `_ tomorrow 9:00
 /// stretch` comes back with who empty, not "tomorrow" in it.
-pub const EMPTY_PILL: &str = "_";
+pub const EMPTY_PILL: &str = EMPTY_VALUE;
 
 impl OptionForm {
     /// The form for `options`, filled from `line` (what followed the command's name).
     /// The caret stays in the last pill filled while its word is still being typed (no
     /// space after it yet); otherwise it's in the first empty one (or the last).
     pub fn new(options: Vec<CommandOptionDto>, line: &str, now: PrimitiveDateTime) -> OptionForm {
-        let kinds: Vec<OptionKind> = options.iter().map(|o| kind_of(o.kind)).collect();
-        let mut values = split_line(&kinds, line, now);
+        let mut values = split_line(&slots(&options), line, now);
+        let mut skipped = false;
         for value in &mut values {
             if value == EMPTY_PILL {
                 value.clear();
+                skipped = true;
             }
         }
         let first_empty = values.iter().position(String::is_empty);
         let typing = !line.is_empty() && !line.ends_with(char::is_whitespace);
         let last = values.len().saturating_sub(1);
         let focus = match first_empty {
-            Some(empty) if typing => empty.saturating_sub(1),
+            Some(_) if typing && !skipped => {
+                (values.iter().rposition(|v| !v.is_empty())).unwrap_or_default()
+            }
             Some(empty) => empty,
             None => last,
         };
@@ -169,8 +174,8 @@ impl OptionForm {
     /// empty: a paste never overwrites what's there (it stays as typed instead).
     fn spreads_into_empty(&self, text: &str, now: PrimitiveDateTime) -> bool {
         let at = self.focus;
-        let kinds: Vec<OptionKind> = self.options[at..].iter().map(|o| kind_of(o.kind)).collect();
-        let split = split_line(&kinds, text, now);
+        let slots = slots(&self.options[at..]);
+        let split = split_line(&slots, text, now);
         (split.iter().zip(&self.values[at..]))
             .skip(1)
             .all(|(word, there)| word.is_empty() || there.is_empty())
@@ -179,8 +184,8 @@ impl OptionForm {
     /// Fill the pills from `at` on with `text`, a value each; the caret goes to the
     /// first one still empty after `at` (or the last).
     fn spread(&mut self, at: usize, text: &str, now: PrimitiveDateTime) {
-        let kinds: Vec<OptionKind> = self.options[at..].iter().map(|o| kind_of(o.kind)).collect();
-        let split = split_line(&kinds, text, now);
+        let slots = slots(&self.options[at..]);
+        let split = split_line(&slots, text, now);
         for (i, value) in split.into_iter().enumerate() {
             if !value.is_empty() || i == 0 {
                 self.values[at + i] = value;
@@ -198,9 +203,8 @@ impl OptionForm {
         let mut values = self.values.clone();
         let rest_empty = values[at + 1..].iter().all(String::is_empty);
         if at + 1 < values.len() && rest_empty && values[at].contains(' ') {
-            let kinds: Vec<OptionKind> =
-                self.options[at..].iter().map(|o| kind_of(o.kind)).collect();
-            for (i, value) in split_line(&kinds, &values[at], now).into_iter().enumerate() {
+            let slots = slots(&self.options[at..]);
+            for (i, value) in split_line(&slots, &values[at], now).into_iter().enumerate() {
                 values[at + i] = value;
             }
         }
@@ -432,6 +436,16 @@ impl OptionForm {
     }
 }
 
+/// `options` as a line is split into them.
+fn slots(options: &[CommandOptionDto]) -> Vec<Slot> {
+    (options.iter())
+        .map(|o| Slot {
+            kind: kind_of(o.kind),
+            required: o.required,
+        })
+        .collect()
+}
+
 /// The domain's kind for a wire kind; one a newer server knows is text.
 fn kind_of(kind: OptionKindDto) -> OptionKind {
     match kind {
@@ -495,6 +509,28 @@ mod tests {
         assert_eq!(form.values(), ["@bob", "tomorrow 9:00", "water the plants"]);
         assert_eq!(form.focus(), 2);
         assert_eq!(form.line(), "@bob tomorrow 9:00 water the plants");
+    }
+
+    /// "Valorant 5" is five people, not a game that starts at five, and the pills say so.
+    #[test]
+    fn a_number_after_the_name_lands_in_its_own_pill() {
+        let whosin = || {
+            vec![
+                option("what", OptionKindDto::Text, true),
+                option("when", OptionKindDto::Time, false),
+                option("people", OptionKindDto::Number, false),
+            ]
+        };
+        let form = OptionForm::new(whosin(), "Rocket League 5", NOW);
+        assert_eq!(form.values(), ["Rocket League", "", "5"]);
+        assert_eq!(form.focus(), 2, "where the number is being typed");
+        let back = OptionForm::new(whosin(), &form.draft_line(), NOW);
+        assert_eq!(back.values(), form.values());
+        // Typed in the first pill, Tab sorts it out before it's sent.
+        let mut form = OptionForm::new(whosin(), "", NOW);
+        form.type_text("Valorant 5", NOW);
+        form.next(NOW);
+        assert_eq!(form.values(), ["Valorant", "", "5"]);
     }
 
     /// A draft keeps each pill in its place, so it comes back into the same pills.

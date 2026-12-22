@@ -265,6 +265,8 @@ pub enum SettingsEvent {
     AccountDeletionRefused,
     /// Play this sound once, as Settings › Sounds previews it.
     PreviewSound(crate::sounds::Sound),
+    /// An app was added to the workspace, removed or changed (Settings › Apps).
+    AppsChanged,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -442,6 +444,7 @@ impl SettingsPanel {
             subs.push(
                 cx.subscribe(apps, |_, _, event: &apps::AppsEvent, cx| match event {
                     apps::AppsEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+                    apps::AppsEvent::Changed => cx.emit(SettingsEvent::AppsChanged),
                 }),
             );
         }

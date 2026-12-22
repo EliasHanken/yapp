@@ -221,7 +221,7 @@ impl WebhooksPage {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(w.name.clone()),
                     )
-                    .child(pill::bot_tag(&t))
+                    .child(pill::bot_tag(false, &t))
                     .child(
                         div()
                             .flex_1()

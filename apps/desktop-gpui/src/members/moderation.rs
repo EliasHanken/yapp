@@ -277,6 +277,7 @@ impl MembersPanel {
                                     None,
                                     Some(self.client.status_of(id)),
                                     &self.images,
+                                    false,
                                     &t,
                                 )
                                 // Moderators see who's banned; lifting it is for admins.

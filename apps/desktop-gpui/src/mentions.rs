@@ -8,21 +8,19 @@ use std::time::{Duration, Instant};
 use gpui::Context;
 use yapp_domain::{ChannelId, UserId};
 
+use crate::one_at_a_time::OneAtATime;
 use crate::shell::Shell;
 
 /// How often people a card names and we don't know may have us fetch the list again.
 const ASK_EVERY: Duration = Duration::from_secs(30);
 
-/// The fetches of who can read each channel. One at a time for a channel, so an older
-/// answer never replaces a newer one, whoever asks and however often.
+/// The fetches of who can read each channel, one at a time for a channel.
 #[derive(Default)]
 pub(crate) struct PeopleFetches(HashMap<ChannelId, Fetch>);
 
 #[derive(Default)]
 struct Fetch {
-    running: bool,
-    /// Asked for while one was running, whose answer may be from before that.
-    again: bool,
+    turn: OneAtATime,
     /// People we didn't know, asked about since the list last changed: asking again for
     /// the same ones would change nothing.
     asked: HashSet<UserId>,
@@ -33,9 +31,7 @@ impl PeopleFetches {
     /// `channel`'s people are wanted: whether to fetch them now. If a fetch is running,
     /// another follows it.
     fn wanted(&mut self, channel: ChannelId) -> bool {
-        let fetch = self.0.entry(channel).or_default();
-        fetch.again = fetch.running;
-        !std::mem::replace(&mut fetch.running, true)
+        self.0.entry(channel).or_default().turn.wanted()
     }
 
     /// A card in `channel` names `unknown`, whom our list doesn't have; they may have
@@ -43,7 +39,7 @@ impl PeopleFetches {
     fn unknown_named(&mut self, channel: ChannelId, unknown: &[UserId], now: Instant) -> bool {
         let fetch = self.0.entry(channel).or_default();
         let lately = |at| now.duration_since(at) < ASK_EVERY;
-        if fetch.running
+        if fetch.turn.running()
             || fetch.asked_at.is_some_and(lately)
             || unknown.iter().all(|id| fetch.asked.contains(id))
         {
@@ -51,15 +47,12 @@ impl PeopleFetches {
         }
         fetch.asked.extend(unknown);
         fetch.asked_at = Some(now);
-        fetch.running = true;
-        true
+        fetch.turn.wanted()
     }
 
     /// `channel`'s fetch is over: whether to start another.
     fn done(&mut self, channel: ChannelId) -> bool {
-        let fetch = self.0.entry(channel).or_default();
-        fetch.running = false;
-        std::mem::take(&mut fetch.again)
+        self.0.entry(channel).or_default().turn.done()
     }
 
     /// Who can read what may have changed: people we asked about in vain may be there now.

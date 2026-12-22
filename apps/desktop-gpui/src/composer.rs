@@ -50,6 +50,8 @@ pub(crate) struct ComposerState {
     /// Enter was pressed on a `/name` nothing here has: the line saying so shows even
     /// while the name is still being typed. Gone with the next change.
     pub(crate) typo_asked: bool,
+    /// The draft was a command at its last change, so typing on isn't starting one.
+    pub(crate) writes_command: bool,
     /// The + menu opened `/` for this app: only its commands are suggested, while the
     /// draft is a `/name` being typed.
     pub(crate) only_app: Option<InstallationId>,
@@ -75,6 +77,7 @@ impl ComposerState {
             input,
             model: Composer::default(),
             typo_asked: false,
+            writes_command: false,
             only_app: None,
             restored_draft: None,
             draft_save: None,
