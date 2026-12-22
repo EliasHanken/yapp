@@ -56,6 +56,7 @@ fn quick() -> Config {
             reads_per_minute: 10_000,
             writes_per_day: 10_000,
             channel_writes_per_second: 10_000,
+            ..Budget::default()
         },
         ..Config::default()
     }
@@ -912,6 +913,124 @@ async fn using_commands_is_limited_per_person(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status(), StatusCode::CREATED);
+}
+
+/// A bare "got it" is one a press, and people's own limit holds presses: it leaves the
+/// bot's writes for what it posts and edits.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bare_acknowledgement_uses_none_of_the_bots_writes(pool: PgPool) {
+    let config = Config {
+        bot_limits: Budget {
+            writes_per_minute: 1,
+            writes_per_day: 1,
+            ..quick().bot_limits
+        },
+        ..quick()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let poll = c
+        .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
+        .await;
+    for _ in 0..3 {
+        let id = c.used(&bob, &poll, "poll").await;
+        let r = c.answer(&poll.token, id, json!({})).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    // The write is still there, and then it's gone: words are writes, private ones too.
+    let id = c.used(&bob, &poll, "poll").await;
+    let quiet = json!({ "body": "Only you", "ephemeral": true });
+    let r = c.answer(&poll.token, id, quiet.clone()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let id = c.used(&bob, &poll, "poll").await;
+    let r = c.answer(&poll.token, id, quiet).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    // Out of writes, a press can still be taken.
+    let r = c.answer(&poll.token, id, json!({})).await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// An acknowledgement of nothing costs the database a look, so those run out.
+#[sqlx::test(migrations = "./migrations")]
+async fn acknowledging_what_isnt_there_runs_out(pool: PgPool) {
+    let config = Config {
+        bot_limits: Budget {
+            failed_acks_per_minute: 2,
+            ..quick().bot_limits
+        },
+        ..quick()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let done = c.used(&alice, &poll, "poll").await;
+    c.answer(&poll.token, done, json!({})).await;
+    let r = c.answer(&poll.token, done, json!({})).await;
+    assert_eq!(r.status(), StatusCode::GONE, "once");
+    let r = c.answer(&poll.token, InteractionId::new(), json!({})).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = c.answer(&poll.token, InteractionId::new(), json!({})).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// What's typed into a command reaches a bot that may post it, so the word filter reads
+/// it as it reads a message.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_word_filter_reads_what_is_typed_into_a_command(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let remind = c
+        .command_app(&alice, "com.example.remind", &[], REMIND)
+        .await;
+    for (pattern, action) in [("darn", "block"), ("heck", "hold")] {
+        let r = c
+            .post_json(
+                &alice,
+                &format!("/v1/workspaces/{}/word-filter", c.s.ws_a),
+                &json!({ "pattern": pattern, "action": action }),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    // Nothing can wait for a moderator here, so what would be held is refused too.
+    for text in ["Darn?", "what the heck"] {
+        let r = c
+            .use_command(&bob, c.s.a_general, &poll, "poll", text)
+            .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{text}");
+        assert_eq!(error_code(r).await, "filtered");
+    }
+    // Typed into an option of its own, it's read there.
+    let filled = |what: &str| {
+        json!({
+            "type": "command",
+            "installation_id": remind.installation.id,
+            "name": "remind",
+            "options": [
+                { "name": "who", "value": "alice" },
+                { "name": "when", "value": "in 1 hour" },
+                { "name": "what", "value": what },
+            ],
+        })
+    };
+    let r = c.interact(&bob, c.s.a_general, filled("darn it")).await;
+    assert_eq!(error_code(r).await, "filtered");
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM app_interactions")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0, "no bot heard any of it");
+
+    let r = c.interact(&bob, c.s.a_general, filled("stretch")).await;
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    // Those who may set slow mode are exempt, as in a message.
+    let r = c
+        .use_command(&alice, c.s.a_general, &poll, "poll", "darn")
+        .await;
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
 }
 
 #[sqlx::test(migrations = "./migrations")]

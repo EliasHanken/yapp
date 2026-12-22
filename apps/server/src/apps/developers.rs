@@ -14,7 +14,9 @@ use yapp_app_manifest::Manifest;
 use yapp_app_manifest::developer::{after_prefix, id_prefix, reserved_word_in, unsupported_letter};
 use yapp_domain::{AppId, UserId, Username};
 use yapp_protocol::http::RateLimitKind;
+use yapp_protocol::official::ID_PREFIX;
 
+use crate::apps::official::{OfficialBots, is_official_id};
 use crate::error::AppError;
 
 /// Who may register apps on this server (`--app-registration`, `YAPP_APP_REGISTRATION`).
@@ -137,13 +139,26 @@ impl Developer {
     /// username as its first part (when `new`, since an app's id never changes), and
     /// neither the whole id, username included, nor the app's name holds a reserved
     /// word. The bot's username is the id's last part, so checking the id covers it.
-    /// Instance admins may use any.
-    pub(crate) fn check_names(&self, manifest: &Manifest, new: bool) -> Result<(), AppError> {
+    /// Nor may either read like an `official` bot's. Instance admins may use any, but for
+    /// the ids of official apps, which nobody registers.
+    pub(crate) fn check_names(
+        &self,
+        manifest: &Manifest,
+        new: bool,
+        official: &OfficialBots,
+    ) -> Result<(), AppError> {
+        let refused =
+            |field: &str, why: String| AppError::InvalidManifest(format!("{field}: {why}"));
+        if new && is_official_id(manifest.id().as_str()) {
+            return Err(refused(
+                "id",
+                format!("`{ID_PREFIX}` is for the bots that come with YAPP"),
+            ));
+        }
         if self.admin {
             return Ok(());
         }
-        let refused =
-            |field: &str, why: String| AppError::InvalidManifest(format!("{field}: {why}"));
+        let taken = |name: &str| format!("reads like {name}, a bot that comes with YAPP");
         if new {
             let id = manifest.id().as_str();
             let prefix = id_prefix(&self.username).map_err(|e| refused("id", e.to_string()))?;
@@ -156,12 +171,18 @@ impl Developer {
             if let Some(word) = reserved_word_in(id) {
                 return Err(refused("id", format!("can't hold the word `{word}`")));
             }
+            if let Some(name) = official.named_in(id) {
+                return Err(refused("id", taken(name)));
+            }
         }
         if unsupported_letter(manifest.name()).is_some() {
             return Err(refused("name", NAME_LETTERS.to_owned()));
         }
         if let Some(word) = reserved_word_in(manifest.name()) {
             return Err(refused("name", format!("can't hold the word `{word}`")));
+        }
+        if let Some(name) = official.named_in(manifest.name()) {
+            return Err(refused("name", taken(name)));
         }
         Ok(())
     }

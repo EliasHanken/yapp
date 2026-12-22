@@ -11,7 +11,8 @@
 //!   channel or only to them.
 //! - [`Message`] and [`Card`]: what the bot says, with buttons, and a card that can show
 //!   a time, a progress bar or who's in.
-//! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget).
+//! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget,
+//!   keep small values between runs).
 //! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
 //!   rotation, a five-minute replay window).
 //! - [`types`]: the event and widget types, from `yapp-protocol`.
