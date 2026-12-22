@@ -398,6 +398,17 @@ mod tests {
         ] {
             assert_eq!(r.moment(at), said);
         }
+        // To the nearest minute; the messages of "Who's in?" count the same way
+        // (`words.rs` in official-bots).
+        for (seconds, said) in [
+            (29, "now"),
+            (30, "in 1 minute"),
+            (50 * 60 + 29, "in 50 minutes"),
+            (50 * 60 + 30, "in 51 minutes"),
+            (59 * 60 + 30, "in 1 hour"),
+        ] {
+            assert_eq!(distance(seconds, 0).as_deref(), Some(said), "{seconds}");
+        }
     }
 
     #[test]

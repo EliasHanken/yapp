@@ -15,21 +15,24 @@ use futures_util::SinkExt as _;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, error_code, next_matching};
+use support::{Ctx, PW, error_code, next_matching};
 use tokio_tungstenite::tungstenite::Message as Frame;
-use yapp_domain::{InstallationId, UserId};
-use yapp_official_bots::OfficialBot;
+use yapp_domain::{InstallationId, MessageId, UserId};
 use yapp_official_bots::probe::PROBE;
+use yapp_official_bots::{OfficialBot, SHIPPED, WHOS_IN};
 use yapp_protocol::apps::{
-    AppDto, BotTokenResponse, InstallAppResponse, WorkspaceAppDto, WorkspaceAppsResponse,
+    AppDto, BotTokenResponse, InstallAppResponse, InstallationDto, ListInstallationsResponse,
+    WorkspaceAppDto, WorkspaceAppsResponse,
 };
 use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame};
 use yapp_protocol::http::AuditAction;
+use yapp_protocol::inbox::InboxResponse;
 use yapp_protocol::official::{OfficialAppsResponse, OfficialInstallationsResponse, StartKey};
-use yapp_protocol::version::{FEATURES, OFFICIAL_APPS};
+use yapp_protocol::version::{FEATURES, FEATURES_HEADER, OFFICIAL_APPS};
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::apps::official::OfficialBots;
 use yapp_server::authz;
+use yapp_server::seed;
 
 const BOTS: &[OfficialBot] = &[PROBE];
 /// Longer than anything here takes, on a busy machine.
@@ -151,6 +154,7 @@ async fn an_admin_adds_an_official_app_and_nobody_sees_a_token(pool: PgPool) {
 
     let added = c.add_probe(&alice).await;
     assert_eq!(added.token, "");
+    assert!(added.installation.official);
     let tokens: i64 = sqlx::query_scalar("SELECT count(*) FROM bot_tokens")
         .fetch_one(&c.pool)
         .await
@@ -169,6 +173,12 @@ async fn an_admin_adds_an_official_app_and_nobody_sees_a_token(pool: PgPool) {
     let official = |bot| apps.iter().find(|a| a.bot.id == bot).unwrap().official;
     assert!(official(added.installation.bot.id));
     assert!(!official(poll.installation.bot.id));
+    let path = format!("/v1/workspaces/{}/apps", c.s.ws_a);
+    let here: ListInstallationsResponse = c.get_ok(&alice, &path).await;
+    let which = |i: &InstallationDto| (i.app_id == poll.installation.app_id, i.official);
+    let mut which: Vec<_> = here.installations.iter().map(which).collect();
+    which.sort_unstable();
+    assert_eq!(which, [(false, true), (true, false)]);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -697,6 +707,157 @@ async fn the_bots_process_runs_an_added_bot_through_a_restart(pool: PgPool) {
     let c = c.restarted(with_bots(dir.path())).await;
     assert!(c.probe(&alice, id).await > second);
     process.abort();
+}
+
+/// "Who's in?", whole: the real bot, in the real process, against the real server.
+#[sqlx::test(migrations = "./migrations")]
+async fn whos_in_gathers_people_through_a_restart_and_pings_only_those_in(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = || carrying(WHOS_IN.manifest, Some(dir.path().join("key")));
+    let options = yapp_official_bots::Options {
+        min_backoff: Duration::from_millis(50),
+        max_backoff: Duration::from_millis(500),
+    };
+    let run = || {
+        let (key_file, options) = (dir.path().join("key"), options.clone());
+        tokio::spawn(async move { yapp_official_bots::run(SHIPPED, &key_file, options).await })
+    };
+    let process = run();
+    let c = Ctx::with_config(pool, config()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let dave = c.join("dave").await;
+    let app = &c.official(&alice).await.apps[0];
+    let scopes = ["commands", "messages:write"];
+    let r = c.install(&alice, c.s.ws_a, app.id, "1.0.0", &scopes).await;
+    let added: InstallAppResponse = r.json().await.unwrap();
+
+    // Asked, once the bot is there: the text says it all without the card.
+    let ask = json!({ "type": "command", "installation_id": added.installation.id,
+        "name": "whosin", "text": "Rocket League in 3 hours 3" });
+    let asking = "Who's in for Rocket League? 1 of 3 in · ";
+    let card = c.interact_until(&alice, &ask, asking).await;
+    let press = |answer: &str| json!({ "type": "button", "message_id": card, "custom_id": answer });
+    let mark = async |text: &str| c.until(async || c.said(text).await).await;
+
+    // Dave might, Bob is in; Dave can't cancel it.
+    c.interact(&dave, &press("maybe")).await;
+    c.interact(&dave, &press("cancel")).await;
+    c.interact(&bob, &press("in")).await;
+    assert_eq!(mark("Who's in for Rocket League? 2 of 3 in").await, card);
+
+    // The process dies, and the server restarts.
+    process.abort();
+    let c = c.restarted(config()).await;
+    let process = run();
+    let mark = async |text: &str| c.until(async || c.said(text).await).await;
+    let on = "It's on: Rocket League. 3 of 3 in";
+    assert_eq!(c.interact_until(&dave, &press("in"), on).await, card);
+    let on = mark("It's on: Rocket League, in 3 hours.").await;
+    assert_ne!(on, card);
+    // It needed all three, once each; the card named them all the while and needed nobody.
+    for token in [&alice, &bob, &dave] {
+        assert_eq!(c.needed_by(token).await, [on]);
+    }
+
+    // Bob leaves the workspace, and Alice calls it off: only Dave hears of it.
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/workspaces/{}/members/{}", c.s.ws_a, c.s.bob)));
+    let r = r.bearer_auth(&alice).send().await.unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    c.interact(&alice, &press("cancel")).await;
+    let off = mark("Rocket League is cancelled.").await;
+    assert_eq!(c.body(off).await, "Rocket League is cancelled.\n@dave");
+    assert_eq!(c.needed_by(&dave).await, [off, on]);
+    let kept = "SELECT count(*) FROM bot_storage WHERE key LIKE 'game:%'";
+    c.until(async || {
+        let left: i64 = sqlx::query_scalar(kept).fetch_one(&c.pool).await.unwrap();
+        (left == 0).then_some(())
+    })
+    .await;
+    process.abort();
+}
+
+impl Ctx {
+    /// A new member of `ws_a`.
+    async fn join(&self, name: &str) -> String {
+        let hash = yapp_server::auth::hash_password(PW).unwrap();
+        let id = seed::insert_user(&self.pool, name, name, &hash)
+            .await
+            .unwrap();
+        seed::add_member(&self.pool, self.s.ws_a, id, "member")
+            .await
+            .unwrap();
+        self.login(name).await
+    }
+
+    async fn interact(&self, token: &str, body: &Value) {
+        let path = format!("/v1/channels/{}/interactions", self.s.a_general);
+        let r = self.post_json(token, &path, body).await;
+        assert_eq!(r.status(), StatusCode::ACCEPTED, "{body}");
+    }
+
+    /// The same, again each time the bot was too late (it isn't back yet), until a message
+    /// starts with `text`.
+    async fn interact_until(&self, token: &str, body: &Value, text: &str) -> MessageId {
+        for _ in 0..8 {
+            self.interact(token, body).await;
+            // What the bot has to answer, and a card's turn after it.
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                if let Some(found) = self.said(text).await {
+                    return found;
+                }
+            }
+        }
+        panic!("the bot never answered: {:?}", self.page().await);
+    }
+
+    /// Try until there's an answer.
+    async fn until<T>(&self, look: impl AsyncFn() -> Option<T>) -> T {
+        let give_up = tokio::time::Instant::now() + PATIENCE;
+        while tokio::time::Instant::now() < give_up {
+            if let Some(found) = look().await {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        panic!("it never came: {:?}", self.page().await);
+    }
+
+    async fn page(&self) -> Vec<(MessageId, String)> {
+        let rows: Vec<(uuid::Uuid, String)> =
+            sqlx::query_as("SELECT id, body FROM messages WHERE channel_id = $1 ORDER BY id")
+                .bind(self.s.a_general.as_uuid())
+                .fetch_all(&self.pool)
+                .await
+                .unwrap();
+        let rows = rows.into_iter();
+        rows.map(|(id, body)| (MessageId::from_uuid(id), body))
+            .collect()
+    }
+
+    /// The one message that starts with `text`.
+    async fn said(&self, text: &str) -> Option<MessageId> {
+        let page = self.page().await;
+        let found: Vec<_> = page.iter().filter(|(_, b)| b.starts_with(text)).collect();
+        assert!(found.len() < 2, "twice: {found:?}");
+        found.first().map(|(id, _)| *id)
+    }
+
+    async fn body(&self, message: MessageId) -> String {
+        let page = self.page().await;
+        page.into_iter().find(|(id, _)| *id == message).unwrap().1
+    }
+
+    /// The messages that need `token`'s person, newest first.
+    async fn needed_by(&self, token: &str) -> Vec<MessageId> {
+        let r = self.http.get(self.url("/v1/inbox")).bearer_auth(token);
+        let r = r.header(FEATURES_HEADER, FEATURES.join(",")).send().await;
+        let inbox: InboxResponse = r.unwrap().json().await.unwrap();
+        inbox.items.iter().map(|i| i.message.id).collect()
+    }
 }
 
 impl Ctx {

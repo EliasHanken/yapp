@@ -132,7 +132,7 @@ impl KeptOutList {
                 .flex_col()
                 .gap(Theme::space(1))
                 .child(
-                    person_row(&ban.user, None, status, &self.images, &t).child(
+                    person_row(&ban.user, None, status, &self.images, false, &t).child(
                         button::secondary_button(("let-back-in", i), "Let back in", &t)
                             .aria_label(format!("Let {name} back in"))
                             .on_click(cx.listener(move |this, _, _, cx| {

@@ -97,6 +97,26 @@ pub struct BotMemberDto {
     pub bot: bool,
 }
 
+/// The most people one [`BotReadersRequest`] may ask about.
+pub const MAX_READERS_ASKED: usize = 100;
+
+/// `POST /v1/bot/channels/{id}/readers` (`commands`): which of these people can read the
+/// channel now. For a bot that keeps who answered it: someone who left the workspace or
+/// lost the channel is no longer part of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotReadersRequest {
+    /// At most [`MAX_READERS_ASKED`].
+    pub ids: Vec<UserId>,
+}
+
+/// The answer to a [`BotReadersRequest`]: those of `ids` who can, in the order asked. It
+/// doesn't say why the others can't, or whether there is such a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotReadersResponse {
+    pub ids: Vec<UserId>,
+}
+
 /// `GET /v1/bot/members`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotMembersResponse {
