@@ -143,6 +143,7 @@ impl From<crate::api::ApiError> for ClientError {
         use yapp_protocol::http::ErrorCode;
         match e {
             ApiError::Transport(t) => ClientError::Network(t),
+            ApiError::TryingOut => crate::trying_out::refusal(),
             ApiError::Status {
                 code: ErrorCode::Forbidden,
                 ..

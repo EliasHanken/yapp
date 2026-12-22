@@ -891,8 +891,9 @@ that decides. Without a connection it says so rather than guess.
   `Role::may`; without `voice.host.v1` nothing can be dragged.
 - **New fields**, only for apps with the feature: `WorkspaceDto.standing`,
   `MemberDto.roles` and `level`, `ChannelDto.limited` and `you_cant`.
-- **Going back to an older server binary** after slice 5 forgets channel bans, since the
-  old rule doesn't know the table. The deploy notes say so.
+- **Going back to an older server binary** means restoring the backup made before the
+  update: an older one doesn't start on a database with a migration it doesn't know
+  (docs/self-hosting.md). What was done since, channel bans and roles among it, is gone.
 - **Templates** (`crates/domain/src/template.rs`) make public channels and no roles. They
   may gain roles in slice 11: *Game host* for gaming, a group *Announcers* and a limited
   #announcements for communities. Only for new workspaces.
@@ -950,10 +951,10 @@ that decides. Without a connection it says so rather than guess.
 
 ## Security: threat-model row drafts
 
-T84 was built with slice 3. The other is T90 since slice 6, there as far as it's built;
+T84 was built with slice 3. The other is T105 since slice 6, there as far as it's built;
 what's about channels waits here for slice 7.
 
-| T90 | Roles and channel access (`roles.v1`): someone giving themselves or a friend more than they have; a role used to enter a private channel unseen; acting on someone above; a path that doesn't know the new rule (search, a file, an app's queue, an AI tool, a list of readers written by hand); access kept after it was taken (an open connection, a voice seat, a queued event, a cache); a deleted role opening a channel; a channel ban dodged by rejoining or a role; the "why" view telling about channels or bans |
+| T105 | Roles and channel access (`roles.v1`): someone giving themselves or a friend more than they have; a role used to enter a private channel unseen; acting on someone above; a path that doesn't know the new rule (search, a file, an app's queue, an AI tool, a list of readers written by hand); access kept after it was taken (an open connection, a voice seat, a queued event, a cache); a deleted role opening a channel; a channel ban dodged by rejoining or a role; the "why" view telling about channels or bans |
 |---|---|
 | **Planned** | One predicate and `readers!` made from it; no hand-written audience. Roles only add; unknown switches count for nothing; a limit stays when its last role goes. You can't give a switch you lack or a role that opens a private channel you can't read, the owner included; "Manage roles" only from the owner or an admin; Everyone never gets staff switches. Tenant keys on every table. Every change works out who lost access in its transaction and rechecks connections, seats and passes. Bans have no key to the membership. "Why" answers `404` for a channel the asker can't read, and doesn't name who banned you. All changes audited, channel ones only to those who can read it. |
 | **Residual** | What was seen or saved can't be recalled, and an offline device keeps its copy until it connects. Anyone in a private channel who can give out a listed role can let people in (the app says who). The refusal to give a role tells you a private channel exists. Two people with "Manage roles" can give each other what each has. A server rolled back to before slice 5 forgets channel bans. |
@@ -998,21 +999,31 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 - **A built-in role** is given by admins and up. "Manage roles" alone gives custom ones only.
 - **What Moderator and Everyone turn on** is for admins and up; what Admin does never
   changes. Everyone only takes switches that don't make someone staff.
-- **Changing or deleting a role** needs everyone else who holds it to be below you. Admins
-  and the owner don't count for a change of its switches, which changes nothing for them.
+- **Changing or deleting a role** needs everyone else who holds it to be below you, or to
+  have it from you and be no higher than you. Admins and the owner don't count for a change
+  of its switches, which changes nothing for them.
+- **Turning more on in a role you have from someone else** is an admin's. It would be giving
+  yourself more than they did, and it would stay when "Manage roles" is taken from you, since
+  only what you gave yourself goes then.
+- **An edit names the version it was made on** and is refused with `conflict` when the role
+  is another by now. The list of switches is sent whole, so an older one would undo what
+  someone else did.
 - **Taking**: also what you gave yourself, from someone level with you. Otherwise a role that
   makes its holder staff couldn't be taken back by who gave it.
 - **What everyone may do** is refused to newcomers in a lockdown and before the rules are
   agreed to, as posting is. The same switch from a role isn't.
 - **"Everyone may move people"** is a switch of Everyone now. The old request changes it,
-  under its old audit entry. `workspaces.everyone_moves` stays, unread, until a later
-  migration drops it: a server started again from before this reads it as it was then.
+  under its old audit entry. `workspaces.everyone_moves` stays until a later migration
+  drops it, for a server from before this that's still running while the new one takes over.
+  Such a server can't be started again on this database: going back means the backup.
 - **A role's switches and others' levels** are sent to staff only, by the server.
 - **The audit log** names private channels to admins and the owner, and to those who can
   read them; managing channels through a role isn't enough.
 - **Losing**: being given a lower built-in role takes every custom role that turns something
   on; groups stay. Losing "Manage roles" takes every role you gave yourself. The answer to
-  whoever did it names what went, so the app can say it and offer to give one back.
+  whoever did it names what went, so the app can say it and offer to give one back. While
+  they still manage roles they keep what they gave themselves, so taking a role from them
+  names those that still do the same.
 - **A role's name and look** need what changing its switches needs: everyone else who holds
   it is below you, admins too. How the built-in ones look is for admins and up.
 - **Names that look like a built-in role's** are refused, not only the same name.
@@ -1031,25 +1042,63 @@ built-in ones. Changing someone's role answers which others went with it.
 **As built, slice 9, the first part** (the Roles page, giving, icon and colour in the lists):
 
 - **One role at a time**, with "All roles" back to the list: the Settings window is too
-  narrow for the two side by side. By keyboard it's Tab, Space and Enter as elsewhere in
-  Settings; ↑ ↓ through the roles and ⌘S aren't there yet.
+  narrow for the two side by side. ↑ ↓ go through the list, → opens a role and ← goes back
+  to it; ⌘S (Ctrl+S) saves, here and on the Profile page. A new role's name has the keys.
 - **What you changed is kept** for each role while Settings is open, not after it's closed.
+  Only the differences are kept: when someone else changes the role meanwhile, yours are on
+  top of theirs, and what you change while Save is under way stays to be saved.
 - **New role** makes the role at once under a free name ("Helper 2"), and its name field is
   next. A starting point with more than you have yourself isn't offered.
 - **Giving counts at once**, from the role ("Add people") and from Roles… in someone's menu
   in the Members panel. The same switch takes it back; there's no toast with Undo. The
-  app remembers what you gave only until the page or the panel closes: after that a helper
-  can't take a role in the app from someone it made level with them. An admin can. The
-  built-in roles are still given from that menu, not on the page.
+  server tells those who manage roles which ones they gave (`MemberDto.given_by_you`), so a
+  helper can take one back later too, from someone it made level with them. The built-in
+  roles are still given from that menu, not on the page.
+- **What the app offers** is decided in `yapp_client_core::role_rules`. A test lets people
+  with random roles try 1,500 things and compares its answers with the server's.
+- **Nobody is told when someone else's roles or a role's look change**: that would be a
+  message to everyone in the workspace. The app asks again about a person when their card or
+  menu opens, and about all when the Members panel or the Roles page does.
 - **What went along** is said where it happened: "Kim is a member now, and no longer has
   Helper", with their roles open under it to give one back.
 - **In lists** a row shows three roles and counts the rest; the profile card shows six.
-  Pressing one doesn't explain it yet, and the card has no Roles… of its own.
-- **Not yet**: Try it out, what a role opens (there's nothing to open before slice 7), the
+  There, pressing one says what it lets them do. The server tells only staff what a role
+  turns on, so others read that only staff see it. **Roles…** on the card has the same
+  switches as in the Members panel, and is there for whoever may use them.
+- **Try it out** shows the app as someone with only the open role, as it is on the page, and
+  what everyone may. The app works it out by itself (`client-core/src/trying_out.rs`): your
+  own list of workspaces with that standing and without private channels, which no role
+  opens. Every request that would change something is refused in one place before it leaves,
+  except leaving or muting a call you're really in, declining one, and signing out, so
+  something added later is refused too. Messages aren't kept to send afterwards. Settings
+  step aside with what isn't saved, a line under the header says what's going on, and Stop
+  or Escape brings everything back. It doesn't show a channel they're in and you aren't: you
+  can't see those either.
+- **Not yet**: what a role opens (there's nothing to open before slice 7), the
   page around it (People, Channels), and "why can or can't they?".
 
 Slices 1–5 give moving, channel bans and mutes to every workspace. 6–9 are one feature and
 should land close together: 6 and 7 without 9 can be used only through the API.
+
+### Open: what someone set up outlives their role
+
+**Today.** A webhook and an installed app go on when whoever made or installed them loses
+the role that let them, or leaves. Both act as a bot of their own, a plain member that gets
+no switch from any role, so they never do more than post, or what an admin approved. But a
+webhook's address keeps working for whoever has it, and an app's token for whoever copied it.
+Those who manage webhooks or apps see who made each, and can renew, disable or delete it.
+Join links are different: they end with their maker's right to invite.
+
+**Proposed**, not built. Ending them too would break things others rely on (build results,
+an app everyone uses) because one person changed jobs, so they stay, and it's said instead:
+
+1. The answer to whoever takes the role, or removes the person, counts what they set up that
+   goes on ("Kim made 2 webhooks and installed 1 app, and they still work"), with a link to
+   the pages where each can be given a new address or token.
+2. Those pages mark what was made by someone who couldn't make it now.
+
+No new permission and no new table: both rows already name who made them. It fits with slice
+9b, which has the pages.
 
 ## Existing bugs found on the way
 

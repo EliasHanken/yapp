@@ -19,8 +19,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, ClickEvent, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement as _,
-    ObjectFit, ParentElement as _, RenderImage, Role, SharedString, Stateful,
+    App, ClickEvent, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement as _, ObjectFit, ParentElement as _, RenderImage, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
@@ -35,6 +35,7 @@ use crate::avatar::{self, Paint};
 use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::friends::FriendAction;
 use crate::icons::{Icon, icon};
+use crate::person_roles::PersonRoles;
 use crate::role_look::{self, RoleLook};
 use crate::status;
 use crate::status_sentence;
@@ -51,6 +52,8 @@ pub const PICTURE: f32 = 64.0;
 const BANNER_HEIGHT: f32 = 150.0;
 /// Roles shown on a card before the rest is counted.
 const MAX_ROLES: usize = 6;
+/// How tall the switches for someone's roles may get on their card before they scroll.
+const SETTING_ROLES_HEIGHT: f32 = 280.0;
 /// How far the picture and plate sit in from the banner's edges.
 const INSET: f32 = 16.0;
 
@@ -89,6 +92,11 @@ pub struct CardContent {
     pub friend: Option<FriendState>,
     /// Their roles in the open workspace, beyond what every member has.
     pub roles: Vec<RoleLook>,
+    /// Which of `roles` is being explained.
+    pub explained: Option<usize>,
+    /// Whether you may give them roles or take them, and the switches once you're at it.
+    pub sets_roles: bool,
+    pub setting_roles: Option<Entity<PersonRoles>>,
 }
 
 type OnAction = Rc<dyn Fn(CardAction, &ClickEvent, &mut Window, &mut App)>;
@@ -130,12 +138,86 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                 .flex_col()
                 .gap(Theme::space(3))
                 .children(content.now.clone().map(|now| now_line(now, t)))
-                .children(role_look::tags("card-roles", &content.roles, MAX_ROLES, t))
+                .children(roles(&content, on.clone(), t))
                 .children(bio(&content.bio, t))
                 .children(chips(&content, on.clone(), t))
                 .children(friend_line(&content, on.clone(), t))
                 .child(buttons(&content, on, t)),
         )
+}
+
+/// Their roles, each a button that says what it lets them do; then Roles… for whoever may
+/// give or take them, with the switches under it.
+fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
+    let looks = &content.roles;
+    if looks.is_empty() && !content.sets_roles {
+        return None;
+    }
+    let c = t.colors;
+    let shown = looks.iter().take(MAX_ROLES).enumerate();
+    let role = shown.map(|(i, look)| {
+        let (on, open) = (on.clone(), content.explained == Some(i));
+        role_look::tag(look, t)
+            .id(("card-role", i))
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("What {} means", look.name)))
+            .aria_expanded(open)
+            .map(reachable)
+            .cursor_pointer()
+            .when(open, |d| d.bg(c.hover).text_color(c.text))
+            .hover(|s| s.bg(c.hover).text_color(c.text))
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .debug_selector(move || format!("{:?}", CardAction::ExplainRole(i)))
+            .on_click(move |click, window, cx| on(CardAction::ExplainRole(i), click, window, cx))
+    });
+    let name = shown_name(&content.user);
+    let set = content.sets_roles.then(|| {
+        let on = on.clone();
+        ghost_button("card-set-roles", "Roles…", t)
+            .aria_label(SharedString::from(format!("Set roles for {name}")))
+            .aria_expanded(content.setting_roles.is_some())
+            .debug_selector(|| format!("{:?}", CardAction::SetRoles))
+            .on_click(move |click, window, cx| on(CardAction::SetRoles, click, window, cx))
+    });
+    let line = div()
+        .id("card-roles")
+        .role(Role::Group)
+        .aria_label(match looks.is_empty() {
+            true => "No roles".into(),
+            false => role_look::said(looks),
+        })
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.0))
+        .children(role)
+        .children(role_look::more(looks, MAX_ROLES, t))
+        .children(set);
+    let explained = content.explained.and_then(|i| looks.get(i)).map(|look| {
+        div()
+            .id("card-role-says")
+            .role(Role::Status)
+            .aria_label(look.says.clone())
+            .text_size(px(t.size.small))
+            .text_color(c.soft)
+            .child(look.says.clone())
+    });
+    let setting = content.setting_roles.clone().map(|switches| {
+        div()
+            .id("card-setting-roles")
+            .max_h(px(SETTING_ROLES_HEIGHT))
+            .overflow_y_scroll()
+            .child(switches)
+    });
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .child(line)
+            .children(explained)
+            .children(setting),
+    )
 }
 
 /// The name a card goes by: the display name, or the username if there's none.
@@ -562,8 +644,11 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
                 )
                 .build(t),
             ),
-            // The chip's and the friend line's own, not buttons in this row.
-            CardAction::ShowInCommon | CardAction::Friend(_) => return row,
+            // The chip's, the friend line's and the roles' own, not buttons in this row.
+            CardAction::ShowInCommon
+            | CardAction::Friend(_)
+            | CardAction::ExplainRole(_)
+            | CardAction::SetRoles => return row,
         };
         row.child(
             button
@@ -604,6 +689,8 @@ mod tests {
         extras: CardExtras,
         friend: Option<FriendState>,
         roles: Vec<RoleLook>,
+        explained: Option<usize>,
+        sets_roles: bool,
         dark: bool,
     }
 
@@ -618,6 +705,8 @@ mod tests {
                 extras: CardExtras::default(),
                 friend: None,
                 roles: Vec::new(),
+                explained: None,
+                sets_roles: false,
                 dark: false,
             }
         }
@@ -649,6 +738,9 @@ mod tests {
                 extras: shown.extras,
                 friend: shown.friend,
                 roles: shown.roles,
+                explained: shown.explained,
+                sets_roles: shown.sets_roles,
+                setting_roles: None,
             };
             div().size_full().child(card(
                 content,
@@ -988,29 +1080,65 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn a_card_says_which_roles_they_have(cx: &mut TestAppContext) {
-        let look = |name: &str| RoleLook {
+    fn press(cx: &mut gpui::VisualTestContext, action: CardAction) {
+        let name: &'static str = Box::leak(format!("{action:?}").into_boxed_str());
+        let button = cx.debug_bounds(name).expect("it's on the card");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+    }
+
+    fn two_roles() -> Vec<RoleLook> {
+        let look = |name: &str, says: &str| RoleLook {
             name: name.to_owned().into(),
             icon: yapp_domain::RoleIcon::Smile,
             colour: Some(yapp_domain::ProfileColour::Rose),
+            says: says.to_owned().into(),
         };
-        let roles = vec![look("Moderator"), look("Raid team")];
+        vec![
+            look("Host", "Can move people."),
+            look("Raid team", "No extra powers."),
+        ]
+    }
+
+    #[gpui::test]
+    fn a_card_says_which_roles_they_have_and_what_each_means(cx: &mut TestAppContext) {
         let shown = Shown {
-            roles,
+            roles: two_roles(),
+            explained: Some(1),
             ..Shown::default()
         };
-        let (cx, _) = draw(cx, shown);
+        let (cx, heard) = draw(cx, shown);
         let tree = crate::a11y_tree::tree(cx);
-        assert!(tree.has("Label", "Roles: Moderator, Raid team"));
+        assert!(tree.has("Group", "Roles: Host, Raid team"));
+        assert_eq!(
+            tree.one("Status").label.as_deref(),
+            Some("No extra powers.")
+        );
+        assert!(tree.has("Button", "What Host means"));
+        assert!(!tree.has("Button", "Set roles for Alice"));
+        press(cx, CardAction::ExplainRole(0));
+        assert_eq!(*heard.borrow(), [CardAction::ExplainRole(0)]);
+    }
+
+    #[gpui::test]
+    fn whoever_may_give_roles_can_from_the_card_even_to_someone_without_any(
+        cx: &mut TestAppContext,
+    ) {
+        let shown = Shown {
+            sets_roles: true,
+            ..Shown::default()
+        };
+        let (cx, heard) = draw(cx, shown);
+        assert_eq!(button_names(cx)[0], "Set roles for Alice");
+        press(cx, CardAction::SetRoles);
+        assert_eq!(*heard.borrow(), [CardAction::SetRoles]);
     }
 
     #[gpui::test]
     fn someone_without_roles_has_no_empty_line_for_them(cx: &mut TestAppContext) {
         let (cx, _) = draw(cx, Shown::default());
         let labels = crate::a11y_tree::tree(cx);
-        let labels = labels.with_role("Label").into_iter();
+        let labels = labels.with_role("Group").into_iter();
         let mut labels = labels.filter_map(|n| n.label.as_deref());
-        assert!(!labels.any(|l| l.starts_with("Role")));
+        assert!(!labels.any(|l| l.contains("ole")));
     }
 }

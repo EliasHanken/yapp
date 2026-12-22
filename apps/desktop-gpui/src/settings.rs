@@ -6,9 +6,9 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window,
+    actions, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
@@ -62,7 +62,16 @@ pub(crate) use voice::devices::device_to_open;
 pub(crate) fn bind_keys(cx: &mut App) {
     two_factor::bind_keys(cx);
     finder::bind_keys(cx);
+    roles::keys::bind_keys(cx);
+    cx.bind_keys([
+        KeyBinding::new("cmd-s", SaveChanges, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-s", SaveChanges, Some(KEY_CONTEXT)),
+    ]);
 }
+
+actions!(settings, [SaveChanges]);
+
+const KEY_CONTEXT: &str = "Settings";
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,6 +266,8 @@ pub enum SettingsEvent {
     Confirm(Confirmation),
     /// Restart into the update that's in place (the shell keeps the drafts first).
     RestartToUpdate,
+    /// See the app as someone with only this role would (Settings › Roles).
+    TryOut(crate::trying_out::Trial),
     /// Show this version's notes again (Settings › About).
     WhatsNew,
     /// Deleting the account was asked for: the server ends this session as it answers,
@@ -524,6 +535,7 @@ impl SettingsPanel {
             subs.push(
                 cx.subscribe(page, |this, _, event: &roles::RolesEvent, cx| match event {
                     roles::RolesEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+                    roles::RolesEvent::TryOut(t) => cx.emit(SettingsEvent::TryOut(t.clone())),
                     roles::RolesEvent::Turned => this.page_scroll.set_offset(Default::default()),
                 }),
             );
@@ -1544,6 +1556,30 @@ impl SettingsPanel {
     }
 }
 
+impl SettingsPanel {
+    /// Shown again after being put aside, as it was left.
+    pub(crate) fn came_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if let Some(page) = &self.roles {
+            page.update(cx, |page, cx| page.reload(cx));
+        }
+    }
+
+    /// ⌘S: what the save bar of the page on screen would do.
+    fn save_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.tab, &self.roles) {
+            (SettingsTab::Profile, _) => {
+                self.profile
+                    .update(cx, |profile, cx| profile.save_by_key(window, cx));
+            }
+            (SettingsTab::Roles, Some(page)) => {
+                page.update(cx, |page, cx| page.save_by_key(window, cx));
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -1619,6 +1655,8 @@ impl Render for SettingsPanel {
             },
         };
         form::trap_focus(div().id("settings"), &self.focus)
+            .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
+            .on_action(cx.listener(|this, _: &SaveChanges, window, cx| this.save_page(window, cx)))
             .capture_key_down(cx.listener(|this, ev, _, cx| {
                 this.capture_talk_key(ev, cx);
                 this.pick_capture_keys(ev, cx);
@@ -1831,6 +1869,24 @@ mod tests {
             assert_eq!(tile.role, "RadioButton", "{theme}");
             assert!(tile.accepts("Click"), "{theme}");
         }
+    }
+
+    #[gpui::test]
+    fn cmd_s_saves_the_page_with_something_to_save(cx: &mut TestAppContext) {
+        let workspace = Some((WorkspaceId::new(), "Gamers".to_owned()));
+        let owner = Some(WorkspaceRole::Owner);
+        let (view, cx, _rt, _client) = panel_in(cx, SettingsTab::Roles, workspace, owner);
+        let page = view.read_with(cx, |p, _| p.roles.clone()).expect("theirs");
+        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        cx.simulate_keystrokes("cmd-s");
+        assert!(
+            !page.read_with(cx, |p, _| roles::tests::is_saving(p)),
+            "nothing to save"
+        );
+        page.update(cx, roles::tests::change_a_role);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-s");
+        assert!(page.read_with(cx, |p, _| roles::tests::is_saving(p)));
     }
 
     #[gpui::test]

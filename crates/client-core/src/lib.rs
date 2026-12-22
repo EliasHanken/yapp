@@ -66,6 +66,7 @@ mod sound_prefs;
 mod stickers;
 mod threads;
 mod tls;
+mod trying_out;
 pub mod two_factor;
 mod typing;
 mod undo_send;

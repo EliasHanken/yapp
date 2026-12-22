@@ -17,7 +17,7 @@ use yapp_protocol::roles::{RoleDto, StillRoleDto, WentRoleDto};
 
 use crate::blocking::shown_name;
 use crate::errors;
-use crate::role_look::{glyph, tile};
+use crate::role_look::{glyph, listed, tile};
 use crate::settings::ai_tools::notice_line;
 use crate::theme::Theme;
 use crate::ui::button;
@@ -70,15 +70,6 @@ pub(crate) fn taken_line(who: &str, name: &str, went: &[WentRoleDto]) -> String 
 fn named(roles: &[WentRoleDto]) -> String {
     let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
     listed(&names)
-}
-
-/// "Helper", "Helper and Host", "Helper, Host and Lead".
-pub(crate) fn listed(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    }
 }
 
 /// "Bob can still time people out, through Bouncer."

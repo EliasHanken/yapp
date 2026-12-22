@@ -930,6 +930,14 @@ impl ProfileEditor {
         Some(self.render_save_bar(summary, cx).into_any_element())
     }
 
+    /// Save, from the bar or by ⌘S. The bar goes with its button: the keys go to the name.
+    pub fn save_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changed(cx).any() {
+            self.save(window, cx);
+            window.focus(&self.name.focus_handle(cx), cx);
+        }
+    }
+
     fn render_save_bar(&self, summary: String, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let ids = SaveBarIds {
             undo: "profile-undo",
@@ -940,10 +948,7 @@ impl ProfileEditor {
             this.undo(cx);
             window.focus(&this.name.focus_handle(cx), cx);
         });
-        let save = cx.listener(|this: &mut Self, _, window, cx| {
-            this.save(window, cx);
-            window.focus(&this.name.focus_handle(cx), cx);
-        });
+        let save = cx.listener(|this: &mut Self, _, window, cx| this.save_by_key(window, cx));
         save_bar(ids, summary, self.busy, undo, save, &self.theme)
     }
 }

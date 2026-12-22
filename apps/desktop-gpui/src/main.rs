@@ -165,6 +165,7 @@ mod thread_follows;
 mod thread_panel;
 mod thread_summary;
 mod toasting;
+mod trying_out;
 mod typing;
 mod ui;
 mod ui_font;

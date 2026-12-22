@@ -3,10 +3,10 @@
 //! telling colours apart.
 
 use gpui::{
-    AnyElement, Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
+    Div, Hsla, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use yapp_domain::{ProfileColour, RoleIcon};
+use yapp_domain::{ProfileColour, RoleIcon, Switch, Switches};
 use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::{BuiltInRole, RoleDto};
 
@@ -49,12 +49,14 @@ pub(crate) fn glyph(icon: RoleIcon) -> (Icon, &'static str) {
     }
 }
 
-/// What a role looks like: all that's needed to draw it.
+/// What a role looks like, and what to say when it's pressed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RoleLook {
     pub name: SharedString,
     pub icon: RoleIcon,
     pub colour: Option<ProfileColour>,
+    /// What it lets someone do, in a sentence.
+    pub says: SharedString,
 }
 
 impl RoleLook {
@@ -63,6 +65,7 @@ impl RoleLook {
             name: role.name.clone().into(),
             icon: role.icon,
             colour: role.colour,
+            says: says(role).into(),
         }
     }
 
@@ -72,7 +75,36 @@ impl RoleLook {
             name: "Owner".into(),
             icon: RoleIcon::Key,
             colour: None,
+            says: "Can do everything.".into(),
         }
+    }
+}
+
+/// What someone can do by `role`, in a sentence. The server tells only staff what a role
+/// turns on.
+fn says(role: &RoleDto) -> String {
+    match (role.built_in, &role.switches) {
+        (Some(BuiltInRole::Admin), _) => "Can do everything but make admins.".into(),
+        (_, None) => "Only staff see what this role lets someone do.".into(),
+        (_, Some(on)) => can(on.iter().copied().collect()),
+    }
+}
+
+/// "Can move people and time people out."
+fn can(switches: Switches) -> String {
+    let words: Vec<&str> = switches.iter().map(Switch::words).collect();
+    match words.is_empty() {
+        true => "No extra powers: a name for people who belong together.".into(),
+        false => format!("Can {}.", listed(&words)),
+    }
+}
+
+/// "Helper", "Helper and Host", "Helper, Host and Lead".
+pub(crate) fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 
@@ -111,10 +143,16 @@ fn plain(which: BuiltInRole) -> RoleLook {
         BuiltInRole::Moderator => ("Moderator", RoleIcon::PersonCheck),
         BuiltInRole::Everyone | BuiltInRole::Unknown => ("Everyone", RoleIcon::People),
     };
+    let says = match which {
+        BuiltInRole::Admin => "Can do everything but make admins.".to_owned(),
+        BuiltInRole::Moderator => can(yapp_domain::Role::Moderator.switches()),
+        BuiltInRole::Everyone | BuiltInRole::Unknown => can(Switches::NONE),
+    };
     RoleLook {
         name: name.into(),
         icon,
         colour: None,
+        says: says.into(),
     }
 }
 
@@ -165,6 +203,27 @@ pub(crate) fn tag(look: &RoleLook, t: &Theme) -> Div {
         .child(div().min_w_0().truncate().child(look.name.clone()))
 }
 
+/// How `looks` are named together for a screen reader.
+pub(crate) fn said(looks: &[RoleLook]) -> SharedString {
+    let names: Vec<&str> = looks.iter().map(|l| l.name.as_ref()).collect();
+    match names.len() {
+        1 => format!("Role: {}", names[0]),
+        _ => format!("Roles: {}", names.join(", ")),
+    }
+    .into()
+}
+
+/// How many more roles there are than are `shown`.
+pub(crate) fn more(looks: &[RoleLook], shown: usize, t: &Theme) -> Option<Div> {
+    let more = looks.len().saturating_sub(shown);
+    (more > 0).then(|| {
+        div()
+            .text_size(px(t.size.caption))
+            .text_color(t.colors.muted)
+            .child(format!("+{more}"))
+    })
+}
+
 /// `looks` as tags in a row, at most `shown` of them and then how many more. Named as one
 /// thing for a screen reader; nothing when there are none.
 pub(crate) fn tags(
@@ -176,36 +235,23 @@ pub(crate) fn tags(
     if looks.is_empty() {
         return None;
     }
-    let names: Vec<&str> = looks.iter().map(|l| l.name.as_ref()).collect();
-    let said = match names.len() {
-        1 => format!("Role: {}", names[0]),
-        _ => format!("Roles: {}", names.join(", ")),
-    };
-    let more = looks.len().saturating_sub(shown);
-    let rest: Option<AnyElement> = (more > 0).then(|| {
-        div()
-            .text_size(px(t.size.caption))
-            .text_color(t.colors.muted)
-            .child(format!("+{more}"))
-            .into_any_element()
-    });
     Some(
         div()
             .id(id)
             .role(Role::Label)
-            .aria_label(SharedString::from(said))
+            .aria_label(said(looks))
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(4.0))
             .children(looks.iter().take(shown).map(|l| tag(l, t)))
-            .children(rest),
+            .children(more(looks, shown, t)),
     )
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use yapp_domain::{RoleId, Switch, UserId};
+    use yapp_domain::{RoleId, UserId};
     use yapp_protocol::http::UserDto;
 
     use super::*;
@@ -279,6 +325,21 @@ pub(crate) mod tests {
         assert_eq!(names(&kim, &[]), ["Moderator"], "before the roles are here");
         assert_eq!(names(&a_member("Ada", Role::Owner, &[]), &roles), ["Owner"]);
         assert!(held(&a_member("Tom", Role::Member, &[]), &roles).is_empty());
+    }
+
+    #[test]
+    fn a_role_says_what_it_lets_someone_do() {
+        let says = |role: &RoleDto| RoleLook::of(role).says.to_string();
+        let host = a_role("Host", &[Switch::MovePeople, Switch::TimeOut]);
+        assert_eq!(says(&host), "Can move people and time people out.");
+        assert!(says(&a_role("Raid team", &[])).starts_with("No extra powers"));
+        let hidden = RoleDto {
+            switches: None,
+            ..host
+        };
+        assert!(says(&hidden).starts_with("Only staff see"));
+        let admin = &built_ins()[0];
+        assert_eq!(says(admin), "Can do everything but make admins.");
     }
 
     #[test]

@@ -40,7 +40,7 @@ pub(super) fn also(switches: Switches) -> Vec<&'static str> {
 }
 
 /// `name` with "a" or "an" before it.
-fn with_article(name: &str) -> String {
+pub(super) fn with_article(name: &str) -> String {
     let vowel = name.chars().next().is_some_and(|c| "aeioAEIO".contains(c));
     format!("{} {name}", if vowel { "an" } else { "a" })
 }

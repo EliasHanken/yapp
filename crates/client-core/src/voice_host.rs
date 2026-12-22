@@ -94,10 +94,17 @@ impl Hosting {
     }
 
     /// What you may do in `workspace` with someone who stands at `them` there (`None`:
-    /// not a member any more).
-    fn powers(&self, workspace: WorkspaceId, them: Option<Level>) -> VoicePowers {
+    /// not a member any more), or could at the standing you're `trying` out.
+    fn powers(
+        &self,
+        workspace: WorkspaceId,
+        them: Option<Level>,
+        trying: Option<Standing>,
+    ) -> VoicePowers {
         let known = self.lock();
-        let Some(&(me, everyone_moves)) = known.workspaces.get(&workspace) else {
+        // What everyone may do is in a standing that's tried out.
+        let here = trying.map(|standing| (standing, false));
+        let Some((me, everyone_moves)) = here.or(known.workspaces.get(&workspace).copied()) else {
             return VoicePowers::default();
         };
         if !known.offered {
@@ -128,7 +135,8 @@ impl ClientHandle {
     /// What you may do in `workspace`'s voice rooms with someone who stands at `them` there
     /// (`None`: not a member any more). For someone else than yourself.
     pub fn voice_powers(&self, workspace: WorkspaceId, them: Option<Level>) -> VoicePowers {
-        self.shared.hosting.powers(workspace, them)
+        let trying = self.shared.api.trying_out().standing_in(workspace);
+        self.shared.hosting.powers(workspace, them, trying)
     }
 
     /// Why nobody can hear you in the call this device is in, whatever your mute button
@@ -283,7 +291,7 @@ mod tests {
     #[test]
     fn a_moderator_may_do_all_of_it_with_anyone_not_above_them() {
         let (hosting, ws) = hosting(role(Role::Moderator), false);
-        let on = |them| hosting.powers(ws, them);
+        let on = |them| hosting.powers(ws, them, None);
         assert_eq!(on(Some(Level::Member)), ALL);
         assert_eq!(on(Some(Level::Staff)), ALL);
         assert_eq!(on(None), ALL, "someone who left the workspace");
@@ -293,11 +301,14 @@ mod tests {
     #[test]
     fn a_member_only_moves_people_and_only_where_everyone_may() {
         let (open, ws) = hosting(role(Role::Member), true);
-        assert_eq!(open.powers(ws, Some(Level::Member)), MOVES);
-        assert_eq!(open.powers(ws, Some(Level::Staff)), VoicePowers::default());
+        assert_eq!(open.powers(ws, Some(Level::Member), None), MOVES);
+        assert_eq!(
+            open.powers(ws, Some(Level::Staff), None),
+            VoicePowers::default()
+        );
         let (closed, ws) = hosting(role(Role::Member), false);
         assert_eq!(
-            closed.powers(ws, Some(Level::Member)),
+            closed.powers(ws, Some(Level::Member), None),
             VoicePowers::default()
         );
     }
@@ -307,9 +318,22 @@ mod tests {
         let moves = Switches::of(&[Switch::MovePeople]);
         let host = Standing::said(Role::Member, Level::Member, moves);
         let (hosting, ws) = hosting(host, false);
-        assert_eq!(hosting.powers(ws, Some(Level::Member)), MOVES);
-        let above = hosting.powers(ws, Some(Level::Staff));
+        assert_eq!(hosting.powers(ws, Some(Level::Member), None), MOVES);
+        let above = hosting.powers(ws, Some(Level::Staff), None);
         assert_eq!(above, VoicePowers::default());
+    }
+
+    #[test]
+    fn a_role_tried_out_decides_instead_of_your_own() {
+        let (hosting, ws) = hosting(role(Role::Owner), true);
+        let moves = Switches::of(&[Switch::MovePeople]);
+        let host = Standing::said(Role::Member, Level::Member, moves);
+        let member = Some(Level::Member);
+        assert_eq!(hosting.powers(ws, member, None), ALL);
+        assert_eq!(hosting.powers(ws, member, Some(host)), MOVES);
+        let nobody = Standing::said(Role::Member, Level::Member, Switches::NONE);
+        let none = hosting.powers(ws, member, Some(nobody));
+        assert_eq!(none, VoicePowers::default());
     }
 
     #[test]
@@ -317,11 +341,11 @@ mod tests {
         let (hosting, ws) = hosting(role(Role::Owner), true);
         let member = Some(Level::Member);
         assert_eq!(
-            hosting.powers(WorkspaceId::new(), member),
+            hosting.powers(WorkspaceId::new(), member, None),
             VoicePowers::default()
         );
         hosting.server_has(false);
-        assert_eq!(hosting.powers(ws, member), VoicePowers::default());
+        assert_eq!(hosting.powers(ws, member, None), VoicePowers::default());
     }
 
     #[test]

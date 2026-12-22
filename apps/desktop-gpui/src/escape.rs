@@ -1,6 +1,6 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
 //! press (someone being dragged, a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
-//! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
+//! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight, a role being tried out). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
 //!
@@ -48,10 +48,12 @@ pub(crate) enum Layer {
     Highlight,
     /// An answer only you see, above an empty composer: the newest goes.
     AnswerCard,
+    /// A role being tried out: stopped, once nothing else is open.
+    TryingOut,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 24] = [
+    const TOP_FIRST: [Layer; 25] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -76,6 +78,7 @@ impl Layer {
         Layer::Selection,
         Layer::Highlight,
         Layer::AnswerCard,
+        Layer::TryingOut,
     ];
 
     /// Whether it's something the composer holds (what's being written, or about to
@@ -195,6 +198,7 @@ impl Shell {
             Layer::AnswerCard => {
                 self.dismiss_newest_card();
             }
+            Layer::TryingOut => self.stop_trying_out(window, cx),
         }
         cx.notify();
     }

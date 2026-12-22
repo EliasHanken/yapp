@@ -19,6 +19,7 @@ use crate::status_sentence::{EndTimer, next_minute};
 use crate::ui::menu;
 
 mod app;
+mod roles;
 
 /// The card that's open, if one is, and the rule for the button that opened it.
 #[derive(Default)]
@@ -57,6 +58,10 @@ pub(crate) struct OpenCard {
     focus: FocusHandle,
     /// What had the keys before the card took them.
     return_focus: Option<FocusHandle>,
+    /// Which of their roles is being explained, by its place in the line.
+    explained: Option<usize>,
+    /// The switches for their roles, while you're setting them here.
+    setting_roles: Option<gpui::Entity<crate::person_roles::PersonRoles>>,
     /// An app's card, for its bot `user`, in place of the profile card.
     app: Option<Box<yapp_protocol::apps::WorkspaceAppDto>>,
 }
@@ -167,6 +172,8 @@ impl Shell {
             focus,
             return_focus,
             user: user.clone(),
+            explained: None,
+            setting_roles: None,
             app: None,
         });
         self.fetch_profile(user.clone(), cx);
@@ -320,6 +327,7 @@ impl Shell {
             _ => None,
         };
         let (in_common, in_common_open) = (card.in_common.clone(), card.in_common_open);
+        let (explained, setting_roles) = (card.explained, card.setting_roles.clone());
         let picture = latest.avatar.and_then(|id| {
             self.profile_images
                 .picture(id, PICTURE, &self.client, &self.rt, cx, |s| {
@@ -358,6 +366,7 @@ impl Shell {
         let roles = (self.workspaces.get(self.ws_ix))
             .map(|w| self.member_roles.roles_of(w.id, latest.id).to_vec())
             .unwrap_or_default();
+        let sets_roles = self.settable_on_card(latest.id).is_some();
         let content = CardContent {
             extras,
             friend,
@@ -375,6 +384,9 @@ impl Shell {
             in_common,
             in_common_open,
             roles,
+            explained,
+            sets_roles,
+            setting_roles,
         };
         let shell = cx.entity().downgrade();
         let on = Rc::new(
@@ -414,6 +426,11 @@ impl Shell {
             cx.notify();
             return;
         }
+        if let CardAction::ExplainRole(role) = action {
+            card.explained = Some(role).filter(|_| card.explained != Some(role));
+            cx.notify();
+            return;
+        }
         let user = card.user.clone();
         if action.closes_card() {
             self.close_profile_card(window, cx);
@@ -429,7 +446,8 @@ impl Shell {
             CardAction::Call => self.call_person(user.id, cx),
             CardAction::More => self.open_card_more(user, menu_point(click), window, cx),
             CardAction::Friend(friend) => self.friend_action(friend, user, window, cx),
-            CardAction::ShowInCommon => {}
+            CardAction::SetRoles => self.toggle_roles_on_card(user.id, window, cx),
+            CardAction::ShowInCommon | CardAction::ExplainRole(_) => {}
         }
     }
 

@@ -720,7 +720,7 @@ fn answer_of(said: Result<(), ApiError>) -> Answer {
             tracing::warn!(error = %e, "couldn't tell the server about the share or camera");
             let retry_after = match e {
                 ApiError::Status { retry_after_s, .. } => retry_after_s.map(Duration::from_secs),
-                ApiError::Transport(_) => None,
+                ApiError::Transport(_) | ApiError::TryingOut => None,
             };
             Answer::Failed { retry_after }
         }

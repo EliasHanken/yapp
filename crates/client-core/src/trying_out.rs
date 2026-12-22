@@ -1,0 +1,124 @@
+//! Trying out a role: the app as someone with only that role would have it, worked out here
+//! from what you can see yourself. Your list of workspaces and your powers in voice say
+//! what theirs would, and nothing you press goes to the server until you stop.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use reqwest::Method;
+use yapp_domain::{ChannelKind, Standing, WorkspaceId};
+
+use crate::cache::WorkspaceView;
+use crate::client::ClientHandle;
+use crate::error::{ClientError, Result};
+
+/// Where someone tries out a role, and how they'd stand there with it.
+#[derive(Default)]
+pub(crate) struct TryingOut(Mutex<Option<(WorkspaceId, Standing)>>);
+
+impl TryingOut {
+    fn lock(&self) -> MutexGuard<'_, Option<(WorkspaceId, Standing)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn is_on(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    pub(crate) fn ensure_not(&self) -> Result<()> {
+        match self.is_on() {
+            true => Err(refusal()),
+            false => Ok(()),
+        }
+    }
+
+    /// The standing tried out in `workspace`, if it's there.
+    pub(crate) fn standing_in(&self, workspace: WorkspaceId) -> Option<Standing> {
+        let trying = *self.lock();
+        trying
+            .filter(|(there, _)| *there == workspace)
+            .map(|(_, standing)| standing)
+    }
+
+    /// Make `workspaces`, yours, what they'd be: with that standing, and without the
+    /// private channels, which no role opens.
+    pub(crate) fn show_in(&self, workspaces: &mut [WorkspaceView]) {
+        let Some((workspace, standing)) = *self.lock() else {
+            return;
+        };
+        if let Some(w) = workspaces.iter_mut().find(|w| w.id == workspace) {
+            w.standing = standing;
+            w.channels.retain(|c| c.kind == ChannelKind::Public);
+        }
+    }
+}
+
+/// What someone hears who tries to do something meanwhile.
+pub(crate) fn refusal() -> ClientError {
+    ClientError::Refused("You're trying out a role, so nothing you press does anything".into())
+}
+
+/// Whether a request goes out all the same: what the app says by itself, and what ends or
+/// quiets something of yours that's real, such as a call you're in.
+pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
+    let by_itself = [
+        (Method::PUT, "/v1/account/activity"),
+        (Method::PUT, "/v1/voice/ping"),
+        (Method::POST, "/v1/voice/media-token"),
+    ];
+    let your_own = [
+        (Method::PATCH, "/v1/voice"),
+        (Method::DELETE, "/v1/voice"),
+        (Method::DELETE, "/v1/voice/share"),
+        (Method::DELETE, "/v1/voice/camera"),
+        (Method::DELETE, "/v1/sessions/current"),
+    ];
+    let mut listed = by_itself.iter().chain(&your_own);
+    let declining = path.starts_with("/v1/channels/") && path.ends_with("/call/decline");
+    listed.any(|(m, p)| m == method && *p == path) || (*method == Method::POST && declining)
+}
+
+impl ClientHandle {
+    /// See `workspace` as someone who stands at `standing` there would, until
+    /// [`stop_trying_out`](Self::stop_trying_out). Meanwhile what would change something
+    /// is refused here ([`ClientError::Refused`]), but for leaving and muting yourself in a
+    /// call, and signing out. [`workspaces`](Self::workspaces) says it at once.
+    pub fn try_out(&self, workspace: WorkspaceId, standing: Standing) {
+        *self.shared.api.trying_out().lock() = Some((workspace, standing));
+    }
+
+    pub fn stop_trying_out(&self) {
+        *self.shared.api.trying_out().lock() = None;
+    }
+
+    pub fn is_trying_out(&self) -> bool {
+        self.shared.api.trying_out().is_on()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_call_you_are_in_and_signing_out_go_on_meanwhile() {
+        for (method, path) in [
+            (Method::DELETE, "/v1/voice"),
+            (Method::PATCH, "/v1/voice"),
+            (Method::DELETE, "/v1/voice/share"),
+            (Method::POST, "/v1/channels/01900000/call/decline"),
+            (Method::DELETE, "/v1/sessions/current"),
+        ] {
+            assert!(goes_anyway(&method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            (Method::PUT, "/v1/voice/share"),
+            (Method::DELETE, "/v1/workspaces/01900000"),
+            (Method::POST, "/v1/channels/01900000/messages"),
+            (Method::DELETE, "/v1/channels/01900000/call/decline"),
+            (Method::DELETE, "/v1/sessions/01900000"),
+            (Method::PATCH, "/v1/account/profile"),
+        ] {
+            assert!(!goes_anyway(&method, path), "{method} {path}");
+        }
+    }
+}

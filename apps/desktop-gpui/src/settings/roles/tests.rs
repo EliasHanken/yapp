@@ -438,11 +438,121 @@ fn the_keys_stay_on_the_page_when_the_save_bar_goes(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(2400.0)));
     cx.run_until_parked();
     let undo = cx.debug_bounds("role-undo").expect("the bar is there");
+    // As when it's pressed from the keyboard: the button itself has the keys.
+    cx.update(|window, cx| window.blur(cx));
     cx.simulate_click(undo.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     assert!(cx.debug_bounds("role-undo").is_none(), "gone");
     let keys = cx.update(|window, cx| entity.read(cx).focus.is_focused(window));
     assert!(keys);
+}
+
+#[gpui::test]
+fn a_role_is_tried_out_as_its_on_the_page_with_what_everyone_may(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    let helper = page.helper;
+    page.update(|p, cx| {
+        let (mut roles, people) = (p.roles().to_vec(), p.people().to_vec());
+        let everyone = roles
+            .iter_mut()
+            .find(|r| r.built_in == Some(BuiltInRole::Everyone));
+        everyone.unwrap().switches = Some(vec![Switch::InvitePeople]);
+        p.arrived(roles, people, cx);
+        p.open_a_role(Open::Role(helper), cx);
+        p.flip(Switch::HandleReports, cx);
+    });
+    let trial = |page: &mut Shown<'_>| {
+        page.page
+            .read_with(page.cx, |p, _| p.trial(p.open_role().unwrap()))
+    };
+    let of = trial(&mut page);
+    let has = Switches::of(&[Switch::TimeOut, Switch::InvitePeople]);
+    let expected = Standing::said(Role::Member, Level::Staff, has);
+    assert_eq!((of.standing, of.who.as_str()), (expected, "a Helper"));
+    page.built_in(BuiltInRole::Everyone);
+    let of = trial(&mut page);
+    assert_eq!(
+        (of.standing.level(), of.who.as_str()),
+        (Level::Member, "a member")
+    );
+    page.built_in(BuiltInRole::Admin);
+    let of = trial(&mut page);
+    assert_eq!(of.standing, Standing::built_in(Role::Admin));
+}
+
+impl Shown<'_> {
+    /// Press `keys` and say what has them after, by its label.
+    fn press(&mut self, keys: &str) -> Option<Open> {
+        self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+        let page = self.page.clone();
+        self.cx.update(|window, cx| {
+            let page = page.read(cx);
+            let rows = page.roles().iter().map(|r| Open::Role(r.id));
+            let mut rows = rows.chain([Open::Owner]);
+            rows.find(|open| page.row(*open).is_some_and(|row| row.is_focused(window)))
+        })
+    }
+
+    fn is_open(&mut self) -> Option<Open> {
+        self.page.read_with(self.cx, |p, _| p.open)
+    }
+}
+
+#[gpui::test]
+fn the_arrows_go_through_the_roles_and_into_one_and_back(cx: &mut TestAppContext) {
+    cx.update(super::keys::bind_keys);
+    let mut page = shown(cx, admin());
+    let helper = Open::Role(page.helper);
+    let entity = page.page.clone();
+    (page.cx).update(|window, cx| window.focus(&entity.read(cx).focus.clone(), cx));
+    assert_eq!(page.press("down"), Some(helper), "your own come first");
+    assert_eq!(page.press("up"), Some(helper), "and it stops there");
+    assert_eq!(page.press("down"), Some(Open::Owner));
+    assert_eq!(page.press("right"), None);
+    assert_eq!(page.is_open(), Some(Open::Owner));
+    assert_eq!(page.press("left"), Some(Open::Owner), "back where it was");
+    assert_eq!(page.is_open(), None);
+    let last = page.press("down down down down down");
+    assert!(last.is_some_and(|open| open != Open::Owner));
+    // In a role the arrows are its fields' own.
+    page.press("up up up up up right");
+    assert_eq!(page.is_open(), Some(helper));
+    (page.cx).update(|window, cx| {
+        let name = gpui::Focusable::focus_handle(entity.read(cx).name.read(cx), cx);
+        window.focus(&name, cx);
+    });
+    page.press("left");
+    assert_eq!(page.is_open(), Some(helper));
+}
+
+#[gpui::test]
+fn a_new_roles_name_has_the_keys_to_type_over(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    let helper = page.helper;
+    page.update(|p, cx| {
+        p.open_a_role(Open::Role(helper), cx);
+        p.keys_to = Some(super::keys::Keys::Name);
+    });
+    page.cx.simulate_input("Host");
+    page.cx.run_until_parked();
+    let draft = page
+        .page
+        .read_with(page.cx, |p, _| p.draft_of(p.open_role().unwrap()).name);
+    assert_eq!(draft, "Host");
+}
+
+/// For the tests of Settings: a role on `page` with something to save.
+pub(in crate::settings) fn change_a_role(page: &mut RolesPage, cx: &mut gpui::Context<RolesPage>) {
+    let role = a_role("Helper", &[Switch::TimeOut]);
+    let id = role.id;
+    page.arrived(vec![role], Vec::new(), cx);
+    page.open_a_role(Open::Role(id), cx);
+    page.flip(Switch::MovePeople, cx);
+}
+
+pub(in crate::settings) fn is_saving(page: &RolesPage) -> bool {
+    page.busy
 }
 
 /// Roles as the tests above have them are what the server sends to staff.

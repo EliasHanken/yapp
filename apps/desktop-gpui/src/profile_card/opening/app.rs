@@ -38,6 +38,8 @@ impl Shell {
             profile: Fetched::Loading,
             in_common: None,
             in_common_open: false,
+            explained: None,
+            setting_roles: None,
             focus,
             return_focus,
             app: Some(Box::new(app)),

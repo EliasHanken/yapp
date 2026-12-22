@@ -36,6 +36,9 @@ struct Person {
     level: Option<Level>,
     /// The roles they have beyond every member's.
     looks: Vec<RoleLook>,
+    /// All the server says of them, for who was asked about by themselves: their card gives
+    /// roles from it.
+    member: Option<MemberDto>,
 }
 
 /// The people asked for.
@@ -51,6 +54,8 @@ enum Who {
 pub struct MemberRoles {
     workspace: Option<WorkspaceId>,
     people: HashMap<UserId, Person>,
+    /// The workspace's roles, as they came with the last of `people`.
+    roles: Vec<RoleDto>,
     /// Everyone is among `people`: who isn't there isn't in the workspace.
     all_here: bool,
     all_asked: bool,
@@ -77,6 +82,18 @@ impl MemberRoles {
         let here = self.workspace == Some(workspace);
         let person = self.people.get(&user).filter(|_| here);
         person.map_or(&[], |person| &person.looks)
+    }
+
+    /// `user` as the server has them in `workspace`, with the roles there are, if they were
+    /// asked about by themselves.
+    pub(crate) fn member(
+        &self,
+        workspace: WorkspaceId,
+        user: UserId,
+    ) -> Option<(&MemberDto, &[RoleDto])> {
+        let here = self.workspace == Some(workspace);
+        let person = self.people.get(&user).filter(|_| here)?;
+        Some((person.member.as_ref()?, &self.roles))
     }
 
     pub fn forget(&mut self) {
@@ -130,20 +147,40 @@ impl MemberRoles {
         let Some((members, roles)) = answer else {
             return false;
         };
+        let mut alone: HashSet<UserId> = (self.people.iter())
+            .filter(|(_, person)| person.member.is_some())
+            .map(|(user, _)| *user)
+            .collect();
         match who {
             Who::Everyone => (self.people, self.all_here) = (HashMap::new(), true),
             Who::These(users) => {
                 let gone = users.iter().map(|u| (*u, Person::default()));
                 self.people.extend(gone);
+                alone.extend(users);
             }
         }
         let person = |m: &MemberDto| Person {
             level: Some(m.stands_at()),
             looks: held(m, &roles),
+            member: alone.contains(&m.user.id).then(|| m.clone()),
         };
         self.people
             .extend(members.iter().map(|m| (m.user.id, person(m))));
+        self.roles = roles;
         true
+    }
+
+    /// As if `member` had just been asked about by themselves.
+    #[cfg(test)]
+    pub(crate) fn one_arrived_for_tests(
+        &mut self,
+        workspace: WorkspaceId,
+        member: MemberDto,
+        roles: Vec<RoleDto>,
+    ) {
+        self.turn_to(workspace);
+        let who = Who::These(vec![member.user.id]);
+        self.arrived(self.round, &who, Some((vec![member], roles)));
     }
 
     /// As if everyone in `workspace` had just arrived.
@@ -153,7 +190,7 @@ impl MemberRoles {
         (self.all_asked, self.all_here) = (true, true);
         let person = |level| Person {
             level: Some(level),
-            looks: Vec::new(),
+            ..Person::default()
         };
         self.people = levels.iter().map(|(u, l)| (*u, person(*l))).collect();
     }
@@ -245,6 +282,7 @@ impl Shell {
             };
             let _ = this.update(cx, |this, cx| {
                 if this.member_roles.arrived(round, &who, answer) {
+                    this.refresh_card_roles(cx);
                     cx.notify();
                 }
             });
@@ -341,5 +379,15 @@ mod tests {
         assert_eq!(names(kim.user.id), ["Moderator", "Host"]);
         assert!(names(tom.user.id).is_empty());
         assert!(here.roles_of(WorkspaceId::new(), kim.user.id).is_empty());
+        // Their card needs all of it, and still has it once everyone's here.
+        assert_eq!(
+            here.member(ws, kim.user.id).map(|(m, r)| (m, r.len())),
+            Some((&kim, 4))
+        );
+        let other = a_member("Ada", yapp_domain::Role::Admin, &[]);
+        let all = vec![kim.clone(), other.clone()];
+        here.arrived(here.round, &Who::Everyone, Some((all, built_ins())));
+        assert!(here.member(ws, kim.user.id).is_some());
+        assert!(here.member(ws, other.user.id).is_none());
     }
 }

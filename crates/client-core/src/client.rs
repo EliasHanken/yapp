@@ -877,7 +877,9 @@ impl ClientHandle {
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
         let me = &self.shared.user;
-        self.shared.cache.workspaces(me.id, &me.username)
+        let mut all = self.shared.cache.workspaces(me.id, &me.username)?;
+        self.shared.api.trying_out().show_in(&mut all);
+        Ok(all)
     }
 
     pub fn open_channel(&self, channel: ChannelId) -> Result<TimelineView> {
@@ -1428,6 +1430,8 @@ impl ClientHandle {
         channel: ChannelId,
         draft: crate::cache::Draft,
     ) -> Result<ClientMessageId> {
+        // It would only wait here, and go out once you stop.
+        self.shared.api.trying_out().ensure_not()?;
         let key = ClientMessageId::new();
         let (thread_root, also) = (draft.thread_root, draft.also_in_channel);
         self.shared

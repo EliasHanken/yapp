@@ -1204,6 +1204,7 @@ async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<crate::api:
             tracing::debug!(error = %e, attempts = it.attempts, "send failed; will retry");
             let reason = match e {
                 ApiError::Transport(_) => "network".to_owned(),
+                ApiError::TryingOut => "trying_out".to_owned(),
                 ApiError::Status { status, .. } => format!("http_{status}"),
             };
             sh.cache

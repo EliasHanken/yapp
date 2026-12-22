@@ -14,6 +14,7 @@ use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 
 use super::catalog::{self, Category};
 use super::draft::{self, Draft};
+use super::keys::{self, AllRoles, NextRole, OpenRole, PreviousRole};
 use super::{Open, RolesPage, categories, preview, starting};
 use crate::avatar::{Paint, colour_name};
 use crate::blocking::shown_name;
@@ -40,7 +41,8 @@ const TILE: f32 = 28.0;
 const BIG_TILE: f32 = 44.0;
 
 impl Render for RolesPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hand_keys(window, cx);
         let t = self.theme;
         let content = match (&self.here, self.open) {
             (Remote::Loading, _) => helper_text("Loading…", &t).into_any_element(),
@@ -57,7 +59,16 @@ impl Render for RolesPage {
             },
         };
         div()
+            .key_context(keys::KEY_CONTEXT)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &PreviousRole, window, cx| {
+                this.step(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextRole, window, cx| this.step(true, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenRole, window, cx| {
+                this.open_row_with_keys(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AllRoles, _, cx| this.close_role(cx)))
             .flex()
             .flex_col()
             .gap(Theme::space(4))
@@ -150,6 +161,7 @@ impl RolesPage {
             .role(Role::Button)
             .aria_label(SharedString::from(said))
             .map(reachable)
+            .when_some(self.row(open), |d, row| d.track_focus(row))
             .flex()
             .items_center()
             .gap(Theme::space(3))
@@ -401,6 +413,10 @@ impl RolesPage {
                                 crate::ui::pill::tag("Makes people staff", &t).id("role-staff")
                             })),
                     ),
+            )
+            .child(
+                secondary_button("role-try-out", "Try it out", &t)
+                    .on_click(cx.listener(|this, _, _, cx| this.try_out(cx))),
             )
     }
 

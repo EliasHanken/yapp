@@ -285,6 +285,11 @@ impl TextInput {
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_everything(window, cx);
+    }
+
+    /// Mark all of it, for typing over.
+    pub fn select_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx)
     }

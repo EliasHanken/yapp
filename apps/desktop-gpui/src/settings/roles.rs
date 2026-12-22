@@ -13,7 +13,8 @@ use gpui::{
 };
 use yapp_client_core::{ClientError, ClientHandle, role_rules};
 use yapp_domain::{
-    ProfileColour, RoleIcon, RoleId, RoleName, Standing, Switch, UserId, WorkspaceId,
+    Level, ProfileColour, Role, RoleIcon, RoleId, RoleName, Standing, Switch, Switches, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::{
@@ -28,17 +29,20 @@ use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::{Changed, TextInput};
 use crate::theme::Theme;
+use crate::trying_out::Trial;
 
 mod catalog;
 mod draft;
+pub(super) mod keys;
 mod preview;
 mod starting;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod view;
 
 use catalog::Category;
 use draft::{Draft, Edits};
+use keys::Keys;
 
 /// At most this many cards are unfolded when a role opens.
 const UNFOLDED: usize = 2;
@@ -46,6 +50,8 @@ const UNFOLDED: usize = 2;
 pub(crate) enum RolesEvent {
     /// Ask this before doing it (the shell shows the question).
     Confirm(Confirmation),
+    /// See the app as someone with only this role would.
+    TryOut(Trial),
     /// Another role, or the list, is on the page: it starts at its top.
     Turned,
 }
@@ -53,7 +59,7 @@ pub(crate) enum RolesEvent {
 impl EventEmitter<RolesEvent> for RolesPage {}
 
 /// The role on the page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Open {
     /// It isn't in the server's list: nobody gives or changes it.
     Owner,
@@ -91,6 +97,9 @@ pub(crate) struct RolesPage {
     still: Option<(UserId, Vec<StillRoleDto>)>,
     /// The page itself has the keys: after its save bar went with the button pressed.
     focus: FocusHandle,
+    /// Each role in the list.
+    rows: HashMap<Open, FocusHandle>,
+    keys_to: Option<Keys>,
     /// An action is under way: others wait for it.
     busy: bool,
     /// Counts fetches, so an older answer never replaces a newer one.
@@ -146,6 +155,8 @@ impl RolesPage {
             notice: None,
             still: None,
             focus: cx.focus_handle(),
+            rows: HashMap::new(),
+            keys_to: None,
             busy: false,
             reloads: 0,
             _subs: subs,
@@ -209,8 +220,9 @@ impl RolesPage {
         let gone = |id: RoleId| roles.iter().all(|r| r.id != id);
         let open_is_gone = matches!(self.open, Some(Open::Role(id)) if gone(id));
         self.here = Remote::Loaded(Here { roles, people });
+        self.keep_rows(cx);
         if open_is_gone {
-            self.close_role(cx);
+            self.show_list(cx);
         }
         self.show_name(cx);
     }
@@ -257,11 +269,20 @@ impl RolesPage {
             None => HashSet::new(),
         };
         self.show_name(cx);
+        self.keys_to = Some(Keys::Page);
         cx.emit(RolesEvent::Turned);
         cx.notify();
     }
 
+    /// Back to the list, on the role that was open.
     fn close_role(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = self.open {
+            self.keys_to = Some(Keys::Row(open));
+            self.show_list(cx);
+        }
+    }
+
+    fn show_list(&mut self, cx: &mut Context<Self>) {
         self.open = None;
         cx.emit(RolesEvent::Turned);
         cx.notify();
@@ -373,6 +394,17 @@ impl RolesPage {
         self.notice = Some(Ok(said.into()));
     }
 
+    /// ⌘S: as Save in the save bar.
+    pub(super) fn save_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .open_role()
+            .is_some_and(|r| self.drafts.contains_key(&r.id))
+        {
+            self.save(cx);
+            self.keep_keys(window, cx);
+        }
+    }
+
     /// The save bar goes with the button that was pressed: the keys stay on the page.
     fn keep_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
@@ -406,6 +438,47 @@ impl RolesPage {
         cx.notify();
     }
 
+    // ---- trying it out -----------------------------------------------------------------
+
+    /// How someone with only `role` would stand here, as it is on the page.
+    fn trial(&self, role: &RoleDto) -> Trial {
+        let mut roles = self.roles().iter();
+        let everyone = roles.find(|r| r.built_in == Some(BuiltInRole::Everyone));
+        let everyone = everyone.map_or(Switches::NONE, |r| self.draft_of(r).switches);
+        let draft = self.draft_of(role);
+        let has = draft.switches.and(everyone);
+        let level = match has.make_staff() {
+            true => Level::Staff,
+            false => Level::Member,
+        };
+        let (standing, who) = match role.built_in {
+            Some(BuiltInRole::Admin) => (Standing::built_in(Role::Admin), "an admin".to_owned()),
+            Some(BuiltInRole::Moderator) => (
+                Standing::said(Role::Moderator, level, has),
+                "a moderator".to_owned(),
+            ),
+            Some(_) => (
+                Standing::said(Role::Member, level, has),
+                "a member".to_owned(),
+            ),
+            None => {
+                let who = preview::with_article(&draft.name);
+                (Standing::said(Role::Member, level, has), who)
+            }
+        };
+        Trial {
+            workspace: self.workspace,
+            standing,
+            who,
+        }
+    }
+
+    fn try_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(role) = self.open_role() {
+            cx.emit(RolesEvent::TryOut(self.trial(role)));
+        }
+    }
+
     // ---- making and deleting -----------------------------------------------------------
 
     fn make(&mut self, request: CreateRoleRequest, cx: &mut Context<Self>) {
@@ -418,6 +491,7 @@ impl RolesPage {
                     here.roles.push(made);
                 }
                 this.open_a_role(Open::Role(id), cx);
+                this.keys_to = Some(Keys::Name);
                 this.notice = Some(Ok(
                     "Your new role is ready. Name it, and choose what it may do.".into(),
                 ));

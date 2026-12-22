@@ -59,6 +59,7 @@ mod stickers;
 mod threads;
 mod tls;
 mod topics;
+mod trying_out;
 mod two_factor;
 mod typing;
 mod undo_send;

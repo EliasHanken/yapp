@@ -112,7 +112,7 @@ pub(crate) enum ModalKind {
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
-struct Modal {
+pub(crate) struct Modal {
     kind: ModalKind,
     view: AnyView,
     _sub: Subscription,
@@ -388,6 +388,8 @@ pub struct Shell {
     /// The select on a bot's message whose options are open: the message, its id.
     pub(crate) open_select: Option<(yapp_domain::MessageId, String)>,
     modal: Option<Modal>,
+    /// The role you're trying out, if you are.
+    pub(crate) trying_out: Option<crate::trying_out::TryingOut>,
     pub(crate) connection: ConnectionState,
     /// Where you left off, kept on this device: each workspace's channel and the details
     /// panel (`coming_back.rs`).
@@ -675,6 +677,7 @@ impl Shell {
             gif_images,
             gif_library,
             modal: None,
+            trying_out: None,
             crash_offer: None,
             crash_asked: false,
             left_at,
@@ -1121,6 +1124,7 @@ impl Shell {
     pub(crate) fn channels_changed(&mut self, cx: &mut Context<Self>) {
         let (before, shown) = (self.workspaces.clone(), self.shown_workspace());
         self.reload_workspaces();
+        self.trying_out_ends_with_its_workspace();
         if let Some(ws) = (self.workspaces.iter()).position(|w| Some(w.id) == shown) {
             self.ws_ix = ws;
         }
@@ -1435,6 +1439,7 @@ impl Shell {
             Layer::Thread => self.thread.is_some(),
             Layer::Selection => self.text_selection.is_some(),
             Layer::Highlight => self.highlighted.is_some(),
+            Layer::TryingOut => self.trying_out.is_some(),
             Layer::AnswerCard => {
                 self.composer.input.read(cx).text().is_empty() && self.has_answer_cards()
             }
@@ -1465,6 +1470,24 @@ impl Shell {
             self.focus_composer_of(self.writing_in, window, cx);
         }
         self.mark_seen_if_watching(cx);
+        cx.notify();
+    }
+
+    /// Take the open modal away without closing it, for [`Self::bring_modal_back`].
+    pub(crate) fn put_modal_aside(&mut self) -> Option<Modal> {
+        self.modal.take()
+    }
+
+    pub(crate) fn bring_modal_back(
+        &mut self,
+        modal: Modal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.modal = Some(modal);
+        if let Some(settings) = self.settings_panel() {
+            settings.update(cx, |settings, cx| settings.came_back(window, cx));
+        }
         cx.notify();
     }
 
@@ -1590,6 +1613,7 @@ impl Shell {
                 SettingsEvent::RestartToUpdate => {
                     this.before_quitting(window, cx, |this, cx| this.restart_to_update(cx))
                 }
+                SettingsEvent::TryOut(trial) => this.try_out(trial.clone(), window, cx),
                 SettingsEvent::WhatsNew => {
                     this.close_modal(window, cx);
                     this.open_whats_new(window, cx);
@@ -3020,6 +3044,7 @@ impl Render for Shell {
                 let banner: Vec<AnyElement> =
                     crate::offline_banner::banner(&t, self.fixture, &self.connection)
                         .into_iter()
+                        .chain(self.render_trying_out(cx))
                         .chain(self.render_peace_banner(cx))
                         .collect();
                 self.keep_peace_ticking(cx);
