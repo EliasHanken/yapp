@@ -12,6 +12,7 @@ use gpui::{
 use yapp_client_core::call::CallQuiet;
 use yapp_protocol::voice_messages::{LONGEST, Waveform};
 
+use super::listening::bars_played;
 use super::{LEVELS, NOTHING_HEARD, NOTHING_HEARD_AFTER, Stage};
 use crate::command_chip::key_hint;
 use crate::composer::{ComposeTarget, frame};
@@ -22,7 +23,8 @@ use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
 
-const BAR_HEIGHT: f32 = 24.0;
+pub(super) const BAR_HEIGHT: f32 = 24.0;
+pub(super) const CALL_CANT_HEAR: &str = "The call can't hear you while you listen.";
 /// From here on it says how much time is left.
 const ENDING_SOON: Duration = Duration::from_secs(30);
 
@@ -30,6 +32,11 @@ const ENDING_SOON: Duration = Duration::from_secs(30);
 pub(super) fn clock(length: Duration) -> String {
     let seconds = length.as_secs();
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// How long a recording is, as `m:ss`: whatever can be sent is a second at least.
+pub(super) fn total(length: Duration) -> String {
+    clock(length.max(Duration::from_secs(1)))
 }
 
 /// `length` in words, for a screen reader.
@@ -54,23 +61,32 @@ fn bars(levels: impl Iterator<Item = (f32, Hsla)>) -> gpui::Div {
         .gap(px(2.0))
         .h(px(BAR_HEIGHT))
         .overflow_hidden()
-        .children(levels.map(|(level, colour)| {
-            div()
-                .flex_none()
-                .w(px(2.0))
-                .h(px((level * BAR_HEIGHT).max(2.0)))
-                .rounded(px(1.0))
-                .bg(colour)
-        }))
+        .children(levels.map(|(level, colour)| bar(level, colour)))
 }
 
-fn time(length: Duration, t: &Theme) -> gpui::Div {
+pub(super) fn bar(level: f32, colour: Hsla) -> gpui::Div {
     div()
+        .flex_none()
+        .w(px(2.0))
+        .h(px((level * BAR_HEIGHT).max(2.0)))
+        .rounded(px(1.0))
+        .bg(colour)
+}
+
+/// Beside a waveform: how far in it is while it plays or was stopped, else how long it is.
+pub(super) fn place_or_total(position: Option<Duration>, length: Duration) -> String {
+    position.map_or_else(|| total(length), clock)
+}
+
+pub(super) fn time(says: String, t: &Theme) -> gpui::Div {
+    let selector = format!("time {says}");
+    div()
+        .debug_selector(|| selector)
         .flex_none()
         .w(px(34.0))
         .text_size(px(t.size.body))
         .font_weight(FontWeight::MEDIUM)
-        .child(clock(length))
+        .child(says)
 }
 
 impl Shell {
@@ -142,7 +158,7 @@ impl Shell {
                 .pl(px(14.0))
                 .pr(px(8.0))
                 .child(div().flex_none().size(px(8.0)).rounded_full().bg(c.danger))
-                .child(time(length, &t))
+                .child(time(clock(length), &t))
                 .child(
                     bars(levels.map(|level| (level, c.text)))
                         .flex_1()
@@ -175,28 +191,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let timeline = self.timeline_of(target)?;
-        let Stage::Ready {
-            recorded,
-            playing,
-            silent,
-        } = self.voice_messages.stage_in(timeline)?
-        else {
+        let Stage::Ready { recorded, silent } = self.voice_messages.stage_in(timeline)? else {
             return None;
         };
         let t = self.theme;
         let c = t.colors;
-        let position = playing.as_ref().map(|p| p.position());
-        // How many of the bars have been played.
-        let played = position.map_or(0, |at| {
-            let part = at.as_secs_f32() / recorded.length.as_secs_f32().max(0.001);
-            (part * Waveform::PARTS as f32).round() as usize
-        });
+        let position = self.voice_messages.listener.draft_at();
+        let played = position.map_or(0, |at| bars_played(at, recorded.length));
         let levels = recorded.waveform.levels().iter().enumerate();
         let levels = levels.map(|(i, level)| {
             let height = f32::from(*level) / f32::from(Waveform::LOUDEST);
             (height, if i < played { c.accent } else { c.soft })
         });
-        let (glyph, label) = match playing {
+        let (glyph, label) = match position {
             Some(_) => (Icon::Stop, "Stop playing"),
             None => (Icon::Play, "Play"),
         };
@@ -225,7 +232,7 @@ impl Shell {
                             cx.listener(|this, _, window, cx| this.play_voice_message(window, cx)),
                         ),
                 )
-                .child(time(position.unwrap_or(recorded.length), &t))
+                .child(time(place_or_total(position, recorded.length), &t))
                 .child(bars(levels).flex_1().min_w_0())
                 .when(*silent, |d| {
                     d.child(
@@ -270,7 +277,7 @@ impl Shell {
         };
         let call = self.call_quiet_for(target).map(|quiet| match quiet {
             CallQuiet::Everything => "The call can't hear you, and is silent, while you record.",
-            CallQuiet::Microphone => "The call can't hear you while you listen.",
+            CallQuiet::Microphone => CALL_CANT_HEAR,
         });
         let read_out = [says.warning_aloud, call, says.calm];
         let read_out: Vec<&str> = read_out.into_iter().flatten().collect();
@@ -278,8 +285,10 @@ impl Shell {
             return None;
         }
         let c = self.theme.colors;
+        // Each wraps inside the column, however narrow that is.
+        let line = |selector: &'static str| div().min_w_0().debug_selector(move || selector.into());
         let warning = says.warning.map(|warning| {
-            div()
+            line("voice-warning")
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c.warning)
                 .child(warning)
@@ -289,13 +298,14 @@ impl Shell {
                 .id("voice-status")
                 .role(Role::Status)
                 .aria_label(read_out.join(" "))
+                .debug_selector(|| "voice-status".into())
                 .flex()
                 .flex_wrap()
                 .gap_x(Theme::space(1))
                 .text_color(c.muted)
                 .children(warning)
-                .children(call)
-                .children(says.calm)
+                .children(call.map(|call| line("voice-call").child(call)))
+                .children(says.calm.map(|calm| line("voice-calm").child(calm)))
                 .into_any_element(),
         )
     }
@@ -347,6 +357,8 @@ mod tests {
         let s = Duration::from_secs;
         assert_eq!(clock(s(7)), "0:07");
         assert_eq!(clock(s(300)), "5:00");
+        assert_eq!(total(Duration::from_millis(500)), "0:01");
+        assert_eq!(total(s(300)), "5:00");
         assert_eq!(in_words(Duration::from_millis(300)), "1 second");
         assert_eq!(in_words(s(24)), "24 seconds");
         assert_eq!(in_words(s(60)), "1 minute");

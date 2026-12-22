@@ -58,8 +58,9 @@ isn't, and CI runs the codec's tests on both. Saved to disk it's an ordinary `.o
   ([RFC 7845][ogg]), adding up the packets' real length. Server and app both use it.
   It reads strangers' files, so it's bounded and fuzzed.
 - **`media-livekit/src/clips/`**: `recorder` (the monitor's chain into Opus) and `player`
-  (decodes a little ahead of the speakers; for slice 4, seeking restarts 80 ms early, as the
-  RFC advises). Neither opens a device or has a thread: the desktop app's `voice_message/` does.
+  (decodes a little ahead of the speakers; seeking restarts 80 ms early, as the RFC advises;
+  faster by `tempo`, our own WSOLA, which keeps the pitch). Neither opens a device or has a
+  thread: the desktop app's `voice_message/` does.
 - **Protocol, `voice_messages.v1`:** the upload takes `voice=<64 levels>`; `AttachmentDto` gains
   `voice: {duration_ms, waveform}`. The levels go as 64 hex digits, 0 to f. The server works out
   the duration and refuses anything that isn't one mono Opus stream of at most 5 minutes and
@@ -74,6 +75,9 @@ isn't, and CI runs the codec's tests on both. Saved to disk it's an ordinary `.o
   you can see the recording in a window that shows: a dialog or page over it, closing, hiding or
   minimizing the window, a screen lock, sleep and another user's turn all stop it and keep what
   was said. The recording stays in memory. Quitting or signing out asks first, then drops it.
+- **Playing** a message goes on while you read elsewhere, with a line on top that says so. It
+  stops when the window closes, the screen locks, the computer sleeps or switches users, at
+  sign-out, and when the message goes, you lose its channel or you block who sent it.
 - **In a call**, while you record, the call can't hear you and is silent for you too, and the bar
   says so: nobody's voice ends up in a recording they didn't agree to. Playing in
   a call must go through the call's own mixer, or your microphone picks it up (shared piece B).
@@ -94,8 +98,8 @@ isn't, and CI runs the codec's tests on both. Saved to disk it's an ordinary `.o
 | 1 | The Opus bridge, `ogg-opus`, encode and decode tested on all three systems | 1 day |
 | 2 | Server: check, store, protocol, threat-model row | 1 day |
 | 3 | Recorder and the composer's bar: record, listen, send, undo | 1 day |
-| 4 | Player in messages: waveform, seek, the unplayed dot | 1 day |
-| 5 | Speed; playing during a call (piece B) | 1 day |
+| 4 | Player in messages: waveform, seek, the unplayed dot, speed | 1 day |
+| 5 | Playing during a call without turning your microphone off (piece B) | half a day |
 | 6 | The copy in reports; before strangers join | half a day |
 
 Tests feed the recorder generated sound; none opens a microphone.
@@ -121,12 +125,31 @@ Tests feed the recorder generated sound; none opens a microphone.
 - A microphone that gives nothing at all for 5 seconds, not even silence, is closed.
 - What the system ends (Quit in the Dock's menu, shutting down) can't ask first.
 
-**For slice 4, from the review of slices 1 and 2:**
-- The player plays a packet that fails to decode as silence of the length it states, so what
-  follows stays in step with the waveform. (`clips/player.rs` does since slice 3.)
-- A voice message received by an app that didn't know them stays a plain file after that app
-  updates: the cache dropped `voice`, and replaces a message's files only for a newer `rev`
-  (`cache/mod.rs`). Refresh when the copy held lacks `voice`.
+**Slice 4 as built, where the plan left it open:**
+- One thing plays at a time in the whole app, your unsent recording included. Recording stops
+  it, and while you record nothing starts. The next voice message doesn't start by itself.
+- It's downloaded when you press Play, not before, and kept as any file is. The download can be
+  stopped. One that fails says so, to try again; one that is damaged says that instead, and can
+  be saved. A packet that fails to decode plays as silence of the length it states.
+- Stopping keeps your place until you quit. The dot goes when the first of it sounds. Dot and
+  speed are this device's: another device of yours still shows the dot. Look again if people
+  use two at once and mind it; it would need the server to store that you listened.
+- Our own time-stretching rather than a new dependency: 200 lines, good for speech, less so for
+  music at 2×.
+- **In a call** your microphone is off to the call while one plays and for 300 ms after, while
+  its last sound is in the air, and the message says so. It costs you being heard meanwhile;
+  piece B removes that.
+- However playing ends, your microphone comes back: also when the speakers take no sound for 3
+  seconds, never finish opening, or playing itself fails. Time asleep doesn't count.
+- A jump and a stop fade within 5 ms, so they don't click.
+- No more than the size limit is downloaded, whatever size the server states.
+- **Not solved here:** the file of a voice message that's deleted, whose sender you block or whose
+  channel you lose stays on your disk until you sign out, as every downloaded file does. It stops
+  playing, but isn't removed. That is a task of its own, for all files.
+- Keys: Space on a message plays it, Left and Right on the waveform move five seconds, Home and
+  End go to its ends. Moving in one that's stopped doesn't play it.
+- An app that didn't know voice messages kept them as plain files. Once updated (cache v35) it
+  fetches the channels that hold one again.
 
 ## What the three plans share, and the order
 

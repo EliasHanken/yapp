@@ -4,6 +4,7 @@
 mod by_itself;
 mod in_a_call;
 mod leaving;
+mod listening;
 mod on_its_way;
 mod out_of_sight;
 
@@ -14,6 +15,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::{ClientHandle, UndoSend};
 use yapp_domain::{ChannelId, Role, WorkspaceId};
+use yapp_protocol::http::MessageDto;
 
 use super::{HELD, Stage, TICK};
 use crate::a11y_tree;
@@ -36,11 +38,22 @@ struct Opened<'a> {
 
 /// A chat with a channel open, on a server with voice messages, connected or not.
 fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
+    open_with(cx, online, |_| Vec::new())
+}
+
+/// [`open`], with the messages `said` makes for its channel.
+fn open_with(
+    cx: &mut TestAppContext,
+    online: bool,
+    said: impl FnOnce(ChannelId) -> Vec<MessageDto>,
+) -> Opened<'_> {
     let here = workspace("Acme", Role::Member, &["general", "design"]);
     let (workspace, channel, elsewhere) = (here.id, here.channels[0].id, here.channels[1].id);
+    let said = said(channel);
     let (rt, client, dir) = offline_client_with(|cache| async move {
         let kept = cache.upsert_directory(vec![here], Vec::new()).await;
         kept.expect("workspaces kept");
+        cache.apply_messages(said).await.expect("messages kept");
     });
     client.pretend_server_has_voice_messages(true);
     if online {
@@ -50,6 +63,8 @@ fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
         crate::form::bind_keys(cx);
         crate::text_input::bind_keys(cx);
         crate::confirm::bind_keys(cx);
+        crate::message_row::bind_keys(cx);
+        crate::tabbing::bind_keys(cx);
         crate::bind_keys(cx);
     });
     let (handle, for_shell) = (rt.handle().clone(), client.clone());
@@ -114,7 +129,7 @@ impl Opened<'_> {
     fn wait_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
-            // Patient: on a busy machine five minutes of sound take a while to encode.
+            // Far longer than any of it takes, for a busy machine.
             assert!(start.elapsed() < Duration::from_secs(120), "never: {what}");
             self.rt
                 .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
@@ -242,6 +257,8 @@ fn the_button_beside_send_starts_and_a_press_records_hands_free(cx: &mut TestApp
             .expect("the button")
             .center();
     o.cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    // With nothing recorded yet, letting go would end it as too short.
+    o.wait_until("the microphone", |o| !o.length().is_zero());
     std::thread::sleep(HELD);
     let elsewhere = gpui::point(gpui::px(2.0), gpui::px(2.0));
     o.cx.simulate_mouse_up(elsewhere, gpui::MouseButton::Left, gpui::Modifiers::none());

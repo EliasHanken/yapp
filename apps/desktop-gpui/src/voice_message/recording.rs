@@ -147,7 +147,13 @@ fn run(
     }
     let mut made = None;
     let opened = devices.open_microphone(|rate| {
-        let (recorder, mut feed) = recorder(devices.preset, rate)?;
+        #[cfg_attr(not(test), expect(unused_mut))]
+        let (mut recorder, mut feed) = recorder(devices.preset, rate)?;
+        #[cfg(test)]
+        if devices.pretend == Some(super::pretend::Pretend::NearlyFull) {
+            let nearly = yapp_protocol::voice_messages::LONGEST - Duration::from_secs(1);
+            recorder.pretend_recorded(nearly)?;
+        }
         made = Some(recorder);
         let shared = shared.clone();
         Ok(move |sound: &[f32], channels: usize| {
