@@ -84,9 +84,9 @@ impl Shell {
         .detach();
     }
 
-    /// The message taken back was `answered`: it is again, unless another reply was
-    /// begun there meanwhile.
-    fn put_back_answer(&mut self, timeline: Timeline, answered: Option<Answer>) {
+    /// The message taken back, or not sent, was `answered`: it is again, unless another
+    /// reply was begun there meanwhile.
+    pub(crate) fn put_back_answer(&mut self, timeline: Timeline, answered: Option<Answer>) {
         let Some(answer) = answered else { return };
         let showing = self.composer_showing(timeline);
         match showing.and_then(|t| self.composer_mut(t)) {

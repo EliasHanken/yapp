@@ -34,7 +34,7 @@ use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::receiving;
 use crate::sent::Sent;
 use crate::share::Sharer;
-use crate::share::watch::{Watchers, ask_again, hear_everyone};
+use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
@@ -560,7 +560,7 @@ fn others_speaking(room: &Room) -> Vec<HeardSpeaker> {
 
 /// Deafened: the media server stops sending us that track, and it isn't played.
 fn hear_or_not(publication: &RemoteTrackPublication, deafened: bool) {
-    if publication.kind() == TrackKind::Audio {
+    if always_heard(publication) {
         receiving::set(publication, !deafened);
     }
 }
@@ -814,6 +814,8 @@ mod microphone_tests;
 mod receiving_tests;
 #[cfg(test)]
 mod reconnect_tests;
+#[cfg(test)]
+mod voices_tests;
 
 #[cfg(test)]
 mod tests {

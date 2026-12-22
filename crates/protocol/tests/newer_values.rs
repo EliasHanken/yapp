@@ -51,6 +51,22 @@ fn frame(v: Value) -> ServerFrame {
         .expect("a frame this build knows")
 }
 
+/// A waveform is only a drawing: another kind of one doesn't lose the message.
+#[test]
+fn a_waveform_from_a_newer_server_is_drawn_flat() {
+    use yapp_protocol::voice_messages::Waveform;
+    for newer in [Value::from("0123"), Value::from(vec![1, 2, 3]), Value::Null] {
+        let message: MessageDto = decode(golden_with(
+            "message_with_voice",
+            "/attachments/0/voice/waveform",
+            newer,
+        ));
+        let voice = message.attachments[0].voice.unwrap();
+        assert_eq!(voice.waveform, Waveform::FLAT);
+        assert_eq!(voice.duration_ms, 23_480);
+    }
+}
+
 #[test]
 fn a_channel_medium_from_a_newer_server_is_unknown() {
     let list: ListWorkspacesResponse = decode(golden_with(
