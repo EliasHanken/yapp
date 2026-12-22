@@ -273,8 +273,10 @@ impl Shell {
             return None;
         }
         let c = self.theme.colors;
+        // Each wraps inside the column, however narrow that is.
+        let line = |selector: &'static str| div().min_w_0().debug_selector(move || selector.into());
         let warning = says.warning.map(|warning| {
-            div()
+            line("voice-warning")
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c.warning)
                 .child(warning)
@@ -284,13 +286,14 @@ impl Shell {
                 .id("voice-status")
                 .role(Role::Status)
                 .aria_label(read_out.join(" "))
+                .debug_selector(|| "voice-status".into())
                 .flex()
                 .flex_wrap()
                 .gap_x(Theme::space(1))
                 .text_color(c.muted)
                 .children(warning)
-                .children(call)
-                .children(says.calm)
+                .children(call.map(|call| line("voice-call").child(call)))
+                .children(says.calm.map(|calm| line("voice-calm").child(calm)))
                 .into_any_element(),
         )
     }
