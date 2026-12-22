@@ -5,7 +5,7 @@ Settings → This device → Voice, in five sections, top to bottom:
 | Section | What's there |
 |---|---|
 | Input | Microphone dropdown; the live input meter; "Test my mic" |
-| Output | Speakers dropdown |
+| Output | Speakers dropdown; "Make everyone equally loud" (on by default): "Turns quiet people up and loud people down, only for you. Shared screens and YAPP's own sounds stay as they are." |
 | Noise suppression | Off / Standard / Strong, one line on the chosen level and the delay it adds ("Adds about 30 ms of delay", from `NoiseSuppression::added_delay`, checked against the measured chains), and in a call whether it runs ("Strong: on in this call") or what runs instead, and why ("Strong couldn't keep up on this computer, using Standard. It tries again in a while.") |
 | Mode | Open mic / Push to talk, a line on each, and the key |
 | Advanced (folded) | Input sensitivity: Automatic or Manual |
@@ -76,6 +76,11 @@ Settings → This device → Voice, in five sections, top to bottom:
   `set_noise_suppression`, `noise_suppression_active`): kept on this device, applied at
   once to a call that's up, and redrawn on `NoiseSuppressionChanged`. Outside a call
   nothing runs, so the page says nothing about it there; with it off, nothing either.
+- **Make everyone equally loud:** wired to client-core (`even_voices`,
+  `set_even_voices`): kept on this device, on by default, applied at once to a call
+  that's up. How it works and its numbers: `crates/media-livekit/src/even/`. It never
+  touches shared screens' sound or the app's own sounds, and stores nothing about
+  anyone.
 - **Input sensitivity:** kept per device in client-core (`InputSensitivity`), shown on
   the meter, and set by dragging its line or with the arrow keys. A line is saved once it
   stays put; picking Automatic saves at once and drops a line still waiting; closing the

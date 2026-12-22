@@ -15,6 +15,7 @@
 use cxx::SharedPtr;
 use sys_at::ffi::audio_to_media;
 use webrtc_sys::audio_track as sys_at;
+use webrtc_sys::playout_processing::{ffi as sys_pp, PlayoutProcessor, PlayoutProcessorWrapper};
 
 use super::media_stream_track::impl_media_stream_track;
 use crate::audio_source::AudioSourceOptions;
@@ -40,5 +41,14 @@ impl RtcAudioTrack {
         } else {
             Err(RtcError { error_type: RtcErrorType::InvalidState, message: refused })
         }
+    }
+
+    pub fn set_playout_processor(&self, processor: Box<dyn PlayoutProcessor>) {
+        let processor = Box::new(PlayoutProcessorWrapper::new(processor));
+        sys_pp::set_playout_processor(&self.sys_handle, processor);
+    }
+
+    pub fn clear_playout_processor(&self) {
+        sys_pp::clear_playout_processor(&self.sys_handle);
     }
 }

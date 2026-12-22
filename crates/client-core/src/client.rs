@@ -257,6 +257,9 @@ pub enum ClientEvent {
     /// fallback (see [`ClientHandle::noise_suppression`] and
     /// [`ClientHandle::noise_suppression_state`]).
     NoiseSuppressionChanged,
+    /// Your choice to make everyone equally loud changed (see
+    /// [`ClientHandle::even_voices`]).
+    EvenVoicesChanged,
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,

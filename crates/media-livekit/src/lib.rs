@@ -27,6 +27,9 @@
 //! none there), the connect fails with [`CallError::Devices`] and the call waits in
 //! `CallState::NoDevices` instead of reopening them every few seconds.
 //!
+//! Everyone equally loud (`even`): each person's voice evened out as it is played, before
+//! it is mixed with the others'.
+//!
 //! "Test my mic" ([`monitor`]): the microphone through a call's own noise suppression
 //! chain, played back live, outside a call.
 //!
@@ -61,6 +64,7 @@ mod call;
 mod camera;
 pub mod capture;
 mod devices;
+mod even;
 mod headless;
 mod meter;
 pub mod neteq;
@@ -83,14 +87,19 @@ pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, meter, monitor};
 pub use share::{PixelBuffer, pixel_buffer};
 
 use crate::capture::{CameraSource, ScreenSource, TestCamera, TestPattern};
+use crate::even::EvenVoices;
 
 /// Connects calls to a LiveKit server.
+#[derive(Clone)]
 pub struct LiveKitEngine {
     audio: Audio,
     /// What shares capture.
     screens: Arc<dyn ScreenSource>,
     /// What the camera opens, if this engine has one.
     cameras: Option<Arc<dyn CameraSource>>,
+    /// Makes everyone equally loud. Here rather than in a call, so a call that connects
+    /// again remembers how loud each person is.
+    voices: Arc<EvenVoices>,
 }
 
 /// Where a call's audio comes from and goes to.
@@ -110,6 +119,7 @@ impl LiveKitEngine {
             audio: Audio::Devices,
             screens: capture::platform(),
             cameras: capture::cameras(),
+            voices: Arc::default(),
         }
     }
 
@@ -120,6 +130,7 @@ impl LiveKitEngine {
             audio: Audio::Headless(audio),
             screens: Arc::new(TestPattern::default()),
             cameras: Some(Arc::new(TestCamera::default())),
+            voices: Arc::default(),
         }
     }
 
@@ -194,16 +205,10 @@ impl CallEngine for LiveKitEngine {
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
-        let (audio, screens, cameras) = (
-            self.audio.clone(),
-            self.screens.clone(),
-            self.cameras.clone(),
-        );
+        let engine = self.clone();
         Box::pin(async move {
-            let (call, (input, output)) = call::LiveKitCall::connect(
-                audio, screens, cameras, pass, controls, devices, events,
-            )
-            .await?;
+            let (call, (input, output)) =
+                call::LiveKitCall::connect(engine, pass, controls, devices, events).await?;
             Ok(Connected {
                 call: Box::new(call),
                 input,

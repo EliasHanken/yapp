@@ -71,7 +71,7 @@ mod processor;
 mod resample;
 mod rnnoise;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use call::{CallNoise, SetChain};
 pub(crate) use processor::{CaptureNoise, NoiseControl, Running};

@@ -29,7 +29,7 @@ use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
     CallState, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, NoiseSuppressionState,
     PICK_WAIT, PreviewSize, ScreenShare, ShareError, ShareFrames, ShareStarted, ShareStop,
-    ShareTarget, Speaker, delay, devices, effects, noise, share, stats,
+    ShareTarget, Speaker, delay, devices, effects, even_voices, noise, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -345,7 +345,8 @@ impl Driver {
                     Ok(
                         ClientEvent::AudioDevicesChanged
                         | ClientEvent::NoiseSuppressionChanged
-                        | ClientEvent::CameraEffectChanged,
+                        | ClientEvent::CameraEffectChanged
+                        | ClientEvent::EvenVoicesChanged,
                     ) => {
                         return Next::Continue;
                     }
@@ -942,6 +943,7 @@ fn controls(sh: &Shared) -> CallControls {
         send: voice::mic_open_now(sh),
         deafened: sh.voice.choice().self_deaf,
         noise_suppression: noise::chosen(sh),
+        even_voices: even_voices::chosen(sh),
     }
 }
 

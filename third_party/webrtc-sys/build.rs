@@ -55,6 +55,7 @@ fn main() {
         "src/prohibit_libsrtp_initialization.rs",
         "src/apm.rs",
         "src/capture_processing.rs",
+        "src/playout_processing.rs",
         "src/audio_mixer.rs",
         "src/packet_trailer.rs",
     ];
@@ -97,6 +98,7 @@ fn main() {
         "src/prohibit_libsrtp_initialization.cpp",
         "src/apm.cpp",
         "src/capture_processing.cpp",
+        "src/playout_processing.cpp",
         "src/audio_mixer.cpp",
         "src/av1_bitstream.cpp",
         "src/packet_trailer.cpp",

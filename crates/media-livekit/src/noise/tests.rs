@@ -27,7 +27,7 @@ use super::rnnoise::Rnnoise;
 use super::{CaptureNoise, FRAME, NoiseControl, Running, Suppressor};
 use yapp_client_core::call::NoiseFallback;
 
-pub(super) fn fixture(name: &str) -> Vec<f32> {
+pub(crate) fn fixture(name: &str) -> Vec<f32> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name);

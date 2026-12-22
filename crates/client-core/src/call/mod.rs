@@ -27,6 +27,7 @@ mod delay;
 mod devices;
 mod driver;
 mod effects;
+mod even_voices;
 mod noise;
 mod report;
 mod share;
@@ -130,8 +131,8 @@ pub struct Connected {
 /// A connected call. Dropping it without [`Call::hang_up`] may leave the media server
 /// thinking you're there until it notices you've gone.
 pub trait Call: Send {
-    /// Start or stop sending and hearing, or change noise suppression. Takes effect at
-    /// once, without reconnecting.
+    /// Start or stop sending and hearing, change noise suppression, or even voices out
+    /// or not. Takes effect at once, without reconnecting.
     fn apply(&self, controls: CallControls);
 
     /// Switch the microphone or the speakers to `device` (`None`: the system default)
@@ -260,6 +261,9 @@ pub struct CallControls {
     pub deafened: bool,
     /// How much noise to take out of what the microphone sends.
     pub noise_suppression: NoiseSuppression,
+    /// Make each person equally loud as they're played. Voices only: never the sound of
+    /// a shared screen.
+    pub even_voices: bool,
 }
 
 /// Why a call ended without us hanging up.
@@ -438,6 +442,8 @@ struct CallsInner {
     noise_choice: Option<NoiseSuppression>,
     /// What suppresses noise in the call and why, as its engine says; `None` without one.
     noise: Option<NoiseSuppressionState>,
+    /// Whether everyone is made equally loud, once read or set; `None` until then.
+    even_voices: Option<bool>,
     /// Your own share.
     share: ScreenShare,
     /// Whose shares you asked to watch (see [`share::still_watchable`]).
@@ -537,6 +543,19 @@ impl Calls {
         let changed = inner.noise != state;
         inner.noise = state;
         changed
+    }
+
+    pub(crate) fn even_voices(&self) -> Option<bool> {
+        self.lock().even_voices
+    }
+
+    pub(crate) fn set_even_voices(&self, on: bool) {
+        self.lock().even_voices = Some(on);
+    }
+
+    /// Keeps the choice as read from the preferences, unless one was set meanwhile.
+    pub(crate) fn remember_even_voices(&self, on: bool) {
+        self.lock().even_voices.get_or_insert(on);
     }
 
     /// The engine, and where the driver hears about sharing from now on.

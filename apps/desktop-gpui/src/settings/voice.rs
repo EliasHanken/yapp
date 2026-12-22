@@ -23,6 +23,7 @@ use yapp_client_core::VoiceInput;
 use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind};
 
 use super::SettingsPanel;
+use super::check::Check;
 use crate::dropdown::{Dropdown, Picked};
 use crate::errors;
 use crate::form;
@@ -152,6 +153,10 @@ pub(super) const BLUETOOTH_NOTE: &str = "Bluetooth headsets switch to call quali
 pub(super) fn bluetooth_note(macos: bool) -> Option<&'static str> {
     macos.then_some(BLUETOOTH_NOTE)
 }
+
+/// Under Output: what making everyone equally loud does, and what it leaves alone.
+const EVEN_VOICES: &str = "Turns quiet people up and loud people down, only for you. Shared \
+     screens and YAPP's own sounds stay as they are.";
 
 /// Why changing a voice setting didn't work.
 fn voice_error(e: &yapp_client_core::ClientError) -> String {
@@ -431,7 +436,27 @@ impl SettingsPanel {
             .gap(Theme::space(3))
             .child(section_label("Output", &t))
             .child(self.render_device("Speakers", &speakers, &devices.outputs, &devices.output, cx))
+            .child(self.render_even_voices(cx))
             .into_any_element()
+    }
+
+    fn render_even_voices(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.client.even_voices();
+        self.check_row(
+            Check {
+                id: "voice-even-voices",
+                label: "Make everyone equally loud",
+                detail: EVEN_VOICES,
+                checked: on,
+                enabled: true,
+            },
+            |this, on, cx| {
+                // Kept and applied at once; the redraw also comes with the event.
+                this.client.set_even_voices(on);
+                cx.notify();
+            },
+            cx,
+        )
     }
 
     /// Open mic or push to talk, with the key for the latter.

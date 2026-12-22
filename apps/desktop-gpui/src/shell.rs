@@ -872,11 +872,13 @@ impl Shell {
                 self.observe_sounds(cx);
                 self.notify_rings(cx);
             }
-            // Settings' Voice page reads the devices and noise suppression while
-            // rendering: redraw it if open.
-            Some(ClientEvent::AudioDevicesChanged | ClientEvent::NoiseSuppressionChanged) => {
-                self.redraw_modal(cx)
-            }
+            // Settings' Voice page reads the devices, noise suppression and whether voices
+            // are evened out while rendering: redraw it if open.
+            Some(
+                ClientEvent::AudioDevicesChanged
+                | ClientEvent::NoiseSuppressionChanged
+                | ClientEvent::EvenVoicesChanged,
+            ) => self.redraw_modal(cx),
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             // How apps are answering, and their answers only you see, are read while
             // rendering.

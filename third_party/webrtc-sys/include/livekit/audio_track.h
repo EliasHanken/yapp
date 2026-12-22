@@ -58,6 +58,10 @@ class AudioTrack : public MediaStreamTrack {
   void remove_sink(const std::shared_ptr<NativeAudioSink>& sink) const;
   rust::String set_audio_processing_options(
       const AudioSourceOptions& options) const;
+  // YAPP patch: the sink of the track's playout processor
+  // (livekit/playout_processing.h), in place of the one before; null for none.
+  void set_playout_sink(
+      std::shared_ptr<webrtc::AudioTrackSinkInterface> sink) const;
 
  private:
   webrtc::AudioTrackInterface* track() const {
@@ -70,6 +74,7 @@ class AudioTrack : public MediaStreamTrack {
   // Keep a strong reference to the added sinks, so we don't need to
   // manage the lifetime safety on the Rust side
   mutable std::vector<std::shared_ptr<NativeAudioSink>> sinks_;
+  mutable std::shared_ptr<webrtc::AudioTrackSinkInterface> playout_sink_;
 };
 
 class NativeAudioSink : public webrtc::AudioTrackSinkInterface {

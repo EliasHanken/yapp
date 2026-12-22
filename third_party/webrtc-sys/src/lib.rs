@@ -32,6 +32,7 @@ pub mod media_stream_track;
 pub mod packet_trailer;
 pub mod peer_connection;
 pub mod peer_connection_factory;
+pub mod playout_processing;
 pub mod prohibit_libsrtp_initialization;
 pub mod rtc_error;
 pub mod rtp_parameters;

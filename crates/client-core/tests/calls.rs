@@ -387,11 +387,13 @@ const OPEN: CallControls = CallControls {
     send: true,
     deafened: false,
     noise_suppression: NoiseSuppression::Strong,
+    even_voices: true,
 };
 const MUTED: CallControls = CallControls {
     send: false,
     deafened: false,
     noise_suppression: NoiseSuppression::Strong,
+    even_voices: true,
 };
 
 async fn env_with_media(pool: PgPool) -> (Env, Arc<FakeMediaServer>) {
@@ -2011,6 +2013,40 @@ async fn noise_suppression_is_strong_until_changed_kept_on_this_device_and_used_
         }],
         "the call starts with it"
     );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn everyone_is_equally_loud_until_turned_off_in_a_call_and_on_this_device(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(alice.even_voices(), "on by default");
+    assert_eq!(engine.call(0).unwrap().1, OPEN, "from the start of a call");
+
+    let mut events = alice.events();
+    alice.set_even_voices(false);
+    assert!(!alice.even_voices(), "at once");
+    told(&mut events, ClientEvent::EvenVoicesChanged).await;
+    let as_they_come = CallControls {
+        even_voices: false,
+        ..OPEN
+    };
+    assert!(
+        eventually(T, || async { engine.call(0).unwrap().1 == as_they_come }).await,
+        "applied to the call"
+    );
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert!(!alice.even_voices(), "remembered");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

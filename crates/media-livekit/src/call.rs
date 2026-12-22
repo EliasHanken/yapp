@@ -24,16 +24,16 @@ use yapp_client_core::call::{
     NoiseFrames, PreviewSize, ShareFrames, ShareStarted, ShareTarget, TileSize,
 };
 
-use crate::Audio;
 use crate::camera::CameraSender;
-use crate::capture::{CameraSource, ScreenSource};
 use crate::devices::{self, IfGone, devices_error};
+use crate::even::{EvenVoices, is_voice};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
 use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::share::Sharer;
 use crate::share::watch::{Watchers, hear_everyone};
 use crate::stats::{self, Totals};
+use crate::{Audio, LiveKitEngine};
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
@@ -74,6 +74,8 @@ pub(crate) struct LiveKitCall {
     sharer: Sharer,
     /// Others' shares and cameras you watch.
     watchers: Arc<Watchers>,
+    /// Makes everyone equally loud.
+    voices: Arc<EvenVoices>,
     /// Your camera, if this engine has one.
     camera: Option<CameraSender>,
 }
@@ -91,14 +93,19 @@ struct Opened {
 
 impl LiveKitCall {
     pub(crate) async fn connect(
-        audio: Audio,
-        screens: Arc<dyn ScreenSource>,
-        cameras: Option<Arc<dyn CameraSource>>,
+        engine: LiveKitEngine,
         pass: MediaPass,
         controls: CallControls,
         selection: DeviceSelection,
         events: CallEvents,
     ) -> Result<(Self, DevicesAtStart), CallError> {
+        let LiveKitEngine {
+            audio,
+            screens,
+            cameras,
+            voices,
+        } = engine;
+        voices.set_on(controls.even_voices);
         // For the log line once connected: where a join's time goes on this device.
         let started = Instant::now();
         let (source, devices, headless, control, hook) = match audio {
@@ -186,6 +193,7 @@ impl LiveKitCall {
         };
 
         let room = Arc::new(room);
+        voices.enter(&room.name());
         hear_everyone(&room);
         let watchers = Arc::new(Watchers::default());
         let deafened = Arc::new(AtomicBool::new(controls.deafened));
@@ -217,9 +225,12 @@ impl LiveKitCall {
             room_events,
             events,
             deafened.clone(),
-            hear,
-            ears.clone(),
+            hear.map(|hear| Ears {
+                hear,
+                listening: ears.clone(),
+            }),
             watchers.clone(),
+            voices.clone(),
         ));
         let (platform, at_start) = match devices {
             Some(opened) => (Some(opened.platform), opened.at_start),
@@ -229,6 +240,7 @@ impl LiveKitCall {
             camera: cameras.map(|cameras| CameraSender::new(cameras, events_for_share.clone())),
             sharer: Sharer::new(screens, events_for_share),
             watchers,
+            voices,
             room,
             microphone,
             deafened,
@@ -282,6 +294,7 @@ impl Call for LiveKitCall {
             *sending = controls.send;
         }
         self.noise.apply(controls.noise_suppression);
+        self.voices.set_on(controls.even_voices);
         let was = self.deafened.swap(controls.deafened, Ordering::SeqCst);
         if was != controls.deafened {
             for person in self.room.remote_participants().values() {
@@ -539,15 +552,32 @@ fn hear_or_not(publication: &RemoteTrackPublication, deafened: bool) {
     }
 }
 
+/// Headless only: hands what each person says to the call's `hear`.
+struct Ears {
+    hear: Hear,
+    /// One for each track heard; the call stops them.
+    listening: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl Ears {
+    fn listen(&self, track: &RemoteAudioTrack, identity: String) {
+        let ear = headless::listen(track, identity, self.hear.clone());
+        self.listening
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(ear);
+    }
+}
+
 /// Turns the room's events into the call's, until the room ends.
 async fn follow(
     room: Arc<Room>,
     mut room_events: mpsc::UnboundedReceiver<RoomEvent>,
     events: CallEvents,
     deafened: Arc<AtomicBool>,
-    hear: Option<Hear>,
-    ears: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    ears: Option<Ears>,
     watchers: Arc<Watchers>,
+    voices: Arc<EvenVoices>,
 ) {
     while let Some(event) = room_events.recv().await {
         match event {
@@ -571,10 +601,14 @@ async fn follow(
             } => {
                 watchers.subscribed(&track, &publication, &participant);
                 hear_or_not(&publication, deafened.load(Ordering::SeqCst));
-                if let (RemoteTrack::Audio(track), Some(hear)) = (track, &hear) {
-                    let ear =
-                        headless::listen(&track, participant.identity().to_string(), hear.clone());
-                    ears.lock().unwrap_or_else(|p| p.into_inner()).push(ear);
+                if let RemoteTrack::Audio(track) = track {
+                    let identity = participant.identity().to_string();
+                    if is_voice(publication.source()) {
+                        voices.follow(&identity, &track);
+                    }
+                    if let Some(ears) = &ears {
+                        ears.listen(&track, identity);
+                    }
                 }
             }
             RoomEvent::ActiveSpeakersChanged { .. } => {
