@@ -20,8 +20,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    CameraLook, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass,
-    NoiseFrames, PreviewSize, ShareFrames, ShareStarted, ShareTarget, TileSize,
+    CameraLook, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats,
+    MediaPass, NoiseFrames, PreviewSize, ShareFrames, ShareStarted, ShareTarget, TileSize,
 };
 
 use crate::camera::CameraSender;
@@ -631,7 +631,15 @@ async fn follow(
                 events.send(CallEvent::Speakers(others_speaking(&room)));
             }
             RoomEvent::Reconnecting => events.send(CallEvent::Reconnecting),
-            RoomEvent::Reconnected => events.send(CallEvent::Reconnected),
+            RoomEvent::Reconnected => {
+                events.send(CallEvent::Reconnected);
+                for sent in sent.iter().filter(|sent| sent.is_lost(&room)) {
+                    tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");
+                    if let Some(ended) = ended_by_reconnect(sent.source()) {
+                        events.send(ended);
+                    }
+                }
+            }
             RoomEvent::Disconnected { reason } => {
                 events.send(CallEvent::Ended(end_of(reason.into())));
                 return;
@@ -640,6 +648,16 @@ async fn follow(
         }
     }
     events.send(CallEvent::Ended(CallEnd::Lost));
+}
+
+/// What to say of a video from `source` that a reconnect left out of the room.
+fn ended_by_reconnect(source: TrackSource) -> Option<CallEvent> {
+    let why = "it couldn't be sent again after the connection dropped";
+    let end = CaptureEnd::Failed(why.into());
+    match source {
+        TrackSource::Screenshare => Some(CallEvent::ShareEnded(end)),
+        _ => None,
+    }
 }
 
 fn end_of(reason: DisconnectReason) -> CallEnd {

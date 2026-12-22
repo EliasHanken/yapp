@@ -1,5 +1,6 @@
 //! What you stopped stays stopped through a full reconnect, when the SDK publishes
-//! everything anew under new ids. Against a real LiveKit; skipped unless one is running
+//! everything anew under new ids, and what it couldn't publish again isn't said to be on.
+//! Against a real LiveKit; skipped unless one is running
 //! (tests/calls.rs's header says how).
 
 use std::time::Duration;
@@ -22,6 +23,7 @@ struct Placed {
     call: LiveKitCall,
     media: LiveKit,
     channel: String,
+    heard: mpsc::UnboundedReceiver<CallEvent>,
 }
 
 /// A headless call, if there is a LiveKit to place it through.
@@ -56,7 +58,7 @@ async fn placed() -> Option<Placed> {
         hear: None,
         pace: Pace::default(),
     };
-    let (events, _heard) = CallEvents::channel();
+    let (events, heard) = CallEvents::channel();
     let pass = MediaPass {
         url: pass.url,
         token: pass.token,
@@ -79,6 +81,7 @@ async fn placed() -> Option<Placed> {
         call,
         media,
         channel: channel.to_string(),
+        heard,
     })
 }
 
@@ -131,6 +134,30 @@ impl Placed {
     }
 }
 
+impl Placed {
+    /// As if the SDK couldn't publish the video from `source` anew: out of the room behind
+    /// the call's back, and a full reconnect that ends without it.
+    async fn reconnect_without(&self, source: TrackSource) {
+        for sid in self.sids(source) {
+            let me = self.call.room.local_participant();
+            me.unpublish_track(&sid).await.unwrap();
+        }
+        self.reconnect_in_full().await;
+    }
+
+    /// The first of what the call said that `is` what's waited for.
+    async fn hears<R>(&mut self, is: impl Fn(CallEvent) -> Option<R>) -> R {
+        let heard = async {
+            loop {
+                if let Some(it) = is(self.heard.recv().await.expect("a call")) {
+                    return it;
+                }
+            }
+        };
+        tokio::time::timeout(T, heard).await.expect("said")
+    }
+}
+
 const SCREEN: &str = "SCREEN_SHARE";
 
 #[tokio::test(flavor = "multi_thread")]
@@ -165,5 +192,39 @@ async fn a_share_stopped_during_a_full_reconnect_doesnt_come_back() {
         .await;
     placed.call.stop_sharing().await;
     assert!(placed.stays_gone(SCREEN).await, "came back");
+    Box::new(placed.call).hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_a_reconnect_lost_is_said_to_have_ended() {
+    let Some(mut placed) = placed().await else {
+        return;
+    };
+    placed.call.share(ShareTarget::Screen(1)).await.unwrap();
+    placed.reconnect_without(TrackSource::Screenshare).await;
+    let ended = |heard| match heard {
+        CallEvent::ShareEnded(end) => Some(end),
+        _ => None,
+    };
+    let why = placed.hears(ended).await;
+    assert!(matches!(why, CaptureEnd::Failed(_)), "{why:?}");
+    Box::new(placed.call).hang_up().await;
+}
+
+/// One that was sent anew goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_sent_again_after_a_reconnect_goes_on() {
+    let Some(mut placed) = placed().await else {
+        return;
+    };
+    placed.call.share(ShareTarget::Screen(1)).await.unwrap();
+    placed.reconnect_in_full().await;
+    let over = |heard| matches!(heard, CallEvent::Reconnected).then_some(());
+    placed.hears(over).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(heard) = placed.heard.try_recv() {
+        assert!(!matches!(heard, CallEvent::ShareEnded(_)), "{heard:?}");
+    }
+    assert!(placed.comes_to_carry(SCREEN, true).await);
     Box::new(placed.call).hang_up().await;
 }

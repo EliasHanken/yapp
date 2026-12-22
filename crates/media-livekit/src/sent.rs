@@ -6,9 +6,10 @@
 //! goes by the id a track was first published under: what is sent is found in the room by
 //! its source. While the SDK is at it, a track is out of the room and not in it again yet;
 //! one taken down just then comes back afterwards, and is taken down again as it does
-//! ([`Sent::republished`]).
+//! ([`Sent::republished`]). One the SDK couldn't publish again is told apart once the
+//! reconnect is over ([`Sent::is_lost`]), as nothing else says so.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::*;
@@ -17,9 +18,15 @@ use livekit::prelude::*;
 #[derive(Clone)]
 pub(crate) struct Sent {
     source: TrackSource,
-    /// The track that is to be in the room, by its own id, which stays the same however
-    /// often it's published.
-    track: Arc<Mutex<Option<String>>>,
+    track: Arc<Mutex<Option<Track>>>,
+}
+
+/// The track that is to be in the room.
+struct Track {
+    /// Its own id, which stays the same however often it's published.
+    id: String,
+    /// It was in the room once: from then on it only leaves by itself.
+    published: bool,
 }
 
 impl Sent {
@@ -37,13 +44,18 @@ impl Sent {
         track: LocalVideoTrack,
         options: TrackPublishOptions,
     ) -> RoomResult<()> {
-        self.set(Some(track.rtc_track().id()));
+        let id = track.rtc_track().id();
+        self.set(Some(Track {
+            id: id.clone(),
+            published: false,
+        }));
         let published = room
             .local_participant()
             .publish_track(LocalTrack::Video(track), options)
             .await;
-        if published.is_err() {
-            self.set(None);
+        match &published {
+            Ok(_) => self.is_published(&id),
+            Err(_) => self.set(None),
         }
         published.map(drop)
     }
@@ -67,20 +79,44 @@ impl Sent {
             Some(LocalTrack::Video(track)) => track.rtc_track().id(),
             _ => return,
         };
-        if self.now().as_ref() != Some(&track) {
+        if self.now().is_none_or(|now| now != track) {
             tracing::debug!(source = ?self.source, "came back after it was stopped");
             take_out(room, publication).await;
         }
     }
 
-    fn set(&self, track: Option<String>) {
-        *self.track.lock().unwrap_or_else(|p| p.into_inner()) = track;
+    /// Whether the video should be in `room` and isn't, the SDK having failed to publish it
+    /// anew. Asked once a reconnect is over; false while another is going on.
+    pub(crate) fn is_lost(&self, room: &Room) -> bool {
+        let to_be_there = self.lock().as_ref().is_some_and(|t| t.published);
+        let there = || {
+            let publications = room.local_participant().track_publications();
+            publications.values().any(|p| p.source() == self.source)
+        };
+        to_be_there && !there() && room.connection_state() == ConnectionState::Connected
+    }
+
+    pub(crate) fn source(&self) -> TrackSource {
+        self.source
+    }
+
+    fn set(&self, track: Option<Track>) {
+        *self.lock() = track;
+    }
+
+    /// The track `id` is in the room, unless another took its place meanwhile.
+    fn is_published(&self, id: &str) {
+        if let Some(track) = self.lock().as_mut().filter(|t| t.id == id) {
+            track.published = true;
+        }
     }
 
     fn now(&self) -> Option<String> {
-        (self.track.lock())
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        self.lock().as_ref().map(|t| t.id.clone())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Track>> {
+        self.track.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
