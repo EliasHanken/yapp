@@ -12,6 +12,32 @@ portable client core with an offline cache, and a desktop app on
 screen sharing (M2b) is being built. See [the roadmap](docs/roadmap.md). Nothing here is production-ready: don't expose a server from this
 repository to the internet.
 
+## Install
+
+**Windows** (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/EliasHanken/yapp/main/install.ps1 | iex
+```
+
+**Linux** (from version 0.0.3; 0.0.2 opens no window there):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/EliasHanken/yapp/main/install.sh | sh
+```
+
+**macOS:** no download yet; [build it](#quick-start) for now.
+
+Then sign in with a server address and an invite from someone on that server. Both lines
+install for your user only, without an administrator, and check the download's SHA-256. The
+builds for Windows aren't signed yet. You can read the scripts first
+([install.ps1](install.ps1), [install.sh](install.sh)), or take a file from
+[the releases](https://github.com/EliasHanken/yapp/releases).
+
+**To update,** run the same line again. YAPP also looks for updates by itself every six
+hours and offers **Restart to update** in Settings › About, where you can check by hand too.
+No version has been sent that way yet: 0.0.3 will be the first.
+
 ## What works today
 
 - **Accounts and devices:** sign-up by invite, sessions per device, profiles with picture,
