@@ -23,7 +23,7 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 |---|---|---|---|
 | Open | Mark as read ✅ | everyone | Only when it has unread messages |
 | Everyday | Mute ✅ / Unmute ✅ · for 1 hour, 8 hours, a day, until I turn it back on ✅ | everyone | The timed choices need a server with `mute.timed.v1`; older servers get on and off |
-| | Notify about… ✅ all messages, mentions only | everyone | Mentions only is a mute; "nothing" needs a notify level on the server |
+| | Notify about… ✅ mentions and unread count, mentions only | everyone | Mentions only is a mute; "all messages" and "nothing" need a notify level on the server |
 | | Invite people ✅ | who may invite | Opens the invite with this channel picked |
 | | Pin to top of the sidebar | everyone | Your own order, only for you |
 | Copy | Copy link to the channel ✅ | everyone | A `yapp://channel/…` link; opening it in the app comes next |

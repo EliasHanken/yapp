@@ -427,6 +427,15 @@ pub(crate) mod testing {
         false
     }
 
+    /// The same for about a second, for what isn't to happen.
+    pub(crate) fn run_jobs(rt: &tokio::runtime::Runtime, cx: &mut VisualTestContext) {
+        let mut rounds = 0;
+        run_jobs_until(rt, cx, |_| {
+            rounds += 1;
+            rounds > 200
+        });
+    }
+
     mod tests {
         use std::cell::Cell;
         use std::rc::Rc;

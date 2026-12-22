@@ -18,6 +18,7 @@ use gpui::{
 use yapp_protocol::http::AttachmentDto;
 
 use crate::attachments::LocalFile;
+use crate::form::{step_focus_within, trap_focus};
 use crate::gallery::{Gallery, SIDE_ROOM, TOP_ROOM};
 use crate::icons::Icon;
 use crate::image_zoom::{Frame, KEY_STEP, Zoom, is_click};
@@ -51,6 +52,16 @@ struct Press {
 /// the whole window, so its stage starts after the arrow column and the toolbar.
 fn stage_point(at: Point<Pixels>) -> (f32, f32) {
     (at.x.as_f32() - SIDE_ROOM, at.y.as_f32() - TOP_ROOM)
+}
+
+/// The 1:1 / fit button of an image in `frame`, its label and key: offered while there's
+/// something to switch to.
+fn zoom_switch(frame: Option<Frame>, zoom: Zoom) -> Option<(Icon, &'static str, &'static str)> {
+    match (frame, zoom.is_fitted()) {
+        (Some(f), true) if f.actual() > 1.0 => Some((Icon::Enlarge, "Actual size", "1")),
+        (Some(_), false) => Some((Icon::Shrink, "Fit to window", "0")),
+        _ => None,
+    }
 }
 
 impl Shell {
@@ -106,7 +117,58 @@ impl Shell {
         if let Some(focus) = &viewer.restore {
             window.focus(focus, cx);
         }
+        self.mark_seen_if_watching(cx);
         cx.notify();
+    }
+
+    /// Tab (`forward`) or ⇧Tab with the viewer open: round its controls, or back to them
+    /// if the keys got behind it. Returns whether it is open.
+    pub(crate) fn step_in_image_viewer(
+        &self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(viewer) = &self.image_viewer else {
+            return false;
+        };
+        if !viewer.focus.contains_focused(window, cx) {
+            window.focus(&viewer.focus, cx);
+        }
+        step_focus_within(&viewer.focus, forward, window, cx);
+        true
+    }
+
+    /// A button that had the keys is about to go (no more images that way): the viewer
+    /// takes them, or its own keys and Escape would stop working.
+    fn keys_to_viewer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(viewer) = &self.image_viewer
+            && viewer.focus.contains_focused(window, cx)
+        {
+            window.focus(&viewer.focus, cx);
+        }
+    }
+
+    /// An arrow button's press.
+    fn arrow_pressed(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_image(by, cx);
+        let more = self.image_viewer.as_ref().is_some_and(|v| match by < 0 {
+            true => v.gallery.has_previous(),
+            false => v.gallery.has_next(),
+        });
+        if !more {
+            self.keys_to_viewer(window, cx);
+        }
+    }
+
+    /// The "Actual size" and "Fit to window" button's press.
+    fn switch_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_image(window, cx, |z, f| z.toggle_actual((0.0, 0.0), f));
+        let frame = self.viewer_frame(window);
+        let zoom = self.image_viewer.as_ref().map(|v| v.zoom);
+        if zoom.and_then(|zoom| zoom_switch(frame, zoom)).is_none() {
+            self.keys_to_viewer(window, cx);
+        }
     }
 
     fn step_image(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -282,12 +344,7 @@ impl Shell {
         let path = self.local_file(&file, cx);
         let failed = matches!(self.local_files.get(&file.id), Some(LocalFile::Failed));
         let (left, top, w, h) = frame.map_or((0.0, 0.0, 1.0, 1.0), |f| f.placed(zoom));
-        // The 1:1 / fit switch: offered while there's something to switch to.
-        let switch = match (frame, zoom.is_fitted()) {
-            (Some(f), true) if f.actual() > 1.0 => Some((Icon::Enlarge, "Actual size", "1")),
-            (Some(_), false) => Some((Icon::Shrink, "Fit to window", "0")),
-            _ => None,
-        };
+        let switch = zoom_switch(frame, zoom);
         let percent = frame
             .filter(|_| !zoom.is_fitted())
             .map(|f| zoom.percent(&f));
@@ -319,9 +376,7 @@ impl Shell {
                     IconButton::new("viewer-zoom", glyph, label)
                         .shortcut(keys)
                         .build(&t)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.zoom_image(window, cx, |z, f| z.toggle_actual((0.0, 0.0), f))
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.switch_zoom(window, cx))),
                 )
             })
             .when_some(path.clone(), |d, path| {
@@ -387,8 +442,9 @@ impl Shell {
                 .child("Couldn't load this image")
                 .child(
                     icon_button("viewer-retry", Icon::Retry, "Try again", &t).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             this.local_files.remove(&id);
+                            this.keys_to_viewer(window, cx);
                             cx.notify();
                         }),
                     ),
@@ -400,7 +456,9 @@ impl Shell {
                 IconButton::new(id, glyph, label)
                     .shortcut(keys)
                     .build(&t)
-                    .on_click(cx.listener(move |this, _, _, cx| this.step_image(by, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.arrow_pressed(by, window, cx)),
+                    ),
             )
         };
         let stage = div()
@@ -471,12 +529,9 @@ impl Shell {
             .children(note);
 
         Some(
-            div()
-                .id("image-viewer")
+            trap_focus(div().id("image-viewer"), &focus)
                 .role(Role::Dialog)
                 .aria_label(SharedString::from(format!("Image: {}", file.name)))
-                .key_context("ImageViewer")
-                .track_focus(&focus)
                 .on_key_down(
                     cx.listener(|this, ev, window, cx| this.image_viewer_key(ev, window, cx)),
                 )

@@ -591,6 +591,7 @@ async fn one_change_reads_only_what_changed() {
     let mut look = Look::default();
     look.note(&ClientEvent::ReadChanged {
         channel_id: channels[0],
+        marked_unread: false,
     });
     assert_eq!(timed("a channel read", look), 0);
     let (channel_id, root_id) = roots[0];

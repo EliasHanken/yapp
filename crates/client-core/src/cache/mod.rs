@@ -239,6 +239,8 @@ impl Draft {
 pub struct SearchHit {
     pub channel_id: ChannelId,
     pub local_id: i64,
+    pub author: UserDto,
+    pub created_at_ms: i64,
     /// Matching excerpt with the match wrapped in `[` and `]` (for a word search), or
     /// the message's start.
     pub snippet: String,
@@ -255,6 +257,8 @@ pub struct MessageQuery<'a> {
     pub from: Option<&'a str>,
     /// In channels of this name (lowercase).
     pub channel: Option<&'a str>,
+    /// Sent at this Unix time in milliseconds or later.
+    pub since_ms: Option<i64>,
 }
 
 /// How much of a message a search hit shows when there's no word match to centre on.
@@ -1944,8 +1948,11 @@ impl Cache {
         // are found once, there.
         const FILTERS: &str = "m.call IS NULL AND (?3 IS NULL OR m.author_id IN
                  (SELECT id FROM users WHERE lower(username) = ?3))
-             AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))";
-        let filtered = query.from.is_some() || query.channel.is_some();
+             AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))
+             AND (?5 IS NULL OR m.created_at_ms >= ?5)";
+        const ROW: &str = "m.thread_root, m.seq, m.created_at_ms, u.id, u.username, \
+             u.display_name, u.avatar_id, u.bot";
+        let filtered = query.from.is_some() || query.channel.is_some() || query.since_ms.is_some();
         let indexed = query.text.chars().count() >= 3;
         if !indexed && !filtered {
             return Ok(Vec::new());
@@ -1954,15 +1961,16 @@ impl Cache {
             let phrase = format!("\"{}\"", query.text.replace('"', "\"\""));
             let sql = format!(
                 "SELECT m.channel_id, m.local_id, snippet(messages_fts, 0, '[', ']', '…', 12),
-                     m.thread_root, m.seq
+                     {ROW}
                  FROM messages_fts JOIN messages m ON m.local_id = messages_fts.rowid
+                 JOIN users u ON u.id = m.author_id
                  WHERE messages_fts MATCH ?1 AND {FILTERS} ORDER BY rank LIMIT ?2"
             );
             (phrase, sql)
         } else {
             let sql = format!(
-                "SELECT m.channel_id, m.local_id, m.body, m.thread_root, m.seq
-                 FROM messages m
+                "SELECT m.channel_id, m.local_id, m.body, {ROW}
+                 FROM messages m JOIN users u ON u.id = m.author_id
                  WHERE m.deleted = 0 AND instr(lower(m.body), lower(?1)) > 0 AND {FILTERS}
                  ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?2"
             );
@@ -1970,7 +1978,13 @@ impl Cache {
         };
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&sql)?;
-            let args = params![matching, limit as i64, query.from, query.channel];
+            let args = params![
+                matching,
+                limit as i64,
+                query.from,
+                query.channel,
+                query.since_ms
+            ];
             let rows = stmt.query_map(args, |r| {
                 let text: String = r.get(2)?;
                 let in_channel = r.get::<_, Option<i64>>(4)?.is_some();
@@ -1980,6 +1994,14 @@ impl Cache {
                 Ok(SearchHit {
                     channel_id: ChannelId::from_uuid(uuid_at(r, 0)?),
                     local_id: r.get(1)?,
+                    author: UserDto {
+                        id: UserId::from_uuid(uuid_at(r, 6)?),
+                        username: r.get(7)?,
+                        display_name: r.get(8)?,
+                        avatar: opt_uuid_at(r, 9)?.map(ProfileImageId::from_uuid),
+                        bot: r.get(10)?,
+                    },
+                    created_at_ms: r.get(5)?,
                     snippet: if indexed { text } else { plain_snippet(&text) },
                     in_thread,
                 })

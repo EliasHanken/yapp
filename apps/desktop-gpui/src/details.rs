@@ -11,6 +11,7 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Status};
 use yapp_protocol::http::UserDto;
 
+use crate::channel_menu::Notify;
 use crate::icons::icon;
 use crate::people::conversation_name;
 use crate::profile_card::Opener;
@@ -127,12 +128,12 @@ fn people_and_bots(list: Vec<UserDto>) -> (Vec<UserDto>, Vec<UserDto>) {
     list.into_iter().partition(|u| !u.bot)
 }
 
-/// What notifications you get from a channel, in words.
-fn notify_label(muted: bool) -> &'static str {
-    if muted {
-        "Mentions only"
-    } else {
-        "All messages"
+/// What notifications you get from a conversation, in words (a channel's are
+/// [`Notify::label`]).
+fn direct_notify_label(muted: bool) -> &'static str {
+    match muted {
+        true => "Nothing",
+        false => "All messages",
     }
 }
 
@@ -195,7 +196,7 @@ impl Shell {
                         .child(property_row("Type", describe(ch.kind, ch.medium), &t))
                         .child(property_row("Topic", topic, &t))
                         .child(property_row("Members", count, &t))
-                        .child(property_row("Notify", notify_label(ch.muted), &t)),
+                        .child(property_row("Notify", Notify::of(ch.muted).label(), &t)),
                 )
                 .children(self.render_widgets(cx))
                 .child(divider())
@@ -230,7 +231,7 @@ impl Shell {
                 )
                 .child(property_list(&t).child(property_row(
                     "Notify",
-                    notify_label(direct.muted),
+                    direct_notify_label(direct.muted),
                     &t,
                 )))
                 .child(divider())
@@ -414,8 +415,10 @@ mod tests {
 
     #[test]
     fn notifications_are_described_in_words() {
-        assert_eq!(notify_label(false), "All messages");
-        assert_eq!(notify_label(true), "Mentions only");
+        assert_eq!(Notify::of(false).label(), "Mentions and unread count");
+        assert_eq!(Notify::of(true).label(), "Mentions only");
+        assert_eq!(direct_notify_label(false), "All messages");
+        assert_eq!(direct_notify_label(true), "Nothing");
     }
 
     #[test]

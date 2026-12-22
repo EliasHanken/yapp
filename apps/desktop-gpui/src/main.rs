@@ -24,9 +24,11 @@ mod bridge;
 mod call_controls;
 mod call_details;
 mod calls;
+mod catching_up;
 mod channel_editor;
 mod channel_menu;
 mod codes_step;
+mod coming_back;
 mod command_chip;
 mod command_form;
 mod command_options;
@@ -118,6 +120,8 @@ mod share;
 mod share_picker;
 mod share_video;
 mod shell;
+#[cfg(test)]
+mod shell_fixture;
 mod sign_in;
 mod sounds;
 mod stage;
@@ -127,6 +131,7 @@ mod status_sentence;
 mod sticker_shelves;
 mod sticker_suggestions;
 mod suggestions;
+mod tabbing;
 mod text_input;
 mod text_layout;
 mod text_model;
@@ -150,6 +155,7 @@ mod welcome;
 mod welcome_page;
 mod whats_new;
 mod workspace_apps;
+mod workspace_menu;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
 
@@ -249,6 +255,7 @@ fn main() {
         ui::menu::bind_keys(cx);
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
+        tabbing::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
@@ -338,6 +345,11 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, shell),
         KeyBinding::new("cmd-i", ToggleInspector, shell),
         KeyBinding::new("ctrl-i", ToggleInspector, shell),
+        KeyBinding::new(
+            catching_up::MARK_READ_KEYS,
+            catching_up::MarkOpenRead,
+            shell,
+        ),
         KeyBinding::new("cmd-z", UndoToast, shell),
         KeyBinding::new("ctrl-z", UndoToast, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),

@@ -218,6 +218,9 @@ pub enum ClientEvent {
     /// Where you have read the channel up to moved (here or on another device).
     ReadChanged {
         channel_id: ChannelId,
+        /// It was marked unread, so the mark went back: someone looking at the channel
+        /// shouldn't read it again at once.
+        marked_unread: bool,
     },
     /// Someone's name or picture changed (yours included).
     UserChanged {
@@ -1172,6 +1175,20 @@ impl ClientHandle {
             self.shared.queue_read(channel, seq);
             let _ = self.shared.events.send(ClientEvent::ReadChanged {
                 channel_id: channel,
+                marked_unread: false,
+            });
+        }
+        Ok(())
+    }
+
+    /// You have read `channel` up to the message at `seq`, not yet what's after it: for
+    /// reading on from where you stopped. The mark never goes back.
+    pub async fn mark_read_to(&self, channel: ChannelId, seq: Seq) -> Result<()> {
+        if self.shared.cache.set_read(channel, seq).await? {
+            self.shared.queue_read(channel, seq);
+            let _ = self.shared.events.send(ClientEvent::ReadChanged {
+                channel_id: channel,
+                marked_unread: false,
             });
         }
         Ok(())
@@ -1201,6 +1218,7 @@ impl ClientHandle {
         if self.shared.cache.set_read_back(channel, back).await? {
             let _ = self.shared.events.send(ClientEvent::ReadChanged {
                 channel_id: channel,
+                marked_unread: true,
             });
         }
         Ok(())
@@ -1233,6 +1251,12 @@ impl ClientHandle {
     /// Where you have read `channel` up to: later messages from others are new.
     pub fn read_up_to(&self, channel: ChannelId) -> Result<Seq> {
         self.shared.cache.read_up_to(channel, self.shared.user.id)
+    }
+
+    /// Whether this device holds everything you haven't read in `channel`; if not,
+    /// [`Self::load_unread`] fetches it.
+    pub fn holds_unread(&self, channel: ChannelId) -> Result<bool> {
+        self.shared.cache.holds_unread(channel, self.shared.user.id)
     }
 
     /// Others' messages in `channel` after `after` that this device holds, newest
@@ -1471,11 +1495,23 @@ impl ClientHandle {
     /// Cached messages matching `query`: words, with `from:` and `in:` filters (see
     /// [`crate::ParsedQuery`]).
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        self.search_since(query, None, limit)
+    }
+
+    /// [`Self::search`], only messages sent at `since_ms` (Unix time) or later: where
+    /// `when:` in the query starts in the person's time zone.
+    pub fn search_since(
+        &self,
+        query: &str,
+        since_ms: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
         let parsed = crate::ParsedQuery::parse(query);
         let query = crate::cache::MessageQuery {
             text: &parsed.text,
             from: parsed.from.as_deref(),
             channel: parsed.channel.as_deref(),
+            since_ms,
         };
         self.shared.cache.search_filtered(&query, limit)
     }
@@ -1967,6 +2003,12 @@ impl ClientHandle {
         }
         remove_cache_files(&sh.cache_path)?;
         wiped
+    }
+
+    /// This client's cache, to put things in as a server would, for an app's tests.
+    #[cfg(feature = "testing")]
+    pub fn cache_for_tests(&self) -> Cache {
+        self.shared.cache.clone()
     }
 
     /// Stop syncing and close the cache. Pending sends stay queued on disk.
