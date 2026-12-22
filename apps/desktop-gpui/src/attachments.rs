@@ -10,7 +10,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::cache::Timeline;
+use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::composer::{Attached, Attachment};
 use yapp_client_core::error::ClientError;
 use yapp_client_core::{UploadKind, size_text};
@@ -459,16 +459,21 @@ impl Shell {
     }
 
     /// A message's files: images inline at their fitted size (click opens them in the
-    /// image viewer, `image_viewer.rs`), other files as a name, size and "Save…".
+    /// image viewer, `image_viewer.rs`), voice messages to play (`voice_message/`), other
+    /// files as a name, size and "Save…".
     pub(crate) fn render_attachments(
         &mut self,
-        files: &[AttachmentDto],
+        row: &MessageView,
+        pane: ComposeTarget,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
-        let items: Vec<AnyElement> = files
-            .iter()
-            .map(|f| self.render_attachment(f, &t, cx))
+        let items: Vec<AnyElement> = (row.attachments.iter())
+            .map(|f| {
+                f.voice
+                    .and_then(|voice| self.render_voice_message(row, pane, f, voice, cx))
+                    .unwrap_or_else(|| self.render_attachment(f, &t, cx))
+            })
             .collect();
         div()
             .flex()

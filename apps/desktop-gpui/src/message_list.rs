@@ -9,6 +9,8 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::{MessageView, TimelineView};
 
+use crate::small_moves::RowMoves;
+
 /// Consecutive messages by one author less than this far apart share a header.
 pub const GROUP_GAP_MS: i64 = 5 * 60 * 1000;
 const CHUNK: usize = 128;
@@ -120,6 +122,8 @@ pub struct MessageList {
     pub view: TimelineView,
     pub state: ListState,
     chunks: HashMap<usize, Vec<MessageView>>,
+    /// What just moved in it, to show it moving (`small_moves.rs`).
+    pub(crate) moves: RowMoves,
 }
 
 impl MessageList {
@@ -141,6 +145,7 @@ impl MessageList {
             view,
             state,
             chunks: HashMap::new(),
+            moves: RowMoves::default(),
         }
     }
 
@@ -155,10 +160,12 @@ impl MessageList {
         if !self.chunks.contains_key(&chunk) {
             if self.chunks.len() >= MAX_CHUNKS {
                 self.chunks.clear();
+                self.moves.forget();
             }
             let start = chunk * CHUNK;
             match self.view.rows(start..start + CHUNK) {
                 Ok(rows) => {
+                    self.moves.read(&rows);
                     self.chunks.insert(chunk, rows);
                 }
                 Err(e) => {
@@ -194,6 +201,7 @@ impl MessageList {
     pub fn refresh(&mut self) -> yapp_client_core::error::Result<Refreshed> {
         let old_len = self.view.len();
         let old_first = self.row(0).map(|r| r.local_id);
+        let end_in_view = self.state.is_following_tail();
         self.view.refresh()?;
         self.chunks.clear();
         let new_len = self.view.len();
@@ -204,6 +212,10 @@ impl MessageList {
         match splice_plan(old_len, new_len, prepended) {
             Some(plan) => {
                 move_rows(&self.state, &plan);
+                let mut moves = std::mem::take(&mut self.moves);
+                let sizes = [old_len, prepended, new_len];
+                moves.grew(sizes, end_in_view, |ix| self.row(ix).map(|r| r.local_id));
+                self.moves = moves;
                 Ok(Refreshed::Kept { prepended })
             }
             None => {

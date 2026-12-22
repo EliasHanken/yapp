@@ -43,9 +43,11 @@ mod command_options;
 mod composer;
 mod composer_notice;
 mod composer_palette;
+mod composer_rest;
 mod composer_tools;
 mod confirm;
 mod confirming;
+mod connection;
 mod crash;
 mod crash_offer;
 mod crash_sheet;
@@ -86,6 +88,7 @@ mod link_card;
 mod links;
 mod list_scroll;
 mod lit_faces;
+mod live_call;
 mod local_time;
 mod member_roles;
 mod members;
@@ -148,6 +151,7 @@ mod shell;
 #[cfg(test)]
 mod shell_fixture;
 mod sign_in;
+mod small_moves;
 mod sounds;
 mod stage;
 mod status;
@@ -178,6 +182,7 @@ mod views;
 mod voice;
 mod voice_host;
 mod voice_message;
+mod watch_and_talk;
 mod watching;
 mod welcome;
 mod welcome_page;
@@ -302,6 +307,7 @@ fn main() {
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(NARROWEST_WINDOW), px(400.0))),
                 display_id,
                 focus: true,
                 ..Default::default()
@@ -321,6 +327,9 @@ fn main() {
     });
     drop(rt);
 }
+
+/// The narrowest the window gets: the sidebar, and a message box you can write in.
+pub(crate) const NARROWEST_WINDOW: f32 = 560.0;
 
 /// Quick capture gets this system's shortcut, and sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks
 /// for. Only here: nothing a test runs can reach the screen or take a key.
@@ -423,6 +432,8 @@ fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("cmd-[", BackToActivity, shell),
         KeyBinding::new("ctrl-[", BackToActivity, shell),
+        KeyBinding::new("cmd-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
+        KeyBinding::new("ctrl-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
         KeyBinding::new("cmd-z", UndoToast, shell),
         KeyBinding::new("ctrl-z", UndoToast, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),

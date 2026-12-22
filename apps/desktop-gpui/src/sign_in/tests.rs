@@ -297,6 +297,21 @@ fn a_link_that_no_longer_works_says_so_and_stays(cx: &mut TestAppContext) {
     assert_eq!(s.fields(), [LINK]);
 }
 
+/// Why the last link didn't work isn't said of the next one.
+#[gpui::test]
+fn another_link_takes_the_red_words_away(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {
+        (
+            400,
+            r#"{"error":{"code":"invalid_invite","message":"no"}}"#.into(),
+        )
+    });
+    s.paste_the_link();
+    assert!(s.until_it_says("doesn’t work"));
+    s.cx.simulate_input("m");
+    assert!(!s.says("doesn’t work"));
+}
+
 /// A server from before it could say what an invite is for.
 #[gpui::test]
 fn an_old_server_still_lets_you_join(cx: &mut TestAppContext) {

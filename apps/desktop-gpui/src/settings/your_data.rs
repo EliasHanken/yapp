@@ -20,6 +20,7 @@ use crate::shell::input_colors;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::problem;
 
 pub(super) struct ExportSection {
     export: Remote<Option<ExportDto>>,
@@ -249,12 +250,10 @@ impl SettingsPanel {
                 export_line(export.as_ref(), state.saved.as_deref(), &self.tz)
             }
         };
-        let problem = state.problem.clone().map(|e| {
-            div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e)
-        });
+        let problem = state
+            .problem
+            .clone()
+            .map(|e| problem(e, &t).font_weight(FontWeight::MEDIUM));
         let (ready, may_ask) = match &state.export {
             Remote::Loaded(Some(ExportDto::Ready { .. })) => (true, false),
             Remote::Loaded(Some(ExportDto::Building { .. })) => (false, false),

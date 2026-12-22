@@ -916,6 +916,11 @@ impl ClientHandle {
         self.shared.cache.message(id)
     }
 
+    /// The cached message at row `local_id`, sent or not.
+    pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
+        self.shared.cache.message_at(local_id)
+    }
+
     /// Whether the server has threads (`threads.v1`), as of the last connection; false
     /// until connected once.
     pub fn server_has_threads(&self) -> bool {
@@ -1171,11 +1176,25 @@ impl ClientHandle {
 
     /// A local copy of `file`, downloaded the first time and kept after that.
     pub async fn attachment_file(&self, file: &AttachmentDto) -> Result<PathBuf> {
+        let what = UploadKind::File;
+        self.attachment_file_within(file, what, None).await
+    }
+
+    /// [`Self::attachment_file`], refused as too large a `what` if it's longer than
+    /// `max_bytes`.
+    pub(crate) async fn attachment_file_within(
+        &self,
+        file: &AttachmentDto,
+        what: UploadKind,
+        max_bytes: Option<u64>,
+    ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
         if tokio::fs::try_exists(&path).await? {
             return Ok(path);
         }
-        let bytes = self.shared.api.download_attachment(file.id).await?;
+        let api = &self.shared.api;
+        let bytes = (api.download_attachment(file.id, max_bytes).await?)
+            .ok_or(ClientError::FileTooLarge { what, max_bytes })?;
         self.keep_attachment(file, bytes).await
     }
 
@@ -1203,7 +1222,11 @@ impl ClientHandle {
     }
 
     /// Write `bytes` as `file`'s local copy, whole or not at all.
-    async fn keep_attachment(&self, file: &AttachmentDto, bytes: Vec<u8>) -> Result<PathBuf> {
+    pub(crate) async fn keep_attachment(
+        &self,
+        file: &AttachmentDto,
+        bytes: Vec<u8>,
+    ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
         self.shared.kept_files.write(&path, bytes).await?;
         Ok(path)
