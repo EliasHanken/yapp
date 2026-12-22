@@ -17,8 +17,8 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, LINK_CARDS, MCP,
-    MODERATION, MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROOMS,
+    APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, LINK_CARDS,
+    MCP, MODERATION, MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROOMS,
     THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST, VOICE_PING, WEBHOOKS, WELCOME,
     app_features,
 };
@@ -78,6 +78,8 @@ pub(crate) struct Shared {
     /// Temporary voice rooms, and where you may make one.
     pub(crate) rooms: crate::rooms::Rooms,
     pub(crate) link_cards: crate::link_cards::LinkCards,
+    /// The channels someone keeps you out of.
+    pub(crate) kept_out: crate::channel_bans::KeptOut,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -291,6 +293,7 @@ impl Shared {
         // Shown with the channels: `ChannelsChanged` below tells of it.
         self.rooms.take_directory(&dir);
         self.link_cards.take_directory(&dir);
+        self.kept_out.take_directory(&dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -538,6 +541,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::reports::reconnected(sh);
             let link_cards = ready.features.iter().any(|f| f == LINK_CARDS);
             sh.link_cards.connected(link_cards);
+            let channel_bans = ready.features.iter().any(|f| f == CHANNEL_BANS);
+            sh.kept_out.connected(channel_bans);
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,
