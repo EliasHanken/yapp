@@ -255,6 +255,8 @@ pub struct Shell {
     pub(crate) stage_height: Option<f32>,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
+    /// The cards of the calls ringing you now (`calls`).
+    pub(crate) ring_cards: Vec<crate::calls::RingCard>,
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -564,6 +566,7 @@ impl Shell {
             stage_folded: None,
             stage_height: None,
             ring_clock: Default::default(),
+            ring_cards: Vec::new(),
             ws_ix: 0,
             channel: None,
             list: None,

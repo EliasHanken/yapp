@@ -17,21 +17,8 @@ fn offered(o: &mut Opened<'_>, title: &str) -> Vec<String> {
 
 /// Tab to the button called `label`, and press it.
 fn choose(o: &mut Opened<'_>, label: &str) {
-    tab_to(o, label);
+    o.tab_to(label);
     o.press("enter");
-}
-
-/// Tab to the button called `label`.
-fn tab_to(o: &mut Opened<'_>, label: &str) {
-    for _ in 0..80 {
-        o.cx.simulate_keystrokes("tab");
-        let tree = a11y_tree::tree(o.cx);
-        let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
-        if on.any(|n| n.label.as_deref() == Some(label)) {
-            return;
-        }
-    }
-    panic!("Tab never reached {label}");
 }
 
 /// Your workspace Home with one empty channel, general, changed by `change`.
@@ -128,7 +115,7 @@ fn pressed_twice_hello_is_said_once(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_move_that_goes_while_it_has_the_keys_leaves_them_in_the_window(cx: &mut TestAppContext) {
     let mut o = open(cx, vec![home(Role::Owner, |_| {})], Vec::new());
-    tab_to(&mut o, "Invite people");
+    o.tab_to("Invite people");
     // Someone writes, and the offers go.
     let channel = o.shell(|s, _, _| s.channel.expect("open"));
     let first = message(channel, 1, &person("Mira"), "hello");

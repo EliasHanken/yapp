@@ -1,6 +1,7 @@
 //! A button that turns up under the pointer, at the end of the row it's on or in a card
 //! over it, can be pressed by someone who meant what was there before. Where that would
-//! open their microphone, a press counts only once the button has been there to be seen.
+//! open their microphone, or hang up on someone, a press counts only once the button has
+//! been there to be seen.
 
 use std::cell::Cell;
 use std::rc::Rc;

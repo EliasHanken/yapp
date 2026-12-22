@@ -100,7 +100,7 @@ pub(crate) fn asked_to_join(room: ChannelId, muted: bool, cx: &mut App) {
     cx.default_global::<Asked>().0.push((room, muted));
 }
 
-fn asked(o: &mut Opened<'_>) -> Vec<(ChannelId, bool)> {
+pub(crate) fn asked(o: &mut Opened<'_>) -> Vec<(ChannelId, bool)> {
     o.cx.update(|_, cx| std::mem::take(&mut cx.default_global::<Asked>().0))
 }
 
@@ -336,23 +336,10 @@ fn no_card_shows_over_what_opened_while_it_was_due(cx: &mut TestAppContext) {
     }
 }
 
-/// Tab to the control called `label`.
-fn tab_to(o: &mut Opened<'_>, label: &str) {
-    for _ in 0..80 {
-        o.cx.simulate_keystrokes("tab");
-        let tree = a11y_tree::tree(o.cx);
-        let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
-        if on.any(|n| n.label.as_deref() == Some(label)) {
-            return;
-        }
-    }
-    panic!("Tab never reached {label}");
-}
-
 #[gpui::test]
 fn joining_by_keyboard_keeps_the_keys(cx: &mut TestAppContext) {
     let (mut o, room) = lounge(cx, vec![None]);
-    tab_to(&mut o, "Join: lounge");
+    o.tab_to("Join: lounge");
     o.press("enter");
     assert_eq!(asked(&mut o), [(room, false)]);
     joined(&mut o, room);
@@ -367,7 +354,7 @@ fn joining_by_keyboard_keeps_the_keys(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_room_that_empties_with_the_keys_on_its_join_keeps_them(cx: &mut TestAppContext) {
     let (mut o, _) = lounge(cx, vec![None]);
-    tab_to(&mut o, "Join: lounge");
+    o.tab_to("Join: lounge");
     seated(&mut o, Vec::new());
     o.cx.simulate_keystrokes("cmd-k");
     assert!(o.shell(|s, _, _| s.has_modal()));
