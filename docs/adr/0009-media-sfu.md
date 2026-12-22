@@ -16,6 +16,18 @@
 - The media service is a separate process from `yapp-server`. The app server mints
   short-lived, room-scoped tokens only after authorization. Revoking a membership
   disconnects the affected participants.
+- What someone may send while connected follows what they may do (T66). A token says it
+  only as they connect, so the app server tells the media service of each change
+  (LiveKit's `UpdateParticipant`) and compares both now and then. Less takes effect in
+  place, and they hear on; being allowed to speak again takes a new connection, because
+  apps publish their microphone only as they connect. A token keeps the rights it was
+  made with, and LiveKit voids tokens only by removing whoever holds them
+  (`RemoveParticipant` with `revokeTokenTs`, measured on 1.14: it works for someone who
+  isn't in the room too, and covers the tokens LiveKit renewed). It counts in whole
+  seconds and renews a token within moments of its holder connecting, so the server names
+  the next second: whoever is let back in the same one is refused until it has passed,
+  and the call gets in by itself on its next try. So whoever stays connected is left
+  alone, and once they're gone or connect anew their older tokens are voided.
 - Transport encryption (DTLS-SRTP) is not E2EE, and we will not describe it as such.
 - No recording by default.
 - **str0m** (MIT OR Apache-2.0, sans-IO) is a research track for a custom Rust SFU,
