@@ -65,6 +65,12 @@ async fn a_room_comes_and_goes_in_everyones_list(pool: PgPool) {
     assert_eq!(name_of(&bob, room).as_deref(), Some("movie-night"));
     let draft = Timeline::Channel(room);
     alice.save_draft(draft, "coming").await.unwrap();
+    let held = yapp_client_core::SendOptions {
+        hold: Some(Duration::from_secs(60)),
+        ..Default::default()
+    };
+    let sent = alice.send_with(room, "oops", Vec::new(), held).await;
+    let sent = sent.unwrap().message;
 
     bob.end_room(room).await.unwrap();
     assert_eq!(bob.my_room(ws), None);
@@ -75,6 +81,15 @@ async fn a_room_comes_and_goes_in_everyones_list(pool: PgPool) {
     assert!(alice.was_room(room), "still known for what it was");
     assert!(!alice.was_room(env.s.a_general));
     assert_eq!(alice.draft(draft).unwrap(), "", "nothing of it is kept");
+    // Except to say what wasn't sent there.
+    let [unsent] = &alice.take_unsent(|c| c == env.s.a_general)[..] else {
+        panic!("one room went")
+    };
+    assert_eq!(unsent.name, "movie-night");
+    assert_eq!(unsent.messages[0].text, "oops");
+    assert_eq!(unsent.drafts, [(draft, "coming".to_owned())]);
+    let undone = alice.take_back(room, sent).await.unwrap();
+    assert_eq!(undone, yapp_client_core::TakeBack::ChannelGone);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

@@ -60,6 +60,9 @@ pub enum TakeBack {
     Taken(String),
     /// Too late: the outbox has picked it, so it's on its way or sent.
     TooLate,
+    /// There's nothing to take back, and no telling whether it went: its channel isn't
+    /// there any more, and took it along.
+    ChannelGone,
 }
 
 impl ClientHandle {
@@ -73,11 +76,18 @@ impl ClientHandle {
         self.shared.cache.set_pref(KEY, choice.stored()).await
     }
 
-    /// Take back the message sent as `message` while it is held: it leaves the
-    /// timeline here and never reaches the server.
-    pub async fn take_back(&self, message: ClientMessageId) -> Result<TakeBack, ClientError> {
+    /// Take back the message sent as `message` in `channel` while it is held: it leaves
+    /// the timeline here and never reaches the server.
+    pub async fn take_back(
+        &self,
+        channel: ChannelId,
+        message: ClientMessageId,
+    ) -> Result<TakeBack, ClientError> {
         let Some(taken) = self.shared.cache.take_back(message).await? else {
-            return Ok(TakeBack::TooLate);
+            return Ok(match self.shared.cache.has_channel(channel)? {
+                true => TakeBack::TooLate,
+                false => TakeBack::ChannelGone,
+            });
         };
         (self.shared).local_changed(taken.channel, taken.thread_root, taken.also_in_channel);
         Ok(TakeBack::Taken(taken.body))

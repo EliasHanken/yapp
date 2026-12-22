@@ -65,12 +65,19 @@ impl DraftStore {
         })
     }
 
-    fn put(&mut self, timeline: Timeline, text: String) {
+    pub(crate) fn put(&mut self, timeline: Timeline, text: String) {
         if self.known.get(&timeline) == Some(&text) {
             return;
         }
         self.known.insert(timeline, text.clone());
         let _ = self.saves.send(Save::Draft(timeline, text));
+    }
+
+    /// This session's drafts in `channel` and its threads, taken out: '' for one emptied.
+    pub(crate) fn take_in(&mut self, channel: ChannelId) -> HashMap<Timeline, String> {
+        (self.known)
+            .extract_if(|timeline, _| timeline.channel() == channel)
+            .collect()
     }
 
     /// Resolves once every draft put so far is saved (before a restart).

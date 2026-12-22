@@ -58,13 +58,6 @@ impl ClientHandle {
         self.shared.server_rooms.load(Ordering::Relaxed)
     }
 
-    /// Take `dir`'s rooms as if the server had listed them, for tests of apps built on
-    /// this.
-    #[cfg(feature = "testing")]
-    pub fn list_rooms_for_tests(&self, dir: &ListWorkspacesResponse) {
-        self.shared.rooms.take_directory(dir);
-    }
-
     /// Asked of a server without them, nothing is sent.
     fn need_rooms(&self) -> Result<()> {
         match self.server_has_rooms() {

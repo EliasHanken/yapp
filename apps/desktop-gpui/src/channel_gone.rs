@@ -1,7 +1,9 @@
 //! When the channel you're in goes: a temporary room that ended, a private channel you
 //! were taken out of, a workspace you left. The page says so in its place, with what you
-//! hadn't sent there to copy, and there's no message box until you choose a channel:
-//! opening another one by itself would send your next Enter there.
+//! hadn't sent there to copy ([`crate::unsent`]), and there's no message box until you
+//! choose a channel: opening another one by itself would send your next Enter there. Of a
+//! channel you weren't looking at, a notice says it, if you were in its call or hadn't
+//! sent something there.
 
 use std::time::{Duration, Instant};
 
@@ -13,16 +15,20 @@ use gpui::{
 use yapp_client_core::cache::WorkspaceView;
 use yapp_domain::{ChannelId, ChannelKind};
 
-use crate::composer::ComposeTarget;
 use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::empty_state;
+use crate::unsent;
 
 /// How long after a call ended its channel going still explains it: the server takes
 /// everyone out first and tells of the channel right after.
 const CALL_JUST_ENDED: Duration = Duration::from_secs(10);
+
+/// How long the notice stays when it says what you hadn't sent: there's more to read, and
+/// it's nowhere else.
+const UNSENT_SHOWN_FOR: Duration = Duration::from_secs(12);
 
 /// What went, as far as this app can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +84,7 @@ pub(crate) struct ChannelGone {
     channel: ChannelId,
     went: Went,
     call_ended: bool,
-    /// What was typed in it and not sent.
+    /// What you wrote in it and hadn't sent.
     unsent: String,
     copied: bool,
     /// The keyboard is still where it was, in a message box that isn't there.
@@ -124,7 +130,8 @@ impl LastCall {
 
 impl Shell {
     /// The lists were read again, and were `before`: if the open channel isn't in them
-    /// any more, show that it went; say so too of one whose call you were in.
+    /// any more, show that it went; say so too of one whose call you were in, or where you
+    /// hadn't sent something.
     pub(crate) fn notice_gone(
         &mut self,
         before: &[WorkspaceView],
@@ -134,13 +141,19 @@ impl Shell {
         let now = Instant::now();
         self.last_call.observe(self.client.voice_here(), now);
         let cut_off = self.last_call.cut_off(|c| !known(c), now);
-        if let Some(channel) = self.channel.filter(|c| !known(*c)) {
+        let open = self.channel.filter(|c| !known(*c));
+        let edit = open.and_then(|channel| self.put_writing_away(channel, cx));
+        let mut left = self.take_left_behind(before, &known);
+        if let Some(channel) = open {
             let was_room = self.client.was_room(channel);
+            let here = left
+                .extract_if(.., |l| l.channel == channel)
+                .map(|l| l.text);
             let gone = ChannelGone {
                 channel,
                 went: Went::of(channel, was_room, before, &self.workspaces),
                 call_ended: cut_off == Some(channel),
-                unsent: self.take_unsent(cx),
+                unsent: here.chain(edit).collect::<Vec<_>>().join("\n\n"),
                 copied: false,
                 keyboard_left: true,
             };
@@ -151,12 +164,12 @@ impl Shell {
             self.list = None;
             self.channel = None;
             self.gone = Some(gone);
-        } else if let Some(channel) = cut_off {
-            let mut channels = before.iter().flat_map(|w| &w.channels);
-            if let Some(c) = channels.find(|c| c.id == channel) {
-                let text = format!("Your call ended: {} isn't there any more", c.name);
-                self.show_toast(text, None, cx);
-            }
+        }
+        let mut channels = before.iter().flat_map(|w| &w.channels);
+        let call = channels.find(|c| cut_off == Some(c.id) && open != cut_off);
+        if let Some(text) = unsent::notice(call.map(|c| c.name.as_str()), &left) {
+            let longer = (!left.is_empty()).then_some(UNSENT_SHOWN_FOR);
+            self.show_toast_for(text, None, longer, cx);
         }
     }
 
@@ -165,28 +178,6 @@ impl Shell {
         if let Some(gone) = self.gone.as_mut().filter(|g| g.channel == channel) {
             gone.went = Went::Room;
         }
-    }
-
-    /// Take what's typed and not sent out of the message box, an edit and the thread.
-    fn take_unsent(&mut self, cx: &mut Context<Self>) -> String {
-        for target in [ComposeTarget::Channel, ComposeTarget::Thread] {
-            // A half-filled form goes back to text first.
-            self.close_form(target, cx);
-        }
-        let edit = self.editing.take();
-        let texts = [
-            Some(self.composer.draft_text(cx)),
-            edit.map(|e| e.input.read(cx).text().to_owned()),
-            self.thread.as_ref().map(|t| t.composer.draft_text(cx)),
-        ];
-        self.composer.draft_save = None;
-        self.composer.take_model();
-        self.composer.drop_command(cx);
-        self.composer.only_app = None;
-        self.composer.stop_suggesting(cx);
-        (self.composer.input).update(cx, |input, cx| input.set_text(String::new(), cx));
-        let written = texts.into_iter().flatten().filter(|t| !t.trim().is_empty());
-        written.collect::<Vec<_>>().join("\n\n")
     }
 
     /// The page for a channel that went, until you choose another.

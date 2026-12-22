@@ -1035,7 +1035,7 @@ impl Shell {
                 .flat_map(|(i, w)| w.channels.iter().map(move |c| (i, c)))
         };
         all()
-            .find(|(_, c)| c.name == "general")
+            .find(|(_, c)| c.name == "general" && self.client.room(c.id).is_none())
             .or_else(|| all().next())
             .map(|(i, c)| (i, c.id))
     }

@@ -1202,6 +1202,21 @@ impl ClientHandle {
         self.shared.cache.save_draft(timeline, text).await
     }
 
+    /// Take what you hadn't sent in channels that went, once: those `known` doesn't know
+    /// any more, as the lists last read here say.
+    pub fn take_unsent(&self, known: impl Fn(ChannelId) -> bool) -> Vec<crate::cache::Unsent> {
+        self.shared.cache.take_unsent(known)
+    }
+
+    /// Take `dir` as the server's list, for tests of apps built on this.
+    #[cfg(feature = "testing")]
+    pub async fn list_for_tests(
+        &self,
+        dir: yapp_protocol::http::ListWorkspacesResponse,
+    ) -> Result<()> {
+        self.shared.store_directory(dir).await
+    }
+
     /// Others' messages in `channel` you haven't read (as in the sidebar lists).
     pub fn unread(&self, channel: ChannelId) -> Result<u32> {
         self.shared.cache.unread(channel, self.shared.user.id)

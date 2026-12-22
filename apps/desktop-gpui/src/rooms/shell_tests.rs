@@ -5,13 +5,16 @@
 use std::rc::Rc;
 
 use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
-use yapp_client_core::cache::Cache;
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Seq, UserId, WorkspaceId};
-use yapp_protocol::http::{ChannelDto, ListWorkspacesResponse, WorkspaceDto};
+use yapp_client_core::cache::{Cache, Timeline};
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, MessageId, Role, Seq,
+    UserId, WorkspaceId,
+};
+use yapp_protocol::http::{ChannelDto, ListWorkspacesResponse, UserDto, WorkspaceDto};
 use yapp_protocol::rooms::RoomDto;
 
 use crate::a11y_tree;
-use crate::form::testing::offline_client;
+use crate::form::testing::{offline_client, run_jobs_until};
 use crate::shell::Shell;
 
 const ENDED: &str = "The room ended, and its messages were deleted";
@@ -109,16 +112,11 @@ impl<'a> Opened<'a> {
 
     /// The server's list is now `list`.
     fn listed(&mut self, list: &ListWorkspacesResponse) {
-        let path = self.dir.path().join("cache.db");
-        let workspaces = list.workspaces.clone();
-        self.rt.block_on(async {
-            let cache = Cache::open(&path).expect("the cache");
-            (cache.upsert_directory(workspaces, vec![]).await).expect("listed");
-            cache.close().await;
-        });
+        let client = (self.cx).update(|_, cx| self.shell.read(cx).client.clone());
+        let told = client.list_for_tests(list.clone());
+        self.rt.block_on(told).expect("listed");
         self.cx.update(|_, cx| {
             self.shell.update(cx, |s, cx| {
-                s.client.list_rooms_for_tests(list);
                 s.channels_changed(cx);
                 cx.notify();
             })
@@ -154,11 +152,136 @@ impl<'a> Opened<'a> {
         })
     }
 
+    /// What the toast showing says.
+    fn toast(&mut self) -> String {
+        let shell = self.shell.clone();
+        let showing = (self.cx).update(|_, cx| shell.read(cx).toasts.showing());
+        showing
+            .map(|(said, _)| said.to_string())
+            .unwrap_or_default()
+    }
+
     /// Whether the page says `text`.
     fn says(&mut self, text: &str) -> bool {
         let tree = a11y_tree::tree(self.cx);
         (tree.nodes.iter()).any(|n| n.label.as_deref().is_some_and(|l| l.contains(text)))
     }
+}
+
+/// Do `change` to what this device holds.
+fn cached<T>(o: &Opened<'_>, change: impl AsyncFnOnce(&Cache) -> T) -> T {
+    let path = o.dir.path().join("cache.db");
+    o.rt.block_on(async {
+        let cache = Cache::open(&path).expect("the cache");
+        let done = change(&cache).await;
+        cache.close().await;
+        done
+    })
+}
+
+/// You wrote `text` in `channel`, and it waits to be sent: until you can't take it back
+/// any more, if `held`. Its key, and its place on this device.
+fn wrote(o: &mut Opened<'_>, channel: ChannelId, text: &str, held: bool) -> (ClientMessageId, i64) {
+    let me = UserDto {
+        id: (o.cx).update(|_, cx| o.shell.read(cx).client.user_id()),
+        username: "me".into(),
+        display_name: "Me".into(),
+        avatar: None,
+        bot: false,
+    };
+    let (key, body) = (ClientMessageId::new(), MessageBody::parse(text).unwrap());
+    let row = cached(o, async |cache| match held {
+        true => {
+            cache
+                .enqueue_held(channel, key, body, me, 1, i64::MAX)
+                .await
+        }
+        false => cache.enqueue_send(channel, key, body, me, 1).await,
+    });
+    (key, row.expect("queued"))
+}
+
+#[gpui::test]
+fn what_waited_to_be_sent_in_it_is_on_the_page_too(cx: &mut TestAppContext) {
+    let (mut o, list) = Opened::at(cx, |_| {
+        two_workspaces(|ws| room(ws, "adas-room", ChannelKind::Public, UserId::new()))
+    });
+    let room = list.workspaces[1].channels[1].id;
+    wrote(&mut o, room, "written on the train", false);
+    let (_, failed) = wrote(&mut o, room, "refused once", false);
+    let thread = Timeline::Thread {
+        channel: room,
+        root: MessageId::new(),
+    };
+    cached(&o, async |cache| {
+        cache.mark_failed(failed, "too long".into()).await.unwrap();
+        cache.save_draft(thread, "half a reply").await.unwrap();
+    });
+    let shell = o.shell.clone();
+    (o.cx).update(|_, cx| {
+        shell.update(cx, |s, _| {
+            let file = yapp_client_core::composer::Attachment {
+                path: "/tmp/cat.png".into(),
+                name: "cat.png".into(),
+                bytes: 4,
+                image: true,
+            };
+            s.composer.model_mut().attach(file, 10);
+        })
+    });
+    o.cx.simulate_input("just now");
+    o.listed(&without_the_last(list));
+    for text in [
+        "written on the train",
+        "refused once",
+        "half a reply",
+        "just now",
+        "cat.png",
+    ] {
+        assert!(o.says(text), "{text}");
+    }
+}
+
+#[gpui::test]
+fn a_room_that_ends_elsewhere_says_what_you_hadnt_sent(cx: &mut TestAppContext) {
+    let (mut o, list) = Opened::at(cx, |_| {
+        two_workspaces(|ws| room(ws, "adas-room", ChannelKind::Public, UserId::new()))
+    });
+    let [lobby, room] = [0, 1].map(|i| list.workspaces[1].channels[i].id);
+    let shell = o.shell.clone();
+    (o.cx).update(|_, cx| shell.update(cx, |s, cx| s.select_channel(lobby, cx)));
+    wrote(&mut o, room, "see you there", false);
+    o.listed(&without_the_last(list));
+    assert_eq!(o.channel(), Some(lobby), "you stay where you are");
+    let said = o.toast();
+    assert!(said.contains("adas-room"), "{said}");
+    assert!(said.contains("see you there"), "{said}");
+}
+
+#[gpui::test]
+fn undo_doesnt_say_sent_of_what_went_with_its_channel(cx: &mut TestAppContext) {
+    let (mut o, list) = Opened::at(cx, |_| {
+        two_workspaces(|ws| room(ws, "adas-room", ChannelKind::Public, UserId::new()))
+    });
+    let room = list.workspaces[1].channels[1].id;
+    let (message, _) = wrote(&mut o, room, "oops", true);
+    o.listed(&without_the_last(list));
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.show_toast("Sending", None, cx);
+            s.undo_send(Timeline::Channel(room), message, window, cx);
+        })
+    });
+    let answered = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let toast = shell.read(cx).toasts.showing();
+            toast.is_some_and(|(said, _)| said != "Sending")
+        })
+    };
+    assert!(run_jobs_until(&o.rt, o.cx, answered));
+    let said = o.toast();
+    assert!(said.contains("isn't there any more"), "{said}");
 }
 
 /// `list` without the channel on screen.

@@ -14,6 +14,7 @@ mod read;
 mod read_state;
 mod reminders;
 mod threads;
+mod unsent;
 mod view;
 mod writer;
 
@@ -39,6 +40,7 @@ use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
 pub use follows::{FollowedThread, ThreadFollow};
 pub use forums::PostView;
 pub use polls::PollChanged;
+pub use unsent::{Unsent, UnsentMessage};
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
@@ -85,6 +87,8 @@ macro_rules! outbox_head {
 pub(crate) struct Inner {
     writer: writer::Writer,
     reads: read::ReadPool,
+    /// What wasn't sent in channels that went.
+    left: unsent::Left,
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -862,6 +866,7 @@ impl Cache {
             inner: Arc::new(Inner {
                 writer: writer::Writer::spawn(conn)?,
                 reads: read::ReadPool::new(path.to_path_buf()),
+                left: unsent::Left::default(),
             }),
         })
     }
@@ -874,17 +879,19 @@ impl Cache {
     /// anything it no longer lists.
     /// Store the server's workspaces, channels and conversations, dropping any no
     /// longer listed. Returns the channels read further here than the server knows
-    /// (read while offline), to send it.
+    /// (read while offline), to send it. What wasn't sent in those dropped is kept for
+    /// [`Cache::take_unsent`].
     pub async fn upsert_directory(
         &self,
         workspaces: Vec<WorkspaceDto>,
         directs: Vec<DirectDto>,
     ) -> Result<Vec<(ChannelId, Seq)>> {
+        let left = self.inner.left.clone();
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                let ahead = upsert_workspaces_in_tx(&tx, &workspaces, &directs)?;
+                let ahead = upsert_workspaces_in_tx(&tx, &workspaces, &directs, &left)?;
                 tx.commit()?;
                 Ok(ahead)
             })
@@ -1025,11 +1032,12 @@ impl Cache {
         users: Vec<UserDto>,
         messages: Vec<MessageDto>,
     ) -> Result<()> {
+        let left = self.inner.left.clone();
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                upsert_workspaces_in_tx(&tx, &workspaces, &[])?;
+                upsert_workspaces_in_tx(&tx, &workspaces, &[], &left)?;
                 for u in &users {
                     upsert_user(&tx, u)?;
                 }
@@ -1473,15 +1481,16 @@ impl Cache {
             .await
     }
 
-    /// Forget a channel the user can no longer read, with its cached and queued messages.
+    /// Forget a channel the user can no longer read, with its cached messages; what
+    /// wasn't sent there is kept for [`Cache::take_unsent`].
     pub async fn remove_channel(&self, channel: ChannelId) -> Result<()> {
+        let left = self.inner.left.clone();
         self.inner
             .writer
             .run(move |conn| {
-                conn.execute(
-                    "DELETE FROM channels WHERE id = ?1",
-                    [blob(channel.as_uuid())],
-                )?;
+                let tx = conn.transaction()?;
+                left.delete(&tx, &[channel])?;
+                tx.commit()?;
                 Ok(())
             })
             .await
@@ -1868,6 +1877,11 @@ impl Cache {
         })
     }
 
+    /// Whether this device holds `channel`: it was listed when the lists were last read.
+    pub fn has_channel(&self, channel: ChannelId) -> Result<bool> {
+        self.inner.reads.with(|conn| channel_exists(conn, channel))
+    }
+
     /// Whether any server-sequenced message of the channel is cached.
     pub fn has_sent_messages(&self, channel: ChannelId) -> Result<bool> {
         self.inner.reads.with(|conn| {
@@ -2104,6 +2118,7 @@ fn upsert_workspaces_in_tx(
     tx: &Transaction<'_>,
     workspaces: &[WorkspaceDto],
     directs: &[DirectDto],
+    left: &unsent::Left,
 ) -> Result<Vec<(ChannelId, Seq)>> {
     let mut ahead = Vec::new();
     let mut keep_ws = BTreeSet::new();
@@ -2182,7 +2197,7 @@ fn upsert_workspaces_in_tx(
             )?;
         }
     }
-    delete_missing(tx, "channels", &keep_ch)?;
+    left.delete(tx, &unsent::missing(tx, &keep_ch)?)?;
     delete_missing(tx, "workspaces", &keep_ws)?;
     Ok(ahead)
 }
