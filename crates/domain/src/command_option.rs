@@ -70,61 +70,92 @@ impl OptionKind {
     }
 }
 
-/// `text` (what follows a command's name) as one value per option of `kinds`, in order:
+/// An option as [`split_line`] needs to know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slot {
+    pub kind: OptionKind,
+    pub required: bool,
+}
+
+/// In a line, an option left empty that has a filled one after it: `_ tomorrow 9:00
+/// stretch` leaves out who.
+pub const EMPTY_VALUE: &str = "_";
+
+/// `text` (what follows a command's name) as one value per option of `slots`, in order:
 /// a word each, a time as many words as read as one (at `now`, local), text before a time
-/// every word up to it ([`words_before_time`]), and the last option the rest of the line
+/// every word up to it ([`text_then_time`]), and the last option the rest of the line
 /// if it's text. Words left over go to the last value, so
 /// a check of that value says what's wrong. Options nothing was typed for are empty.
-pub fn split_line(kinds: &[OptionKind], text: &str, now: PrimitiveDateTime) -> Vec<String> {
+pub fn split_line(slots: &[Slot], text: &str, now: PrimitiveDateTime) -> Vec<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
-    let mut values = Vec::with_capacity(kinds.len());
-    let mut at = 0;
-    for (i, kind) in kinds.iter().enumerate() {
-        let rest = &words[at.min(words.len())..];
-        let last = i + 1 == kinds.len();
-        let take = match kind {
-            _ if rest.is_empty() => 0,
-            OptionKind::Text if last => rest.len(),
-            OptionKind::Text if kinds[i + 1] == OptionKind::Time => {
-                words_before_time(rest, &kinds[i + 2..], now)
+    let mut takes: Vec<usize> = Vec::with_capacity(slots.len());
+    while let Some((slot, after)) = slots[takes.len()..].split_first() {
+        let rest = &words[takes.iter().sum()..];
+        match slot.kind {
+            _ if rest.is_empty() => takes.push(0),
+            OptionKind::Text if after.is_empty() => takes.push(rest.len()),
+            OptionKind::Text if after[0].kind == OptionKind::Time => {
+                takes.extend(text_then_time(rest, after[0], &after[1..], now));
             }
-            OptionKind::Time => time_words(rest, now),
-            _ => 1,
-        };
-        values.push(rest[..take].join(" "));
-        at += take;
+            OptionKind::Time => takes.push(time_words(rest, now)),
+            _ => takes.push(1),
+        }
     }
-    if at < words.len()
+    let mut left = words.as_slice();
+    let mut values: Vec<String> = Vec::with_capacity(takes.len());
+    for n in takes {
+        let (value, rest) = left.split_at(n);
+        values.push(value.join(" "));
+        left = rest;
+    }
+    if !left.is_empty()
         && let Some(last) = values.last_mut()
     {
-        let extra = words[at..].join(" ");
-        *last = if last.is_empty() {
-            extra
-        } else {
-            format!("{last} {extra}")
-        };
+        if !last.is_empty() {
+            last.push(' ');
+        }
+        last.push_str(&left.join(" "));
     }
     values
 }
 
-/// How many of `words` (at least one) come before the time that ends the line, with at
-/// most a word for each kind in `after`: "Rocket League 21:00 5" is two. All of them if
-/// it ends in none; a number alone at the end ("Portal 2") is part of the text.
-fn words_before_time(words: &[&str], after: &[OptionKind], now: PrimitiveDateTime) -> usize {
-    let ends_line = |rest: &[&str]| {
-        let Some(time) = time_prefix(rest, now) else {
-            return false;
+/// How many of `words` (at least one) are text and how many the `time` after it, with at
+/// most a word for each option in `after` behind them: "Rocket League 21:00 5" is two and
+/// one. Without a time it's all text, but for a number that ends the line, if a number
+/// option may take it ("Valorant 5").
+///
+/// A number alone ("9") is a time only where one is required, or with text behind it;
+/// "Portal 2" and "Valorant 5" don't start at two and at five.
+fn text_then_time(
+    words: &[&str],
+    time: Slot,
+    after: &[Slot],
+    now: PrimitiveDateTime,
+) -> [usize; 2] {
+    let digits = |word: &str| word.chars().all(|c| c.is_ascii_digit());
+    let numbered = after.first().is_some_and(|s| s.kind == OptionKind::Number);
+    let time_from = |rest: &[&str]| {
+        let len = match rest[0] {
+            EMPTY_VALUE => 1,
+            _ => time_prefix(rest, now)?,
         };
-        let bare = rest.len() == 1 && rest[0].chars().all(|c| c.is_ascii_digit());
-        let left = &rest[time..];
-        let last_is_text = after.last() == Some(&OptionKind::Text);
+        let unsure = len == 1 && digits(rest[0]) && (numbered || rest.len() == 1);
+        let left = &rest[len..];
         let fits = (after.iter().zip(left))
-            .all(|(kind, word)| *kind != OptionKind::Number || number_of(word).is_ok());
-        !bare && fits && (last_is_text || left.len() <= after.len())
+            .all(|(slot, word)| slot.kind != OptionKind::Number || number_of(word).is_ok());
+        let last_is_text = after.last().is_some_and(|s| s.kind == OptionKind::Text);
+        let ends = last_is_text || left.len() <= after.len();
+        (fits && ends && (time.required || !unsure)).then_some(len)
     };
-    (1..words.len())
-        .find(|&n| ends_line(&words[n..]))
-        .unwrap_or(words.len())
+    if let Some(found) = (1..words.len()).find_map(|n| Some([n, time_from(&words[n..])?])) {
+        return found;
+    }
+    let number = numbered
+        && !time.required
+        && after[1..].iter().all(|s| !s.required)
+        && words.len() > 1
+        && digits(words[words.len() - 1]);
+    [words.len() - usize::from(number), 0]
 }
 
 /// How many of `words` (at least one) read as a time.
@@ -317,18 +348,29 @@ mod tests {
     /// A Wednesday afternoon.
     const NOW: PrimitiveDateTime = datetime!(2026-12-16 14:10);
 
+    /// Options of `kinds`, none required.
+    fn free<const N: usize>(kinds: [OptionKind; N]) -> [Slot; N] {
+        kinds.map(|kind| Slot {
+            kind,
+            required: false,
+        })
+    }
+
+    /// The same, all required.
+    fn needed<const N: usize>(kinds: [OptionKind; N]) -> [Slot; N] {
+        kinds.map(|kind| Slot {
+            kind,
+            required: true,
+        })
+    }
+
     #[test]
     fn text_before_a_time_is_every_word_up_to_it() {
-        let split = |line| split_line(&[Text, Time, Number], line, NOW);
+        let split = |line| split_line(&free([Text, Time, Number]), line, NOW);
         for (line, what, when, number) in [
             ("Valorant 21:00 5", "Valorant", "21:00", "5"),
             ("Rocket League 21:00 5", "Rocket League", "21:00", "5"),
-            (
-                "Rocket League tomorrow 21:00",
-                "Rocket League",
-                "tomorrow 21:00",
-                "",
-            ),
+            ("Raid tomorrow 21:00", "Raid", "tomorrow 21:00", ""),
             (
                 "Left 4 Dead 2 in 2 hours 4",
                 "Left 4 Dead 2",
@@ -336,12 +378,19 @@ mod tests {
                 "4",
             ),
             ("Rocket League", "Rocket League", "", ""),
-            ("Portal 2", "Portal 2", "", ""),
             ("Valorant", "Valorant", "", ""),
+            ("5", "5", "", ""),
+            // A number alone isn't an optional time: it's the number.
+            ("Valorant 5", "Valorant", "", "5"),
+            ("Rocket League 5", "Rocket League", "", "5"),
+            ("Battlefield 6 4", "Battlefield 6", "", "4"),
+            ("Civ 6 21:00", "Civ 6", "21:00", ""),
+            // A pill left empty keeps its place.
+            ("Portal 2 _ 4", "Portal 2", "_", "4"),
             // What it can't make sense of is all text, rather than a wrong time.
             (
-                "Valorant 21:00 with friends",
-                "Valorant 21:00 with friends",
+                "Chess 21:00 with friends",
+                "Chess 21:00 with friends",
                 "",
                 "",
             ),
@@ -349,8 +398,25 @@ mod tests {
             assert_eq!(split(line), [what, when, number], "{line}");
         }
         // Text at the end still takes the rest.
-        let split = split_line(&[Text, Time, Text], "bins tomorrow 9:00 put them out", NOW);
+        let bins = free([Text, Time, Text]);
+        let split = split_line(&bins, "bins tomorrow 9:00 put them out", NOW);
         assert_eq!(split, ["bins", "tomorrow 9:00", "put them out"]);
+        let split = split_line(&bins, "bins 9 put them out", NOW);
+        assert_eq!(split, ["bins", "9", "put them out"]);
+        let split = split_line(&free([Text, Time]), "Portal 2", NOW);
+        assert_eq!(split, ["Portal 2", ""]);
+    }
+
+    #[test]
+    fn a_number_alone_is_the_time_where_one_is_required() {
+        let split = |line| split_line(&needed([Text, Time]), line, NOW);
+        assert_eq!(split("bins 9"), ["bins", "9"]);
+        assert_eq!(split("put the bins out 9"), ["put the bins out", "9"]);
+        assert_eq!(split("put the bins out"), ["put the bins out", ""]);
+        let split = split_line(&needed([Text, Time, Number]), "bins 9 5", NOW);
+        assert_eq!(split, ["bins", "9", "5"]);
+        let split = split_line(&needed([Text, Time, Number]), "bins 9", NOW);
+        assert_eq!(split, ["bins", "9", ""]);
     }
 
     #[test]
@@ -379,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_line_splits_a_word_each_a_time_as_long_as_it_reads_and_the_rest_to_text() {
-        let remind = [Person, Time, Text];
+        let remind = free([Person, Time, Text]);
         assert_eq!(
             split_line(&remind, "@bob tomorrow 9:00 water the plants", NOW),
             ["@bob", "tomorrow 9:00", "water the plants"]
@@ -390,13 +456,16 @@ mod tests {
         );
         assert_eq!(split_line(&remind, "@bob", NOW), ["@bob", "", ""]);
         assert_eq!(split_line(&remind, "", NOW), ["", "", ""]);
-        assert_eq!(split_line(&[Text], "  2d6  ", NOW), ["2d6"]);
+        assert_eq!(split_line(&free([Text]), "  2d6  ", NOW), ["2d6"]);
     }
 
     #[test]
     fn words_left_over_go_to_the_last_value() {
-        assert_eq!(split_line(&[Number], "3 4", NOW), ["3 4"]);
-        assert_eq!(split_line(&[Text, Choice], "a b c", NOW), ["a", "b c"]);
+        assert_eq!(split_line(&free([Number]), "3 4", NOW), ["3 4"]);
+        assert_eq!(
+            split_line(&free([Text, Choice]), "a b c", NOW),
+            ["a", "b c"]
+        );
     }
 
     #[test]

@@ -206,7 +206,11 @@ workspace. Real events are never recorded to replay later.
   `i.person_option("who")` (their id and names), `i.time_option("when")` (an
   `OffsetDateTime`), `i.text_option("what")`, and likewise `number_option`,
   `channel_option` and `choice_option`. Typing the whole line (`/remind @bob tomorrow
-  9:00 stretch`) still works: it fills the pills in order. Without `options`, a command
+  9:00 stretch`) still works: it fills the pills in order, a word each. Text takes
+  the rest of the line if it's the last option, and every word up to the time if a `time`
+  comes next (`/whosin Rocket League 21:00 5`). A number alone at the end is that
+  `time` only if it's required ("bins 9"); else it's the `number` option after it
+  ("Valorant 5"), or text if there's none ("Portal 2"). Without `options`, a command
   keeps its single line, and its `usage` is what the box shows. The demo bot's
   `/remind` is this example.
 - **Replies that update in place.** A button's handler can change the message it is

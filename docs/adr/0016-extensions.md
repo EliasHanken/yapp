@@ -627,7 +627,8 @@ once; "Who's in?" looks every two minutes and before each message.
 **Text before a time takes every word up to it.** `/whosin Rocket League 21:00 5` gave
 "Rocket" to the text option and "League" to the time. A text option followed by a time now
 takes the words before the time that ends the line; the app's pills and the server read a
-line the same way.
+line the same way. A number alone is unsure: it's the time where one is required ("bins
+9", as before), else the number option behind it ("Valorant 5" is five people), else text.
 
 ### 10. Official apps, and the key that runs them
 
