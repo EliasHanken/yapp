@@ -2,6 +2,7 @@
 //! mark read.
 
 use gpui::{FollowMode, ListOffset, TestAppContext, px};
+use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, Role};
 use yapp_protocol::http::{MessageDto, UserDto};
 
@@ -82,6 +83,18 @@ fn keep(o: &mut Opened<'_>, page: Vec<MessageDto>) {
     let cache = o.cache.clone();
     o.rt.block_on(async move { cache.apply_messages(page).await })
         .unwrap();
+}
+
+/// Read marks made on another device: `seq`, and whether by Mark unread.
+fn read_elsewhere(o: &mut Opened<'_>, channel: ChannelId, to: i64, marked_unread: bool) {
+    let cache = o.cache.clone();
+    o.rt.block_on(async move { cache.set_read_exact(channel, seq(to)).await })
+        .unwrap();
+    let event = ClientEvent::ReadChanged {
+        channel_id: channel,
+        marked_unread,
+    };
+    o.shell(|s, _, cx| s.on_event(Some(event), cx));
 }
 
 #[gpui::test]
@@ -222,6 +235,29 @@ fn a_jump_leaves_what_it_skipped_unread(cx: &mut TestAppContext) {
     });
     assert_eq!(unread(&mut o, channel), left);
     assert_eq!(o.shell(|s, _, _| s.catching_up.news()), Some(News::Above));
+}
+
+#[gpui::test]
+fn marked_unread_on_another_device_it_stays_so_here(cx: &mut TestAppContext) {
+    let (mut o, channel, mira) = open_read_to(cx, MANY);
+    read_elsewhere(&mut o, channel, MANY - 2, true);
+    settle(&mut o, channel);
+    assert_eq!(unread(&mut o, channel), 2, "though they're on the screen");
+    assert_eq!(bar(&mut o), None);
+    assert_eq!(
+        o.shell(|s, _, _| s.new_after),
+        Some(seq(MANY - 2)),
+        "the line is above them"
+    );
+    arrive(&mut o, channel, &mira, MANY + 1..=MANY + 1);
+    settle(&mut o, channel);
+    assert_eq!(unread(&mut o, channel), 3);
+
+    // Read there after all: this device goes on as before.
+    read_elsewhere(&mut o, channel, MANY + 1, false);
+    arrive(&mut o, channel, &mira, MANY + 2..=MANY + 2);
+    settle(&mut o, channel);
+    assert_eq!(unread(&mut o, channel), 0, "read as it comes");
 }
 
 #[gpui::test]

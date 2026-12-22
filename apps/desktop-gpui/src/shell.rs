@@ -772,7 +772,7 @@ impl Shell {
     }
 
     /// `None`: events were dropped; refresh everything.
-    fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
+    pub(crate) fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             Some(ClientEvent::PeaceChanged { .. }) => cx.notify(),
@@ -814,10 +814,10 @@ impl Shell {
                     self.refresh_thread_list();
                 }
             }
-            Some(ClientEvent::ReadChanged { channel_id }) => {
-                self.refresh_unread(channel_id);
-                self.notification_read(channel_id, cx);
-            }
+            Some(ClientEvent::ReadChanged {
+                channel_id,
+                marked_unread,
+            }) => self.read_changed(channel_id, marked_unread, cx),
             Some(ClientEvent::ThreadChanged { channel_id, root }) => {
                 // A reply moves its post up the forum's list.
                 if self.forum.as_ref().is_some_and(|f| f.channel == channel_id) {

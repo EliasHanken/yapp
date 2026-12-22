@@ -218,6 +218,9 @@ pub enum ClientEvent {
     /// Where you have read the channel up to moved (here or on another device).
     ReadChanged {
         channel_id: ChannelId,
+        /// It was marked unread, so the mark went back: someone looking at the channel
+        /// shouldn't read it again at once.
+        marked_unread: bool,
     },
     /// Someone's name or picture changed (yours included).
     UserChanged {
@@ -1147,6 +1150,7 @@ impl ClientHandle {
             self.shared.queue_read(channel, seq);
             let _ = self.shared.events.send(ClientEvent::ReadChanged {
                 channel_id: channel,
+                marked_unread: false,
             });
         }
         Ok(())
@@ -1159,6 +1163,7 @@ impl ClientHandle {
             self.shared.queue_read(channel, seq);
             let _ = self.shared.events.send(ClientEvent::ReadChanged {
                 channel_id: channel,
+                marked_unread: false,
             });
         }
         Ok(())
@@ -1188,6 +1193,7 @@ impl ClientHandle {
         if self.shared.cache.set_read_back(channel, back).await? {
             let _ = self.shared.events.send(ClientEvent::ReadChanged {
                 channel_id: channel,
+                marked_unread: true,
             });
         }
         Ok(())

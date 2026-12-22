@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, PW, eventually};
 use url::Url;
-use yapp_client_core::{ClientHandle, ConnectionState};
+use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, Seq};
 
 const T: Duration = Duration::from_secs(5);
@@ -256,12 +256,21 @@ async fn marking_unread_on_one_device_moves_the_mark_back_on_all(pool: PgPool) {
     assert!(eventually(T, || async { unread(&phone, ch) == Some(0) }).await);
     assert!(laptop.server_has_mark_unread());
 
+    let mut on_phone = phone.events();
     laptop.mark_unread(ch, from).await.unwrap();
     assert_eq!(unread(&laptop, ch), Some(2), "two and three, at once");
     assert!(
         eventually(T, || async { unread(&phone, ch) == Some(2) }).await,
         "live on your other devices"
     );
+    let told = tokio::time::timeout(T, async {
+        loop {
+            if let ClientEvent::ReadChanged { marked_unread, .. } = on_phone.recv().await.unwrap() {
+                return marked_unread;
+            }
+        }
+    });
+    assert!(told.await.unwrap(), "said to be marked unread, not read");
     let tablet = device(&env, env.origin(), "bob", "tablet").await;
     assert!(
         eventually(T, || async { unread(&tablet, ch) == Some(2) }).await,

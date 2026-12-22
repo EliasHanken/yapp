@@ -181,7 +181,7 @@ impl Shell {
                         if !marked.keeps_unread() {
                             this.release_kept_unread(channel);
                         } else if this.channel == Some(channel) {
-                            this.new_after = this.client.read_up_to(channel).ok();
+                            this.keep_unread(channel);
                         }
                         this.show_toast(marked.toast(), None, cx);
                     }
@@ -198,6 +198,31 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Where you've read `channel` up to moved, here or on another device. Marked unread
+    /// while it's open here, it stays so as if you had marked it on this one.
+    pub(crate) fn read_changed(
+        &mut self,
+        channel: ChannelId,
+        marked_unread: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_unread(channel);
+        let unread = MarkedUnread::of(self.unread_of(channel));
+        if !unread.keeps_unread() {
+            self.release_kept_unread(channel);
+        } else if marked_unread && self.channel == Some(channel) {
+            self.keep_unread(channel);
+        }
+        self.notification_read(channel, cx);
+    }
+
+    /// The open `channel` stays unread while you stay in it, the "New messages" line
+    /// above what is.
+    fn keep_unread(&mut self, channel: ChannelId) {
+        self.kept_unread = Some(channel);
+        self.new_after = self.client.read_up_to(channel).ok();
     }
 
     /// `channel` is marked read again while you look at its newest messages, unless you
