@@ -60,6 +60,7 @@
 //! a simulcast `camera` track ([`camera`]). Others' cameras are received only while
 //! watched, at the size they're drawn, as shares are.
 
+mod awake;
 mod call;
 mod camera;
 pub mod capture;
@@ -69,6 +70,7 @@ mod headless;
 mod meter;
 pub mod neteq;
 mod noise;
+mod receiving;
 mod sent;
 mod share;
 mod stats;
@@ -77,8 +79,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use yapp_client_core::call::{
-    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Connected,
-    DeviceSelection, MediaPass, ShareSource, ShareSupport,
+    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Camera,
+    Connected, DeviceSelection, MediaPass, OpenCamera, PreviewRequest, ShareSource, ShareSupport,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -87,6 +89,7 @@ pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, meter, monitor};
 #[cfg(target_os = "macos")]
 pub use share::{PixelBuffer, pixel_buffer};
 
+use crate::camera::Cameras;
 use crate::capture::{CameraSource, ScreenSource, TestCamera, TestPattern};
 use crate::even::EvenVoices;
 
@@ -97,7 +100,7 @@ pub struct LiveKitEngine {
     /// What shares capture.
     screens: Arc<dyn ScreenSource>,
     /// What the camera opens, if this engine has one.
-    cameras: Option<Arc<dyn CameraSource>>,
+    cameras: Option<Cameras>,
     /// Makes everyone equally loud. Here rather than in a call, so a call that connects
     /// again remembers how loud each person is.
     voices: Arc<EvenVoices>,
@@ -119,7 +122,7 @@ impl LiveKitEngine {
         LiveKitEngine {
             audio: Audio::Devices,
             screens: capture::platform(),
-            cameras: capture::cameras(),
+            cameras: capture::cameras().map(Cameras::new),
             voices: Arc::default(),
         }
     }
@@ -130,7 +133,7 @@ impl LiveKitEngine {
         LiveKitEngine {
             audio: Audio::Headless(audio),
             screens: Arc::new(TestPattern::default()),
-            cameras: Some(Arc::new(TestCamera::default())),
+            cameras: Some(Cameras::new(Arc::new(TestCamera::default()))),
             voices: Arc::default(),
         }
     }
@@ -138,7 +141,7 @@ impl LiveKitEngine {
     /// The camera opens from `cameras` (a [`TestCamera`] in dev builds, to walk the app
     /// without hardware).
     pub fn with_cameras(mut self, cameras: Arc<dyn CameraSource>) -> Self {
-        self.cameras = Some(cameras);
+        self.cameras = Some(Cameras::new(cameras));
         self
     }
 
@@ -186,6 +189,33 @@ impl CallEngine for LiveKitEngine {
 
     fn has_camera(&self) -> bool {
         self.cameras.is_some()
+    }
+
+    fn allow_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+        match self.cameras.clone() {
+            Some(cameras) => Box::pin(camera::allow(cameras.source)),
+            None => Box::pin(async { Err(CallError::Camera("this app has no camera".into())) }),
+        }
+    }
+
+    fn cameras(&self) -> BoxFuture<'static, Result<Vec<Camera>, CallError>> {
+        match self.cameras.clone() {
+            Some(cameras) => Box::pin(camera::listed(cameras.source)),
+            None => Box::pin(async { Ok(Vec::new()) }),
+        }
+    }
+
+    fn preview_camera(
+        &self,
+        request: PreviewRequest,
+    ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
+        match self.cameras.clone() {
+            Some(cameras) => {
+                let segmenter = camera::effects::selfie();
+                Box::pin(camera::own_view(cameras, segmenter, request))
+            }
+            None => Box::pin(async { Err(CallError::Camera("this app has no camera".into())) }),
+        }
     }
 
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {

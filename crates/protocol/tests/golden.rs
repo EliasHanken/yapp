@@ -1684,8 +1684,8 @@ fn voice_host_types() {
     assert_eq!(VOICE_HOST, "voice.host.v1");
     assert!(FEATURES.contains(&VOICE_HOST));
     assert!(
-        !app_features().contains(&VOICE_HOST),
-        "the app can't say who moved it yet"
+        app_features().contains(&VOICE_HOST),
+        "the app says who moved you before your microphone opens"
     );
 }
 
@@ -3683,9 +3683,9 @@ fn direct_call_types() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, INBOX, SERVER_ONLY_FEATURES, TERMINAL, VOICE_HOST, app_features,
+        CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, TERMINAL, app_features,
     };
-    let not_yet = [CALLS_DIRECT, INBOX, VOICE_HOST, TERMINAL];
+    let not_yet = [CALLS_DIRECT, TERMINAL];
     assert_eq!(SERVER_ONLY_FEATURES, not_yet);
     let named = app_features();
     assert!(!named.iter().any(|f| not_yet.contains(f)));

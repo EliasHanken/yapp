@@ -26,6 +26,7 @@ pub enum Sound {
     RingOutgoing,
     JoinSelf,
     LeaveSelf,
+    Moved,
     JoinOther,
     LeaveOther,
     Mute,
@@ -38,11 +39,12 @@ pub enum Sound {
 
 impl Sound {
     #[cfg(test)]
-    const ALL: [Sound; 12] = [
+    const ALL: [Sound; 13] = [
         Sound::RingIncoming,
         Sound::RingOutgoing,
         Sound::JoinSelf,
         Sound::LeaveSelf,
+        Sound::Moved,
         Sound::JoinOther,
         Sound::LeaveOther,
         Sound::Mute,
@@ -65,6 +67,7 @@ impl Sound {
             Sound::RingOutgoing => sound!("ring_outgoing"),
             Sound::JoinSelf => sound!("join_self"),
             Sound::LeaveSelf => sound!("leave_self"),
+            Sound::Moved => sound!("moved"),
             Sound::JoinOther => sound!("join_other"),
             Sound::LeaveOther => sound!("leave_other"),
             Sound::Mute => sound!("mute"),
@@ -89,6 +92,7 @@ impl Sound {
             Sound::JoinOther | Sound::LeaveOther => SoundGroup::People,
             Sound::JoinSelf
             | Sound::LeaveSelf
+            | Sound::Moved
             | Sound::Mute
             | Sound::Unmute
             | Sound::Deafen
@@ -99,13 +103,19 @@ impl Sound {
 }
 
 /// How loud `sound` plays, or `None` when it shouldn't. Do Not Disturb silences what
-/// comes to you unasked (a call ringing you, a message); the ring card still shows.
+/// comes to you unasked (a call ringing you, a message, someone moving you); the ring card
+/// and the notice still show.
 pub fn gain(sound: Sound, prefs: &SoundPrefs, status: Status) -> Option<f32> {
-    let unasked = matches!(sound, Sound::RingIncoming | Sound::Message);
+    let unasked = matches!(sound, Sound::RingIncoming | Sound::Message | Sound::Moved);
     if !prefs.plays(sound.group()) || (unasked && status == Status::DoNotDisturb) {
         return None;
     }
     Some(prefs.gain())
+}
+
+/// Whether you hear `sound` when it's played, as far as YAPP knows.
+fn can_be_heard(sound: Sound, prefs: &SoundPrefs, status: Status, deafened: bool) -> bool {
+    !deafened && gain(sound, prefs, status).is_some_and(|gain| gain > 0.0)
 }
 
 /// The shell's sounds: turns what it sees into cues and plays them.
@@ -160,6 +170,17 @@ impl Sounds {
         }
     }
 
+    /// Sounds that nothing plays, and what they'd have played.
+    #[cfg(test)]
+    pub fn overheard() -> (Self, output::Overheard) {
+        let (output, overheard) = Output::overheard();
+        let sounds = Sounds {
+            output: Some(Some(output)),
+            ..Sounds::new(false)
+        };
+        (sounds, overheard)
+    }
+
     /// Whether this run plays sounds at all.
     pub fn is_audible(&self) -> bool {
         self.output.is_some()
@@ -192,6 +213,19 @@ impl Sounds {
     pub fn message(&mut self, client: &ClientHandle) {
         let cues = self.cues.message(Instant::now());
         self.act(cues, client);
+    }
+
+    /// Someone moved you to another voice room. Returns whether you can hear that.
+    pub fn moved(&mut self, client: &ClientHandle) -> bool {
+        self.act(vec![Cue::Play(Sound::Moved)], client);
+        let deafened = client.voice_choice().self_deaf;
+        self.is_audible()
+            && can_be_heard(
+                Sound::Moved,
+                &client.sound_prefs(),
+                client.my_status(),
+                deafened,
+            )
     }
 
     /// Your status changed: going Do Not Disturb silences a call already ringing you
@@ -346,6 +380,23 @@ mod tests {
             gain(Sound::RingIncoming, &prefs, Status::Online),
             Some(prefs.gain())
         );
+    }
+
+    /// Whether a microphone may open by itself goes by this (`crate::moved`).
+    #[test]
+    fn a_move_is_heard_unless_something_keeps_its_sound_from_you() {
+        let (on, online) = (SoundPrefs::default(), Status::Online);
+        assert!(can_be_heard(Sound::Moved, &on, online, false));
+        assert!(!can_be_heard(Sound::Moved, &on, online, true), "deafened");
+        let dnd = Status::DoNotDisturb;
+        assert!(!can_be_heard(Sound::Moved, &on, dnd, false), "unasked");
+        let silent = SoundPrefs { volume: 0, ..on };
+        assert!(!can_be_heard(Sound::Moved, &silent, online, false));
+        let off = SoundPrefs { on: false, ..on };
+        assert!(!can_be_heard(Sound::Moved, &off, online, false));
+        let mut group_off = on;
+        group_off.set(Sound::Moved.group(), false);
+        assert!(!can_be_heard(Sound::Moved, &group_off, online, false));
     }
 
     #[test]

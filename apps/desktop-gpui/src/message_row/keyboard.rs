@@ -254,7 +254,7 @@ impl Shell {
     }
 
     /// Put the keyboard on row `ix` of `pane`'s list and scroll it into view.
-    fn put_cursor(&mut self, pane: ComposeTarget, ix: Option<usize>) {
+    pub(crate) fn put_cursor(&mut self, pane: ComposeTarget, ix: Option<usize>) {
         let Some(list) = self.list_of(pane) else {
             return;
         };

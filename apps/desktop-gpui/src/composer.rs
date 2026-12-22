@@ -586,8 +586,13 @@ impl Shell {
         let in_channel = target == ComposeTarget::Channel;
         let focused = composer.input.focus_handle(cx).is_focused(window);
         let model = composer.model();
+        let around = match target {
+            ComposeTarget::Channel => &self.composer_focus,
+            ComposeTarget::Thread => &self.thread_composer_focus,
+        };
         let writing = Open {
-            focused,
+            // Or one of its tools has the keys (Tab): the row must stay for them.
+            focused: focused || around.contains_focused(window, cx),
             palette: self.actions.as_ref().is_some_and(|a| a.target == target),
             send_menu: (in_channel && self.send_menu.is_open())
                 || (self.tools_for == target
@@ -609,7 +614,13 @@ impl Shell {
         let frame = frame(&t, focused)
             .id(id)
             .role(Role::Group)
-            .aria_label(label);
+            .aria_label(label)
+            .track_focus(around)
+            // It only knows whether the keys are inside: a press on it takes them from
+            // nobody.
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            });
         let frame = if writing {
             frame
                 .children(self.render_reply_bar(target, cx))
@@ -636,7 +647,9 @@ impl Shell {
                 .flex_row()
                 .items_center()
                 .gap(px(10.0))
-                .child(actions_button(&t, target, cx))
+                // Tab goes to the text first, which opens the box; the button is then
+                // after it.
+                .child(actions_button(&t, target, cx).tab_stop(false))
                 .child(
                     div()
                         .flex_1()

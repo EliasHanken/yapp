@@ -9,10 +9,12 @@ use gpui::{
 };
 use std::time::Instant;
 
+use yapp_client_core::IncomingCall;
 use yapp_client_core::cache::{DirectView, MessageView};
 use yapp_domain::ChannelId;
 use yapp_protocol::http::{CallRecordDto, UserDto};
 
+use crate::escape::Layer;
 use crate::icons::{Icon, icon};
 use crate::people::conversation_name;
 use crate::shell::Shell;
@@ -20,6 +22,10 @@ use crate::stage::RING_FOR;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::steady::Steady;
+
+#[cfg(test)]
+pub(crate) mod ringing_tests;
 
 /// What a call record says in the conversation; `mine` when you started the call (a
 /// call nobody answered wasn't missed by its caller).
@@ -103,6 +109,25 @@ pub(crate) fn offers_start(here: bool, going: bool) -> bool {
     !here && !going
 }
 
+/// How long the buttons of a ringing call's card have been where they are: a card turns
+/// up unasked, and a press on its way to something else mustn't answer or hang up.
+#[derive(Clone)]
+pub(crate) struct RingCard {
+    call: IncomingCall,
+    accept: Steady,
+    decline: Steady,
+}
+
+impl RingCard {
+    fn new(call: IncomingCall) -> Self {
+        RingCard {
+            call,
+            accept: Steady::default(),
+            decline: Steady::default(),
+        }
+    }
+}
+
 impl Shell {
     /// The direct or group conversation that's open, if one is.
     pub(crate) fn current_direct(&self) -> Option<&DirectView> {
@@ -155,15 +180,37 @@ impl Shell {
     }
 
     /// Calls ringing you, one card each, over the top right of the window: who's calling,
-    /// with Accept (joins the call) and Decline (stops the ring on all your devices).
-    pub(crate) fn render_incoming_calls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let rings = self.client.incoming_calls();
-        if rings.is_empty() || self.fixture {
+    /// with Accept (joins the call) and Decline (stops the ring on all your devices). It
+    /// leaves the keys where they are: Tab reaches it, and Enter in the message box
+    /// still sends.
+    pub(crate) fn render_incoming_calls(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let known = std::mem::take(&mut self.ring_cards);
+        if self.fixture {
             return None;
         }
+        // A card keeps its time for as long as its call rings.
+        let kept = |call| known.iter().find(|card| card.call == call).cloned();
+        self.ring_cards = (self.client.incoming_calls().into_iter())
+            .map(|call| kept(call).unwrap_or_else(|| RingCard::new(call)))
+            .collect();
+        if self.ring_cards.is_empty() {
+            return None;
+        }
+        // Under a dialog it isn't seen: it turns up when that closes.
+        let covered = [Layer::Panel, Layer::Confirm, Layer::ImageViewer]
+            .into_iter()
+            .any(|layer| self.is_open(layer, cx));
         let t = self.theme;
         let c = t.colors;
-        let cards = rings.into_iter().map(|ring| {
+        let watched = |steady: &Steady, button| {
+            if covered {
+                steady.gone();
+                return button;
+            }
+            steady.watch(button)
+        };
+        let cards = self.ring_cards.iter().map(|card| {
+            let ring = card.call;
             let channel = ring.channel;
             let from = person_name(self.client.known_user(ring.from).as_ref());
             let direct = self.directs.iter().find(|d| d.id == channel);
@@ -177,6 +224,29 @@ impl Shell {
                 .map(|v| person_name(self.client.known_user(v.user_id).as_ref()))
                 .collect();
             let accept = accept_label(channel, self.client.my_voice_channel());
+            // Ids are scoped by the card's own id.
+            let accept = button::primary_button("ring-accept", accept, true, &t)
+                .debug_selector(move || format!("ring-accept-{channel}"))
+                .on_click(cx.listener({
+                    let steady = card.accept.clone();
+                    move |this, click, _, cx| {
+                        cx.stop_propagation();
+                        if steady.meant(click) {
+                            this.join_voice(channel, cx)
+                        }
+                    }
+                }));
+            let decline = button::secondary_button("ring-decline", "Decline", &t)
+                .debug_selector(move || format!("ring-decline-{channel}"))
+                .on_click(cx.listener({
+                    let steady = card.decline.clone();
+                    move |this, click, _, cx| {
+                        cx.stop_propagation();
+                        if steady.meant(click) {
+                            this.decline_call(channel, cx)
+                        }
+                    }
+                }));
             let place = direct
                 .filter(|_| group)
                 .map(|d| in_call_line(&in_call).unwrap_or_else(|| conversation_name(&d.others)));
@@ -194,6 +264,8 @@ impl Shell {
                 .border_color(c.accent)
                 .rounded(px(t.radius.md))
                 .shadow_md()
+                // Presses stop at the card, not at the messages under it.
+                .occlude()
                 .child(
                     div()
                         .flex()
@@ -225,23 +297,8 @@ impl Shell {
                     div()
                         .flex()
                         .gap(Theme::space(2))
-                        .child(
-                            // Ids are scoped by the card's own id.
-                            button::primary_button("ring-accept", accept, true, &t).on_click(
-                                cx.listener(move |this, _, _, cx| this.join_voice(channel, cx)),
-                            ),
-                        )
-                        .child(
-                            button::secondary_button("ring-decline", "Decline", &t).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    let client = this.client.clone();
-                                    this.voice_job(
-                                        async move { client.decline_call(channel).await },
-                                        cx,
-                                    )
-                                }),
-                            ),
-                        ),
+                        .child(watched(&card.accept, accept))
+                        .child(watched(&card.decline, decline)),
                 )
         });
         Some(
@@ -255,6 +312,14 @@ impl Shell {
                 .children(cards)
                 .into_any_element(),
         )
+    }
+
+    /// Stop the call in `channel` ringing you, on all your devices.
+    fn decline_call(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        ringing_tests::declining(channel, cx);
+        let client = self.client.clone();
+        self.voice_job(async move { client.decline_call(channel).await }, cx);
     }
 
     /// A call's record in the conversation: a quiet line with when, not a message.

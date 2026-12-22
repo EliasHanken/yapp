@@ -52,6 +52,7 @@ impl Shell {
         Moment {
             ringing: client.incoming_calls().iter().map(|c| c.channel).collect(),
             seat,
+            moved: client.moved_you().is_some(),
             choice: client.voice_choice(),
         }
     }

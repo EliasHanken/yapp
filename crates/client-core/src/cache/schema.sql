@@ -102,6 +102,9 @@ CREATE TABLE messages (
     -- A forum post not sent yet: its title (forum slice 1b). Once sent, `forum_posts`
     -- holds it.
     post_title        TEXT,
+    -- A reply you wrote here in a thread: the last reply held there then, so how far you
+    -- had read it (Activity). It goes with the reply, however late that's sent.
+    thread_read_seq   INTEGER,
     UNIQUE (channel_id, seq),
     -- Idempotency keys are unique per author on the server, so only per author here:
     -- another member may reuse a key they saw on one of our messages.
@@ -215,4 +218,30 @@ CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 CREATE TABLE friends (
     id    INTEGER PRIMARY KEY CHECK (id = 1),
     lists TEXT NOT NULL
+) STRICT;
+
+-- Activity (its slice 3): the mentions and replies the server last listed as needing you,
+-- and those finished lately, to put back.
+CREATE TABLE inbox_items (
+    message_id  BLOB PRIMARY KEY,
+    -- Its thread and place there, if it's a reply in one.
+    thread_root BLOB,
+    thread_seq  INTEGER,
+    -- 1 if the server has it as needing you.
+    open        INTEGER NOT NULL,
+    -- New with every write: a list read before it doesn't undo it.
+    stamp       INTEGER NOT NULL,
+    -- The protocol's InboxItemDto, as JSON.
+    item        TEXT NOT NULL
+) STRICT;
+
+-- What you finished (done 1) or put back (0) that the server hasn't taken yet: your last
+-- word on each message, in the order you said them. A message written after it
+-- (local_id > after_message) that answers what you put back finishes that after all, once
+-- it's sent.
+CREATE TABLE inbox_changes (
+    turn       INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id BLOB NOT NULL UNIQUE,
+    done       INTEGER NOT NULL,
+    after_message INTEGER NOT NULL
 ) STRICT;

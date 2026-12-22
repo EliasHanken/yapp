@@ -467,6 +467,22 @@ impl TimelineView {
         })
     }
 
+    /// Index of the first row the server placed after `after` (a channel's rows only);
+    /// `None` when nothing here is newer.
+    pub fn first_after(&self, after: Seq) -> Option<usize> {
+        let sent = &self.keys[..self.sent_count];
+        let ix = sent.partition_point(|k| matches!(k, RowKey::Sent(s) if *s <= after.get()));
+        (ix < sent.len()).then_some(ix)
+    }
+
+    /// Where the server placed the row at `ix`; `None` for one still being sent.
+    pub fn seq_at(&self, ix: usize) -> Option<Seq> {
+        match self.keys.get(ix)? {
+            RowKey::Sent(seq) => Seq::try_from(*seq).ok(),
+            RowKey::Local(_) => None,
+        }
+    }
+
     /// Pick up rows added or changed since the index was built.
     pub fn refresh(&mut self) -> Result<()> {
         let q = self.timeline.queries();

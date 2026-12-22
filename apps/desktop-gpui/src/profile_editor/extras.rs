@@ -14,6 +14,7 @@ use super::ProfileEditor;
 use crate::avatar::{self, Paint};
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::settings::find::Findable as _;
 use crate::status_sentence;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -21,7 +22,7 @@ use crate::ui::focus::reachable;
 impl ProfileEditor {
     /// The local-time and here-since chips as others will see them.
     pub(super) fn render_chips(&self, profile: &ProfileDto) -> Option<Div> {
-        if !self.extras {
+        if !self.has_extras() {
             return None;
         }
         let t = self.theme;
@@ -53,7 +54,7 @@ impl ProfileEditor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if !self.extras {
+        if !self.has_extras() {
             return None;
         }
         let t = self.theme;
@@ -72,6 +73,10 @@ impl ProfileEditor {
             .filter(|_| self.status_end.is_none() && !typed.trim().is_empty());
         let now = time::OffsetDateTime::now_utc();
         let status = div()
+            .id("profile-status")
+            .role(Role::Group)
+            .aria_label("Status")
+            .findable("Status")
             .flex()
             .flex_col()
             .gap(Theme::space(2))
@@ -105,6 +110,7 @@ impl ProfileEditor {
             .chain(ProfileColour::ALL.into_iter().map(Some))
             .map(|colour| self.render_swatch(profile.user.id, colour, chosen == colour, cx));
         let colour = div()
+            .findable("Your colour")
             .flex()
             .flex_col()
             .gap(Theme::space(2))
@@ -120,6 +126,7 @@ impl ProfileEditor {
         let detail = "Shows the time where you are, which tells people roughly where you live.";
         let local_time = div()
             .id("local-time-toggle")
+            .findable("Show my local time")
             .debug_selector(|| "local-time-toggle".to_owned())
             .role(Role::CheckBox)
             .aria_label(SharedString::from(format!("Show my local time: {detail}")))

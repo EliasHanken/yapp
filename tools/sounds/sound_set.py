@@ -107,6 +107,21 @@ SOUNDS = (
         ),
     ),
     Sound(
+        name="moved",
+        purpose="Someone moved you to another voice room.",
+        character="Out and in again: D-A down, a breath, then D-F# up into the new room.",
+        # As loud as the ring: your microphone opens soon, and you may be looking at
+        # something else.
+        lufs=-18.0,
+        max_seconds=0.75,
+        notes=(
+            _n(0.00, D4, 0.14, 0.9, brightness=0.8),
+            _n(0.08, A3, 0.18, 0.9, brightness=0.8),
+            _n(0.30, D4, 0.14, 0.9),
+            _n(0.38, F_SHARP4, 0.28, 1.0),
+        ),
+    ),
+    Sound(
         name="join_other",
         purpose="Someone joined your call. One sound for a burst of joins.",
         character="Two notes up, D-F#: the tail of the motif, lighter than your own join.",

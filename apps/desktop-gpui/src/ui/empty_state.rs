@@ -2,7 +2,7 @@
 //! found, couldn't load): an icon, one calm line, and a hint of what to do next.
 //! Centred in the space it's given.
 
-use gpui::{Div, FontWeight, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui::{Div, FontWeight, ParentElement as _, SharedString, Stateful, Styled as _, div, px};
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
@@ -37,4 +37,20 @@ pub fn empty_state(
                 .text_color(c.muted)
                 .child(hint)
         }))
+}
+
+/// Under an [`empty_state`]: what can be done about it, the main thing first. Nothing
+/// when there's nothing you may do.
+pub fn moves_row(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Option<Div> {
+    let mut buttons = buttons.into_iter().peekable();
+    buttons.peek()?;
+    Some(
+        div()
+            .mt(Theme::space(2))
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap(Theme::space(2))
+            .children(buttons),
+    )
 }

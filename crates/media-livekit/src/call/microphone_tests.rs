@@ -1,13 +1,15 @@
-//! Your microphone through a full reconnect, as someone else in the call hears it: in
+//! Your microphone through a full reconnect, as someone else in the call hears it: back in
 //! the state you last chose, and never sent while you're muted. Against a real LiveKit;
 //! skipped unless one is running (tests/calls.rs's header says how).
 
 use std::time::Duration;
 
-use yapp_client_core::call::NoiseSuppression;
+use yapp_client_core::call::{MicrophoneState, NoiseSuppression};
 use yapp_domain::ChannelId;
+use yapp_protocol::share::MediaSource;
 
-use super::reconnect_tests::{Placed, T, placed_in};
+use super::microphone::{Standing, allowed, standing};
+use super::reconnect_tests::{Placed, T, Turn, livekit, pass, placed_in, placed_with, turn};
 use super::*;
 use crate::{Headless, Pace};
 
@@ -19,6 +21,7 @@ const ON_ITS_WAY: Duration = Duration::from_millis(700);
 
 /// You, saying a steady tone, and someone listening to it.
 struct Heard {
+    _turn: Turn,
     you: Placed,
     listener: Placed,
     /// When the listener last heard you.
@@ -26,6 +29,7 @@ struct Heard {
 }
 
 async fn heard() -> Option<Heard> {
+    let turn = turn().await;
     let channel = ChannelId::new();
     let last = Arc::new(Mutex::new(None));
     let hear = {
@@ -49,6 +53,7 @@ async fn heard() -> Option<Heard> {
     let listener = placed_in(channel, listening).await?;
     let you = placed_in(channel, speaking).await?;
     let heard = Heard {
+        _turn: turn,
         you,
         listener,
         last,
@@ -58,6 +63,10 @@ async fn heard() -> Option<Heard> {
 }
 
 impl Heard {
+    async fn may_send(&self, sources: &[MediaSource]) {
+        self.you.may_send(sources).await;
+    }
+
     fn send(&self, send: bool) {
         self.you.call.apply(CallControls {
             send,
@@ -92,6 +101,35 @@ impl Heard {
     async fn reconnected(&mut self) {
         let over = |heard| matches!(heard, CallEvent::Reconnected).then_some(());
         self.you.hears(over).await;
+    }
+
+    /// A full reconnect that ends without your microphone, as if the SDK couldn't publish
+    /// it anew: it's taken out of the room behind the call's back first.
+    async fn reconnect_without_it(&self) {
+        for sid in self.you.sids(TrackSource::Microphone) {
+            let me = self.you.call.room.local_participant();
+            me.unpublish_track(&sid).await.unwrap();
+        }
+        self.you.reconnect_in_full().await;
+    }
+
+    async fn lose_the_microphone(&mut self) {
+        self.reconnect_without_it().await;
+        self.reconnected().await;
+    }
+
+    /// What's said of the microphone from now on, up to `last`.
+    async fn said_until(&mut self, last: MicrophoneState) -> Vec<MicrophoneState> {
+        let mut said = Vec::new();
+        while said.last() != Some(&last) {
+            let of_it = |heard| match heard {
+                CallEvent::Microphone(state) => Some(state),
+                _ => None,
+            };
+            said.push(self.you.hears(of_it).await);
+        }
+        said.dedup();
+        said
     }
 
     async fn over(self) {
@@ -134,6 +172,35 @@ async fn unmuting_after_a_full_reconnect_lets_you_be_heard() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_a_reconnect_lost_comes_back_by_itself() {
+    let Some(mut heard) = heard().await else {
+        return;
+    };
+    heard.lose_the_microphone().await;
+    assert!(heard.comes_through().await, "not heard any more");
+    heard.send(false);
+    assert!(heard.silent_for(A_WHILE).await, "and mute still works");
+    heard.over().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_muted_microphone_a_reconnect_lost_comes_back_muted() {
+    let Some(mut heard) = heard().await else {
+        return;
+    };
+    heard.send(false);
+    heard.lose_the_microphone().await;
+    heard
+        .you
+        .wait(|you| !you.sids(TrackSource::Microphone).is_empty())
+        .await;
+    assert!(heard.silent_for(A_WHILE).await, "heard while muted");
+    heard.send(true);
+    assert!(heard.comes_through().await, "heard once unmuted");
+    heard.over().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_mute_pressed_during_a_full_reconnect_holds() {
     let Some(mut heard) = heard().await else {
         return;
@@ -147,4 +214,198 @@ async fn a_mute_pressed_during_a_full_reconnect_holds() {
     heard.reconnected().await;
     assert!(heard.silent_for(A_WHILE).await, "heard while muted");
     heard.over().await;
+}
+
+/// The app never says you're back in the call before it says your microphone isn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_microphone_is_said_before_the_call_is_back() {
+    let Some(mut heard) = heard().await else {
+        return;
+    };
+    heard.reconnect_without_it().await;
+    let first = |heard| match heard {
+        CallEvent::Microphone(_) | CallEvent::Reconnected => Some(heard),
+        _ => None,
+    };
+    let missing = CallEvent::Microphone(MicrophoneState::GettingBack);
+    assert_eq!(heard.you.hears(first).await, missing);
+    let back = heard.said_until(MicrophoneState::InTheCall).await;
+    assert!(!back.contains(&MicrophoneState::Lost), "{back:?}");
+    assert!(heard.comes_through().await);
+    heard.over().await;
+}
+
+/// Connections that keep dropping while the microphone is brought back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_microphone_comes_back_through_more_reconnects() {
+    let Some(mut heard) = heard().await else {
+        return;
+    };
+    for pause in [0, 30, 100, 300] {
+        heard.lose_the_microphone().await;
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+        heard.you.reconnect_in_full().await;
+        heard.reconnected().await;
+        assert!(heard.comes_through().await, "{pause} ms into it");
+    }
+    heard.send(false);
+    assert!(heard.silent_for(A_WHILE).await, "heard while muted");
+    heard.over().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_isnt_brought_back_into_a_call_you_left() {
+    let Some(mut heard) = heard().await else {
+        return;
+    };
+    heard.lose_the_microphone().await;
+    Box::new(heard.you.call).hang_up().await;
+    tokio::time::sleep(A_WHILE).await;
+    let tracks = heard.you.media.published(&heard.you.channel).await.unwrap();
+    assert_eq!(tracks.len(), 1, "the listener's own: {tracks:?}");
+    Box::new(heard.listener.call).hang_up().await;
+}
+
+/// Connections dropping in a row can leave the call with a microphone whose sender is gone
+/// already, and the SDK panics when it takes that one out of the room. Here another room
+/// had the same track, and gave its sender up as it closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_whose_sender_is_gone_doesnt_keep_you_in_the_call() {
+    let Some(heard) = heard().await else {
+        return;
+    };
+    let you = heard.you;
+    let elsewhere = pass(&you.media, ChannelId::new(), &[MediaSource::Microphone]);
+    let mut options = room_options();
+    let track = LocalTrack::Audio(you.call.microphone.track().clone());
+    options.publish_tracks = vec![(track, microphone_publish_options())];
+    let (other, _events) = Room::connect(&elsewhere.url, &elsewhere.token, options)
+        .await
+        .unwrap();
+    other.close().await.unwrap();
+
+    let room = you.call.room.clone();
+    Box::new(you.call).hang_up().await;
+    assert_eq!(room.connection_state(), ConnectionState::Disconnected);
+    let tracks = you.media.published(&you.channel).await.unwrap();
+    assert_eq!(tracks.len(), 1, "the listener's own: {tracks:?}");
+    Box::new(heard.listener.call).hang_up().await;
+}
+
+/// A right to speak taken away and given back while you're in the call, as a mute for
+/// everyone does: the track is published again, and sends only what it should by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_to_speak_given_back_brings_the_microphone_back() {
+    let Some(mut heard) = heard().await else {
+        return;
+    };
+    heard.may_send(&[MediaSource::Camera]).await;
+    heard.said_until(MicrophoneState::NotAllowed).await;
+    assert!(heard.silent_for(A_WHILE).await, "heard without the right");
+    heard.send(false);
+    heard.may_send(&[MediaSource::Microphone]).await;
+    heard.said_until(MicrophoneState::InTheCall).await;
+    assert!(heard.silent_for(A_WHILE).await, "heard while muted");
+    heard.send(true);
+    assert!(heard.comes_through().await, "not heard once unmuted");
+    heard.over().await;
+}
+
+/// Taken away and given back before the app hears of either: by the time it looks, you may
+/// speak, but the server dropped the track in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_taken_away_and_back_at_once_still_brings_the_microphone_back() {
+    let Some(heard) = heard().await else {
+        return;
+    };
+    let call = &heard.you.call;
+    call.follower.abort();
+    let me = call.room.local_participant();
+    let mut said = Vec::new();
+    for sources in [&[MediaSource::Camera][..], &[MediaSource::Microphone][..]] {
+        let before = me.permission();
+        heard.may_send(sources).await;
+        heard.you.wait(|_| me.permission() != before).await;
+        said.push(allowed(&me));
+    }
+    assert!(heard.silent_for(A_WHILE).await, "the server dropped it");
+    for may_speak in said {
+        call.microphone.rights_changed(&call.room, may_speak).await;
+    }
+    assert!(heard.comes_through().await, "not heard any more");
+    heard.over().await;
+}
+
+/// Taken away while the microphone is being published, whenever in between that is: a
+/// track the server dropped is never taken for one that's heard. Told of a track that no
+/// sound came for, LiveKit (1.14) takes it no more in that session, so given back, the
+/// microphone may be lost, which is said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_taken_away_while_publishing_leaves_no_dead_microphone() {
+    for after in [0, 5, 20, 80] {
+        let Some(mut heard) = heard().await else {
+            return;
+        };
+        for sid in heard.you.sids(TrackSource::Microphone) {
+            let me = heard.you.call.room.local_participant();
+            me.unpublish_track(&sid).await.unwrap();
+        }
+        heard.you.call.microphone.look();
+        tokio::time::sleep(Duration::from_millis(after)).await;
+        heard.may_send(&[MediaSource::Camera]).await;
+        heard.said_until(MicrophoneState::NotAllowed).await;
+        tokio::time::sleep(A_WHILE).await;
+        let left = heard.you.sids(TrackSource::Microphone);
+        assert!(left.is_empty(), "{after} ms into it: {left:?}");
+
+        heard.may_send(&[MediaSource::Microphone]).await;
+        let settled = |heard| match heard {
+            CallEvent::Microphone(MicrophoneState::InTheCall) => Some(true),
+            CallEvent::Microphone(MicrophoneState::Lost) => Some(false),
+            _ => None,
+        };
+        if heard.you.hears(settled).await {
+            assert!(heard.comes_through().await, "{after} ms into it");
+        }
+        heard.over().await;
+    }
+}
+
+/// Let in to listen only, as someone muted for everyone is, then allowed to speak.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_begun_without_the_right_to_speak_gets_its_microphone_later() {
+    let _turn = turn().await;
+    let Some(media) = livekit() else { return };
+    let channel = ChannelId::new();
+    let listening = pass(&media, channel, &[MediaSource::Camera]);
+    let speaking = Headless {
+        say: Headless::tone(440.0),
+        hear: None,
+        pace: Pace::default(),
+    };
+    let mut you = placed_with(media, channel, listening, speaking).await;
+    assert!(you.sids(TrackSource::Microphone).is_empty());
+    you.may_send(&[MediaSource::Microphone]).await;
+    you.wait(|you| !you.sids(TrackSource::Microphone).is_empty())
+        .await;
+    let back = |heard| (heard == CallEvent::Microphone(MicrophoneState::InTheCall)).then_some(());
+    you.hears(back).await;
+    Box::new(you.call).hang_up().await;
+}
+
+/// As LiveKit itself says what you may send.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_right_to_speak_the_microphone_isnt_missing() {
+    let Some(media) = livekit() else { return };
+    for (sources, expected) in [
+        (&[MediaSource::Microphone][..], Standing::Missing),
+        (&[MediaSource::Camera][..], Standing::NotAllowed),
+    ] {
+        let pass = pass(&media, ChannelId::new(), sources);
+        let (room, _events) = Room::connect(&pass.url, &pass.token, room_options())
+            .await
+            .unwrap();
+        assert_eq!(standing(&room), expected, "{sources:?}");
+        room.close().await.unwrap();
+    }
 }

@@ -4,7 +4,8 @@
 //! in the conversation who isn't in the call yet (`ringing`), and the call's controls
 //! under them (`call_controls.rs`); before you join, who's in it and Join. It folds down
 //! to a strip of faces. In your call, others' screen shares come first as tiles of their
-//! own (`watching.rs`). The voice bar by your card stays as the small marker for when
+//! own (`watching.rs`), and a person with their camera on has it in their tile in place
+//! of their face (`camera_view.rs`). The voice bar by your card stays as the small marker for when
 //! you're looking elsewhere.
 
 use gpui::{
@@ -107,6 +108,7 @@ pub(crate) fn tile_caption(state: &VoiceStateDto, speaking: bool) -> Option<&'st
         speaking,
     ) {
         (true, ..) => Some("Deafened"),
+        _ if state.muted_by_staff => Some("Muted by a moderator"),
         (_, true, ..) => Some("Muted"),
         (_, _, true, _) => Some("Sharing"),
         (_, _, _, true) => Some("Speaking"),
@@ -318,14 +320,19 @@ impl Shell {
             .into_iter()
             .map(|tile| self.render_share_tile(tile, cx))
             .collect();
+        let cameras = self.drawn_cameras();
         for state in people {
             let person = self.stage_person(state);
-            let level = self.speaking_level(state.user_id);
+            let level = self.speaking_level(state.user_id, cx);
             let caption = tile_caption(state, level.is_some());
             let label = match level.is_some() {
                 true => format!("{}, speaking", describe(&person.display_name, state)),
                 false => describe(&person.display_name, state),
             };
+            if cameras.contains(&state.user_id) {
+                tiles.push(self.render_camera_tile(person, state, level, label, cx));
+                continue;
+            }
             let tile = Tile {
                 person,
                 level,
@@ -357,6 +364,8 @@ impl Shell {
             .flex()
             .flex_wrap()
             .content_center()
+            // A camera's tile is lower than a face's.
+            .items_center()
             .justify_center()
             .gap(Theme::space(3))
             .children(tiles)
@@ -445,7 +454,7 @@ impl Shell {
             .iter()
             .map(|state| {
                 let person = self.stage_person(state);
-                let level = self.speaking_level(state.user_id);
+                let level = self.speaking_level(state.user_id, cx);
                 let ring = self.voice_ring(state.user_id);
                 let picture = self.render_avatar(&person, 28.0, cx);
                 div()
@@ -521,6 +530,14 @@ mod tests {
             tile_caption(&in_voice(true, true, true), false),
             Some("Deafened"),
             "deafened says the most: they hear nothing either"
+        );
+        let by_a_moderator = VoiceStateDto {
+            muted_by_staff: true,
+            ..in_voice(true, false, false)
+        };
+        assert_eq!(
+            tile_caption(&by_a_moderator, false),
+            Some("Muted by a moderator")
         );
         assert_eq!(
             tile_caption(&in_voice(false, true, false), false),

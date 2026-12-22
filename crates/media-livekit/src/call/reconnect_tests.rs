@@ -1,5 +1,6 @@
 //! What you stopped stays stopped through a full reconnect, when the SDK publishes
-//! everything anew under new ids. Against a real LiveKit; skipped unless one is running
+//! everything anew under new ids, and what it couldn't publish again isn't said to be on.
+//! Against a real LiveKit; skipped unless one is running
 //! (tests/calls.rs's header says how).
 
 use std::time::Duration;
@@ -9,13 +10,23 @@ use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{MediaBackend as _, Pass};
+use yapp_server::media::{MaySend, MediaBackend as _, Occupant, Pass};
 
 use super::*;
 use crate::{Headless, Pace};
 
 /// Longer than anything here takes on a busy machine.
 pub(super) const T: Duration = Duration::from_secs(20);
+
+/// A test's turn to have its calls on, while held. Each call encodes and decodes, which is
+/// much for a small machine to do several times over. A test takes one turn for all its
+/// calls: two would wait for each other.
+pub(super) async fn turn() -> Turn {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    TURN.lock().await
+}
+
+pub(super) type Turn = tokio::sync::MutexGuard<'static, ()>;
 
 /// One call through the LiveKit under test.
 pub(super) struct Placed {
@@ -25,48 +36,70 @@ pub(super) struct Placed {
     pub(super) heard: mpsc::UnboundedReceiver<CallEvent>,
 }
 
-/// A headless call, if there is a LiveKit to place it through.
-async fn placed() -> Option<Placed> {
+/// A headless call and the turn for it, if there is a LiveKit to place it through.
+async fn placed() -> Option<(Turn, Placed)> {
+    let turn = turn().await;
     let silent = Headless {
         say: Arc::new(|_, samples| samples.fill(0)),
         hear: None,
         pace: Pace::default(),
     };
-    placed_in(ChannelId::new(), silent).await
+    Some((turn, placed_in(ChannelId::new(), silent).await?))
 }
 
-/// A call in `channel` that says and hears as `audio` does.
-pub(super) async fn placed_in(channel: ChannelId, audio: Headless) -> Option<Placed> {
+/// The LiveKit under test, if there is one.
+pub(super) fn livekit() -> Option<LiveKit> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let Some(url) = var("YAPP_TEST_LIVEKIT_URL") else {
         eprintln!("skipped: set YAPP_TEST_LIVEKIT_URL (see tests/calls.rs's header)");
         return None;
     };
-    let media = LiveKit::new(LiveKitConfig {
+    let livekit = LiveKit::new(LiveKitConfig {
         api_url: url.replacen("ws", "http", 1),
         public_url: url,
         api_key: var("YAPP_TEST_LIVEKIT_KEY").expect("its key"),
         api_secret: ApiSecret::new(var("YAPP_TEST_LIVEKIT_SECRET").expect("its secret")),
-    })
-    .unwrap();
+    });
+    Some(livekit.unwrap())
+}
+
+/// A pass into `channel` for someone new, to send `sources`.
+pub(super) fn pass(media: &LiveKit, channel: ChannelId, sources: &[MediaSource]) -> MediaPass {
     let now = time::OffsetDateTime::now_utc();
     let pass = media.admit(&Pass {
         user: UserId::new(),
         channel,
         not_before: now - time::Duration::seconds(5),
         expires_at: now + time::Duration::minutes(5),
-        sources: vec![
-            MediaSource::Microphone,
-            MediaSource::ScreenShare,
-            MediaSource::Camera,
-        ],
+        sources: sources.to_vec(),
     });
-    let (events, heard) = CallEvents::channel();
-    let pass = MediaPass {
+    MediaPass {
         url: pass.url,
         token: pass.token,
-        microphone: true,
-    };
+        microphone: sources.contains(&MediaSource::Microphone),
+    }
+}
+
+/// A call in `channel` that says and hears as `audio` does.
+pub(super) async fn placed_in(channel: ChannelId, audio: Headless) -> Option<Placed> {
+    let media = livekit()?;
+    let sources = [
+        MediaSource::Microphone,
+        MediaSource::ScreenShare,
+        MediaSource::Camera,
+    ];
+    let pass = pass(&media, channel, &sources);
+    Some(placed_with(media, channel, pass, audio).await)
+}
+
+/// A call in `channel` with `pass` to it.
+pub(super) async fn placed_with(
+    media: LiveKit,
+    channel: ChannelId,
+    pass: MediaPass,
+    audio: Headless,
+) -> Placed {
+    let (events, heard) = CallEvents::channel();
     let (call, _) = LiveKitCall::connect(
         LiveKitEngine::headless(audio),
         pass,
@@ -81,12 +114,12 @@ pub(super) async fn placed_in(channel: ChannelId, audio: Headless) -> Option<Pla
     )
     .await
     .unwrap();
-    Some(Placed {
+    Placed {
         call,
         media,
         channel: channel.to_string(),
         heard,
-    })
+    }
 }
 
 impl Placed {
@@ -95,6 +128,20 @@ impl Placed {
         let all = self.call.room.local_participant().track_publications();
         let from = |p: &&LocalTrackPublication| p.source() == source;
         all.values().filter(from).map(|p| p.sid()).collect()
+    }
+
+    /// The server lets this call send `sources` from now on, and nothing else.
+    pub(super) async fn may_send(&self, sources: &[MediaSource]) {
+        let who = Occupant {
+            room: self.channel.clone(),
+            identity: self.call.room.local_participant().identity().to_string(),
+        };
+        let may = MaySend {
+            sources: sources.to_vec(),
+            data: false,
+        };
+        let there = self.media.restrict(&who, &may).await.unwrap();
+        assert!(there.is_some(), "in the room");
     }
 
     /// Whether LiveKit carries a track of `source` (its name for it) from this call.
@@ -111,7 +158,40 @@ impl Placed {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        eprintln!(
+            "{source} carried isn't {wanted} after {T:?}: {}",
+            self.sending().await
+        );
         false
+    }
+
+    /// What the call's own video is doing, to tell one that isn't published, encoded or
+    /// sent from one that LiveKit didn't take.
+    async fn sending(&self) -> String {
+        let room = &self.call.room;
+        let published = room.local_participant().track_publications();
+        let mut said = format!(
+            "{:?}, publishes {}",
+            room.connection_state(),
+            published.len()
+        );
+        let stats = room.get_stats().await.map(|s| s.publisher_stats);
+        for stat in stats.unwrap_or_default() {
+            if let RtcStats::OutboundRtp(out) = stat
+                && out.stream.kind == "video"
+            {
+                said += &format!(
+                    "; {} by {:?}: {} frames encoded, {} bytes sent, aiming at {} bit/s, held back by {:?}",
+                    out.outbound.rid,
+                    out.outbound.encoder_implementation,
+                    out.outbound.frames_encoded,
+                    out.sent.bytes_sent,
+                    out.outbound.target_bitrate,
+                    out.outbound.quality_limitation_reason,
+                );
+            }
+        }
+        said
     }
 
     pub(super) async fn reconnect_in_full(&self) {
@@ -129,12 +209,28 @@ impl Placed {
         tokio::time::timeout(T, looking).await.expect("in time");
     }
 
-    /// Whether `source` stays gone: past the end of a reconnect still going on.
-    async fn stays_gone(&self, source: &str) -> bool {
+    /// Reconnect in full until `video` is out of the room, on its way back in. The SDK may
+    /// have it back before anyone looked: then once more.
+    async fn reconnect_until_out(&self, video: Video) {
+        loop {
+            self.wait(|p| p.call.room.connection_state() == ConnectionState::Connected)
+                .await;
+            let before = self.sids(video.source());
+            self.reconnect_in_full().await;
+            self.wait(|p| p.sids(video.source()) != before).await;
+            if self.sids(video.source()).is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// Whether `video` stays gone, past the end of a reconnect still going on: from the
+    /// call's own list too, as LiveKit names a track only once a picture of it came.
+    async fn stays_gone(&self, video: Video) -> bool {
         self.wait(|p| p.call.room.connection_state() == ConnectionState::Connected)
             .await;
         tokio::time::sleep(Duration::from_secs(2)).await;
-        !self.carried(source).await
+        self.sids(video.source()).is_empty() && !self.carried(video.name()).await
     }
 
     /// The first of what the call said that `is` what's waited for.
@@ -150,39 +246,166 @@ impl Placed {
     }
 }
 
-const SCREEN: &str = "SCREEN_SHARE";
+impl Placed {
+    /// As if the SDK couldn't publish `video` anew: out of the room behind
+    /// the call's back, and a full reconnect that ends without it.
+    async fn reconnect_without(&self, video: Video) {
+        for sid in self.sids(video.source()) {
+            let me = self.call.room.local_participant();
+            me.unpublish_track(&sid).await.unwrap();
+        }
+        self.reconnect_in_full().await;
+    }
+}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_share_stopped_after_a_full_reconnect_is_out_of_the_room() {
-    let Some(placed) = placed().await else { return };
-    placed.call.share(ShareTarget::Screen(1)).await.unwrap();
-    assert!(placed.comes_to_carry(SCREEN, true).await);
-    let before = placed.sids(TrackSource::Screenshare);
+/// What a call sends and stops: your share, or your camera.
+#[derive(Clone, Copy)]
+enum Video {
+    Share,
+    Camera,
+}
+
+impl Video {
+    fn source(self) -> TrackSource {
+        match self {
+            Video::Share => TrackSource::Screenshare,
+            Video::Camera => TrackSource::Camera,
+        }
+    }
+
+    /// LiveKit's name for it.
+    fn name(self) -> &'static str {
+        match self {
+            Video::Share => "SCREEN_SHARE",
+            Video::Camera => "CAMERA",
+        }
+    }
+
+    async fn start(self, call: &LiveKitCall) {
+        match self {
+            Video::Share => call.share(ShareTarget::Screen(1)).await.map(drop),
+            Video::Camera => call.start_camera(CameraSetup::default()).await,
+        }
+        .unwrap();
+    }
+
+    async fn stop(self, call: &LiveKitCall) {
+        match self {
+            Video::Share => call.stop_sharing().await,
+            Video::Camera => call.stop_camera().await,
+        }
+    }
+}
+
+async fn stopped_after_a_full_reconnect_its_out_of_the_room(video: Video) {
+    let Some((_turn, placed)) = placed().await else {
+        return;
+    };
+    video.start(&placed.call).await;
+    assert!(placed.comes_to_carry(video.name(), true).await);
+    let before = placed.sids(video.source());
 
     placed.reconnect_in_full().await;
     let anew = |p: &Placed| {
-        let now = p.sids(TrackSource::Screenshare);
+        let now = p.sids(video.source());
         !now.is_empty() && now != before
     };
     placed.wait(anew).await;
-    placed.call.stop_sharing().await;
-    assert!(placed.comes_to_carry(SCREEN, false).await, "still sent");
-    assert!(placed.stays_gone(SCREEN).await);
+    assert!(placed.comes_to_carry(video.name(), true).await);
+    video.stop(&placed.call).await;
+    assert!(
+        placed.comes_to_carry(video.name(), false).await,
+        "still sent"
+    );
+    assert!(placed.stays_gone(video).await, "still published");
+    Box::new(placed.call).hang_up().await;
+}
+
+async fn stopped_during_a_full_reconnect_it_doesnt_come_back(video: Video) {
+    let Some((_turn, placed)) = placed().await else {
+        return;
+    };
+    video.start(&placed.call).await;
+    assert!(placed.comes_to_carry(video.name(), true).await);
+
+    placed.reconnect_until_out(video).await;
+    video.stop(&placed.call).await;
+    assert!(placed.stays_gone(video).await, "came back");
+    Box::new(placed.call).hang_up().await;
+}
+
+/// Why `video` ended by itself, if `heard` says so.
+fn ended(video: Video, heard: &CallEvent) -> Option<CaptureEnd> {
+    match (video, heard) {
+        (Video::Share, CallEvent::ShareEnded(end))
+        | (Video::Camera, CallEvent::CameraEnded(end)) => Some(end.clone()),
+        _ => None,
+    }
+}
+
+async fn lost_in_a_reconnect_its_said_to_have_ended(video: Video) {
+    let Some((_turn, mut placed)) = placed().await else {
+        return;
+    };
+    video.start(&placed.call).await;
+    placed.reconnect_without(video).await;
+    let why = placed.hears(|heard| ended(video, &heard)).await;
+    assert!(matches!(why, CaptureEnd::Failed(_)), "{why:?}");
+    Box::new(placed.call).hang_up().await;
+}
+
+async fn sent_again_after_a_reconnect_it_goes_on(video: Video) {
+    let Some((_turn, mut placed)) = placed().await else {
+        return;
+    };
+    video.start(&placed.call).await;
+    placed.reconnect_in_full().await;
+    let over = |heard| matches!(heard, CallEvent::Reconnected).then_some(());
+    placed.hears(over).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(heard) = placed.heard.try_recv() {
+        assert_eq!(ended(video, &heard), None);
+    }
+    assert!(placed.comes_to_carry(video.name(), true).await);
     Box::new(placed.call).hang_up().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_share_stopped_during_a_full_reconnect_doesnt_come_back() {
-    let Some(placed) = placed().await else { return };
-    placed.call.share(ShareTarget::Screen(1)).await.unwrap();
-    assert!(placed.comes_to_carry(SCREEN, true).await);
+async fn a_share_stopped_after_a_full_reconnect_is_out_of_the_room() {
+    stopped_after_a_full_reconnect_its_out_of_the_room(Video::Share).await;
+}
 
-    placed.reconnect_in_full().await;
-    // Out of the room, and on its way back in.
-    placed
-        .wait(|p| p.sids(TrackSource::Screenshare).is_empty())
-        .await;
-    placed.call.stop_sharing().await;
-    assert!(placed.stays_gone(SCREEN).await, "came back");
-    Box::new(placed.call).hang_up().await;
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_stopped_after_a_full_reconnect_is_out_of_the_room() {
+    stopped_after_a_full_reconnect_its_out_of_the_room(Video::Camera).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_stopped_during_a_full_reconnect_doesnt_come_back() {
+    stopped_during_a_full_reconnect_it_doesnt_come_back(Video::Share).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_stopped_during_a_full_reconnect_doesnt_come_back() {
+    stopped_during_a_full_reconnect_it_doesnt_come_back(Video::Camera).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_a_reconnect_lost_is_said_to_have_ended() {
+    lost_in_a_reconnect_its_said_to_have_ended(Video::Share).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_sent_again_after_a_reconnect_goes_on() {
+    sent_again_after_a_reconnect_it_goes_on(Video::Share).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_a_reconnect_lost_is_said_to_have_ended() {
+    lost_in_a_reconnect_its_said_to_have_ended(Video::Camera).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_sent_again_after_a_reconnect_goes_on() {
+    sent_again_after_a_reconnect_it_goes_on(Video::Camera).await;
 }

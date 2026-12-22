@@ -104,7 +104,7 @@ mockup's colour keeps its other jobs:
 
 - Every interactive element is reachable by keyboard and has a visible focus ring.
 - `⌘K` / `Ctrl+K` opens the search overlay. `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
-  `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
+  `⇧Esc` marks the open channel read. `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
 - Messages are grouped by author when consecutive and less than 5 minutes apart, with day
   separators.
 - Delivery states are visible: _pending_ (muted, clock), _sent_ (normal), _failed_

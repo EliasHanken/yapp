@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use livekit::webrtc::prelude::I420Buffer;
 
+use yapp_client_core::call::CameraHold;
+
 use super::masks::Segmenter;
 use super::*;
 
@@ -142,6 +144,15 @@ fn sent(effects: &mut Effects, n: u32, now: Instant) -> (I420, I420) {
     (frame, out)
 }
 
+/// Until the mask asked for is there, however slow the machine.
+fn wait_for_a_mask(effects: &Effects) {
+    let from = Instant::now();
+    while !effects.masks.as_ref().is_some_and(MaskThread::has_mask) {
+        assert!(from.elapsed() < Duration::from_secs(20), "no mask");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// For a segmenter that never gives a usable mask: 12 s of frames at 30 a second (past
 /// giving up), each fully blurred, never the frame. Returns what was told.
 fn always_fully_blurred(fake: Fake) -> Vec<Option<CameraEffectFallback>> {
@@ -217,7 +228,7 @@ fn nothing_is_sent_as_captured_before_the_first_mask() {
         fully(&frame, &background),
         "the first frame waits for no mask"
     );
-    thread::sleep(MASK_TIME * 3);
+    wait_for_a_mask(&effects);
     let (frame, out) = sent(&mut effects, 1, start + FRAME);
     assert_eq!(
         out,
@@ -243,7 +254,7 @@ fn switching_effects_never_passes_through_the_room() {
     let (mut effects, looks, _) = effects(strong(), Fake::Slow(MASK_TIME));
     let start = Instant::now();
     sent(&mut effects, 0, start);
-    thread::sleep(MASK_TIME * 3);
+    wait_for_a_mask(&effects);
     sent(&mut effects, 1, start + FRAME);
 
     // To an image: the fresh mask goes on being used, with the image behind.
@@ -304,7 +315,7 @@ fn no_effect_is_sent_as_captured_only_when_chosen() {
 }
 
 mod through_the_stage {
-    use yapp_client_core::call::{Picture, PreviewSize, ShareFrame, ShareFrames};
+    use yapp_client_core::call::{Picture, PreviewSize, SelfView, ShareFrame, ShareFrames};
 
     use super::*;
     use crate::camera::stage::Stage;
@@ -349,12 +360,17 @@ mod through_the_stage {
             fps: 30,
         };
         preview.set(Some((
-            size,
+            SelfView {
+                size,
+                mirrored: false,
+            },
             ShareFrames::new(move |f| keep.lock().unwrap().push(f)),
         )));
         let (stage, _track) = Stage::new(HD, preview, effects);
         let camera = TestCamera::default();
-        let capture = camera.start(None, stage.input(30, |_| {})).unwrap();
+        let capture = camera
+            .start(None, stage.input(30, |_| {}), CameraHold::new())
+            .unwrap();
         tokio::time::sleep(long).await;
         drop(capture);
         std::mem::take(&mut *seen.lock().unwrap())
@@ -480,7 +496,9 @@ mod through_the_stage {
             let effects = Effects::new(effects_looks, selfie(), Arc::new(|_| {}));
             let (stage, _track) = Stage::new(HD, Preview::default(), effects);
             let camera = TestCamera::default();
-            let capture = camera.start(None, stage.input(30, |_| {})).unwrap();
+            let capture = camera
+                .start(None, stage.input(30, |_| {}), CameraHold::new())
+                .unwrap();
             tokio::time::sleep(Duration::from_secs(2)).await;
             let (cpu0, _) = cpu_and_memory();
             let t = Instant::now();

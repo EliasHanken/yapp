@@ -10593,6 +10593,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tempfile",
  "time",
  "tokio",
  "tokio-tungstenite 0.30.0",
@@ -10715,6 +10716,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-global-keys"
+version = "0.0.1"
+dependencies = [
+ "objc2-core-foundation",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "yapp-gpui"
 version = "0.0.2"
 dependencies = [
@@ -10726,8 +10735,12 @@ dependencies = [
  "image",
  "jiff",
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
  "qrcode",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tempfile",
@@ -10738,10 +10751,13 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "uuid",
+ "windows 0.62.2",
  "yapp-app-manifest",
  "yapp-client-core",
  "yapp-crash",
  "yapp-domain",
+ "yapp-fixtures",
+ "yapp-global-keys",
  "yapp-marks",
  "yapp-media-livekit",
  "yapp-protocol",

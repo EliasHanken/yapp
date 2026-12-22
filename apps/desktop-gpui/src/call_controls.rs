@@ -1,5 +1,5 @@
 //! Your call's controls (#169): mute and deafen with their shortcuts (⌘⇧M, ⌘⇧D, or
-//! Ctrl elsewhere), share, fold and Leave, as a dock under the stage. The same toggles
+//! Ctrl elsewhere), share, camera (`camera_view.rs`), fold and Leave, as a dock under the stage. The same toggles
 //! serve the voice bar, the ⌘J palette and the keys, so they all do the same thing.
 
 use gpui::{
@@ -62,11 +62,20 @@ pub fn ears_control(deaf: bool) -> (Icon, &'static str) {
 impl Shell {
     /// Mute or unmute, if you're in voice.
     pub(crate) fn toggle_microphone(&mut self, cx: &mut Context<Self>) {
-        if self.client.my_voice_channel().is_none() {
+        let Some(call) = self.client.my_voice_channel() else {
             return;
-        }
+        };
         let client = self.client.clone();
         let mute = !client.voice_choice().self_mute;
+        if !mute && let Some(held) = client.microphone_held_back() {
+            let line = match crate::voice_host::held_back(held) {
+                Some((why, how_long)) => format!("{why}. {how_long}"),
+                None => (self.rules_before_speaking(call))
+                    .unwrap_or_else(|| "Unmuting won't work for now.".into()),
+            };
+            self.show_toast(line, None, cx);
+            return;
+        }
         self.voice_job(async move { client.set_self_mute(mute).await }, cx)
     }
 
@@ -173,6 +182,7 @@ impl Shell {
                         .bg(c.panel)
                         .children(self.render_mic_and_ears("stage-voice", cx))
                         .children(share)
+                        .children(self.render_camera_button(cx))
                         .when(!empty, |d| d.child(divider()).child(fold));
                     row.child(dock).child(
                         danger_button("stage-leave", "Leave", &t)

@@ -70,6 +70,31 @@ impl Output {
     }
 }
 
+/// What a test's [`Output`] was asked to play.
+#[cfg(test)]
+pub struct Overheard(Receiver<Command>);
+
+#[cfg(test)]
+impl Output {
+    /// An output that no thread listens to: nothing is opened or played.
+    pub fn overheard() -> (Self, Overheard) {
+        let (tx, rx) = mpsc::channel();
+        (Output { tx }, Overheard(rx))
+    }
+}
+
+#[cfg(test)]
+impl Overheard {
+    /// The sounds played since last asked.
+    pub fn played(&self) -> Vec<Sound> {
+        let played = |command| match command {
+            Command::Play(sound, _) => Some(sound),
+            _ => None,
+        };
+        self.0.try_iter().filter_map(played).collect()
+    }
+}
+
 /// The output thread: apply commands, open the stream when there is something to
 /// play, close it once everything has been quiet for [`LINGER`].
 fn run(rx: Receiver<Command>) {

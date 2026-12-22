@@ -481,6 +481,13 @@ impl Shell {
         )
     }
 
+    /// Why you can't speak in `call`, if it's that rules wait for you there.
+    pub(crate) fn rules_before_speaking(&self, call: ChannelId) -> Option<String> {
+        let ws = self.workspace_of(call)?;
+        let name = &self.workspaces.iter().find(|w| w.id == ws)?.name;
+        (self.client.rules_pending(ws)).then(|| rules_line(name, "speak"))
+    }
+
     /// In the voice bar while rules wait for you in the workspace of the call you're in:
     /// why you're muted, and the way there, whichever workspace is open.
     pub(crate) fn render_call_rules_note(

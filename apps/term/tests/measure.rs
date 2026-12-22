@@ -140,15 +140,26 @@ fn what_sharing_costs() {
     window.types(b"head -n 20000 big; echo OV''ER\r");
     app.wait_for("OVER");
     println!("after a log of 20,000 lines: {:.2?} (MB, s)", cost());
-    window.types(b"cat big; echo AG''AIN\r");
+    window.types(b"head -c 20000000 big; echo AG''AIN\r");
     app.wait_for("AGAIN");
-    println!("after 100 MB: {:.2?} (MB, s)", cost());
-    window.types(b"for i in 1 2 3 4 5 6 7 8 9 10; do cat big; done; echo LA''TER\r");
+    println!("after 20 MB: {:.2?} (MB, s)", cost());
+    drop((window, app));
+
+    let mut shared = 0;
     let began = Instant::now();
-    until_for("1 GB", Duration::from_secs(120), || window.shows("LATER"));
+    for _ in 0..10 {
+        let window = Window::open(&home, "exec \"$YAPP_TERM_BIN\"");
+        let app = App::welcome(&listener);
+        app.tell(Tell::Share);
+        app.wait_for("$");
+        window.types(b"cat big; echo LA''TER\r");
+        until_for("100 MB", Duration::from_secs(60), || window.shows("LATER"));
+        // The share ends at the latest when the last of it is read.
+        std::thread::sleep(Duration::from_secs(1));
+        shared += u32::from(!app.is_over());
+    }
     println!(
-        "1 GB more: {:.0} MB/s, still shared: {}",
-        1_000.0 / began.elapsed().as_secs_f64(),
-        !app.is_over()
+        "100 MB at once in a new share, ten times: {:.0?}, {shared} still shared",
+        began.elapsed()
     );
 }

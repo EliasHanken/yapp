@@ -24,11 +24,15 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
+
 use serde::{Deserialize, Serialize};
+
+use crate::viewers::Viewers;
 
 use crate::wire::PACKET;
 
@@ -76,12 +80,29 @@ pub enum Tell {
     Pause,
     /// Go on after a pause, with a full screen and an empty past.
     Resume,
+    /// Hide the last lines from everyone, for good: up to so many on the screen, or all of a
+    /// full-screen program's. Every viewer gets a full screen without them and an empty
+    /// past, or a blank one during a pause. Counts at once, like [`Tell::Stop`].
+    ///
+    /// A program that draws them again shows them again, and what viewers have read or
+    /// copied stays with them.
+    Hide {
+        /// How many.
+        lines: u16,
+    },
     /// Someone needs a full screen. The answer is [`Told::Fresh`]; one answers every
     /// request made before it.
     Fresh,
     /// Something a newer app says.
     #[serde(other)]
     Unknown,
+}
+
+impl Tell {
+    /// Whether nothing sent before this was heard counts any more.
+    pub fn hushes(self) -> bool {
+        matches!(self, Tell::Stop | Tell::Pause | Tell::Hide { .. })
+    }
 }
 
 /// Why the app won't share a terminal.
@@ -168,9 +189,70 @@ impl Drop for Listener {
 pub struct Terminal {
     stream: UnixStream,
     hello: Hello,
-    /// Stops and pauses it was told and hasn't answered. Until it has, what comes was sent
-    /// before it heard.
-    unheard: Arc<AtomicU64>,
+    shared: Arc<Shared>,
+}
+
+/// What all handles on a terminal have together.
+#[derive(Debug)]
+struct Shared {
+    viewers: Mutex<Viewers>,
+    reader: Mutex<Reader>,
+    /// A byte into the second ends the wait at the first.
+    wakes: (UnixStream, UnixStream),
+}
+
+/// What came and wasn't handed out yet.
+#[derive(Debug, Default)]
+struct Reader {
+    bytes: Vec<u8>,
+    /// Nothing comes any more, and why, until that was said.
+    ended: Option<Option<io::Error>>,
+}
+
+impl Reader {
+    /// The next message, if all of it is here.
+    fn message(&mut self) -> io::Result<Option<(u8, Vec<u8>)>> {
+        let Some((head, rest)) = self.bytes.split_first_chunk::<5>() else {
+            return Ok(None);
+        };
+        let [kind, len @ ..] = *head;
+        let len = length(kind, len)?;
+        let Some(message) = rest.get(..len) else {
+            return Ok(None);
+        };
+        let message = message.to_vec();
+        self.bytes.drain(..5 + len);
+        Ok(Some((kind, message)))
+    }
+
+    /// Reads what is there. False at the end.
+    fn read(&mut self, mut from: &UnixStream) -> io::Result<bool> {
+        let mut buf = [0; 16 << 10];
+        match or_gone(from.read(&mut buf)) {
+            Ok(0) if self.bytes.is_empty() => Ok(false),
+            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                self.bytes.extend(&buf[..n]);
+                Ok(true)
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// What was read, or nothing left if the other program is gone. Linux reports a reset, once
+/// all it sent is read, when that program hadn't read everything itself; macOS an end.
+fn or_gone(read: io::Result<usize>) -> io::Result<usize> {
+    match read {
+        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(0),
+        read => read,
+    }
+}
+
+/// Also after a panic elsewhere: what is in there stays right between two calls.
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Terminal {
@@ -179,10 +261,17 @@ impl Terminal {
         stream.set_write_timeout(Some(ANSWER))?;
         let words = first(&stream, HELLO)?;
         let hello = serde_json::from_slice(&words)?;
+        let wakes = UnixStream::pair()?;
+        wakes.0.set_nonblocking(true)?;
+        wakes.1.set_nonblocking(true)?;
         Ok(Terminal {
             stream,
             hello,
-            unheard: Arc::default(),
+            shared: Arc::new(Shared {
+                viewers: Mutex::default(),
+                reader: Mutex::default(),
+                wakes,
+            }),
         })
     }
 
@@ -197,40 +286,89 @@ impl Terminal {
         Ok(Terminal {
             stream: self.stream.try_clone()?,
             hello: self.hello.clone(),
-            unheard: self.unheard.clone(),
+            shared: self.shared.clone(),
         })
     }
 
     /// Tells it something. Fails when it's gone, or hasn't listened for two seconds.
     ///
-    /// From a [`Tell::Stop`] or [`Tell::Pause`] on, [`Terminal::next`] returns nothing that
-    /// was sent before the terminal heard it, on any handle and also if this fails.
+    /// From a [`Tell::Stop`], [`Tell::Pause`] or [`Tell::Hide`] on, [`Terminal::next`] first
+    /// returns a blank screen for every viewer, and nothing that was sent before the terminal
+    /// heard it: at once, on any handle, and also if this fails.
     pub fn tell(&self, tell: Tell) -> io::Result<()> {
-        if matches!(tell, Tell::Stop | Tell::Pause) {
-            self.unheard.fetch_add(1, Ordering::SeqCst);
+        lock(&self.shared.viewers).tell(tell);
+        if tell.hushes() {
+            // Full only if it will wake anyway.
+            let _ = (&self.shared.wakes.1).write(&[0]);
         }
         write(&self.stream, TELL, &serde_json::to_vec(&tell)?)
     }
 
-    /// Waits for the next packet; none when the terminal is gone. That ends a share too,
-    /// whether or not it said so.
+    /// Waits for the next packet; none, or an error, when the terminal is gone. That ends a
+    /// share too, whether or not it said so: if it didn't, a blank screen and the end for
+    /// viewers come first.
+    ///
+    /// Only what this returns may reach viewers, in this order and all of it. After the end
+    /// a [`Tell::Hide`] still brings a blank screen from here.
     pub fn next(&self) -> io::Result<Option<Told>> {
+        let mut reader = lock(&self.shared.reader);
         loop {
-            return Ok(Some(match read(&mut &self.stream)? {
-                None => return Ok(None),
-                Some((QUIET, _)) => {
-                    let one_less = |n: u64| n.checked_sub(1);
-                    let _ = self
-                        .unheard
-                        .try_update(Ordering::SeqCst, Ordering::SeqCst, one_less);
-                    continue;
+            if let Some(told) = lock(&self.shared.viewers).due() {
+                return Ok(Some(told));
+            }
+            if let Some(why) = &mut reader.ended {
+                return why.take().map_or(Ok(None), Err);
+            }
+            match reader.message() {
+                Ok(Some((kind, packet))) => {
+                    let mut viewers = lock(&self.shared.viewers);
+                    let told = match kind {
+                        QUIET => {
+                            viewers.is_quiet();
+                            continue;
+                        }
+                        UPDATE => Told::Update(packet),
+                        FRESH => Told::Fresh(packet),
+                        _ => continue,
+                    };
+                    if let Some(told) = viewers.pass(told) {
+                        return Ok(Some(told));
+                    }
                 }
-                Some(_) if self.unheard.load(Ordering::SeqCst) > 0 => continue,
-                Some((UPDATE, packet)) => Told::Update(packet),
-                Some((FRESH, packet)) => Told::Fresh(packet),
-                Some(_) => continue,
-            }));
+                Ok(None) => match self.wait().and_then(|comes| {
+                    if comes {
+                        reader.read(&self.stream)
+                    } else {
+                        Ok(true)
+                    }
+                }) {
+                    Ok(true) => {}
+                    Ok(false) => self.is_gone(&mut reader, None),
+                    Err(e) => self.is_gone(&mut reader, Some(e)),
+                },
+                Err(e) => self.is_gone(&mut reader, Some(e)),
+            }
         }
+    }
+
+    fn is_gone(&self, reader: &mut Reader, why: Option<io::Error>) {
+        reader.ended = Some(why);
+        lock(&self.shared.viewers).is_gone();
+    }
+
+    /// Waits until something comes, or until something is due without that: then false.
+    fn wait(&self) -> io::Result<bool> {
+        let woken = &self.shared.wakes.0;
+        let mut both = [&self.stream, woken].map(|from| PollFd::new(from, PollFlags::IN));
+        match poll(&mut both, None) {
+            Err(Errno::INTR) => return Ok(false),
+            other => other?,
+        };
+        if both[1].revents().is_empty() {
+            return Ok(true);
+        }
+        let _ = (&*woken).read(&mut [0; 64]);
+        Ok(false)
     }
 
     /// Ends the channel, for every handle.
@@ -284,7 +422,7 @@ impl App {
         }
     }
 
-    /// Answers one [`Tell::Stop`] or [`Tell::Pause`], also one that changed nothing. The app
+    /// Answers one tell that [hushes](Tell::hushes), also one that changed nothing. The app
     /// drops everything sent before this, so it goes first, then what is sent after.
     pub fn quiet(&self) -> io::Result<()> {
         write(&self.stream, QUIET, &[])
@@ -339,7 +477,7 @@ fn write(mut stream: &UnixStream, kind: u8, bytes: &[u8]) -> io::Result<()> {
 fn read(from: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut kind = [0];
     loop {
-        match from.read(&mut kind) {
+        match or_gone(from.read(&mut kind)) {
             Ok(0) => return Ok(None),
             Ok(_) => break,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -348,16 +486,21 @@ fn read(from: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     }
     let mut len = [0; 4];
     from.read_exact(&mut len)?;
+    let mut bytes = vec![0; length(kind[0], len)?];
+    from.read_exact(&mut bytes)?;
+    Ok(Some((kind[0], bytes)))
+}
+
+/// The length of a message of `kind`, checked before anything of it is read.
+fn length(kind: u8, len: [u8; 4]) -> io::Result<usize> {
     let len = u32::from_be_bytes(len) as usize;
-    if len > most(kind[0]) {
+    if len > most(kind) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "a message longer than any is",
         ));
     }
-    let mut bytes = vec![0; len];
-    from.read_exact(&mut bytes)?;
-    Ok(Some((kind[0], bytes)))
+    Ok(len)
 }
 
 /// The first message, which has to be of `kind` and all there within [`ANSWER`], however
@@ -444,6 +587,8 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::wire::{Look, Row, Run, Update};
+    use crate::{State, Took, View};
 
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path).unwrap().mode() & 0o777
@@ -534,6 +679,147 @@ mod tests {
         assert_eq!(terminal.next().unwrap(), None);
     }
 
+    /// An update of the helper's.
+    fn rows(n: u64) -> Told {
+        Told::Update(
+            Update::Rows {
+                epoch: 7,
+                n,
+                part: [1, 1],
+                cursor: None,
+                shift: 1,
+                skipped: 0,
+                scrolled: Vec::new(),
+                lines: vec![(0, line("secret"))],
+            }
+            .packets()
+            .remove(0),
+        )
+    }
+
+    fn line(text: &str) -> Row {
+        let run = Run {
+            text: text.into(),
+            look: Look::default(),
+        };
+        Row {
+            runs: vec![run],
+            wraps: false,
+        }
+    }
+
+    fn screen(n: u64) -> Told {
+        Told::Update(
+            Update::Screen {
+                epoch: 7,
+                n,
+                part: [1, 1],
+                size: [20, 4],
+                cursor: Some([1, 2]),
+                lines: vec![(0, line("secret"))],
+                past: Vec::new(),
+            }
+            .packets()
+            .remove(0),
+        )
+    }
+
+    /// Passes on what the terminal says, as the app does, until it says nothing for a while.
+    fn passes(terminal: &Terminal, view: &mut View) {
+        let (to, packets) = std::sync::mpsc::channel();
+        let (terminal, wakes) = (terminal.handle().unwrap(), terminal.handle().unwrap());
+        let reads = std::thread::spawn(move || {
+            while let Ok(Some(told)) = terminal.next() {
+                if to.send(told).is_err() {
+                    return;
+                }
+            }
+        });
+        while let Ok(told) = packets.recv_timeout(Duration::from_millis(300)) {
+            if let Told::Update(packet) = told {
+                assert_ne!(view.take(&packet), Took::Bad);
+            }
+        }
+        drop(packets);
+        // Whoever still waits hears this.
+        wakes.hang_up();
+        reads.join().unwrap();
+    }
+
+    fn shows(view: &View) -> bool {
+        !view.past().is_empty() || view.screen().iter().any(|row| !row.runs.is_empty())
+    }
+
+    #[test]
+    fn viewers_are_left_with_a_blank_screen_whether_or_not_the_helper_answers() {
+        let hide = Tell::Hide { lines: 20 };
+        for (tells, state) in [
+            (&[Tell::Pause][..], State::Paused),
+            (&[hide], State::Live),
+            (&[Tell::Pause, hide], State::Paused),
+            (&[Tell::Pause, Tell::Resume, hide], State::Live),
+            (&[Tell::Stop], State::Ended),
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            let listener = Listener::bind(data.path()).unwrap();
+            let app = App::connect(data.path()).unwrap();
+            let terminal = listener.accept().unwrap();
+            let mut view = View::default();
+            app.send(&screen(1)).unwrap();
+            app.send(&rows(2)).unwrap();
+            terminal.tell(Tell::Share).unwrap();
+            for _ in 0..2 {
+                let Some(Told::Update(packet)) = terminal.next().unwrap() else {
+                    panic!("an update")
+                };
+                assert_eq!(view.take(&packet), Took::Current);
+            }
+            assert!(shows(&view));
+            // More is on its way, and half a message.
+            app.send(&rows(3)).unwrap();
+            (&app.stream)
+                .write_all(&[UPDATE, 0, 0, 1, 0, b'{'])
+                .unwrap();
+            for tell in tells {
+                terminal.tell(*tell).unwrap();
+            }
+            passes(&terminal, &mut view);
+            assert_eq!(view.state(), state, "{tells:?}");
+            assert_eq!(view.size(), [20, 4]);
+            assert!(!shows(&view), "{tells:?}: {view:?}");
+        }
+    }
+
+    #[test]
+    fn viewers_are_left_with_a_blank_screen_when_the_helper_dies() {
+        for says_so in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let listener = Listener::bind(data.path()).unwrap();
+            let app = App::connect(data.path()).unwrap();
+            let terminal = listener.accept().unwrap();
+            terminal.tell(Tell::Share).unwrap();
+            app.send(&screen(1)).unwrap();
+            if says_so {
+                app.send(&Told::Update(Update::Ended.packets().remove(0)))
+                    .unwrap();
+            }
+            drop(app);
+            let mut view = View::default();
+            while let Some(told) = terminal.next().unwrap() {
+                let Told::Update(packet) = told else { continue };
+                assert_ne!(view.take(&packet), Took::Bad);
+            }
+            assert_eq!(view.state(), State::Ended);
+            // A shell that ended by itself leaves its last words, until the person hides them.
+            assert_eq!(shows(&view), says_so);
+            let _ = terminal.tell(Tell::Hide { lines: 20 });
+            while let Some(Told::Update(packet)) = terminal.next().unwrap() {
+                assert_ne!(view.take(&packet), Took::Bad);
+            }
+            assert_eq!((view.state(), shows(&view)), (State::Ended, false));
+        }
+    }
+
     #[test]
     fn after_a_stop_or_a_pause_the_app_gets_nothing_that_was_sent_before_it_was_heard() {
         let data = tempfile::tempdir().unwrap();
@@ -542,8 +828,9 @@ mod tests {
         let terminal = listener.accept().unwrap();
         let update = |text: &str| Told::Update(text.into());
         app.send(&update("early")).unwrap();
-        // Three on another handle, before the first is heard.
-        let tells = [Tell::Stop, Tell::Pause, Tell::Resume, Tell::Pause];
+        // All on another handle, before the first is heard.
+        let hide = Tell::Hide { lines: 20 };
+        let tells = [Tell::Stop, hide, Tell::Pause, Tell::Resume, Tell::Pause];
         let other = terminal.handle().unwrap();
         tells.iter().for_each(|tell| other.tell(*tell).unwrap());
         app.send(&Told::Fresh(b"early".to_vec())).unwrap();

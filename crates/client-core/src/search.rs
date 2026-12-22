@@ -12,6 +12,13 @@ use crate::error::ClientError;
 /// the API's page size), so a hit years back doesn't download a whole channel.
 pub const MAX_REVEAL_PAGES: usize = 20;
 
+/// The most requests one search makes: the server counts each against how often you may
+/// search.
+const MAX_ASKS: usize = 5;
+
+/// The most messages in one answer, as from the server.
+const PAGE: usize = 25;
+
 /// What [`ClientHandle::reveal`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Revealed {
@@ -28,11 +35,44 @@ pub enum Revealed {
 pub struct SearchScope {
     pub workspace: Option<WorkspaceId>,
     pub channel: Option<ChannelId>,
-    /// Only messages by this person.
+    /// Only messages by this person, whoever a `from:` in the query names.
     pub author: Option<UserId>,
 }
 
-/// What someone typed into search: its words, and the `from:` / `in:` filters in it.
+/// How recently a message was sent, for `when:`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Today,
+    /// Today and the six days before it.
+    Week,
+    /// Today and the 29 days before it.
+    Month,
+}
+
+impl Sent {
+    pub const ALL: [Sent; 3] = [Sent::Today, Sent::Week, Sent::Month];
+
+    /// The word after `when:`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Sent::Today => "today",
+            Sent::Week => "week",
+            Sent::Month => "month",
+        }
+    }
+
+    /// How many days before today it goes back.
+    pub fn days_back(self) -> i64 {
+        match self {
+            Sent::Today => 0,
+            Sent::Week => 6,
+            Sent::Month => 29,
+        }
+    }
+}
+
+/// What someone typed into search: its words, and the `from:`, `in:` and `when:` filters
+/// in it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ParsedQuery {
     /// The words, single-spaced.
@@ -41,6 +81,9 @@ pub struct ParsedQuery {
     pub from: Option<String>,
     /// `in:general` or `in:#general`: in the channel of this name (lowercased).
     pub channel: Option<String>,
+    /// `when:today`, `when:week` or `when:month`. When a day starts is the caller's to
+    /// say ([`ClientHandle::search_since`]): client-core knows no time zone.
+    pub when: Option<Sent>,
 }
 
 impl ParsedQuery {
@@ -56,6 +99,12 @@ impl ParsedQuery {
             match filter {
                 Some((key, value)) if key == "from" => parsed.from = Some(value),
                 Some((key, value)) if key == "in" => parsed.channel = Some(value),
+                Some((key, value)) if key == "when" => {
+                    match Sent::ALL.into_iter().find(|s| s.word() == value) {
+                        Some(sent) => parsed.when = Some(sent),
+                        None => words.push(token),
+                    }
+                }
                 _ => words.push(token),
             }
         }
@@ -65,14 +114,25 @@ impl ParsedQuery {
 
     /// Does it narrow anything (so it means something without words)?
     pub fn has_filters(&self) -> bool {
-        self.from.is_some() || self.channel.is_some()
+        self.from.is_some() || self.channel.is_some() || self.when.is_some()
     }
+}
+
+/// `pages` as one, newest first.
+fn newest_of(pages: Vec<SearchResponse>) -> SearchResponse {
+    let more = pages.iter().any(|p| p.has_more);
+    let mut messages: Vec<_> = pages.into_iter().flat_map(|p| p.messages).collect();
+    messages.sort_by_key(|m| std::cmp::Reverse(m.id));
+    let has_more = more || messages.len() > PAGE;
+    messages.truncate(PAGE);
+    SearchResponse { messages, has_more }
 }
 
 impl ClientHandle {
     /// Messages matching every word of `query` (each as a word or its start), newest
     /// first; `before` pages back from a hit. `from:` and `in:` in it narrow `scope` (a
-    /// name you don't know, or no words, finds nothing). Needs a connection.
+    /// name you don't know, or no words, finds nothing). `in:` means every channel of
+    /// that name you have in `scope`. Needs a connection.
     pub async fn search_messages(
         &self,
         query: &str,
@@ -84,42 +144,89 @@ impl ClientHandle {
             messages: Vec::new(),
             has_more: false,
         };
-        let Some(scope) = self.narrow(&parsed, scope)? else {
+        let Some(scope) = self.written_by(&parsed, scope)? else {
             return Ok(nothing);
         };
         if parsed.text.is_empty() {
             return Ok(nothing);
         }
-        Ok(self.shared.api.search(&parsed.text, scope, before).await?)
+        let api = &self.shared.api;
+        let text = parsed.text.as_str();
+        let Some(name) = &parsed.channel else {
+            return Ok(api.search(text, scope, before).await?);
+        };
+        let named = self.channels_named(name, scope.workspace)?;
+        if named.len() > MAX_ASKS {
+            return self.search_among(text, scope, &named, before).await;
+        }
+        let asks = named.into_iter().map(|channel| {
+            let scope = SearchScope {
+                channel: Some(channel),
+                ..scope
+            };
+            api.search(text, scope, before)
+        });
+        let pages = futures_util::future::try_join_all(asks).await?;
+        Ok(newest_of(pages))
     }
 
-    /// `scope` narrowed by `parsed`'s filters, or `None` if one names nobody or no
-    /// channel you have. A channel name in several workspaces means the one in
-    /// `scope.workspace` if set, else the first.
-    fn narrow(
+    /// `scope` narrowed to `parsed`'s `from:`, or `None` if that's nobody known here. An
+    /// author already in `scope` is who it means: the app may know people this device
+    /// holds nothing from.
+    fn written_by(
         &self,
         parsed: &ParsedQuery,
         mut scope: SearchScope,
     ) -> Result<Option<SearchScope>, ClientError> {
-        if let Some(username) = &parsed.from {
-            let Some(id) = self.shared.cache.user_id_by_username(username)? else {
+        if let (Some(username), None) = (&parsed.from, scope.author) {
+            scope.author = self.shared.cache.user_id_by_username(username)?;
+            if scope.author.is_none() {
                 return Ok(None);
-            };
-            scope.author = Some(id);
-        }
-        if let Some(name) = &parsed.channel {
-            let workspaces = self.workspaces()?;
-            let mut named = workspaces
-                .iter()
-                .filter(|w| scope.workspace.is_none_or(|ws| ws == w.id))
-                .flat_map(|w| &w.channels)
-                .filter(|c| c.name == *name);
-            let Some(channel) = named.next() else {
-                return Ok(None);
-            };
-            scope.channel = Some(channel.id);
+            }
         }
         Ok(Some(scope))
+    }
+
+    /// The channels called `name` you have, in `workspace` or in all of them.
+    fn channels_named(
+        &self,
+        name: &str,
+        workspace: Option<WorkspaceId>,
+    ) -> Result<Vec<ChannelId>, ClientError> {
+        let workspaces = self.workspaces()?;
+        Ok(workspaces
+            .iter()
+            .filter(|w| workspace.is_none_or(|ws| ws == w.id))
+            .flat_map(|w| &w.channels)
+            .filter(|c| c.name == name)
+            .map(|c| c.id)
+            .collect())
+    }
+
+    /// Search `scope` for `text` keeping only what's in `named`, page after page: for
+    /// more channels than may be asked one by one.
+    async fn search_among(
+        &self,
+        text: &str,
+        scope: SearchScope,
+        named: &[ChannelId],
+        mut before: Option<MessageId>,
+    ) -> Result<SearchResponse, ClientError> {
+        let mut found = SearchResponse {
+            messages: Vec::new(),
+            has_more: true,
+        };
+        for _ in 0..MAX_ASKS {
+            let page = self.shared.api.search(text, scope, before).await?;
+            before = page.messages.last().map(|m| m.id);
+            found.has_more = page.has_more;
+            let here = page.messages.into_iter();
+            (found.messages).extend(here.filter(|m| named.contains(&m.channel_id)));
+            if !found.has_more || found.messages.len() >= PAGE {
+                break;
+            }
+        }
+        Ok(newest_of(vec![found]))
     }
 
     /// Load `channel`'s history back to `message` (at `seq`) so it can be shown.
@@ -129,20 +236,38 @@ impl ClientHandle {
         message: MessageId,
         seq: Seq,
     ) -> Result<Revealed, ClientError> {
-        let found = |local: Option<i64>| local.map_or(Revealed::NotHereYet, Revealed::Here);
+        if !self.load_back_to(channel, seq).await? {
+            return Ok(Revealed::TooFarBack);
+        }
+        let local = self.shared.cache.local_id_of(message)?;
+        Ok(local.map_or(Revealed::NotHereYet, Revealed::Here))
+    }
+
+    /// Load `channel`'s history back to the first message you haven't read. `false` when
+    /// it's further back than [`MAX_REVEAL_PAGES`] pages (what was loaded stays).
+    pub async fn load_unread(&self, channel: ChannelId) -> Result<bool, ClientError> {
+        let read = self.read_up_to(channel)?;
+        let first =
+            Seq::try_from(read.get() + 1).map_err(|e| ClientError::Corrupt(e.to_string()))?;
+        self.load_back_to(channel, first).await
+    }
+
+    /// Load `channel`'s history back to `seq`, or to its start. `false` when that's more
+    /// than [`MAX_REVEAL_PAGES`] pages.
+    async fn load_back_to(&self, channel: ChannelId, seq: Seq) -> Result<bool, ClientError> {
         for _ in 0..=MAX_REVEAL_PAGES {
             let reached = match self.shared.cache.older_cursor(channel)? {
                 None => true,
                 Some(start) => start <= seq,
             };
             if reached && self.shared.cache.has_sent_messages(channel)? {
-                return Ok(found(self.shared.cache.local_id_of(message)?));
+                return Ok(true);
             }
             if self.load_older(channel).await? == 0 {
-                return Ok(found(self.shared.cache.local_id_of(message)?));
+                return Ok(true);
             }
         }
-        Ok(Revealed::TooFarBack)
+        Ok(false)
     }
 }
 
@@ -155,6 +280,7 @@ mod tests {
             text: text.into(),
             from: from.map(Into::into),
             channel: channel.map(Into::into),
+            when: None,
         }
     }
 
@@ -180,5 +306,19 @@ mod tests {
             "empty filters are words"
         );
         assert_eq!(ParsedQuery::parse("FROM:x"), q("", Some("x"), None));
+    }
+
+    #[test]
+    fn when_takes_the_words_it_knows() {
+        let parsed = ParsedQuery::parse("plan When:Week");
+        assert_eq!(
+            (parsed.text.as_str(), parsed.when),
+            ("plan", Some(Sent::Week))
+        );
+        assert!(parsed.has_filters());
+        assert_eq!(
+            ParsedQuery::parse("when:someday"),
+            q("when:someday", None, None)
+        );
     }
 }

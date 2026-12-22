@@ -35,7 +35,9 @@ use menu::{RemindAction, RemindAt};
 
 pub const REMINDERS: PanelKind = PanelKind {
     title: "Reminders",
-    empty: "No reminders. Set one from a message's More menu: Remind me…",
+    empty: "No reminders",
+    hint: "Set one from a message's More menu: Remind me…",
+    from_a_message: true,
     removable: true,
     remove_label: "Done",
 };

@@ -28,7 +28,7 @@ use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
 use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::icon_button::icon_button;
 use crate::ui::section_label::section_label;
 
@@ -524,6 +524,15 @@ impl FriendsPage {
                 ),
                 &t,
             )
+            .children(moves_row([button::secondary_button(
+                "friends-first",
+                "Add a friend",
+                &t,
+            )
+            .debug_selector(|| "friends-first".to_owned())
+            .on_click(
+                cx.listener(|_, _, _, cx| cx.emit(FriendsEvent::AddFriend)),
+            )]))
             .id("friends-empty")
             .role(Role::Status)
             .aria_label("No friends yet");
@@ -875,8 +884,10 @@ mod tests {
         assert!(labels(&tree, "List").is_empty());
         tree.labelled("No friends yet");
         tree.labelled("2 friend requests waiting, open Requests");
+        assert_eq!(tree.buttons_in("No friends yet"), ["Add a friend"]);
         click(&mut o, "friends-requests-waiting");
-        assert_eq!(*o.heard.borrow(), ["requests"]);
+        click(&mut o, "friends-first");
+        assert_eq!(*o.heard.borrow(), ["requests", "add"]);
     }
 
     #[test]

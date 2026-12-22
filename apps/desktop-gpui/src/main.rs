@@ -24,9 +24,16 @@ mod bridge;
 mod call_controls;
 mod call_details;
 mod calls;
+mod camera;
+mod camera_choice;
+mod camera_dialog;
+mod camera_pane;
+mod camera_view;
+mod catching_up;
 mod channel_editor;
 mod channel_menu;
 mod codes_step;
+mod coming_back;
 mod command_chip;
 mod command_form;
 mod command_options;
@@ -41,15 +48,19 @@ mod crash_offer;
 mod crash_sheet;
 mod custom_emoji;
 mod details;
+#[cfg(debug_assertions)]
+mod dev_camera;
 mod dm_requests;
 mod draft_gif;
 mod drafts;
 mod dropdown;
 mod edit_gif;
 mod editing;
+mod effects_picker;
 mod emoji_picker;
 mod errors;
 mod escape;
+mod first_moves;
 mod flags;
 mod form;
 mod forum_view;
@@ -69,6 +80,7 @@ mod leaving;
 mod lifecycle;
 mod links;
 mod list_scroll;
+mod lit_faces;
 mod local_time;
 mod member_roles;
 mod members;
@@ -81,6 +93,7 @@ mod message_panel;
 mod message_row;
 mod mic_test;
 mod motion;
+mod moved;
 mod muting;
 mod new_direct;
 mod new_item;
@@ -96,6 +109,7 @@ mod popover;
 mod profile_card;
 mod profile_editor;
 mod push_to_talk;
+mod quick_capture;
 mod reactions;
 mod recovery_sheet;
 mod reminders;
@@ -104,10 +118,13 @@ mod replies;
 mod report_sheet;
 mod reporting;
 mod rich_text;
+mod room_row;
 mod root;
 mod saved;
 mod scheduling;
+mod screen_lock;
 mod search;
+mod sections;
 mod segmented;
 mod selectable_text;
 mod selection;
@@ -118,6 +135,8 @@ mod share;
 mod share_picker;
 mod share_video;
 mod shell;
+#[cfg(test)]
+mod shell_fixture;
 mod sign_in;
 mod sounds;
 mod stage;
@@ -127,6 +146,7 @@ mod status_sentence;
 mod sticker_shelves;
 mod sticker_suggestions;
 mod suggestions;
+mod tabbing;
 mod text_input;
 mod text_layout;
 mod text_model;
@@ -145,14 +165,17 @@ mod updates;
 mod user_card;
 mod views;
 mod voice;
+mod voice_host;
 mod watching;
 mod welcome;
 mod welcome_page;
 mod whats_new;
 mod workspace_apps;
+mod workspace_menu;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
 
+use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
 
 use crate::app_links::Arrival;
@@ -249,6 +272,9 @@ fn main() {
         ui::menu::bind_keys(cx);
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
+        tabbing::bind_keys(cx);
+        quick_capture::bind_keys(cx);
+        install_quick_capture(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
@@ -257,6 +283,7 @@ fn main() {
         if let Err(e) = lifecycle::display_found(cx) {
             lifecycle::no_window(&e);
         }
+        screen_lock::watch(cx);
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {
@@ -279,6 +306,41 @@ fn main() {
         cx.activate(true);
     });
     drop(rt);
+}
+
+/// Quick capture gets this system's shortcut, and sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks
+/// for. Only here: nothing a test runs can reach the screen or take a key.
+fn install_quick_capture(cx: &mut App) {
+    #[cfg(debug_assertions)]
+    let stills = {
+        use quick_capture::dev;
+        match dev::stills(std::env::var(dev::VAR).ok().as_deref()) {
+            Ok(Some(test)) => Some(test),
+            Ok(None) => platform_stills(),
+            Err(e) => {
+                eprintln!("yapp-gpui: {e}");
+                std::process::exit(2);
+            }
+        }
+    };
+    #[cfg(not(debug_assertions))]
+    let stills = platform_stills();
+    #[cfg(target_os = "macos")]
+    let (float, cover) = (quick_capture::mac::float, quick_capture::mac::cover);
+    #[cfg(not(target_os = "macos"))]
+    let (float, cover) = (|_: &gpui::Window| None, |_: &gpui::Window| None);
+    if let Some(stills) = stills {
+        let keys = yapp_global_keys::platform();
+        quick_capture::install(
+            quick_capture::Ports {
+                stills,
+                keys,
+                float,
+                cover,
+            },
+            cx,
+        );
+    }
 }
 
 /// Whether a start while YAPP runs hands over to it. Windows and Linux start the app
@@ -338,6 +400,11 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, shell),
         KeyBinding::new("cmd-i", ToggleInspector, shell),
         KeyBinding::new("ctrl-i", ToggleInspector, shell),
+        KeyBinding::new(
+            catching_up::MARK_READ_KEYS,
+            catching_up::MarkOpenRead,
+            shell,
+        ),
         KeyBinding::new("cmd-z", UndoToast, shell),
         KeyBinding::new("ctrl-z", UndoToast, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),

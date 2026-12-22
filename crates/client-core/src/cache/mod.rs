@@ -8,6 +8,7 @@ mod drafts;
 mod follows;
 mod forums;
 mod friends;
+mod inbox;
 mod polls;
 mod prefs;
 mod read;
@@ -38,12 +39,13 @@ use crate::error::{ClientError, Result};
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
 pub use follows::{FollowedThread, ThreadFollow};
 pub use forums::PostView;
+pub(crate) use inbox::{ChannelPlace, ThreadNews, UnreadNews};
 pub use polls::PollChanged;
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 31;
+const SCHEMA_VERSION: i64 = 32;
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
@@ -62,6 +64,8 @@ const DEVICE_TABLES: &[&str] = &[
     "workspaces",
     "users",
     "friends",
+    "inbox_changes",
+    "inbox_items",
     "prefs",
 ];
 
@@ -165,6 +169,9 @@ pub struct OutboxItem {
     pub silent: bool,
     /// A new forum post's title: it goes as a post, not a message.
     pub title: Option<String>,
+    /// With `thread_root`: the last reply held there when it was queued, so how far you
+    /// had read. `None` if it was queued before this was kept.
+    pub thread_read_seq: Option<Seq>,
 }
 
 /// A message that mentions you, and where.
@@ -232,6 +239,8 @@ impl Draft {
 pub struct SearchHit {
     pub channel_id: ChannelId,
     pub local_id: i64,
+    pub author: UserDto,
+    pub created_at_ms: i64,
     /// Matching excerpt with the match wrapped in `[` and `]` (for a word search), or
     /// the message's start.
     pub snippet: String,
@@ -248,6 +257,8 @@ pub struct MessageQuery<'a> {
     pub from: Option<&'a str>,
     /// In channels of this name (lowercase).
     pub channel: Option<&'a str>,
+    /// Sent at this Unix time in milliseconds or later.
+    pub since_ms: Option<i64>,
 }
 
 /// How much of a message a search hit shows when there's no word match to centre on.
@@ -403,6 +414,32 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        31 => {
+            // v32: Activity (its slice 3): what needs you as the server last listed it,
+            // your changes to it that wait, and how far you had read a thread when you
+            // wrote in it.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN thread_read_seq INTEGER;
+                 CREATE TABLE inbox_items (
+                     message_id  BLOB PRIMARY KEY,
+                     thread_root BLOB,
+                     thread_seq  INTEGER,
+                     open        INTEGER NOT NULL,
+                     stamp       INTEGER NOT NULL,
+                     item        TEXT NOT NULL
+                 ) STRICT;
+                 CREATE TABLE inbox_changes (
+                     turn       INTEGER PRIMARY KEY AUTOINCREMENT,
+                     message_id BLOB NOT NULL UNIQUE,
+                     done       INTEGER NOT NULL,
+                     after_message INTEGER NOT NULL
+                 ) STRICT;
+                 PRAGMA user_version = 32;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         30 => {
@@ -1396,6 +1433,7 @@ impl Cache {
                         held_until_ms
                     ],
                 )?;
+                inbox::queued(&tx, local_id, thread_root.as_deref())?;
                 tx.commit()?;
                 Ok(local_id)
             })
@@ -1466,6 +1504,7 @@ impl Cache {
                          SELECT local_id, channel_id, thread_root, ?2 FROM messages WHERE local_id = ?1",
                         params![local_id, now_ms],
                     )?;
+                    inbox::queued_again(&tx, local_id)?;
                 }
                 tx.commit()?;
                 Ok(())
@@ -1780,7 +1819,7 @@ impl Cache {
             let mut stmt = conn.prepare_cached(concat!(
                 "SELECT o.local_id, o.channel_id, m.client_message_id, m.body, o.attempts,
                  m.attachments, m.reply_to, o.thread_root, m.silent, m.also_in_channel,
-                 m.post_title
+                 m.post_title, m.thread_read_seq
                  FROM outbox o JOIN messages m ON m.local_id = o.local_id
                  WHERE ",
                 outbox_head!(),
@@ -1802,6 +1841,8 @@ impl Cache {
                     attempts: r.get(4)?,
                     silent: r.get(8)?,
                     title: r.get(10)?,
+                    thread_read_seq: (r.get::<_, Option<i64>>(11)?)
+                        .and_then(|seq| Seq::try_from(seq).ok()),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1907,8 +1948,11 @@ impl Cache {
         // are found once, there.
         const FILTERS: &str = "m.call IS NULL AND (?3 IS NULL OR m.author_id IN
                  (SELECT id FROM users WHERE lower(username) = ?3))
-             AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))";
-        let filtered = query.from.is_some() || query.channel.is_some();
+             AND (?4 IS NULL OR m.channel_id IN (SELECT id FROM channels WHERE name = ?4))
+             AND (?5 IS NULL OR m.created_at_ms >= ?5)";
+        const ROW: &str = "m.thread_root, m.seq, m.created_at_ms, u.id, u.username, \
+             u.display_name, u.avatar_id, u.bot";
+        let filtered = query.from.is_some() || query.channel.is_some() || query.since_ms.is_some();
         let indexed = query.text.chars().count() >= 3;
         if !indexed && !filtered {
             return Ok(Vec::new());
@@ -1917,15 +1961,16 @@ impl Cache {
             let phrase = format!("\"{}\"", query.text.replace('"', "\"\""));
             let sql = format!(
                 "SELECT m.channel_id, m.local_id, snippet(messages_fts, 0, '[', ']', '…', 12),
-                     m.thread_root, m.seq
+                     {ROW}
                  FROM messages_fts JOIN messages m ON m.local_id = messages_fts.rowid
+                 JOIN users u ON u.id = m.author_id
                  WHERE messages_fts MATCH ?1 AND {FILTERS} ORDER BY rank LIMIT ?2"
             );
             (phrase, sql)
         } else {
             let sql = format!(
-                "SELECT m.channel_id, m.local_id, m.body, m.thread_root, m.seq
-                 FROM messages m
+                "SELECT m.channel_id, m.local_id, m.body, {ROW}
+                 FROM messages m JOIN users u ON u.id = m.author_id
                  WHERE m.deleted = 0 AND instr(lower(m.body), lower(?1)) > 0 AND {FILTERS}
                  ORDER BY m.created_at_ms DESC, m.id DESC, m.local_id DESC LIMIT ?2"
             );
@@ -1933,7 +1978,13 @@ impl Cache {
         };
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&sql)?;
-            let args = params![matching, limit as i64, query.from, query.channel];
+            let args = params![
+                matching,
+                limit as i64,
+                query.from,
+                query.channel,
+                query.since_ms
+            ];
             let rows = stmt.query_map(args, |r| {
                 let text: String = r.get(2)?;
                 let in_channel = r.get::<_, Option<i64>>(4)?.is_some();
@@ -1943,11 +1994,42 @@ impl Cache {
                 Ok(SearchHit {
                     channel_id: ChannelId::from_uuid(uuid_at(r, 0)?),
                     local_id: r.get(1)?,
+                    author: UserDto {
+                        id: UserId::from_uuid(uuid_at(r, 6)?),
+                        username: r.get(7)?,
+                        display_name: r.get(8)?,
+                        avatar: opt_uuid_at(r, 9)?.map(ProfileImageId::from_uuid),
+                        bot: r.get(10)?,
+                    },
+                    created_at_ms: r.get(5)?,
                     snippet: if indexed { text } else { plain_snippet(&text) },
                     in_thread,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// The channels and conversations `me` wrote in last, newest first, at most `limit`:
+    /// each by their newest message there. One without a seq (still waiting to go, or in
+    /// a thread) is looked for apart: two lookups in `messages_author` a channel.
+    pub fn last_written_in(&self, me: UserId, limit: usize) -> Result<Vec<ChannelId>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, max(
+                     coalesce((SELECT created_at_ms FROM messages
+                         WHERE channel_id = c.id AND author_id = ?1 AND seq IS NOT NULL
+                         AND NOT deleted ORDER BY seq DESC LIMIT 1), 0),
+                     coalesce((SELECT max(created_at_ms) FROM messages
+                         WHERE channel_id = c.id AND author_id = ?1 AND seq IS NULL
+                         AND NOT deleted), 0)) AS wrote
+                 FROM channels c WHERE wrote > 0 ORDER BY wrote DESC, id LIMIT ?2",
+            )?;
+            let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+            let found = stmt.query_map((blob(me.as_uuid()), limit), |r| uuid_at(r, 0))?;
+            found
+                .map(|id| Ok(ChannelId::from_uuid(id?)))
+                .collect::<Result<_>>()
         })
     }
 
@@ -2291,6 +2373,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             continue;
         }
         upsert_user(tx, &m.author)?;
+        inbox::message_changed(tx, m)?;
         if let Some(thread) = &m.thread
             && apply_thread_in(tx, thread)?
         {
@@ -2358,6 +2441,11 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             )
             .optional()?;
         if let Some(local_id) = pending {
+            // One that was held or failed isn't in the outbox: the server sent it later,
+            // and says itself what that finished.
+            if tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])? == 1 {
+                inbox::answered(tx, local_id)?;
+            }
             tx.execute(
                 "UPDATE messages SET id = ?2, seq = ?3, created_at_ms = ?4, state = 'sent', fail_reason = NULL,
                  body = ?5, edited_at_ms = ?6, deleted = ?7, rev = ?8, attachments = ?9,
@@ -2388,7 +2476,6 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     forwarded_json(m.forwarded.as_ref())
                 ],
             )?;
-            tx.execute("DELETE FROM outbox WHERE local_id = ?1", [local_id])?;
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
         } else {
             let n = tx.execute(

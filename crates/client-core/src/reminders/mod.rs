@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, MessageId};
+use yapp_protocol::http::MessageDto;
 use yapp_protocol::reminders::{ReminderDto, RemindersResponse, SetReminderRequest};
 
 use crate::api::{Api, ApiError, transport};
@@ -43,7 +44,7 @@ impl Reminders {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn list(&self) -> Vec<ReminderDto> {
+    pub(crate) fn list(&self) -> Vec<ReminderDto> {
         self.lock().list.clone()
     }
 
@@ -129,6 +130,25 @@ impl Shared {
             .events
             .send(ClientEvent::RemindersChanged { newly_due, cleared });
         Ok(())
+    }
+
+    /// `m` as it is now: a reminder on it shows its new words, and one on a deleted
+    /// message is gone, as on the server, which says neither.
+    pub(crate) fn reminded_message_changed(&self, m: &MessageDto) {
+        let older = |r: &ReminderDto| r.message.id == m.id && r.message.rev < m.rev;
+        if !self.reminders.lock().list.iter().any(older) {
+            return;
+        }
+        let cleared = self.reminders.change(|list| {
+            list.retain(|r| !(m.deleted && older(r)));
+            for r in list.iter_mut().filter(|r| older(r)) {
+                r.message = m.clone();
+            }
+        });
+        let _ = (self.events).send(ClientEvent::RemindersChanged {
+            newly_due: Vec::new(),
+            cleared,
+        });
     }
 
     /// The server has no reminders (or this one forgot them): hold none.
@@ -239,7 +259,7 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use yapp_domain::{ClientMessageId, UserId};
-    use yapp_protocol::http::{MessageDto, UserDto};
+    use yapp_protocol::http::UserDto;
 
     use super::*;
 

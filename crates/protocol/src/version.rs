@@ -168,7 +168,8 @@ pub const INBOX: &str = "inbox.v1";
 /// three things: it says who moved you before it opens a microphone in the new room; it
 /// can be in a call without a microphone; and it publishes the microphone again when
 /// `voice.rights` says it may. A server without it has no such routes; an app without it
-/// is answered as on an unknown route, and nobody is moved on one.
+/// is answered as on an unknown route, and nobody is moved on one. Ours keeps the first in
+/// `crates/client-core/src/voice/arrival.rs`: change that only with its tests.
 pub const VOICE_HOST: &str = "voice.host.v1";
 /// Terminals shared in calls ([`crate::terminal`]): the routes under `/v1/voice/terminal`,
 /// `terminal` in voice states, and the `terminal.watchers` and `terminal.unwatched`
@@ -219,11 +220,8 @@ pub const FEATURES: &[&str] = &[
 /// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
-/// `inbox.v1` leaves it when the app keeps the list (Activity slice 3).
-/// `voice.host.v1` leaves it when the app keeps the promises above: named before that,
-/// someone moved would be heard in a room they don't know they're in.
 /// `terminal.v1` leaves it when the app can show one (terminal sharing slice 4).
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, INBOX, VOICE_HOST, TERMINAL];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, TERMINAL];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

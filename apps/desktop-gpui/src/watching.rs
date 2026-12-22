@@ -13,9 +13,9 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ObjectFit,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{PreviewSize, ScreenShare};
 use yapp_domain::{ChannelId, UserId};
@@ -23,7 +23,7 @@ use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
 use crate::icons::{Icon, icon};
-use crate::share_video::{Drawable, Shown};
+use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -177,24 +177,6 @@ pub(crate) fn in_view(
     open.is_some_and(|open| here == Some(open) && (folded != Some(open) || enlarged == Some(user)))
 }
 
-/// `shown` as an element filling its box, its shape kept.
-fn picture(shown: &Shown) -> AnyElement {
-    match &shown.picture {
-        #[cfg(target_os = "macos")]
-        Drawable::Surface(frame) => match yapp_media_livekit::pixel_buffer(frame) {
-            Some(buffer) => gpui::surface(buffer)
-                .object_fit(ObjectFit::Contain)
-                .size_full()
-                .into_any_element(),
-            None => div().into_any_element(),
-        },
-        Drawable::Image(image) => img(image.clone())
-            .object_fit(ObjectFit::Contain)
-            .size_full()
-            .into_any_element(),
-    }
-}
-
 impl Shell {
     /// The shares on the stage of `people`'s call, which is yours: your own first.
     pub(crate) fn share_tiles_in(&self, people: &[VoiceStateDto]) -> Vec<ShareTile> {
@@ -290,9 +272,7 @@ impl Shell {
         if self.enlarged_share == Some(user) {
             self.enlarged_share = None;
         }
-        if let Some(old) = self.share_videos.forget(user) {
-            cx.drop_image(old, None);
-        }
+        self.share_videos.forget(user, cx);
         self.client.watch_share(user);
         cx.notify();
     }
@@ -318,9 +298,7 @@ impl Shell {
         {
             self.enlarged_share = None;
         }
-        for image in self.share_videos.keep_only(&watched) {
-            cx.drop_image(image, None);
-        }
+        self.share_videos.keep_only(&watched, cx);
     }
 
     /// A new picture of `user`'s share is waiting. Taken and drawn only while the share
@@ -345,8 +323,8 @@ impl Shell {
     }
 
     /// Take the waiting picture of `user`'s share if the share is on screen: on the
-    /// stage of your call, open here and not folded away, or enlarged. Returns whether
-    /// there was one.
+    /// stage of your call, open here and not folded away, or enlarged. Its video draws
+    /// it; returns whether the shell must draw too, as it's the share's first.
     fn take_share_frame(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
         let in_view = in_view(
             user,
@@ -358,25 +336,32 @@ impl Shell {
         let Some(frame) = in_view.then(|| self.client.share_frame(user)).flatten() else {
             return false;
         };
-        if let Some(replaced) = self.share_videos.put(user, frame) {
-            cx.drop_image(replaced, None);
-        }
-        true
+        self.share_videos.put(user, frame, cx)
     }
 
     /// Fill the main area with `user`'s share (`None`: back to the stage).
     fn enlarge_share(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
         self.enlarged_share = user;
+        // One thing fills the main area at a time.
+        if user.is_some() {
+            self.enlarged_camera = None;
+        }
         cx.notify();
     }
 
     /// The video of `tile`, or what's showing until it arrives.
-    fn render_share_video(&self, tile: ShareTile, title: &str) -> AnyElement {
+    fn render_share_video(
+        &self,
+        tile: ShareTile,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let shows_this_app = tile.yours && self.client.your_share_shows_this_app();
-        let waiting = match (self.share_videos.get(tile.user), tile.yours) {
-            (Some(shown), _) if !shows_this_app => return picture(shown),
+        let video = self.share_videos.draw(tile.user, Fit::Whole, cx);
+        let waiting = match (video, tile.yours) {
+            (Some(video), _) if !shows_this_app => return video.into_any_element(),
             (_, true) => your_tile_note(shows_this_app)
                 .unwrap_or_default()
                 .to_owned(),
@@ -450,7 +435,7 @@ impl Shell {
             true => frame
                 .aria_label(SharedString::from(format!("{title}, enlarge")))
                 .on_click(cx.listener(move |this, _, _, cx| this.enlarge_share(Some(user), cx)))
-                .child(self.render_share_video(tile, &title))
+                .child(self.render_share_video(tile, &title, cx))
                 .child(
                     div()
                         .absolute()
@@ -554,14 +539,14 @@ impl Shell {
                     // small one. Not for your own: it is drawn at the size shown here.
                     .children(
                         self.share_videos
-                            .get(user)
+                            .size(user, cx)
                             .filter(|_| !tile.yours)
-                            .map(|shown| {
+                            .map(|(width, height)| {
                                 div()
                                     .flex_none()
                                     .text_size(px(t.size.caption))
                                     .text_color(c.muted)
-                                    .child(format!("{} × {}", shown.width, shown.height))
+                                    .child(format!("{width} × {height}"))
                             }),
                     )
                     .child(
@@ -580,7 +565,7 @@ impl Shell {
                         .rounded(px(t.radius.md))
                         .overflow_hidden()
                         .bg(c.rail)
-                        .child(self.render_share_video(tile, &title)),
+                        .child(self.render_share_video(tile, &title, cx)),
                 ),
             )
             .into_any_element()

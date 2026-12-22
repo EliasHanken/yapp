@@ -60,6 +60,7 @@ impl Shell {
             let on_yes = confirming.confirmation.on_yes;
             window.defer(cx, move |window, cx| on_yes(window, cx));
         }
+        self.mark_seen_if_watching(cx);
         cx.notify();
     }
 

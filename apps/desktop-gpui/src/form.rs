@@ -367,7 +367,10 @@ pub(crate) mod testing {
         let dir = tempfile::tempdir().expect("a folder");
         let path = dir.path().join("cache.db");
         let cache = yapp_client_core::cache::Cache::open(&path).expect("a cache");
+        let last_time = cache.clone();
         rt.block_on(prepare(cache));
+        // Closed, not only dropped: SQLite may refuse to open what is still closing.
+        rt.block_on(last_time.close());
         let client = rt
             .block_on(ClientHandle::open_offline(&path, UserId::new()))
             .expect("an offline client");
@@ -407,21 +410,34 @@ pub(crate) mod testing {
         seen.len()
     }
 
-    /// Run `rt`'s jobs, then the tasks waiting on them, until `done` says so or about a
-    /// second has passed. Says whether `done` did. Both run here, on the test's thread.
+    /// Run `rt`'s jobs, then the tasks waiting on them, until `done` says so. Both run
+    /// here, on the test's thread. Gives up, and says so, only after far longer than any
+    /// job takes: on a busy machine one may take seconds.
     pub(crate) fn run_jobs_until(
         rt: &tokio::runtime::Runtime,
         cx: &mut VisualTestContext,
         mut done: impl FnMut(&mut VisualTestContext) -> bool,
     ) -> bool {
-        for _ in 0..200 {
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
             cx.run_until_parked();
             if done(cx) {
                 return true;
             }
+            if std::time::Instant::now() > give_up {
+                return false;
+            }
             rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(5)).await });
         }
-        false
+    }
+
+    /// The same for about a second, for what isn't to happen.
+    pub(crate) fn run_jobs(rt: &tokio::runtime::Runtime, cx: &mut VisualTestContext) {
+        let mut rounds = 0;
+        run_jobs_until(rt, cx, |_| {
+            rounds += 1;
+            rounds > 200
+        });
     }
 
     mod tests {

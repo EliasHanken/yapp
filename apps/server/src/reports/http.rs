@@ -178,7 +178,8 @@ async fn act(
 
 /// What `user`'s app (with `moderation.v1`) is told as it connects: how many groups
 /// wait for them in each workspace whose reports they work, so its badge starts right.
-/// None waiting goes unsaid: the app starts each connection at none.
+/// None waiting is said too: an app that hid a workspace's reports until a new one comes
+/// must hear that those it knew are closed, or a new one would look like an old one.
 pub async fn counts_on_connect(
     pool: &sqlx::PgPool,
     user: UserId,
@@ -186,9 +187,6 @@ pub async fn counts_on_connect(
     let mut frames = Vec::new();
     for (workspace, worker) in store::queues_of(pool, user).await? {
         let open = store::open_groups(pool, Queue::Workspace(workspace), worker).await?;
-        if open == 0 {
-            continue;
-        }
         frames.push(ServerFrame::ReportsChanged {
             workspace_id: workspace,
             open,

@@ -18,16 +18,22 @@ use super::model::{MASK_H, MASK_W};
 
 /// How the background is replaced.
 pub(crate) enum Background<'a> {
-    /// The frame, blurred: `radius` is the box radius at quarter size (so about 4× that
-    /// in frame pixels), three passes.
+    /// The frame, blurred in three passes. `radius` is the box radius at quarter size (so
+    /// about 4× that in frame pixels) on a 720-line frame; other sizes scale it, so the
+    /// picture is as blurred whatever size it's sent at.
     Blur { radius: usize },
     /// A prepared image, the frame's size.
     Image(&'a I420),
 }
 
 /// Light and strong blur, as box radii at quarter size.
-pub(crate) const LIGHT: usize = 2;
-pub(crate) const STRONG: usize = 6;
+pub(crate) const LIGHT: usize = 3;
+pub(crate) const STRONG: usize = 10;
+
+/// `radius` (given for 720 lines) for a frame of `lines`, never less than its share.
+fn scaled(radius: usize, lines: usize) -> usize {
+    (radius * lines).div_ceil(720).max(1)
+}
 
 /// How much of the new mask goes into the smoothed one each frame (of 256).
 const TEMPORAL_NEW: u32 = 160;
@@ -314,6 +320,7 @@ impl Compositor {
     /// Quarter-size copies of the frame's planes, each blurred with three box passes.
     fn blur_background(&mut self, frame: &I420, radius: usize) {
         let (w, h) = (self.w, self.h);
+        let radius = scaled(radius, h);
         downscale4(&frame.y, w, h, &mut self.small[0]);
         downscale4(&frame.u, w / 2, h / 2, &mut self.small[1]);
         downscale4(&frame.v, w / 2, h / 2, &mut self.small[2]);
@@ -492,6 +499,38 @@ mod tests {
         // The mean brightness survives the blur (within rounding).
         let mean = |p: &[u8]| p.iter().map(|&v| v as u64).sum::<u64>() / p.len() as u64;
         assert!(mean(&out.y).abs_diff(mean(&frame.y)) <= 2);
+    }
+
+    /// The contrast left of upright bars, a sixteenth of the width each, once fully
+    /// blurred at `w`×`h`.
+    fn bars_left(w: usize, h: usize, radius: usize) -> u8 {
+        let mut frame = I420::new(w, h);
+        for (n, px) in frame.y.iter_mut().enumerate() {
+            *px = if ((n % w) * 16 / w).is_multiple_of(2) {
+                40
+            } else {
+                210
+            };
+        }
+        let mut out = I420::new(w, h);
+        Compositor::new(w, h).fully(&frame, &Background::Blur { radius }, &mut out);
+        // Away from the edges, which are clamped.
+        let middle = &out.y[h / 2 * w..][w / 4..w * 3 / 4];
+        middle.iter().max().unwrap() - middle.iter().min().unwrap()
+    }
+
+    #[test]
+    fn a_blur_is_as_strong_at_every_size_sent() {
+        for radius in [LIGHT, STRONG] {
+            let (large, small) = (bars_left(1280, 720, radius), bars_left(640, 352, radius));
+            assert!(
+                large.abs_diff(small) <= 24,
+                "radius {radius}: {large} left at 720p, {small} at 360p"
+            );
+        }
+        // Strong leaves next to nothing of bars that a light blur still shows.
+        assert!(bars_left(1280, 720, STRONG) <= 60);
+        assert!(bars_left(1280, 720, LIGHT) >= 100);
     }
 
     #[test]

@@ -15,7 +15,8 @@ const RECHECK: Duration = Duration::from_secs(60);
 /// Read the system setting (off the main thread) and apply it, unless it was read less
 /// than [`RECHECK`] ago.
 pub fn refresh<T: 'static>(last: &mut Option<Instant>, cx: &mut Context<T>) {
-    if last.is_some_and(|at| at.elapsed() < RECHECK) {
+    // A test says itself what it runs with (`set_reduce_motion`), whatever the machine asks.
+    if cfg!(test) || last.is_some_and(|at| at.elapsed() < RECHECK) {
         return;
     }
     *last = Some(Instant::now());
