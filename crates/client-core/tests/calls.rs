@@ -9,9 +9,10 @@
 //! The media server is outside our control, so both ends of it are fakes behind their
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
 //! (it records what client-core asks of the call). crates/media-livekit's tests run the
-//! same flow against a real LiveKit.
+//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod hosted;
 #[path = "support/mod.rs"]
 mod support;
 
