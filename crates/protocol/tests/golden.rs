@@ -482,7 +482,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_MESSAGES),
+        Some(&yapp_protocol::version::FILES_AND_LINKS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -499,6 +499,10 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::LINK_CARDS, "link_cards.v1");
     assert_eq!(yapp_protocol::version::OFFICIAL_APPS, "official_apps.v1");
     assert_eq!(yapp_protocol::version::VOICE_MESSAGES, "voice_messages.v1");
+    assert_eq!(
+        yapp_protocol::version::FILES_AND_LINKS,
+        "files_and_links.v1"
+    );
 }
 
 #[test]

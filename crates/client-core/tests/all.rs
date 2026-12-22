@@ -21,6 +21,7 @@ mod directory;
 mod dm_requests;
 mod e2e;
 mod editing;
+mod files_and_links;
 mod forum_list;
 mod forums;
 mod forwards;

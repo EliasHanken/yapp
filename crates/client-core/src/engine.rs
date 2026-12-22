@@ -17,9 +17,9 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, LINK_CARDS, MCP,
-    MODERATION, MUTE_TIMED, OFFICIAL_APPS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
-    REMINDERS, ROOMS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST,
+    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, INBOX,
+    LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PROFILE_EXTRAS, PROTOCOL_VERSION,
+    READ_UNREAD, REMINDERS, ROOMS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST,
     VOICE_MESSAGES, VOICE_PING, WEBHOOKS, WELCOME, app_features,
 };
 
@@ -110,6 +110,8 @@ pub(crate) struct Shared {
     pub(crate) server_reminders: std::sync::atomic::AtomicBool,
     /// Whether it mutes for a while (`mute.timed.v1`).
     pub(crate) server_timed_mute: std::sync::atomic::AtomicBool,
+    /// Whether it lists a channel's latest files and links (`files_and_links.v1`).
+    pub(crate) server_files_and_links: std::sync::atomic::AtomicBool,
     /// The server marks unread (`read.unread.v1`), as of the last `ready`.
     pub(crate) server_mark_unread: std::sync::atomic::AtomicBool,
     /// The server has forum channels (`forum.v1`).
@@ -522,6 +524,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_timed_mute.store(
                 ready.features.iter().any(|f| f == MUTE_TIMED),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_files_and_links.store(
+                ready.features.iter().any(|f| f == FILES_AND_LINKS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_mark_unread.store(

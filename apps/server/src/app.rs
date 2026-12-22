@@ -1020,6 +1020,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/channels/{id}/pins", get(http::list_pins))
         .route(
+            "/v1/channels/{id}/files-and-links",
+            get(http::list_files_and_links),
+        )
+        .route(
             "/v1/channels/{id}/topic",
             axum::routing::put(http::set_topic),
         )

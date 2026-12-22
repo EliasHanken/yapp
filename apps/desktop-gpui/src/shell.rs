@@ -344,6 +344,10 @@ pub struct Shell {
     /// Local copies of profile pictures and banners, as fetched.
     pub(crate) profile_images: ProfileImages,
     pub(crate) channel_members: crate::details::ChannelMembers,
+    /// What the details panel says of the open channel.
+    pub(crate) going_on: crate::details::GoingOn,
+    /// How long each Join has shown there.
+    pub(crate) details_joins: HashMap<ChannelId, crate::ui::steady::Steady>,
     /// The open channel's workspace's roles, for deleting others' messages.
     pub(crate) member_roles: crate::member_roles::MemberRoles,
     /// Who the private voice rooms are for.
@@ -505,6 +509,7 @@ impl Shell {
                 } else {
                     this.let_go_of_talk_key();
                     this.note_mentions_seen();
+                    this.look_when_away(cx);
                 }
                 this.mark_seen_if_watching(cx);
             }),
@@ -685,6 +690,8 @@ impl Shell {
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
+            going_on: Default::default(),
+            details_joins: HashMap::new(),
             member_roles: Default::default(),
             room_members: Default::default(),
             person_dragging: None,
@@ -913,6 +920,7 @@ impl Shell {
                 if self.channel == Some(channel_id) {
                     self.refresh_list();
                     self.refresh_forum();
+                    self.going_on_changed(cx);
                     self.mark_seen_if_watching(cx);
                 }
                 // Its root, or reactions on its replies, may have changed.

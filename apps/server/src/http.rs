@@ -25,17 +25,17 @@ use yapp_protocol::http::{
     ConfirmRecoveryCodesRequest, CreateChannelRequest, CreateChannelResponse, CreateInviteRequest,
     CreateInviteResponse, CreateWorkspaceInviteRequest, CreateWorkspaceRequest,
     CreateWorkspaceResponse, CustomEmojiDto, CustomEmojiListResponse, EditMessageRequest,
-    FollowedThreadsResponse, GifChange, GifChoice, GifPageDto, HistoryResponse, InviteDto,
-    InvitePreviewRequest, InvitePreviewResponse, JoinVoiceRequest, JoinVoiceResponse,
-    JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse, ListBlocksResponse,
-    ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse, ListPeopleResponse,
-    ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
-    MarkUnreadRequest, MediaGrantDto, MessageDto, MuteRequest, NewRecoveryCodesRequest,
-    OpenDirectRequest, OpenDirectResponse, PinsResponse, PostMessageRequest, ProfileDto,
-    RateLimitHitDto, RateLimitHitsResponse, RateLimitKind, ReactionsResponse, RecoverRequest,
-    RecoveryCodesResponse, RegisterRequest, SavedResponse, SearchResponse, SendGifRequest,
-    SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto, StickerListResponse,
-    ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
+    FilesAndLinksResponse, FollowedThreadsResponse, GifChange, GifChoice, GifPageDto,
+    HistoryResponse, InviteDto, InvitePreviewRequest, InvitePreviewResponse, JoinVoiceRequest,
+    JoinVoiceResponse, JoinWorkspaceRequest, JoinWorkspaceResponse, ListBansResponse,
+    ListBlocksResponse, ListChannelMembersResponse, ListInvitesResponse, ListMembersResponse,
+    ListPeopleResponse, ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse,
+    MarkReadRequest, MarkUnreadRequest, MediaGrantDto, MessageDto, MuteRequest,
+    NewRecoveryCodesRequest, OpenDirectRequest, OpenDirectResponse, PinsResponse,
+    PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse, RateLimitKind,
+    ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest, SavedResponse,
+    SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
+    StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
 use yapp_protocol::ping::VoicePingRequest;
 use yapp_protocol::share::StartShareRequest;
@@ -1179,6 +1179,18 @@ pub async fn list_pins(
     let channel = parse_id::<ChannelId>(&channel)?;
     let messages = crate::pins::list(&state.pool, session.user.id, channel, features).await?;
     Ok(Json(PinsResponse { messages }))
+}
+
+pub async fn list_files_and_links(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path(channel): Path<String>,
+) -> Result<Json<FilesAndLinksResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let me = session.user.id;
+    let messages = crate::files_and_links::list(&state.pool, me, channel, features).await?;
+    Ok(Json(FilesAndLinksResponse { messages }))
 }
 
 pub async fn list_saved(

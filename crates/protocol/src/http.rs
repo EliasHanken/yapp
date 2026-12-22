@@ -1118,6 +1118,15 @@ pub struct PinsResponse {
     pub messages: Vec<MessageDto>,
 }
 
+/// `GET /v1/channels/{id}/files-and-links` (`files_and_links.v1`): the messages in the
+/// channel itself, not in its threads, that bring a file or a web address, newest first:
+/// at most 30, of its last 2000. A sticker isn't a file. Which of a message's words are
+/// links is for the app to say, as when it draws the message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesAndLinksResponse {
+    pub messages: Vec<MessageDto>,
+}
+
 /// `GET /v1/account/saved`: your saved messages you can still read, newest saved first
 /// (at most 200). Save with `PUT /v1/channels/{id}/messages/{message_id}/saved`, unsave
 /// with `DELETE` there.

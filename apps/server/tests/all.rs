@@ -34,6 +34,7 @@ mod dm_requests;
 mod dms;
 mod editing;
 mod events;
+mod files_and_links;
 mod forums;
 mod forwards;
 mod friends;

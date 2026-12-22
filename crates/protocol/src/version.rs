@@ -204,6 +204,10 @@ pub const LINK_CARDS: &str = "link_cards.v1";
 /// ignores the field and shows a file to save.
 pub const VOICE_MESSAGES: &str = "voice_messages.v1";
 
+/// The latest files and links of a channel
+/// ([`crate::http::FilesAndLinksResponse`]). An app hides them from a server without it.
+pub const FILES_AND_LINKS: &str = "files_and_links.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -243,6 +247,7 @@ pub const FEATURES: &[&str] = &[
     LINK_CARDS,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
+    FILES_AND_LINKS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

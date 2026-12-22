@@ -1,0 +1,154 @@
+//! The panel in the window: what it says of the open channel, and that it keeps still.
+
+use std::time::Duration;
+
+use gpui::{Modifiers, TestAppContext};
+use yapp_client_core::ClientEvent;
+use yapp_client_core::files_and_links::{Brought, Find, links};
+use yapp_domain::{ChannelMedium, Role as WorkspaceRole, UserId};
+use yapp_protocol::http::{MessageDto, VoiceStateDto};
+
+use crate::a11y_tree;
+use crate::room_row::tests::asked;
+use crate::shell_fixture::{Opened, message, open, person, workspace};
+
+/// The buttons in the panel, as they're read out.
+fn buttons(o: &mut Opened<'_>) -> Vec<String> {
+    let tree = a11y_tree::tree(o.cx);
+    let buttons = tree.with_role("Button").into_iter();
+    buttons.filter_map(|n| n.label.clone()).collect()
+}
+
+fn shows(o: &mut Opened<'_>, start: &str) -> bool {
+    buttons(o).iter().any(|b| b.starts_with(start))
+}
+
+fn find(m: &MessageDto, what: Brought) -> Find {
+    Find {
+        message: m.id,
+        seq: m.seq.expect("sent"),
+        author: m.author.clone(),
+        at: m.created_at,
+        what,
+    }
+}
+
+/// #general with three messages, the first pinned, the second with a file, and a lounge.
+/// The server answered with those.
+fn general(cx: &mut TestAppContext) -> (Opened<'_>, Vec<MessageDto>) {
+    let mut home = workspace("Home", WorkspaceRole::Member, &["general", "lounge"]);
+    home.channels[1].medium = ChannelMedium::Voice;
+    let channel = home.channels[0].id;
+    let mira = person("Mira");
+    let said: Vec<_> = (1..)
+        .zip(["Be kind", "The cover", "Nice"])
+        .map(|(n, text)| message(channel, n, &mira, text))
+        .collect();
+    let mut o = open(cx, vec![home], said.clone());
+    o.shell(|s, _, cx| {
+        s.left_at.details_open = true;
+        s.window_active = true;
+        s.client.pretend_files_and_links(true);
+        cx.notify();
+    });
+    o.shell(|s, _, cx| {
+        let file = find(&said[1], Brought::File("cover.png".into()));
+        s.going_on.pretend(vec![said[0].clone()], vec![file]);
+        cx.notify();
+    });
+    (o, said)
+}
+
+/// `message` arrives in the open channel.
+fn arrives(o: &mut Opened<'_>, message: MessageDto) {
+    let cache = o.cache.clone();
+    let channel_id = message.channel_id;
+    o.rt.block_on(async { cache.apply_messages(vec![message]).await })
+        .expect("kept");
+    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::MessagesChanged { channel_id }), cx));
+}
+
+#[gpui::test]
+fn it_says_whats_pinned_and_what_came_and_leads_there(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let tree = a11y_tree::tree(o.cx);
+    for list in ["Pinned", "Files and links"] {
+        assert!(tree.has("List", list), "{list}");
+    }
+    assert!(shows(&mut o, "Be kind, from Mira"));
+    let to_file = buttons(&mut o)
+        .into_iter()
+        .find(|b| b.starts_with("cover.png, from Mira"))
+        .expect("listed");
+    o.tab_to(&to_file);
+}
+
+#[gpui::test]
+fn a_new_link_waits_until_you_ask(cx: &mut TestAppContext) {
+    let (mut o, said) = general(cx);
+    let mira = said[0].author.clone();
+    arrives(&mut o, message(said[0].channel_id, 4, &mira, "just talk"));
+    assert!(!shows(&mut o, "Show new"));
+    let link = message(said[0].channel_id, 5, &mira, "see https://print.example");
+    assert_eq!(links(&link.body).len(), 1);
+    arrives(&mut o, link);
+    assert!(shows(&mut o, "Show new files and links"));
+    assert!(!shows(&mut o, "print.example"), "nothing moved");
+    o.tab_to("Show new files and links");
+    o.press("enter");
+    assert!(!shows(&mut o, "Show new"));
+    assert!(shows(&mut o, "cover.png"), "still there while it's asked");
+}
+
+#[gpui::test]
+fn looking_away_lets_whats_new_in(cx: &mut TestAppContext) {
+    let (mut o, said) = general(cx);
+    let link = message(said[0].channel_id, 4, &said[0].author, "https://a.example");
+    arrives(&mut o, link);
+    assert!(o.shell(|s, _, _| s.going_on.newer));
+    o.shell(|s, _, cx| {
+        s.window_active = false;
+        s.look_when_away(cx);
+    });
+    assert!(!o.shell(|s, _, _| s.going_on.newer), "asked for");
+}
+
+#[gpui::test]
+fn whats_deleted_goes_at_once(cx: &mut TestAppContext) {
+    let (mut o, said) = general(cx);
+    let gone = MessageDto {
+        deleted: true,
+        body: String::new(),
+        rev: 1,
+        ..said[1].clone()
+    };
+    arrives(&mut o, gone);
+    assert!(!shows(&mut o, "cover.png"));
+    assert!(shows(&mut o, "Be kind"));
+}
+
+/// A room fills up while the pointer happens to be where its Join turns up.
+#[gpui::test]
+fn a_room_that_comes_alive_isnt_joined_by_accident(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let lounge = o.shell(|s, _, _| s.workspaces[0].channels[1].id);
+    o.shell(|s, _, cx| {
+        s.client.pretend_voice(vec![VoiceStateDto {
+            user_id: UserId::new(),
+            channel_id: lounge,
+            self_mute: false,
+            self_deaf: false,
+            sharing: None,
+            camera: false,
+            muted_by_staff: false,
+        }]);
+        s.on_event(Some(ClientEvent::VoiceChanged), cx);
+    });
+    let join = o.cx.debug_bounds("details-join").expect("drawn").center();
+    o.cx.simulate_click(join, Modifiers::none());
+    assert_eq!(asked(&mut o), [], "just turned up");
+    o.cx.executor().advance_clock(Duration::from_secs(1));
+    o.cx.run_until_parked();
+    o.cx.simulate_click(join, Modifiers::none());
+    assert_eq!(asked(&mut o), [(lounge, false)]);
+}

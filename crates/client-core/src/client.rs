@@ -769,6 +769,7 @@ impl ClientHandle {
             server_threads: Default::default(),
             server_threads_also: Default::default(),
             server_timed_mute: Default::default(),
+            server_files_and_links: Default::default(),
             server_mark_unread: Default::default(),
             server_thread_follows: Default::default(),
             server_forward: Default::default(),

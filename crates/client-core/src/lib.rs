@@ -28,6 +28,7 @@ mod engine;
 pub mod error;
 mod export;
 mod fetching;
+pub mod files_and_links;
 mod follows;
 pub mod format;
 mod forums;
