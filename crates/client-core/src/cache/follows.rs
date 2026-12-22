@@ -67,12 +67,13 @@ impl Cache {
     /// already applied); any other held as followed isn't any more. But the server lists
     /// only the newest [`MAX_FOLLOWED_LISTED`]: from a full list, follows older than its
     /// oldest are kept, as unknown. And those in `changed_meanwhile` (a `thread.state`
-    /// came while the list was on its way) keep what that said.
+    /// came while the list was on its way) keep what that said. Returns how far you've
+    /// read those listed where that's further than the list says.
     pub async fn replace_followed(
         &self,
         listed: Vec<FollowedThreadDto>,
         changed_meanwhile: &HashSet<MessageId>,
-    ) -> Result<()> {
+    ) -> Result<Vec<(ChannelId, MessageId, Seq)>> {
         let newer_than = (listed.len() >= MAX_FOLLOWED_LISTED)
             .then(|| {
                 (listed.iter())
@@ -113,8 +114,23 @@ impl Cache {
                         ],
                     )?;
                 }
+                let mut ahead = Vec::new();
+                for t in &listed {
+                    let held: Option<i64> = tx
+                        .prepare_cached(
+                            "SELECT read_seq FROM thread_follows
+                             WHERE root_id = ?1 AND following AND read_seq > ?2",
+                        )?
+                        .query_row(params![blob(t.root.id.as_uuid()), t.read_seq.get()], |r| {
+                            r.get(0)
+                        })
+                        .optional()?;
+                    if let Some(read) = held {
+                        ahead.push((t.root.channel_id, t.root.id, seq(read)?));
+                    }
+                }
                 tx.commit()?;
-                Ok(())
+                Ok(ahead)
             })
             .await
     }
