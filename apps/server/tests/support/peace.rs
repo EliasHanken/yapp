@@ -8,7 +8,7 @@ use yapp_domain::{ChannelId, ClientMessageId, UserId, WorkspaceId};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{add_member, insert_user};
 
-use crate::support::{Ctx, PW};
+use super::support::{Ctx, PW};
 
 impl Ctx {
     /// Stop this server and start another on the same database: what's kept in memory

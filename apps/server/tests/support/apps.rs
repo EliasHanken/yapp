@@ -11,7 +11,7 @@ use yapp_protocol::apps::{
 };
 use yapp_protocol::http::{AccountDto, AuditAction, AuditLogResponse};
 
-use crate::support::Ctx;
+use super::support::Ctx;
 
 /// A manifest for `com.example.poll` at `version`, asking for `scopes`.
 pub fn manifest(version: &str, scopes: &[&str]) -> String {

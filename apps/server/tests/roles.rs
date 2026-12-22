@@ -4,6 +4,7 @@
 //! manages nothing; every action is audited.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

@@ -3,6 +3,7 @@
 //! backlog isn't news, without comparing clocks.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

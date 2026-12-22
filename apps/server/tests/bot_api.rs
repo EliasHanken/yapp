@@ -6,6 +6,7 @@
 
 #[path = "support/apps.rs"]
 mod app_support;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::collections::BTreeMap;

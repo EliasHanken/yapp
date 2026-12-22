@@ -11,6 +11,7 @@ mod app_support;
 mod bot_gateway;
 #[path = "support/hooks.rs"]
 mod hooks;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::net::SocketAddr;

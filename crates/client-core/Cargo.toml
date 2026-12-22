@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
+# One binary for the tests, and one for each file that needs its own (tests/all.rs).
+autotests = false
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
@@ -51,6 +53,14 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 [features]
 # Test-only hooks (e.g. sending a body that skips client-side validation).
 testing = []
+
+[[test]]
+name = "client_core"
+path = "tests/all.rs"
+
+[[test]]
+name = "friends_logs"
+path = "tests/friends_logs.rs"
 
 [dev-dependencies]
 # AGPL server used only to run end-to-end tests; dev-dependencies are not part of this

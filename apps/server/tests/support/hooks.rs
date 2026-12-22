@@ -20,7 +20,7 @@ use yapp_protocol::http::MessageDto;
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
 
-use crate::support::Ctx;
+use super::support::Ctx;
 
 /// How long a test waits for something that must happen. Generous because a shared CI
 /// runner (Windows above all) can stall for seconds; a passing test never waits this long.
@@ -160,7 +160,7 @@ impl Ctx {
         let r = self
             .register(
                 alice,
-                &crate::app_support::manifest_for(id, "1.0.0", scopes, more),
+                &super::app_support::manifest_for(id, "1.0.0", scopes, more),
             )
             .await;
         assert_eq!(r.status(), StatusCode::OK, "register {id}");

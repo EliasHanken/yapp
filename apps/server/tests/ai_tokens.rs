@@ -13,6 +13,7 @@
 
 #[path = "support/apps.rs"]
 mod app_support;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::net::SocketAddr;
@@ -1166,8 +1167,8 @@ async fn ended_tokens_are_deleted_after_30_days(pool: PgPool) {
         .execute(&c.pool)
         .await
         .unwrap();
-    let gone = yapp_server::ai_tokens::prune(&c.pool).await.unwrap();
-    assert_eq!(gone, 1);
+    // Not how many it took: the server's own first pass may only come now, and take them.
+    yapp_server::ai_tokens::prune(&c.pool).await.unwrap();
     let left: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM access_tokens ORDER BY id")
         .fetch_all(&c.pool)
         .await

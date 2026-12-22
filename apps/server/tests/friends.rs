@@ -5,6 +5,7 @@
 //! people's own devices. What friendship grants comes in slice 1c.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::collections::BTreeMap;
@@ -852,10 +853,14 @@ async fn expired_requests_leave_both_lists_and_the_sweep_forgets_them(pool: PgPo
         "an expired request is gone"
     );
 
-    let swept = yapp_server::friends::sweep(&c.pool).await.unwrap();
-    assert_eq!(swept, 1, "alice's; bob's decline is kept for the cool-down");
+    // Not how many it took: the server's own first pass may only come now, and take them.
+    yapp_server::friends::sweep(&c.pool).await.unwrap();
     let left = "SELECT count(*) FROM friend_requests WHERE to_id = $1";
-    assert_eq!(c.count(left, c.s.carol).await, 1);
+    assert_eq!(
+        c.count(left, c.s.carol).await,
+        1,
+        "alice's went; bob's decline is kept for the cool-down"
+    );
     assert_eq!(c.asked(&bob, "carol").await, FriendRequestOutcome::Sent);
     assert!(
         c.incoming_ids(&carol).await.is_empty(),
@@ -868,7 +873,7 @@ async fn expired_requests_leave_both_lists_and_the_sweep_forgets_them(pool: PgPo
         c.s.carol,
     )
     .await;
-    assert_eq!(yapp_server::friends::sweep(&c.pool).await.unwrap(), 1);
+    yapp_server::friends::sweep(&c.pool).await.unwrap();
     assert_eq!(c.count(left, c.s.carol).await, 0);
 }
 

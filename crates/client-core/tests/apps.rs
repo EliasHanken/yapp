@@ -3,6 +3,7 @@
 //! what was shown, approves the waiting upgrade, and rotates the bot's token.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use sqlx::PgPool;

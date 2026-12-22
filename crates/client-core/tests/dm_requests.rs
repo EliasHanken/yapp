@@ -4,6 +4,7 @@
 //! reason when someone takes messages only from people they already talk to.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

@@ -5,6 +5,7 @@
 
 #[path = "support/peace.rs"]
 mod peace;
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

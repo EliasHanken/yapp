@@ -1,6 +1,7 @@
 //! Saved messages from the client: save, list (from the server), unsave.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

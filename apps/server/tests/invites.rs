@@ -1,6 +1,7 @@
 //! Accounts by invite: instance admins create invites; people register with them.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

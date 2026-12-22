@@ -2,6 +2,7 @@
 //! and on other devices, and see the quote follow the original's edits and deletion.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

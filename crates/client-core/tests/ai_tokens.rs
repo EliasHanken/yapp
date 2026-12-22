@@ -5,6 +5,7 @@
 //! turning AI tools off ends them all; and without `--mcp` nothing that widens is sent.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

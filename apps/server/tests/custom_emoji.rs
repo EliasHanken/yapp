@@ -3,6 +3,7 @@
 //! sees them, and they work only in their own workspace.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

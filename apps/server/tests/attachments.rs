@@ -1,6 +1,7 @@
 //! Attachments over HTTP (M1 slice 7): upload, attach to a message, download.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;
