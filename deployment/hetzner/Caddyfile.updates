@@ -1,0 +1,14 @@
+
+# App updates on a name of their own. box/set-names.sh adds this block when site.conf has
+# UPDATES_DOMAIN. The folder isn't the one behind /desktop/: a signed manifest names one
+# address, so each address has its own (ADR-0018). The name after the colon only stands in
+# if set-names.sh is stopped between its two files.
+{$UPDATES_DOMAIN:updates.invalid} {
+	import security_headers
+	import access_log updates
+	root * /srv/yapp-updates-domain
+	# A manifest must be fetched fresh each time; downloads are named by version.
+	header /stable/* Cache-Control "no-cache"
+	header /beta/* Cache-Control "no-cache"
+	file_server
+}
