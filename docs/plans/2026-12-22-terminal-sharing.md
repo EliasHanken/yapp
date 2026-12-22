@@ -137,7 +137,7 @@ Starting inside it, or tmux, is the honest answer, and the dialog says so.
   4 MB are unread, and no longer than a second in all until the grid has caught up: then the
   share ends, not the shell. If
   YAPP quits or our reading of the screen fails, the share ends and the shell carries on.
-  The grid runs under `catch_unwind`. A key takes 0.03 ms longer to show
+  The grid runs under `catch_unwind`. A key takes up to 0.05 ms longer to show
   ([measured](../benchmarks/terminal.md)).
 - **SSH, tmux, vim, htop, colours**: their output goes through unchanged, and the grid
   follows the alternate screen, 256 colours and truecolour. SSH needs nothing on the server.
@@ -180,12 +180,11 @@ sending "these rows moved".
 {"t":"screen","epoch":3,"n":40,"part":[1,3],"size":[120,32],"cursor":[14,31],
  "lines":[[0,{"r":["$ ",["cargo test",2,null,0]]}]],"past":[ … ]}
 {"t":"rows","epoch":3,"n":41,"part":[1,1],"cursor":[0,31],"shift":2,"scrolled":[ … ],"lines":[ … ]}
-{"t":"paused"}   {"t":"cut","lines":12}   {"t":"ended"}
+{"t":"paused"}   {"t":"ended"}
 ```
 
 - A run is `"text"` or `["text", colour, background, attributes]`. One attribute says that
-  its cells are two columns wide, so viewers never guess widths. (`crates/terminal`; `cut`
-  comes with slice 5.)
+  its cells are two columns wide, so viewers never guess widths. (`crates/terminal`.)
 - **`screen`** is everything; **`rows`** is what changed since `n - 1`, with the lines that
   scrolled off the top. `epoch` changes with a resize, a pause and a hide.
 - **Pace**: at most 20 updates a second, and only when something changed. Under load we
@@ -365,17 +364,29 @@ and history are.
   keys and tokens."
 - **Pause** freezes viewers on the last screen and sends nothing until Resume, which starts
   a new `epoch` with an empty history. Also `yapp-term pause`, for when the keyboard is there.
-- **Hide last lines** takes the last 20 lines (or a selection) off every viewer's screen and
-  scrollback and out of late joins. The button says what it can't do: "People may already
+- **Hide last lines** takes the last 20 lines off every viewer's screen and out of late
+  joins, together with everything above the screen. The helper forgets their text too. It
+  counts at once, like Pause, and also while paused. A full-screen program is hidden whole,
+  and shows again what it draws again. After a hide, viewers of a paused or ended share have
+  a blank screen, not the last one. The button says what it can't do: "People may already
   have read or copied this."
 - **Hiding things that look like keys**, on by default, in the helper before anything is
   sent: private key blocks, well-known token shapes (AWS, GitHub, Slack, Stripe, JWT),
   `user:password@` in addresses, and values of names ending in `_TOKEN`, `_SECRET`, `_KEY`
-  or `PASSWORD`. Viewers see `•••• hidden`. It reads joined-up wrapped lines, so a key split
-  over two rows is still seen.
+  or `PASSWORD`. Viewers see `•••• hidden`, however long it is. It reads joined-up wrapped
+  lines, so a key split over two rows is still seen, and what was found stays hidden when
+  the line is edited, scrolled, wrapped again or partly written over.
+- **What viewers see before a key is known.** Every shape is known by its beginning, so
+  while a key is typed they see that (`ghp_`, `MY_TOKEN=`) and then `•••• hidden` from the
+  next letter on. Exceptions: after `ASIA` up to three letters, and after `://name:` up to
+  five digits, which are mostly a port. A private key of which only the end is printed shows
+  line by line until its last line.
+- **What still shows**: how many rows a key takes, and that there is one.
 - **Honest words** in Settings: "Hides things that look like keys. It can't recognise every
-  secret, so pause before showing one." It misses unknown shapes, short passwords, secrets
-  printed piece by piece and anything in a picture or a table. We never show "protected".
+  secret, so pause before showing one." It misses unknown shapes, passwords typed after a
+  command's option (`-p`), a private key seen from the middle if its lines are short, values
+  with blanks in them longer than a few hundred characters, a secret printed with something
+  between its letters, and anything in a picture. We never show "protected".
 
 ## Live typing (next, not first)
 
@@ -462,6 +473,34 @@ small, and each needs a rule checked.
 **Fork 5: when it appears.** *A. After one key (recommended).* *B. By itself.* It can land
 under an Enter already on its way.
 
+**Fork 6: when something that looks like a key is hidden** (slice 5).
+- *A. As soon as its beginning is there, for as long as it is on the screen (chosen).* No
+  delay for anyone, and typing looks normal up to the key. Weak spot: a word that only begins
+  like a key is hidden too, and the beginning shows.
+- *B. Once it is long enough to be sure.* Fewer false alarms, but typed letter by letter
+  half of it is out by then.
+- *C. Hold back every word until it is finished.* Shows least, but viewers would see each
+  command only word by word, and a key that a program prints slowly still ends somewhere.
+- Look again when people report hidden words that weren't keys.
+
+**Fork 7: where the hiding is kept** (slice 5).
+- *A. As a mark on the cells of the helper's grid (chosen).* It moves with the text, so what
+  is left of a key stays hidden without anyone remembering where it was. The line with the
+  cursor is looked through before the cursor leaves it. Weak spot: output is read more slowly
+  when lines never end ([measured](../benchmarks/terminal.md)).
+- *B. Look through the finished picture before each update.* Simpler, but the rest of a key
+  whose beginning was written over or scrolled away would show.
+
+**Fork 8: how viewers hear of hidden lines** (slice 5).
+- *A. A full screen without them, in a new `epoch` (chosen).* That exists, empties every
+  viewer's past, and needs no new message. Weak spot: they also lose lines above the screen
+  that nobody meant to hide.
+- *B. A message of its own (`cut`).* Keeps those, but both ends must agree on which lines
+  are meant while more is printed, and a mistake there shows a secret.
+
+**Not built: a switch.** Hiding is always on. Settings can get one in slice 4 with a new
+word from the app to the helper; look again when someone needs it.
+
 ## Crates
 
 The founder said yes to the first row and what it brings (Answered, 1).
@@ -518,7 +557,7 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 | 2 | **Built.** `feat(term): yapp-term on macOS and Linux` (`apps/term`, `crates/terminal`: pty, pass-through, grid, updates, local socket) | M |
 | 3 | `feat(client-core): send and watch a terminal` (LiveKit data, catching up, measured bandwidth) | M |
 | 4 | `feat(desktop): terminals in a call` (tile, view, copying, start and stop, **Pause**, keyboard, screen readers), walked on screen | M |
-| 5 | `feat(term): hide lines and things that look like keys` | S |
+| 5 | **Helper built** (`Tell::Hide`, keys); the button and Settings text come with slice 4. `feat(term): hide lines and things that look like keys` | S |
 | 6 | `feat: suggest a command` (the text check, route, card, shell integrations, the never-reaches-the-pty tests; bash 4+ and fish on Linux, and a shell whose tests don't pass gets Copy) | M |
 | — | **First version ships here, on macOS and Linux.** Nothing goes to people before 5 | |
 | 7 | `docs(adr): live typing` with its threat row, the key exchange written down and reviewed | S |

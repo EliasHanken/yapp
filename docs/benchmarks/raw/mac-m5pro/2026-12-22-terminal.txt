@@ -39,3 +39,50 @@ after a log of 20,000 lines: [(1.05, 0.01), (4.34, 0.08)] (MB, s)
 after 100 MB: [(1.05, 0.01), (8.66, 2.92)] (MB, s)
 1 GB more: 42 MB/s, still shared: true
 The grid alone, 100 MB: 20x4 52 MB/s, 80x24 47 MB/s, 250x70 35 MB/s
+
+Fourth run, with hiding of keys (the table's numbers). 1,000 keys.
+key to screen, without: median 52 us, 95th 101 us, 99th 250 us, most 16556 us
+key to screen, sharing: median 96 us, 95th 251 us, 99th 647 us, most 8334 us
+key to the app:         median 4628 us, 95th 4721 us, 99th 5040 us, most 56255 us
+typing 1,000 keys, both processes: [(1.0, 0.0), (2.1, 0.1)] (MB, s)
+cat 100 MB, without: [73, 83, 73] MB/s
+cat 100 MB, not shared: [44, 50, 45] MB/s
+cat 100 MB, sharing: [56, 56, 56] MB/s
+a quiet shell for 10 s, both processes: [(2.05, 0.01), (2.45, 0.00)] (MB, s)
+after a log of 20,000 lines: [(2.05, 0.01), (5.14, 0.07)] (MB, s)
+after 100 MB: [(2.05, 0.01), (9.41, 2.90)] (MB, s)
+1 GB more: 51 MB/s, still shared: true
+
+The grid alone, cargo test --profile dist -p yapp-term --bin yapp-term -- --ignored --nocapture
+Without looking for keys:
+a log, 20x4: 51 MB/s
+a log, 80x24: 60 MB/s
+a log, 250x70: 49 MB/s
+one long line, 20x4: 50 MB/s
+one long line, 80x24: 57 MB/s
+one long line, 250x70: 66 MB/s
+nothing but keys, 20x4: 51 MB/s
+nothing but keys, 80x24: 63 MB/s
+nothing but keys, 250x70: 53 MB/s
+back and forth, 20x4: 212 MB/s
+back and forth, 80x24: 212 MB/s
+back and forth, 250x70: 210 MB/s
+a colour a letter, 20x4: 87 MB/s
+a colour a letter, 80x24: 91 MB/s
+a colour a letter, 250x70: 95 MB/s
+With it:
+a log, 20x4: 29 MB/s
+a log, 80x24: 48 MB/s
+a log, 250x70: 45 MB/s
+one long line, 20x4: 8 MB/s
+one long line, 80x24: 24 MB/s
+one long line, 250x70: 35 MB/s
+nothing but keys, 20x4: 23 MB/s
+nothing but keys, 80x24: 53 MB/s
+nothing but keys, 250x70: 46 MB/s
+back and forth, 20x4: 24 MB/s
+back and forth, 80x24: 19 MB/s
+back and forth, 250x70: 10 MB/s
+a colour a letter, 20x4: 46 MB/s
+a colour a letter, 80x24: 66 MB/s
+a colour a letter, 250x70: 66 MB/s

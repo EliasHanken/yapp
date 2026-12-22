@@ -1,31 +1,45 @@
 # What yapp-term costs the person who shares
 
 Measured on 2026-12-22 on `mac-m5pro` (Apple M5 Pro, macOS 27.0.1), rustc 1.100.0, with the
-shipping build (`--profile dist`), after the fixes from the security review.
+shipping build (`--profile dist`), with hiding of keys (slice 5).
 [Raw output](raw/mac-m5pro/2026-12-22-terminal.txt). Other work was running on the machine.
 Run it again with:
 
 `cargo test --profile dist -p yapp-term --test measure -- --ignored --nocapture`
+
+`cargo test --profile dist -p yapp-term --bin yapp-term -- --ignored --nocapture` for the grid alone.
 
 One process plays the terminal window and the app, around the real `yapp-term`. A program in
 the terminal prints back each key it reads, as an editor does.
 
 | | Without | Sharing |
 |---|---|---|
-| Key to screen, median of 1,000 | 0.064 ms | 0.093 ms |
-| 95th percentile | 0.099 ms | 0.137 ms |
-| 99th percentile | 0.291 ms | 0.291 ms |
-| Printing 100 MB, three runs | 121, 101, 102 MB/s | 49, 58, 52 MB/s |
+| Key to screen, median of 1,000 | 0.052 ms | 0.096 ms |
+| 95th percentile | 0.101 ms | 0.251 ms |
+| 99th percentile | 0.250 ms | 0.647 ms |
+| Printing 100 MB, three runs | 73, 83, 73 MB/s | 56, 56, 56 MB/s |
 
-Earlier runs had 0.025 ms between the medians. So a key takes about **0.03 ms longer**.
+Without hiding, earlier runs had 0.025 to 0.03 ms between the medians; this one has 0.044 ms.
+Output goes to the window before anyone looks for keys in it, so the difference is more likely
+the other work on the machine, but that isn't proven. A key takes **up to 0.05 ms longer**.
 
-- **A flood**: 1 GB in one go (42 MB/s) was shared to its end. The grid alone reads 47 MB/s at
-  80 by 24 and 35 MB/s at 250 by 70, one run each, so in a large, fast window a flood of
-  hundreds of MB can end the share (not the shell).
+- **A flood**: 1 GB in one go (51 MB/s) was shared to its end.
+- **Looking for keys**, the grid alone, MB/s without and with it, one run each:
+
+  | Output | 80 by 24 | 250 by 70 |
+  |---|---|---|
+  | A log | 60 → 48 | 49 → 45 |
+  | One line that never ends | 57 → 24 | 66 → 35 |
+  | A key on every line | 63 → 53 | 53 → 46 |
+  | A colour for each letter | 91 → 66 | 95 → 66 |
+  | A letter and back, again and again (worst found) | 212 → 19 | 210 → 10 |
+
+  So hundreds of MB of the slow kinds at once can end the share (not the shell).
 - **Key to the app**: 4.6 ms in the median, of which 3 ms is waiting for the rest of the screen.
-- **Size**: 670,848 bytes.
-- **Memory**, the outer and the inner process: 1.1 and 1.4 MB for a quiet shell (2.1 and 2.4
-  in earlier runs), 1.1 and 4.3 MB after a log of 20,000 lines, 1.1 and 8.7 MB after 100 MB.
+- **Size**: 703,936 bytes, 33 KB of it for hiding.
+- **Memory**, the outer and the inner process: 2.1 and 2.5 MB for a quiet shell (1.1 and
+  1.4 in an earlier run), 2.1 and 5.1 MB after a log of 20,000 lines, 2.1 and 9.4 MB after
+  100 MB.
 - **Processor**: 0.01 s in all for starting and ten quiet seconds, 0.1 s for 1,000 keys.
 
 Not measured: Linux, a real terminal app (iTerm, Terminal) and what it adds itself, and a
