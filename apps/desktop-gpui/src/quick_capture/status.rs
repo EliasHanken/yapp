@@ -30,6 +30,8 @@ pub(crate) enum State {
     Sent(ChannelId),
     /// Not sent, and why: the picture is still here.
     NotSent(SharedString),
+    /// After the first one sent: these keys would have been quicker.
+    Offer(String),
 }
 
 pub(crate) enum StatusEvent {
@@ -40,6 +42,8 @@ pub(crate) enum StatusEvent {
     Open,
     /// Close it, and drop the picture.
     Discard,
+    /// Yes to the shortcut offered.
+    TurnShortcutOn,
 }
 
 pub(crate) struct Status {
@@ -73,7 +77,7 @@ impl Status {
         }
         match self.state {
             State::Held => cx.emit(StatusEvent::Undo),
-            State::Sent(_) => cx.emit(StatusEvent::Discard),
+            State::Sent(_) | State::Offer(_) => cx.emit(StatusEvent::Discard),
             State::Going | State::NotSent(_) => {}
         }
     }
@@ -98,6 +102,7 @@ impl Status {
             State::Held | State::Going => format!("Sending to {}", self.to),
             State::Sent(_) => format!("Sent to {}", self.to),
             State::NotSent(why) => format!("Not sent. {why}"),
+            State::Offer(keys) => format!("Send part of your screen from any app with {keys}?"),
         }
         .into()
     }
@@ -126,6 +131,13 @@ impl Render for Status {
                         cx.listener(move |_, _, _, cx| cx.emit(StatusEvent::Show(channel))),
                     )]
                 }
+                State::Offer(_) => vec![
+                    ghost_button("capture-offer-no", "Not now", &t)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Discard))),
+                    secondary_button("capture-offer-yes", "Turn on", &t)
+                        .aria_label("Turn the shortcut on")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::TurnShortcutOn))),
+                ],
                 State::NotSent(_) => vec![
                     ghost_button("capture-throw-away", "Discard", &t)
                         .aria_label("Discard the picture")

@@ -33,6 +33,7 @@ mod about;
 mod ai_tools;
 mod appearance;
 mod apps;
+mod capture;
 mod check;
 mod delete_account;
 mod developer;
@@ -275,6 +276,7 @@ pub struct SettingsPanel {
     /// Deleting your account.
     delete_account: delete_account::DeleteSection,
     voice: voice::VoicePage,
+    capture: capture::CaptureSection,
     /// Why the last sound setting didn't save.
     sounds_result: Option<String>,
     /// Why the last notification setting didn't save.
@@ -554,6 +556,7 @@ impl SettingsPanel {
             your_data,
             delete_account,
             voice,
+            capture: capture::CaptureSection::new(cx),
             sounds_result: None,
             notifications_result: None,
             appearance_result: None,
@@ -1171,6 +1174,8 @@ impl SettingsPanel {
         if self.tab == SettingsTab::Voice {
             self.voice.closed();
         }
+        // Another page's keys are its own.
+        self.stop_picking_capture_keys(cx);
         // Leaving AI tools forgets a token on screen and what was typed.
         if let (SettingsTab::AiTools, Some(page)) = (self.tab, &self.ai_tools) {
             page.update(cx, |p, cx| p.left(cx));
@@ -1428,7 +1433,13 @@ impl Render for SettingsPanel {
             SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsTab::Messages => self.render_messages(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
-            SettingsTab::Sharing => self.render_sharing().into_any_element(),
+            SettingsTab::Sharing => div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(4))
+                .child(self.render_sharing())
+                .children(self.render_quick_capture(cx))
+                .into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
             SettingsTab::Notifications => self.render_notifications(cx).into_any_element(),
             SettingsTab::Privacy => self.render_privacy(cx).into_any_element(),
@@ -1460,8 +1471,15 @@ impl Render for SettingsPanel {
             },
         };
         form::trap_focus(div().id("settings"), &self.focus)
-            .capture_key_down(cx.listener(|this, ev, _, cx| this.capture_talk_key(ev, cx)))
-            .on_action(cx.listener(|this, _: &CloseTopmost, _, cx| this.escape_talk_key(cx)))
+            .capture_key_down(cx.listener(|this, ev, _, cx| {
+                this.capture_talk_key(ev, cx);
+                this.pick_capture_keys(ev, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTopmost, _, cx| {
+                if !this.stop_picking_capture_keys(cx) {
+                    this.escape_talk_key(cx);
+                }
+            }))
             .role(Role::Dialog)
             .aria_label("Settings")
             .w(px(720.0))
@@ -2053,6 +2071,56 @@ mod tests {
         assert!(
             has_card(cx, "What you can share"),
             "each row keeps its name"
+        );
+    }
+
+    #[gpui::test]
+    fn the_capture_shortcut_is_turned_on_and_its_keys_changed_here(cx: &mut TestAppContext) {
+        use yapp_media_livekit::capture::still::TestStills;
+
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Sharing);
+        let group = "Send part of your screen";
+        assert!(!has_card(cx, group), "no such shortcut here");
+        let keys = yapp_global_keys::FakeKeys::default();
+        cx.update(|_, cx| {
+            let ports = crate::quick_capture::Ports {
+                stills: std::sync::Arc::new(TestStills::default()),
+                keys: Some(std::rc::Rc::new(keys.clone())),
+                float: |_| {},
+            };
+            crate::quick_capture::install(ports, cx);
+            crate::quick_capture::begin(client.clone(), rt.handle().clone(), cx).unwrap();
+        });
+        redraw(&view, cx);
+        assert!(has_card(cx, group));
+        assert!(keys.registered().is_empty(), "off");
+        cx.update(|_, cx| {
+            let current = crate::quick_capture::current(cx).unwrap();
+            current.update(cx, |q, cx| q.turn_shortcut(true, cx));
+            view.update(cx, |p, cx| {
+                p.start_picking_capture_keys(cx);
+            });
+        });
+        redraw(&view, cx);
+        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        cx.simulate_keystrokes("shift-x");
+        let tree = a11y_tree::tree(cx);
+        assert!(
+            tree.one("Alert")
+                .label
+                .as_deref()
+                .unwrap()
+                .starts_with("Use ⌘ or Ctrl")
+        );
+        cx.simulate_keystrokes("ctrl-shift-x");
+        assert_eq!(keys.registered(), ["ctrl-shift-x"]);
+        redraw(&view, cx);
+        assert!(a11y_tree::tree(cx).with_role("Alert").is_empty());
+        cx.simulate_keystrokes("ctrl-shift-y");
+        assert_eq!(
+            keys.registered(),
+            ["ctrl-shift-x"],
+            "only while it waits for them"
         );
     }
 

@@ -1,5 +1,6 @@
 //! Quick capture (docs/plans/2026-12-22-quick-capture.md): from anywhere, send a part of
-//! the screen to a channel or a person. ⌘K › "Send part of your screen" starts it.
+//! the screen to a channel or a person. ⌘K › "Send part of your screen" starts it, or its
+//! shortcut from any app ([`shortcut`]) once that's turned on.
 //!
 //! [`QuickCapture`] is there while you're signed in ([`begin`], [`end`]) and owns every
 //! window of it: an [`overlay`] over each display to choose the part, the [`card`] to
@@ -39,6 +40,7 @@ mod picture;
 mod places;
 mod ports;
 mod region;
+mod shortcut;
 mod status;
 #[cfg(test)]
 mod tests;
@@ -49,12 +51,16 @@ use notice::{About, Notice, NoticeEvent};
 use overlay::{Number, Overlay, OverlayEvent};
 pub(crate) use ports::{Ports, install};
 use region::Crop;
+use shortcut::Shortcut;
+pub(crate) use shortcut::current;
 use status::{State, Status, StatusEvent};
 
 /// The time ⌘K has to be off the screen before the picture of it is taken.
 const PALETTE_GONE: Duration = Duration::from_millis(200);
 /// How long "Sent to …" stays.
 const SENT_SHOWN_FOR: Duration = Duration::from_secs(3);
+/// How long the shortcut is offered.
+const OFFERED_FOR: Duration = Duration::from_secs(20);
 /// Where macOS lists the apps that may record the screen.
 const SCREEN_RECORDING_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
@@ -162,6 +168,10 @@ pub(crate) struct QuickCapture {
     next_id: u64,
     /// The people you share a workspace with, as last heard.
     people: Vec<UserDto>,
+    /// Take the picture once macOS allows it: a capture was asked for, not only the
+    /// shortcut.
+    take_when_allowed: bool,
+    shortcut: Shortcut,
     _displays: Subscription,
     _sleep: Subscription,
     _events: Task<()>,
@@ -187,7 +197,9 @@ impl QuickCapture {
         let sleep = cx.on_system_sleep(move |cx| {
             let _ = this.update(cx, |q, cx| q.stop_choosing(cx));
         });
-        QuickCapture {
+        let mut capture = QuickCapture {
+            shortcut: Shortcut::new(cx),
+            take_when_allowed: false,
             _events: Self::follow(&client, cx),
             prefs: client.quick_capture_prefs(),
             client,
@@ -200,7 +212,9 @@ impl QuickCapture {
             people: Vec::new(),
             _displays: displays,
             _sleep: sleep,
-        }
+        };
+        capture.register_shortcut(cx);
+        capture
     }
 
     /// Keep the card right about the connection and where you can write.
@@ -237,8 +251,11 @@ impl QuickCapture {
             Stage::Idle => {
                 return match (self.ports.stills.permitted(), self.prefs.asked) {
                     (true, _) => self.take(after, cx),
-                    (false, false) => self.notice(About::Asking, cx),
-                    (false, true) => self.notice(About::Refused, cx),
+                    (false, false) => {
+                        self.take_when_allowed = true;
+                        self.notice(About::Asking, cx)
+                    }
+                    (false, true) => self.refused(cx),
                 };
             }
             Stage::Working => return,
@@ -280,6 +297,7 @@ impl QuickCapture {
     /// Signed out: nothing more of it, on screen or on its way.
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.clear(cx);
+        self.shortcut.give_back();
         for sending in std::mem::take(&mut self.sending) {
             sending.hold.take_back();
             if let Some(window) = sending.window {
@@ -335,6 +353,11 @@ impl QuickCapture {
         .detach();
     }
 
+    fn refused(&mut self, cx: &mut Context<Self>) {
+        let shortcut = self.prefs.shortcut;
+        self.notice(About::Refused { shortcut }, cx)
+    }
+
     fn notice(&mut self, about: About, cx: &mut Context<Self>) {
         self.clear(cx);
         let Some(display) = cx.primary_display().map(|d| d.id()) else {
@@ -364,13 +387,14 @@ impl QuickCapture {
         self.clear(cx);
         match event {
             NoticeEvent::Close => {}
+            NoticeEvent::TurnShortcutOff => self.turn_shortcut(false, cx),
             NoticeEvent::OpenSystemSettings => cx.open_url(SCREEN_RECORDING_SETTINGS),
             NoticeEvent::Ask => {
                 self.prefs.asked = true;
                 self.keep_prefs();
                 self.ports.stills.ask();
                 // Allowed at once when it already was, for another copy of the app.
-                if self.ports.stills.permitted() {
+                if self.ports.stills.permitted() && self.take_when_allowed {
                     self.take(Duration::ZERO, cx);
                 }
             }
@@ -420,7 +444,7 @@ impl QuickCapture {
                 }
                 match taken {
                     Ok(taken) => q.cover(taken, cx),
-                    Err(CaptureError::NotPermitted) => q.notice(About::Refused, cx),
+                    Err(CaptureError::NotPermitted) => q.refused(cx),
                     Err(e) => {
                         let why = crate::errors::sentence(&e.to_string());
                         q.notice(About::Failed(why.into()), cx)
@@ -688,6 +712,10 @@ impl QuickCapture {
         cx.subscribe(&status, move |q, _, event: &StatusEvent, cx| match event {
             StatusEvent::Undo | StatusEvent::Open => q.undo(id, cx),
             StatusEvent::Discard => q.forget(id, cx),
+            StatusEvent::TurnShortcutOn => {
+                q.forget(id, cx);
+                q.turn_shortcut(true, cx);
+            }
             StatusEvent::Show(channel) => {
                 cx.emit(QuickCaptureEvent::Show(*channel));
                 q.forget(id, cx);
@@ -763,7 +791,20 @@ impl QuickCapture {
                 let timer = cx.background_executor().timer(SENT_SHOWN_FOR);
                 cx.spawn(async move |this, cx| {
                     timer.await;
-                    let _ = this.update(cx, |q, cx| q.forget(id, cx));
+                    let offered = this.update(cx, |q, cx| match q.offer() {
+                        Some(offer) => {
+                            q.set_status(id, offer, |_| true, cx);
+                            true
+                        }
+                        None => {
+                            q.forget(id, cx);
+                            false
+                        }
+                    });
+                    if matches!(offered, Ok(true)) {
+                        cx.background_executor().timer(OFFERED_FOR).await;
+                        let _ = this.update(cx, |q, cx| q.forget(id, cx));
+                    }
                 })
                 .detach();
             }

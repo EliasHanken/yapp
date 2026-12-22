@@ -1,17 +1,21 @@
 //! What quick capture needs from the system. The real ones are put in place only by
-//! `main.rs`, so no test can see the screen or make macOS ask for permission: tests put
-//! their own in.
+//! `main.rs`, so no test can see the screen, make macOS ask for permission or take a key
+//! from other apps: tests put their own in.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, Bounds, DisplayId, Global, Pixels, PlatformDisplay, Size, Window, point, px};
 use gpui::{WindowBounds, WindowKind, WindowOptions};
+use yapp_global_keys::GlobalKeys;
 use yapp_media_livekit::capture::still::StillSource;
 
-/// Where stills come from, and how a window shows over everything.
+/// Where stills come from, who hears the shortcut, and how a window shows over everything.
 #[derive(Clone)]
 pub(crate) struct Ports {
     pub stills: Arc<dyn StillSource>,
+    /// The shortcut; `None` where the system has none for us yet.
+    pub keys: Option<Rc<dyn GlobalKeys>>,
     /// Show this window even while YAPP is hidden (on macOS, its window closed).
     pub float: fn(&Window),
 }

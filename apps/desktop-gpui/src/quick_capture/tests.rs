@@ -12,6 +12,7 @@ use gpui::{
 use yapp_client_core::cache::Cache;
 use yapp_client_core::{ConnectionState, UndoSend};
 use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, UserId, WorkspaceId};
+use yapp_global_keys::{FakeKeys, RegisterError};
 use yapp_media_livekit::capture::still::TestStills;
 use yapp_protocol::http::{ChannelDto, DirectDto, WorkspaceDto};
 
@@ -23,6 +24,7 @@ struct App {
     rt: tokio::runtime::Runtime,
     client: ClientHandle,
     stills: TestStills,
+    keys: FakeKeys,
     capture: Entity<QuickCapture>,
     dir: tempfile::TempDir,
     design: ChannelId,
@@ -107,8 +109,10 @@ impl App {
         let client = rt.block_on(ClientHandle::open_offline(&path, you)).unwrap();
         client.pretend_connection(ConnectionState::Online);
         let stills = TestStills::default();
+        let keys = FakeKeys::default();
         let ports = Ports {
             stills: Arc::new(stills.clone()),
+            keys: Some(Rc::new(keys.clone())),
             float: |_| {},
         };
         let shown: Rc<RefCell<Vec<ChannelId>>> = Rc::default();
@@ -130,6 +134,7 @@ impl App {
             rt,
             client,
             stills,
+            keys,
             capture,
             dir,
             design,
@@ -383,6 +388,7 @@ fn show_message_opens_it_and_the_note_goes_by_itself(cx: &mut TestAppContext) {
     assert_eq!(*app.shown.borrow(), [app.design]);
     assert_eq!(app.sending(cx), 0);
 
+    app.capture.update(cx, |q, _| q.prefs.offered = true);
     app.caption(cx);
     app.keys_then_idle(cx, "enter");
     sent(cx);
@@ -623,7 +629,135 @@ fn without_ports_there_is_no_quick_capture(cx: &mut TestAppContext) {
     assert!(!cx.read(available));
 }
 
+#[gpui::test]
+fn the_shortcut_is_off_until_turned_on_and_only_yours_while_signed_in(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    assert!(app.keys.registered().is_empty());
+    app.turn_shortcut(cx, true);
+    assert_eq!(app.keys.registered(), [SUGGESTED]);
+    assert!(app.keys.press(SUGGESTED));
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 1, "the overlay");
+    app.keys(cx, "escape");
+    app.turn_shortcut(cx, false);
+    assert!(!app.keys.press(SUGGESTED));
+
+    app.turn_shortcut(cx, true);
+    cx.update(end);
+    assert!(app.keys.registered().is_empty(), "signed out");
+    app.kept();
+    let again = cx.update(|cx| begin(app.client.clone(), app.rt.handle().clone(), cx));
+    assert!(again.is_some());
+    assert_eq!(app.keys.registered(), [SUGGESTED], "kept on this device");
+}
+
+#[gpui::test]
+fn turning_the_shortcut_on_asks_macos_once_and_takes_no_picture(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.stills.permit(false);
+    app.turn_shortcut(cx, true);
+    a11y_tree::tree(&mut app.front(cx)).labelled("Continue");
+    // Allowed the moment it's asked, as when another copy of YAPP already was.
+    app.stills.permit(true);
+    app.keys(cx, "enter");
+    assert_eq!((app.stills.asked(), app.stills.taken()), (1, 0));
+    assert!(app.idle(cx));
+}
+
+#[gpui::test]
+fn refused_the_shortcut_can_be_turned_off_on_the_spot(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.stills.permit(false);
+    app.capture.update(cx, |q, _| q.prefs.asked = true);
+    app.turn_shortcut(cx, true);
+    a11y_tree::tree(&mut app.front(cx)).labelled("Turn the shortcut off");
+    app.keys(cx, "escape");
+    app.keys.press(SUGGESTED);
+    cx.run_until_parked();
+    push(&mut app.front(cx), "Turn the shortcut off");
+    assert!(app.keys.registered().is_empty());
+    assert_eq!(windows(cx), 0);
+}
+
+#[gpui::test]
+fn other_keys_take_the_place_of_the_first_and_bad_ones_are_refused(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.turn_shortcut(cx, true);
+    let pick = |cx: &mut TestAppContext, keys: &'static str| {
+        let pressed = Keystroke::parse(keys).unwrap();
+        app.capture.update(cx, |q, cx| q.pick_keys(&pressed, cx))
+    };
+    assert_eq!(pick(cx, "ctrl-shift-x"), Ok(()));
+    assert_eq!(app.keys.registered(), ["ctrl-shift-x"]);
+    for keys in ["x", "shift-x", "ctrl-alt-x"] {
+        assert!(pick(cx, keys).is_err(), "{keys}");
+    }
+    assert_eq!(app.keys.registered(), ["ctrl-shift-x"], "as it was");
+    app.capture.update(cx, |q, cx| q.use_suggested_keys(cx));
+    assert_eq!(app.keys.registered(), [SUGGESTED]);
+}
+
+#[gpui::test]
+fn keys_another_app_has_are_said_to_be(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.keys.refuse_with(Some(RegisterError::Taken));
+    app.turn_shortcut(cx, true);
+    let trouble = cx.read(|cx| {
+        let capture = app.capture.read(cx);
+        capture.shortcut_trouble().map(str::to_owned)
+    });
+    let says = "Another app uses these keys. Pick others.";
+    assert_eq!(trouble.as_deref(), Some(says));
+}
+
+#[gpui::test]
+fn the_shortcut_is_offered_once_after_the_first_capture_sent(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    let send = |cx: &mut TestAppContext| {
+        app.caption(cx);
+        app.keys_then_idle(cx, "enter");
+        app.capture.update(cx, |q, cx| {
+            let id = q.sending.last().unwrap().id;
+            q.sent(id, Ok(PictureSent::In(app.design)), cx);
+        });
+        cx.executor().advance_clock(SENT_SHOWN_FOR);
+        cx.run_until_parked();
+    };
+    send(cx);
+    assert!(matches!(app.state(cx), State::Offer(_)));
+    push(&mut app.corner(cx), "Turn the shortcut on");
+    assert_eq!(app.keys.registered(), [SUGGESTED]);
+    assert_eq!(app.sending(cx), 0);
+    app.turn_shortcut(cx, false);
+    send(cx);
+    assert_eq!(app.sending(cx), 0, "never again");
+    app.capture.update(cx, |q, _| q.prefs.offered = false);
+    send(cx);
+    assert_eq!(app.sending(cx), 1);
+    cx.executor().advance_clock(OFFERED_FOR);
+    cx.run_until_parked();
+    assert_eq!(app.sending(cx), 0, "unanswered, it goes by itself");
+}
+
+/// The suggested keys here.
+const SUGGESTED: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-2"
+} else {
+    "ctrl-shift-2"
+};
+
 impl App {
+    fn turn_shortcut(&self, cx: &mut TestAppContext, on: bool) {
+        self.capture.update(cx, |q, cx| q.turn_shortcut(on, cx));
+        cx.run_until_parked();
+    }
+
+    /// Let what was to be kept on this device get there.
+    fn kept(&self) {
+        self.rt
+            .block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
+    }
+
     /// Keys that end the card.
     fn keys_then_idle(&self, cx: &mut TestAppContext, keys: &str) {
         self.keys(cx, keys);

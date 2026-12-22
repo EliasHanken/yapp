@@ -285,8 +285,8 @@ fn main() {
     drop(rt);
 }
 
-/// Quick capture sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks
-/// for. Only here: nothing a test runs can reach the screen.
+/// Quick capture gets this system's shortcut, and sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks
+/// for. Only here: nothing a test runs can reach the screen or take a key.
 fn install_quick_capture(cx: &mut App) {
     #[cfg(debug_assertions)]
     let stills = {
@@ -307,7 +307,15 @@ fn install_quick_capture(cx: &mut App) {
     #[cfg(not(target_os = "macos"))]
     let float = |_: &gpui::Window| {};
     if let Some(stills) = stills {
-        quick_capture::install(quick_capture::Ports { stills, float }, cx);
+        let keys = yapp_global_keys::platform();
+        quick_capture::install(
+            quick_capture::Ports {
+                stills,
+                keys,
+                float,
+            },
+            cx,
+        );
     }
 }
 

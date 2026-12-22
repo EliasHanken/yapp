@@ -4,16 +4,16 @@
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Pixels, Render, Role, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::form;
 use crate::theme::Theme;
-use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::button::{ghost_button, primary_button, secondary_button};
 
 /// Its window.
 pub(crate) const SIZE: Size<Pixels> = Size {
-    width: px(420.0),
+    width: px(460.0),
     height: px(210.0),
 };
 
@@ -22,8 +22,8 @@ pub(crate) const SIZE: Size<Pixels> = Size {
 pub(crate) enum About {
     /// Before the system's own prompt, once: what it will ask and why.
     Asking,
-    /// Not allowed.
-    Refused,
+    /// Not allowed. With the shortcut on, it can be turned off here.
+    Refused { shortcut: bool },
     /// No picture came, and why.
     Failed(SharedString),
 }
@@ -32,6 +32,7 @@ pub(crate) enum NoticeEvent {
     /// Go on to the system's prompt.
     Ask,
     OpenSystemSettings,
+    TurnShortcutOff,
     Close,
 }
 
@@ -68,7 +69,7 @@ impl Notice {
     fn title(&self) -> &'static str {
         match self.about {
             About::Asking => "Send part of your screen",
-            About::Refused => "YAPP isn't allowed to see your screen",
+            About::Refused { .. } => "YAPP isn't allowed to see your screen",
             About::Failed(_) => "No picture was taken",
         }
     }
@@ -79,9 +80,11 @@ impl Notice {
                               when you start a capture, and nothing is sent until you pick \
                               where it goes."
                 .into(),
-            About::Refused => "Allow YAPP under Privacy & Security, Screen Recording, in System \
+            About::Refused { .. } => {
+                "Allow YAPP under Privacy & Security, Screen Recording, in System \
                                Settings. macOS may need YAPP to restart after that."
-                .into(),
+                    .into()
+            }
             About::Failed(why) => why.clone(),
         }
     }
@@ -90,7 +93,9 @@ impl Notice {
     fn main_action(&self) -> Option<(&'static str, NoticeEvent)> {
         match self.about {
             About::Asking => Some(("Continue", NoticeEvent::Ask)),
-            About::Refused => Some(("Open System Settings", NoticeEvent::OpenSystemSettings)),
+            About::Refused { .. } => {
+                Some(("Open System Settings", NoticeEvent::OpenSystemSettings))
+            }
             About::Failed(_) => None,
         }
     }
@@ -121,6 +126,16 @@ impl Render for Notice {
             .flex()
             .justify_end()
             .gap(Theme::space(2))
+            .when(
+                matches!(self.about, About::Refused { shortcut: true }),
+                |d| {
+                    d.child(
+                        ghost_button("capture-notice-off", "Turn the shortcut off", &t).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(NoticeEvent::TurnShortcutOff)),
+                        ),
+                    )
+                },
+            )
             .child(
                 secondary_button("capture-notice-close", close, &t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(NoticeEvent::Close))),

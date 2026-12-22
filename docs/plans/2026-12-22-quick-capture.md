@@ -4,7 +4,7 @@ Founder decision 2026-12-22: a shortcut that works anywhere on the computer; dra
 part of the screen, pick a channel or friend, send, without opening YAPP's window. **The
 first version sends a part of the screen only.**
 
-**Status:** slice 1a (macOS, from ⌘K) is built; what changed on the way is under "While
+**Status:** slices 1a and 1b (macOS, from ⌘K and by the shortcut) are built; what changed on the way is under "While
 building". Claims about our code and GPUI 0.3 were read in the source. Claims about an OS
 come from the linked documentation, or are marked **to verify**.
 
@@ -255,6 +255,20 @@ numbered tiles, so a wrong crop is obvious.
 - **Starting from ⌘K** waits 0.2 s, or the palette would be in the picture.
 - **The screen locking** isn't told to apps by GPUI; the computer going to sleep is, and
   cancels choosing. A card already open stays.
+- **The shortcut has its own crate**, `crates/global-keys`: the port, a fake, which
+  combinations are allowed, and the macOS side with Carbon's functions declared by hand
+  (no crate in the tree has them).
+- **Keys as you know them:** GPUI reports ⇧⌘2 by what it types, ⌘@ on an American keyboard
+  and ⌘" on a Norwegian one, so the new keys are read back through the keyboard's layout.
+  The shortcut is a place on the keyboard: after switching layouts it stays on that key
+  until YAPP starts again or the shortcut is changed.
+- **In Settings › Sharing** the group is called "Send part of your screen", as in ⌘K.
+  Turning it on brings our explanation, then macOS's question, and takes no picture. If
+  macOS already said no, that's said at once; the same card can turn the shortcut off.
+- **The offer** comes once, in the note after the first picture sent, and goes by itself
+  after 20 seconds.
+- **To check by hand** (no test takes a real key): the shortcut with YAPP hidden and with
+  another app full screen, a combination another app holds, and a non-American layout.
 - **`YAPP_TEST_SCREEN`** puts drawn pictures in place of the screen in debug builds
   (docs/running.md).
 

@@ -22,6 +22,8 @@ yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-client-core = { path = "../../crates/client-core" }
 yapp-crash = { path = "../../crates/crash", features = ["native"] }
 yapp-domain = { path = "../../crates/domain" }
+# The quick capture shortcut, which works in any app.
+yapp-global-keys = { path = "../../crates/global-keys" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-protocol = { path = "../../crates/protocol" }

@@ -14,6 +14,13 @@ pub struct QuickCapturePrefs {
     /// The system was asked to let YAPP see the screen: its prompt comes only once, so
     /// from then on the way there is its settings.
     pub asked: bool,
+    /// The shortcut works anywhere on the computer. Off until turned on: it's taken from
+    /// every other app.
+    pub shortcut: bool,
+    /// Its keys, as the app writes combinations; `None` for the ones it suggests.
+    pub keys: Option<String>,
+    /// The shortcut was offered after a first capture: once is enough.
+    pub offered: bool,
 }
 
 impl QuickCapturePrefs {
@@ -52,7 +59,13 @@ mod tests {
         assert!(!QuickCapturePrefs::parse(None).asked);
         assert!(!QuickCapturePrefs::parse(Some("[1]")).asked);
         assert!(!QuickCapturePrefs::parse(Some(r#"{"later":1}"#)).asked);
-        let json = serde_json::to_string(&QuickCapturePrefs { asked: true }).unwrap();
-        assert!(QuickCapturePrefs::parse(Some(&json)).asked);
+        let prefs = QuickCapturePrefs {
+            asked: true,
+            keys: Some("ctrl-shift-x".into()),
+            ..QuickCapturePrefs::default()
+        };
+        assert!(!prefs.shortcut, "off until turned on");
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(QuickCapturePrefs::parse(Some(&json)), prefs);
     }
 }
