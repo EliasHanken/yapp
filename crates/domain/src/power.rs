@@ -46,6 +46,12 @@ pub enum Power {
     ManageWordFilter,
     /// Make, renew and delete incoming webhooks (docs/plans/2026-12-19-webhooks.md).
     ManageWebhooks,
+    /// Move people between voice rooms (`voice.host.v1`); a workspace may let everyone.
+    MovePeople,
+    /// End someone's place in a voice room; they may come back.
+    DisconnectFromVoice,
+    /// Mute someone for everyone, in every voice room of the workspace.
+    MuteInVoice,
 }
 
 impl Power {
@@ -55,6 +61,15 @@ impl Power {
         matches!(
             self,
             Power::DeleteOthersMessages | Power::RemoveMember | Power::BanMember | Power::TimeOut
+        )
+    }
+
+    /// Powers used on a person in a voice room: only on someone the actor
+    /// [reaches there](Role::reaches_in_voice).
+    pub fn acts_in_voice(self) -> bool {
+        matches!(
+            self,
+            Power::MovePeople | Power::DisconnectFromVoice | Power::MuteInVoice
         )
     }
 }
@@ -77,6 +92,9 @@ impl Role {
                     | TimeOut
                     | SetSlowMode
                     | Lockdown
+                    | MovePeople
+                    | DisconnectFromVoice
+                    | MuteInVoice
             ),
             Role::Member | Role::Unknown => false,
         }
@@ -86,18 +104,31 @@ impl Role {
     /// such as someone who left or was never in): strictly above them. A moderator acts
     /// on members only, never on another moderator.
     pub fn outranks(self, target: Option<Role>) -> bool {
-        let rank = |r: Role| match r {
+        target.is_none_or(|t| self.rank() > t.rank()) && self.rank() > 0
+    }
+
+    /// Whether this role may move, disconnect or mute someone holding `target` in a
+    /// voice room (`None`: not a member any more): anyone not above it, or moderators
+    /// couldn't sort out a room of moderators. What's done there is small, seen by all
+    /// and easy to take back.
+    pub fn reaches_in_voice(self, target: Option<Role>) -> bool {
+        target.is_none_or(|t| self.rank() >= t.rank())
+    }
+
+    fn rank(self) -> u8 {
+        match self {
             Role::Owner => 3,
             Role::Admin => 2,
             Role::Moderator => 1,
             Role::Member | Role::Unknown => 0,
-        };
-        target.is_none_or(|t| rank(self) > rank(t)) && rank(self) > 0
+        }
     }
 
     /// Whether this role may use `power` on someone holding `target`.
     pub fn may_on(self, power: Power, target: Option<Role>) -> bool {
-        self.may(power) && (!power.acts_on_someone() || self.outranks(target))
+        self.may(power)
+            && (!power.acts_on_someone() || self.outranks(target))
+            && (!power.acts_in_voice() || self.reaches_in_voice(target))
     }
 }
 
@@ -125,6 +156,9 @@ mod tests {
             TimeOut,
             SetSlowMode,
             Lockdown,
+            MovePeople,
+            DisconnectFromVoice,
+            MuteInVoice,
         ] {
             assert!(Role::Moderator.may(power), "{power:?}");
         }
@@ -179,6 +213,17 @@ mod tests {
         assert!(!on(Member, Some(Member)) && !on(Member, None));
         // An unknown target role counts as a member's.
         assert!(on(Moderator, Some(Unknown)));
+        // In voice, someone level with you is fine.
+        for power in [
+            Power::MovePeople,
+            Power::DisconnectFromVoice,
+            Power::MuteInVoice,
+        ] {
+            assert!(Moderator.may_on(power, Some(Moderator)), "{power:?}");
+            assert!(Owner.may_on(power, Some(Owner)), "{power:?}");
+            assert!(!Moderator.may_on(power, Some(Admin)), "{power:?}");
+            assert!(!Member.may_on(power, Some(Member)), "{power:?}: not theirs");
+        }
         // Powers that aren't used on someone don't look at the target.
         assert!(Moderator.may_on(Power::WorkReports, Some(Owner)));
     }

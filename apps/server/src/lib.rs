@@ -26,6 +26,7 @@ pub mod direct_calls;
 pub mod dm_requests;
 pub mod error;
 pub mod features;
+pub mod finish;
 pub mod forums;
 pub mod forwards;
 pub mod frames;

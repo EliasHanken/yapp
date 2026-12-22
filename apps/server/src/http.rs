@@ -48,6 +48,7 @@ use crate::auth::{self, AuthedSession};
 use crate::client_addr::{Client, ClientKey};
 use crate::error::AppError;
 use crate::features::ClientFeatures;
+use crate::finish::to_the_end;
 use crate::messaging::{self, Page};
 use crate::presence;
 use crate::profiles::{self, ProfileImage};
@@ -185,9 +186,12 @@ pub async fn logout(
     State(state): State<AppState>,
     session: AuthedSession,
 ) -> Result<StatusCode, AppError> {
-    auth::revoke(&state.pool, session.session_id).await?;
-    state.hub.revoke_session(session.session_id);
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        auth::revoke(&state.pool, session.session_id).await?;
+        state.hub.revoke_session(session.session_id);
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn list_sessions(
@@ -204,9 +208,12 @@ pub async fn revoke_session(
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let id: SessionId = id.parse().map_err(|_| AppError::NotFound)?;
-    auth::revoke_own(&state.pool, session.user.id, id).await?;
-    state.hub.revoke_session(id);
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        auth::revoke_own(&state.pool, session.user.id, id).await?;
+        state.hub.revoke_session(id);
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// Rate-limit key for password-change attempts: per user, since the caller is already
@@ -235,18 +242,21 @@ pub async fn delete_account(
             retry_after_s: r.0,
             limit: None,
         })?;
-    let (delete_at, ended) = account::deletion::request(
-        &state.pool,
-        session.user.id,
-        &req.password,
-        &req.username,
-        req.delete_messages,
-    )
-    .await?;
-    for id in ended {
-        state.hub.revoke_session(SessionId::from_uuid(id));
-    }
-    Ok(Json(DeleteAccountResponse { delete_at }))
+    to_the_end(async move {
+        let (delete_at, ended) = account::deletion::request(
+            &state.pool,
+            session.user.id,
+            &req.password,
+            &req.username,
+            req.delete_messages,
+        )
+        .await?;
+        for id in ended {
+            state.hub.revoke_session(SessionId::from_uuid(id));
+        }
+        Ok(Json(DeleteAccountResponse { delete_at }))
+    })
+    .await
 }
 
 pub async fn change_password(
@@ -264,18 +274,21 @@ pub async fn change_password(
             retry_after_s: r.0,
             limit: None,
         })?;
-    let revoked = auth::change_password(
-        &state.pool,
-        session.user.id,
-        session.session_id,
-        &req.current_password,
-        &new,
-    )
-    .await?;
-    for id in revoked {
-        state.hub.revoke_session(id);
-    }
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let revoked = auth::change_password(
+            &state.pool,
+            session.user.id,
+            session.session_id,
+            &req.current_password,
+            &new,
+        )
+        .await?;
+        for id in revoked {
+            state.hub.revoke_session(id);
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn account(
@@ -593,37 +606,41 @@ pub async fn recover(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let label = auth::session_label(user_agent);
-    let network = client.network();
-    let meta = auth::SessionMeta {
-        label: label.as_deref(),
-        client: Some(&network),
-    };
-    let recovered = crate::recovery::recover(
-        &state.pool,
-        &req.username,
-        &req.recovery_code,
-        &new,
-        meta,
-        &network,
-    )
-    .await?;
-    for id in recovered.ended {
-        state.hub.revoke_session(id);
-    }
-    // The account's sign-in delay was for its old password.
-    state
-        .login_backoff
-        .succeeded(auth::LoginSubject::Account(recovered.user.id));
-    let cancelled = account::deletion::cancel_on_sign_in(&state.pool, recovered.user.id).await?;
-    Ok(Json(LoginResponse {
-        token: recovered.token,
-        expires_at: recovered.session.expires_at,
-        user: recovered.user,
-        landing_channel_id: None,
-        recovery_codes: None,
-        deletion_cancelled: cancelled && features.account,
-        two_factor_turned_off: recovered.two_factor_turned_off && features.two_factor,
-    }))
+    to_the_end(async move {
+        let network = client.network();
+        let meta = auth::SessionMeta {
+            label: label.as_deref(),
+            client: Some(&network),
+        };
+        let recovered = crate::recovery::recover(
+            &state.pool,
+            &req.username,
+            &req.recovery_code,
+            &new,
+            meta,
+            &network,
+        )
+        .await?;
+        for id in recovered.ended {
+            state.hub.revoke_session(id);
+        }
+        // The account's sign-in delay was for its old password.
+        state
+            .login_backoff
+            .succeeded(auth::LoginSubject::Account(recovered.user.id));
+        let cancelled =
+            account::deletion::cancel_on_sign_in(&state.pool, recovered.user.id).await?;
+        Ok(Json(LoginResponse {
+            token: recovered.token,
+            expires_at: recovered.session.expires_at,
+            user: recovered.user,
+            landing_channel_id: None,
+            recovery_codes: None,
+            deletion_cancelled: cancelled && features.account,
+            two_factor_turned_off: recovered.two_factor_turned_off && features.two_factor,
+        }))
+    })
+    .await
 }
 
 fn codes_response(codes: crate::recovery::NewCodes) -> RecoveryCodesResponse {
@@ -672,6 +689,7 @@ pub async fn list_workspaces(
         sign_up: state.config.workspace_sign_up && features.onboarding,
         moderation: features.moderation,
         welcome: features.welcome,
+        voice_host: features.voice_host,
     };
     let workspaces = messaging::list_workspaces(&state.pool, session.user.id, listing).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;
@@ -706,13 +724,16 @@ pub async fn block_user(
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
     state.limit_change(session.user.id)?;
-    blocks::set(&state, session.user.id, target, true).await?;
-    // Their requests to you go with the block (DM safety), for good.
-    if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
-        crate::dm_requests::requests_changed(&state, &[session.user.id]);
-    }
-    calls::blocked(&state, session.user.id, target).await?;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        blocks::set(&state, session.user.id, target, true).await?;
+        // Their requests to you go with the block (DM safety), for good.
+        if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
+            crate::dm_requests::requests_changed(&state, &[session.user.id]);
+        }
+        calls::blocked(&state, session.user.id, target).await?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn unblock_user(
@@ -832,15 +853,20 @@ pub async fn set_role(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
-    // Taken before the change: the hub won't let it undo a loss of access after it.
-    let as_of = std::time::Instant::now();
-    let changed =
-        workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
-    // Roles don't change what anyone can read: only the channel list's roles refresh.
-    state.access_grew(&[changed], &[], as_of);
-    // Their reports badge follows the role: a count if they now work reports, else none.
-    crate::reports::tell_role_changed(&state, workspace, target).await;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        // Taken before the change: the hub won't let it undo a loss of access after it.
+        let as_of = std::time::Instant::now();
+        let changed =
+            workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
+        // Roles don't change what anyone can read: only the channel list's roles refresh.
+        state.access_grew(&[changed], &[], as_of);
+        // What they may do in a lockdown or before agreeing to the rules does follow it.
+        voice::recheck(&state, &[changed]).await;
+        // Their reports badge follows the role: a count if they now work reports, else none.
+        crate::reports::tell_role_changed(&state, workspace, target).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn remove_member(
@@ -850,10 +876,13 @@ pub async fn remove_member(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
-    let changed =
-        workspaces::remove_member(&state.pool, session.user.id, workspace, target).await?;
-    state.access_changed(&[changed]).await;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let changed =
+            workspaces::remove_member(&state.pool, session.user.id, workspace, target).await?;
+        state.access_changed(&[changed]).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn ban_member(
@@ -865,10 +894,13 @@ pub async fn ban_member(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
-    let changed =
-        moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
-    state.access_changed(&[changed]).await;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let changed =
+            moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
+        state.access_changed(&[changed]).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn unban_member(
@@ -962,9 +994,13 @@ pub async fn remove_channel_member(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let target = parse_id::<UserId>(&user)?;
-    let changed = channel_members::remove(&state.pool, session.user.id, channel, target).await?;
-    state.access_changed(&[changed]).await;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let changed =
+            channel_members::remove(&state.pool, session.user.id, channel, target).await?;
+        state.access_changed(&[changed]).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// `PUT /v1/channels/{id}/read`. No rate limit: a write happens only when the position
@@ -2027,7 +2063,7 @@ pub async fn update_voice(
     body: Result<Json<UpdateVoiceRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    voice::update(&state, session.user.id, req)?;
+    voice::update(&state, session.user.id, req).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

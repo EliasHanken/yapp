@@ -1,5 +1,6 @@
 //! HTTP handlers for keeping the peace: slow mode, time-outs and lockdowns. Each change
-//! is checked and audited below; these tell whoever needs to know.
+//! is checked and audited below; these tell whoever needs to know, and have calls going
+//! on follow ([`crate::voice::recheck`]).
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -13,6 +14,7 @@ use super::{lockdown, timeouts as store};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
+use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
 use crate::hub::Audience;
 
@@ -42,17 +44,20 @@ pub async fn time_out(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
-    let until = store::set(
-        &state.pool,
-        session.user.id,
-        workspace,
-        target,
-        req.minutes,
-        &req.reason,
-    )
-    .await?;
-    tell_them(&state, workspace, target, Some(until));
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let until = store::set(
+            &state.pool,
+            session.user.id,
+            workspace,
+            target,
+            req.minutes,
+            &req.reason,
+        )
+        .await?;
+        tell_them(&state, workspace, target, Some(until)).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// `DELETE /v1/workspaces/{id}/timeouts/{user}`.
@@ -63,10 +68,13 @@ pub async fn lift_timeout(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
-    if store::lift(&state.pool, session.user.id, workspace, target).await? {
-        tell_them(&state, workspace, target, None);
-    }
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        if store::lift(&state.pool, session.user.id, workspace, target).await? {
+            tell_them(&state, workspace, target, None).await;
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// `GET /v1/workspaces/{id}/timeouts`.
@@ -81,8 +89,8 @@ pub async fn timeouts(
 }
 
 /// Tell `user`'s own apps (on `moderation.v1`) that they are timed out until `until`,
-/// or no longer.
-fn tell_them(
+/// or no longer; and hold them to it in the call they're in.
+async fn tell_them(
     state: &AppState,
     workspace: WorkspaceId,
     user: UserId,
@@ -95,6 +103,10 @@ fn tell_them(
     state
         .hub
         .send_to_user_as(user, &frame, Audience::Moderation);
+    match until {
+        Some(_) => crate::voice::recheck(state, &[user]).await,
+        None => crate::voice::give_back(state, &[user]).await,
+    }
 }
 
 /// `PUT /v1/workspaces/{id}/lockdown`.
@@ -106,9 +118,12 @@ pub async fn start_lockdown(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
-    let started = lockdown::start(&state.pool, session.user.id, workspace, &req.reason).await?;
-    lockdown::announce(&state, workspace, Some(started)).await?;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let started = lockdown::start(&state.pool, session.user.id, workspace, &req.reason).await?;
+        lockdown::announce(&state, workspace, Some(started)).await?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// `DELETE /v1/workspaces/{id}/lockdown`.
@@ -118,7 +133,10 @@ pub async fn lift_lockdown(
     Path(workspace): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    lockdown::lift(&state.pool, session.user.id, workspace).await?;
-    lockdown::announce(&state, workspace, None).await?;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        lockdown::lift(&state.pool, session.user.id, workspace).await?;
+        lockdown::announce(&state, workspace, None).await?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }

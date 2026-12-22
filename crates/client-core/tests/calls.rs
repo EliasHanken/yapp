@@ -9,9 +9,10 @@
 //! The media server is outside our control, so both ends of it are fakes behind their
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
 //! (it records what client-core asks of the call). crates/media-livekit's tests run the
-//! same flow against a real LiveKit.
+//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod hosted;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -67,6 +68,15 @@ impl MediaBackend for FakeMediaServer {
         &self,
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn restrict<'a>(
+        &'a self,
+        _: &'a Occupant,
+        _: &'a [yapp_protocol::share::MediaSource],
+    ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
+    {
+        Box::pin(async { Ok(None) })
     }
 
     fn evict<'a>(
@@ -1210,6 +1220,58 @@ fn join_soon(
 ) -> tokio::task::JoinHandle<Result<(), ClientError>> {
     let alice = alice.clone();
     tokio::spawn(async move { alice.join_voice(room).await })
+}
+
+/// Muted, she moves to another room and presses unmute while the join is on its way, and
+/// the connection drops. Back again, she's still muted: it takes another press.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_unmute_pressed_before_the_connection_drops_isnt_sent_once_back(pool: PgPool) {
+    let (env, proxy, engine, alice, bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let studio = alice
+        .create_channel(
+            env.s.ws_a,
+            "studio",
+            ChannelKind::Public,
+            ChannelMedium::Voice,
+        )
+        .await
+        .unwrap();
+    alice.join_voice_muted(lounge).await.unwrap();
+    let muted_in = async |room| {
+        let there = || async { seen_by(&bob, &alice, room) == Some((true, false)) };
+        assert!(
+            eventually(BACK_ONLINE, there).await,
+            "{}",
+            alice.voice_debug()
+        );
+    };
+    muted_in(lounge).await;
+
+    proxy.set_holding_downstream(true);
+    let joining = join_soon(&alice, studio);
+    muted_in(studio).await;
+    alice.set_self_mute(false).await.unwrap();
+    proxy.set_accepting(false);
+    proxy.cut_all().await;
+    let _ = joining.await.unwrap();
+    let offline = || async { alice.connection() != ConnectionState::Online };
+    assert!(eventually(T, offline).await);
+    proxy.set_holding_downstream(false);
+    proxy.set_accepting(true);
+
+    let back = || async { alice.voice_known() && alice.voice_here() == Some(studio) };
+    assert!(
+        eventually(BACK_ONLINE, back).await,
+        "{}",
+        alice.voice_debug()
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(seen_by(&bob, &alice, studio), Some((true, false)));
+    assert!(alice.voice_choice().self_mute);
+    assert!(never_sent(&engine));
+    alice.set_self_mute(false).await.unwrap();
+    assert!(!alice.voice_choice().self_mute, "a press does it");
 }
 
 /// A join that fails while a change is on its way leaves nothing of it behind: the next

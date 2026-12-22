@@ -145,6 +145,39 @@ pub enum ServerFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel_id: Option<ChannelId>,
     },
+    /// Someone moved you to another voice room (`voice.host.v1`, see
+    /// [`crate::voice_host`]): you were in `from` and are in `to`. To the device in the
+    /// call only, just before the `voice.seat` that says so. You could join both rooms.
+    #[serde(rename = "voice.moved")]
+    VoiceMoved {
+        by: UserId,
+        from: ChannelId,
+        to: ChannelId,
+    },
+    /// Someone disconnected you from the voice room `channel_id` (`voice.host.v1`). To
+    /// the device in the call only, just before its `voice.seat` goes. You may join
+    /// again.
+    #[serde(rename = "voice.disconnected")]
+    VoiceDisconnected { by: UserId, channel_id: ChannelId },
+    /// What you may send in the voice room you're in changed, or is less than usual as
+    /// you come in or connect again (`voice.host.v1`). To the device in the call only.
+    /// `sources` is all you may send now; `reason` says why it isn't everything, and
+    /// `until` when that ends, if known. The server has already muted you, or ended your
+    /// share or camera, where you may not go on; nothing opens again by itself when you
+    /// may.
+    #[serde(rename = "voice.rights")]
+    VoiceRights {
+        channel_id: ChannelId,
+        sources: Vec<crate::share::MediaSource>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<crate::voice_host::HeldBackBy>,
+        #[serde(
+            default,
+            with = "time::serde::rfc3339::option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        until: Option<OffsetDateTime>,
+    },
     /// The latest round trips people in your call reported (`voice.ping.v1`, see
     /// [`crate::ping`]), sent only to the device holding your seat there, a moment after
     /// one came in. It replaces what you held for that call: someone missing has none.
@@ -425,6 +458,9 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.left",
     "voice.seat",
     "voice.pings",
+    "voice.moved",
+    "voice.disconnected",
+    "voice.rights",
     "typing.started",
     "directory.changed",
     "reaction.changed",

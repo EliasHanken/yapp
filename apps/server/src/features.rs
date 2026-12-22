@@ -9,7 +9,7 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS, INBOX, MODERATION,
-    ONBOARDING, PROFILE_EXTRAS, THREADS, TWO_FACTOR, VOICE_PING, WELCOME, header_names,
+    ONBOARDING, PROFILE_EXTRAS, THREADS, TWO_FACTOR, VOICE_HOST, VOICE_PING, WELCOME, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,6 +49,9 @@ pub struct ClientFeatures {
     pub camera: bool,
     /// `inbox.v1`: it shows Activity.
     pub inbox: bool,
+    /// `voice.host.v1`: it shows who may move people, and may move, disconnect and mute
+    /// them.
+    pub voice_host: bool,
 }
 
 impl ClientFeatures {
@@ -75,6 +78,7 @@ impl ClientFeatures {
             direct_calls: named(CALLS_DIRECT),
             camera: named(CAMERA),
             inbox: named(INBOX),
+            voice_host: named(VOICE_HOST),
         }
     }
 }

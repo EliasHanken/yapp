@@ -299,6 +299,17 @@ impl Hub {
         true
     }
 
+    /// Those of `users` who sit in a room or whom a call rings now: whoever a change of
+    /// access or rights can reach in a call. One look for all of them, as a change may
+    /// touch a whole workspace.
+    pub fn in_or_rung(&self, users: &[UserId]) -> Vec<UserId> {
+        let inner = self.read();
+        let calls = inner.calls.by_channel.values();
+        let rung: HashSet<UserId> = calls.flat_map(|c| c.ringing.iter().copied()).collect();
+        let reached = |u: &&UserId| inner.seats.channel_of(**u).is_some() || rung.contains(*u);
+        users.iter().filter(reached).copied().collect()
+    }
+
     /// The calls ringing `user` now, oldest first.
     pub fn rings_of(&self, user: UserId) -> Vec<RingDto> {
         let inner = self.read();
