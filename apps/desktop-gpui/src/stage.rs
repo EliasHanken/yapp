@@ -363,6 +363,8 @@ impl Shell {
             .flex()
             .flex_wrap()
             .content_center()
+            // A camera's tile is lower than a face's.
+            .items_center()
             .justify_center()
             .gap(Theme::space(3))
             .children(tiles)

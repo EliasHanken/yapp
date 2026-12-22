@@ -411,6 +411,9 @@ impl Shell {
         // A call that isn't going well says why in full: its lines wrap instead of being
         // cut short in the narrow sidebar.
         let explain = matches!(tone, Tone::Warn | Tone::Bad);
+        // With the camera's button too, the buttons sit closer, to leave room for the words.
+        let camera = self.render_voice_bar_camera(cx);
+        let gap = Theme::space(if camera.is_some() { 1 } else { 2 });
         Some(
             div()
                 .id("voice-bar")
@@ -419,7 +422,7 @@ impl Shell {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(Theme::space(2))
+                .gap(gap)
                 .px(Theme::space(3))
                 .py(Theme::space(2))
                 .border_t_1()
@@ -451,7 +454,7 @@ impl Shell {
                         }),
                 )
                 .children(quality.map(|q| self.render_signal(signal(q), cx)))
-                .children(self.render_voice_bar_camera(cx))
+                .children(camera)
                 .children(self.render_mic_and_ears("voice-bar", cx))
                 .child(
                     danger_icon_button("voice-leave", Icon::LeaveVoice, "Leave voice", &t)
