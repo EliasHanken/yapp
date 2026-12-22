@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Entity, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
 use time::OffsetDateTime;
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow};
@@ -424,6 +424,17 @@ impl Opened<'_> {
         self.cx.run_until_parked();
     }
 
+    /// The key's repeats while it's held down.
+    fn holds(&mut self, key: &'static str) {
+        let keystroke = Keystroke::parse(key).expect("a key");
+        self.cx.simulate_event(KeyDownEvent {
+            keystroke,
+            is_held: true,
+            prefer_character_input: false,
+        });
+        self.cx.run_until_parked();
+    }
+
     fn click(&mut self, selector: &'static str) {
         let at = self.at(selector).center();
         self.cx.simulate_click(at, Modifiers::none());
@@ -468,6 +479,7 @@ fn open(cx: &mut TestAppContext, inbox: Arc<Inbox>) -> Opened<'_> {
     let (page, cx) = cx.add_window_view(move |_, cx| {
         let mut page = ActivityPage::new(handle, client, Theme::load(false), cx);
         page.show(inbox, false, cx);
+        page.opened(cx);
         page
     });
     let asked: Rc<RefCell<Vec<ActivityEvent>>> = Rc::default();
@@ -753,4 +765,97 @@ fn in_a_narrow_window_every_part_of_a_row_is_inside_it(cx: &mut TestAppContext) 
     let (row, done) = (o.at("activity-row-1"), o.at("activity-done-1"));
     assert!(row.right() <= gpui::px(360.0), "{row:?}");
     assert!(done.right() <= row.right(), "{done:?} in {row:?}");
+}
+
+#[gpui::test]
+fn the_keys_are_on_nothing_that_just_came_in(cx: &mut TestAppContext) {
+    let (a, b) = (mention("Mira", "a"), mention("Ida", "b"));
+    let mut o = open(cx, inbox(&[&a], &[], &[]));
+    o.comes(inbox(&[&b, &a], &[], &[]));
+    // The last one listed: what waited comes in where it was.
+    o.press("e");
+    assert_eq!(o.asks(), [ActivityEvent::Finish(vec![a])]);
+    assert_eq!(o.rows().len(), 1);
+    assert_eq!(o.on(), None);
+    o.press("e enter");
+    assert_eq!(o.asks(), []);
+    // Still so when more comes, until you go to a row.
+    o.comes(inbox(&[&b], &[], &[]));
+    assert_eq!(o.on(), None);
+    o.press("down");
+    assert!(o.on().unwrap().contains("Ida"));
+    o.press("e");
+    assert_eq!(o.asks(), [ActivityEvent::Finish(vec![b])]);
+}
+
+#[gpui::test]
+fn nor_when_the_last_one_was_finished_elsewhere(cx: &mut TestAppContext) {
+    let (a, b) = (mention("Mira", "a"), mention("Ida", "b"));
+    let mut o = open(cx, inbox(&[&a], &[], &[]));
+    o.comes(inbox(&[&b], &[], &[]));
+    assert!(o.rows()[0].contains("Ida"), "nothing left to hold still");
+    assert_eq!(o.on(), None);
+    o.press("e enter");
+    assert_eq!(o.asks(), []);
+    o.press("up");
+    assert!(o.on().unwrap().contains("Ida"));
+}
+
+#[gpui::test]
+fn holding_e_finishes_one(cx: &mut TestAppContext) {
+    let (a, b) = (mention("Mira", "a"), mention("Ida", "b"));
+    let mut o = open(cx, inbox(&[&a, &b], &[], &[]));
+    o.press("e");
+    assert_eq!(o.asks(), [ActivityEvent::Finish(vec![a])]);
+    o.holds("e");
+    assert_eq!(o.asks(), []);
+    assert!(o.on().unwrap().contains("Ida"));
+}
+
+#[gpui::test]
+fn e_and_enter_act_only_on_a_row_drawn_as_chosen(cx: &mut TestAppContext) {
+    let (a, b) = (mention("Mira", "a"), mention("Ida", "b"));
+    let mut o = open(cx, inbox(&[&a], &[&b], &[]));
+    o.press("tab");
+    let tree = o.tree();
+    let button = tree.labelled("Done with all seen").key.clone();
+    assert_eq!(tree.focus, Some(button));
+    assert_eq!(o.on(), None, "no row is drawn as chosen");
+    o.press("e enter");
+    assert!(
+        !o.asks()
+            .iter()
+            .any(|ask| *ask == ActivityEvent::Open(a.clone())
+                || *ask == ActivityEvent::Finish(vec![a.clone()])),
+        "neither is for the row the keys were on"
+    );
+}
+
+#[gpui::test]
+fn done_with_all_seen_leaves_what_you_marked_unread(cx: &mut TestAppContext) {
+    let (a, b, c) = (
+        mention("Mira", "a"),
+        mention("Ida", "b"),
+        mention("Tom", "c"),
+    );
+    let mut o = open(cx, inbox(&[], &[&a, &b, &c], &[]));
+    // Mira's is marked unread, Tom's finished elsewhere: both in their places.
+    o.comes(inbox(&[&a], &[&b], &[]));
+    assert_eq!(o.rows().len(), 3);
+    o.click("activity-finish-seen");
+    assert_eq!(o.asks(), [ActivityEvent::Finish(vec![b])]);
+    let rows = o.rows();
+    assert_eq!(rows.len(), 1, "Tom's place went along: {rows:?}");
+    assert!(rows[0].starts_with("New: Mira"));
+    assert!(o.cx.debug_bounds("activity-finish-seen").is_none());
+}
+
+#[gpui::test]
+fn done_with_all_seen_isnt_offered_with_nothing_to_finish(cx: &mut TestAppContext) {
+    let (a, b) = (mention("Mira", "a"), mention("Ida", "b"));
+    let mut o = open(cx, inbox(&[&a], &[&b], &[]));
+    assert!(o.cx.debug_bounds("activity-finish-seen").is_some());
+    o.comes(inbox(&[&a], &[], &[]));
+    assert_eq!(o.rows()[1], GONE);
+    assert!(o.cx.debug_bounds("activity-finish-seen").is_none());
 }

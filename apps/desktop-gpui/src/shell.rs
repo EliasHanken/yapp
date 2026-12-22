@@ -1119,7 +1119,11 @@ impl Shell {
             && let Some((ws, ch)) = self.initial_channel()
         {
             self.ws_ix = ws;
-            self.select_channel(ch, cx);
+            // Nobody asked for it, so Activity stays, with it underneath.
+            match self.activity_open() {
+                true => self.show_channel(ch, cx),
+                false => self.select_channel(ch, cx),
+            }
         }
         self.open_landing(cx);
         if let Some(members) = self.members_panel() {
@@ -1171,6 +1175,11 @@ impl Shell {
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         // A channel takes the main area back from Activity, the requests or Friends page.
         self.close_pages();
+        self.show_channel(channel, cx);
+    }
+
+    /// Have `channel` open, under a page if one is.
+    fn show_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.gone = None;
         if self.channel != Some(channel) {
             self.swap_drafts(self.channel, channel, cx);
@@ -2002,7 +2011,8 @@ impl Shell {
         }
     }
 
-    /// A search hit that isn't cached: load the channel's history back to it, then show it.
+    /// Show a message the server told of, loading the channel's history back to it if it
+    /// isn't here.
     pub(crate) fn reveal_remote(
         &mut self,
         channel: ChannelId,
@@ -2010,6 +2020,13 @@ impl Shell {
         seq: Seq,
         cx: &mut Context<Self>,
     ) {
+        // Held here: before anything is drawn, as a glimpse of the newest messages would
+        // count as having seen them.
+        if let Ok(Some(local_id)) = self.client.revealed(channel, message, seq) {
+            self.refresh_list();
+            self.reveal_row(local_id);
+            return cx.notify();
+        }
         let client = self.client.clone();
         let job = self
             .rt
@@ -3030,7 +3047,9 @@ impl Render for Shell {
                                 ) {
                                     d.children(banner).child(self.render_welcome(cx))
                                 } else if let Some(gone) = gone {
-                                    d.children(banner).child(gone)
+                                    d.children(banner)
+                                        .children(self.render_back_bar(cx))
+                                        .child(gone)
                                 } else if let Some(share) = enlarged {
                                     d.child(header).children(banner).child(share)
                                 } else {

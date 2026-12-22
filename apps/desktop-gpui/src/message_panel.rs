@@ -338,6 +338,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.catching_up.opened_for_one();
         match target {
             Target::Local(local_id) => self.reveal_row(local_id),
             Target::Remote { message, seq } => self.reveal_remote(channel, message, seq, cx),

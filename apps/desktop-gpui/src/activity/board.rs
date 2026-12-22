@@ -86,6 +86,7 @@ pub(super) struct Board {
     leaving: HashSet<InboxKey>,
     waiting: usize,
     untidy: bool,
+    any_seen: bool,
 }
 
 impl Board {
@@ -118,7 +119,17 @@ impl Board {
         self.untidy
     }
 
-    /// Worked out as the list changes, not for each draw.
+    /// Whether there's anything for "Done with all seen" to finish.
+    pub(super) fn any_seen(&self) -> bool {
+        self.any_seen
+    }
+
+    /// What's asked at each draw, worked out as the list changes.
+    fn look_over(&mut self) {
+        self.untidy = self.find_untidy();
+        self.any_seen = !self.seen().is_empty();
+    }
+
     fn find_untidy(&self) -> bool {
         let kept = |group, new| {
             let drawn = self.drawn_in(group);
@@ -147,10 +158,17 @@ impl Board {
         self.lines.iter().position(|l| *l == Line::Row(key))
     }
 
-    /// The rows drawn in `group` that still need you.
-    pub(super) fn rows_in(&self, group: Group) -> Vec<InboxKey> {
-        let mut keys = self.drawn_in(group);
-        keys.retain(|key| self.row(*key).is_some());
+    /// The rows drawn under Seen that are seen: not one marked unread since.
+    pub(super) fn seen(&self) -> Vec<InboxKey> {
+        let mut keys = self.drawn_in(Group::Seen);
+        keys.retain(|key| self.row(*key).is_some_and(|row| !row.new));
+        keys
+    }
+
+    /// The rows drawn under Seen that no longer need you.
+    pub(super) fn gone_from_seen(&self) -> Vec<InboxKey> {
+        let mut keys = self.drawn_in(Group::Seen);
+        keys.retain(|key| self.row(*key).is_none());
         keys
     }
 
@@ -193,7 +211,7 @@ impl Board {
             }
         }
         self.waiting = now.len();
-        self.untidy = self.find_untidy();
+        self.look_over();
         None
     }
 
@@ -283,7 +301,7 @@ impl Board {
             .count();
         let (gone, come) = (old.len() - end, new.len() - end);
         self.lines = lines;
-        self.untidy = self.find_untidy();
+        self.look_over();
         (gone + come > 0).then_some((top..top + gone, come))
     }
 

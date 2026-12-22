@@ -192,6 +192,7 @@ impl Shell {
                 page
             }
         };
+        page.update(cx, |p, cx| p.opened(cx));
         window.focus(&page.focus_handle(cx), cx);
         cx.notify();
     }
@@ -357,7 +358,12 @@ impl Shell {
             let undone = job.await;
             let _ = this.update(cx, |this, cx| {
                 let why = match undone {
-                    Ok(Ok(())) => return this.put_back_in_activity(&keys, cx),
+                    Ok(Ok(())) => {
+                        if let Some(open) = &this.activity.open {
+                            open.page.update(cx, |p, cx| p.undone(&keys, cx));
+                        }
+                        return;
+                    }
                     Ok(Err(e)) => crate::friends::why(&e, &this.client),
                     Err(e) => e.to_string(),
                 };

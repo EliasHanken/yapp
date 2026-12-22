@@ -7,13 +7,14 @@
 //! The page decides nothing about messages: opening, finishing and putting back are the
 //! shell's ([`super`]), which tells it what came of them.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, ListAlignment, ListOffset, ListState,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, actions, div, list, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ListAlignment, ListOffset,
+    ListState, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, actions, div, list, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientHandle, ConnectionState, Inbox, InboxAbout, InboxKey, InboxRow};
@@ -45,7 +46,7 @@ const ANSWER_THERE: &str = "Accept or decline it on the Requests page.";
 
 actions!(
     yapp_activity,
-    [NextRow, PreviousRow, TopRow, BottomRow, OpenRow, FinishRow]
+    [NextRow, PreviousRow, TopRow, BottomRow, OpenRow]
 );
 
 pub(crate) fn bind_keys(cx: &mut App) {
@@ -56,7 +57,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("home", TopRow, list),
         KeyBinding::new("end", BottomRow, list),
         KeyBinding::new("enter", OpenRow, list),
-        KeyBinding::new("e", FinishRow, list),
     ]);
 }
 
@@ -150,26 +150,41 @@ impl ActivityPage {
         self.refresh(true, cx);
     }
 
-    /// `keys` need you again (Undo, or finishing them didn't go through): they're back
-    /// where they belong, with the keys on the first of them.
-    pub(crate) fn put_back(&mut self, keys: &[InboxKey], cx: &mut Context<Self>) {
-        self.board.answered(keys);
-        self.refresh(true, cx);
-        self.relist(|board| board.bring_back(keys));
+    /// You're on the page now, for the first time or again: the keys are on a row.
+    pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
+        if self.cursor.is_none() {
+            self.go_to(self.board.first(), cx);
+        }
+    }
+
+    /// You took back finishing `keys`: they're where they belong, with the keys on the
+    /// first of them.
+    pub(crate) fn undone(&mut self, keys: &[InboxKey], cx: &mut Context<Self>) {
+        self.put_back(keys, cx);
         let first = self.board.keys().find(|key| keys.contains(key));
         if first.is_some() {
             self.go_to(first, cx);
         }
+    }
+
+    /// `keys` need you again: they're back where they belong. The keys stay where you
+    /// have them.
+    pub(crate) fn put_back(&mut self, keys: &[InboxKey], cx: &mut Context<Self>) {
+        self.board.answered(keys);
+        self.refresh(true, cx);
+        self.relist(|board| board.bring_back(keys));
         cx.notify();
     }
 
     /// Change the board, and the list with it. The row at the top of the view stays
-    /// there, and the keys stay on a row.
+    /// there. The keys stay on their row; if it goes, they go to one that was there
+    /// already, never to one that just came in: E would finish what you haven't seen.
     fn relist(&mut self, change: impl FnOnce(&mut Board) -> Change) {
         let top = self.list.logical_scroll_top();
         let at_top = (self.board.lines().get(top.item_ix).copied())
             .filter(|_| top.item_ix > 0 || top.offset_in_item > px(0.0));
         let cursor_line = self.cursor.and_then(|key| self.board.line_of(key));
+        let had: HashSet<InboxKey> = self.board.keys().collect();
         let Some((gone, come)) = change(&mut self.board) else {
             return;
         };
@@ -181,12 +196,16 @@ impl ActivityPage {
                 offset_in_item: top.offset_in_item,
             });
         }
-        if self
-            .cursor
-            .is_none_or(|key| self.board.line_of(key).is_none())
-        {
-            self.cursor = self.board.nearest(cursor_line.unwrap_or(0));
+        if (self.cursor).is_some_and(|key| self.board.line_of(key).is_none()) {
+            let nearest = cursor_line.and_then(|line| self.board.nearest(line));
+            self.cursor = nearest.filter(|key| had.contains(key));
         }
+    }
+
+    /// The row drawn as chosen, which Enter and E are for: none while a button has the
+    /// keys.
+    fn chosen(&self, window: &Window) -> Option<InboxKey> {
+        self.cursor.filter(|_| self.rows.is_focused(window))
     }
 
     fn go_to(&mut self, row: Option<InboxKey>, cx: &mut Context<Self>) {
@@ -270,20 +289,24 @@ impl ActivityPage {
         self.leave(&[key], cx);
     }
 
+    /// Finish what's seen; the places of those that no longer needed you go along.
     fn finish_seen(&mut self, cx: &mut Context<Self>) {
-        let keys = self.board.rows_in(Group::Seen);
-        let listed = keys.iter().filter_map(|key| self.board.row(*key));
-        cx.emit(ActivityEvent::Finish(
-            listed.map(|l| l.row.clone()).collect(),
-        ));
-        self.leave(&keys, cx);
+        let (seen, gone) = (self.board.seen(), self.board.gone_from_seen());
+        let listed = seen.iter().filter_map(|key| self.board.row(*key));
+        let rows: Vec<InboxRow> = listed.map(|l| l.row.clone()).collect();
+        if rows.is_empty() {
+            return;
+        }
+        cx.emit(ActivityEvent::Finish(rows));
+        self.leave(&[seen, gone.clone()].concat(), cx);
+        self.board.answered(&gone);
     }
 
     fn leave(&mut self, keys: &[InboxKey], cx: &mut Context<Self>) {
         let next = self.board.after(keys);
         self.relist(|board| board.leave(keys));
-        let next = next.filter(|key| self.board.line_of(*key).is_some());
-        self.go_to(next.or_else(|| self.board.first()), cx);
+        // With nothing left, what waited came in, and the keys wait for you to move.
+        self.go_to(next.filter(|key| self.board.line_of(*key).is_some()), cx);
     }
 }
 
@@ -377,7 +400,7 @@ impl ActivityPage {
                     .aria_label(group.title())
                     .child(section_label(group.title(), &t)),
             )
-            .when(group == Group::Seen, |d| {
+            .when(group == Group::Seen && self.board.any_seen(), |d| {
                 d.child(
                     button::ghost_button("activity-finish-seen", "Done with all seen", &t)
                         .debug_selector(|| "activity-finish-seen".to_owned())
@@ -398,7 +421,7 @@ impl ActivityPage {
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let chosen = self.cursor == Some(key) && self.rows.is_focused(window);
+        let chosen = self.chosen(window) == Some(key);
         let row = div()
             .id(("activity-row", ix))
             .debug_selector(move || format!("activity-row-{ix}"))
@@ -623,14 +646,20 @@ impl Render for ActivityPage {
                         cx.listener(|this, _: &BottomRow, _, cx| this.go_to(this.board.last(), cx)),
                     )
                     .on_action(cx.listener(|this, _: &OpenRow, window, cx| {
-                        match this.cursor.filter(|_| this.rows.is_focused(window)) {
+                        match this.chosen(window) {
                             Some(key) => this.open(key, cx),
                             // A button inside has the keys: Enter presses it.
                             None => cx.propagate(),
                         }
                     }))
-                    .on_action(cx.listener(|this, _: &FinishRow, _, cx| {
-                        if let Some(key) = this.cursor {
+                    // Not an action: those don't tell a key held down from one pressed.
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        let key = &ev.keystroke;
+                        if key.key != "e" || key.modifiers.modified() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        if let Some(key) = this.chosen(window).filter(|_| !ev.is_held) {
                             this.finish(key, cx)
                         }
                     }))

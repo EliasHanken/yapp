@@ -4,17 +4,18 @@
 
 use std::rc::Rc;
 
-use gpui::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Context, Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext};
+use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, MessageId, Role};
-use yapp_protocol::http::MessageDto;
+use yapp_protocol::http::{MessageDto, WorkspaceDto};
 use yapp_protocol::inbox::{InboxItemDto, InboxKind};
 
 use super::tests::{item, message};
 use crate::a11y_tree::{self, A11yTree};
-use crate::form::testing::{offline_client_with, run_jobs_until};
+use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
 use crate::friends::tests::{incoming, lists, person};
 use crate::shell::Shell;
-use crate::shell_fixture::{seq, workspace};
+use crate::shell_fixture::{message as in_channel, seq, workspace};
 
 struct Opened<'a> {
     shell: Entity<Shell>,
@@ -25,6 +26,8 @@ struct Opened<'a> {
     design: ChannelId,
     /// Two mentions in design, then one in a thread there; the newest is listed first.
     messages: Vec<MessageDto>,
+    /// The workspace both are in.
+    acme: WorkspaceDto,
     _dir: tempfile::TempDir,
 }
 
@@ -50,6 +53,62 @@ fn mentions(channel: ChannelId) -> Vec<MessageDto> {
 
 /// The shell in general. `has`: the server has Activity, and lists the three mentions.
 fn open(cx: &mut TestAppContext, has: bool) -> Opened<'_> {
+    let mut acme = workspace("Acme", Role::Member, &["general", "design"]);
+    let messages = mentions(acme.channels[1].id);
+    acme.channels[1].latest_seq = seq(2);
+    let listed = has.then(|| listing(&messages));
+    open_with(cx, acme, messages.clone(), messages, listed)
+}
+
+/// Enough in design that they don't fit in the window, `held` of them here. Three name
+/// you, too far apart to be on the screen together; you've read up to `read`.
+fn open_long(
+    cx: &mut TestAppContext,
+    read: i64,
+    held: std::ops::RangeInclusive<i64>,
+) -> Opened<'_> {
+    let mut acme = workspace("Acme", Role::Member, &["general", "design"]);
+    let mira = person("Mira");
+    let design = &mut acme.channels[1];
+    design.last_read_seq = seq(read);
+    design.latest_seq = seq(90);
+    let all: Vec<MessageDto> = (1..=90)
+        .map(|n| {
+            let to = if [21, 60, 90].contains(&n) {
+                "@offline"
+            } else {
+                "all"
+            };
+            in_channel(
+                design.id,
+                n,
+                &mira,
+                &format!("{to} message {n}\nin\nfour\nlines"),
+            )
+        })
+        .collect();
+    let kept = (all.iter())
+        .filter(|m| m.seq.is_some_and(|s| held.contains(&s.get())))
+        .cloned();
+    let kept = kept.collect();
+    let named: Vec<MessageDto> = [21, 60, 90].map(|n| all[n - 1].clone()).into();
+    let listed = listing(&named);
+    let mut o = open_with(cx, acme, kept, named, Some(listed));
+    o.shell(|s, _, cx| {
+        s.window_active = true;
+        cx.notify();
+    });
+    o
+}
+
+/// The shell in general, with `held` in its cache and what the server `listed`.
+fn open_with(
+    cx: &mut TestAppContext,
+    acme: WorkspaceDto,
+    held: Vec<MessageDto>,
+    messages: Vec<MessageDto>,
+    listed: Option<Vec<InboxItemDto>>,
+) -> Opened<'_> {
     cx.update(|cx| {
         crate::bind_keys(cx);
         crate::form::bind_keys(cx);
@@ -57,13 +116,10 @@ fn open(cx: &mut TestAppContext, has: bool) -> Opened<'_> {
         crate::message_row::bind_keys(cx);
         super::bind_keys(cx);
     });
-    let mut acme = workspace("Acme", Role::Member, &["general", "design"]);
-    acme.channels[1].latest_seq = seq(2);
     let (general, design) = (acme.channels[0].id, acme.channels[1].id);
-    let messages = mentions(design);
-    let held = messages.clone();
+    let theirs = acme.clone();
     let (rt, client, dir) = offline_client_with(move |cache| async move {
-        (cache.upsert_directory(vec![acme], vec![]).await).expect("kept");
+        (cache.upsert_directory(vec![theirs], vec![]).await).expect("kept");
         let mut friends = lists(&[]);
         friends.incoming.push(incoming(&person("Ola")));
         // Under the mentions, the newest first.
@@ -83,9 +139,9 @@ fn open(cx: &mut TestAppContext, has: bool) -> Opened<'_> {
         general,
         design,
         messages,
+        acme,
         _dir: dir,
     };
-    let listed = has.then(|| listing(&o.messages));
     o.server_lists(listed);
     o
 }
@@ -112,6 +168,26 @@ impl Opened<'_> {
         self.cx.update(|_, cx| read(shell.read(cx)))
     }
 
+    /// Do `f` to the shell, then let what it asked for come back.
+    fn shell(&mut self, f: impl FnOnce(&mut Shell, &mut gpui::Window, &mut Context<Shell>)) {
+        let shell = self.shell.clone();
+        (self.cx).update(|window, cx| shell.update(cx, |s, cx| f(s, window, cx)));
+        self.settle();
+    }
+
+    /// You're in `workspaces` now, and no others.
+    fn server_has(&mut self, workspaces: Vec<WorkspaceDto>) {
+        let cache = self.read(|s| s.client.cache_for_tests());
+        (self.rt.block_on(cache.upsert_directory(workspaces, vec![]))).unwrap();
+        self.shell(|s, _, cx| s.on_event(Some(ClientEvent::ChannelsChanged), cx));
+    }
+
+    /// How many of design's messages you haven't read, as client-core has it.
+    fn unread(&mut self) -> u32 {
+        let design = self.design;
+        self.read(|s| s.client.unread(design).unwrap())
+    }
+
     fn press(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.settle();
@@ -132,6 +208,11 @@ impl Opened<'_> {
             rounds += 1;
             rounds > 10
         });
+    }
+
+    /// Let about a second pass, for what isn't to happen.
+    fn wait(&mut self) {
+        run_jobs(&self.rt, self.cx);
     }
 
     fn tree(&mut self) -> A11yTree {
@@ -323,7 +404,10 @@ fn what_the_server_refused_is_back_and_said(cx: &mut TestAppContext) {
     o.cx.update(|_, cx| shell.update(cx, |s, cx| s.activity_refused(&[id], true, cx)));
     o.settle();
     assert_eq!(o.rows(), 3);
-    assert!(o.on().contains("in the thread"));
+    assert!(
+        o.on().ends_with("@offline two"),
+        "the keys stay where you have them"
+    );
     let toast = o.toast().unwrap();
     assert!(toast.contains("back in Activity"), "{toast}");
 }
@@ -356,4 +440,101 @@ fn the_channel_under_the_page_isnt_read(cx: &mut TestAppContext) {
     o.click("open-activity");
     o.read(|s| assert_eq!(s.notice_situation().open, None));
     assert!(o.read(|s| s.unread_of(design)) > 0);
+}
+
+#[gpui::test]
+fn opening_one_mention_leaves_the_others_unread(cx: &mut TestAppContext) {
+    let mut o = open_long(cx, 20, 1..=90);
+    assert_eq!(o.red(), 3);
+    o.click("open-activity");
+    o.press("down down");
+    assert!(o.on().contains("message 21"), "the oldest");
+    o.press("enter");
+    o.wait();
+    assert_eq!(o.channel(), Some(o.design));
+    assert_eq!(o.red(), 2, "only the one you opened");
+    assert!((31..70).contains(&o.unread()), "as far as the screen shows");
+    // It opened there, not at its newest first: that would count as seen.
+    let seen = o.read(|s| s.catching_up.has_seen(seq(90)));
+    assert!(!seen);
+    let new = o.read(|s| s.client.inbox().new.len());
+    assert_eq!(new, 3, "the other two, and Ola's request");
+}
+
+#[gpui::test]
+fn opening_the_newest_leaves_older_ones_unread_in_a_channel_you_never_read(
+    cx: &mut TestAppContext,
+) {
+    let mut o = open_long(cx, 0, 1..=90);
+    o.click("open-activity");
+    assert!(o.on().contains("message 90"));
+    o.press("enter");
+    o.wait();
+    assert_eq!(o.channel(), Some(o.design));
+    assert_eq!(o.red(), 3, "a mark can't go past what you haven't seen");
+    assert_eq!(o.unread(), 90);
+}
+
+#[gpui::test]
+fn opening_one_thats_not_here_yet_reads_nothing_meanwhile(cx: &mut TestAppContext) {
+    let mut o = open_long(cx, 0, 50..=90);
+    o.click("open-activity");
+    o.press("down down enter");
+    o.wait();
+    assert_eq!(o.channel(), Some(o.design));
+    assert_eq!(o.red(), 2, "the two that are here");
+}
+
+#[gpui::test]
+fn the_page_and_its_keys_stay_when_the_channel_under_it_goes(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    o.shell(|s, _, _| s.window_active = true);
+    let general = o.general;
+    assert_eq!(o.channel(), Some(general));
+    o.click("open-activity");
+    o.press("down");
+    let unread = o.unread();
+
+    let mut acme = o.acme.clone();
+    acme.channels.retain(|c| c.id != general);
+    o.server_has(vec![acme]);
+    assert!(o.read(|s| s.activity_open()));
+    assert!(o.on().ends_with("@offline two"), "the keys where they were");
+    assert_eq!((o.unread(), o.red()), (unread, 2), "nothing was read");
+    o.press("e");
+    assert_eq!(o.rows(), 2, "and they work");
+}
+
+#[gpui::test]
+fn the_page_stays_when_the_first_channels_come(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    let acme = o.acme.clone();
+    o.server_has(vec![]);
+    o.shell(|s, _, _| {
+        // As when you start without a workspace.
+        (s.gone, s.window_active) = (None, true);
+    });
+    assert_eq!(o.channel(), None);
+    o.click("open-activity");
+    o.press("end");
+    assert!(o.on().contains("Ola wants to be friends"));
+    o.server_has(vec![acme]);
+    assert!(o.read(|s| s.activity_open()));
+    assert!(o.on().contains("Ola wants to be friends"));
+    assert_eq!(o.channel(), Some(o.general), "it's there under the page");
+}
+
+#[gpui::test]
+fn a_channel_that_goes_after_you_opened_it_leaves_the_way_back(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    o.click("open-activity");
+    o.press("down enter");
+    let design = o.design;
+    assert_eq!(o.channel(), Some(design));
+    let mut acme = o.acme.clone();
+    acme.channels.retain(|c| c.id != design);
+    o.server_has(vec![acme]);
+    assert!(o.read(|s| s.gone.is_some()));
+    o.click("back-to-activity");
+    assert!(o.read(|s| s.activity_open()));
 }
