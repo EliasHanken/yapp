@@ -325,6 +325,8 @@ pub struct AppState {
     pub forum_post_limiter: Arc<LoginLimiter>,
     pub report_limiter: Arc<LoginLimiter>,
     pub friend_request_limiter: Arc<LoginLimiter>,
+    /// Waves that rest until they're answered, by who waved at whom.
+    pub wave_limiter: Arc<LoginLimiter>,
     /// Small changes per account ([`Config::changes`]).
     pub change_limiter: Arc<LoginLimiter>,
     pub voice_host_limiter: Arc<LoginLimiter>,
@@ -461,6 +463,7 @@ impl AppState {
                 config.friend_requests_per_user.0,
                 config.friend_requests_per_user.1,
             )),
+            wave_limiter: Arc::new(crate::friends::waves::limiter()),
             voice_host_limiter: Arc::new(LoginLimiter::new(
                 config.voice_hosting_per_user.0,
                 config.voice_hosting_per_user.1,
@@ -784,6 +787,7 @@ pub fn router(state: AppState) -> Router {
             post(crate::friends::http::decline),
         )
         .route("/v1/friends/{id}", delete(crate::friends::http::remove))
+        .route("/v1/friends/{id}/wave", post(crate::friends::waves::wave))
         .route(
             "/v1/account/friend-settings",
             get(crate::friends::http::settings).put(crate::friends::http::set_settings),

@@ -7,10 +7,13 @@
 //! (`crate::friends::FriendAction`).
 
 use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window};
+use yapp_client_core::friends::FriendState;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::UserDto;
 
-use super::{PersonAction, card_more_actions, everyday_actions, mention_text, person_menu};
+use super::{
+    PersonAction, card_more_actions, everyday_actions, mention_text, person_menu, with_call,
+};
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::ui::menu::MenuEvent;
@@ -154,6 +157,7 @@ impl Shell {
                 self.open_profile_card(user, Opener::Author, at, window, cx)
             }
             PersonAction::Message => self.open_conversation_with(user.id, cx),
+            PersonAction::Call => self.call_person(user.id, cx),
             PersonAction::Mention => self.mention(&user, window, cx),
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
@@ -245,6 +249,10 @@ impl Shell {
             true => card_more_actions(me, user, blocked, can_mention, friend),
             false => everyday_actions(me, user, blocked, can_mention, friend),
         };
+        // The card has a button for it.
+        if friend == Some(FriendState::Friends) && !target.from_card && self.can_call() {
+            actions = with_call(actions);
+        }
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let name = crate::blocking::shown_name(user);

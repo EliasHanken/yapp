@@ -42,7 +42,7 @@ pub(crate) fn listed(mut people: Vec<VoiceStateDto>) -> (Vec<VoiceStateDto>, usi
 }
 
 /// `names` as said in a sentence: "Jonas, Ida, Ola and 2 others".
-fn all_of(names: &[String]) -> String {
+pub(crate) fn all_of(names: &[String]) -> String {
     let named = match names.len() {
         n if n <= NAMED + 1 => n,
         _ => NAMED,

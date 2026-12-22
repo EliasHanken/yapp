@@ -73,6 +73,7 @@ pub mod updater;
 mod voice;
 mod voice_host;
 mod voice_messages;
+pub mod waves;
 pub mod webhooks;
 mod welcome;
 mod word_filter;

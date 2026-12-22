@@ -139,6 +139,10 @@ mockup's colour keeps its other jobs:
 - Catch up deals what's unread one conversation at a time, people first. It's a button you
   choose, never how the app opens, and has no streaks or scores. Nothing dealt counts as
   read before you say Done.
+- The Friends page sorts by what people are up for: in a room you can drop in on, around,
+  away. Drop in opens a microphone, so it goes by `ui::steady`. A wave makes no sound and
+  no notification, rests until it's answered, and isn't passed on to someone who set Do
+  Not Disturb. Calling and ending a friendship are in the ⋯ menu.
 - Tone: a workspace is Focus, Mixed or Play, and anyone may choose their own in Settings.
   It changes four things and nothing else: whether GIFs play by themselves (never, once,
   always), whether GIFs and stickers have buttons by the message box, how big a lone emoji

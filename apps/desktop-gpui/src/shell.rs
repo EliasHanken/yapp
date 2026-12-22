@@ -996,6 +996,7 @@ impl Shell {
             }
             // The sidebar's Friends and the open Friends page.
             Some(ClientEvent::FriendsChanged) => self.friends_changed(cx),
+            Some(ClientEvent::Waved { from, answers }) => self.waved(from, answers, cx),
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
@@ -1003,6 +1004,7 @@ impl Shell {
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.load_roles_in_voice(cx);
+                self.friends_moved(cx);
                 self.forget_unwatched_videos(cx);
                 self.camera_dialog_follows_call(cx);
             }

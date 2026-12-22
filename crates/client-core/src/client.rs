@@ -341,6 +341,12 @@ pub enum ClientEvent {
     /// by the other person), or the lists were fetched on connecting. Read them with
     /// [`ClientHandle::friend_lists`].
     FriendsChanged,
+    /// The friend `from` waves at you. `answers`: it answers a wave of yours, so it wants
+    /// none back.
+    Waved {
+        from: UserId,
+        answers: bool,
+    },
     /// What needs you changed ([`ClientHandle::inbox`]): something came, was finished,
     /// put back, seen or taken away, on any of your devices.
     InboxChanged,
@@ -758,6 +764,7 @@ impl ClientHandle {
             welcome: Default::default(),
             rooms: Default::default(),
             tones: Default::default(),
+            waves: Default::default(),
             link_cards: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),

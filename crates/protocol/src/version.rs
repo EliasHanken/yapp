@@ -212,6 +212,11 @@ pub const FILES_AND_LINKS: &str = "files_and_links.v1";
 /// ([`crate::http::SetToneRequest`]). An app offers the choice only on a server with it.
 pub const TONE: &str = "tone.v1";
 
+/// Waves between friends: `POST /v1/friends/{user_id}/wave` and the `friend.waved` frame
+/// ([`crate::friends`]). An app offers them only on a server with it; an older app ignores
+/// the frame.
+pub const WAVES: &str = "waves.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -253,6 +258,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_MESSAGES,
     FILES_AND_LINKS,
     TONE,
+    WAVES,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

@@ -483,7 +483,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::TONE),
+        Some(&yapp_protocol::version::WAVES),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -505,6 +505,7 @@ fn negotiation() {
         "files_and_links.v1"
     );
     assert_eq!(yapp_protocol::version::TONE, "tone.v1");
+    assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
 }
 
 #[test]
@@ -3579,6 +3580,12 @@ fn friends_types_are_frozen() {
         },
     );
     check("frame_friends_changed", &ServerFrame::FriendsChanged);
+    check(
+        "frame_friend_waved",
+        &ServerFrame::FriendWaved {
+            from: UserId::from_uuid(uid(1)),
+        },
+    );
     check(
         "dm_settings_friends_only",
         &DmSettingsDto {

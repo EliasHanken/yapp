@@ -32,6 +32,8 @@ pub enum PersonAction {
     ViewProfile,
     /// Open (or start) a one-to-one conversation with them.
     Message,
+    /// Ring them, for when it matters: offered for friends.
+    Call,
     /// Put `@username` in the composer you're writing in.
     Mention,
     /// Put their username on the clipboard.
@@ -129,6 +131,13 @@ pub fn everyday_actions(
     actions
 }
 
+/// `actions` with Call after Message, for a friend you can call now.
+pub fn with_call(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
+    let message = actions.iter().position(|a| *a == PersonAction::Message);
+    actions.insert(message.map_or(0, |at| at + 1), PersonAction::Call);
+    actions
+}
+
 /// What a profile card's More button offers for `user`: the everyday actions the card has
 /// no button of its own for (it already shows their profile, Message and the one friend
 /// action it shows for where you stand, [`FriendAction::on_card`]).
@@ -200,6 +209,7 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
     let (glyph, label) = match action {
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
+        PersonAction::Call => (Icon::Call, "Call"),
         PersonAction::Mention => (Icon::AtSign, "Mention"),
         PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
         PersonAction::Friend(friend) => (friend.icon(), friend.label()),
@@ -371,6 +381,21 @@ mod tests {
                 PersonAction::Mention,
                 PersonAction::CopyUsername,
                 PersonAction::Block,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_friend_can_be_called_right_after_message() {
+        let markus = member(Role::Member).user;
+        let actions = everyday_actions(UserId::new(), &markus, false, true, None);
+        assert!(!actions.contains(&PersonAction::Call), "not for everyone");
+        assert_eq!(
+            with_call(actions)[..3],
+            [
+                PersonAction::ViewProfile,
+                PersonAction::Message,
+                PersonAction::Call
             ]
         );
     }

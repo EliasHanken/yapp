@@ -20,7 +20,7 @@ use yapp_protocol::version::{
     APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, INBOX,
     LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PROFILE_EXTRAS, PROTOCOL_VERSION,
     READ_UNREAD, REMINDERS, ROOMS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
-    VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WEBHOOKS, WELCOME, app_features,
+    VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -79,6 +79,8 @@ pub(crate) struct Shared {
     pub(crate) rooms: crate::rooms::Rooms,
     /// How lively each workspace is.
     pub(crate) tones: crate::tone::Tones,
+    /// Who waves at whom.
+    pub(crate) waves: crate::waves::Waves,
     pub(crate) link_cards: crate::link_cards::LinkCards,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
@@ -552,6 +554,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let link_cards = ready.features.iter().any(|f| f == LINK_CARDS);
             sh.link_cards.connected(link_cards);
             sh.tones.connected(ready.features.iter().any(|f| f == TONE));
+            sh.waves
+                .connected(ready.features.iter().any(|f| f == WAVES));
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,
@@ -915,6 +919,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         ServerFrame::DmRequestsChanged => crate::dm_requests::changed(sh),
         ServerFrame::FriendsChanged => crate::friends::changed(sh),
+        ServerFrame::FriendWaved { from } => crate::waves::came(sh, from),
         ServerFrame::RemindersChanged => {
             fetch_until_held(
                 sh,
