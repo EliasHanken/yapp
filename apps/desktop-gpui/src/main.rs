@@ -9,10 +9,12 @@
 
 #[cfg(test)]
 mod a11y_tree;
+mod activity;
 mod app_card;
 mod app_commands;
 mod app_components;
 mod app_links;
+mod app_nodes;
 mod app_scopes;
 mod app_widgets;
 mod appearance;
@@ -31,6 +33,7 @@ mod camera_pane;
 mod camera_view;
 mod catching_up;
 mod channel_editor;
+mod channel_gone;
 mod channel_menu;
 mod codes_step;
 mod coming_back;
@@ -78,6 +81,7 @@ mod image_zoom;
 mod invite_offer;
 mod leaving;
 mod lifecycle;
+mod link_card;
 mod links;
 mod list_scroll;
 mod lit_faces;
@@ -119,6 +123,7 @@ mod report_sheet;
 mod reporting;
 mod rich_text;
 mod room_row;
+mod rooms;
 mod root;
 mod saved;
 mod scheduling;
@@ -166,6 +171,7 @@ mod ui;
 mod ui_font;
 mod undo_send;
 mod unread;
+mod unsent;
 mod updates;
 mod user_card;
 mod views;
@@ -186,9 +192,9 @@ use yapp_single_instance::Start;
 use crate::app_links::Arrival;
 use crate::root::Root;
 use crate::shell::{
-    AttachFiles, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel,
-    PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector, ToggleSearch,
-    UndoToast,
+    AttachFiles, BackToActivity, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings,
+    PrevChannel, PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector,
+    ToggleSearch, UndoToast,
 };
 
 fn main() {
@@ -281,6 +287,7 @@ fn main() {
         terminal_screen::bind_keys(cx);
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);
+        activity::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
@@ -415,6 +422,8 @@ fn bind_keys(cx: &mut App) {
             catching_up::MarkOpenRead,
             shell,
         ),
+        KeyBinding::new("cmd-[", BackToActivity, shell),
+        KeyBinding::new("ctrl-[", BackToActivity, shell),
         KeyBinding::new("cmd-z", UndoToast, shell),
         KeyBinding::new("ctrl-z", UndoToast, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),

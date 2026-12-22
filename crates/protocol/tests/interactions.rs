@@ -7,12 +7,14 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::json;
 use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, ClientMessageId, InstallationId, InteractionId, MessageId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{MessageDto, UserDto};
 use yapp_protocol::interactions::*;
+use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
 fn uid(n: u128) -> Uuid {
     Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
@@ -101,6 +103,7 @@ fn bot_message() -> MessageDto {
         components: Vec::new(),
         poll: None,
         silent: false,
+        link_cards: None,
     }
 }
 
@@ -271,7 +274,7 @@ fn a_client_skips_component_kinds_and_styles_it_doesnt_know() {
     assert_eq!(
         read,
         vec![
-            ComponentDto::Unknown,
+            ComponentDto::Unknown(json!({ "type": "slider", "custom_id": "x", "min": 1 })),
             ComponentDto::Button(ButtonDto {
                 custom_id: "a".into(),
                 label: "A".into(),
@@ -297,4 +300,104 @@ fn a_person_can_only_send_the_interactions_there_are() {
         serde_json::from_str::<BotAnswerRequest>(r#"{"body":"hi","public":true}"#).is_err(),
         "an answer has no fields but its own"
     );
+}
+
+/// Every node a card can hold but the plain ones a widget's golden already has.
+fn card() -> ComponentDto {
+    ComponentDto::Card(CardDto {
+        content: vec![
+            WidgetNode::Time {
+                label: Some("Starts".into()),
+                at: datetime!(2026-12-22 20:00 UTC),
+            },
+            WidgetNode::Progress {
+                label: Some("Players".into()),
+                value: 3,
+                max: 5,
+            },
+            WidgetNode::KeyValue {
+                rows: vec![KeyValueRow {
+                    key: "Asked by".into(),
+                    value: "Ada".into(),
+                }],
+            },
+            WidgetNode::People {
+                label: Some("In".into()),
+                ids: vec![UserId::from_uuid(uid(1)), UserId::from_uuid(uid(2))],
+            },
+            WidgetNode::Channel {
+                id: ChannelId::from_uuid(uid(11)),
+            },
+        ],
+    })
+}
+
+#[test]
+fn golden_card() {
+    let mut with_buttons = vec![card()];
+    with_buttons.extend(components());
+    check("message_components_with_card", &with_buttons);
+}
+
+/// What an app from before `message_cards.v1` makes of a card: its own enum had no such
+/// kind, as this one has no `hologram`. It keeps the buttons beside it.
+#[test]
+fn an_app_that_doesnt_know_a_component_keeps_the_buttons_beside_it() {
+    let read: Vec<ComponentDto> = serde_json::from_str(
+        r#"[{"type":"hologram","content":[{"type":"people","ids":["x"]}]},
+            {"type":"button","custom_id":"in","label":"In"}]"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        &read[..],
+        [ComponentDto::Unknown(_), ComponentDto::Button(b)] if b.custom_id == "in"
+    ));
+}
+
+#[test]
+fn a_card_from_a_newer_server_shows_what_this_app_knows() {
+    let read: ComponentDto = serde_json::from_str(
+        r#"{"type":"card","colour":"red","content":[{"type":"chart","points":[1]},
+            {"type":"time","at":"2026-12-22T20:00:00Z","style":"short"}]}"#,
+    )
+    .unwrap();
+    let ComponentDto::Card(card) = read else {
+        panic!("a card")
+    };
+    assert_eq!(
+        card.content,
+        [
+            WidgetNode::Unknown(json!({ "type": "chart", "points": [1] })),
+            WidgetNode::Time {
+                label: None,
+                at: datetime!(2026-12-22 20:00 UTC),
+            }
+        ]
+    );
+}
+
+/// An app keeps what it was sent in its cache: once it's updated and knows the kind, it
+/// shows it.
+#[test]
+fn a_kind_this_app_doesnt_know_is_written_back_as_it_came() {
+    let sent = json!([
+        { "type": "hologram", "size": 3, "content": [{ "type": "text" }] },
+        { "type": "card", "content": [{ "type": "chart", "points": [1, 2] }] },
+    ]);
+    let read: Vec<ComponentDto> = serde_json::from_value(sent.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), sent);
+}
+
+#[test]
+fn a_kind_this_app_knows_is_still_read_strictly() {
+    for broken in [
+        r#"{"type":"button","label":"A"}"#,
+        r#"{"type":"card","content":[{"type":"progress","value":1}]}"#,
+        r#"{"label":"A"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<ComponentDto>(broken).is_err(),
+            "{broken}"
+        );
+    }
 }

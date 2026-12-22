@@ -2,7 +2,9 @@
 
 Decided by the founder (2026-12-22): YAPP runs its official bots itself, an admin adds one
 with one click, and a feature is a bot if it only posts and reacts to buttons. **Status:
-plan.** Claims about our code were read in it; claims about others are linked.
+slices 3 and 5 are built** ([ADR-0016](../adr/0016-extensions.md#amendment-2026-12-22-bot-storage-and-official-apps)
+says how, and where it differs from this plan); no bot ships yet, and the process's memory
+isn't measured. Claims about our code were read in it; claims about others are linked.
 
 ## What a person does and sees
 

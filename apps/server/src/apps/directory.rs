@@ -30,10 +30,11 @@ struct Row {
     adder_display_name: Option<String>,
     adder_avatar: Option<Uuid>,
     adder_bot: Option<bool>,
+    official: bool,
 }
 
 const WORKING_APPS: &str = concat!(
-    "SELECT v.manifest, v.scopes, i.created_at AS added_at, \
+    "SELECT v.manifest, v.scopes, i.created_at AS added_at, a.official, \
            b.id AS bot_id, b.username AS bot_username, b.display_name AS bot_display_name, \
            b.avatar_id AS bot_avatar, \
            p.id AS adder_id, p.username AS adder_username, \
@@ -114,6 +115,7 @@ impl Row {
             added_at: self.added_at,
             commands,
             scopes: self.scopes,
+            official: self.official,
         })
     }
 }

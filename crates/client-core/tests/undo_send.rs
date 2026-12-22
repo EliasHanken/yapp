@@ -42,11 +42,14 @@ async fn cache_with_channel() -> (tempfile::TempDir, Cache, ChannelId, UserDto) 
                     muted: false,
                     muted_until: None,
                     slow_mode_s: 0,
+                    room: None,
                 }],
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
                 everyone_moves: false,
+                may_start_rooms: false,
+                link_cards_off: false,
             }],
             vec![],
         )
@@ -195,7 +198,7 @@ async fn undo_removes_it_before_anyone_sees_it(pool: PgPool) {
     assert!(until > before && until <= std::time::Instant::now() + Duration::from_secs(30));
     let oops = queued.message;
     assert_eq!(
-        alice.take_back(oops).await.unwrap(),
+        alice.take_back(ch, oops).await.unwrap(),
         TakeBack::Taken("meant for someone else".into())
     );
     // A later message arrives; the one taken back never does, here or there.
@@ -228,7 +231,7 @@ async fn a_message_not_taken_back_goes_out_when_its_hold_ends(pool: PgPool) {
         })
         .await
     );
-    assert_eq!(alice.take_back(sent).await.unwrap(), TakeBack::TooLate);
+    assert_eq!(alice.take_back(ch, sent).await.unwrap(), TakeBack::TooLate);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

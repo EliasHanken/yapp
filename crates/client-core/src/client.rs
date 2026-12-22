@@ -28,6 +28,7 @@ use crate::cache::{
     Cache, DirectView, MessageView, SearchHit, Timeline, TimelineView, WorkspaceView,
 };
 use crate::call::CallEngine;
+use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
@@ -765,6 +766,8 @@ impl ClientHandle {
             blocks,
             peace: Default::default(),
             welcome: Default::default(),
+            rooms: Default::default(),
+            link_cards: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),
@@ -789,6 +792,7 @@ impl ClientHandle {
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
             server_webhooks: Default::default(),
+            server_rooms: Default::default(),
             server_dm_requests: Default::default(),
             server_voice_ping: Default::default(),
             server_camera: Default::default(),
@@ -1145,6 +1149,16 @@ impl ClientHandle {
         self.keep_attachment(file, bytes).await
     }
 
+    /// Save `file` where the person chose, `dest`, replacing a file that's there. It's
+    /// marked as downloaded, like every file from somebody else.
+    pub async fn save_attachment(&self, file: &AttachmentDto, dest: PathBuf) -> Result<()> {
+        let kept = self.attachment_file(file).await?;
+        let saving = tokio::task::spawn_blocking(move || {
+            downloaded::write(&dest, std::fs::File::open(kept)?)
+        });
+        Ok(saving.await.map_err(std::io::Error::other)??)
+    }
+
     /// Where `file` is kept: by id, with an extension for images so viewers recognize
     /// them.
     fn attachment_path(&self, file: &AttachmentDto) -> PathBuf {
@@ -1280,9 +1294,33 @@ impl ClientHandle {
         self.shared.cache.save_draft(timeline, text).await
     }
 
+    /// Take what you hadn't sent in channels that went, once: those `known` doesn't know
+    /// any more, as the lists last read here say.
+    pub fn take_unsent(&self, known: impl Fn(ChannelId) -> bool) -> Vec<crate::cache::Unsent> {
+        self.shared.cache.take_unsent(known)
+    }
+
+    /// Take `dir` as the server's list, for tests of apps built on this.
+    #[cfg(feature = "testing")]
+    pub async fn list_for_tests(
+        &self,
+        dir: yapp_protocol::http::ListWorkspacesResponse,
+    ) -> Result<()> {
+        self.shared.store_directory(dir).await
+    }
+
     /// Others' messages in `channel` you haven't read (as in the sidebar lists).
     pub fn unread(&self, channel: ChannelId) -> Result<u32> {
         self.shared.cache.unread(channel, self.shared.user.id)
+    }
+
+    /// How many of `channel`'s unread messages mention you, less those you finished in
+    /// Activity: its red count.
+    pub fn unread_mentions(&self, channel: ChannelId) -> Result<u32> {
+        let me = &self.shared.user;
+        self.shared
+            .cache
+            .unread_mentions(channel, me.id, &me.username)
     }
 
     /// Where you have read `channel` up to: later messages from others are new.

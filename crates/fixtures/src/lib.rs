@@ -469,6 +469,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                     thread_seq: None,
                     thread: None,
                     poll: None,
+                    link_cards: None,
                 });
             }
             channels.push(ChannelDto {
@@ -483,6 +484,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 muted: false,
                 muted_until: None,
                 slow_mode_s: 0,
+                room: None,
             });
         }
         workspaces.push(WorkspaceDto {
@@ -495,6 +497,8 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
             timed_out_until: None,
             rules_pending: false,
             everyone_moves: false,
+            may_start_rooms: false,
+            link_cards_off: false,
         });
     }
     for threads in &spec.threads {
@@ -574,6 +578,7 @@ fn add_threads(
                 thread_seq: Some(Seq::try_from(thread_seq).unwrap_or(Seq::ZERO)),
                 thread: None,
                 poll: None,
+                link_cards: None,
             });
             repliers.retain(|u| u.id != author.id);
             repliers.insert(0, author.clone());

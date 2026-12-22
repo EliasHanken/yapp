@@ -123,6 +123,10 @@ pub const DM_REQUESTS: &str = "dm_requests.v1";
 /// started with `--mcp`; without it, making a token or turning a workspace's AI tools
 /// on answers `503`.
 pub const MCP: &str = "mcp.v1";
+/// YAPP's official bots ([`crate::official`]): `GET /v1/apps/official`, and `official` on
+/// the member-readable app list, which is what an Official badge goes by. Not listed by a
+/// server started with `--no-official-bots`.
+pub const OFFICIAL_APPS: &str = "official_apps.v1";
 /// Voice pings (fast voice slice 2a, docs/plans/2026-12-20-fast-voice.md, see
 /// [`crate::ping`]): `PUT /v1/voice/ping` and the `voice.pings` frame, which reaches only
 /// the devices holding seats in that call, and only connections that name this. A server
@@ -160,6 +164,13 @@ pub const CAMERA: &str = "camera.v1";
 /// `inbox.changed` frame. A server without it has none of these; an app without it is
 /// answered as on an unknown route, and never sent the frame.
 pub const INBOX: &str = "inbox.v1";
+/// Temporary voice rooms (docs/plans/2026-12-22-temporary-rooms.md, see
+/// [`crate::rooms`]): `POST /v1/workspaces/{id}/rooms`, `PUT /v1/rooms/{channel}/name`,
+/// `DELETE /v1/rooms/{channel}`, `GET`/`PUT /v1/workspaces/{id}/room-settings`, `room` on
+/// channels and `may_start_rooms` on workspaces. A server without it has none of these; an
+/// app without it is answered as on an unknown route, and shows a room as the voice
+/// channel it is.
+pub const ROOMS: &str = "rooms.v1";
 
 /// Hosting voice ([`crate::voice_host`]): moving people between a workspace's voice
 /// rooms, disconnecting them and muting them for everyone. The routes there, the
@@ -178,6 +189,20 @@ pub const VOICE_HOST: &str = "voice.host.v1";
 /// the field, and are never sent what's on a terminal. A server without it has no such
 /// routes; an app without it is answered as on an unknown route.
 pub const TERMINAL: &str = "terminal.v1";
+
+/// Cards in messages (docs/plans/2026-12-22-official-bots.md): the `card` component
+/// ([`crate::interactions::CardDto`]), and the `time`, `people` and `channel` nodes in
+/// cards and widgets. An older app skips all of them and shows the message's text and
+/// buttons. A server without it refuses them, so a bot asks first
+/// ([`crate::apps::BotSelfDto::features`]).
+pub const MESSAGE_CARDS: &str = "message_cards.v1";
+
+/// Link cards ([`crate::link_cards`]): `link_cards` on `MessageDto`, the
+/// `link_card.changed` frame, and `link_cards_off` on `WorkspaceDto`. Listed only while
+/// the server makes them (an operator may run it with `--no-link-cards`); an app hides
+/// the cards it holds from a server that doesn't. Older apps ignore all of it and show the
+/// links.
+pub const LINK_CARDS: &str = "link_cards.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -213,6 +238,10 @@ pub const FEATURES: &[&str] = &[
     CAMERA,
     INBOX,
     VOICE_HOST,
+    ROOMS,
+    MESSAGE_CARDS,
+    LINK_CARDS,
+    OFFICIAL_APPS,
     TERMINAL,
 ];
 
@@ -220,7 +249,8 @@ pub const FEATURES: &[&str] = &[
 /// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+/// `official_apps.v1` leaves it when the app shows From YAPP and the Official badge.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, OFFICIAL_APPS];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

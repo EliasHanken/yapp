@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::*;
 
+use crate::taking_out::take_out;
+
 /// Your video from one source in one call: at most one at a time. Cheap to clone.
 #[derive(Clone)]
 pub(crate) struct Sent {
@@ -66,7 +68,7 @@ impl Sent {
         self.set(None);
         let publications = room.local_participant().track_publications();
         for publication in publications.values().filter(|p| p.source() == self.source) {
-            take_out(room, publication).await;
+            take_out(&room.local_participant(), &publication.sid()).await;
         }
     }
 
@@ -81,7 +83,7 @@ impl Sent {
         };
         if self.now().is_none_or(|now| now != track) {
             tracing::debug!(source = ?self.source, "came back after it was stopped");
-            take_out(room, publication).await;
+            take_out(&room.local_participant(), &publication.sid()).await;
         }
     }
 
@@ -117,15 +119,5 @@ impl Sent {
 
     fn lock(&self) -> MutexGuard<'_, Option<Track>> {
         self.track.lock().unwrap_or_else(|p| p.into_inner())
-    }
-}
-
-async fn take_out(room: &Room, publication: &LocalTrackPublication) {
-    let taken = room
-        .local_participant()
-        .unpublish_track(&publication.sid())
-        .await;
-    if let Err(e) = taken {
-        tracing::debug!(error = %e, "taking a video out of the room");
     }
 }

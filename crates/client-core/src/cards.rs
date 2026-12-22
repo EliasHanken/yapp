@@ -1,0 +1,443 @@
+//! What a card in a message (`message_cards.v1`) or a widget says to the person reading
+//! it. A bot sends ids; what this reader sees for them comes only from what their own
+//! app already holds: who can read this channel, and the channels they have. For anyone
+//! or anything else it says no more than that there is something. Pure, so every app
+//! says the same.
+
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, ChannelMedium, UserId};
+use yapp_protocol::http::UserDto;
+use yapp_protocol::widgets::WidgetNode;
+
+use crate::cache::ChannelSummary;
+
+/// The most people drawn in one group; the rest are counted.
+pub const MOST_SHOWN: usize = 12;
+
+/// What stands for a channel the reader can't see: private, gone, or in another
+/// workspace, all alike, so it doesn't tell which.
+pub const NO_CHANNEL: &str = "A channel you can't see";
+
+/// Who is reading, and what they may be shown.
+#[derive(Debug, Clone, Copy)]
+pub struct Reader<'a> {
+    /// Who can read the channel the card is in; `None` while that isn't known here.
+    pub people: Option<&'a [UserDto]>,
+    /// The channels the reader has in the card's workspace.
+    pub channels: &'a [ChannelSummary],
+    pub now: OffsetDateTime,
+    pub zone: &'a TimeZone,
+}
+
+/// A group of people as one reader sees it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Group<'a> {
+    /// Drawn with picture and name, in the bot's order.
+    pub shown: Vec<&'a UserDto>,
+    /// What stands for the rest: "and 3 more", "1 person not in this channel".
+    pub rest: Option<String>,
+}
+
+impl<'a> Reader<'a> {
+    /// The people `ids` are, as far as this reader may know them.
+    pub fn group(&self, ids: &[UserId]) -> Group<'a> {
+        let Some(people) = self.people else {
+            return Group {
+                shown: Vec::new(),
+                rest: Some(count(ids.len())),
+            };
+        };
+        let here: Vec<&UserDto> = ids
+            .iter()
+            .filter_map(|id| people.iter().find(|p| p.id == *id))
+            .collect();
+        let elsewhere = ids.len() - here.len();
+        let more = here.len().saturating_sub(MOST_SHOWN);
+        let rest = match (more, elsewhere) {
+            (0, 0) => None,
+            (0, n) => Some(format!("{} not in this channel", count(n))),
+            (more, 0) => Some(format!("and {more} more")),
+            (more, n) => Some(format!("and {more} more, {} not in this channel", count(n))),
+        };
+        Group {
+            shown: here.into_iter().take(MOST_SHOWN).collect(),
+            rest,
+        }
+    }
+
+    /// Those of `ids` this reader's list of people, once here, doesn't have: they may
+    /// have joined since it was fetched.
+    pub fn unknown(&self, ids: &[UserId]) -> Vec<UserId> {
+        let Some(people) = self.people else {
+            return Vec::new();
+        };
+        (ids.iter().copied())
+            .filter(|id| people.iter().all(|p| p.id != *id))
+            .collect()
+    }
+
+    /// Channel `id`, if this reader has it.
+    pub fn channel(&self, id: ChannelId) -> Option<&'a ChannelSummary> {
+        self.channels.iter().find(|c| c.id == id)
+    }
+
+    /// `at` on the reader's clock, and how far off: "Today 21:00, in 2 hours".
+    pub fn moment(&self, at: OffsetDateTime) -> String {
+        let (Some(then), Some(now)) = (self.civil(at), self.civil(self.now)) else {
+            return "At an unknown time".to_owned();
+        };
+        let days = days_between(now.date(), then.date());
+        let day = match days {
+            0 => "Today".to_owned(),
+            1 => "Tomorrow".to_owned(),
+            -1 => "Yesterday".to_owned(),
+            _ if then.year() == now.year() => then.strftime("%a %-d %b").to_string(),
+            _ => then.strftime("%a %-d %b %Y").to_string(),
+        };
+        let clock = then.strftime("%H:%M");
+        match distance((at - self.now).whole_seconds(), days) {
+            Some(off) => format!("{day} {clock}, {off}"),
+            None => format!("{day} {clock}"),
+        }
+    }
+
+    fn civil(&self, at: OffsetDateTime) -> Option<jiff::civil::DateTime> {
+        let stamp = Timestamp::from_second(at.unix_timestamp()).ok()?;
+        Some(stamp.to_zoned(self.zone.clone()).datetime())
+    }
+
+    /// All of `nodes` as a screen reader says it: "Starts: Today 21:00, in 2 hours.
+    /// Players: 3 of 5. In: Ada, Bo and Cy."
+    pub fn spoken(&self, nodes: &[WidgetNode]) -> String {
+        let parts: Vec<String> = nodes.iter().filter_map(|n| self.say(n)).collect();
+        let mut said = String::new();
+        for part in parts {
+            if !said.is_empty() {
+                said.push(' ');
+            }
+            said.push_str(&part);
+            if !part.ends_with(['.', '!', '?', ':']) {
+                said.push('.');
+            }
+        }
+        said
+    }
+
+    fn say(&self, node: &WidgetNode) -> Option<String> {
+        Some(match node {
+            WidgetNode::Heading { text } | WidgetNode::Text { text } => text.replace('\n', " "),
+            WidgetNode::List { items } => {
+                let items: Vec<String> = items.iter().filter_map(|n| self.say(n)).collect();
+                items.join(", ")
+            }
+            WidgetNode::KeyValue { rows } => {
+                let rows: Vec<String> = (rows.iter())
+                    .map(|r| format!("{}: {}", r.key, r.value))
+                    .collect();
+                rows.join(". ")
+            }
+            WidgetNode::Progress { label, value, max } => {
+                labelled(label, format!("{value} of {max}"))
+            }
+            WidgetNode::Time { label, at } => labelled(label, self.moment(*at)),
+            WidgetNode::People { label, ids } => {
+                let group = self.group(ids);
+                let names: Vec<&str> = (group.shown.iter().map(|u| name(u)))
+                    .chain(group.rest.as_deref())
+                    .collect();
+                labelled(label, listed(&names, group.rest.is_some()))
+            }
+            WidgetNode::Channel { id } => match self.channel(*id) {
+                None => NO_CHANNEL.to_owned(),
+                Some(c) if c.medium == ChannelMedium::Voice => format!("Voice channel {}", c.name),
+                Some(c) => format!("Channel {}", c.name),
+            },
+            // A button says itself; the rest says nothing.
+            WidgetNode::Button { .. } | WidgetNode::Divider | WidgetNode::Unknown(_) => {
+                return None;
+            }
+        })
+    }
+}
+
+/// What `person` goes by: their username until they set a name.
+pub fn name(person: &UserDto) -> &str {
+    match person.display_name.is_empty() {
+        true => &person.username,
+        false => &person.display_name,
+    }
+}
+
+/// "1 person", "3 people".
+fn count(n: usize) -> String {
+    match n {
+        1 => "1 person".to_owned(),
+        n => format!("{n} people"),
+    }
+}
+
+fn labelled(label: &Option<String>, what: String) -> String {
+    match label {
+        Some(label) => format!("{label}: {what}"),
+        None => what,
+    }
+}
+
+/// "Ada, Bo and Cy"; `counted`: the last one is a count, which reads better after a comma.
+fn listed(names: &[&str], counted: bool) -> String {
+    match names {
+        [all @ .., last] if !all.is_empty() && !counted => {
+            format!("{} and {last}", all.join(", "))
+        }
+        names => names.join(", "),
+    }
+}
+
+/// Whole days from `from` to `to`, by the calendar.
+fn days_between(from: Date, to: Date) -> i32 {
+    from.until(to).map_or(0, |span| span.get_days())
+}
+
+/// How far off something is that is `seconds` ahead (behind, if negative) and `days`
+/// away by the calendar; `None` once the date says it better.
+fn distance(seconds: i64, days: i32) -> Option<String> {
+    let minutes = (seconds.abs() + 30) / 60;
+    let (n, unit) = match minutes {
+        0 => return Some("now".to_owned()),
+        m if m < 60 => (m, "minute"),
+        m if m < 24 * 60 => ((m + 30) / 60, "hour"),
+        _ if days.abs() <= 30 => (i64::from(days.abs()), "day"),
+        _ => return None,
+    };
+    let plural = if n == 1 { "" } else { "s" };
+    Some(match seconds > 0 {
+        true => format!("in {n} {unit}{plural}"),
+        false => format!("{n} {unit}{plural} ago"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+    use yapp_domain::{ChannelKind, Seq, WorkspaceId};
+    use yapp_protocol::widgets::KeyValueRow;
+
+    static UTC: TimeZone = TimeZone::UTC;
+    const NOW: OffsetDateTime = datetime!(2026-12-22 18:00 UTC);
+
+    fn person(name: &str) -> UserDto {
+        UserDto {
+            id: UserId::new(),
+            username: name.to_lowercase(),
+            display_name: name.to_owned(),
+            avatar: None,
+            bot: false,
+        }
+    }
+
+    fn channel(name: &str, medium: ChannelMedium) -> ChannelSummary {
+        ChannelSummary {
+            id: ChannelId::new(),
+            workspace_id: WorkspaceId::new(),
+            name: name.to_owned(),
+            kind: ChannelKind::Public,
+            medium,
+            latest_seq: Seq::ZERO,
+            contiguous_seq: Seq::ZERO,
+            unread: 0,
+            mentions: 0,
+            topic: String::new(),
+            muted: false,
+            muted_until: None,
+        }
+    }
+
+    fn ids(people: &[UserDto]) -> Vec<UserId> {
+        people.iter().map(|p| p.id).collect()
+    }
+
+    fn reader<'a>(people: Option<&'a [UserDto]>, zone: &'a TimeZone) -> Reader<'a> {
+        Reader {
+            people,
+            channels: &[],
+            now: NOW,
+            zone,
+        }
+    }
+
+    #[test]
+    fn only_people_the_reader_has_are_named() {
+        let here = [person("Ada"), person("Bo")];
+        let gone = person("Mallory");
+        let r = reader(Some(&here), &UTC);
+        let group = r.group(&[here[1].id, gone.id, here[0].id]);
+        let names: Vec<&str> = (group.shown.iter())
+            .map(|p| p.display_name.as_str())
+            .collect();
+        assert_eq!(names, ["Bo", "Ada"], "in the bot's order");
+        assert_eq!(group.rest.as_deref(), Some("1 person not in this channel"));
+        assert_eq!(r.unknown(&[here[0].id, gone.id]), [gone.id]);
+        let node = WidgetNode::People {
+            label: Some("In".into()),
+            ids: vec![here[0].id, gone.id],
+        };
+        assert_eq!(r.spoken(&[node]), "In: Ada, 1 person not in this channel.");
+    }
+
+    #[test]
+    fn someone_without_a_name_goes_by_their_username() {
+        let nameless = [UserDto {
+            display_name: String::new(),
+            ..person("Ada")
+        }];
+        let node = WidgetNode::People {
+            label: None,
+            ids: ids(&nameless),
+        };
+        let r = reader(Some(&nameless), &UTC);
+        assert_eq!(r.spoken(&[node]), "ada.");
+    }
+
+    #[test]
+    fn before_the_people_are_known_they_are_only_counted() {
+        let r = reader(None, &UTC);
+        let group = r.group(&[UserId::new(), UserId::new()]);
+        assert!(group.shown.is_empty());
+        assert_eq!(group.rest.as_deref(), Some("2 people"));
+        assert!(r.unknown(&[UserId::new()]).is_empty(), "on their way");
+    }
+
+    #[test]
+    fn a_crowd_is_cut_short_and_counted() {
+        let crowd: Vec<UserDto> = (0..50).map(|n| person(&format!("P{n}"))).collect();
+        let r = reader(Some(&crowd), &UTC);
+        let mut all = ids(&crowd);
+        let group = r.group(&all);
+        assert_eq!(group.shown.len(), MOST_SHOWN);
+        assert_eq!(group.rest.as_deref(), Some("and 38 more"));
+        all.push(UserId::new());
+        assert_eq!(
+            r.group(&all).rest.as_deref(),
+            Some("and 38 more, 1 person not in this channel")
+        );
+    }
+
+    /// A private channel, one that's gone and one that never was all read the same.
+    #[test]
+    fn a_channel_the_reader_doesnt_have_is_never_named() {
+        let (general, lobby) = (
+            channel("general", ChannelMedium::Text),
+            channel("Lobby", ChannelMedium::Voice),
+        );
+        let channels = [general.clone(), lobby.clone()];
+        let r = Reader {
+            channels: &channels,
+            ..reader(None, &UTC)
+        };
+        assert_eq!(r.channel(general.id), Some(&channels[0]));
+        let say = |id| r.spoken(&[WidgetNode::Channel { id }]);
+        assert_eq!(say(general.id), "Channel general.");
+        assert_eq!(say(lobby.id), "Voice channel Lobby.");
+        assert_eq!(say(ChannelId::new()), "A channel you can't see.");
+    }
+
+    #[test]
+    fn a_moment_is_on_the_readers_own_clock() {
+        let at = datetime!(2026-12-22 20:00 UTC);
+        let zone = |name| TimeZone::get(name).expect("a zone");
+        let say = |name| {
+            let zone = zone(name);
+            reader(None, &zone).moment(at)
+        };
+        assert_eq!(say("Europe/Amsterdam"), "Today 21:00, in 2 hours");
+        assert_eq!(say("America/New_York"), "Today 15:00, in 2 hours");
+        assert_eq!(say("Asia/Tokyo"), "Today 05:00, in 2 hours");
+        // The bot's own offset changes nothing.
+        let same = at.to_offset(time::macros::offset!(+9));
+        assert_eq!(
+            reader(None, &zone("Europe/Amsterdam")).moment(same),
+            "Today 21:00, in 2 hours"
+        );
+    }
+
+    #[test]
+    fn how_far_off_is_in_plain_words() {
+        let r = reader(None, &UTC);
+        for (at, said) in [
+            (NOW, "Today 18:00, now"),
+            (datetime!(2026-12-22 18:01 UTC), "Today 18:01, in 1 minute"),
+            (
+                datetime!(2026-12-22 18:45 UTC),
+                "Today 18:45, in 45 minutes",
+            ),
+            (
+                datetime!(2026-12-22 17:55 UTC),
+                "Today 17:55, 5 minutes ago",
+            ),
+            (
+                datetime!(2026-12-23 09:00 UTC),
+                "Tomorrow 09:00, in 15 hours",
+            ),
+            (
+                datetime!(2026-12-21 17:00 UTC),
+                "Yesterday 17:00, 1 day ago",
+            ),
+            (
+                datetime!(2026-12-26 18:00 UTC),
+                "Sat 26 Dec 18:00, in 4 days",
+            ),
+            (
+                datetime!(2027-01-02 18:00 UTC),
+                "Sat 2 Jan 2027 18:00, in 11 days",
+            ),
+            (datetime!(2027-06-01 18:00 UTC), "Tue 1 Jun 2027 18:00"),
+        ] {
+            assert_eq!(r.moment(at), said);
+        }
+    }
+
+    #[test]
+    fn a_card_is_said_in_one_go() {
+        let here = [person("Ada"), person("Bo"), person("Cy")];
+        let r = reader(Some(&here), &UTC);
+        let text = |t: &str| WidgetNode::Text { text: t.into() };
+        let nodes = [
+            WidgetNode::Heading {
+                text: "Ranked?".into(),
+            },
+            WidgetNode::Time {
+                label: Some("Starts".into()),
+                at: datetime!(2026-12-22 20:00 UTC),
+            },
+            WidgetNode::Progress {
+                label: Some("Players".into()),
+                value: 3,
+                max: 5,
+            },
+            WidgetNode::Divider,
+            WidgetNode::KeyValue {
+                rows: vec![KeyValueRow {
+                    key: "Map".into(),
+                    value: "Ascent".into(),
+                }],
+            },
+            WidgetNode::People {
+                label: Some("In".into()),
+                ids: ids(&here),
+            },
+            WidgetNode::List {
+                items: vec![text("Snacks"), text("Drinks")],
+            },
+            WidgetNode::Unknown(Default::default()),
+        ];
+        assert_eq!(
+            r.spoken(&nodes),
+            "Ranked? Starts: Today 20:00, in 2 hours. Players: 3 of 5. Map: Ascent. \
+             In: Ada, Bo and Cy. Snacks, Drinks."
+        );
+    }
+}

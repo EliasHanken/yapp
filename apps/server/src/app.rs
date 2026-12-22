@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::apps::http as apps;
+use crate::apps::official;
 use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::client_addr::ClientKey;
 use crate::error::AppError;
@@ -52,8 +53,8 @@ pub struct Config {
     /// Frames buffered per gateway connection before it is evicted as slow.
     pub gateway_queue: usize,
     /// Small changes one account may make in a window, of every kind together: blocking,
-    /// pinning, reminders, invite links, new channels and workspaces. Far more than anyone
-    /// does by hand.
+    /// pinning, reminders, invite links, new channels and workspaces, who is in a private
+    /// channel. Far more than anyone does by hand.
     pub changes: (usize, Duration),
     /// Gateway connections one account may have at once, across its devices: a new one
     /// past that is refused, and those open stay. Closing the oldest instead would have
@@ -93,6 +94,15 @@ pub struct Config {
     pub sign_ups_per_workspace_per_hour: usize,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
+    /// How long a temporary room stays with nobody in voice in it, and how often the open
+    /// ones are looked at (docs/plans/2026-12-22-temporary-rooms.md).
+    pub room_empty_for: Duration,
+    pub rooms_every: Duration,
+    /// Rooms one person may make or rename: each redraws everyone's channel list.
+    pub rooms_per_user: (usize, Duration),
+    /// Times one person may add the same other person to a room or take them out of one:
+    /// each time out makes that person's apps connect again.
+    pub room_moves_per_person: (usize, Duration),
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
     /// come without a way to connect audio.
     pub media: Option<Arc<dyn MediaBackend>>,
@@ -103,6 +113,10 @@ pub struct Config {
     pub voice_recheck: Duration,
     /// The GIF search provider (M1.5 slice 6); without one, there's no GIF search.
     pub gifs: Option<Arc<dyn GifProvider>>,
+    /// Cards for links to GitHub (docs/plans/2026-12-22-github-cards.md); without it, links
+    /// are only links and nothing is asked of GitHub. `serve` has it unless
+    /// `--no-link-cards`; the default, for tests, doesn't.
+    pub link_cards: Option<Arc<crate::link_cards::LinkCards>>,
     /// GIF searches and trending pages per user: each costs a call to the provider.
     pub gif_searches_per_user: (usize, Duration),
     /// Calls a user may start in conversations (joining one going on doesn't count):
@@ -191,6 +205,8 @@ pub struct Config {
     pub mcp_daily: crate::mcp::DailyCaps,
     /// Test events (`app.ping`) one person may send one app (Connect slice 2).
     pub test_events_per_caller: (usize, Duration),
+    /// YAPP's own bots: whether they're on, and where their process finds its key.
+    pub official_bots: crate::apps::official::OfficialBots,
     /// Rows the bot API's refusals of one installation's requests may add to its app's
     /// log: a bot hammering a refusal writes one now and then, not one a request.
     pub app_log_api_errors: (usize, Duration),
@@ -224,10 +240,15 @@ impl Default for Config {
             workspace_sign_ups_per_hour: 30,
             sign_ups_per_workspace_per_hour: 10,
             voice_grace: crate::voice::DEFAULT_GRACE,
+            room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
+            rooms_every: crate::rooms::LOOK_EVERY,
+            rooms_per_user: (10, Duration::from_secs(10 * 60)),
+            room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
             voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
             gifs: None,
+            link_cards: None,
             gif_searches_per_user: (30, Duration::from_secs(60)),
             // Five in five minutes: retrying someone who doesn't pick up a few times
             // stays free, while ringing anyone over and over is held to one a minute.
@@ -269,6 +290,7 @@ impl Default for Config {
             mcp_calls_per_person: (60, Duration::from_secs(60)),
             mcp_daily: crate::mcp::DailyCaps::default(),
             test_events_per_caller: (10, Duration::from_secs(60)),
+            official_bots: Default::default(),
             app_log_api_errors: (30, Duration::from_secs(60)),
         }
     }
@@ -308,6 +330,8 @@ pub struct AppState {
     pub voice_host_limiter: Arc<LoginLimiter>,
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
+    pub room_limiter: Arc<LoginLimiter>,
+    pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
     /// Crash reports kept from each account, and from every account together, over a
     /// rolling day; and which crashes each account sent today.
@@ -323,6 +347,8 @@ pub struct AppState {
     pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
     /// The bot gateway's connections, one per installation.
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
+    /// The process that runs YAPP's own bots, if this start let one in.
+    pub bots_process: Arc<crate::apps::official::BotsProcess>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -443,6 +469,14 @@ impl AppState {
                 config.voice_moves_per_person.0,
                 config.voice_moves_per_person.1,
             )),
+            room_limiter: Arc::new(LoginLimiter::new(
+                config.rooms_per_user.0,
+                config.rooms_per_user.1,
+            )),
+            room_people_limiter: Arc::new(LoginLimiter::new(
+                config.room_moves_per_person.0,
+                config.room_moves_per_person.1,
+            )),
             crash_report_limiter: Arc::new(LoginLimiter::new(
                 config.crash_reports_per_user.0,
                 config.crash_reports_per_user.1,
@@ -488,6 +522,7 @@ impl AppState {
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
             bot_gateways: Arc::default(),
+            bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
@@ -605,6 +640,7 @@ impl AppState {
             RateLimitKind::Reports => &self.report_limiter,
             RateLimitKind::FriendRequests => &self.friend_request_limiter,
             RateLimitKind::VoiceHost => &self.voice_host_limiter,
+            RateLimitKind::Rooms => &self.room_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -712,6 +748,13 @@ pub fn router(state: AppState) -> Router {
             get(http::list_workspaces).post(http::create_workspace),
         )
         .route("/v1/workspaces/{id}/channels", post(http::create_channel))
+        .route("/v1/workspaces/{id}/rooms", post(crate::rooms::http::start))
+        .route(
+            "/v1/workspaces/{id}/room-settings",
+            get(crate::rooms::http::settings).put(crate::rooms::http::set_settings),
+        )
+        .route("/v1/rooms/{id}", delete(crate::rooms::http::end))
+        .route("/v1/rooms/{id}/name", put(crate::rooms::http::rename))
         .route("/v1/dms", post(http::open_direct))
         .route("/v1/dms/requests", get(crate::dm_requests::http::list))
         .route(
@@ -832,6 +875,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(apps::delete_app),
         )
         .route("/v1/apps/lookup/{manifest_id}", get(apps::lookup_app))
+        .route("/v1/apps/official", get(official::http::list))
         .route("/v1/apps/{id}/versions", post(apps::upload))
         .route(
             "/v1/apps/{id}/webhook",
@@ -919,6 +963,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/channels/{id}/messages/{message_id}/poll/voters",
             get(crate::polls::poll_voters),
+        )
+        .route(
+            "/v1/channels/{id}/messages/{message_id}/link-cards/hidden",
+            put(crate::link_cards::hide),
+        )
+        .route(
+            "/v1/channels/{id}/link-cards/refresh",
+            post(crate::link_cards::refresh),
+        )
+        .route(
+            "/v1/workspaces/{id}/link-cards",
+            put(crate::link_cards::set_enabled),
         )
         .route(
             "/v1/channels/{id}/scheduled",
@@ -1165,10 +1221,37 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
         )
+        .route(
+            "/v1/bot/storage/{key}",
+            get(apps::bot_stored)
+                .put(apps::bot_store)
+                .delete(apps::bot_forget),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             apps::log_refusals,
         ))
+}
+
+/// What the official bots' process reaches, on a loopback listener of its own
+/// ([`official::start`]): its own two routes, by the start key, and the bot API for the
+/// tokens it gets there. The first two are on no other router.
+pub fn bots_router(state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/v1/app/installations/{id}/token",
+            post(official::http::token),
+        )
+        .merge(bot_api(&state))
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ))
+        // It waits for changes, longer than any other request may take.
+        .route("/v1/app/installations", get(official::http::installations))
+        .fallback(|| async { AppError::UnknownEndpoint })
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .with_state(state)
 }
 
 /// A server running on a background task.
@@ -1259,6 +1342,7 @@ async fn spawn_inner(
         .await
         .with_context(|| format!("bind {addr}"))?;
     let addr = listener.local_addr()?;
+    official::start(&state).await;
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
@@ -1270,12 +1354,14 @@ async fn spawn_inner(
     crate::inbox::spawn_sweeper(state.clone());
     crate::media::spawn_follower(state.clone());
     crate::voice::rights::spawn_clock(state.clone());
+    crate::rooms::spawn_keeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
+    crate::link_cards::spawn(state.clone());
     let recorder_stop = CancellationToken::new();
     let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };

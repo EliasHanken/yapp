@@ -92,9 +92,10 @@ impl ClientHandle {
             .set_state(crate::call::CallState::Connected);
     }
 
-    /// The voice channel you're in (from any of your devices), if known.
+    /// The voice channel you're in (from any of your devices), if known. While the server
+    /// is away this device's call goes on, microphone included, so it's still the one.
     pub fn my_voice_channel(&self) -> Option<ChannelId> {
-        self.voice_channel_of(self.shared.user.id)
+        (self.voice_channel_of(self.shared.user.id)).or_else(|| self.shared.voice.here_unseen())
     }
 
     /// The voice channel (or conversation call) `user` is in, if known.
@@ -904,6 +905,12 @@ impl Voices {
 
     pub(crate) fn here(&self) -> Option<ChannelId> {
         self.lock().here
+    }
+
+    /// Where this device's seat is while the server's word on seats is missing.
+    fn here_unseen(&self) -> Option<ChannelId> {
+        let state = self.lock();
+        state.here.filter(|_| !state.seats_known)
     }
 
     /// Where this device's seat is; a pass for anywhere else is no use any more, and a

@@ -109,7 +109,8 @@ fn pressed_twice_hello_is_said_once(cx: &mut TestAppContext) {
     let said = |s: &Shell| s.list.as_ref().map_or(0, |l| l.len());
     assert!(o.until(|s| said(s) > 0));
     // A second would be here soon after.
-    assert!(!o.until(|s| said(s) > 1), "one wave");
+    o.run_jobs();
+    assert_eq!(o.shell(|s, _, _| said(s)), 1, "one wave");
 }
 
 #[gpui::test]

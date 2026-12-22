@@ -228,7 +228,7 @@ No row leaves the sidebar before what replaces it works.
   `ClientEvent::InboxChangeRefused` names what came back because the server refused;
   `InboxRow::done_needs_connection()` is true for a reminder.
 - **Question 1** is one constant, `READING_FINISHES` in `crates/client-core/src/inbox/merge.rs`,
-  set to the pick, (a). Question 2 is slice 4's.
+  set to the pick, (a).
 
 Forks taken, each to look at again when friends use it:
 
@@ -251,6 +251,57 @@ Forks taken, each to look at again when friends use it:
   message in a conversation, 11 ms for a reply in a thread, and 11 ms to store the server's
   list. All off the screen's thread but the first and what you finish yourself. A change
   reads one item again, and never goes through the messages held (both have a test).
+
+**As built, slice 4 (2026-12-22), the Activity page
+(`apps/desktop-gpui/src/activity.rs` and `activity/`):**
+
+- **The row** "Activity", with its number, stands where "Your mentions" was, on a server
+  with `inbox.v1`; without it nothing changed. ⌘K has "Show Activity" and keeps "Show your
+  mentions", since mentions from before Activity are only there. The rows for saved
+  messages, threads, reminders and requests stay until slices 5 and 6.
+- **By keyboard:** ↑ ↓ Home End move, Enter opens, E is done, ⌘Z undoes while the toast
+  shows. Finishing leaves you on the next row; Undo on the one that came back. The list
+  keeps the focus and names the row you're on to a screen reader. Enter and E act only on a
+  row drawn as chosen, and E held down finishes one.
+- **It holds still.** While the window is in front (or the pointer is on the list), what's
+  new waits behind "2 new" in the header, and a row that no longer needs you keeps its place
+  as "No longer needs you". One you read meanwhile stays under New, no longer bold. The
+  button brings things up to date (without new rows it's "Tidy up"), as does ↑ from the top
+  row while new ones wait, and any change while the window isn't in front. Once nothing
+  listed needs you, what waited comes in by itself, with no row chosen until you move: E
+  can't finish one you haven't seen.
+- **Back.** What you open from Activity keeps the page aside: "Back to Activity" in the
+  header, or ⌘[, returns to the same row and place. Choosing a channel yourself puts it away;
+  the channel underneath going doesn't.
+- **Opening one mention reads only what's on the screen** (`catching_up.rs`): others further
+  on keep their red @. In a channel you never read, opening one marks nothing before it.
+- **"Done with all seen"** leaves a row you marked unread, takes the places of those that no
+  longer need you along, and isn't there with nothing to finish.
+- **What finishes, and Undo:** a mention or reply is done; a conversation or thread is
+  marked read; a due reminder is cleared; a reports row is hidden until a new report comes.
+  Requests are answered on their page, which a row opens at that request.
+  `finish_inbox_row` returns how to undo it, for `undo_inbox_done`.
+- **The red @ on a channel** follows Activity: what you finished isn't counted, and comes
+  back with Undo. It's also counted again as messages come and are read, which it wasn't.
+- **Question 2** is one constant, `MENTIONS_ON_TILES` in `apps/desktop-gpui/src/unread.rs`,
+  set to the pick, (b): a tile has its dot, also for a mention in a muted channel.
+
+| Chosen | Why | Weak spot |
+|---|---|---|
+| New rows wait for a key or a click | Nothing moves under what you're about to press | With the page left open in front, you see "2 new" and not the rows |
+| Reminders and threads have no Undo | A cleared reminder's time has passed, and a thread can't be marked unread | One pressed by mistake is only found by hand |
+| A conversation's Undo needs a connection, and isn't offered without | Marking unread does too, as today | Offline, the toast has no Undo |
+| Undo takes back the last one only | As every toast does | Three quick E's: only the third can be undone, until Earlier (slice 7) |
+| "Done with all seen" is reached with Tab, without a key of its own | It's pressed once in a while | More steps by keyboard |
+
+Known limits:
+
+- The server names the 200 you finished last. A mention finished before those may get its
+  red @ back, if its channel is still unread from before it; reading the channel clears it.
+- A mention you opened stays under New while something before it in its channel is unread,
+  as a channel has one mark for how far you've read. E finishes it all the same.
+- Opening a reply reads its thread to the newest, as opening a thread always does, so other
+  mentions in that thread move to "Seen, not done".
 
 ## Decided here
 

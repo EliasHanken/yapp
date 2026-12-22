@@ -44,18 +44,50 @@ macro_rules! answer_waits {
     };
 }
 
+/// Whether item `i`, with your waiting change `c` to it if any, needs you.
+macro_rules! needs_you {
+    () => {
+        concat!(
+            "CASE WHEN c.turn IS NOT NULL AND NOT ",
+            answer_waits!(" AND m.local_id > c.after_message"),
+            "     THEN NOT c.done
+                  WHEN NOT i.open THEN 0
+                  ELSE NOT ",
+            answer_waits!(""),
+            " END"
+        )
+    };
+}
+
+/// Every item there is, with your waiting change to it if any.
+macro_rules! items_and_changes {
+    () => {
+        "inbox_items i LEFT JOIN inbox_changes c ON c.message_id = i.message_id"
+    };
+}
+
 /// Where every item stands: [`Cache::inbox_states`].
 const STATES: &str = concat!(
-    "SELECT i.message_id, i.stamp,
-     CASE WHEN c.turn IS NOT NULL AND NOT ",
-    answer_waits!(" AND m.local_id > c.after_message"),
-    "     THEN NOT c.done
-          WHEN NOT i.open THEN 0
-          ELSE NOT ",
-    answer_waits!(""),
-    " END
-     FROM inbox_items i LEFT JOIN inbox_changes c ON c.message_id = i.message_id"
+    "SELECT i.message_id, i.stamp, ",
+    needs_you!(),
+    " FROM ",
+    items_and_changes!()
 );
+
+/// Whether the message `?1` is an item you finished.
+const FINISHED: &str = concat!(
+    "SELECT EXISTS (SELECT 1 FROM ",
+    items_and_changes!(),
+    " WHERE i.message_id = ?1 AND NOT ",
+    needs_you!(),
+    ")"
+);
+
+/// Whether you finished `message` in Activity: it doesn't call for you any more, though
+/// it may be unread.
+pub(super) fn finished(conn: &Connection, message: &[u8]) -> Result<bool> {
+    Ok((conn.prepare_cached(FINISHED)?).query_row([message], |r| r.get(0))?)
+}
 
 /// The changes to send next, oldest first: [`Cache::next_inbox_changes`].
 const NEXT_CHANGES: &str = concat!(

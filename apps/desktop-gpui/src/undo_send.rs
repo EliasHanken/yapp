@@ -43,7 +43,7 @@ impl Shell {
         self.show_toast_for("Sending", Some(undo), Some(offered), cx);
     }
 
-    fn undo_send(
+    pub(crate) fn undo_send(
         &mut self,
         timeline: Timeline,
         message: ClientMessageId,
@@ -51,9 +51,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let client = self.client.clone();
+        let channel = timeline.channel();
         let job = self
             .rt
-            .spawn(async move { client.take_back(message).await });
+            .spawn(async move { client.take_back(channel, message).await });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -63,6 +64,9 @@ impl Shell {
                         this.show_toast("Not sent: back in the composer", None, cx);
                     }
                     Ok(Ok(TakeBack::TooLate)) => this.show_toast("Already sent", None, cx),
+                    Ok(Ok(TakeBack::ChannelGone)) => {
+                        this.show_toast("Too late: its channel isn't there any more", None, cx)
+                    }
                     Ok(Err(e)) => {
                         let why = crate::errors::user_message(&e, "this device");
                         this.show_toast(format!("Couldn't take it back: {why}"), None, cx);

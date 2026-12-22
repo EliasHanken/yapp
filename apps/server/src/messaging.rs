@@ -164,6 +164,7 @@ impl MessageRow {
             poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
             silent: self.silent,
             forwarded: self.forwarded.map(|f| f.0),
+            link_cards: None,
         })
     }
 }
@@ -543,8 +544,10 @@ async fn post_within(
     let (last_seq, last_rev, medium): (i64, i64, String) =
         sqlx::query_as("SELECT last_seq, last_rev, medium FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            // A temporary room may have ended since.
+            .ok_or(PostError::App(AppError::NotFound))?;
     let forum = medium == ChannelMedium::Forum.as_str();
     check_forum_rules(forum, content).map_err(PostError::App)?;
 
@@ -962,8 +965,10 @@ async fn lock_message(
     let (last_rev, workspace): (i64, Option<Uuid>) =
         sqlx::query_as("SELECT last_rev, workspace_id FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            // A temporary room may have ended since.
+            .ok_or(AppError::NotFound)?;
     let found: Option<(Uuid, bool, bool, bool, Option<Uuid>, bool)> = sqlx::query_as(
         "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL, seq IS NULL, thread_root, \
          forwarded IS NOT NULL FROM messages WHERE id = $1 AND channel_id = $2",
@@ -984,6 +989,32 @@ async fn lock_message(
         workspace: workspace.map(WorkspaceId::from_uuid),
         rev: last_rev + 1,
     })
+}
+
+/// Lock `channel`, serializing with every other change in it, for one that changes a
+/// message without touching what it says: the revision it takes ([`take_rev`]).
+pub(crate) async fn next_rev(tx: &mut PgConnection, channel: ChannelId) -> Result<i64, AppError> {
+    let last: Option<i64> =
+        sqlx::query_scalar("SELECT last_rev FROM channels WHERE id = $1 FOR UPDATE")
+            .bind(channel.as_uuid())
+            .fetch_optional(tx)
+            .await?;
+    Ok(last.ok_or(AppError::NotFound)? + 1)
+}
+
+/// `actor` may delete `found`, someone else's message, and in which workspace: they have
+/// the power there and outrank its author. In a conversation nobody may.
+pub(crate) async fn may_delete_anothers(
+    tx: &mut PgConnection,
+    actor: UserId,
+    found: &Changing,
+) -> Result<WorkspaceId, AppError> {
+    let workspace = found.workspace.ok_or(AppError::Forbidden)?;
+    let author_role = workspaces::role_of(&mut *tx, found.author, workspace).await?;
+    Standing::of(&mut *tx, actor, workspace)
+        .await?
+        .may_on(Power::DeleteOthersMessages, author_role)?;
+    Ok(workspace)
 }
 
 /// Record a change under the lock: `message` and `channel` take revision `rev`.
@@ -1234,24 +1265,16 @@ pub(crate) async fn delete_message_in(
         ));
     }
     if found.author != actor {
-        // A conversation's messages are their authors' alone.
-        let ws = found.workspace.ok_or(AppError::Forbidden)?;
-        let author_role = workspaces::role_of(&mut *tx, found.author, ws).await?;
-        Standing::of(&mut *tx, actor, ws)
-            .await?
-            .may_on(Power::DeleteOthersMessages, author_role)?;
+        let ws = may_delete_anothers(&mut *tx, actor, &found).await?;
         if !found.deleted {
-            let name: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
-                .bind(channel.as_uuid())
-                .fetch_one(&mut *tx)
-                .await?;
+            let place = moderated_where(&mut *tx, channel, found.thread_only).await?;
             moderation::record_in_channel(
                 &mut *tx,
                 ws,
                 actor,
                 AuditAction::MessageDeleted,
                 Some(found.author),
-                &moderated_where(&name, found.thread_only),
+                &place,
                 channel,
             )
             .await?;
@@ -1348,13 +1371,18 @@ async fn erase(
     })
 }
 
-/// Where a moderator deleted a message, for the audit log: the channel, and whether it
-/// was a reply only in a thread (never its text).
-fn moderated_where(channel_name: &str, thread_only: bool) -> String {
-    match thread_only {
-        true => format!("#{channel_name}, in a thread"),
-        false => format!("#{channel_name}"),
-    }
+/// Where a moderator changed or deleted a message, for the audit log: the channel, and
+/// whether it was a reply only in a thread (never its text).
+pub(crate) async fn moderated_where(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    thread_only: bool,
+) -> Result<String, AppError> {
+    let place = moderation::name_in_log(tx, channel).await?;
+    Ok(match thread_only {
+        true => format!("{place}, in a thread"),
+        false => place,
+    })
 }
 
 /// What [`delete_message`] did.
@@ -1452,6 +1480,9 @@ struct ChannelRow {
     muted: bool,
     muted_until: Option<time::OffsetDateTime>,
     slow_mode_s: i32,
+    /// It's a temporary room, and who made it.
+    is_room: bool,
+    room_maker: Option<Uuid>,
 }
 
 /// A workspace as listed for its viewer.
@@ -1468,6 +1499,8 @@ struct WorkspaceRow {
     rules_version: i32,
     rules_accepted: i32,
     everyone_moves: bool,
+    room_makers: String,
+    link_cards: bool,
 }
 
 /// What the app asking for the workspace list is told, beyond what every app is.
@@ -1501,7 +1534,7 @@ pub async fn list_workspaces(
         "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted, w.everyone_moves FROM workspaces w \
+         m.rules_accepted_version AS rules_accepted, w.everyone_moves, w.room_makers, w.link_cards FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
@@ -1514,14 +1547,17 @@ pub async fn list_workspaces(
     let channels: Vec<ChannelRow> = sqlx::query_as(concat!(
         "SELECT c.id, c.workspace_id, c.name, c.kind, c.medium, c.last_seq, \
          coalesce(rs.seq, 0) AS last_read, c.topic, c.slow_mode_s, \
-         cm.user_id IS NOT NULL AS muted, cm.until AS muted_until \
+         cm.user_id IS NOT NULL AS muted, cm.until AS muted_until, \
+         r.channel_id IS NOT NULL AS is_room, r.made_by AS room_maker \
          FROM channels c \
+         LEFT JOIN temporary_rooms r ON r.channel_id = c.id \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          LEFT JOIN channel_mutes cm ON cm.channel_id = c.id AND cm.user_id = $1 \
              AND (cm.until IS NULL OR cm.until > now()) \
          WHERE c.kind <> 'direct' AND ",
         authz::readable_predicate!("$1"),
-        " ORDER BY c.created_at, c.name"
+        // Temporary rooms last, whatever is made after them.
+        " ORDER BY r.channel_id IS NOT NULL, c.created_at, c.name"
     ))
     .bind(viewer.as_uuid())
     .fetch_all(pool)
@@ -1559,6 +1595,9 @@ pub async fn list_workspaces(
                             true => u32::try_from(c.slow_mode_s).unwrap_or(0),
                             false => 0,
                         },
+                        room: c.is_room.then(|| yapp_protocol::rooms::RoomDto {
+                            made_by: c.room_maker.map(UserId::from_uuid),
+                        }),
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
@@ -1582,6 +1621,9 @@ pub async fn list_workspaces(
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
                 everyone_moves: voice_host && w.everyone_moves,
+                may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
+                    .is_some_and(|who| who.include(role)),
+                link_cards_off: !w.link_cards,
             })
         })
         .collect()

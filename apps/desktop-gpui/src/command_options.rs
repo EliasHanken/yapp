@@ -5,6 +5,8 @@
 //! required pill empty says which, under the box. The form itself is client-core's
 //! [`OptionForm`]; this view keeps the input in step with it and draws it.
 
+use std::collections::HashSet;
+
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -189,9 +191,12 @@ impl Shell {
             .filter(|p| !p.bot)
             .map(|p| (p.username.clone(), p.display_name.clone()))
             .collect();
-        let channels: Vec<String> = (self.channels_in_workspace().iter())
+        let mut channels: Vec<String> = (self.channels_in_workspace().iter())
             .map(|c| c.name.clone())
             .collect();
+        // A room may have another's name: the server takes the channel, or the older room.
+        let mut listed = HashSet::new();
+        channels.retain(|name| listed.insert(name.clone()));
         form.candidates(Known {
             people: &people,
             channels: &channels,

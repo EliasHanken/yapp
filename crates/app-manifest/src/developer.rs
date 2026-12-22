@@ -3,6 +3,8 @@
 //! username, and ids and names hold no reserved word. Here, beside the manifest's own rules, so the
 //! app that suggests an id and the server that checks it agree.
 
+use unicode_normalization::UnicodeNormalization as _;
+
 /// Words a non-admin's app id or name can't hold, so no stranger's app passes for YAPP,
 /// the server's staff or its moderators. Matched after [`skeleton`], anywhere in the
 /// text. A list, not a guarantee: the Bot badge and the "made by" line on a shared app
@@ -61,10 +63,16 @@ pub fn after_prefix<'a>(id: &'a str, prefix: &str) -> Option<&'a str> {
 /// half of the word's, so ordinary Greek and Cyrillic words (`Шлюз`, all unnamed)
 /// don't read as every word.
 pub fn reserved_word_in(text: &str) -> Option<&'static str> {
+    RESERVED_WORDS.into_iter().find(|word| holds(text, word))
+}
+
+/// Whether `text` holds `word`, or something that reads like it, compared as
+/// [`reserved_word_in`] says.
+pub fn holds(text: &str, word: &str) -> bool {
     let folded: Vec<char> = skeleton(text).chars().collect();
-    RESERVED_WORDS.into_iter().find(|word| {
-        let word: Vec<char> = skeleton(word).chars().collect();
-        folded.windows(word.len()).any(|window| {
+    let word: Vec<char> = skeleton(word).chars().collect();
+    !word.is_empty()
+        && folded.windows(word.len()).any(|window| {
             let unnamed = window.iter().filter(|&&c| c == UNNAMED).count();
             unnamed * 2 <= word.len()
                 && window
@@ -72,7 +80,6 @@ pub fn reserved_word_in(text: &str) -> Option<&'static str> {
                     .zip(&word)
                     .all(|(&c, &w)| c == w || c == UNNAMED)
         })
-    })
 }
 
 /// In a [`skeleton`], a letter the fold doesn't name: it may stand for any letter.
@@ -92,15 +99,16 @@ pub fn unsupported_letter(text: &str) -> Option<char> {
     })
 }
 
-/// `text` folded so lookalikes compare equal: lower case, accents and fullwidth forms
-/// dropped, Cyrillic and Greek letters that look Latin made Latin, digits and symbols
+/// `text` folded so lookalikes compare equal: letters in another style made plain
+/// (mathematical bold, circled, fullwidth: NFKC, as the word filter does), lower case,
+/// accents dropped, Cyrillic and Greek letters that look Latin made Latin, digits and symbols
 /// that stand in for letters made those letters (`0` is `o`; `1`, `l`, `i` and `|` are
 /// one letter), `rn` read as `m`, and everything but letters and digits left out (so
 /// `y.a.p.p` is `yapp`). Any other letter becomes [`UNNAMED`], never dropped: it may be
 /// a lookalike the fold doesn't know.
 pub fn skeleton(text: &str) -> String {
     let letters: String = text
-        .chars()
+        .nfkc()
         .flat_map(char::to_lowercase)
         .filter_map(|c| fold_char(c).or_else(|| c.is_alphabetic().then_some(UNNAMED)))
         .collect();

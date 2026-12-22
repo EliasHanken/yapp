@@ -15,14 +15,14 @@ use gpui::{
 use std::time::Duration;
 
 use yapp_client_core::{ClientHandle, ConnectionState, ParsedQuery, SearchScope};
-use yapp_domain::{ChannelId, MessageId, Seq, UserId};
+use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use crate::avatar::{self, ProfileImages};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::message_list::{now_ms, past_label};
-use crate::palette::{self, Command};
+use crate::palette::{self, Command, Here};
 use crate::ui::avatar::{self as ui_avatar, AvatarSize};
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
@@ -287,6 +287,8 @@ pub struct SearchOverlay {
     channels: Vec<ChannelEntry>,
     /// The settings pages you have; what's on them is found too.
     settings_pages: Vec<SettingsTab>,
+    /// The workspace on screen, where an action would make a voice room.
+    workspace: Option<WorkspaceId>,
     /// People you could message, once fetched.
     people: Vec<UserDto>,
     hits: Vec<Hit>,
@@ -314,6 +316,7 @@ impl SearchOverlay {
         client: ClientHandle,
         rt: tokio::runtime::Handle,
         channels: Vec<ChannelEntry>,
+        workspace: Option<WorkspaceId>,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -347,6 +350,7 @@ impl SearchOverlay {
             images: ProfileImages::default(),
             channels,
             settings_pages: Vec::new(),
+            workspace,
             people: Vec::new(),
             hits: Vec::new(),
             selected: 0,
@@ -403,16 +407,21 @@ impl SearchOverlay {
             .collect();
         let me = self.client.user_id();
         // Asked each time: you may join or leave voice while the palette is open.
-        let offer = palette::Offers {
-            voice: self.client.my_voice_channel().is_some(),
+        let here = Here {
+            in_voice: self.client.my_voice_channel().is_some(),
             camera: crate::camera::camera_shown() && self.client.has_camera(),
+            rooms: self
+                .workspace
+                .is_some_and(|ws| self.client.may_start_rooms(ws)),
         };
+        let activity = self.client.server_has_inbox();
         hits.extend(
-            palette::commands(&query, offer)
+            palette::commands(&query, here)
                 .into_iter()
                 .filter(|c| {
                     *c != palette::Command::CaptureScreen || crate::quick_capture::available(cx)
                 })
+                .filter(|command| activity || *command != palette::Command::Activity)
                 .map(Hit::Command),
         );
         let settings = find::matching(&query, &self.settings_pages, |tab, name| {

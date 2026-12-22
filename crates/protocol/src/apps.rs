@@ -161,7 +161,9 @@ pub struct DeliveryDto {
     pub error: Option<String>,
 }
 
-/// `POST /v1/workspaces/{id}/apps`: the installation, and its bot's token, shown this once.
+/// `POST /v1/workspaces/{id}/apps`: the installation, and its bot's token, shown this
+/// once. An official app's bot runs beside the server and nobody gets its token: it's
+/// empty.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstallAppResponse {
     pub installation: InstallationDto,
@@ -205,6 +207,10 @@ pub struct WorkspaceAppDto {
     pub commands: Vec<AppCommandDto>,
     /// What it was approved to do, as scope names (`messages:read`).
     pub scopes: Vec<String>,
+    /// It comes with YAPP and runs on this server ([`crate::official`]). Only the
+    /// server's own program can say so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub official: bool,
 }
 
 /// One of an app's slash commands, in [`WorkspaceAppDto`].
@@ -248,6 +254,10 @@ pub struct BotSelfDto {
     pub workspace_id: WorkspaceId,
     pub version: String,
     pub scopes: Vec<String>,
+    /// What this server can do that a bot may have to ask about first, such as
+    /// `message_cards.v1` ([`crate::version`]). Empty from servers before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 /// `POST /v1/apps/{id}/webhook-secret` (its developer, `apps.dev.v1`): a new webhook
