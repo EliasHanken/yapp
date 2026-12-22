@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
-use yapp_protocol::share::{ShareKind, StartShareRequest};
+use yapp_protocol::share::{ShareDto, ShareKind, StartShareRequest};
 
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
@@ -1073,6 +1073,12 @@ impl Voices {
     pub(crate) fn of(&self, user: UserId) -> Option<VoiceStateDto> {
         let state = self.lock();
         state.seats.get(&user).map(|s| state.shown(*s))
+    }
+
+    /// The share the server shows of `me`, on this device's seat.
+    pub(crate) fn my_share_here(&self, me: UserId) -> Option<ShareDto> {
+        self.here()?;
+        self.of(me)?.sharing
     }
 
     pub(crate) fn choice(&self) -> VoiceChoice {

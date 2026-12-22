@@ -691,12 +691,7 @@ impl Driver {
         // Only the device holding the seat knows what the server shows of its share.
         let server = (sh.voice.here().is_some() && sh.voice.seats_known()).then(|| {
             match sh.voice.of(sh.user.id).and_then(|seat| seat.sharing) {
-                Some(share) => {
-                    if matches!(want, Claim::Sharing(_)) {
-                        sh.calls.share_seen_since(share.since);
-                    }
-                    Claim::Sharing(share.kind)
-                }
+                Some(share) => Claim::Sharing(share.kind),
                 None => Claim::NotSharing,
             }
         });

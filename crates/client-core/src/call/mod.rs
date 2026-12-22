@@ -525,7 +525,7 @@ struct CallsInner {
     even_voices: Option<bool>,
     /// Your own share.
     share: ScreenShare,
-    /// Since when others see it on; `None` until the server said so.
+    /// Since when others last saw it on, as of the last lost connection.
     share_since: Option<OffsetDateTime>,
     /// Whose shares you asked to watch (see [`share::still_watchable`]).
     watching: HashSet<UserId>,
@@ -684,9 +684,12 @@ impl Calls {
         changed
     }
 
-    /// Others see your share on since then.
+    /// Others last saw your share on since then, if it's on.
     pub(crate) fn share_seen_since(&self, since: OffsetDateTime) {
-        self.lock().share_since = Some(since);
+        let mut inner = self.lock();
+        if inner.share.target().is_some() {
+            inner.share_since = Some(since);
+        }
     }
 
     /// Your share as others saw it last, if it's still the same one: switching to another

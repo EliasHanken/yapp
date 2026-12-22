@@ -202,6 +202,10 @@ impl Shared {
                 let _ = self.events.send(ClientEvent::PresenceChanged);
             }
             if s != ConnectionState::Online {
+                // Your share goes on as the same one if the server restarted.
+                if let Some(share) = self.voice.my_share_here(self.user.id) {
+                    self.calls.share_seen_since(share.since);
+                }
                 if self.voice.forget() {
                     let _ = self.events.send(ClientEvent::VoiceChanged);
                 }
