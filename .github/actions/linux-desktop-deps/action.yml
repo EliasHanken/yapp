@@ -14,15 +14,19 @@ runs:
   using: composite
   steps:
     - name: Room on disk
-      # The runner's 72 GB disk was 99% full on main already; libwebrtc (1.1 GB
-      # unpacked, linked into the desktop app's and media-livekit's test binaries, and
-      # into the release's fat-LTO link) filled it, and the linker died with SIGBUS.
-      # These preinstalled SDKs are unused.
+      # libwebrtc (1.1 GB unpacked, linked into the desktop app's and media-livekit's
+      # test binaries, and into the release's fat-LTO link) filled the 72 GB disk that
+      # runners had, and the linker died with SIGBUS. A run needs about 25 GB. Deleting
+      # the preinstalled SDKs we don't use takes almost two minutes, so only where the
+      # disk is small.
       shell: bash
       run: |
-        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-          /opt/hostedtoolcache/CodeQL
         df -h /
+        if [ "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -lt 45 ]; then
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+        fi
     - name: GPUI and libwebrtc system libraries, and clang 21
       shell: bash
       env:

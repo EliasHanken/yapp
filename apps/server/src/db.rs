@@ -40,3 +40,25 @@ pub(crate) fn is_unique_violation(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .is_some_and(|d| d.is_unique_violation())
 }
+
+#[cfg(test)]
+mod tests {
+    use sqlx::{ConnectOptions, Connection, postgres::PgConnectOptions};
+
+    use super::MIGRATOR;
+
+    /// Not a test: applies the migrations to `template1`, which Postgres copies for every
+    /// new database, so that each test's starts out migrated and `#[sqlx::test]` only
+    /// checks that it is. CI runs this before the tests, on a Postgres of its own; run by
+    /// hand it would change every database made on that Postgres afterwards.
+    #[tokio::test]
+    #[ignore = "changes the Postgres server's template1; CI runs it by name"]
+    #[allow(clippy::unwrap_used)]
+    async fn new_databases_start_out_migrated() {
+        let url = std::env::var("DATABASE_URL").unwrap();
+        let options: PgConnectOptions = url.parse().unwrap();
+        let mut template = options.database("template1").connect().await.unwrap();
+        MIGRATOR.run(&mut template).await.unwrap();
+        template.close().await.unwrap();
+    }
+}
