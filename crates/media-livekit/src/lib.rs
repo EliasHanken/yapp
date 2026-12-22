@@ -69,6 +69,7 @@ mod headless;
 mod meter;
 pub mod neteq;
 mod noise;
+mod sent;
 mod share;
 mod stats;
 
