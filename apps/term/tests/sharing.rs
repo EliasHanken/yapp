@@ -464,7 +464,65 @@ fn what_the_person_stopped_in_the_app_isnt_told_as_a_fault() {
         window.types(b"exit\r");
         window.wait_for("AS IT WAS 0");
         assert!(!window.shows("Sharing ended"), "{:?}", window.rows());
+        // The window said nothing at the time, so this is said now.
+        assert_eq!(window.shows("wasn't shared any more."), shared);
+        assert!(window.shows("This terminal wasn't shared"));
     }
+}
+
+/// How the window's title changed: each `Shared in YAPP`, and each way back.
+fn titles(window: &Window) -> Vec<&'static str> {
+    let sent = String::from_utf8_lossy(&window.bytes()).into_owned();
+    let says = |at: usize, what: &str| sent[at..].starts_with(what);
+    let at = sent.char_indices().map(|(at, _)| at);
+    at.filter_map(|at| match () {
+        () if says(at, "\x1b[22;2t\x1b]2;Shared in YAPP\x07") => Some("shared"),
+        () if says(at, "\x1b]2;\x07\x1b[23;2t") => Some("back"),
+        () => None,
+    })
+    .collect()
+}
+
+#[test]
+fn the_windows_title_says_whether_its_shared() {
+    let home = Home::new();
+    let listener = Listener::bind(&home.data()).unwrap();
+    let window = Window::open(&home, &checked(""));
+    let app = App::welcome(&listener);
+    window.wait_for("$");
+    window.runs("true");
+    assert!(titles(&window).is_empty(), "nobody said yes");
+    let mut so_far = Vec::new();
+    for (tell, says) in [
+        (Tell::Share, "shared"),
+        (Tell::Pause, "back"),
+        (Tell::Resume, "shared"),
+        (Tell::Stop, "back"),
+        (Tell::Share, "shared"),
+    ] {
+        app.tell(tell);
+        so_far.push(says);
+        until("the title", || titles(&window) == so_far);
+    }
+    window.types(b"exit\r");
+    window.wait_for("AS IT WAS 0");
+    so_far.push("back");
+    assert_eq!(titles(&window), so_far);
+}
+
+#[test]
+fn a_helper_that_is_killed_leaves_no_title_behind() {
+    let home = Home::new();
+    let listener = Listener::bind(&home.data()).unwrap();
+    let window = Window::open(&home, &checked(""));
+    let app = App::welcome(&listener);
+    window.wait_for("$");
+    app.tell(Tell::Share);
+    until("the title", || titles(&window) == ["shared"]);
+    let (_, inside) = processes(&window);
+    kill_process(inside, Signal::KILL).unwrap();
+    window.wait_for("AS IT WAS 1");
+    assert_eq!(titles(&window), ["shared", "back"]);
 }
 
 #[test]

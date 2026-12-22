@@ -39,7 +39,9 @@ pub enum Event {
 /// Why sharing ended before the shell did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
-    /// The person stopped it in the app, or said no there.
+    /// The person said no in the app.
+    Declined,
+    /// It was stopped in the app.
     Stopped,
     /// The app closed, or stopped listening.
     AppGone,
@@ -70,6 +72,8 @@ struct Inside {
     waited: Duration,
     finished: bool,
     ended: Option<End>,
+    /// It was shared at some time.
+    shared: bool,
     /// The app's last word on it was to share nothing.
     stopped: bool,
 }
@@ -107,7 +111,7 @@ impl Queue {
         let mut q = self.lock();
         match event {
             Event::Tell(Tell::Stop) => q.stopped = true,
-            Event::Tell(Tell::Share) => q.stopped = false,
+            Event::Tell(Tell::Share) => (q.shared, q.stopped) = (true, false),
             _ => {}
         }
         while q.ended.is_none() && q.size > 0 && q.size + size > MOST {
@@ -192,7 +196,10 @@ impl Queue {
         let q = self.lock();
         // The app hangs up after a stop, too.
         match q.ended {
-            Some(End::AppGone) if q.stopped => Some(End::Stopped),
+            Some(End::AppGone) if q.stopped => Some(match q.shared {
+                true => End::Stopped,
+                false => End::Declined,
+            }),
             ended => ended,
         }
     }
