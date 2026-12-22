@@ -21,6 +21,7 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::calls::declined_line;
 use crate::shell::Shell;
+use crate::small_moves;
 use crate::theme::Theme;
 use crate::voice::{describe, speaking_ring};
 use crate::watching::ShareTile;
@@ -340,7 +341,12 @@ impl Shell {
                 label,
                 ghost: false,
             };
-            tiles.push(self.render_stage_tile(tile, face, cx));
+            let who = tile.person.id;
+            let tile = self.render_stage_tile(tile, face, cx);
+            tiles.push(match self.stepped_in.has(who) {
+                true => small_moves::stepping_in(tile, who),
+                false => tile,
+            });
         }
         for (user, ghost) in ghosts {
             let person = self.ghost_person(*user);

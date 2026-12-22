@@ -603,7 +603,7 @@ impl Shell {
                         list(
                             state,
                             cx.processor(|this, ix, _window, cx| {
-                                this.render_row(ComposeTarget::Thread, ix, cx)
+                                this.render_moving_row(ComposeTarget::Thread, ix, cx)
                             }),
                         )
                         .flex_1()

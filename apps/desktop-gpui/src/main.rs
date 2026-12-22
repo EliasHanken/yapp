@@ -145,6 +145,7 @@ mod shell;
 #[cfg(test)]
 mod shell_fixture;
 mod sign_in;
+mod small_moves;
 mod sounds;
 mod stage;
 mod status;

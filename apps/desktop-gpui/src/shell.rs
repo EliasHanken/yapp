@@ -42,6 +42,7 @@ use crate::sections::place;
 use crate::selectable_text::SelectEvent;
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
+use crate::small_moves::sliding;
 use crate::status;
 use crate::text_input::{
     BackTabbed, BackspaceAtStart, Cancel, CaretMoved, Changed, EmptyUp, InputColors, Navigate,
@@ -429,6 +430,9 @@ pub struct Shell {
     /// (`watch_and_talk.rs`).
     pub(crate) only_picture: bool,
     pub(crate) chat_beside: bool,
+    /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
+    pub(crate) stepped_in: crate::small_moves::SteppedIn,
+    pub(crate) side_panel: crate::small_moves::SidePanel,
     /// The card of your call (`live_call.rs`) shows only its faces, and when its picture
     /// was last a new one.
     pub(crate) call_card_folded: bool,
@@ -707,6 +711,8 @@ impl Shell {
             keys_before_enlarged: None,
             only_picture: false,
             chat_beside: false,
+            stepped_in: Default::default(),
+            side_panel: Default::default(),
             call_card_folded: false,
             call_card_pictured: None,
             sections: crate::sections::Sections::new(cx),
@@ -2904,7 +2910,7 @@ impl Shell {
                         list(
                             state,
                             cx.processor(|this, ix, _window, cx| {
-                                let row = this.render_row(ComposeTarget::Channel, ix, cx);
+                                let row = this.render_moving_row(ComposeTarget::Channel, ix, cx);
                                 this.watch_row(ix, row)
                             }),
                         )
@@ -2925,6 +2931,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window);
+        self.follow_joining();
         self.return_keys(window, cx);
         let t = self.theme;
         let c = t.colors;
@@ -3153,10 +3160,12 @@ impl Render for Shell {
                             (None, None) => (self.left_at.details_open && wide)
                                 .then_some(t.layout.inspector_width),
                         };
+                        let open = beside.is_some() || width.is_some();
+                        self.side_panel.follow(self.channel, open);
                         let panel = beside.or_else(|| {
                             width.map(|width| place(&sections.side, column(width), window))
                         });
-                        d.children(panel)
+                        d.children(panel.map(|p| sliding(p, self.side_panel.just_opened())))
                     })
             }
         };

@@ -116,6 +116,10 @@ mockup's colour keeps its other jobs:
   (danger color, with a retry action).
 - Themes: light, dark and system. Honor reduced-motion (`motion.reduced_ms`).
 - No constant idle animation. Render on demand.
+- Four movements say what just changed (`small_moves.rs`): a new message settles into
+  place, a reaction's number rolls, someone joining a call steps in, a side panel slides
+  from its edge. Each is under a fifth of a second, plays once, and never for what was
+  there already or with reduced motion on. A new one takes its timing from there.
 - Every view has empty, loading, error, offline and permission-denied states. No
   misleading disabled controls in demos.
 
