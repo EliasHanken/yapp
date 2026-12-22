@@ -4,7 +4,7 @@
 
 use gpui::{
     Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div, prelude::FluentBuilder as _, px,
+    Styled as _, div, prelude::FluentBuilder as _,
 };
 use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
@@ -25,16 +25,16 @@ pub struct LogKinds(usize);
 
 /// The log's views: a label, and the actions it shows (none: all of them).
 pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
-    ("Everything", &[]),
+    ("All", &[]),
     (
-        "Bans and removals",
+        "Bans",
         &[
             AuditAction::MemberBanned,
             AuditAction::MemberUnbanned,
             AuditAction::MemberRemoved,
         ],
     ),
-    ("Deleted messages", &[AuditAction::MessageDeleted]),
+    ("Deleted", &[AuditAction::MessageDeleted]),
     ("Roles", &[AuditAction::RoleChanged]),
     ("Reports", &[AuditAction::ReportResolved]),
 ];
@@ -319,7 +319,7 @@ impl MembersPanel {
                             .flex()
                             .justify_between()
                             .gap(Theme::space(3))
-                            .child(div().flex_1().child(describe(e)))
+                            .child(div().flex_1().min_w_0().child(describe(e)))
                             .child(div().flex_none().text_color(c.muted).child(when))
                             .into_any_element()
                     })
@@ -340,15 +340,13 @@ impl MembersPanel {
         // Servers before beta slice 5a can't filter it.
         let kinds = self.client.server_has_moderation().then(|| {
             let chosen = self.log_kinds;
-            segmented("log-kinds", "Show", &t).flex_wrap().children(
-                LOG_KINDS.iter().enumerate().map(|(i, (label, _))| {
-                    segment(("log-kind", i), *label, chosen == LogKinds(i), &t)
-                        .min_w(px(96.0))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.pick_log_kinds(LogKinds(i), cx)),
-                        )
-                }),
-            )
+            segmented("log-kinds", "Show", &t).children(LOG_KINDS.iter().enumerate().map(
+                |(i, (label, _))| {
+                    segment(("log-kind", i), *label, chosen == LogKinds(i), &t).on_click(
+                        cx.listener(move |this, _, _, cx| this.pick_log_kinds(LogKinds(i), cx)),
+                    )
+                },
+            ))
         });
         Some(
             section("Moderation log".into(), &t)
@@ -391,6 +389,21 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             format!("{actor} gave the webhook {} a new URL", entry.detail)
         }
         AuditAction::WebhookDeleted => format!("{actor} deleted the webhook {}", entry.detail),
+        // Voice: the detail of a move is "out of <room>" or "into <room>".
+        AuditAction::VoiceMoved => format!("{actor} moved {target} {}", entry.detail),
+        AuditAction::VoiceDisconnected => {
+            format!("{actor} disconnected {target} from {}", entry.detail)
+        }
+        AuditAction::VoiceMuted => {
+            format!(
+                "{actor} muted {target} for everyone in voice ({})",
+                entry.detail
+            )
+        }
+        AuditAction::VoiceUnmuted => format!("{actor} lifted {target}'s mute in voice"),
+        AuditAction::VoiceSettingsChanged => {
+            format!("{actor} changed voice settings: {}", entry.detail)
+        }
         // AI tools (ADR-0020): the target owns the token, the detail is its name.
         AuditAction::AiToolsEnabled => format!("{actor} turned AI tools on"),
         AuditAction::AiToolsDisabled => {

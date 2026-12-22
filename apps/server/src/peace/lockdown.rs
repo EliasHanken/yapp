@@ -108,7 +108,7 @@ pub(super) async fn lift(
 }
 
 /// Tell everyone in `workspace` (on `moderation.v1`) that its lockdown started or was
-/// lifted.
+/// lifted; and hold those it makes read-only to that in the calls they're in.
 pub(super) async fn announce(
     state: &AppState,
     workspace: WorkspaceId,
@@ -116,14 +116,21 @@ pub(super) async fn announce(
 ) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
     let members = crate::workspaces::member_ids(&mut conn, workspace).await?;
+    let lifted = lockdown.is_none();
     let frame = ServerFrame::WorkspaceLockdown {
         workspace_id: workspace,
         lockdown,
     };
-    for member in members {
+    drop(conn);
+    for member in &members {
         state
             .hub
-            .send_to_user_as(member, &frame, Audience::Moderation);
+            .send_to_user_as(*member, &frame, Audience::Moderation);
+    }
+    if lifted {
+        crate::voice::give_back(state, &members).await;
+    } else {
+        crate::voice::recheck(state, &members).await;
     }
     Ok(())
 }

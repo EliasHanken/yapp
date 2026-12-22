@@ -27,6 +27,7 @@ fn seat(room: ChannelId, sharing: Option<ShareKind>) -> VoiceStateDto {
             since: time::OffsetDateTime::UNIX_EPOCH,
         }),
         camera: false,
+        muted_by_staff: false,
     }
 }
 
@@ -171,9 +172,18 @@ fn drawn(o: &mut Opened<'_>, what: &'static str) -> Bounds<Pixels> {
     o.cx.debug_bounds(what).expect(what)
 }
 
+/// The row of the voice room called `room`.
+fn row(o: &mut Opened<'_>, room: &str) -> Bounds<Pixels> {
+    let id = o.shell(|s, _, _| {
+        let mut channels = s.workspaces.iter().flat_map(|w| &w.channels);
+        channels.find(|c| c.name == room).expect("the room").id
+    });
+    drawn(o, format!("voice-room-{id}").leak())
+}
+
 /// On `room`'s row, clear of its Join.
-fn on_row(o: &mut Opened<'_>, room: &'static str) -> Point<Pixels> {
-    drawn(o, room).origin + point(px(30.0), px(10.0))
+fn on_row(o: &mut Opened<'_>, room: &str) -> Point<Pixels> {
+    row(o, room).origin + point(px(30.0), px(10.0))
 }
 
 fn has_card(o: &mut Opened<'_>) -> bool {
@@ -217,7 +227,7 @@ fn thirty_people_take_eight_lines_and_the_last_opens_the_room(cx: &mut TestAppCo
 #[gpui::test]
 fn resting_on_a_room_shows_who_is_there_and_joins_muted(cx: &mut TestAppContext) {
     let (mut o, room) = lounge(cx, vec![Some(ShareKind::Screen), None]);
-    let on_it = on_row(&mut o, "room-lounge");
+    let on_it = on_row(&mut o, "lounge");
     rest(&mut o, on_it);
     assert!(has_card(&mut o), "after a moment");
     let muted = drawn(&mut o, "card-join-muted").center();
@@ -229,7 +239,7 @@ fn resting_on_a_room_shows_who_is_there_and_joins_muted(cx: &mut TestAppContext)
 #[gpui::test]
 fn an_empty_room_has_no_card(cx: &mut TestAppContext) {
     let (mut o, _) = lounge(cx, vec![None]);
-    let empty = drawn(&mut o, "room-focus").center();
+    let empty = row(&mut o, "focus").center();
     rest(&mut o, empty);
     assert!(!has_card(&mut o));
 }
@@ -242,7 +252,7 @@ fn a_click_on_the_card_presses_nothing_under_it(cx: &mut TestAppContext) {
     let below = drawn(&mut o, "join-focus").center();
     for (button, muted) in [("card-join", false), ("card-join-muted", true)] {
         // Where the button comes to lie from where the pointer rests.
-        let at = on_row(&mut o, "room-lounge");
+        let at = on_row(&mut o, "lounge");
         rest(&mut o, at);
         let offset = drawn(&mut o, button).center() - at;
         rest(&mut o, point(px(600.0), px(5.0)));
@@ -250,7 +260,7 @@ fn a_click_on_the_card_presses_nothing_under_it(cx: &mut TestAppContext) {
         assert!(!has_card(&mut o), "gone with the pointer");
 
         let from = below - offset;
-        assert!(drawn(&mut o, "room-lounge").contains(&from));
+        assert!(row(&mut o, "lounge").contains(&from));
         rest(&mut o, from);
         assert!(drawn(&mut o, button).contains(&below), "over the other's");
         rest(&mut o, below);
@@ -299,7 +309,7 @@ const OVER_THE_SIDEBAR: [Opens; 3] = [
 #[gpui::test]
 fn whats_opened_over_the_card_closes_it(cx: &mut TestAppContext) {
     let (mut o, _) = lounge(cx, vec![None]);
-    let on_it = on_row(&mut o, "room-lounge");
+    let on_it = on_row(&mut o, "lounge");
     for (what, open_it, close_it) in OVER_THE_SIDEBAR {
         rest(&mut o, on_it);
         assert!(has_card(&mut o), "before {what}");
@@ -320,7 +330,7 @@ fn whats_opened_over_the_card_closes_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_card_shows_over_what_opened_while_it_was_due(cx: &mut TestAppContext) {
     let (mut o, _) = lounge(cx, vec![None]);
-    let on_it = on_row(&mut o, "room-lounge");
+    let on_it = on_row(&mut o, "lounge");
     for (what, open_it, close_it) in OVER_THE_SIDEBAR {
         point_at(&mut o, on_it);
         wait(&mut o, 300);
@@ -403,7 +413,7 @@ fn a_row_that_moved_under_the_pointer_isnt_joined(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_card_that_just_showed_isnt_pressed(cx: &mut TestAppContext) {
     let (mut o, _) = lounge(cx, vec![None]);
-    let at = on_row(&mut o, "room-lounge");
+    let at = on_row(&mut o, "lounge");
     rest(&mut o, at);
     let button = drawn(&mut o, "card-join").center();
     point_at(&mut o, button);
@@ -422,8 +432,22 @@ fn the_card_says_switch_while_youre_in_another_call(cx: &mut TestAppContext) {
         ..seat(other, None)
     };
     seated(&mut o, vec![you, seat(room, None)]);
-    let at = on_row(&mut o, "room-lounge");
+    let at = on_row(&mut o, "lounge");
     rest(&mut o, at);
     let card = a11y_tree::tree(o.cx).buttons_in("lounge");
     assert_eq!(card, ["Switch", "Switch muted"]);
+}
+
+/// Its icon says "voice" either way, so the row says "private" too.
+#[gpui::test]
+fn a_private_voice_room_is_told_from_an_open_one(cx: &mut TestAppContext) {
+    let mut home = workspace("Home", WorkspaceRole::Member, &["lounge", "office"]);
+    for channel in &mut home.channels {
+        channel.medium = ChannelMedium::Voice;
+    }
+    home.channels[1].kind = yapp_domain::ChannelKind::Private;
+    let o = open(cx, vec![home], Vec::new());
+    let tree = a11y_tree::tree(o.cx);
+    tree.labelled("Voice channel lounge");
+    tree.labelled("Voice channel office, private");
 }

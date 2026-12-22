@@ -135,6 +135,31 @@ pub async fn any_between(
     .await?)
 }
 
+/// SQL predicate over a `channels c` row: it's a one-to-one conversation between `$u` and
+/// someone with a block between them, either way.
+macro_rules! blocks_direct_predicate {
+    ($u:literal) => {
+        concat!(
+            "(c.kind = 'direct' ",
+            "AND (SELECT count(*) FROM channel_members o WHERE o.channel_id = c.id ",
+            "AND o.user_id <> ",
+            $u,
+            ") = 1 ",
+            "AND EXISTS (SELECT 1 FROM channel_members o JOIN user_blocks b ",
+            "ON (b.blocker_id = ",
+            $u,
+            " AND b.blocked_id = o.user_id) ",
+            "OR (b.blocked_id = ",
+            $u,
+            " AND b.blocker_id = o.user_id) ",
+            "WHERE o.channel_id = c.id AND o.user_id <> ",
+            $u,
+            "))"
+        )
+    };
+}
+pub(crate) use blocks_direct_predicate;
+
 /// Is `channel` a one-to-one conversation between `author` and someone with a block
 /// between them?
 pub async fn blocks_direct(
@@ -142,16 +167,14 @@ pub async fn blocks_direct(
     author: UserId,
     channel: ChannelId,
 ) -> Result<bool, AppError> {
-    let others: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT cm.user_id FROM channels c JOIN channel_members cm ON cm.channel_id = c.id \
-         WHERE c.id = $1 AND c.kind = 'direct' AND cm.user_id <> $2",
-    )
-    .bind(channel.as_uuid())
-    .bind(author.as_uuid())
-    .fetch_all(&mut *db)
-    .await?;
-    if others.len() != 1 {
-        return Ok(false);
-    }
-    any_between(db, author, &others).await
+    const SQL: &str = concat!(
+        "SELECT EXISTS (SELECT 1 FROM channels c WHERE c.id = $1 AND ",
+        blocks_direct_predicate!("$2"),
+        ")"
+    );
+    Ok(sqlx::query_scalar(SQL)
+        .bind(channel.as_uuid())
+        .bind(author.as_uuid())
+        .fetch_one(db)
+        .await?)
 }

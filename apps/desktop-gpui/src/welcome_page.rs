@@ -1,9 +1,10 @@
 //! A workspace's welcome page (beta slice 6, docs/plans/2026-12-18-beta-slice6.md): what
 //! the workspace is, its rules and where to start, in a sheet with a heading structure.
 //! Where rules wait for you, it ends with "I agree to the rules of …", a real button that
-//! says what it agrees to; the composer stays closed until then. The sheet opens by
-//! itself once per run when you open a workspace whose rules wait for you, and from the
-//! members panel and the palette at any time. Everything in it is plain text: no links,
+//! says what it agrees to; the composer stays closed until then, and in a call there you
+//! listen without being heard. The sheet opens by itself once per run when you open a
+//! workspace whose rules wait for you, and from the members panel and the palette at any
+//! time. Everything in it is plain text: no links,
 //! mentions or formatting.
 
 use std::collections::HashSet;
@@ -352,6 +353,39 @@ impl Render for WelcomeSheet {
     }
 }
 
+/// Why something is closed to you while rules wait: `to` is what agreeing opens.
+fn rules_line(workspace: &str, to: &str) -> String {
+    format!("Agree to the rules of {workspace} to {to}.")
+}
+
+/// The button that opens the rules, wherever they hold you back.
+const READ_THE_RULES: &str = "Read the rules";
+
+/// Under the voice bar's lines: why you aren't heard, and the way to the rules (`read`).
+fn call_rules_note(
+    workspace: &str,
+    t: &Theme,
+    read: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let c = t.colors;
+    div()
+        .id("call-rules-note")
+        .role(Role::Group)
+        .aria_label("Rules to agree to")
+        .flex()
+        .flex_wrap()
+        .gap(Theme::space(2))
+        .pt(px(2.0))
+        .text_size(px(t.size.caption))
+        .child(
+            div()
+                .text_color(c.warning)
+                .child(rules_line(workspace, "speak")),
+        )
+        .child(form::link("call-read-the-rules", READ_THE_RULES, c.accent_text, t).on_click(read))
+        .into_any_element()
+}
+
 /// Which workspaces' welcome pages opened by themselves this run.
 #[derive(Default)]
 pub(crate) struct ShownThisRun(HashSet<WorkspaceId>);
@@ -373,9 +407,18 @@ impl Shell {
 
     /// The welcome page of the open workspace (members panel, palette, composer).
     pub(crate) fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((ws, name)) = self.open_workspace() else {
-            return;
-        };
+        if let Some((ws, name)) = self.open_workspace() {
+            self.open_welcome_of(ws, name, window, cx);
+        }
+    }
+
+    fn open_welcome_of(
+        &mut self,
+        ws: WorkspaceId,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let sheet = cx.new(|cx| WelcomeSheet::new(rt, client, theme, ws, name, cx));
         let sub = cx.subscribe_in(
@@ -429,18 +472,39 @@ impl Shell {
                 .border_color(t.colors.line)
                 .text_size(px(t.size.small))
                 .text_color(t.colors.muted)
+                .child(div().flex_1().min_w_0().child(rules_line(&name, "post")))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(format!("Agree to the rules of {name} to post.")),
-                )
-                .child(
-                    button::primary_button("read-the-rules", "Read the rules", true, &t)
+                    button::primary_button("read-the-rules", READ_THE_RULES, true, &t)
                         .on_click(cx.listener(|this, _, window, cx| this.open_welcome(window, cx))),
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Why you can't speak in `call`, if it's that rules wait for you there.
+    pub(crate) fn rules_before_speaking(&self, call: ChannelId) -> Option<String> {
+        let ws = self.workspace_of(call)?;
+        let name = &self.workspaces.iter().find(|w| w.id == ws)?.name;
+        (self.client.rules_pending(ws)).then(|| rules_line(name, "speak"))
+    }
+
+    /// In the voice bar while rules wait for you in the workspace of the call you're in:
+    /// why you're muted, and the way there, whichever workspace is open.
+    pub(crate) fn render_call_rules_note(
+        &self,
+        call: ChannelId,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let ws = self.workspace_of(call)?;
+        if !self.client.rules_pending(ws) {
+            return None;
+        }
+        let name = self.workspaces.iter().find(|w| w.id == ws)?.name.clone();
+        let of = name.clone();
+        let read = cx.listener(move |this, _, window, cx| {
+            this.open_welcome_of(ws, of.clone(), window, cx);
+        });
+        Some(call_rules_note(&name, &self.theme, read))
     }
 }
 
@@ -511,6 +575,34 @@ mod tests {
         let tree = a11y_tree::tree(cx);
         let agree = tree.labelled("I agree to the rules of Games");
         assert_eq!(agree.role, "Button");
+    }
+
+    #[test]
+    fn rules_hold_you_back_in_the_same_words_everywhere() {
+        assert_eq!(
+            rules_line("Games", "post"),
+            "Agree to the rules of Games to post."
+        );
+        assert_eq!(
+            rules_line("Games", "speak"),
+            "Agree to the rules of Games to speak."
+        );
+    }
+
+    struct Silenced;
+
+    impl Render for Silenced {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            call_rules_note("Games", &Theme::load(true), |_, _, _| {})
+        }
+    }
+
+    #[gpui::test]
+    fn someone_silenced_by_rules_can_read_them_from_the_call(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Silenced);
+        let tree = a11y_tree::tree(cx);
+        tree.labelled("Rules to agree to");
+        tree.labelled("Read the rules");
     }
 
     #[test]

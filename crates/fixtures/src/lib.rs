@@ -494,6 +494,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
             lockdown: None,
             timed_out_until: None,
             rules_pending: false,
+            everyone_moves: false,
         });
     }
     for threads in &spec.threads {

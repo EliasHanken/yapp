@@ -1467,6 +1467,7 @@ struct WorkspaceRow {
     /// The rules' version, 0 while there are none, and the one `viewer` agreed to.
     rules_version: i32,
     rules_accepted: i32,
+    everyone_moves: bool,
 }
 
 /// What the app asking for the workspace list is told, beyond what every app is.
@@ -1479,6 +1480,8 @@ pub struct Listing {
     pub moderation: bool,
     /// The app speaks `welcome.v1`: where rules wait for the viewer.
     pub welcome: bool,
+    /// The app speaks `voice.host.v1`: where everyone may move people.
+    pub voice_host: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
@@ -1492,12 +1495,13 @@ pub async fn list_workspaces(
         sign_up,
         moderation,
         welcome,
+        voice_host,
     } = listing;
     let workspaces: Vec<WorkspaceRow> = sqlx::query_as(
         "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted FROM workspaces w \
+         m.rules_accepted_version AS rules_accepted, w.everyone_moves FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
@@ -1577,6 +1581,7 @@ pub async fn list_workspaces(
                         u32::try_from(w.rules_version).unwrap_or(0),
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
+                everyone_moves: voice_host && w.everyone_moves,
             })
         })
         .collect()

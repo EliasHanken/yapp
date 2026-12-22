@@ -238,6 +238,12 @@ pub enum ClientEvent {
     /// Someone joined or left a voice channel you can see, changed their mute or
     /// deafen, or started or stopped sharing; or you did; or we lost track (offline).
     VoiceChanged,
+    /// `by` disconnected you from the voice room `channel_id` (`voice.host.v1`). You may
+    /// join again.
+    VoiceDisconnected {
+        by: UserId,
+        channel_id: ChannelId,
+    },
     /// Who else is typing in a channel changed (see [`ClientHandle::typing_in`]).
     TypingChanged {
         channel_id: ChannelId,
@@ -780,6 +786,7 @@ impl ClientHandle {
             server_apps_dev: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
+            hosting: Default::default(),
             friends,
             inbox,
             follow_fetch: Default::default(),

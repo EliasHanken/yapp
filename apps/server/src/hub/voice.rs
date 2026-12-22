@@ -14,8 +14,13 @@
 //! whose app says again). So does the round trip its device last reported
 //! (`voice.ping.v1`, fast voice slice 2a): those go, gathered per room, to the devices
 //! holding that room's seats only ([`Hub::send_pings`]).
+//!
+//! And a seat holds what its person may send there ([`MediaRights`]), as last read from
+//! the database ([`Hub::hold_to`]): nobody shows as unmuted, sharing or on camera who may
+//! not be, whichever of a change and a time-out came first.
 
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
@@ -24,6 +29,8 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::ping::VoicePingDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
+
+use crate::authz::MediaRights;
 
 use super::calls::CallEnded;
 use super::{Conn, ConnId, Hub, Inner, PublishStats, deliver, encode};
@@ -41,6 +48,9 @@ pub(super) struct Seat {
     sharing: Option<ShareDto>,
     /// The owning device's camera is on, as it told us.
     camera: bool,
+    /// What the person may send here, and the turn it was read in ([`Hub::rights_turn`]);
+    /// `None` until first read, just after sitting down.
+    rights: Option<(u64, MediaRights)>,
     /// The owning device's latest round trip to the media server, in milliseconds, as it
     /// told us (already clamped), and when it did.
     rtt_ms: Option<(u32, Instant)>,
@@ -58,8 +68,74 @@ impl Seat {
             self_deaf: self.self_deaf,
             sharing: self.sharing,
             camera: self.camera,
+            muted_by_staff: self.rights.is_some_and(|(_, r)| r.muted_until.is_some()),
         }
     }
+
+    /// They may send what `needs` asks for, as far as is known.
+    fn may(&self, needs: impl Fn(MediaRights) -> bool) -> bool {
+        self.rights.is_none_or(|(_, rights)| needs(rights))
+    }
+
+    /// What is on that they may no longer send goes off; coming back is theirs to do.
+    fn silence(&mut self) {
+        self.self_mute |= !self.may(|r| r.speak);
+        self.sharing = self.sharing.filter(|_| self.may(|r| r.share_screen));
+        self.camera &= self.may(|r| r.camera);
+    }
+}
+
+/// Something about a seat that the media server must follow ([`Hub::on_seat_change`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatChange {
+    /// It ended.
+    Ended,
+    /// What its person may send isn't what it was `before` (`None`: it wasn't read yet).
+    Rights { before: Option<MediaRights> },
+}
+
+/// What became of a change of mute or deafen ([`Hub::update_voice`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceUpdated {
+    Done,
+    /// They aren't in voice.
+    NotSeated,
+    /// Unmuting, by someone who may not speak there now: they stay muted.
+    MayNotSpeak,
+}
+
+/// What someone may send in their room ([`Hub::seat_rights`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeatRights {
+    pub rights: MediaRights,
+    /// Their app publishes its microphone again when told it may (`voice.host.v1`);
+    /// others do so only as they connect.
+    pub republishes: bool,
+}
+
+/// Someone's seat going to another room ([`Hub::move_seat`]).
+#[derive(Debug, Clone, Copy)]
+pub struct SeatMove {
+    pub user: UserId,
+    pub from: ChannelId,
+    pub to: ChannelId,
+    /// Who moves them, to tell them; `None` for themselves.
+    pub by: Option<UserId>,
+    /// What they may send in the new room, read in `turn` ([`Hub::rights_turn`]).
+    pub turn: u64,
+    pub rights: MediaRights,
+}
+
+/// Why a seat wasn't moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveRefused {
+    /// It isn't in that room.
+    NotThere,
+    /// Its device is gone just now.
+    Reconnecting,
+    /// Its app doesn't speak `voice.host.v1`, so it couldn't say what happened.
+    AppTooOld,
+    Full,
 }
 
 /// Why a join was refused.
@@ -94,6 +170,9 @@ pub enum PingReported {
     /// [`Hub::send_pings`] for it after a moment, gathering what else comes in meanwhile.
     First(ChannelId),
 }
+
+/// Where [`Hub::on_seat_change`] reports.
+pub type SeatChanges = tokio::sync::mpsc::UnboundedSender<(UserId, ChannelId, SeatChange)>;
 
 #[derive(Default)]
 pub(super) struct Seats {
@@ -149,10 +228,29 @@ impl Seats {
 pub(super) struct Outbox {
     stats: PublishStats,
     dead: Vec<ConnId>,
-    /// Seats that ended, (who, where).
-    ended: Vec<(UserId, ChannelId)>,
+    /// Seats the media server must follow, (who, where, what).
+    changed: Vec<(UserId, ChannelId, SeatChange)>,
     /// Calls in conversations that ended.
     pub(super) calls_ended: Vec<CallEnded>,
+}
+
+impl Inner {
+    /// `user`'s connections from `session` that speak `voice.host.v1`.
+    fn hosting_conns(
+        &self,
+        user: UserId,
+        session: SessionId,
+    ) -> impl Iterator<Item = (&ConnId, &Conn)> {
+        let conns = self.by_user.get(&user).into_iter().flatten();
+        conns.filter(move |(id, c)| {
+            c.voice_host && self.conns.get(id).is_some_and(|e| e.session == session)
+        })
+    }
+
+    /// Whether `user`'s device `session` speaks `voice.host.v1` now.
+    fn speaks_hosting(&self, user: UserId, session: SessionId) -> bool {
+        self.hosting_conns(user, session).next().is_some()
+    }
 }
 
 impl Outbox {
@@ -199,9 +297,34 @@ impl Outbox {
         }
     }
 
+    /// Queue `frame` for `user`'s device `session`, on its connections that speak
+    /// `voice.host.v1`.
+    fn host(&mut self, inner: &Inner, user: UserId, session: SessionId, frame: &ServerFrame) {
+        let Some(text) = encode(frame) else { return };
+        self.deliver(inner.hosting_conns(user, session), &text);
+    }
+
+    /// Queue what `user` may send where they sit, for the device they sit with.
+    fn rights(&mut self, inner: &Inner, user: UserId) {
+        let Some(seat) = inner.seats.by_user.get(&user) else {
+            return;
+        };
+        let Some((_, rights)) = seat.rights else {
+            return;
+        };
+        let (reason, until) = rights.reason().unzip();
+        let frame = ServerFrame::VoiceRights {
+            channel_id: seat.channel,
+            sources: crate::media::sources(rights),
+            reason,
+            until: until.flatten(),
+        };
+        self.host(inner, user, seat.session, &frame);
+    }
+
     /// `user`'s seat in `channel` is gone (they're already out of the seats).
     fn left(&mut self, inner: &mut Inner, user: UserId, channel: ChannelId) {
-        self.ended.push((user, channel));
+        self.changed.push((user, channel, SeatChange::Ended));
         let frame = ServerFrame::VoiceLeft {
             user_id: user,
             channel_id: channel,
@@ -264,7 +387,8 @@ impl Hub {
             if !inner.session_connected(user, session) {
                 return Err(JoinRefused::NotConnected);
             }
-            let previous = inner.seats.by_user.get(&user).map(|s| s.channel);
+            let held = inner.seats.by_user.get(&user).copied();
+            let previous = held.map(|s| s.channel);
             if previous != Some(channel)
                 && inner.seats.states_in(channel).len() >= MAX_VOICE_PARTICIPANTS
             {
@@ -280,6 +404,8 @@ impl Hub {
                 self_deaf,
                 sharing: None,
                 camera: false,
+                // Joining again where they are: what they may send is as it was.
+                rights: held.filter(|s| s.channel == channel).and_then(|s| s.rights),
                 rtt_ms: None,
                 dropped: None,
             };
@@ -289,6 +415,10 @@ impl Hub {
             }
             out.tell(&inner, channel, &ServerFrame::VoiceJoined(seat.state(user)));
             out.seat(&inner, user, Some((session, channel)));
+            // The seat may have come from another device, which was told why.
+            if seat.rights.is_some_and(|(_, r)| r.reason().is_some()) {
+                out.rights(&inner, user);
+            }
             let after = then(&mut inner, &mut out);
             (inner.seats.states_in(channel), after)
         };
@@ -296,34 +426,194 @@ impl Hub {
         Ok(seated)
     }
 
-    /// Change `user`'s mute or deafen; `None` keeps a flag. False if they aren't in voice.
+    /// Change `user`'s mute or deafen; `None` keeps a flag. Someone who may not speak
+    /// stays muted, whatever else changes.
     pub fn update_voice(
         &self,
         user: UserId,
         self_mute: Option<bool>,
         self_deaf: Option<bool>,
-    ) -> bool {
+    ) -> VoiceUpdated {
         let mut out = Outbox::default();
         {
             let mut inner = self.write();
             let Some(seat) = inner.seats.by_user.get_mut(&user) else {
-                return false;
+                return VoiceUpdated::NotSeated;
             };
             let before = seat.state(user);
-            seat.self_mute = self_mute.unwrap_or(seat.self_mute);
+            let wanted = self_mute.unwrap_or(seat.self_mute);
+            seat.self_mute = wanted;
             seat.self_deaf = self_deaf.unwrap_or(seat.self_deaf);
+            seat.silence();
             let (now, channel) = (seat.state(user), seat.channel);
             if now != before {
                 out.tell(&inner, channel, &ServerFrame::VoiceJoined(now));
+            } else if seat.self_mute != wanted && !seat.self_deaf {
+                return VoiceUpdated::MayNotSpeak;
             }
         }
         self.finish_voice(out);
-        true
+        VoiceUpdated::Done
+    }
+
+    /// A turn for reading what someone may send, taken before the read: of two reads,
+    /// the one begun later counts ([`Self::hold_to`]).
+    pub fn rights_turn(&self) -> u64 {
+        self.next_rights_turn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Hold `user`'s seat in `channel` to `rights`, read in `turn`: what they may no
+    /// longer send shows as off to others at once, and the media server is told. Nothing
+    /// is turned on for them. A read begun before the one the seat has is stale and
+    /// changes nothing. Returns what they may send now; `None` if they sit elsewhere.
+    pub fn hold_to(
+        &self,
+        user: UserId,
+        channel: ChannelId,
+        turn: u64,
+        rights: MediaRights,
+    ) -> Option<MediaRights> {
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            let seat = inner.seats.by_user.get_mut(&user)?;
+            if seat.channel != channel {
+                return None;
+            }
+            let held = seat.rights;
+            if let Some((_, newer)) = held.filter(|(at, _)| *at > turn) {
+                return Some(newer);
+            }
+            let before = seat.state(user);
+            seat.rights = Some((turn, rights));
+            seat.silence();
+            let now = seat.state(user);
+            if now != before {
+                out.tell(&inner, channel, &ServerFrame::VoiceJoined(now));
+            }
+            let before = held.map(|(_, rights)| rights);
+            // Why they're held back is said from the start; that nothing is, only when
+            // something was.
+            if before.unwrap_or(MediaRights::ALL).reason() != rights.reason() {
+                out.rights(&inner, user);
+            }
+            if before != Some(rights) {
+                let change = SeatChange::Rights { before };
+                out.changed.push((user, channel, change));
+            }
+        }
+        self.finish_voice(out);
+        Some(rights)
+    }
+
+    /// What `user` may send in `channel`, if they sit there and it was read, and whether
+    /// their app publishes its microphone again when it may.
+    pub fn seat_rights(&self, user: UserId, channel: ChannelId) -> Option<SeatRights> {
+        let inner = self.read();
+        let seat = inner.seats.by_user.get(&user)?;
+        let (_, rights) = seat.rights.filter(|_| seat.channel == channel)?;
+        Some(SeatRights {
+            rights,
+            republishes: inner.speaks_hosting(user, seat.session),
+        })
+    }
+
+    /// `user`'s device `session` just connected: tell it what holds it back in the call
+    /// it's in, if anything does.
+    pub fn tell_rights_again(&self, user: UserId, session: SessionId) {
+        let mut out = Outbox::default();
+        let inner = self.read();
+        let seat = inner.seats.by_user.get(&user);
+        let held_back = |s: &&Seat| s.rights.is_some_and(|(_, r)| r.reason().is_some());
+        if seat
+            .filter(|s| s.session == session)
+            .is_some_and(|s| held_back(&s))
+        {
+            out.rights(&inner, user);
+        }
+        drop(inner);
+        self.finish_voice(out);
+    }
+
+    /// Move `user`'s seat to another room, on the same device: they stay as muted or
+    /// deafened as they were, or more if they may not speak there, and stop sharing and
+    /// showing a camera. Only a seat that's in `from` now moves; it never makes one. The
+    /// caller checked that they may be in the new room, and looks again after.
+    pub fn move_seat(&self, to_do: SeatMove) -> Result<(), MoveRefused> {
+        let SeatMove { user, from, to, .. } = to_do;
+        let mut out = Outbox::default();
+        {
+            let mut inner = self.write();
+            let held = inner.seats.by_user.get(&user).copied();
+            let Some(held) = held.filter(|s| s.channel == from) else {
+                return Err(MoveRefused::NotThere);
+            };
+            if held.dropped.is_some() || !inner.session_connected(user, held.session) {
+                return Err(MoveRefused::Reconnecting);
+            }
+            if !inner.speaks_hosting(user, held.session) {
+                return Err(MoveRefused::AppTooOld);
+            }
+            if inner.seats.states_in(to).len() >= MAX_VOICE_PARTICIPANTS {
+                return Err(MoveRefused::Full);
+            }
+            let mut seat = Seat {
+                channel: to,
+                sharing: None,
+                camera: false,
+                rights: Some((to_do.turn, to_do.rights)),
+                rtt_ms: None,
+                ..held
+            };
+            seat.silence();
+            inner.seats.by_user.insert(user, seat);
+            if let Some(by) = to_do.by {
+                let moved = ServerFrame::VoiceMoved { by, from, to };
+                out.host(&inner, user, seat.session, &moved);
+            }
+            out.left(&mut inner, user, from);
+            out.tell(&inner, to, &ServerFrame::VoiceJoined(seat.state(user)));
+            out.seat(&inner, user, Some((seat.session, to)));
+            if to_do.rights.reason().is_some() {
+                out.rights(&inner, user);
+            }
+        }
+        self.finish_voice(out);
+        Ok(())
+    }
+
+    /// End `user`'s seat in `channel` because `by` disconnected them, and say so to
+    /// their device. False if they aren't there.
+    pub fn disconnect(&self, user: UserId, channel: ChannelId, by: UserId) -> bool {
+        let why = ServerFrame::VoiceDisconnected {
+            by,
+            channel_id: channel,
+        };
+        let there = |seat: &Seat| seat.channel == channel;
+        self.unseat_saying(user, there, Some(&why)).is_some()
+    }
+
+    /// Everyone's seats: who sits, and where.
+    pub fn voice_seats(&self) -> Vec<(UserId, ChannelId)> {
+        let inner = self.read();
+        let seats = inner.seats.by_user.iter();
+        seats.map(|(user, seat)| (*user, seat.channel)).collect()
+    }
+
+    /// Whose rights were to change by themselves by `now` ([`MediaRights::until`]).
+    pub fn rights_over(&self, now: OffsetDateTime) -> Vec<UserId> {
+        let over = |s: &Seat| {
+            let until = s.rights.and_then(|(_, rights)| rights.until());
+            until.is_some_and(|until| until <= now)
+        };
+        let inner = self.read();
+        let seats = inner.seats.by_user.iter();
+        seats.filter(|(_, s)| over(s)).map(|(u, _)| *u).collect()
     }
 
     /// `user`'s device `session` started sharing in `channel` at `now` (or switched to
     /// another `kind`, keeping the time it started). False unless that device holds
-    /// their seat there.
+    /// their seat there and they may share.
     pub fn start_sharing(
         &self,
         user: UserId,
@@ -333,7 +623,7 @@ impl Hub {
         now: OffsetDateTime,
     ) -> bool {
         self.change_seat(user, session, |_, seat| {
-            if seat.channel != channel {
+            if seat.channel != channel || !seat.may(|r| r.share_screen) {
                 return false;
             }
             let since = seat.sharing.map_or(now, |s| s.since);
@@ -362,7 +652,7 @@ impl Hub {
     ) -> Result<(), CameraRefused> {
         let mut full = false;
         let on = self.change_seat(user, session, |seats, seat| {
-            if seat.channel != channel {
+            if seat.channel != channel || !seat.may(|r| r.camera) {
                 return false;
             }
             // Counted under the same lock that turns it on: two at once can't both
@@ -507,9 +797,10 @@ impl Hub {
         self.finish_voice(out);
     }
 
-    /// Tell `ended` of every seat that ends from now on, (who, where).
-    pub fn on_seat_end(&self, ended: tokio::sync::mpsc::UnboundedSender<(UserId, ChannelId)>) {
-        *self.seat_ends.lock().unwrap_or_else(|p| p.into_inner()) = Some(ended);
+    /// Tell `changed` from now on of every seat that ends, or whose person may send
+    /// something else than before: (who, where, what).
+    pub fn on_seat_change(&self, changed: SeatChanges) {
+        *self.seat_changes.lock().unwrap_or_else(|p| p.into_inner()) = Some(changed);
     }
 
     /// The voice channel whose seat `session` holds for `user`.
@@ -528,13 +819,13 @@ impl Hub {
             .map(|s| (s.channel, s.session))
     }
 
-    /// After a change decided under the lock: send its frames, and report ended seats
-    /// and calls.
+    /// After a change decided under the lock: send its frames, and report changed seats
+    /// and ended calls.
     pub(super) fn finish_voice(&self, out: Outbox) {
-        if !out.ended.is_empty()
-            && let Some(tx) = &*self.seat_ends.lock().unwrap_or_else(|p| p.into_inner())
+        if !out.changed.is_empty()
+            && let Some(tx) = &*self.seat_changes.lock().unwrap_or_else(|p| p.into_inner())
         {
-            for seat in out.ended {
+            for seat in out.changed {
                 let _ = tx.send(seat);
             }
         }
@@ -632,12 +923,25 @@ impl Hub {
     }
 
     fn unseat(&self, user: UserId, when: impl FnOnce(&Seat) -> bool) -> Option<ChannelId> {
+        self.unseat_saying(user, when, None)
+    }
+
+    /// End `user`'s seat if `when` takes it, telling its device `why` first.
+    fn unseat_saying(
+        &self,
+        user: UserId,
+        when: impl FnOnce(&Seat) -> bool,
+        why: Option<&ServerFrame>,
+    ) -> Option<ChannelId> {
         let mut out = Outbox::default();
         let channel = {
             let mut inner = self.write();
             let seat = inner.seats.by_user.get(&user).copied()?;
             if !when(&seat) {
                 return None;
+            }
+            if let Some(why) = why {
+                out.host(&inner, user, seat.session, why);
             }
             inner.seats.by_user.remove(&user);
             out.left(&mut inner, user, seat.channel);

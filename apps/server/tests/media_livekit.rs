@@ -19,23 +19,27 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{MediaBackend, Occupant, Pass, Present};
+use yapp_server::media::{Connection, MediaBackend, Occupant, Pass, Present};
 
 const KEY: &str = "test-key";
 const SECRET: &str = "test-secret-that-is-long-enough-for-hs256";
 
 /// The fake LiveKit's rooms (room → identities connected), who of them publishes a
-/// camera, and each removal it was asked for: (room, identity, bearer token).
+/// camera, what it lets people do where that's told, each change of it, and each removal
+/// it was asked for: (room, identity, bearer token).
 #[derive(Clone, Default)]
 struct Fake {
     rooms: Arc<Mutex<HashMap<String, Vec<String>>>>,
     cameras: Arc<Mutex<Vec<String>>>,
+    permissions: Arc<Mutex<HashMap<String, Value>>>,
+    updates: Arc<Mutex<Vec<(Value, String)>>>,
     removals: Arc<Mutex<Vec<(String, String, String)>>>,
 }
 
 async fn fake_livekit() -> (String, Fake) {
     let fake = Fake::default();
     let (listed, in_room, removing) = (fake.clone(), fake.clone(), fake.clone());
+    let updating = fake.clone();
     let app = axum::Router::new()
         .route(
             "/twirp/livekit.RoomService/ListRooms",
@@ -66,10 +70,32 @@ async fn fake_livekit() -> (String, Fake) {
                             if cameras.contains(i) {
                                 tracks.push(json!({ "source": "CAMERA" }));
                             }
-                            json!({ "identity": i, "tracks": tracks })
+                            let mut person = json!({ "sid": format!("PA_{i}"), "identity": i, "tracks": tracks });
+                            if let Some(may) = fake.permissions.lock().unwrap().get(i) {
+                                person["permission"] = may.clone();
+                            }
+                            person
                         })
                         .collect();
                     Json(json!({ "participants": people }))
+                }
+            }),
+        )
+        .route(
+            "/twirp/livekit.RoomService/UpdateParticipant",
+            axum::routing::post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let fake = updating.clone();
+                async move {
+                    let auth = headers["authorization"].to_str().unwrap().to_owned();
+                    let rooms = fake.rooms.lock().unwrap();
+                    let there = body["room"].as_str().and_then(|r| rooms.get(r));
+                    let identity = body["identity"].as_str().unwrap_or_default();
+                    let is_there = there.is_some_and(|p| p.iter().any(|i| i == identity));
+                    fake.updates.lock().unwrap().push((body.clone(), auth));
+                    match is_there {
+                        true => (StatusCode::OK, Json(json!({ "sid": format!("PA_{identity}") }))),
+                        false => (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" }))),
+                    }
                 }
             }),
         )
@@ -243,7 +269,12 @@ async fn occupants_are_everyone_in_every_room_with_their_cameras() {
             room: room.into(),
             identity: identity.into(),
         },
-        camera,
+        connection: Connection(format!("PA_{identity}")),
+        may_send: None,
+        sends: match camera {
+            true => vec![MediaSource::Microphone, MediaSource::Camera],
+            false => vec![MediaSource::Microphone],
+        },
     };
     assert_eq!(
         seen,
@@ -253,6 +284,81 @@ async fn occupants_are_everyone_in_every_room_with_their_cameras() {
             who("r2", "c", false)
         ]
     );
+}
+
+#[tokio::test]
+async fn what_someone_may_publish_is_read_as_livekit_writes_it() {
+    use MediaSource::{Camera, Microphone, ScreenShare, ScreenShareAudio};
+    let (api, fake) = fake_livekit().await;
+    let cases = [
+        // A list says which; no list means everything, and a field left out is false.
+        (
+            json!({ "can_subscribe": true, "can_publish": true,
+                    "can_publish_sources": ["MICROPHONE", "SCREEN_SHARE", "SOMETHING_NEW"] }),
+            Some(vec![Microphone, ScreenShare]),
+        ),
+        (
+            json!({ "can_subscribe": true, "can_publish": true, "can_publish_sources": [] }),
+            Some(vec![Microphone, ScreenShare, ScreenShareAudio, Camera]),
+        ),
+        (json!({ "can_subscribe": true }), Some(vec![])),
+        // Not as we know it: no guess, or everyone would be put right for nothing.
+        (json!({ "canSubscribe": true, "canPublish": true }), None),
+        (json!({}), None),
+    ];
+    for (permission, expected) in cases {
+        let one = [("r1".to_owned(), vec!["a".to_owned()])];
+        fake.rooms.lock().unwrap().extend(one);
+        let told = [("a".to_owned(), permission.clone())];
+        fake.permissions.lock().unwrap().extend(told);
+        let seen = livekit(&api).occupants().await.unwrap();
+        let sorted = |sources: Option<Vec<MediaSource>>| {
+            sources.map(|s| {
+                s.iter()
+                    .map(|s| format!("{s:?}"))
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+        };
+        assert_eq!(
+            sorted(seen[0].may_send.clone()),
+            sorted(expected),
+            "{permission}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn restricting_replaces_what_someone_may_publish_and_keeps_them_listening() {
+    let (api, fake) = fake_livekit().await;
+    let there = ("r1".to_owned(), vec!["a".to_owned()]);
+    fake.rooms.lock().unwrap().extend([there]);
+    let lk = livekit(&api);
+    let occupant = |identity: &str| Occupant {
+        room: "r1".into(),
+        identity: identity.into(),
+    };
+    let share = [MediaSource::ScreenShare, MediaSource::ScreenShareAudio];
+    let there = Some(Connection("PA_a".into()));
+    assert_eq!(lk.restrict(&occupant("a"), &share).await.unwrap(), there);
+    assert_eq!(lk.restrict(&occupant("a"), &[]).await.unwrap(), there);
+    assert_eq!(lk.restrict(&occupant("gone"), &[]).await.unwrap(), None);
+
+    let updates = fake.updates.lock().unwrap();
+    let permission = |i: usize| updates[i].0["permission"].clone();
+    let expected = json!({
+        "canSubscribe": true,
+        "canPublish": true,
+        "canPublishData": false,
+        "canPublishSources": ["SCREEN_SHARE", "SCREEN_SHARE_AUDIO"],
+    });
+    assert_eq!(permission(0), expected);
+    // LiveKit reads an empty list as everything, so nothing takes both.
+    assert_eq!(permission(1)["canPublish"], false);
+    assert_eq!(permission(1)["canPublishSources"], json!([]));
+    assert_eq!(permission(1)["canSubscribe"], true);
+    let claims = verified_claims(updates[0].1.strip_prefix("Bearer ").unwrap());
+    assert_eq!(claims["video"]["roomAdmin"], true);
+    assert_eq!(claims["video"]["room"], "r1", "of that room only");
 }
 
 #[tokio::test]

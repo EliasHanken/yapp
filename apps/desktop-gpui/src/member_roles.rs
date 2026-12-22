@@ -56,6 +56,13 @@ impl MemberRoles {
         true
     }
 
+    /// As if `workspace`'s roles had just arrived.
+    #[cfg(test)]
+    pub(crate) fn arrived_for_tests(&mut self, workspace: WorkspaceId, roles: &[(UserId, Role)]) {
+        self.ask(workspace);
+        self.arrived(workspace, Some(roles.iter().copied().collect()));
+    }
+
     /// `workspace`'s roles arrived, or `None`: fetching them failed, so the next ask
     /// tries again. Kept only if no newer ask (another workspace, or after a change)
     /// owns the cache. Returns whether anything changed.
@@ -94,7 +101,14 @@ impl Shell {
             return;
         };
         let (ws, role) = (workspace.id, workspace.role);
-        if self.fixture || !role.may(Power::DeleteOthersMessages) || !self.member_roles.ask(ws) {
+        if role.may(Power::DeleteOthersMessages) {
+            self.load_roles_of(ws, cx);
+        }
+    }
+
+    /// Fetch the roles in `ws`, if they aren't here or on their way.
+    pub(crate) fn load_roles_of(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        if self.fixture || !self.member_roles.ask(ws) {
             return;
         }
         let client = self.client.clone();

@@ -81,6 +81,7 @@ fn belongs(
         lockdown: None,
         timed_out_until: None,
         rules_pending: false,
+        everyone_moves: false,
     };
     let cache = Cache::open(path).unwrap();
     rt.block_on(cache.upsert_directory(vec![workspace], directs))

@@ -160,6 +160,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         lockdown: None,
         timed_out_until: None,
         rules_pending: false,
+        everyone_moves: false,
     }
 }
 

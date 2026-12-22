@@ -29,6 +29,7 @@ use yapp_protocol::welcome::{
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
+use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
 use crate::peace::Gate;
 use crate::standing;
@@ -85,6 +86,12 @@ pub(crate) async fn apply_template(
             .await?;
             position += 1;
         }
+    }
+    if template.everyone_moves {
+        sqlx::query("UPDATE workspaces SET everyone_moves = true WHERE id = $1")
+            .bind(workspace.as_uuid())
+            .execute(&mut *tx)
+            .await?;
     }
     if !template.rules.is_empty() {
         // Stored as parsed, so saving them unchanged later isn't a new version.
@@ -351,12 +358,18 @@ pub async fn put_welcome(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
-    let saved = set_welcome(&state.pool, session.user.id, workspace, &req).await?;
-    if saved.new_rules_version.is_some() {
-        // Whether rules wait for them is in the workspace list.
-        state.directory_changed(&saved.members);
-    }
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let saved = set_welcome(&state.pool, session.user.id, workspace, &req).await?;
+        if saved.new_rules_version.is_some() {
+            // Whether rules wait for them is in the workspace list.
+            state.directory_changed(&saved.members);
+            // In a call they only listen until they agree, or speak again if there are no
+            // rules any more.
+            crate::voice::recheck(&state, &saved.members).await;
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// `POST /v1/workspaces/{id}/welcome/accept`.
@@ -368,9 +381,13 @@ pub async fn post_accept(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
-    let me = session.user.id;
-    accept_rules(&state.pool, me, workspace, req.rules_version).await?;
-    // Your other devices stop asking.
-    state.directory_changed(&[me]);
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let me = session.user.id;
+        accept_rules(&state.pool, me, workspace, req.rules_version).await?;
+        // Your other devices stop asking, and in a call you may speak now.
+        state.directory_changed(&[me]);
+        crate::voice::give_back(&state, &[me]).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }

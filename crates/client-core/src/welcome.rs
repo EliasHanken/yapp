@@ -161,6 +161,7 @@ mod tests {
                     lockdown: None,
                     timed_out_until: None,
                     rules_pending,
+                    everyone_moves: false,
                 })
                 .collect(),
             direct: Vec::new(),

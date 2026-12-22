@@ -15,7 +15,7 @@ use crate::ui::toast::{self, OnUndo};
 /// How far under the channel's header the toast floats: clear of the bar that says how
 /// many messages are new (`catching_up.rs`), and never over the newest message, which is
 /// at the other end.
-const UNDER_HEADER: f32 = 48.0;
+pub(crate) const UNDER_HEADER: f32 = 48.0;
 
 impl Shell {
     /// Show `text`, with Undo running `undo`; it goes on its own.

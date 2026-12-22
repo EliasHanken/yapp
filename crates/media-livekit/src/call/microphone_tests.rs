@@ -8,8 +8,8 @@ use yapp_client_core::call::{MicrophoneState, NoiseSuppression};
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
-use super::microphone::{Standing, standing};
-use super::reconnect_tests::{Placed, T, Turn, livekit, pass, placed_in, turn};
+use super::microphone::{Standing, allowed, standing};
+use super::reconnect_tests::{Placed, T, Turn, livekit, pass, placed_in, placed_with, turn};
 use super::*;
 use crate::{Headless, Pace};
 
@@ -63,6 +63,10 @@ async fn heard() -> Option<Heard> {
 }
 
 impl Heard {
+    async fn may_send(&self, sources: &[MediaSource]) {
+        self.you.may_send(sources).await;
+    }
+
     fn send(&self, send: bool) {
         self.you.call.apply(CallControls {
             send,
@@ -286,6 +290,107 @@ async fn a_microphone_whose_sender_is_gone_doesnt_keep_you_in_the_call() {
     let tracks = you.media.published(&you.channel).await.unwrap();
     assert_eq!(tracks.len(), 1, "the listener's own: {tracks:?}");
     Box::new(heard.listener.call).hang_up().await;
+}
+
+/// A right to speak taken away and given back while you're in the call, as a mute for
+/// everyone does: the track is published again, and sends only what it should by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_to_speak_given_back_brings_the_microphone_back() {
+    let Some(mut heard) = heard().await else {
+        return;
+    };
+    heard.may_send(&[MediaSource::Camera]).await;
+    heard.said_until(MicrophoneState::NotAllowed).await;
+    assert!(heard.silent_for(A_WHILE).await, "heard without the right");
+    heard.send(false);
+    heard.may_send(&[MediaSource::Microphone]).await;
+    heard.said_until(MicrophoneState::InTheCall).await;
+    assert!(heard.silent_for(A_WHILE).await, "heard while muted");
+    heard.send(true);
+    assert!(heard.comes_through().await, "not heard once unmuted");
+    heard.over().await;
+}
+
+/// Taken away and given back before the app hears of either: by the time it looks, you may
+/// speak, but the server dropped the track in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_taken_away_and_back_at_once_still_brings_the_microphone_back() {
+    let Some(heard) = heard().await else {
+        return;
+    };
+    let call = &heard.you.call;
+    call.follower.abort();
+    let me = call.room.local_participant();
+    let mut said = Vec::new();
+    for sources in [&[MediaSource::Camera][..], &[MediaSource::Microphone][..]] {
+        let before = me.permission();
+        heard.may_send(sources).await;
+        heard.you.wait(|_| me.permission() != before).await;
+        said.push(allowed(&me));
+    }
+    assert!(heard.silent_for(A_WHILE).await, "the server dropped it");
+    for may_speak in said {
+        call.microphone.rights_changed(&call.room, may_speak).await;
+    }
+    assert!(heard.comes_through().await, "not heard any more");
+    heard.over().await;
+}
+
+/// Taken away while the microphone is being published, whenever in between that is: a
+/// track the server dropped is never taken for one that's heard. Told of a track that no
+/// sound came for, LiveKit (1.14) takes it no more in that session, so given back, the
+/// microphone may be lost, which is said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_taken_away_while_publishing_leaves_no_dead_microphone() {
+    for after in [0, 5, 20, 80] {
+        let Some(mut heard) = heard().await else {
+            return;
+        };
+        for sid in heard.you.sids(TrackSource::Microphone) {
+            let me = heard.you.call.room.local_participant();
+            me.unpublish_track(&sid).await.unwrap();
+        }
+        heard.you.call.microphone.look();
+        tokio::time::sleep(Duration::from_millis(after)).await;
+        heard.may_send(&[MediaSource::Camera]).await;
+        heard.said_until(MicrophoneState::NotAllowed).await;
+        tokio::time::sleep(A_WHILE).await;
+        let left = heard.you.sids(TrackSource::Microphone);
+        assert!(left.is_empty(), "{after} ms into it: {left:?}");
+
+        heard.may_send(&[MediaSource::Microphone]).await;
+        let settled = |heard| match heard {
+            CallEvent::Microphone(MicrophoneState::InTheCall) => Some(true),
+            CallEvent::Microphone(MicrophoneState::Lost) => Some(false),
+            _ => None,
+        };
+        if heard.you.hears(settled).await {
+            assert!(heard.comes_through().await, "{after} ms into it");
+        }
+        heard.over().await;
+    }
+}
+
+/// Let in to listen only, as someone muted for everyone is, then allowed to speak.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_begun_without_the_right_to_speak_gets_its_microphone_later() {
+    let _turn = turn().await;
+    let Some(media) = livekit() else { return };
+    let channel = ChannelId::new();
+    let listening = pass(&media, channel, &[MediaSource::Camera]);
+    let speaking = Headless {
+        say: Headless::tone(440.0),
+        hear: None,
+        pace: Pace::default(),
+    };
+    let mut you = placed_with(media, channel, listening, speaking).await;
+    assert!(you.sids(TrackSource::Microphone).is_empty());
+    you.may_send(&[MediaSource::Microphone]).await;
+    you.wait(|you| !you.sids(TrackSource::Microphone).is_empty())
+        .await;
+    let back = |heard| (heard == CallEvent::Microphone(MicrophoneState::InTheCall)).then_some(());
+    you.hears(back).await;
+    Box::new(you.call).hang_up().await;
 }
 
 /// As LiveKit itself says what you may send.
