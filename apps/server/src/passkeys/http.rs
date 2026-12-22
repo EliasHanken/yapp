@@ -181,7 +181,7 @@ pub async fn start_adding(
         key: &state.config.two_factor_key,
         code: req.code.as_deref(),
     };
-    let (asked, pending) =
+    let (asked, pending, checked) =
         super::start_adding(&state.pool, site, &session.user, &req.password, code).await?;
     let purpose = Purpose::Add {
         state: pending,
@@ -189,6 +189,7 @@ pub async fn start_adding(
             user: session.user.id,
             session: session.session_id,
             username: session.user.username,
+            checked,
         },
     };
     start(&state, site, purpose, hand_back, &asked.public_key)
@@ -198,19 +199,23 @@ pub async fn start_adding(
 /// started the page.
 pub async fn finish_adding(
     State(state): State<AppState>,
+    client: Client,
     session: AuthedSession,
     features: ClientFeatures,
     body: Result<Json<FinishPasskeyRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<PasskeyDto>), AppError> {
     let site = site(&state, features)?.clone();
     let Json(req) = body.map_err(json_error)?;
+    limit_address(&state, &client).map_err(limited)?;
     let (user, session) = (session.user.id, session.session_id);
-    let passkey = match state.passkey_pages.finish(&req.code, &req.secret) {
-        Some(Answer::Add { passkey, by }) if by.user == user && by.session == session => passkey,
+    let (passkey, by) = match state.passkey_pages.finish(&req.code, &req.secret) {
+        Some(Answer::Add { passkey, by }) if by.user == user && by.session == session => {
+            (passkey, by)
+        }
         _ => return Err(REFUSED_ADDING),
     };
     to_the_end(async move {
-        let made = super::add(&state.pool, &site, user, session, &passkey).await?;
+        let made = super::add(&state.pool, &site, &by, &passkey).await?;
         changed(&state, user);
         Ok((StatusCode::CREATED, Json(made)))
     })

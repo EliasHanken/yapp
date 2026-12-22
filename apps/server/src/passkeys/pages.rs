@@ -19,6 +19,7 @@ use yapp_domain::{SessionId, UserId};
 use yapp_protocol::passkeys::HandBack as HandBackRequest;
 
 use super::Recognized;
+use crate::account::CheckedPassword;
 use crate::auth::random_token;
 use crate::error::AppError;
 
@@ -28,16 +29,16 @@ const IN_ALL: usize = 5_000;
 /// Longest secret an app may finish with.
 const MAX_SECRET: usize = 128;
 
-/// Who's adding a passkey, and from which of their sessions.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Who's adding a passkey, from which of their sessions, and the password they gave for
+/// it: if it changes before the passkey is saved, the adding ends.
 pub struct Adding {
     pub user: UserId,
     pub session: SessionId,
     pub username: String,
+    pub(super) checked: CheckedPassword,
 }
 
 /// What a page is for, with the challenge its answer must be to.
-#[derive(Debug)]
 pub enum Purpose {
     SignIn {
         state: DiscoverableAuthentication,
@@ -51,7 +52,6 @@ pub enum Purpose {
 }
 
 /// What an accepted answer leaves for the app to finish.
-#[derive(Debug)]
 pub enum Answer {
     SignIn(Recognized),
     Add { passkey: Box<Passkey>, by: Adding },
@@ -84,7 +84,6 @@ impl HandBack {
 }
 
 /// A page under way.
-#[derive(Debug)]
 pub struct Page {
     pub purpose: Purpose,
     pub hand_back: HandBack,
@@ -102,7 +101,6 @@ pub struct View {
     pub adding_for: Option<String>,
 }
 
-#[derive(Debug)]
 struct Answered {
     answer: Answer,
     challenge: [u8; 32],
@@ -111,14 +109,13 @@ struct Answered {
 
 type Key = [u8; 32];
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Inner {
     pages: HashMap<Key, Page>,
     answered: HashMap<Key, Answered>,
 }
 
 /// The pages under way, and the answers waiting for their app.
-#[derive(Debug)]
 pub struct Pages {
     page_life: Duration,
     code_life: Duration,

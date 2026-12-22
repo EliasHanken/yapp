@@ -28,13 +28,14 @@ use webauthn_rs::prelude::{
     PasskeyRegistration, PublicKeyCredential, RequestChallengeResponse,
 };
 use webauthn_rs_proto::ResidentKeyRequirement;
-use yapp_domain::{DisplayName, PasskeyId, SessionId, UserId, Username};
+use yapp_domain::{DisplayName, PasskeyId, UserId, Username};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::passkeys::{DEFAULT_NAME, MAX_NAME_CHARS, MAX_PASSKEYS, PasskeyDto};
 
+use pages::Adding;
 pub use site::Site;
 
-use crate::account;
+use crate::account::{self, CheckedPassword};
 use crate::auth::{self, SessionMeta, SessionRow};
 use crate::error::AppError;
 use crate::profiles::user_dto;
@@ -96,13 +97,20 @@ async fn has_room(conn: &mut PgConnection, user: UserId) -> Result<(), AppError>
 
 /// What to ask the browser for so `user` gets a new passkey, if `password` and the
 /// two-step code (used up) are theirs.
-pub async fn start_adding(
+pub(crate) async fn start_adding(
     pool: &PgPool,
     site: &Site,
     user: &UserDto,
     password: &str,
     code: SignInCode<'_>,
-) -> Result<(CreationChallengeResponse, PasskeyRegistration), AppError> {
+) -> Result<
+    (
+        CreationChallengeResponse,
+        PasskeyRegistration,
+        CheckedPassword,
+    ),
+    AppError,
+> {
     let checked = account::check_password(pool, user.id, password).await?;
     let mut tx = pool.begin().await?;
     checked.lock(&mut tx).await?;
@@ -143,27 +151,26 @@ pub async fn start_adding(
         .get_or_insert_default();
     choice.resident_key = Some(ResidentKeyRequirement::Required);
     choice.require_resident_key = true;
-    Ok((asked, state))
+    Ok((asked, state, checked))
 }
 
-/// Save the passkey `session` of `user`'s added. The session must still be live: a
-/// password change or a sign-out elsewhere that came first ends the adding too.
-pub async fn add(
+/// Save the passkey `by` added. Their password must still be the one they gave, and their
+/// session live: a password change or a sign-out that came first ends the adding too.
+pub(crate) async fn add(
     pool: &PgPool,
     site: &Site,
-    user: UserId,
-    session: SessionId,
+    by: &Adding,
     passkey: &Passkey,
 ) -> Result<PasskeyDto, AppError> {
+    let (user, session) = (by.user, by.session);
     let mut tx = pool.begin().await?;
-    // One change to the account at a time, and the order everything else locks in.
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
-        .bind(user.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    by.checked.lock(&mut tx).await.map_err(|e| match e {
+        AppError::WrongPassword => REFUSED_ADDING,
+        other => other,
+    })?;
     let live: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL \
-         AND expires_at > now()",
+         AND expires_at > now() FOR SHARE",
     )
     .bind(session.as_uuid())
     .bind(user.as_uuid())

@@ -716,6 +716,25 @@ async fn a_password_change_keeps_only_the_passkeys_named(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_password_change_ends_an_adding_under_way(pool: PgPool) {
+    let c = Ctx::passkeys(pool).await;
+    let bob = c.login("bob").await;
+    // Someone with a copy of this very session and the old password gets this far.
+    let r = c.start_adding(&bob, PW, None).await;
+    let page = c.open(r).await;
+    let (_, answer) = SoftPasskey::create(&page.options, ORIGIN);
+    let code = c.code(&page, &answer).await;
+    let change = json!({ "current_password": PW, "new_password": "a new password entirely" });
+    let r = c
+        .ask(Method::POST, Some(&bob), "/v1/account/password", change)
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = c.finish(Some(&bob), &code, SECRET).await;
+    refused(r, StatusCode::BAD_REQUEST).await;
+    assert!(c.list(&bob).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_recovery_code_removes_them_all_and_says_so(pool: PgPool) {
     let c = Ctx::passkeys(pool).await;
     let bob = c.login("bob").await;
