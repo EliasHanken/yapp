@@ -3,16 +3,19 @@
 
 use std::collections::HashMap;
 
+use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, Power, ReportId, Role, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
+use yapp_protocol::interactions::ComponentDto;
 use yapp_protocol::reports::{
     MAX_REPORT_NOTE_CHARS, MAX_REPORTS_PAGE, ReportEntryDto, ReportGroupDto, ReportReason,
     ReportRequest, ReportSnapshotDto, ReportStatus, ResolveAction, SnapshotFileDto,
 };
 
+use crate::apps::components;
 use crate::authz;
 use crate::error::AppError;
 use crate::moderation::{self, maybe_user};
@@ -170,8 +173,20 @@ async fn above_everyone(
 struct Reported {
     author: Uuid,
     body: String,
+    components: Option<Json<Vec<ComponentDto>>>,
     sent_at: OffsetDateTime,
     workspace: Option<Uuid>,
+}
+
+impl Reported {
+    /// Everything it said: its text, and under it the words on its card.
+    fn words(&self) -> String {
+        let components = self.components.as_ref().map_or(&[][..], |c| &c.0);
+        match components::card_words(components) {
+            Some(card) if !card.is_empty() => format!("{}\n\n{card}", self.body),
+            _ => self.body.clone(),
+        }
+    }
 }
 
 /// The message `reporter` reports, if they can read it and it's still there: `NotFound`
@@ -187,7 +202,7 @@ async fn reported_message(
         return Err(AppError::NotFound);
     }
     sqlx::query_as(
-        "SELECT m.author_id AS author, m.body, m.created_at AS sent_at, \
+        "SELECT m.author_id AS author, m.body, m.components, m.created_at AS sent_at, \
          c.workspace_id AS workspace \
          FROM messages m JOIN channels c ON c.id = m.channel_id \
          WHERE m.id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL",
@@ -249,7 +264,7 @@ async fn snapshot(
     )
     .bind(report.as_uuid())
     .bind(found.author)
-    .bind(&found.body)
+    .bind(found.words())
     .bind(message.as_uuid())
     .bind(found.sent_at)
     .execute(db)
