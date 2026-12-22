@@ -60,6 +60,24 @@ fn open_page(o: &mut Opened<'_>) {
     o.cx.run_until_parked();
 }
 
+#[gpui::test]
+fn shortcuts_still_work_when_what_had_the_keys_is_gone(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    open_page(&mut o);
+    // Away without passing the keys on, as when a camera is enlarged over the composer.
+    let shell = o.shell.clone();
+    o.cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.friends = None;
+            cx.notify();
+        })
+    });
+    o.cx.run_until_parked();
+    o.cx.dispatch_action(crate::shell::ToggleSearch);
+    o.cx.run_until_parked();
+    assert!(o.cx.update(|_, cx| shell.read(cx).modal_is(ModalKind::Search)));
+}
+
 fn focused_label(cx: &mut VisualTestContext) -> Option<String> {
     let tree = a11y_tree::tree(cx);
     let key = tree.focus.clone()?;

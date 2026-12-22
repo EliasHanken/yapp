@@ -352,7 +352,7 @@ pub struct Shell {
     modal: Option<Modal>,
     pub(crate) connection: ConnectionState,
     inspector: bool,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     pub(crate) list_focus: FocusHandle,
     /// The summary under the message whose thread was opened last, which takes focus
     /// back when the thread closes.
@@ -382,6 +382,8 @@ pub struct Shell {
     pub(crate) camera_videos: crate::share_video::ShareVideos,
     /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
     pub(crate) enlarged_camera: Option<UserId>,
+    /// What had the keys before something was enlarged over it (`escape.rs`).
+    pub(crate) keys_before_enlarged: Option<FocusHandle>,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// You hid your own share's tile; kept on this device.
@@ -439,6 +441,7 @@ impl Shell {
             }),
             // Out of sight nothing is drawn, so this is said here: others' cameras pause,
             // and come back with the redraw.
+            cx.on_focus_lost(window, Self::keys_lost),
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
                 cx.notify();
@@ -622,6 +625,7 @@ impl Shell {
             your_camera: Default::default(),
             camera_videos: Default::default(),
             enlarged_camera: None,
+            keys_before_enlarged: None,
             image_viewer: None,
             your_share_hidden,
             _subs: {
@@ -2644,6 +2648,7 @@ impl Render for Shell {
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
+        self.return_keys(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = div()

@@ -3,6 +3,9 @@
 //! suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
+//!
+//! Escape and every other shortcut reach the shell through what has the keys. When that
+//! leaves the screen (the composer, under an enlarged camera), the shell takes them.
 
 use gpui::{Context, Window};
 
@@ -96,6 +99,28 @@ pub(crate) fn topmost_outside_composer(open: impl Fn(Layer) -> bool) -> Option<L
 }
 
 impl Shell {
+    /// What had the keys is no longer drawn: take them, or no shortcut would work, not
+    /// even push-to-talk. Something enlarged gives them back when it closes.
+    pub(crate) fn keys_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_open(Layer::EnlargedShare, cx) {
+            self.keys_before_enlarged = window.focused(cx);
+        }
+        window.focus(&self.focus, cx);
+    }
+
+    /// Give the keys back to what had them before a share or camera was enlarged, once
+    /// none is, unless something else took them meanwhile.
+    pub(crate) fn return_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keys_before_enlarged.is_none() || self.is_open(Layer::EnlargedShare, cx) {
+            return;
+        }
+        if let Some(before) = self.keys_before_enlarged.take()
+            && self.focus.is_focused(window)
+        {
+            cx.defer_in(window, move |_, window, cx| window.focus(&before, cx));
+        }
+    }
+
     /// Escape away from the composer (on a message list): close the topmost open thing
     /// that isn't the composer's, which is kept (#270). Returns whether something closed.
     pub(crate) fn escape_outside_composer(
