@@ -33,6 +33,15 @@ impl Shell {
             false => window.focus_prev(cx),
         }
     }
+
+    /// What had the keys is gone from the window: a button that did its job, a row whose
+    /// people left. They go to what held it, or to the window itself, so Tab, ⌘K and
+    /// push-to-talk still work. Not to the message box, where a second Enter would send
+    /// what's written there.
+    pub(crate) fn keep_the_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held_it = window.focus_lost_restore_target(cx);
+        window.focus(&held_it.unwrap_or_else(|| self.focus.clone()), cx);
+    }
 }
 
 #[cfg(test)]

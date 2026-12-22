@@ -45,6 +45,19 @@ impl Opened<'_> {
         self.cx.simulate_event(KeyUpEvent { keystroke });
     }
 
+    /// Tab to the control called `label`.
+    pub fn tab_to(&mut self, label: &str) {
+        for _ in 0..80 {
+            self.cx.simulate_keystrokes("tab");
+            let tree = crate::a11y_tree::tree(self.cx);
+            let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
+            if on.any(|n| n.label.as_deref() == Some(label)) {
+                return;
+            }
+        }
+        panic!("Tab never reached {label}");
+    }
+
     /// Run the shell's jobs until `done` says so; whether it did.
     pub fn until(&mut self, mut done: impl FnMut(&mut Shell) -> bool) -> bool {
         let shell = self.shell.clone();

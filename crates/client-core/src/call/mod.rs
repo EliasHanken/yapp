@@ -670,6 +670,19 @@ impl ClientHandle {
         self.shared.calls.lock().speakers.clone()
     }
 
+    /// Pretend these are the microphones and speakers there are, for an app's tests
+    /// without an engine.
+    #[cfg(feature = "testing")]
+    pub fn pretend_audio_devices(&self, lists: AudioDeviceLists) {
+        self.shared.calls.set_device_lists(lists);
+    }
+
+    /// Pretend these people speak in your call now, for an app's tests without one.
+    #[cfg(feature = "testing")]
+    pub fn pretend_speakers(&self, speakers: Vec<Speaker>) {
+        self.shared.calls.set_speakers(speakers);
+    }
+
     /// Try connecting the call again now: after the microphone couldn't be opened
     /// ([`CallState::NoDevices`]) and you've fixed that (granted permission, plugged one
     /// in, picked another), or to skip a wait between attempts.

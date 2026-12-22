@@ -36,6 +36,8 @@ mod apps;
 mod check;
 mod delete_account;
 mod developer;
+pub(crate) mod find;
+mod finder;
 mod friend_requests;
 mod messages;
 mod notifications;
@@ -49,7 +51,13 @@ mod voice;
 mod webhooks;
 mod your_data;
 
-pub(crate) use two_factor::bind_keys;
+use find::Findable as _;
+
+/// The keys of Settings: of the finder, and of the two-step setup key.
+pub(crate) fn bind_keys(cx: &mut App) {
+    two_factor::bind_keys(cx);
+    finder::bind_keys(cx);
+}
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +149,7 @@ impl SettingsTab {
         groups.into_iter().filter(|g| !g.tabs.is_empty()).collect()
     }
 
-    fn icon(self) -> Icon {
+    pub(crate) fn icon(self) -> Icon {
         match self {
             SettingsTab::Profile => Icon::Profile,
             SettingsTab::Account => Icon::Account,
@@ -286,6 +294,10 @@ pub struct SettingsPanel {
     /// Why the last Undo Send choice didn't save.
     undo_send_result: Option<String>,
     tab: SettingsTab,
+    /// How far the page is scrolled.
+    page_scroll: gpui::ScrollHandle,
+    /// The field that finds a setting, over the menu.
+    finder: finder::Finder,
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
@@ -373,6 +385,8 @@ impl SettingsPanel {
             editor
         });
         let updates = crate::updates::updates(cx);
+        let (finder, finding) = finder::Finder::new(&theme, window, cx);
+        find::forget(cx);
         let mut subs = vec![
             cx.subscribe(&profile, |_, _, _: &Dismiss, cx| {
                 cx.emit(SettingsEvent::Dismiss)
@@ -380,6 +394,7 @@ impl SettingsPanel {
             // Its save bar is drawn here, under the page: redraw as it changes.
             cx.observe(&profile, |_, _, cx| cx.notify()),
         ];
+        subs.extend(finding);
         for input in [&current, &new, &confirm] {
             subs.push(
                 cx.subscribe_in(input, window, |this, _, _: &Submit, window, cx| {
@@ -560,6 +575,8 @@ impl SettingsPanel {
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
             tab: SettingsTab::Profile,
+            page_scroll: Default::default(),
+            finder,
             profile,
             developer,
             apps,
@@ -1065,6 +1082,7 @@ fn section(t: &Theme, title: &'static str) -> gpui::Stateful<gpui::Div> {
         .aria_label(title)
         .gap(Theme::space(3))
         .child(section_label(title, t))
+        .findable(title)
 }
 
 /// A quiet line under a control saying what it does or what to know about it.
@@ -1135,6 +1153,17 @@ impl SettingsPanel {
     }
 
     /// The open workspace's pages this person manages, in the menu's order.
+    /// The menu: the pages there are for you now, in their groups.
+    fn menu(&self, cx: &App) -> Vec<TabGroup> {
+        let ai_tools = self.ai_tools.as_ref().is_some_and(|p| p.read(cx).offered());
+        SettingsTab::groups(
+            self.invites.is_some(),
+            ai_tools,
+            self.developer.is_some(),
+            self.workspace_tabs(cx),
+        )
+    }
+
     fn workspace_tabs(&self, cx: &App) -> Vec<SettingsTab> {
         let mut tabs = Vec::new();
         if self.apps.is_some() {
@@ -1164,6 +1193,12 @@ impl SettingsPanel {
         self.select_tab(SettingsTab::Apps, cx);
     }
 
+    /// A page picked in the menu: nothing is being shown any more.
+    fn go_to(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        find::forget(cx);
+        self.select_tab(tab, cx);
+    }
+
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if tab == self.tab {
             return;
@@ -1183,6 +1218,7 @@ impl SettingsPanel {
             developer.update(cx, |d, cx| d.left(cx));
         }
         self.tab = tab;
+        self.page_scroll.set_offset(Default::default());
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
         }
@@ -1278,7 +1314,7 @@ impl SettingsPanel {
             })
             .hover(|s| s.bg(c.hover))
             .focus_visible(|s| s.bg(c.hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.go_to(tab, cx)))
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -1311,13 +1347,11 @@ impl SettingsPanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let ai_tools = self.ai_tools.as_ref().is_some_and(|p| p.read(cx).offered());
-        let groups = SettingsTab::groups(
-            self.invites.is_some(),
-            ai_tools,
-            self.developer.is_some(),
-            self.workspace_tabs(cx),
-        );
+        let found = self.render_found(cx);
+        let groups = match &found {
+            Some(_) => Vec::new(),
+            None => self.menu(cx),
+        };
         div()
             .flex_none()
             .w(px(168.0))
@@ -1334,14 +1368,23 @@ impl SettingsPanel {
             // at the foot, in view.
             .child(
                 div()
+                    .flex_none()
+                    .px(Theme::space(3))
+                    .pt(Theme::space(3))
+                    .child(self.render_finder(cx)),
+            )
+            .child(
+                div()
                     .id("settings-tabs")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p(Theme::space(3))
+                    .px(Theme::space(3))
+                    .pb(Theme::space(3))
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
+                    .children(found)
                     .children(groups.into_iter().enumerate().map(|(g, group)| {
                         div()
                             .flex()
@@ -1488,20 +1531,24 @@ impl Render for SettingsPanel {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .track_scroll(&self.page_scroll)
                             .p(Theme::space(5))
                             .flex()
                             .flex_col()
                             .gap(Theme::space(5))
-                            .child(crate::form::dialog_header(
-                                self.tab.label(),
-                                Some(self.tab.description().into()),
-                                icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
-                                    .focusable()
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss)),
-                                    ),
-                                &t,
-                            ))
+                            .child(
+                                crate::form::dialog_header(
+                                    self.tab.label(),
+                                    Some(self.tab.description().into()),
+                                    icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
+                                        .focusable()
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(SettingsEvent::Dismiss)
+                                        })),
+                                    &t,
+                                )
+                                .findable(self.tab.label()),
+                            )
                             .child(content),
                     )
                     // Under the page, not in it: Profile's save bar stays in view.
@@ -1536,10 +1583,12 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
+    use yapp_protocol::http::ProfileDto;
+
     use super::*;
     use crate::a11y_tree;
 
-    const ALL_TABS: [SettingsTab; 19] = [
+    pub(super) const ALL_TABS: [SettingsTab; 19] = [
         SettingsTab::Profile,
         SettingsTab::Account,
         SettingsTab::Devices,
@@ -1577,7 +1626,7 @@ mod tests {
 
     /// Settings open at `tab` in a window, with an offline client, and the runtime
     /// its jobs run on (never driven: nothing reaches a server).
-    fn panel(
+    pub(super) fn panel(
         cx: &mut TestAppContext,
         tab: SettingsTab,
     ) -> (
@@ -1604,6 +1653,7 @@ mod tests {
         cx.update(|cx| {
             form::bind_keys(cx);
             crate::text_input::bind_keys(cx);
+            bind_keys(cx);
         });
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1757,6 +1807,7 @@ mod tests {
     ) {
         cx.update(|_, cx| {
             view.update(cx, |p, cx| {
+                p.client.pretend_server_has(false, true);
                 p.privacy.dm_from = Some(Remote::Loaded(from));
                 cx.notify();
             })
@@ -1822,8 +1873,45 @@ mod tests {
     ) {
         cx.update(|_, cx| {
             view.update(cx, |p, cx| {
+                p.client.pretend_server_has(true, true);
                 p.privacy.requests_from = Some(Remote::Loaded(requests));
                 p.privacy.dm_from = Some(Remote::Loaded(dm));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    /// Whatever a page only has once something else is there, there: your profile, friends
+    /// and two-step sign-in on the server, and a microphone and speakers.
+    pub(super) fn everything_on(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        client: &ClientHandle,
+    ) {
+        server_has(view, cx, client, find::tests::Has::ALL);
+    }
+
+    /// Your profile loaded, and what `has` says on the server and this computer.
+    pub(super) fn server_has(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        client: &ClientHandle,
+        has: find::tests::Has,
+    ) {
+        client.pretend_server_has(has.friends, has.dm_requests);
+        client.pretend_server_has_two_factor(has.two_factor);
+        client.pretend_server_has_profile_extras(has.profile_extras);
+        client.pretend_audio_devices(has.devices());
+        let me = ProfileDto::default_for(client.user());
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.two_factor.pretend_off();
+                p.profile.update(cx, |e, cx| e.pretend_saved(me, cx));
+                p.privacy.requests_from = (has.friends)
+                    .then_some(Remote::Loaded(yapp_domain::FriendRequestsFrom::Everyone));
+                p.privacy.dm_from =
+                    (has.dm_requests).then_some(Remote::Loaded(yapp_domain::DmFrom::Workspaces));
                 cx.notify();
             })
         });

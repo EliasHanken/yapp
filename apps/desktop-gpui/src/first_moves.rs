@@ -1,0 +1,266 @@
+//! What an empty channel or conversation shows in place of its messages: a line on what
+//! goes there, and the one or two things to do about it. Which ones is plain data
+//! ([`moves`]): only what you may do there, and gone with the first message.
+
+use gpui::{
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Window,
+};
+use yapp_client_core::cache::Timeline;
+use yapp_client_core::{ConnectionState, SendOptions};
+use yapp_domain::{ChannelKind, ChannelMedium, Seq};
+
+use crate::icons::Icon;
+use crate::settings::SettingsTab;
+use crate::settings::find::Found;
+use crate::shell::Shell;
+use crate::ui::button::secondary_button;
+use crate::ui::empty_state::{empty_state, moves_row};
+use crate::voice;
+
+#[cfg(test)]
+mod tests;
+
+/// What "Say hello" sends.
+const HELLO: &str = "👋";
+
+/// The empty place on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A channel everyone in the workspace can read.
+    Channel,
+    PrivateChannel,
+    /// What's written beside a voice room's call.
+    VoiceRoom,
+    Conversation,
+    /// It has messages, which aren't on this device yet.
+    Arriving,
+    /// A workspace in which you can see no channel.
+    NoChannels,
+    /// Nothing is open.
+    Nothing,
+}
+
+/// Something to do about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Move {
+    InvitePeople,
+    /// To the private channel.
+    AddPeople,
+    SayHello,
+    /// To your profile, which has none.
+    AddPicture,
+    NewChannel,
+}
+
+/// What decides which moves are yours.
+#[derive(Debug, Clone, Copy)]
+struct Facts {
+    place: Place,
+    /// You're an owner or admin here.
+    manages: bool,
+    /// Nothing keeps you from writing here (rules to agree to, a time-out, a block).
+    may_write: bool,
+    has_picture: bool,
+}
+
+/// The moves to offer, the likeliest first: two at most.
+fn moves(f: &Facts) -> Vec<Move> {
+    use Move::*;
+    let hello = f.may_write.then_some(SayHello);
+    let picture = (!f.has_picture).then_some(AddPicture);
+    let offered = match (f.place, f.manages) {
+        (Place::Channel, true) => [Some(InvitePeople), hello],
+        (Place::PrivateChannel, true) => [Some(AddPeople), hello],
+        (Place::Channel | Place::PrivateChannel, false) => [hello, picture],
+        (Place::VoiceRoom | Place::Conversation, _) => [hello, None],
+        (Place::NoChannels, true) => [Some(NewChannel), None],
+        (Place::NoChannels, false) | (Place::Arriving | Place::Nothing, _) => [None, None],
+    };
+    offered.into_iter().flatten().collect()
+}
+
+impl Move {
+    fn label(self) -> &'static str {
+        match self {
+            Move::InvitePeople => "Invite people",
+            Move::AddPeople => "Add people",
+            Move::SayHello => "Say hello",
+            Move::AddPicture => "Add your picture",
+            Move::NewChannel => "New channel",
+        }
+    }
+}
+
+impl Shell {
+    /// In place of the messages, while there are none.
+    pub(crate) fn render_no_messages(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let place = self.empty_place();
+        let (glyph, title, hint) = self.words_for(place);
+        let facts = Facts {
+            place,
+            manages: self
+                .workspaces
+                .get(self.ws_ix)
+                .is_some_and(|w| w.role.manages_channels()),
+            may_write: self.composer_note(cx).is_none(),
+            has_picture: self.client.user().avatar.is_some(),
+        };
+        // A fixture has no server to do any of it with.
+        let offered = match self.fixture {
+            true => Vec::new(),
+            false => moves(&facts),
+        };
+        let theme = self.theme;
+        let buttons = offered.into_iter().map(|m| {
+            secondary_button(m.label(), m.label(), &theme)
+                .debug_selector(move || format!("move-{}", m.label()))
+                .on_click(cx.listener(move |this, _, window, cx| this.make_move(m, window, cx)))
+        });
+        let buttons = moves_row(buttons);
+        empty_state(glyph, title.clone(), Some(hint.clone().into()), &theme)
+            .children(buttons)
+            .id("no-messages")
+            .role(Role::Status)
+            .aria_label(title)
+            .aria_description(hint)
+            .into_any_element()
+    }
+
+    fn empty_place(&self) -> Place {
+        let Some(open) = self.channel else {
+            let none = self.channels_in_workspace().is_empty() && !self.workspaces.is_empty();
+            return if none {
+                Place::NoChannels
+            } else {
+                Place::Nothing
+            };
+        };
+        if let Some(ch) = self.current_channel() {
+            return match (ch.medium, ch.kind) {
+                _ if ch.contiguous_seq < ch.latest_seq => Place::Arriving,
+                (ChannelMedium::Voice, _) => Place::VoiceRoom,
+                (_, ChannelKind::Private) => Place::PrivateChannel,
+                _ => Place::Channel,
+            };
+        }
+        let direct = self.directs.iter().find(|d| d.id == open);
+        match direct.is_some_and(|d| d.latest_seq > Seq::ZERO) {
+            true => Place::Arriving,
+            false => Place::Conversation,
+        }
+    }
+
+    /// Its icon, title and line.
+    fn words_for(&self, place: Place) -> (Icon, String, String) {
+        let workspace = self.workspaces.get(self.ws_ix);
+        let workspace = workspace.map_or("", |w| &w.name);
+        let name = self.current_channel().map(voice::prose_name);
+        let name = name.unwrap_or_else(|| self.current_title());
+        let (glyph, title, hint) = match place {
+            Place::Channel => (
+                Icon::Channel,
+                format!("This is {name}"),
+                format!("Everyone in {workspace} can read and write here."),
+            ),
+            Place::PrivateChannel => (
+                Icon::PrivateChannel,
+                format!("This is {name}"),
+                "Only people added to it can read and write here.".to_owned(),
+            ),
+            Place::VoiceRoom => (
+                Icon::Voice,
+                format!("Nothing written in {name} yet"),
+                "Links and notes for the call go here.".to_owned(),
+            ),
+            Place::Conversation => (
+                Icon::NewMessage,
+                format!("This is the start of your conversation with {name}"),
+                "Nobody else is in it.".to_owned(),
+            ),
+            Place::Arriving => (
+                Icon::Pending,
+                "No messages to show yet".to_owned(),
+                match self.connection {
+                    ConnectionState::Online => "They come as soon as the server sends them.",
+                    _ => "They come once you're back online.",
+                }
+                .to_owned(),
+            ),
+            Place::NoChannels => (
+                Icon::Channel,
+                "No channels yet".to_owned(),
+                match self.workspaces.get(self.ws_ix) {
+                    Some(w) if w.role.manages_channels() => {
+                        "People write to each other in channels.".to_owned()
+                    }
+                    _ => format!("An owner or admin of {workspace} can make one."),
+                },
+            ),
+            Place::Nothing => (
+                Icon::Channel,
+                "No channel selected".to_owned(),
+                "Pick one on the left.".to_owned(),
+            ),
+        };
+        (glyph, title, hint)
+    }
+
+    fn make_move(&mut self, chosen: Move, window: &mut Window, cx: &mut Context<Self>) {
+        match (chosen, self.channel) {
+            (Move::InvitePeople | Move::AddPeople, Some(channel)) => {
+                self.open_members_for(channel, true, window, cx)
+            }
+            (Move::SayHello, Some(_)) => self.say_hello(window, cx),
+            (Move::AddPicture, _) => {
+                let card = Found::on(SettingsTab::Profile, "Your card");
+                self.open_setting(card, window, cx)
+            }
+            (Move::NewChannel, _) => self.new_channel(window, cx),
+            (Move::InvitePeople | Move::AddPeople | Move::SayHello, None) => {}
+        }
+    }
+
+    /// Send a wave to the open channel, as its first message: with Undo, as anything you
+    /// send, and leaving what you've begun to write alone.
+    fn say_hello(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel else {
+            return;
+        };
+        // One at a time, until it's among the messages and the button is gone.
+        let said = self.list.as_ref().is_some_and(|l| l.len() > 0);
+        if said || !self.saying_hello.insert(channel) {
+            return;
+        }
+        // The button goes with the first message, and the keys with it.
+        self.focus_composer(window, cx);
+        let options = SendOptions {
+            hold: self.client.undo_send().hold(),
+            ..SendOptions::default()
+        };
+        let client = self.client.clone();
+        let sent = async move { client.send_with(channel, HELLO, Vec::new(), options).await };
+        let job = self.rt.spawn(sent);
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.saying_hello.remove(&channel);
+                match result {
+                    Ok(Ok(queued)) => {
+                        if this.channel == Some(channel) {
+                            this.refresh_list();
+                        }
+                        if let Some(until) = queued.undo_until {
+                            let timeline = Timeline::Channel(channel);
+                            this.offer_undo_send(timeline, queued.message, until, cx);
+                        }
+                    }
+                    Ok(Err(e)) => this.show_failure(Some("Not queued"), &e, cx),
+                    Err(e) => this.show_problem(format!("Not queued: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
