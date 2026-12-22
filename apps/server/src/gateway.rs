@@ -176,6 +176,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_voice_pings = features.iter().any(|f| f == version::VOICE_PING);
     let wants_friends = features.iter().any(|f| f == version::FRIENDS);
     let wants_direct_calls = features.iter().any(|f| f == version::CALLS_DIRECT);
+    let wants_inbox = features.iter().any(|f| f == version::INBOX);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -217,6 +218,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_voice_pings,
         wants_friends,
         wants_direct_calls,
+        wants_inbox,
     });
     let result = async {
         // Everything sent before the live pump.

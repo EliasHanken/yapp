@@ -1,6 +1,8 @@
 //! Message persistence: idempotent, sequenced writes, paged history, and edits and
 //! deletes stamped with the channel's next revision (ADR-0004 and its amendment).
 
+use std::collections::HashMap;
+
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -22,6 +24,7 @@ use crate::authz;
 use crate::blocks;
 use crate::db::is_unique_violation;
 use crate::error::AppError;
+use crate::inbox;
 use crate::moderation;
 use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
@@ -52,6 +55,9 @@ pub struct Posted {
     /// Whom the conversation waits on (pending message requests): their requests now
     /// show this message.
     pub waiting_on: Vec<UserId>,
+    /// Whose Activity it changed: those it needs, and its author if it answered
+    /// something.
+    pub inboxes: Vec<UserId>,
 }
 
 impl PostOutcome {
@@ -188,6 +194,46 @@ macro_rules! select_messages {
 }
 pub(crate) use select_messages;
 
+/// The messages `ids`, as anyone reading them sees them. The caller checks who may.
+pub(crate) async fn by_ids(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<MessageId, MessageDto>, AppError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<MessageRow> = sqlx::query_as(concat!(select_messages!(), "WHERE m.id = ANY($1)"))
+        .bind(ids)
+        .fetch_all(conn)
+        .await?;
+    rows.into_iter()
+        .map(|row| row.into_dto().map(|m| (m.id, m)))
+        .collect()
+}
+
+/// How much of a thread a message's author had seen when they wrote it there: sending it
+/// marks no more than that read, and finishes no more in Activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    /// All of it: they're sending it now.
+    All,
+    /// Up to this reply, as their app says: it waited in a queue there.
+    UpTo(Seq),
+    /// Nobody knows: they wrote it some time ago, and the server sends it.
+    Unknown,
+}
+
+impl Seen {
+    /// The last reply they had seen when theirs is `own` (thread seqs), if that's known.
+    fn before(self, own: i64) -> Option<i64> {
+        match self {
+            Seen::All => Some(own),
+            Seen::UpTo(seq) => Some(seq.get().min(own)),
+            Seen::Unknown => None,
+        }
+    }
+}
+
 /// What a new message carries: text, files, a GIF, or a mix; and what it answers, if
 /// anything.
 pub struct Content {
@@ -209,6 +255,8 @@ pub struct Content {
     may_hold: bool,
     /// A held message a moderator released: past the filter and the gate already.
     released: bool,
+    /// How much of its thread its author had seen.
+    seen: Seen,
 }
 
 impl Content {
@@ -237,6 +285,7 @@ impl Content {
             forwarded: None,
             may_hold: false,
             released: false,
+            seen: Seen::All,
         })
     }
 
@@ -290,6 +339,7 @@ impl Content {
             forwarded: None,
             may_hold: false,
             released: false,
+            seen: Seen::All,
         }
     }
 
@@ -311,10 +361,17 @@ impl Content {
         }
     }
 
-    /// A held message a moderator released: not screened or gated again.
+    /// Written when its author had `seen` that much of its thread.
+    pub fn having_seen(self, seen: Seen) -> Self {
+        Content { seen, ..self }
+    }
+
+    /// A held message a moderator released: not screened or gated again, and its author
+    /// wrote it a while ago.
     pub(crate) fn released(self) -> Self {
         Content {
             released: true,
+            seen: Seen::Unknown,
             ..self
         }
     }
@@ -383,6 +440,7 @@ impl From<MessageBody> for Content {
             forwarded: None,
             may_hold: false,
             released: false,
+            seen: Seen::All,
         }
     }
 }
@@ -518,11 +576,15 @@ async fn post_within(
         let waiting_on = crate::dm_requests::waiting_on(&mut *tx, channel)
             .await
             .map_err(|e| PostError::App(e.into()))?;
+        let inboxes = inbox::needed_by(&mut *tx, channel, message.id)
+            .await
+            .map_err(PostError::App)?;
         return Ok(PostOutcome::Replayed(Posted {
             message,
             thread,
             follows: Vec::new(),
             waiting_on,
+            inboxes,
         }));
     }
     // Sent again after it was held: held still, not held twice (beta slice 5b).
@@ -669,20 +731,39 @@ async fn post_within(
         }
         _ => {}
     }
-    let follows = match (content.thread_root, thread_seq) {
-        (Some(root), Some(n)) => crate::thread_follows::after_reply(
+    let seen = thread_seq.and_then(|own| content.seen.before(own));
+    let follows = match content.thread_root {
+        Some(root) => crate::thread_follows::after_reply(
             &mut *tx,
             channel,
             root,
             author,
-            n,
+            seen.unwrap_or(0),
             &content.body,
             forum,
         )
         .await
         .map_err(PostError::App)?,
-        _ => Vec::new(),
+        None => Vec::new(),
     };
+    let answered = content.thread_root.zip(seen);
+    let mut inboxes = inbox::after_answer(&mut *tx, author, content.reply_to, answered)
+        .await
+        .map_err(PostError::App)?;
+    // A forwarded copy's words are someone else's, said elsewhere: they name nobody here.
+    if content.forwarded.is_none() {
+        let needed = inbox::after_post(
+            &mut *tx,
+            channel,
+            id,
+            author,
+            &content.body,
+            content.reply_to,
+        )
+        .await
+        .map_err(PostError::App)?;
+        inboxes.extend(needed);
+    }
     if let Some(poll) = &content.poll {
         polls::create(&mut *tx, id, poll)
             .await
@@ -712,6 +793,7 @@ async fn post_within(
         thread,
         follows,
         waiting_on,
+        inboxes,
     }))
 }
 
@@ -1080,25 +1162,29 @@ pub async fn edit_message(
         GifEdit::Remove => (true, None),
         GifEdit::Replace(g) => (true, Some(sqlx::types::Json(g))),
     };
-    sqlx::query(
-        "UPDATE messages SET body = $2, edited_at = now(), rev = $3,
-         gif = CASE WHEN $4 THEN $5 ELSE gif END,
-         components = CASE WHEN $6 THEN $7 ELSE components END WHERE id = $1",
+    let text = body.as_ref().map_or("", MessageBody::as_str);
+    let old_text: String = sqlx::query_scalar(
+        "UPDATE messages m SET body = $2, edited_at = now(), rev = $3,
+         gif = CASE WHEN $4 THEN $5 ELSE m.gif END,
+         components = CASE WHEN $6 THEN $7 ELSE m.components END
+         FROM messages old WHERE m.id = $1 AND old.id = m.id RETURNING old.body",
     )
     .bind(message.as_uuid())
-    .bind(body.as_ref().map_or("", MessageBody::as_str))
+    .bind(text)
     .bind(found.rev)
     .bind(change_gif)
     .bind(new_gif)
     .bind(components.is_some())
     .bind(components.as_ref().and_then(components_json))
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
+    let inboxes = inbox::after_edit(&mut tx, channel, message, actor, &old_text, text).await?;
     let message = finish_change(&mut tx, channel, message, found.rev, Change::Edited).await?;
     tx.commit().await?;
     Ok(Edited {
         message,
         files: removed.into_iter().map(AttachmentId::from_uuid).collect(),
+        inboxes,
     })
 }
 
@@ -1115,6 +1201,8 @@ pub struct Edited {
     pub message: MessageDto,
     /// The files it removed, whose rows are gone: delete their stored bytes.
     pub files: Vec<AttachmentId>,
+    /// Whose Activity it changed.
+    pub inboxes: Vec<UserId>,
 }
 
 /// Delete a message: your own, or any in a workspace channel when you are its owner or an
@@ -1207,6 +1295,7 @@ async fn erase(
             changed: false,
             files: Vec::new(),
             thread: None,
+            inboxes: Vec::new(),
         });
     }
     sqlx::query(
@@ -1228,6 +1317,7 @@ async fn erase(
         .bind(message.as_uuid())
         .execute(&mut *tx)
         .await?;
+    let inboxes = inbox::after_delete(&mut *tx, channel, message).await?;
     let files: Vec<Uuid> =
         sqlx::query_scalar("DELETE FROM attachments WHERE message_id = $1 RETURNING id")
             .bind(message.as_uuid())
@@ -1254,6 +1344,7 @@ async fn erase(
         changed: true,
         files: files.into_iter().map(AttachmentId::from_uuid).collect(),
         thread,
+        inboxes,
     })
 }
 
@@ -1275,6 +1366,8 @@ pub struct Deleted {
     pub files: Vec<AttachmentId>,
     /// For a reply in a thread: the thread's summary afterwards.
     pub thread: Option<ThreadDto>,
+    /// Whose Activity it left.
+    pub inboxes: Vec<UserId>,
 }
 
 /// The channel's latest revision: every edit and delete up to it is committed.

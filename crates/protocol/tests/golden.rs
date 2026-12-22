@@ -200,6 +200,7 @@ fn golden_messages() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     check("message", &message());
@@ -215,6 +216,7 @@ fn golden_messages() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     let mut reply = message();
@@ -475,7 +477,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::CAMERA),
+        Some(&yapp_protocol::version::INBOX),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -485,6 +487,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::APPS_DEV, "apps.dev.v1");
     assert_eq!(yapp_protocol::version::FRIENDS, "friends.v1");
     assert_eq!(yapp_protocol::version::CALLS_DIRECT, "calls.direct.v1");
+    assert_eq!(yapp_protocol::version::INBOX, "inbox.v1");
 }
 
 #[test]
@@ -1203,6 +1206,7 @@ fn attachment_types() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
 }
@@ -1802,6 +1806,7 @@ fn gif_types() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     check(
@@ -1940,6 +1945,22 @@ fn thread_types() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
+        },
+    );
+    check(
+        "post_message_request_queued_in_thread",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(7)),
+            body: "from the train".into(),
+            attachment_ids: Vec::new(),
+            reply_to: None,
+            gif: None,
+            thread_root: Some(MessageId::from_uuid(uid(4))),
+            also_in_channel: false,
+            poll: None,
+            silent: false,
+            thread_read_seq: Some(Seq::try_from(3).unwrap()),
         },
     );
     check(
@@ -1954,6 +1975,7 @@ fn thread_types() {
             also_in_channel: true,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     check(
@@ -2138,6 +2160,7 @@ fn poll_types() {
                 ends_in_secs: Some(86_400),
             }),
             silent: false,
+            thread_read_seq: None,
         },
     );
     check(
@@ -2469,6 +2492,45 @@ fn golden_reminders() {
         },
     );
     check("frame_reminders_changed", &ServerFrame::RemindersChanged);
+}
+
+/// Activity (`inbox.v1`).
+#[test]
+fn golden_inbox() {
+    use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse, SetInboxDoneRequest};
+    let mention = InboxItemDto {
+        message: message(),
+        kind: InboxKind::Mention,
+        since: datetime!(2026-12-13 10:24:00 UTC),
+        seen: false,
+        done_at: None,
+    };
+    check(
+        "inbox_response",
+        &InboxResponse {
+            items: vec![
+                mention.clone(),
+                InboxItemDto {
+                    kind: InboxKind::Reply,
+                    seen: true,
+                    done_at: Some(datetime!(2026-12-13 11:00:00 UTC)),
+                    ..mention
+                },
+            ],
+            next_cursor: Some("o.1765621440000000.01900000000070008000000000000004".into()),
+            done: vec![MessageId::from_uuid(uid(9))],
+        },
+    );
+    check(
+        "set_inbox_done_request",
+        &SetInboxDoneRequest {
+            message_ids: vec![MessageId::from_uuid(uid(4))],
+            done: true,
+        },
+    );
+    check("frame_inbox_changed", &ServerFrame::InboxChanged);
+    let extra = r#"{"message_ids":[],"done":true,"until":"tomorrow"}"#;
+    assert!(serde_json::from_str::<SetInboxDoneRequest>(extra).is_err());
 }
 
 #[test]
@@ -3416,15 +3478,17 @@ fn direct_call_types() {
 }
 
 #[test]
-fn the_app_doesnt_name_direct_calls_before_it_speaks_them() {
-    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
+    use yapp_protocol::version::{
+        CALLS_DIRECT, FEATURES, INBOX, SERVER_ONLY_FEATURES, app_features,
+    };
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, INBOX]);
     let named = app_features();
-    assert!(!named.contains(&CALLS_DIRECT));
+    assert!(!named.contains(&CALLS_DIRECT) && !named.contains(&INBOX));
     let rest: Vec<&str> = FEATURES
         .iter()
         .copied()
-        .filter(|f| *f != CALLS_DIRECT)
+        .filter(|f| ![CALLS_DIRECT, INBOX].contains(f))
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
 }

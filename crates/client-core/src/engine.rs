@@ -935,6 +935,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
+        // Activity (`inbox.v1`): not named yet either, until its slice 3.
+        ServerFrame::InboxChanged => {}
     }
     None
 }
@@ -1070,6 +1072,9 @@ async fn send_message(sh: &Shared, it: &OutboxItem) -> Result<crate::api::Sent, 
                         .load(std::sync::atomic::Ordering::Relaxed),
                 poll: None,
                 silent: it.silent,
+                // Said once this app keeps Activity (its slice 3): a server without
+                // `inbox.v1` refuses the field.
+                thread_read_seq: None,
             },
         )
         .await

@@ -34,6 +34,7 @@ pub mod gateway;
 pub mod gifs;
 pub mod http;
 pub mod hub;
+pub mod inbox;
 pub mod invite_page;
 pub mod invites;
 pub mod limits;

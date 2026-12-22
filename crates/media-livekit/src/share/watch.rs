@@ -47,6 +47,7 @@ use super::repairs::Repairs;
 use super::stall::{self, Stall, Totals};
 use crate::capture::preview::next_due;
 use crate::capture::{FrameSize, fit_within};
+use crate::receiving;
 
 /// The repair packets asked of the media server with a watched share while it loses
 /// packets: a quarter of its packets at least, more when loss is high. Only that
@@ -153,7 +154,7 @@ impl Watchers {
         }
         drop(watch);
         for share in tracks_of(room, identity, source) {
-            share.set_enabled(false);
+            receiving::set(&share, false);
         }
     }
 
@@ -214,7 +215,7 @@ impl Watchers {
                 watch.reader = Some(read(video, publication, watch));
             }
             // Unwatched while it was on its way.
-            None => publication.set_enabled(false),
+            None => receiving::set(publication, false),
         }
     }
 
@@ -352,7 +353,7 @@ async fn ask_keyframe(share: &RemoteTrackPublication, watched: &AtomicBool) {
 /// the server keeps the repairs as they were. A camera's size is the one it's drawn at,
 /// so the media server sends the layer that fits.
 fn receive(share: &RemoteTrackPublication, size: Option<TrackDimension>) {
-    share.set_enabled(true);
+    receiving::set(share, true);
     share.update_video_dimensions(size.unwrap_or_else(|| share.dimension()));
 }
 
@@ -366,7 +367,7 @@ struct Paused<'a> {
 
 impl<'a> Paused<'a> {
     fn new(share: &'a RemoteTrackPublication, watched: &'a AtomicBool) -> Self {
-        share.set_enabled(false);
+        receiving::set(share, false);
         Paused { share, watched }
     }
 }

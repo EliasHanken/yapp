@@ -701,6 +701,12 @@ pub struct PostMessageRequest {
     /// mention, but it's still unread. A server from before this refuses the field.
     #[serde(default, skip_serializing_if = "is_false")]
     pub silent: bool,
+    /// With `thread_root`: the last reply there you had seen when you wrote this (its
+    /// thread seq, 0 for none). For one that waited in an app's queue: what came after
+    /// stays unread, and in Activity unfinished. Without it, you had seen all of it. A
+    /// server without `inbox.v1` refuses the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_read_seq: Option<Seq>,
 }
 
 /// A GIF picked from the server's GIF provider, to send: its id, and the search that
