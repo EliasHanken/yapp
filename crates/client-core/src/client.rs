@@ -787,6 +787,7 @@ impl ClientHandle {
             server_camera: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
+            server_official_apps: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             hosting: Default::default(),

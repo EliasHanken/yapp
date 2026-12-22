@@ -8,16 +8,19 @@
 //! The webhook secret and the bot token come back once, in responses whose `Debug` is
 //! redacted; what to do with them is the caller's to decide.
 
+use std::sync::atomic::Ordering;
+
 use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::{
     AppDto, Approval, BotTokenResponse, InstallAppRequest, InstallAppResponse, InstallationDto,
     ListAppsResponse, ListInstallationsResponse, ManifestUpload, RegisterAppResponse,
     WorkspaceAppDto, WorkspaceAppsResponse,
 };
+use yapp_protocol::official::OfficialAppsResponse;
 
 use crate::api::ApiError;
 use crate::client::ClientHandle;
-use crate::error::Result;
+use crate::error::{ClientError, Result};
 
 impl ClientHandle {
     /// Register an app from its `yapp-app.toml` (instance admins). The answer holds its
@@ -40,6 +43,21 @@ impl ClientHandle {
     pub async fn app_by_manifest_id(&self, manifest_id: &str) -> Result<AppDto> {
         let path = format!("/v1/apps/lookup/{}", path_segment(manifest_id));
         Ok(self.shared.api.get_json(&path).await?)
+    }
+
+    /// Whether the server has YAPP's official bots (`official_apps.v1`), as of the last
+    /// connection: offer them only then; false until connected once.
+    pub fn server_has_official_apps(&self) -> bool {
+        self.shared.server_official_apps.load(Ordering::Relaxed)
+    }
+
+    /// The official apps you may add to a workspace, and whether their bots run
+    /// ([`Self::server_has_official_apps`]).
+    pub async fn official_apps(&self) -> Result<OfficialAppsResponse> {
+        if !self.server_has_official_apps() {
+            return Err(ClientError::ServerOutdated);
+        }
+        Ok(self.shared.api.get_json("/v1/apps/official").await?)
     }
 
     /// The apps you registered.

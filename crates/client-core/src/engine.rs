@@ -18,9 +18,9 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, LINK_CARDS, MCP,
-    MODERATION, MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROOMS,
-    THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST, VOICE_PING, WEBHOOKS, WELCOME,
-    app_features,
+    MODERATION, MUTE_TIMED, OFFICIAL_APPS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
+    REMINDERS, ROOMS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST, VOICE_PING,
+    WEBHOOKS, WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -139,6 +139,8 @@ pub(crate) struct Shared {
     pub(crate) server_mcp: std::sync::atomic::AtomicBool,
     /// Whether it has the Developer page's routes (`apps.dev.v1`).
     pub(crate) server_apps_dev: std::sync::atomic::AtomicBool,
+    /// It has YAPP's official bots (`official_apps.v1`).
+    pub(crate) server_official_apps: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
@@ -571,6 +573,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_apps_dev.store(
                 ready.features.iter().any(|f| f == APPS_DEV),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_official_apps.store(
+                ready.features.iter().any(|f| f == OFFICIAL_APPS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);

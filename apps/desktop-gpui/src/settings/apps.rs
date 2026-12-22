@@ -1,5 +1,5 @@
 //! Settings → This workspace → Apps (M3 slice 8), for the workspace's owner and admins:
-//! the apps installed here with their scopes, status and last delivery; installing one
+//! YAPP's own bots, added with one click ([`from_yapp`]); the apps installed here with their scopes, status and last delivery; installing one
 //! from a manifest they pick or paste, after reviewing its scopes; disabling, enabling,
 //! uninstalling, approving an upgrade and making a new bot token.
 //!
@@ -14,12 +14,14 @@ use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::InstallationDto;
+use yapp_protocol::official::OfficialAppsResponse;
 
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::remote::Remote;
 use crate::theme::Theme;
 
+mod from_yapp;
 pub(super) mod handover;
 pub(super) mod review;
 pub(super) mod status;
@@ -49,6 +51,8 @@ pub struct AppsPage {
     /// May register apps the server doesn't have yet.
     instance_admin: bool,
     installations: Remote<Vec<InstallationDto>>,
+    /// YAPP's own bots; `None` when the server has none to offer.
+    from_yapp: Option<Remote<OfficialAppsResponse>>,
     /// The app waiting for the admin's yes.
     review: Option<Review>,
     /// Secrets just made, to copy.
@@ -72,6 +76,7 @@ impl AppsPage {
         theme: Theme,
         workspace: (WorkspaceId, String),
     ) -> Self {
+        let from_yapp = client.server_has_official_apps().then_some(Remote::Loading);
         AppsPage {
             theme,
             rt,
@@ -81,6 +86,7 @@ impl AppsPage {
             workspace_name: workspace.1,
             instance_admin: false,
             installations: Remote::Loading,
+            from_yapp,
             review: None,
             handover: None,
             notice: None,
@@ -108,14 +114,26 @@ impl AppsPage {
         let workspace = self.workspace;
         self.reloads += 1;
         let this_reload = self.reloads;
+        let offers = self.from_yapp.is_some();
         let job = self.rt.spawn(async move {
             let admin = client.account().await.is_ok_and(|a| a.instance_admin);
-            (admin, client.installations(workspace).await)
+            let ours = match offers {
+                true => Some(client.official_apps().await),
+                false => None,
+            };
+            (admin, ours, client.installations(workspace).await)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let (admin, list) = match job.await {
-                Ok((admin, list)) => (admin, Remote::from_result(Ok(list))),
-                Err(e) => (false, Remote::Failed(e.to_string())),
+            let (admin, ours, list) = match job.await {
+                Ok((admin, ours, list)) => (
+                    admin,
+                    ours.map(|r| Remote::from_result(Ok(r))),
+                    Remote::from_result(Ok(list)),
+                ),
+                Err(e) => {
+                    let failed = offers.then(|| Remote::Failed(e.to_string()));
+                    (false, failed, Remote::Failed(e.to_string()))
+                }
             };
             let _ = this.update(cx, |this, cx| {
                 if this_reload != this.reloads {
@@ -123,6 +141,7 @@ impl AppsPage {
                 }
                 this.instance_admin = admin;
                 this.installations = list;
+                this.from_yapp = ours;
                 cx.notify();
             });
         }));
@@ -311,6 +330,10 @@ impl AppsPage {
         });
         let done = move |i: &InstallationDto| match on {
             true => format!("{} is running again.", i.bot.display_name),
+            false if i.official => format!(
+                "{} is disabled: it answers nobody until you enable it.",
+                i.bot.display_name
+            ),
             false => format!(
                 "{} is disabled: its token is refused and it gets no events.",
                 i.bot.display_name
@@ -321,7 +344,13 @@ impl AppsPage {
 
     fn ask_to_uninstall(&mut self, installation: &InstallationDto, cx: &mut Context<Self>) {
         let name = installation.bot.display_name.clone();
-        let ask = asks::uninstall_app(&name, &self.workspace_name);
+        let ask = match installation.official {
+            true => {
+                let app = installation.manifest["id"].as_str().unwrap_or_default();
+                asks::remove_official_app(&name, app, &self.workspace_name)
+            }
+            false => asks::uninstall_app(&name, &self.workspace_name),
+        };
         let id = installation.id;
         let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
             this.uninstall(id, name.clone(), cx)
@@ -335,13 +364,14 @@ impl AppsPage {
         }
         self.busy = true;
         let client = self.client.clone();
+        let workspace = self.workspace_name.clone();
         let job = self.rt.spawn(async move { client.uninstall_app(id).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 this.notice = Some(match done {
-                    Ok(Ok(())) => Ok(format!("{name} is uninstalled.")),
+                    Ok(Ok(())) => Ok(format!("{name} is gone from {workspace}.")),
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
                 });
