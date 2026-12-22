@@ -9,6 +9,8 @@
 //!   reconnects with backoff) or [`Bot::handle_webhook`] behind any HTTP server.
 //! - [`Interaction`]: someone used the bot; answer once, within three seconds, in the
 //!   channel or only to them.
+//! - [`Message`] and [`Card`]: what the bot says, with buttons, and a card that can show
+//!   a time, a progress bar or who's in.
 //! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget).
 //! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
 //!   rotation, a five-minute replay window).
@@ -27,6 +29,7 @@
 
 pub mod api;
 pub mod bot;
+pub mod card;
 pub mod dedup;
 pub mod error;
 pub mod gateway;
@@ -38,6 +41,7 @@ pub mod webhook;
 
 pub use api::{Client, Page};
 pub use bot::{Bot, Dispatched};
+pub use card::Card;
 pub use error::{Error, Result};
 pub use interaction::Interaction;
 pub use message::Message;
@@ -57,8 +61,8 @@ pub mod types {
     };
     pub use yapp_protocol::http::ErrorCode;
     pub use yapp_protocol::interactions::{
-        ButtonStyle, ChannelRefDto, ComponentDto, InteractionAction, InteractionData, NoteDto,
-        OptionValue, OptionValueDto, SelectDto, SelectOptionDto,
+        ButtonStyle, CardDto, ChannelRefDto, ComponentDto, InteractionAction, InteractionData,
+        NoteDto, OptionValue, OptionValueDto, SelectDto, SelectOptionDto,
     };
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }
