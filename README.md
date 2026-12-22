@@ -31,7 +31,9 @@ repository to the internet.
 
 The desktop app is used day to day on macOS, and on Windows by a team member (chat and a
 voice call across machines worked on 2026-12-15). CI builds and tests everything on Linux
-and Windows; Linux hasn't had a hands-on pass yet.
+and Windows. The Linux build of 0.0.2 starts without a window, so it can't be used. Since then
+CI also opens the Linux app's window on X11 and Wayland, but nobody has used it on a real
+Linux desktop yet.
 
 ## Quick start
 

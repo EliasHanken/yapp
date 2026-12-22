@@ -149,6 +149,8 @@ jobs:
       - run: cargo deny check
       # Run every test binary, so one failure does not hide the others.
       - run: cargo test --workspace --no-fail-fast
+      - name: The desktop app opens its window (X11 and Wayland)
+        uses: ./.github/actions/linux-window-smoke
       - name: Calls and screen shares over a bad network (prints what it measured)
         env:
           YAPP_TEST_NETEM_CONTAINER: livekit-netem

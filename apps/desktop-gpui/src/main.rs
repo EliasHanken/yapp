@@ -254,8 +254,11 @@ fn main() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),
         }
+        if let Err(e) = lifecycle::display_found(cx) {
+            lifecycle::no_window(&e);
+        }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id,
@@ -266,7 +269,12 @@ fn main() {
                 lifecycle::manage(window, cx);
                 cx.new(|cx| Root::new(handle, source, bench, link_rx, window, cx))
             },
-        )
+        );
+        cx.spawn(async move |_| {
+            if let Err(e) = opening.await {
+                lifecycle::no_window(&format!("{e:#}"));
+            }
+        })
         .detach();
         cx.activate(true);
     });

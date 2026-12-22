@@ -10,8 +10,9 @@ say() { echo "  $*"; }
 bash -n scripts/release-macos.sh
 bash -n scripts/publish-update.sh
 bash -n scripts/check-update-env.sh
+bash -n scripts/linux-window-smoke.sh
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh packaging/check.sh
+    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh
     say "shellcheck: ok"
 fi
 
@@ -76,6 +77,18 @@ for path in ("target/dist/yapp_gpui.pdb", "target/dist/yapp-gpui.dwp"):
 action = open(".github/actions/linux-desktop-deps/action.yml").read()
 assert "Room on disk" in action and "/usr/local/lib/android" in action
 assert "uses: ./.github/actions/linux-desktop-deps" in workflow and "uses: ./.github/actions/linux-desktop-deps" in open(".github/workflows/ci.yml").read()
+
+# 0.0.2 ran on Linux without a window: both display backends stay on, and CI and the release
+# open the window, the release before it uploads the binary and the AppImage.
+manifest = open("apps/desktop-gpui/Cargo.toml").read()
+assert re.search(r"""cfg\(target_os = "linux"\)'\.dependencies\]\ngpui_platform = .*"wayland", "x11\"""", manifest), \
+    "the Linux app is built with Wayland and X11"
+smoke = "uses: ./.github/actions/linux-window-smoke"
+assert smoke in open(".github/workflows/ci.yml").read() and smoke in workflow
+linux_job = workflow.split("\n  linux:\n", 1)[1]
+assert linux_job.index(smoke) < linux_job.index("gh release upload"), "the window is checked before the upload"
+appimage = linux_job.split("- name: AppImage", 1)[1]
+assert appimage.index('linux-window-smoke.sh "$asset"') < appimage.index("gh release upload")
 
 # Updates (ADR-0018): a real release is built with our team ID and the update source and
 # keys; the update signing key never reaches the repository or CI.
