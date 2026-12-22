@@ -477,12 +477,19 @@ impl Shell {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(Theme::space(1))
                         .text_size(px(t.size.caption))
                         .children(picks)
                         .child(div().flex_1())
-                        .child(div().text_color(c.muted).child(keys)),
+                        .child(
+                            div()
+                                .debug_selector(|| "form-keys".into())
+                                .min_w_0()
+                                .text_color(c.muted)
+                                .child(keys),
+                        ),
                 )
                 .into_any_element(),
         )

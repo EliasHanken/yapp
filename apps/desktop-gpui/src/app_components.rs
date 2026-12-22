@@ -201,6 +201,7 @@ impl Shell {
         let state = self.state_of(on, &button.custom_id);
         let (channel, message, bot) = (on.channel, on.message, on.bot.clone());
         let (custom_id, label) = (button.custom_id.clone(), button.label.clone());
+        let for_tests = button.custom_id.clone();
         chip(
             SharedString::from(format!("component-{}-{i}", on.local_id)),
             &button.label,
@@ -209,6 +210,7 @@ impl Shell {
             &on.bot,
             &t,
         )
+        .debug_selector(move || format!("component-{for_tests}"))
         .when(state != Some(InteractionState::Waiting), |d| {
             d.on_click(cx.listener(move |this, _, _, cx| {
                 this.pick(

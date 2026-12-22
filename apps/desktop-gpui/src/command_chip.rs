@@ -18,9 +18,11 @@ use yapp_client_core::composer::sources::builtin_command_action;
 use yapp_client_core::composer::{Chip, Visual};
 
 use crate::composer::ComposeTarget;
+use crate::composer_tools::TOOL_ROW;
 use crate::shell::Shell;
 use crate::text_input::MESSAGE_ROW;
 use crate::theme::Theme;
+use crate::ui::fitting::fitting;
 use crate::ui::keycap::keycap;
 
 impl Shell {
@@ -152,6 +154,10 @@ impl Shell {
         let Some(fixed) = fixed else {
             return false;
         };
+        // Its own command may be on its way: Tab waits for it.
+        if self.looking_for_commands(target) {
+            return true;
+        }
         if let Some(composer) = self.composer_mut(target) {
             composer.stop_suggesting(cx);
             composer
@@ -209,8 +215,17 @@ impl Shell {
     }
 
     /// The channel composer's row while a command is written: who answers it and
-    /// where, Esc to cancel, and Run (Send's split, labelled for a command).
+    /// where, Esc to cancel if there's room to say so, and Run (Send's split, labelled
+    /// for a command).
     pub(crate) fn render_command_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.composer(ComposeTarget::Channel)?.command()?;
+        let row = cx.processor(|this, with_hint, _, cx| {
+            (this.command_row(with_hint, cx)).unwrap_or_else(|| div().into_any_element())
+        });
+        Some(fitting(&[true, false], TOOL_ROW, row).into_any_element())
+    }
+
+    fn command_row(&self, with_hint: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = ComposeTarget::Channel;
         let picked = self.composer(target)?.command()?;
         let t = self.theme;
@@ -235,6 +250,7 @@ impl Shell {
         let spoken = format!("{}{line}", who.clone().unwrap_or_default());
         Some(
             div()
+                .w_full()
                 .flex()
                 .items_center()
                 .gap(px(2.0))
@@ -246,6 +262,7 @@ impl Shell {
                         .id("command-answers")
                         .role(Role::Status)
                         .aria_label(SharedString::from(spoken))
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(Theme::space(2))
@@ -255,31 +272,36 @@ impl Shell {
                         .child(crate::composer_palette::action_visual(&visual, &t))
                         .child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .children(who.map(|who| {
                                     div()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_color(c.soft)
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(who)
                                 }))
-                                .child(line),
+                                .child(div().min_w_0().truncate().child(line)),
                         ),
                 )
                 .child(div().flex_1())
                 .child(
                     div()
+                        .flex_none()
                         .flex()
                         .items_center()
                         .gap(Theme::space(2))
-                        .child(key_hint("escape", "cancel", &t))
-                        .child(self.render_send_split("Run", cx)),
+                        .when(with_hint, |d| d.child(key_hint("escape", "cancel", &t)))
+                        .child(self.render_send_split("Run", true, cx)),
                 )
                 .into_any_element(),
         )
     }
 
     /// The line in place of the tool row when the draft names a command nothing here
-    /// has: once its name is done (a space after it), or Enter was pressed on it.
+    /// has: once its name is done (a space after it), or Enter was pressed on it. While
+    /// the commands are being fetched, that it's being looked for.
     pub(crate) fn render_typo_line(
         &self,
         target: ComposeTarget,
@@ -294,8 +316,12 @@ impl Shell {
             .filter(|typo| typo.finished || composer.typo_asked)?;
         let t = self.theme;
         let c = t.colors;
-        let line = typo.line();
-        let fix = typo.suggestion.is_some();
+        let looking = self.looking_for_commands(target);
+        let line = match looking {
+            true => looking_for(typo.name),
+            false => typo.line(),
+        };
+        let fix = typo.suggestion.is_some() && !looking;
         Some(
             div()
                 .id("command-typo")
@@ -319,6 +345,11 @@ impl Shell {
     }
 }
 
+/// Said of a name nothing here has while the commands there are now are on their way.
+pub(crate) fn looking_for(name: &str) -> String {
+    format!("Looking for /{name}…")
+}
+
 /// A keycap and what it does, as the tool row teaches one key at a time.
 pub(crate) fn key_hint(keys: &str, what: &'static str, t: &Theme) -> gpui::Div {
     div()
@@ -327,6 +358,7 @@ pub(crate) fn key_hint(keys: &str, what: &'static str, t: &Theme) -> gpui::Div {
         .gap(px(5.0))
         .text_size(px(t.size.caption - 0.5))
         .text_color(t.colors.muted)
+        .debug_selector(|| "composer-key-hint".into())
         .child(keycap(keys, t))
         .child(what)
 }

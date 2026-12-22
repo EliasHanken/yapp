@@ -34,7 +34,7 @@ use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::receiving;
 use crate::sent::Sent;
 use crate::share::Sharer;
-use crate::share::watch::{Watchers, ask_again, hear_everyone};
+use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
@@ -157,9 +157,11 @@ impl LiveKitCall {
         };
         let devices_opened = devices.is_some().then(|| started.elapsed());
         let track = LocalAudioTrack::create_audio_track("microphone", source);
+        // Muted before it is published, so a muted join never sends a sound.
+        let microphone = Microphone::new(track.clone(), controls.send);
         let set_chain: SetChain = if devices.is_some() {
-            let track = track.clone();
-            Box::new(move |chain| set_chain(&track, chain))
+            let microphone = microphone.clone();
+            Box::new(move |chain| microphone.set_chain(chain))
         } else {
             // Headless: libwebrtc processes nothing; there is nothing to set.
             Box::new(|_| {})
@@ -170,14 +172,9 @@ impl LiveKitCall {
             controls.noise_suppression,
             events.clone(),
         );
-        // Muted before it is published, so a muted join never sends a sound.
-        let microphone = Microphone::new(track.clone(), controls.send);
         let mut options = room_options();
         if pass.microphone {
-            options.publish_tracks = vec![(
-                LocalTrack::Audio(track.clone()),
-                microphone_publish_options(),
-            )];
+            options.publish_tracks = vec![(LocalTrack::Audio(track), microphone_publish_options())];
         }
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
@@ -224,7 +221,8 @@ impl LiveKitCall {
                 events.clone(),
             )
         });
-        let meter = meter::watch(track, events.clone());
+        let measured = microphone.clone();
+        let meter = meter::watch(move || measured.track(), events.clone());
         let keeper = tokio::spawn(microphone.clone().keep(room.clone(), events.clone()));
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
@@ -342,7 +340,7 @@ impl Call for LiveKitCall {
                 let switched = devices::select(&platform, kind, device.as_ref(), IfGone::Fail);
                 if kind == DeviceKind::Input {
                     microphone.with_sending(|sending| {
-                        if !*sending && platform.is_recording_initialized() {
+                        if !sending && platform.is_recording_initialized() {
                             let _ = platform.stop_recording();
                         }
                     });
@@ -562,7 +560,7 @@ fn others_speaking(room: &Room) -> Vec<HeardSpeaker> {
 
 /// Deafened: the media server stops sending us that track, and it isn't played.
 fn hear_or_not(publication: &RemoteTrackPublication, deafened: bool) {
-    if publication.kind() == TrackKind::Audio {
+    if always_heard(publication) {
         receiving::set(publication, !deafened);
     }
 }
@@ -638,7 +636,7 @@ async fn follow(
             }
             RoomEvent::LocalTrackRepublished { publication, .. } => {
                 if publication.source() == TrackSource::Microphone {
-                    microphone.republished();
+                    microphone.republished(&room, &publication).await;
                 }
                 for sent in &sent {
                     sent.republished(&room, &publication).await;
@@ -816,6 +814,8 @@ mod microphone_tests;
 mod receiving_tests;
 #[cfg(test)]
 mod reconnect_tests;
+#[cfg(test)]
+mod voices_tests;
 
 #[cfg(test)]
 mod tests {

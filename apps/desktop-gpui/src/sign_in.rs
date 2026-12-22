@@ -34,6 +34,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::problem::problem;
 use joining::Joining;
 
 /// Emitted with the new client once signing in (or creating the account) succeeds.
@@ -677,15 +678,7 @@ impl Render for SignIn {
                         d.child(form::field(label, &self.confirm, &t, window, cx))
                     })
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(
-                            div()
-                                .id("sign-in-error")
-                                .role(Role::Alert)
-                                .aria_label(SharedString::from(e.clone()))
-                                .text_color(c.danger)
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(e),
-                        )
+                        d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
                     })
                     .child(
                         button::primary_button("sign-in-button", button, !self.busy, &t)

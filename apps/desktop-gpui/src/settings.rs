@@ -27,6 +27,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::outcome;
 use crate::ui::section_label::section_label;
 
 mod about;
@@ -264,6 +265,8 @@ pub enum SettingsEvent {
     AccountDeletionRefused,
     /// Play this sound once, as Settings › Sounds previews it.
     PreviewSound(crate::sounds::Sound),
+    /// An app was added to the workspace, removed or changed (Settings › Apps).
+    AppsChanged,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -441,6 +444,7 @@ impl SettingsPanel {
             subs.push(
                 cx.subscribe(apps, |_, _, event: &apps::AppsEvent, cx| match event {
                     apps::AppsEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
+                    apps::AppsEvent::Changed => cx.emit(SettingsEvent::AppsChanged),
                 }),
             );
         }
@@ -1041,13 +1045,7 @@ impl SettingsPanel {
                     }),
                 ),
             };
-        let result = self.invite_result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let result = self.invite_result.clone().map(|r| outcome(r, &t));
         // The page's title already says "Invites": no section heading under it.
         Some(
             div()
@@ -1147,19 +1145,12 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
         let button: SharedString = if self.changing {
             "Changing…".into()
         } else {
             "Change password".into()
         };
-        let result = self.password_result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let result = self.password_result.clone().map(|r| outcome(r, &t));
         section(&t, "Change password")
             .child(form::field(
                 "Current password",
