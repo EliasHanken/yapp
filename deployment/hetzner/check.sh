@@ -174,7 +174,13 @@ for arch, runner in (("x86_64", "ubuntu-24.04"), ("aarch64", "ubuntu-24.04-arm")
     assert re.search(rf"- arch: {arch}\n\s+runner: {runner}\n", release), f"the release builds {arch} on {runner}"
 print("  deploy, rollback, restore, release: ok")
 
-caddy = "\n".join(l for l in open("Caddyfile").read().splitlines() if not l.lstrip().startswith("#"))
+# Only set-names.sh writes the names: it never loses one that is served (names-test.sh).
+setup = code("box/setup.sh")
+assert "site.env" not in setup and "/etc/caddy/Caddyfile" not in setup, "setup.sh leaves the names to set-names.sh"
+assert setup.index('set-names.sh" "$site" --check') < setup.index("apt-get"), "a wrong site.conf is refused before anything changes"
+assert setup.index("systemctl daemon-reload") < setup.rindex('set-names.sh" "$site"'), "Caddy restarts with its drop-in loaded"
+
+caddy = code("Caddyfile") + "\n" + code("Caddyfile.updates")
 assert re.search(r"servers \{\s*timeouts \{\s*read_header \d+s\s*idle \d+m\s*\}\s*\}", caddy), \
     "Caddy drops connections that send no request"
 assert "log_credentials" not in caddy, "Caddy must keep redacting credentials in logs"
@@ -187,7 +193,7 @@ assert re.search(r"log default \{\s*format filter \{\s*request>uri regexp " + re
 snippet = re.search(r"^\(access_log\) \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
 assert re.search(r"format filter \{\s*request>uri regexp \[\?\]\.\* \?\s*\}", snippet), \
     "no query string may reach a log: LiveKit's access_token, search terms (T54)"
-for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN"):
+for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN", "UPDATES_DOMAIN:updates.invalid"):
     block = re.search(r"^\{\$" + site + r"\} \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
     assert "import access_log" in block and not re.search(r"^\s*log\b", block, re.M), \
         f"{site} logs only through the filtered snippet"
@@ -199,20 +205,30 @@ print("  Caddyfile: ok")
 PY
 
 if command -v caddy >/dev/null; then
+    # With one name, and with an old one beside the new one and a name for updates, as
+    # box/set-names.sh writes them.
     # validate opens the log files, so they go to the scratch directory here.
     mkdir -p "$tmp/caddy-logs"
-    sed "s|/var/log/caddy/|$tmp/caddy-logs/|" Caddyfile > "$tmp/Caddyfile"
-    YAPP_DOMAIN=chat.example.org MEDIA_DOMAIN=media.example.org ACME_EMAIL=ops@example.org \
+    cp Caddyfile "$tmp/one.caddy"
+    cat Caddyfile Caddyfile.updates > "$tmp/two.caddy"
+    export ACME_EMAIL=ops@example.org
+    for names in one two; do
+        case $names in
+            one) export YAPP_DOMAIN=chat.example.org MEDIA_DOMAIN=media.example.org ;;
+            two) export YAPP_DOMAIN="chat.example.com, chat.example.org" \
+                MEDIA_DOMAIN="media.example.com, media.example.org" UPDATES_DOMAIN=updates.example.com ;;
+        esac
+        sed "s|/var/log/caddy/|$tmp/caddy-logs/|" "$tmp/$names.caddy" > "$tmp/Caddyfile"
         caddy validate --adapter caddyfile --config "$tmp/Caddyfile" >/dev/null 2>&1 \
-        || { caddy validate --adapter caddyfile --config "$tmp/Caddyfile"; exit 1; }
-    caddy fmt Caddyfile >/dev/null 2>&1 || { echo "Caddyfile isn't formatted: caddy fmt --overwrite" >&2; exit 1; }
-    # Every logger Caddy ends up with, the default one included, drops query strings.
-    YAPP_DOMAIN=chat.example.org MEDIA_DOMAIN=media.example.org ACME_EMAIL=ops@example.org \
-        caddy adapt --config Caddyfile 2>/dev/null | python3 -c '
-import json, sys
-logs = json.load(sys.stdin)["logging"]["logs"]
-assert "default" in logs and len(logs) >= 3, sorted(logs)
-import re
+            || { caddy validate --adapter caddyfile --config "$tmp/Caddyfile"; exit 1; }
+        caddy fmt "$tmp/$names.caddy" >/dev/null 2>&1 || { echo "Caddyfile isn't formatted: caddy fmt --overwrite" >&2; exit 1; }
+        caddy adapt --adapter caddyfile --config "$tmp/$names.caddy" 2>/dev/null | python3 -c '
+import json, os, re, sys
+config = json.load(sys.stdin)
+# Every logger Caddy ends up with, the default one included, drops query strings.
+logs = config["logging"]["logs"]
+two = "UPDATES_DOMAIN" in os.environ
+assert "default" in logs and len(logs) == (4 if two else 3), sorted(logs)
 for name, log in logs.items():
     uri = log.get("encoder", {}).get("fields", {}).get("request>uri", {})
     assert uri.get("filter") == "regexp", f"logger {name} keeps query strings"
@@ -220,7 +236,22 @@ for name, log in logs.items():
     assert "q=x" not in seen, f"logger {name} keeps query strings: {seen}"
     if name == "default":
         assert "SECRET" not in seen, f"the default logger keeps webhook tokens: {seen}"
-' 
+# Each name leads to its own server, the old one to the same as the new one.
+servers = config["apps"]["http"]["servers"].values()
+routes = {tuple(r["match"][0]["host"]): json.dumps(r["handle"]) for s in servers for r in s["routes"]}
+def leads_to(key, what):
+    hosts = tuple(os.environ[key].split(", "))
+    assert hosts in routes, f"{hosts} not together in {list(routes)}"
+    for word in what:
+        assert word in routes[hosts], f"{hosts} must lead to {word}"
+leads_to("YAPP_DOMAIN", ["127.0.0.1:7171", "/desktop/", "\"/srv/yapp-updates\""])
+leads_to("MEDIA_DOMAIN", ["127.0.0.1:7880"])
+if two:
+    leads_to("UPDATES_DOMAIN", ["\"/srv/yapp-updates-domain\"", "no-cache"])
+assert len(routes) == (3 if two else 2), list(routes)
+'
+    done
+    unset YAPP_DOMAIN MEDIA_DOMAIN UPDATES_DOMAIN ACME_EMAIL
     say "caddy validate and fmt: ok"
 else
     say "caddy: not installed, validate skipped"
