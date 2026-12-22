@@ -11,6 +11,7 @@ const ROUTES: &[&str] = &[
     "/v1/bot/gateway",
     "/v1/bot/members",
     "/v1/bot/channels/:id/messages",
+    "/v1/bot/channels/:id/readers",
     "/v1/bot/channels/:id/messages/:message_id",
     "/v1/bot/channels/:id/messages/:message_id/reactions/:emoji",
     "/v1/bot/interactions/:id/answer",

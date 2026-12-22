@@ -34,6 +34,7 @@ mod mentions_inbox;
 mod moderation;
 mod mutes;
 mod newer_server;
+mod official_apps;
 mod onboarding;
 mod passkeys;
 mod peace;
