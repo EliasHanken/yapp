@@ -93,6 +93,12 @@ impl MaskThread {
         self.shared.lock().mask.take()
     }
 
+    /// Whether a mask came that hasn't been taken.
+    #[cfg(test)]
+    pub(super) fn has_mask(&self) -> bool {
+        self.shared.lock().mask.is_some()
+    }
+
     /// Why the thread ended by itself (its segmenter failed or panicked), if it did.
     pub(crate) fn broken(&self) -> Option<String> {
         self.shared.lock().broken.clone()

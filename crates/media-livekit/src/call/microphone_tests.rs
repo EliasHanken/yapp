@@ -7,7 +7,7 @@ use std::time::Duration;
 use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::ChannelId;
 
-use super::reconnect_tests::{Placed, T, placed_in};
+use super::reconnect_tests::{Placed, T, Turn, placed_in, turn};
 use super::*;
 use crate::{Headless, Pace};
 
@@ -19,6 +19,7 @@ const ON_ITS_WAY: Duration = Duration::from_millis(700);
 
 /// You, saying a steady tone, and someone listening to it.
 struct Heard {
+    _turn: Turn,
     you: Placed,
     listener: Placed,
     /// When the listener last heard you.
@@ -26,6 +27,7 @@ struct Heard {
 }
 
 async fn heard() -> Option<Heard> {
+    let turn = turn().await;
     let channel = ChannelId::new();
     let last = Arc::new(Mutex::new(None));
     let hear = {
@@ -49,6 +51,7 @@ async fn heard() -> Option<Heard> {
     let listener = placed_in(channel, listening).await?;
     let you = placed_in(channel, speaking).await?;
     let heard = Heard {
+        _turn: turn,
         you,
         listener,
         last,
