@@ -22,6 +22,8 @@ mod tests;
 pub(crate) enum Face {
     /// Under a voice room, where who's in it is listed.
     InRoom(UserId),
+    /// On the card of your call, while something else is on screen (`live_call.rs`).
+    OnCard(UserId),
     /// Yours, on the bar at the foot of the sidebar.
     Yours,
 }

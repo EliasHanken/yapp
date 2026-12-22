@@ -16,6 +16,8 @@ pub struct Here {
     /// Your call is up and this device can share.
     pub may_share: bool,
     pub sharing: bool,
+    /// Someone's share or camera is large (`watch_and_talk.rs`).
+    pub watching: bool,
     /// You may make a voice room in the workspace on screen.
     pub rooms: bool,
     /// You may invite people to it.
@@ -38,7 +40,7 @@ pub struct Here {
 impl Here {
     /// Asked each time a list is made: you may join or leave a call while it's open.
     /// `workspace` is the one on screen and what you are there, and `in_composer` what
-    /// the composer offers.
+    /// the composer offers. Whether something large is watched is the shell's to add.
     pub fn now(
         client: &ClientHandle,
         workspace: Option<(WorkspaceId, Role)>,
@@ -55,6 +57,7 @@ impl Here {
             in_voice: client.my_voice_channel().is_some(),
             may_share: share.is_some() && !sharing,
             sharing,
+            watching: false,
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),
             invites: workspace.is_some_and(|(_, role)| role.manages_channels()),
             camera: crate::camera::camera_shown() && client.has_camera(),

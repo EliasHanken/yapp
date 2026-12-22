@@ -447,7 +447,7 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .child(
+            .children((!self.picture_alone()).then(|| {
                 div()
                     .flex_none()
                     .flex()
@@ -468,11 +468,12 @@ impl Shell {
                             .child(title),
                     )
                     .children(size)
+                    .child(self.render_only_picture_button(cx))
                     .child(
                         icon_button("camera-shrink", Icon::Shrink, "Back to the call (Esc)", &t)
                             .on_click(cx.listener(|this, _, _, cx| this.enlarge_camera(None, cx))),
-                    ),
-            )
+                    )
+            }))
             .child(
                 div().flex_1().min_h_0().p(Theme::space(3)).child(
                     div()

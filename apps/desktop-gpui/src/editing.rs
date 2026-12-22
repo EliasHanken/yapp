@@ -10,7 +10,6 @@ use gpui::{
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
-use yapp_client_core::composer::ListKey;
 use yapp_domain::{AttachmentId, ChannelId, MessageBody, MessageId};
 
 use crate::composer::ComposeTarget;
@@ -20,10 +19,11 @@ use crate::errors;
 use crate::icons::Icon;
 use crate::message_actions::last_editable;
 use crate::shell::{Shell, input_colors};
-use crate::text_input::{Cancel, CaretMoved, MESSAGE_ROW, Navigate, Submit, TextInput};
+use crate::text_input::{Cancel, CaretMoved, MESSAGE_ROW, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 
 /// A message being edited in place.
 pub struct Editing {
@@ -44,7 +44,7 @@ pub struct Editing {
     /// Whether the edit box, not the composer, is where you were last typing: the
     /// composer's emoji button then writes here.
     pub typing_here: bool,
-    _subs: [Subscription; 5],
+    _subs: [Subscription; 4],
 }
 
 impl Editing {
@@ -85,12 +85,6 @@ impl Shell {
             }),
             cx.subscribe_in(&input, window, |this, _, _: &Cancel, window, cx| {
                 this.cancel_edit(window, cx)
-            }),
-            // It has no list for Tab to choose from.
-            cx.subscribe_in(&input, window, |this, _, key: &Navigate, window, cx| {
-                if key.0 == ListKey::Tab {
-                    this.step_control(true, window, cx);
-                }
             }),
             cx.subscribe(&input, |this, input, _: &CaretMoved, cx| {
                 this.selection_moved(&input, cx)
@@ -292,14 +286,7 @@ impl Shell {
                     .child(help),
             )
             .when_some(editing.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("edit-error")
-                        .role(Role::Alert)
-                        .text_size(px(t.size.caption))
-                        .text_color(c.danger)
-                        .child(e),
-                )
+                d.child(problem(e, &t).text_size(px(t.size.caption)))
             })
             .into_any_element()
     }

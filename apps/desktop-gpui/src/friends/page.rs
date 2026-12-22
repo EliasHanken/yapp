@@ -30,6 +30,7 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// A picture on the page, in points.
@@ -291,16 +292,11 @@ impl FriendsPage {
     fn render_error(&self) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
         self.error.clone().map(|e| {
-            div()
-                .id("friends-error")
-                .role(Role::Alert)
-                .aria_label(SharedString::from(e.clone()))
+            problem(e, &t)
                 .flex_none()
                 .px(Theme::space(4))
                 .py(Theme::space(2))
                 .text_size(px(t.size.small))
-                .text_color(t.colors.danger)
-                .child(e)
         })
     }
 
@@ -637,8 +633,9 @@ impl Render for FriendsPage {
         let offline = self.render_offline();
         let error = self.render_error();
         let body = self.render_lists(cx);
-        // Tab and Shift+Tab walk the page's buttons, going round inside it.
-        crate::form::trap_focus(div().id("friends-page"), &self.focus)
+        div()
+            .id("friends-page")
+            .track_focus(&self.focus)
             .flex_1()
             .min_h_0()
             .size_full()
@@ -838,13 +835,12 @@ mod tests {
 
     #[gpui::test]
     fn after_an_action_goes_through_the_page_has_the_keys(cx: &mut TestAppContext) {
-        cx.update(crate::form::bind_keys);
         let o = open(cx, everyone());
         let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
         o.cx.update(|window, cx| window.focus(&focus, cx));
         // To Remove Ida, as a keyboard user would (Add, the requests line, Message, Remove).
         for _ in 0..4 {
-            o.cx.simulate_keystrokes("tab");
+            crate::form::testing::step(o.cx);
         }
         let tree = a11y_tree::tree(o.cx);
         let on = tree
@@ -865,7 +861,7 @@ mod tests {
         o.cx.run_until_parked();
         let page_has_it = o.cx.update(|window, _| focus.is_focused(window));
         assert!(page_has_it, "the page took the keys");
-        o.cx.simulate_keystrokes("tab");
+        crate::form::testing::step(o.cx);
         let tree = a11y_tree::tree(o.cx);
         let on = tree
             .nodes
@@ -964,13 +960,12 @@ mod tests {
 
     #[gpui::test]
     fn tab_walks_every_button_in_reading_order(cx: &mut TestAppContext) {
-        cx.update(crate::form::bind_keys);
         let o = open(cx, everyone());
         let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
         o.cx.update(|window, cx| window.focus(&focus, cx));
         let mut seen = Vec::new();
         for _ in 0..9 {
-            o.cx.simulate_keystrokes("tab");
+            crate::form::testing::step(o.cx);
             let tree = a11y_tree::tree(o.cx);
             let focused = tree.focus.clone().expect("something has the keys");
             let node = tree
