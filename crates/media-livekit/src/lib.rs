@@ -74,6 +74,7 @@ mod receiving;
 mod sent;
 mod share;
 mod stats;
+mod taking_out;
 
 use std::fmt;
 use std::sync::Arc;

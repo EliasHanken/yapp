@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::apps::http as apps;
+use crate::apps::official;
 use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::client_addr::ClientKey;
 use crate::error::AppError;
@@ -204,6 +205,8 @@ pub struct Config {
     pub mcp_daily: crate::mcp::DailyCaps,
     /// Test events (`app.ping`) one person may send one app (Connect slice 2).
     pub test_events_per_caller: (usize, Duration),
+    /// YAPP's own bots: whether they're on, and where their process finds its key.
+    pub official_bots: crate::apps::official::OfficialBots,
     /// Rows the bot API's refusals of one installation's requests may add to its app's
     /// log: a bot hammering a refusal writes one now and then, not one a request.
     pub app_log_api_errors: (usize, Duration),
@@ -287,6 +290,7 @@ impl Default for Config {
             mcp_calls_per_person: (60, Duration::from_secs(60)),
             mcp_daily: crate::mcp::DailyCaps::default(),
             test_events_per_caller: (10, Duration::from_secs(60)),
+            official_bots: Default::default(),
             app_log_api_errors: (30, Duration::from_secs(60)),
         }
     }
@@ -343,6 +347,8 @@ pub struct AppState {
     pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
     /// The bot gateway's connections, one per installation.
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
+    /// The process that runs YAPP's own bots, if this start let one in.
+    pub bots_process: Arc<crate::apps::official::BotsProcess>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -516,6 +522,7 @@ impl AppState {
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
             bot_gateways: Arc::default(),
+            bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
             media: config.media.clone(),
@@ -868,6 +875,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(apps::delete_app),
         )
         .route("/v1/apps/lookup/{manifest_id}", get(apps::lookup_app))
+        .route("/v1/apps/official", get(official::http::list))
         .route("/v1/apps/{id}/versions", post(apps::upload))
         .route(
             "/v1/apps/{id}/webhook",
@@ -1199,10 +1207,37 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
         )
+        .route(
+            "/v1/bot/storage/{key}",
+            get(apps::bot_stored)
+                .put(apps::bot_store)
+                .delete(apps::bot_forget),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             apps::log_refusals,
         ))
+}
+
+/// What the official bots' process reaches, on a loopback listener of its own
+/// ([`official::start`]): its own two routes, by the start key, and the bot API for the
+/// tokens it gets there. The first two are on no other router.
+pub fn bots_router(state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/v1/app/installations/{id}/token",
+            post(official::http::token),
+        )
+        .merge(bot_api(&state))
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ))
+        // It waits for changes, longer than any other request may take.
+        .route("/v1/app/installations", get(official::http::installations))
+        .fallback(|| async { AppError::UnknownEndpoint })
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .with_state(state)
 }
 
 /// A server running on a background task.
@@ -1293,6 +1328,7 @@ async fn spawn_inner(
         .await
         .with_context(|| format!("bind {addr}"))?;
     let addr = listener.local_addr()?;
+    official::start(&state).await;
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
