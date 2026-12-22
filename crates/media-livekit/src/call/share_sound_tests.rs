@@ -1,6 +1,6 @@
 //! The sound of someone's share, as you hear it: only while you have that share open,
-//! whatever happens to the connection meanwhile. Sent here by a bare LiveKit client, as no
-//! YAPP app sends one yet. Against a real LiveKit; skipped unless one is running
+//! whatever happens to the connection meanwhile. Sent here by a bare LiveKit client; an app
+//! of ours sends only a drawn screen's, at the end. Against a real LiveKit; skipped unless one is running
 //! (tests/calls.rs's header says how). No sound card: what's played goes to an ear.
 
 use std::time::Duration;
@@ -14,6 +14,7 @@ use yapp_server::media::livekit::LiveKit;
 
 use super::reconnect_tests::{T, Turn, livekit, pass, turn};
 use super::*;
+use crate::capture::TestScreens;
 use crate::noise::CaptureNoise;
 use crate::{Headless, Pace, SAMPLE_RATE};
 
@@ -487,5 +488,88 @@ async fn the_sound_of_a_share_lights_nobodys_ring() {
     tokio::time::timeout(T, lit)
         .await
         .expect("a voice lights it");
+    heard.ends().await;
+}
+
+/// An app of ours in the room of `heard`, sharing the first drawn screen.
+async fn shares_a_drawn_screen(
+    heard: &Heard,
+    sources: &[MediaSource],
+) -> (LiveKitCall, mpsc::UnboundedReceiver<CallEvent>) {
+    let engine = LiveKitEngine::headless(Headless {
+        say: Arc::new(|_, samples| samples.fill(0)),
+        hear: None,
+        pace: Pace::default(),
+    })
+    .with_screens(Arc::new(TestScreens::default()));
+    let (events, said) = CallEvents::channel();
+    let (bo, _) = LiveKitCall::connect(
+        engine,
+        pass(&heard.media, heard.channel, sources),
+        controls(false, false),
+        DeviceSelection::default(),
+        events,
+    )
+    .await
+    .unwrap();
+    bo.share(ShareTarget::Screen(1)).await.unwrap();
+    (bo, said)
+}
+
+fn sent_from(call: &LiveKitCall, source: TrackSource) -> bool {
+    let all = call.room.local_participant().track_publications();
+    all.values().any(|p| p.source() == source)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawn_screens_tone_goes_with_the_share_and_ends_with_it() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    let sources = [
+        MediaSource::Microphone,
+        MediaSource::ScreenShare,
+        MediaSource::ScreenShareAudio,
+    ];
+    let (bo, mut said) = shares_a_drawn_screen(&heard, &sources).await;
+    let quiet = Duration::from_secs(1);
+    heard
+        .shares
+        .stays_quiet(quiet, "before it was opened")
+        .await;
+
+    let who = bo.room.local_participant().identity().to_string();
+    heard.you.set_share_volume(&who, ShareVolume::FULL);
+    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    // A fifth as loud as a headless call's tone.
+    heard.shares.comes_to_hear(330.0, 20.0).await;
+
+    let how = SimulateScenario::FullReconnect;
+    bo.room.simulate_scenario(how).await.unwrap();
+    let back = async { while !matches!(said.recv().await, Some(CallEvent::Reconnected)) {} };
+    tokio::time::timeout(T, back).await.expect("back");
+    heard.shares.comes_to_hear(330.0, 20.0).await;
+
+    bo.stop_sharing().await;
+    assert!(!sent_from(&bo, TrackSource::Screenshare));
+    assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
+    heard
+        .shares
+        .stays_quiet(quiet, "after it was stopped")
+        .await;
+    Box::new(bo).hang_up().await;
+    heard.ends().await;
+}
+
+/// Somebody who may share, but not speak.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_takes_no_sound_gets_the_picture() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    let (bo, _said) = shares_a_drawn_screen(&heard, &[MediaSource::ScreenShare]).await;
+    assert!(sent_from(&bo, TrackSource::Screenshare));
+    assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
+    Box::new(bo).hang_up().await;
     heard.ends().await;
 }

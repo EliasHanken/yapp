@@ -161,6 +161,11 @@ impl LiveKitEngine {
         self
     }
 
+    /// Whether calls open the microphone and the speakers.
+    pub fn has_devices(&self) -> bool {
+        matches!(self.audio, Audio::Devices)
+    }
+
     /// Shares capture with `screens` instead.
     pub fn with_screens(mut self, screens: Arc<dyn ScreenSource>) -> Self {
         self.screens = screens;
