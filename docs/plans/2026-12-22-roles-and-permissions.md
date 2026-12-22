@@ -146,7 +146,7 @@ holds together today share a switch, which keeps the list at 18.
 - **Moderators gain four things**, all weaker than removing someone, which they may do
   already. Nobody sees more than before.
 - **The Owner has every switch, Admins all but one line**: only the owner makes or unmakes
-  an admin. Whether admins get "Manage roles" at all is question 1. Neither role is
+  an admin. Whether admins get "Manage roles" at all is answer 3. Neither role is
   editable, so a workspace can't lock itself out.
 - **Moderator is editable.** So is **Everyone** (what each member has), but only its
   everyday switches: if everyone were staff, nobody could moderate anybody. A friends'
@@ -491,7 +491,7 @@ hangs up when the seat's room changes and connects to the new one with a fresh p
 |---|---|
 | Muted or deafened | The same. The flags travel with the seat, and the app's own choice isn't touched |
 | Push-to-talk, key held | Let go: a held key ends with the seat (`client-core/src/voice.rs` `set_here`). Press again |
-| Open microphone | Opens again **one second after** the toast and sound say where they are (new; question 2) |
+| Open microphone | Opens again **one second after** the toast and sound say where they are (new; answer 1) |
 | Sharing or camera on | Off, and stays off. The room changed; they decide again |
 | On two devices | Only the device in the call moves |
 | Losing connection just then | `reconnecting`: not moved |
@@ -714,21 +714,24 @@ should land close together: 6 and 7 without 9 can be used only through the API.
 4. **Known, not new**: a time-out doesn't silence someone already in a call (T66's
    residual). Slice 2.
 
-## For the founder
+## The founder's answers (2026-12-22)
 
-1. **May admins manage roles?** Today only the owner makes moderators. *Recommendation:
-   yes, everything but making admins*; an admin can already remove anyone they could
-   appoint. It does give existing admins something new, so What's new says it.
-2. **A moved person's open microphone**: open again after a one-second heads-up, or arrive
-   muted? *Recommendation: the heads-up.* Arriving muted is safer, but every move would be
-   followed by "you're muted", and muted people stay muted either way.
-3. **Should the owner be able to enter every private channel?** Today they can't, and this
-   plan keeps it so. *Recommendation: keep it*; it's a promise few chat apps make. The
-   cost: if everyone in a private channel leaves, nobody can open it again.
-4. **Guests** (someone who sees only the channels they're added to): part of this, or
-   later? *Recommendation: last slice of this*, small once the rest is in.
-5. **In new workspaces, may everyone move everyone?** *Recommendation: no, moderators and
-   up*, with one switch to open it, and on by default in the Friends or gaming template.
+1. **A moved person's open microphone** opens again after a one-second heads-up ("Moved to
+   Gaming by Mira", with Go back). Muted people stay muted.
+2. **Who may move people in new workspaces:** moderators and up. Workspaces made from the
+   Friends or Gaming template let everyone, and one switch changes it.
+
+Decided by the lead on the founder's delegation, open to a veto:
+
+3. **Admins may manage roles**, except making admins. An admin can already remove anyone
+   they could appoint; What's new says it.
+4. **The owner still can't enter every private channel.** It's a promise few chat apps
+   make. The cost: if everyone in a private channel leaves, nobody can open it again.
+5. **Guests** come as the last slice of this, once the rest is in.
+
+Folding channel sections (UX idea 8) and the moderators' own page (UX idea 16), both
+approved the same day, are designed with slices 7 and 9: a section is a natural place to
+say who sees its channels.
 
 ## Biggest risks
 
