@@ -451,6 +451,86 @@ async fn new_recovery_codes_replace_the_old_ones_once_confirmed(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::OK);
 }
 
+/// Whoever had the old password may have made codes with it, so changing the password
+/// ends every unused one, those still waiting to be saved too. New ones work as ever,
+/// and the account says it has none until then.
+#[sqlx::test(migrations = "./migrations")]
+async fn changing_the_password_ends_unused_codes(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up("dana", true).await;
+    let r = c.recover("dana", &dana.codes[0], NEW_PW).await;
+    let token = r.json::<LoginResponse>().await.unwrap().token;
+    assert_eq!(
+        c.codes_left(&token).await,
+        Some(9),
+        "using one keeps the rest"
+    );
+    let r = c.new_codes(&token, NEW_PW).await;
+    let waiting: RecoveryCodesResponse = r.json().await.unwrap();
+
+    let change = async |current: &str, new: &str| {
+        let body = json!({ "current_password": current, "new_password": new });
+        c.post_json(&token, "/v1/account/password", &body)
+            .await
+            .status()
+    };
+    assert_eq!(change("a wrong guess", PW).await, StatusCode::FORBIDDEN);
+    assert_eq!(c.codes_left(&token).await, Some(9), "nothing changed");
+    assert_eq!(change(NEW_PW, PW).await, StatusCode::NO_CONTENT);
+
+    assert_eq!(c.codes_left(&token).await, Some(0));
+    let r = c.recover("dana", &dana.codes[1], NEW_PW).await;
+    assert_eq!(error_code(r).await, "invalid_recovery");
+    let r = c.confirm(&token, waiting.batch).await;
+    assert_eq!(error_code(r).await, "recovery_codes_expired");
+    assert_eq!(c.rows().await, 1, "a used code keeps its record");
+
+    let r = c.new_codes(&token, PW).await;
+    let fresh: RecoveryCodesResponse = r.json().await.unwrap();
+    let r = c.confirm(&token, fresh.batch).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = c.recover("dana", &fresh.recovery_codes[0], NEW_PW).await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// A code used while the password is being changed waits for the change, then finds
+/// itself ended: neither waits for the other forever.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_code_used_during_a_password_change_finds_itself_ended(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up("dana", true).await;
+    // A password change that has the account and is still checking the password.
+    let mut change = c.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE username = 'dana' FOR UPDATE")
+        .execute(&mut *change)
+        .await
+        .unwrap();
+    let recovering = c.recover("dana", &dana.codes[0], NEW_PW);
+    let ending = async {
+        // The recovery has reached the account and waits for it.
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid) \
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        sqlx::query("DELETE FROM recovery_codes WHERE used_at IS NULL")
+            .execute(&mut *change)
+            .await
+            .unwrap();
+        change.commit().await.unwrap();
+    };
+    let (r, ()) = tokio::join!(recovering, ending);
+    assert_eq!(error_code(r).await, "invalid_recovery");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn unconfirmed_new_codes_leave_the_old_ones_working(pool: PgPool) {
     // Quitting before saving new codes must not leave the account with none.
