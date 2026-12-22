@@ -394,6 +394,16 @@ and answers it once, within 3 seconds.
   styles are refused; unknown fields are ignored. Clients draw them in their own style,
   as text: never markup. Editing a message with `components` replaces them (`[]`
   removes them); leaving `components` out keeps them. Deleting a message removes them.
+- **A card** (`message_cards.v1`, 2026-12-22) is a component too:
+  `{"type":"card","content":[…]}`, at most one a message, holding the nodes a widget has
+  (section 8) except buttons, which go beside it. It has less room than a widget: 32
+  nodes, 2,000 characters and 40 lines of text. It needs only `messages:write`, since
+  there is nothing in it to click. A message still needs text, and the text always shows
+  above the card: it's what search, notifications and older apps have, and a report
+  keeps the card's words beside it. An app that doesn't know cards skips it and shows
+  the text and the buttons. `GET /v1/bot/me` lists `message_cards.v1` in `features`; the
+  SDK leaves the card out for a server that doesn't. Changing a card is an edit: the
+  message keeps its place and marks nothing unread.
 - **Widget buttons** (M3 slice 6, section 8) are interactions too:
   `{"type":"widget_button","installation_id","widget_id","custom_id"}`, under the
   `widgets` scope; the event's action is `kind` `widget_button` (`widget_id`,
@@ -420,6 +430,18 @@ channel; the app draws it natively, in its own style.
   - `progress` (`value` of `max`, `max` from 1 to 1,000,000, an optional `label`)
   - `button` (as a message's: `custom_id`, `label`, `style`; at most 5, ids unique)
   - `divider`
+  - `time` (`at`, an instant from 2000 to 2199, an optional `label`), shown in each
+    reader's own zone with how far off it is
+  - `people` (`ids`, 1 to 50 users once each, 100 in all, an optional `label`), shown as
+    pictures and names, notifying nobody
+  - `channel` (`id`), a way into a channel
+
+  **People and channels are ids and stay ids.** The server doesn't look them up when a
+  bot sets them, so a refusal can't tell it what exists, and never puts a name beside
+  them. Each reader's app names only the people on its list of who can read this channel
+  and the channels on its own list, in the same workspace; both lists come from the read
+  rule in `authz.rs`. The rest read "1 person not in this channel" and "A channel you
+  can't see", the same words for private, gone and never there.
 
   At most 64 nodes in all (rows and items count) and 4,000 characters of text. No hidden
   characters anywhere (line breaks only in `text`). Unknown kinds or styles are refused;
