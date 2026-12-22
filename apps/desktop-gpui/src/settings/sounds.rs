@@ -12,6 +12,7 @@ use super::check::Check;
 use super::{SettingsEvent, SettingsPanel, choice_card, helper_text};
 use crate::errors;
 use crate::icons::Icon;
+use crate::settings::find::Findable as _;
 use crate::sounds::Sound;
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
@@ -134,6 +135,7 @@ impl SettingsPanel {
             .flex_col()
             .gap(Theme::space(2))
             .when(!prefs.on, |d| d.opacity(0.5))
+            .findable("Volume")
             .child(section_label("Volume", &t))
             .child(div().flex().gap(Theme::space(2)).children(steps))
             .into_any_element()

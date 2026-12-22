@@ -22,13 +22,14 @@ use gpui::{
 use yapp_client_core::VoiceInput;
 use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind};
 
-use super::SettingsPanel;
 use super::check::Check;
+use super::{SettingsPanel, SettingsTab};
 use crate::dropdown::{Dropdown, Picked};
 use crate::errors;
 use crate::form;
 use crate::push_to_talk::key_label;
 use crate::segmented::{segment, segmented};
+use crate::settings::find::{Findable as _, available};
 use crate::theme::Theme;
 use crate::ui::section_label::section_label;
 use devices::device_rows;
@@ -54,6 +55,11 @@ pub(super) struct VoicePage {
 }
 
 impl VoicePage {
+    /// Unfold Advanced, for a setting that's under it.
+    pub(super) fn show_advanced(&mut self) {
+        self.advanced_open = true;
+    }
+
     pub(super) fn new(theme: Theme, cx: &mut Context<SettingsPanel>) -> Self {
         let mic = cx.new(|cx| Dropdown::new("voice-mic", "Microphone", theme, cx));
         let speakers = cx.new(|cx| Dropdown::new("voice-speakers", "Speakers", theme, cx));
@@ -230,7 +236,7 @@ impl SettingsPanel {
 
     /// Open the meter and check on the devices picked now, unless they're already.
     fn sync_check(&mut self, cx: &mut Context<Self>) {
-        if self.tab != super::SettingsTab::Voice {
+        if self.tab != SettingsTab::Voice {
             return;
         }
         let Some(sensitivity) = self.voice.sensitivity.clone() else {
@@ -377,6 +383,7 @@ impl SettingsPanel {
         let note = devices::note(&device_rows(present, choice));
         let failed = choice.switch_failed.clone();
         div()
+            .findable(label)
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -521,6 +528,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
+            .findable("Mode")
             .child(section_label("Mode", &t))
             .child(modes)
             .child(caption(hint, &t))
@@ -531,9 +539,8 @@ impl SettingsPanel {
     pub(super) fn render_voice(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let devices = self.client.audio_devices();
         // Listing comes from the call engine: an app without one has nothing to list.
-        let listed = !devices.inputs.is_empty() || !devices.outputs.is_empty();
+        let listed = available(&self.client, SettingsTab::Voice, "Microphone");
         let mut sections = vec![self.render_input(listed, cx)];
         if listed {
             sections.push(self.render_output(cx));

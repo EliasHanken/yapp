@@ -1422,18 +1422,17 @@ impl Shell {
         panel.update(cx, |p, cx| p.show_app(bot, cx));
     }
 
-    /// The settings, open at `tab`.
-    pub(crate) fn open_settings_at(
+    /// The settings, open where `found` is, marked for a moment.
+    pub(crate) fn open_setting(
         &mut self,
-        tab: crate::settings::SettingsTab,
+        found: crate::settings::find::Found,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.fixture {
-            return;
+        if !self.fixture {
+            let panel = self.show_settings(window, cx);
+            panel.update(cx, |p, cx| p.show_found(found, cx));
         }
-        let panel = self.show_settings(window, cx);
-        panel.update(cx, |p, cx| p.select_tab(tab, cx));
     }
 
     /// Open the settings, in place of any other dialog.
@@ -1746,7 +1745,11 @@ impl Shell {
         let channels = self.channel_entries();
         let theme = self.theme;
         let rt = self.rt.clone();
-        let overlay = cx.new(|cx| SearchOverlay::new(client, rt, channels, theme, window, cx));
+        let role = self.workspaces.get(self.ws_ix).map(|w| w.role);
+        let pages = crate::settings::find::known_pages(&client, role);
+        let overlay = cx.new(|cx| {
+            SearchOverlay::new(client, rt, channels, theme, window, cx).with_settings(pages)
+        });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
             match ev {
@@ -1765,6 +1768,7 @@ impl Shell {
                 }
                 SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
                 SearchEvent::Run(command) => this.run_command(*command, window, cx),
+                SearchEvent::OpenSetting(found) => this.open_setting(*found, window, cx),
                 SearchEvent::Dismiss => {}
             }
         });

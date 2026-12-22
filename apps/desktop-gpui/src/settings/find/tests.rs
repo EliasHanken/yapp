@@ -1,0 +1,358 @@
+use std::collections::BTreeSet;
+
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use yapp_client_core::call::{AudioDevice, AudioDeviceId, AudioDeviceLists};
+
+use super::super::tests::{ALL_TABS, everything_on, panel, server_has};
+use super::*;
+use crate::a11y_tree::{self, A11yNode, A11yTree};
+use crate::settings::SettingsPanel;
+
+/// The settings drawn since the last page was opened, by their names.
+#[derive(Default)]
+struct Drawn(BTreeSet<&'static str>);
+
+impl Global for Drawn {}
+
+pub(super) fn drew(name: &'static str, cx: &mut App) {
+    cx.default_global::<Drawn>().0.insert(name);
+}
+
+/// Not settings: what a page says of itself, or what only a developer's build has.
+const NOT_SETTINGS: [&str; 1] = ["Crash now (dev)"];
+
+/// Something to choose, or a named card of it.
+fn is_setting(node: &A11yNode) -> bool {
+    let label = node.label.as_deref().unwrap_or_default();
+    let preview = label.starts_with("Preview") || label.starts_with("Sample");
+    match node.role.as_str() {
+        "CheckBox" | "RadioGroup" | "ComboBox" | "Slider" | "Switch" | "SpinButton" => true,
+        "Group" => !preview && !NOT_SETTINGS.contains(&label),
+        _ => false,
+    }
+}
+
+/// The settings in `tree` that nothing listed names, nor holds.
+fn unlisted(tree: &A11yTree, listed: &[&str]) -> Vec<String> {
+    let is_listed = |node: &A11yNode| {
+        // A row that turns something on says what it covers after its name.
+        let label = node.label.as_deref().unwrap_or_default();
+        let name = label.split(": ").next().unwrap_or_default();
+        listed.contains(&name)
+    };
+    // Whatever is inside a listed one is found with it.
+    let mut held: Vec<&A11yNode> = tree.nodes.iter().filter(|n| is_listed(n)).collect();
+    let mut inside = BTreeSet::new();
+    while let Some(node) = held.pop() {
+        if inside.insert(node.key.clone()) {
+            held.extend(tree.children_of(node));
+        }
+    }
+    let settings = tree.nodes.iter().filter(|n| is_setting(n));
+    settings
+        .filter(|n| !inside.contains(&n.key))
+        .map(|n| format!("{} {:?}", n.role, n.label))
+        .collect()
+}
+
+/// This fails when a setting is added to a page without being listed in
+/// [`settings_on`], or is listed and not marked with [`Findable::findable`].
+#[gpui::test]
+fn every_setting_can_be_found(cx: &mut TestAppContext) {
+    let (view, cx, _rt, client) = panel(cx, SettingsTab::Profile);
+    let mut wrong = Vec::new();
+    for tab in ALL_TABS {
+        cx.update(|_, cx| {
+            cx.set_global(Drawn::default());
+            view.update(cx, |p, cx| {
+                p.select_tab(tab, cx);
+                p.voice.show_advanced();
+            })
+        });
+        everything_on(&view, cx, &client);
+        let listed: Vec<&str> = settings_on(tab).iter().map(|s| s.0).collect();
+        for node in unlisted(&a11y_tree::tree(cx), &listed) {
+            wrong.push(format!("{tab:?}: {node} is not in settings_on"));
+        }
+        let drawn = cx.update(|_, cx| cx.global::<Drawn>().0.clone());
+        for name in listed.into_iter().chain([tab.label()]) {
+            if !drawn.contains(name) {
+                wrong.push(format!("{tab:?}: {name} is not marked findable"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a server or this computer may lack, and so its settings.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::settings) struct Has {
+    pub friends: bool,
+    pub dm_requests: bool,
+    pub two_factor: bool,
+    pub profile_extras: bool,
+    pub devices: bool,
+}
+
+impl Has {
+    pub const ALL: Has = Has {
+        friends: true,
+        dm_requests: true,
+        two_factor: true,
+        profile_extras: true,
+        devices: true,
+    };
+    const NONE: Has = Has {
+        friends: false,
+        dm_requests: false,
+        two_factor: false,
+        profile_extras: false,
+        devices: false,
+    };
+
+    /// A microphone and speakers, as an engine would list them.
+    pub fn devices(self) -> AudioDeviceLists {
+        if !self.devices {
+            return AudioDeviceLists::default();
+        }
+        let device = |name: &str| AudioDevice {
+            id: AudioDeviceId::new(name),
+            name: name.to_owned(),
+            is_default: true,
+        };
+        AudioDeviceLists {
+            inputs: vec![device("Test microphone")],
+            outputs: vec![device("Test speakers")],
+        }
+    }
+
+    /// Each of them missing by itself, then all, then none.
+    fn each_way() -> [Has; 7] {
+        let all = Has::ALL;
+        [
+            Has {
+                friends: false,
+                ..all
+            },
+            Has {
+                dm_requests: false,
+                ..all
+            },
+            Has {
+                two_factor: false,
+                ..all
+            },
+            Has {
+                profile_extras: false,
+                ..all
+            },
+            Has {
+                devices: false,
+                ..all
+            },
+            Has::NONE,
+            all,
+        ]
+    }
+}
+
+/// What typing a setting's name offers is what its page draws, whatever the server and
+/// this computer have.
+#[gpui::test]
+fn only_settings_that_are_there_are_offered(cx: &mut TestAppContext) {
+    let (view, cx, _rt, client) = panel(cx, SettingsTab::About);
+    let mut wrong = Vec::new();
+    for has in Has::each_way() {
+        for tab in ALL_TABS {
+            server_has(&view, cx, &client, has);
+            cx.update(|_, cx| {
+                cx.set_global(Drawn::default());
+                view.update(cx, |p, cx| {
+                    p.select_tab(tab, cx);
+                    p.voice.show_advanced();
+                })
+            });
+            server_has(&view, cx, &client, has);
+            cx.run_until_parked();
+            let drawn = cx.update(|_, cx| cx.global::<Drawn>().0.clone());
+            for &(name, _) in settings_on(tab) {
+                let offered = cx.update(|_, cx| {
+                    view.update(cx, |p, cx| {
+                        p.finder.input.update(cx, |i, cx| i.set_text(name, cx));
+                        let offered = p.found(cx).contains(&Found { tab, name });
+                        p.finder.input.update(cx, |i, cx| i.set_text("", cx));
+                        offered
+                    })
+                });
+                if offered != drawn.contains(name) {
+                    wrong.push(format!("{name}: offered {offered}, with {has:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+fn a_setting_left_out_of_the_list_is_noticed(cx: &mut TestAppContext) {
+    let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Messages);
+    let left_out = unlisted(&a11y_tree::tree(cx), &[]);
+    assert_eq!(left_out, ["RadioGroup Some(\"Undo Send\")"]);
+}
+
+fn found(query: &str) -> Vec<Found> {
+    matching(query, &ALL_TABS, |_, _| true)
+}
+
+#[test]
+fn a_setting_is_found_by_the_words_people_use() {
+    use SettingsTab::*;
+    for (query, tab, name) in [
+        ("undo send", Messages, "Undo Send"),
+        ("unsend", Messages, "Undo Send"),
+        ("dark mode", Appearance, "Theme"),
+        ("ptt", Voice, "Mode"),
+        ("push to talk", Voice, "Mode"),
+        ("2fa", Account, "Two-step sign-in"),
+        ("mic", Voice, "Microphone"),
+        ("background noise", Voice, "Noise suppression"),
+        ("ringtone", Sounds, "Calls"),
+        ("who can dm", Privacy, "Who can message me"),
+        ("log out", Devices, "Signed-in devices"),
+        ("nickname", Profile, "Your card"),
+    ] {
+        let first = found(query).first().copied();
+        assert_eq!(first, Some(Found { tab, name }), "{query}");
+    }
+}
+
+#[test]
+fn a_name_comes_before_other_words_and_nothing_typed_finds_nothing() {
+    let names: Vec<_> = found("server").iter().map(|f| f.name).collect();
+    assert_eq!(names[..2], ["Server", "Server version"]);
+    assert!(found("  ").is_empty());
+    assert!(found("server banana").is_empty());
+    assert!(found("e").len() <= MAX_FOUND);
+}
+
+#[test]
+fn only_pages_you_have_are_searched() {
+    let tabs = [SettingsTab::Voice, SettingsTab::About];
+    assert!(matching("webhook", &tabs, |_, _| true).is_empty());
+    assert!(!found("webhook").is_empty());
+}
+
+#[test]
+fn a_page_itself_isnt_said_to_be_on_a_page() {
+    let page = |query: &str| found(query)[0].page();
+    assert_eq!(page("webhooks"), None);
+    assert_eq!(page("undo"), Some("Messages"));
+}
+
+fn type_in(view: &gpui::Entity<SettingsPanel>, cx: &mut VisualTestContext, text: &str) {
+    cx.update(|window, cx| {
+        let input = view.read(cx).finder.input.clone();
+        window.focus(&gpui::Focusable::focus_handle(&input, cx), cx);
+    });
+    cx.simulate_input(text);
+    cx.run_until_parked();
+}
+
+fn listed(cx: &mut VisualTestContext) -> Vec<String> {
+    let tree = a11y_tree::tree(cx);
+    let options = tree.nodes.iter().filter(|n| n.role == "ListBoxOption");
+    options.filter_map(|n| n.label.clone()).collect()
+}
+
+fn tab_of(view: &gpui::Entity<SettingsPanel>, cx: &mut VisualTestContext) -> SettingsTab {
+    cx.update(|_, cx| view.read(cx).tab)
+}
+
+fn is_marked(name: &str, cx: &mut VisualTestContext) -> bool {
+    cx.update(|_, cx| marked(name, cx))
+}
+
+#[gpui::test]
+fn typing_lists_what_is_found_and_enter_shows_it_marked_for_a_moment(cx: &mut TestAppContext) {
+    let (view, cx, _rt, client) = panel(cx, SettingsTab::About);
+    everything_on(&view, cx, &client);
+    type_in(&view, cx, "loud");
+    assert_eq!(
+        listed(cx),
+        ["Make everyone equally loud, in Voice", "Volume, in Sounds"]
+    );
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(tab_of(&view, cx), SettingsTab::Sounds);
+    assert!(is_marked("Volume", cx));
+    assert!(listed(cx).is_empty(), "the menu is back");
+    cx.executor().advance_clock(MARKED_FOR);
+    cx.run_until_parked();
+    assert!(!is_marked("Volume", cx));
+}
+
+#[gpui::test]
+fn chosen_again_it_is_marked_as_long_again(cx: &mut TestAppContext) {
+    let (view, cx, _rt, _client) = panel(cx, SettingsTab::About);
+    for _ in 0..2 {
+        type_in(&view, cx, "volume");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.executor().advance_clock(MARKED_FOR * 3 / 4);
+        cx.run_until_parked();
+        assert!(is_marked("Volume", cx));
+    }
+    cx.executor().advance_clock(MARKED_FOR);
+    cx.run_until_parked();
+    assert!(!is_marked("Volume", cx));
+}
+
+#[gpui::test]
+fn a_setting_further_down_is_brought_into_view(cx: &mut TestAppContext) {
+    let (view, cx, _rt, client) = panel(cx, SettingsTab::About);
+    everything_on(&view, cx, &client);
+    type_in(&view, cx, "delete account");
+    let row = cx.debug_bounds("settings-found-0").expect("found").center();
+    cx.simulate_click(row, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(tab_of(&view, cx), SettingsTab::Account);
+    assert!(is_marked("Delete account", cx));
+    let page = cx.update(|_, cx| view.read(cx).page_scroll.clone());
+    assert!(page.offset().y < px(0.0), "it scrolled there");
+}
+
+#[gpui::test]
+fn a_setting_under_advanced_opens_it(cx: &mut TestAppContext) {
+    let (view, cx, _rt, _client) = panel(cx, SettingsTab::About);
+    type_in(&view, cx, "sensitivity");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(is_marked(SENSITIVITY, cx));
+}
+
+#[gpui::test]
+fn escape_drops_whats_typed_and_a_miss_says_so(cx: &mut TestAppContext) {
+    let (view, cx, _rt, _client) = panel(cx, SettingsTab::About);
+    type_in(&view, cx, "banana");
+    let none = a11y_tree::tree(cx)
+        .labelled("No setting by that name.")
+        .role
+        .clone();
+    assert_eq!(none, "Status");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let typed = cx.update(|_, cx| view.read(cx).finder.input.read(cx).text().to_owned());
+    assert_eq!(typed, "");
+}
+
+#[gpui::test]
+fn going_to_another_page_yourself_ends_the_search(cx: &mut TestAppContext) {
+    let (view, cx, _rt, _client) = panel(cx, SettingsTab::About);
+    type_in(&view, cx, "undo send");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(is_marked("Undo Send", cx));
+    cx.update(|_, cx| view.update(cx, |p, cx| p.go_to(SettingsTab::Sounds, cx)));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| cx.try_global::<Sought>().is_none()));
+}

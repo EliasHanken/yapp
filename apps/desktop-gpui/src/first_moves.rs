@@ -12,6 +12,7 @@ use yapp_domain::{ChannelKind, ChannelMedium, Seq};
 
 use crate::icons::Icon;
 use crate::settings::SettingsTab;
+use crate::settings::find::Found;
 use crate::shell::Shell;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
@@ -211,7 +212,10 @@ impl Shell {
                 self.open_members_for(channel, true, window, cx)
             }
             (Move::SayHello, Some(_)) => self.say_hello(window, cx),
-            (Move::AddPicture, _) => self.open_settings_at(SettingsTab::Profile, window, cx),
+            (Move::AddPicture, _) => {
+                let card = Found::on(SettingsTab::Profile, "Your card");
+                self.open_setting(card, window, cx)
+            }
             (Move::NewChannel, _) => self.new_channel(window, cx),
             (Move::InvitePeople | Move::AddPeople | Move::SayHello, None) => {}
         }

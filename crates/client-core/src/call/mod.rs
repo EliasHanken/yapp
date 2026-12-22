@@ -670,6 +670,13 @@ impl ClientHandle {
         self.shared.calls.lock().speakers.clone()
     }
 
+    /// Pretend these are the microphones and speakers there are, for an app's tests
+    /// without an engine.
+    #[cfg(feature = "testing")]
+    pub fn pretend_audio_devices(&self, lists: AudioDeviceLists) {
+        self.shared.calls.set_device_lists(lists);
+    }
+
     /// Pretend these people speak in your call now, for an app's tests without one.
     #[cfg(feature = "testing")]
     pub fn pretend_speakers(&self, speakers: Vec<Speaker>) {

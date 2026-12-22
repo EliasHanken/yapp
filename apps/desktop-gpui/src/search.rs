@@ -33,12 +33,16 @@ use crate::ui::shortcut;
 
 use crate::errors;
 
+use crate::settings::SettingsTab;
+use crate::settings::find::{self, Found};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use filters::{Choice, Filter};
 
 actions!(yapp_search, [SelectNext, SelectPrev]);
 
+/// How many settings are offered at most.
+const MAX_SETTINGS: usize = 5;
 const MAX_CHANNELS: usize = 8;
 const MAX_MESSAGES: usize = 20;
 /// Message search needs this many characters (the trigram index cannot match fewer).
@@ -157,6 +161,8 @@ impl Target {
 enum Hit {
     Channel(ChannelEntry),
     Command(Command),
+    /// A setting, or a page of them.
+    Setting(Found),
     Person(UserDto),
     /// What the filter being typed can be completed with; listed alone.
     Choice(Choice),
@@ -178,6 +184,7 @@ enum Group {
     Channels,
     Messages,
     Actions,
+    Settings,
 }
 
 impl Group {
@@ -188,6 +195,7 @@ impl Group {
             Group::Channels => "Channels",
             Group::Messages => "Messages",
             Group::Actions => "Actions",
+            Group::Settings => "Settings",
         }
     }
 }
@@ -203,6 +211,7 @@ impl Hit {
             },
             Hit::Message { .. } => Group::Messages,
             Hit::Command(_) => Group::Actions,
+            Hit::Setting(_) => Group::Settings,
         }
     }
 
@@ -212,7 +221,7 @@ impl Hit {
             Hit::Person(p) | Hit::Message { author: p, .. } => Some(p),
             Hit::Choice(choice) => choice.person.as_ref(),
             Hit::Channel(c) => c.other_person(),
-            Hit::Command(_) => None,
+            Hit::Command(_) | Hit::Setting(_) => None,
         }
     }
 }
@@ -248,6 +257,7 @@ pub enum SearchEvent {
     /// Open (or start) the one-to-one conversation with this person.
     OpenPerson(UserId),
     Run(Command),
+    OpenSetting(Found),
     Dismiss,
 }
 
@@ -275,6 +285,8 @@ pub struct SearchOverlay {
     /// The pictures of the people listed.
     images: ProfileImages,
     channels: Vec<ChannelEntry>,
+    /// The settings pages you have; what's on them is found too.
+    settings_pages: Vec<SettingsTab>,
     /// People you could message, once fetched.
     people: Vec<UserDto>,
     hits: Vec<Hit>,
@@ -308,7 +320,7 @@ impl SearchOverlay {
     ) -> Self {
         let input = cx.new(|cx| {
             TextInput::new(
-                "Search channels, people, messages and actions",
+                "Search channels, people, messages, actions and settings",
                 crate::shell::input_colors(&theme),
                 cx,
             )
@@ -334,6 +346,7 @@ impl SearchOverlay {
             _people_task: None,
             images: ProfileImages::default(),
             channels,
+            settings_pages: Vec::new(),
             people: Vec::new(),
             hits: Vec::new(),
             selected: 0,
@@ -347,6 +360,12 @@ impl SearchOverlay {
         this.update_query(cx);
         this.load_people(cx);
         this
+    }
+
+    /// Find the settings on these pages too.
+    pub(crate) fn with_settings(mut self, pages: Vec<SettingsTab>) -> Self {
+        self.settings_pages = pages;
+        self
     }
 
     /// Fetch who you could message; matches join the list when they arrive.
@@ -390,6 +409,10 @@ impl SearchOverlay {
                 .into_iter()
                 .map(Hit::Command),
         );
+        let settings = find::matching(&query, &self.settings_pages, |tab, name| {
+            find::available(&self.client, tab, name)
+        });
+        hits.extend(settings.into_iter().take(MAX_SETTINGS).map(Hit::Setting));
         hits.extend(
             palette::people(&query, &self.people, me)
                 .into_iter()
@@ -574,6 +597,7 @@ impl SearchOverlay {
             // Completed above.
             Hit::Choice(_) => return,
             Hit::Command(command) => SearchEvent::Run(*command),
+            Hit::Setting(found) => SearchEvent::OpenSetting(*found),
             Hit::Person(person) => SearchEvent::OpenPerson(person.id),
             Hit::Message {
                 channel, target, ..
@@ -668,6 +692,7 @@ impl SearchOverlay {
         }
         let shown = match hit {
             Hit::Command(command) => command.icon(),
+            Hit::Setting(found) => found.tab.icon(),
             Hit::Choice(choice) => choice.icon,
             Hit::Channel(ch) => ch.icon(),
             Hit::Person(_) | Hit::Message { .. } => Icon::Profile,
@@ -697,6 +722,7 @@ impl SearchOverlay {
                 Some(format!("@{}", p.username)),
             ),
             Hit::Command(command) => (command.label().into(), command.keys().map(shortcut::label)),
+            Hit::Setting(found) => (found.name.into(), found.page().map(str::to_owned)),
             Hit::Choice(choice) => (choice.label.clone().into(), choice.detail.clone()),
             Hit::Message {
                 author,
@@ -1285,6 +1311,7 @@ mod tests {
             .map(|h| match h {
                 Hit::Channel(c) => c.label.clone(),
                 Hit::Command(c) => c.label().to_owned(),
+                Hit::Setting(found) => found.name.to_owned(),
                 Hit::Person(p) => p.username.clone(),
                 Hit::Choice(c) => c.value.clone(),
                 Hit::Message { text, .. } => text.clone(),
@@ -1358,5 +1385,34 @@ mod tests {
             parse_snippet("open [only"),
             ("open [only".to_string(), None)
         );
+    }
+
+    #[gpui::test]
+    fn a_setting_is_found_and_opens_marked(cx: &mut gpui::TestAppContext) {
+        use crate::shell_fixture::{open, workspace};
+        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
+        let mut o = open(cx, vec![home], Vec::new());
+        o.shell(|s, window, cx| s.toggle_search(window, cx));
+        o.cx.simulate_input("dark mode");
+        o.cx.run_until_parked();
+        let tree = crate::a11y_tree::tree(o.cx);
+        tree.labelled("Theme, Appearance");
+        o.press("enter");
+        o.cx.run_until_parked();
+        assert!(o.shell(|s, _, _| s.modal_is(crate::shell::ModalKind::Settings)));
+        assert!(o.shell(|_, _, cx| find::marked("Theme", cx)));
+    }
+
+    #[gpui::test]
+    fn someone_who_cant_manage_webhooks_isnt_offered_them(cx: &mut gpui::TestAppContext) {
+        use crate::shell_fixture::{open, workspace};
+        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
+        let mut o = open(cx, vec![home], Vec::new());
+        o.shell(|s, _, _| {
+            let pages = find::known_pages(&s.client, Some(yapp_domain::Role::Member));
+            assert!(!pages.contains(&SettingsTab::Apps) && !pages.contains(&SettingsTab::Webhooks));
+            let pages = find::known_pages(&s.client, Some(yapp_domain::Role::Owner));
+            assert!(pages.contains(&SettingsTab::Apps));
+        });
     }
 }

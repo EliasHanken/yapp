@@ -82,6 +82,15 @@ impl ClientHandle {
         self.shared.server_profile_extras.load(Ordering::Relaxed)
     }
 
+    /// Pretend the last connection said whether the server has them, for an app's tests
+    /// with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_profile_extras(&self, has: bool) {
+        self.shared
+            .server_profile_extras
+            .store(has, Ordering::Relaxed);
+    }
+
     /// `user`'s status sentence (yours too), while it shows: they show as connected and
     /// not invisible, and its end hasn't passed. Changes arrive as
     /// [`ClientEvent::PresenceChanged`]; an end passing doesn't send one, so a view

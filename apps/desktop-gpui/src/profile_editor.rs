@@ -33,6 +33,8 @@ use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
+use crate::settings::SettingsTab;
+use crate::settings::find::{Findable as _, available};
 use crate::shell::input_colors;
 use crate::status_sentence::{self, StatusEnd};
 use crate::text_input::{Cancel, Changed as TextChanged, Submit, TextInput};
@@ -150,8 +152,6 @@ pub struct ProfileEditor {
     save_bar_pinned: bool,
     /// Outcome of the last save: a confirmation or an error.
     result: Option<Result<String, String>>,
-    /// The server has status sentences, colours and local time (`profile_extras.v1`).
-    extras: bool,
     /// Your status sentence as typed.
     status: Entity<TextInput>,
     /// When it clears, if chosen (`None`: as the saved one does).
@@ -309,7 +309,6 @@ impl ProfileEditor {
         // Tab out of the bio to the next control, as from every other field (#118).
         subs.push(form::tab_moves_on_from(&bio, window, cx));
         let mut editor = ProfileEditor {
-            extras: client.server_has_profile_extras(),
             status,
             status_end: None,
             saved_status: None,
@@ -351,6 +350,17 @@ impl ProfileEditor {
             let profile = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| this.loaded(profile, cx));
         }));
+    }
+
+    /// The server has status sentences, colours and local time (`profile_extras.v1`).
+    fn has_extras(&self) -> bool {
+        available(&self.client, SettingsTab::Profile, "Status")
+    }
+
+    /// Your profile is `saved`.
+    #[cfg(test)]
+    pub(crate) fn pretend_saved(&mut self, saved: ProfileDto, cx: &mut Context<Self>) {
+        self.loaded(Remote::Loaded(saved), cx);
     }
 
     /// The profile arrived (or didn't): show it, with what you changed last time
@@ -440,7 +450,7 @@ impl ProfileEditor {
         let Remote::Loaded(current) = &self.profile else {
             return ExtrasEdits::default();
         };
-        if !self.extras {
+        if !self.has_extras() {
             return ExtrasEdits::default();
         }
         let saved = self.saved_status.as_ref();
@@ -461,7 +471,7 @@ impl ProfileEditor {
     /// The sentence the card shows: as typed, else none.
     fn shown_sentence(&self, cx: &App) -> Option<String> {
         let typed = self.status.read(cx).text().trim();
-        (self.extras && !typed.is_empty()).then(|| typed.to_owned())
+        (self.has_extras() && !typed.is_empty()).then(|| typed.to_owned())
     }
 
     fn pick_colour(&mut self, colour: Option<ProfileColour>, cx: &mut Context<Self>) {
@@ -805,7 +815,7 @@ impl ProfileEditor {
                     .text_size(px(t.size.title))
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(match self.extras {
+            .child(match self.has_extras() {
                 true => crate::profile_card::status_line(
                     "editor-status-line",
                     &profile.user.username,
@@ -1046,6 +1056,7 @@ impl Render for ProfileEditor {
                             .flex_1()
                             .min_w(px(300.0))
                             .max_w(px(CARD_WIDTH))
+                            .findable("Your card")
                             .child(card),
                     )
                     .children(extras),
@@ -1123,7 +1134,7 @@ mod tests {
         let (view, cx, rt) = editor(cx, dark);
         cx.update(|_, cx| {
             view.update(cx, |e, cx| {
-                e.extras = true;
+                e.client.pretend_server_has_profile_extras(true);
                 cx.notify();
             })
         });
