@@ -113,10 +113,7 @@ impl Shell {
         let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
             (true, _) => None,
             (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
-            (false, false) => Some(
-                self.render_attachments(&row.attachments, cx)
-                    .into_any_element(),
-            ),
+            (false, false) => Some(self.render_attachments(&row, pane, cx).into_any_element()),
         };
         let edit_box = being_edited.then(|| self.render_edit_box(cx));
         let gif = match (being_edited, &row.gif, collapsed) {
@@ -593,7 +590,7 @@ impl Shell {
 }
 
 /// The name a person goes by here.
-fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
+pub(crate) fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
     match user.display_name.is_empty() {
         true => &user.username,
         false => &user.display_name,
@@ -615,10 +612,13 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool, officia
     if collapsed {
         return format!("{name}, {time}: message from someone you blocked");
     }
-    let files = match row.attachments.len() {
-        0 => String::new(),
-        1 => " (1 file)".to_owned(),
-        n => format!(" ({n} files)"),
+    let files = match row.attachments.as_slice() {
+        [] => String::new(),
+        [file] => match file.voice {
+            Some(voice) => format!(" ({})", crate::voice_message::spoken(voice)),
+            None => " (1 file)".to_owned(),
+        },
+        files => format!(" ({} files)", files.len()),
     };
     let gif = match &row.gif {
         Some(g) if g.title.trim().is_empty() => " (GIF)".to_owned(),
