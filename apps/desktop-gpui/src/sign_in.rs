@@ -654,132 +654,127 @@ impl Render for SignIn {
         if let Some((sheet, _, _)) = &self.codes {
             return screen.child(div().w(px(420.0)).child(sheet.clone()));
         }
-        if self.mode == Mode::Passkey {
-            return screen
+        let screen =
+            screen
+                .key_context(form::KEY_CONTEXT)
                 .track_focus(&self.focus)
-                .child(self.render_passkey_step(cx));
+                .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
+                    this.step_focus(true, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &FocusPrevField, window, cx| {
+                    this.step_focus(false, window, cx)
+                }));
+        if self.mode == Mode::Passkey {
+            return screen.child(self.render_passkey_step(cx));
         }
         let button = match self.busy {
             true => busy_label.into(),
             false => action,
         };
-        screen
-            .key_context(form::KEY_CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(
-                cx.listener(|this, _: &FocusNextField, window, cx| {
-                    this.step_focus(true, window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &FocusPrevField, window, cx| {
-                this.step_focus(false, window, cx)
-            }))
-            .child(
-                div()
-                    .id("sign-in")
-                    .role(Role::Form)
-                    .aria_label(title.clone())
-                    .w(px(340.0))
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(4))
-                    .child(self.render_place_title(title, cx))
-                    .when_some(self.notice.clone(), |d, notice| {
-                        d.child(div().text_color(c.muted).child(notice))
-                    })
-                    .when(code, |d| {
-                        d.child(
-                            div()
-                                .text_color(c.muted)
-                                .child("Enter the 6-digit code from your authenticator app."),
-                        )
-                        .child(form::field("Code", &self.code, &t, window, cx))
-                    })
-                    .when(register, |d| d.children(self.render_joining(window, cx)))
-                    .when(!code && !register, |d| {
-                        d.child(form::field("Server", &self.server, &t, window, cx))
-                            .child(form::field("Username", &self.username, &t, window, cx))
-                    })
-                    .when(recover, |d| {
-                        d.child(form::field(
-                            "Recovery code",
-                            &self.recovery_code,
-                            &t,
-                            window,
-                            cx,
-                        ))
-                    })
-                    .when(!code && !register, |d| {
-                        d.child(self.render_password(password_label, window, cx))
-                    })
-                    .when(recover, |d| {
-                        let label = "Repeat new password";
-                        d.child(form::field(label, &self.confirm, &t, window, cx))
-                    })
-                    .when_some(self.error.clone(), |d, e| {
-                        d.child(
-                            div()
-                                .id("sign-in-error")
-                                .role(Role::Alert)
-                                .aria_label(SharedString::from(e.clone()))
-                                .text_color(c.danger)
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(e),
-                        )
-                    })
-                    .child(
-                        button::primary_button("sign-in-button", button, !self.busy, &t)
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    )
-                    .when(self.offers_passkeys(cx), |d| {
-                        d.child(
-                            button::secondary_button("sign-in-passkey", passkey_step::TITLE, &t)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.start_passkey(window, cx)
-                                })),
-                        )
-                    })
-                    .child(
+        screen.child(
+            div()
+                .id("sign-in")
+                .role(Role::Form)
+                .aria_label(title.clone())
+                .w(px(340.0))
+                .flex()
+                .flex_col()
+                .gap(Theme::space(4))
+                .child(self.render_place_title(title, cx))
+                .when_some(self.notice.clone(), |d, notice| {
+                    d.child(div().text_color(c.muted).child(notice))
+                })
+                .when(code, |d| {
+                    d.child(
                         div()
-                            .id("switch-mode")
+                            .text_color(c.muted)
+                            .child("Enter the 6-digit code from your authenticator app."),
+                    )
+                    .child(form::field("Code", &self.code, &t, window, cx))
+                })
+                .when(register, |d| d.children(self.render_joining(window, cx)))
+                .when(!code && !register, |d| {
+                    d.child(form::field("Server", &self.server, &t, window, cx))
+                        .child(form::field("Username", &self.username, &t, window, cx))
+                })
+                .when(recover, |d| {
+                    d.child(form::field(
+                        "Recovery code",
+                        &self.recovery_code,
+                        &t,
+                        window,
+                        cx,
+                    ))
+                })
+                .when(!code && !register, |d| {
+                    d.child(self.render_password(password_label, window, cx))
+                })
+                .when(recover, |d| {
+                    let label = "Repeat new password";
+                    d.child(form::field(label, &self.confirm, &t, window, cx))
+                })
+                .when_some(self.error.clone(), |d, e| {
+                    d.child(
+                        div()
+                            .id("sign-in-error")
+                            .role(Role::Alert)
+                            .aria_label(SharedString::from(e.clone()))
+                            .text_color(c.danger)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(e),
+                    )
+                })
+                .child(
+                    button::primary_button("sign-in-button", button, !self.busy, &t)
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                )
+                .when(self.offers_passkeys(cx), |d| {
+                    d.child(
+                        button::secondary_button("sign-in-passkey", passkey_step::TITLE, &t)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.start_passkey(window, cx)),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .id("switch-mode")
+                        .role(Role::Button)
+                        .aria_label(switch)
+                        .map(reachable)
+                        .focus_visible(|s| s.underline())
+                        .text_size(px(t.size.small))
+                        .text_color(c.accent_text)
+                        .cursor_pointer()
+                        .flex()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _, window, cx| this.switch_mode(window, cx)))
+                        .child(switch),
+                )
+                .when(self.mode == Mode::SignIn || code, |d| {
+                    let forgot = match code {
+                        true => "Lost your phone? Use a recovery code",
+                        false => "Forgot password? Use a recovery code",
+                    };
+                    d.child(
+                        div()
+                            .id("forgot-password")
                             .role(Role::Button)
-                            .aria_label(switch)
+                            .aria_label(forgot)
                             .map(reachable)
                             .focus_visible(|s| s.underline())
                             .text_size(px(t.size.small))
-                            .text_color(c.accent_text)
+                            .text_color(c.muted)
                             .cursor_pointer()
                             .flex()
                             .justify_center()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.switch_mode(window, cx)),
-                            )
-                            .child(switch),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_mode(Mode::Recover, window, cx)
+                            }))
+                            .child(forgot),
                     )
-                    .when(self.mode == Mode::SignIn || code, |d| {
-                        let forgot = match code {
-                            true => "Lost your phone? Use a recovery code",
-                            false => "Forgot password? Use a recovery code",
-                        };
-                        d.child(
-                            div()
-                                .id("forgot-password")
-                                .role(Role::Button)
-                                .aria_label(forgot)
-                                .map(reachable)
-                                .focus_visible(|s| s.underline())
-                                .text_size(px(t.size.small))
-                                .text_color(c.muted)
-                                .cursor_pointer()
-                                .flex()
-                                .justify_center()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.set_mode(Mode::Recover, window, cx)
-                                }))
-                                .child(forgot),
-                        )
-                    }),
-            )
+                }),
+        )
     }
 }
 

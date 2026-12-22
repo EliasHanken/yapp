@@ -223,7 +223,11 @@ fn a_password_change_keeps_the_ticked_ones(cx: &mut TestAppContext) {
             .map(|n| (n.label.clone().unwrap(), n.toggled.clone().unwrap()))
             .collect::<Vec<_>>()
     };
-    let ticked = |name: &str, on: &str| (name.to_owned(), on.to_owned());
+    // With when it was added and used: two can have the same name.
+    let ticked = |name: &str, on: &str| {
+        let label = format!("{name}. Added 22 Dec 2026 · never used");
+        (label, on.to_owned())
+    };
     assert_eq!(
         boxes(&mut p),
         [ticked("Desk", "True"), ticked("Blue key", "True")]

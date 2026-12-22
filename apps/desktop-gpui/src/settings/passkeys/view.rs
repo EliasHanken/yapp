@@ -274,11 +274,20 @@ impl PasskeysSection {
         };
         let rows = list.iter().map(|p| {
             let (id, keep) = (p.id, !self.let_go.contains(&p.id));
+            // Two can have the same name.
+            let when = when_line(p, OffsetDateTime::now_utc(), &self.tz);
             check_row(
                 SharedString::from(format!("keep-passkey-{id}")),
                 p.name.clone(),
                 keep,
                 &t,
+            )
+            .aria_label(SharedString::from(format!("{}. {when}", p.name)))
+            .child(
+                div()
+                    .text_size(px(t.size.caption))
+                    .text_color(t.colors.muted)
+                    .child(when),
             )
             .on_click(cx.listener(move |panel, _, _, cx| {
                 panel.passkeys.update(cx, |p, cx| p.keep(id, !keep, cx));

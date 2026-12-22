@@ -19,6 +19,7 @@ struct Page<'a> {
 }
 
 fn page(cx: &mut TestAppContext) -> Page<'_> {
+    cx.update(crate::form::bind_keys);
     let rt = tokio::runtime::Runtime::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
     // Nothing listens there: this form asks nobody.
@@ -51,6 +52,24 @@ impl Page<'_> {
         let tree = a11y_tree::tree(self.cx);
         let buttons = tree.with_role("Button").into_iter();
         buttons.filter_map(|b| b.label.clone()).collect()
+    }
+
+    /// The buttons Tab reaches from here, in order, until one comes round again.
+    fn tabbed(&mut self) -> Vec<String> {
+        let mut reached = Vec::new();
+        for _ in 0..20 {
+            self.cx.simulate_keystrokes("tab");
+            let tree = a11y_tree::tree(self.cx);
+            let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+            let Some(label) = on.and_then(|n| n.label.clone()) else {
+                continue;
+            };
+            if reached.first() == Some(&label) {
+                break;
+            }
+            reached.push(label);
+        }
+        reached
     }
 
     /// The passkey page open in the browser, and what waits for it.
@@ -107,6 +126,30 @@ fn cancelling_stops_the_wait_and_brings_the_password_back(cx: &mut TestAppContex
     });
     assert!(stopped, "it stopped listening");
     assert!(a11y_tree::tree(p.cx).has("PasswordInput", "Password"));
+}
+
+#[gpui::test]
+fn tab_reaches_every_button(cx: &mut TestAppContext) {
+    let mut p = page(cx);
+    p.on(|f, _, cx| {
+        f.passkeys_at = Some(SERVER.into());
+        cx.notify();
+    });
+    let form = p.tabbed();
+    let at = |label: &str| form.iter().position(|l| l == label);
+    assert!(
+        at("Sign in") < at(TITLE) && at(TITLE).is_some(),
+        "right after the password's button: {form:?}"
+    );
+    let _waiting = p.open_browser();
+    assert_eq!(p.tabbed(), ["Open the page again", "Cancel"]);
+    p.cx.simulate_keystrokes("shift-tab enter");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    p.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    assert!(
+        p.on(|f, _, _| f.mode == Mode::SignIn),
+        "Cancel, by keyboard"
+    );
 }
 
 #[gpui::test]
