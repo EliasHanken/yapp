@@ -26,6 +26,7 @@ use yapp_protocol::scheduled::{EditScheduledRequest, ScheduledMessageDto};
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::reminders::UndoSet;
+use crate::reply_place::Goes;
 use crate::shell::Shell;
 use crate::text_input::MESSAGE_ROW;
 use crate::theme::Theme;
@@ -260,11 +261,10 @@ impl Shell {
             return;
         };
         let purpose = composer.form_for;
-        let thread_root = match target {
-            ComposeTarget::Thread => self.thread.as_ref().map(|t| t.root),
-            ComposeTarget::Channel => None,
-        };
-        let reply_to = composer.replying_to().map(|r| r.id);
+        let Goes {
+            reply_to,
+            thread_root,
+        } = self.goes(target);
         let client = self.client.clone();
         // What it does, answering what it made, to say so.
         let job = match purpose {

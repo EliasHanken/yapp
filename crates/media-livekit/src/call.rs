@@ -35,7 +35,7 @@ use crate::packets::{self, Packets};
 use crate::receiving;
 use crate::sent::Sent;
 use crate::share::Sharer;
-use crate::share::watch::{Watchers, hear_everyone};
+use crate::share::watch::{Watchers, ask_again, hear_everyone};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
@@ -670,6 +670,7 @@ async fn follow(
             RoomEvent::Reconnected => {
                 // First, so the call is never said to be back with you in it when you aren't.
                 microphone.reconnected(&room, &events);
+                ask_again(&room);
                 events.send(CallEvent::Reconnected);
                 for sent in sent.iter().filter(|sent| sent.is_lost(&room)) {
                     tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");
@@ -820,6 +821,8 @@ fn without(message: &str, secret: &str) -> String {
 
 #[cfg(test)]
 mod microphone_tests;
+#[cfg(test)]
+mod receiving_tests;
 #[cfg(test)]
 mod reconnect_tests;
 

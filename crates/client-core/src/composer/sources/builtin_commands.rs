@@ -48,6 +48,7 @@ pub fn builtin_command_action(command: &BuiltinCommand) -> Action {
         spoken: format!("/{}, {}, built in", command.name, command.description),
         keys: None,
         terms: vec![command.name.to_owned()],
+        also: "",
         effect: Effect::UseCommand(PickedCommand::builtin(command)),
     }
 }

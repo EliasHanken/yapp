@@ -44,7 +44,8 @@ hovered one:
 - That row shows its bar and is lit; while it does, the row under a resting pointer
   doesn't show its own too (one bar, the one the keys act on). The pointer on a bar
   still wins. A click on a row hands the keys back to the pointer.
-- The bar's keys act on it (E R T S P, Backspace), and Enter opens its thread, ⌘E edits
+- The bar's keys act on it (E R T S P, Backspace; T, the thread, has a key but no button,
+  since Reply asks where the reply goes), and Enter opens its thread, ⌘E edits
   it, M opens More, ⌘C copies its words when no text is selected.
 - Focus stays on the list; the row is the list's active descendant, so a screen reader
   reads it as the focused item. The list describes its keys.
