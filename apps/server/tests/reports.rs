@@ -608,6 +608,13 @@ async fn the_audit_log_filters_by_actor_action_target_and_time(pool: PgPool) {
     );
     let r = audit(format!("?since={future}&until={past}")).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST, "since after until");
+    for past_the_calendar in [
+        "?since=9999-12-31T23:59:00-01:00",
+        "?until=9999-12-31T23:59:00-01:00",
+    ] {
+        let r = audit(past_the_calendar.into()).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{past_the_calendar}");
+    }
     let r = audit("?action=made_up".into()).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }
