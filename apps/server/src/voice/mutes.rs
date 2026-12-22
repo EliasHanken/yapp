@@ -13,8 +13,7 @@ use yapp_protocol::voice_host::VOICE_MUTE_MINUTES;
 
 use crate::error::AppError;
 use crate::moderation::record;
-use crate::standing::Standing;
-use crate::workspaces::role_of;
+use crate::standing::{self, Standing};
 
 /// When the mute of `user` in the workspace of `channel` ends, if one is going on.
 pub(crate) async fn muted_until(
@@ -62,8 +61,8 @@ async fn ensure_may_mute(
             "mute yourself in the call instead".into(),
         ));
     }
-    let role = role_of(&mut *conn, target, workspace).await?;
-    standing.may_on(Power::MuteInVoice, Some(role.ok_or(AppError::NotFound)?))?;
+    let level = standing::level_of(&mut *conn, target, workspace).await?;
+    standing.may_on(Power::MuteInVoice, Some(level.ok_or(AppError::NotFound)?))?;
     // As with a time-out: an app is uninstalled or disabled instead.
     match crate::apps::is_bot(conn, target).await? {
         true => Err(AppError::UninstallApp),

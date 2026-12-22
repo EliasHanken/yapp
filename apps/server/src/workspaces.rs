@@ -13,7 +13,7 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, ChannelName, Known, Power, Role, Seq, UserId,
+    ChannelId, ChannelKind, ChannelMedium, ChannelName, Known, Level, Power, Role, Seq, UserId,
     WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
@@ -348,16 +348,16 @@ pub(crate) async fn remove_member_in(
 ) -> Result<UserId, AppError> {
     let actor_standing = Standing::of(&mut *tx, actor, workspace).await?;
     if target == actor {
-        if actor_standing.role() == Role::Owner {
+        if actor_standing.level() == Level::Owner {
             return Err(AppError::InvalidRequest(
                 "the owner can't leave their workspace".into(),
             ));
         }
     } else {
-        let target_role = role_of(&mut *tx, target, workspace)
+        let target_level = standing::level_of(&mut *tx, target, workspace)
             .await?
             .ok_or(AppError::NotFound)?;
-        actor_standing.may_on(Power::RemoveMember, Some(target_role))?;
+        actor_standing.may_on(Power::RemoveMember, Some(target_level))?;
         if crate::apps::is_bot(&mut *tx, target).await? {
             return Err(AppError::UninstallApp);
         }

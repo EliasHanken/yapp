@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChannelName, MAX_CHANNEL_NAME_CHARS, Power, Role};
+use crate::{ChannelName, MAX_CHANNEL_NAME_CHARS, Power, Standing};
 
 /// Who may make a temporary room in a workspace: its owner's and admins' choice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -42,11 +42,11 @@ impl RoomMakers {
         RoomMakers::ALL.into_iter().find(|c| c.as_str() == s)
     }
 
-    /// Whether someone holding `role` may make one.
-    pub fn include(self, role: Role) -> bool {
+    /// Whether `who` may make one.
+    pub fn include(self, who: &Standing) -> bool {
         match self {
             RoomMakers::Everyone => true,
-            RoomMakers::Moderators => role.may(Power::EndRooms),
+            RoomMakers::Moderators => who.may(Power::EndRooms),
             RoomMakers::Nobody | RoomMakers::Unknown => false,
         }
     }
@@ -80,6 +80,7 @@ pub fn room_name(display_name: &str) -> Option<ChannelName> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Role;
 
     fn named(display_name: &str) -> String {
         room_name(display_name).unwrap().as_str().to_owned()
@@ -111,7 +112,8 @@ mod tests {
     #[test]
     fn who_may_make_one_follows_the_choice() {
         let may = |who: RoomMakers| {
-            [Role::Member, Role::Moderator, Role::Admin, Role::Owner].map(|r| who.include(r))
+            [Role::Member, Role::Moderator, Role::Admin, Role::Owner]
+                .map(|r| who.include(&Standing::new(r)))
         };
         assert_eq!(may(RoomMakers::Everyone), [true; 4]);
         assert_eq!(may(RoomMakers::Moderators), [false, true, true, true]);

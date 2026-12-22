@@ -15,7 +15,6 @@ use crate::error::AppError;
 use crate::moderation::record;
 use crate::profiles::user_dto;
 use crate::standing::{self, Standing};
-use crate::workspaces::role_of;
 
 /// Time `target` out in `workspace` for `minutes`, as `actor`. Returns when it ends.
 pub(super) async fn set(
@@ -46,10 +45,10 @@ pub(super) async fn set(
         ));
     }
     // Only someone in the workspace: anyone else is as unknown as a wrong id.
-    let Some(target_role) = role_of(&mut tx, target, workspace).await? else {
+    let Some(target_level) = standing::level_of(&mut tx, target, workspace).await? else {
         return Err(AppError::NotFound);
     };
-    actor_standing.may_on(Power::TimeOut, Some(target_role))?;
+    actor_standing.may_on(Power::TimeOut, Some(target_level))?;
     if crate::apps::is_bot(&mut tx, target).await? {
         return Err(AppError::UninstallApp);
     }
@@ -95,8 +94,8 @@ pub(super) async fn lift(
     let mut tx = pool.begin().await?;
     let actor_standing = Standing::of(&mut tx, actor, workspace).await?;
     actor_standing.may(Power::TimeOut)?;
-    let target_role = role_of(&mut tx, target, workspace).await?;
-    actor_standing.may_on(Power::TimeOut, target_role)?;
+    let target_level = standing::level_of(&mut tx, target, workspace).await?;
+    actor_standing.may_on(Power::TimeOut, target_level)?;
     let lifted = sqlx::query(
         "DELETE FROM member_timeouts WHERE workspace_id = $1 AND user_id = $2 AND until > now()",
     )
@@ -200,7 +199,7 @@ pub async fn may_start_direct(
     let mut refusal: Option<AppError> = None;
     for w in mine {
         let gate = super::Gate {
-            role: Role::parse(&w.role),
+            standing: Role::parse(&w.role).map(yapp_domain::Standing::new),
             bot: false,
             timed_out_until: w.until,
             lockdown_since: w.started_at,

@@ -13,8 +13,8 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelName, ClientMessageId, CustomEmojiId, DisplayName, InviteId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, Power,
-    ProfileImageId, ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId,
+    Level, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, Power,
+    ProfileImageId, ReactionEmoji, Seq, SessionId, StickerId, UserId, Username, WorkspaceId,
     WorkspaceName,
 };
 use yapp_protocol::account::{DeleteAccountRequest, DeleteAccountResponse};
@@ -392,7 +392,7 @@ pub async fn create_workspace_invite(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
     state.limit_change(session.user.id)?;
-    let role = standing::ensure_may(
+    let standing = standing::ensure_may(
         &mut *state.pool.acquire().await?,
         session.user.id,
         workspace,
@@ -408,7 +408,7 @@ pub async fn create_workspace_invite(
         if !state.config.workspace_sign_up {
             return Err(AppError::SignUpOff);
         }
-        if role != Role::Owner {
+        if standing.level() != Level::Owner {
             return Err(AppError::Forbidden);
         }
         // Anyone may make a workspace and own it: an instance admin decides which may

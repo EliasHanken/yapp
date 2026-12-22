@@ -18,8 +18,7 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, Description, MAX_SUGGESTED_CHANNELS, Power, Role, Rules, Template, UserId,
-    WorkspaceId,
+    ChannelId, Description, MAX_SUGGESTED_CHANNELS, Power, Rules, Template, UserId, WorkspaceId,
 };
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::welcome::{
@@ -32,14 +31,14 @@ use crate::error::AppError;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
 use crate::peace::Gate;
-use crate::standing;
+use crate::standing::{self, Standing};
 use crate::workspaces::role_of;
 
 /// Whether someone with `role`, who agreed to version `accepted`, must still agree to
 /// the workspace's rules (`rules_version`, 0 when it has none): the gate's own answer.
-pub fn rules_pending(role: Role, rules_version: u32, accepted: u32) -> bool {
+pub fn rules_pending(who: &yapp_domain::Standing, rules_version: u32, accepted: u32) -> bool {
     Gate {
-        role: Some(role),
+        standing: Some(*who),
         rules_version,
         rules_accepted: accepted,
         ..Gate::default()
@@ -132,9 +131,7 @@ pub async fn welcome(
     workspace: WorkspaceId,
 ) -> Result<WelcomeDto, AppError> {
     let mut conn = pool.acquire().await?;
-    let Some(role) = role_of(&mut conn, viewer, workspace).await? else {
-        return Err(AppError::NotFound);
-    };
+    let standing = Standing::of(&mut conn, viewer, workspace).await?;
     let row: WelcomeRow = sqlx::query_as(
         "SELECT description, rules, rules_version, rules_changed_at FROM workspaces \
          WHERE id = $1",
@@ -163,7 +160,7 @@ pub async fn welcome(
     let accepted = u32::try_from(accepted).unwrap_or(0);
     let in_force = if row.rules.is_empty() { 0 } else { version };
     Ok(WelcomeDto {
-        must_accept: rules_pending(role, in_force, accepted),
+        must_accept: rules_pending(standing.who(), in_force, accepted),
         description: row.description,
         rules: row.rules,
         rules_version: version,

@@ -7,7 +7,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId,
+    AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, Level,
     MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, Role, Seq,
     UserId, WorkspaceId,
 };
@@ -29,9 +29,8 @@ use crate::moderation;
 use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
 use crate::reactions;
-use crate::standing::Standing;
+use crate::standing::{self, Standing};
 use crate::threads;
-use crate::workspaces;
 
 /// Result of a post: a new message, or the original one for a repeated idempotency key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1010,10 +1009,10 @@ pub(crate) async fn may_delete_anothers(
     found: &Changing,
 ) -> Result<WorkspaceId, AppError> {
     let workspace = found.workspace.ok_or(AppError::Forbidden)?;
-    let author_role = workspaces::role_of(&mut *tx, found.author, workspace).await?;
+    let author_level = standing::level_of(&mut *tx, found.author, workspace).await?;
     Standing::of(&mut *tx, actor, workspace)
         .await?
-        .may_on(Power::DeleteOthersMessages, author_role)?;
+        .may_on(Power::DeleteOthersMessages, author_level)?;
     Ok(workspace)
 }
 
@@ -1570,6 +1569,7 @@ pub async fn list_workspaces(
             let role = Role::parse(&role).ok_or_else(|| {
                 AppError::Internal(anyhow::anyhow!("unknown role {role:?} in database"))
             })?;
+            let who = yapp_domain::Standing::new(role);
             let chans = channels
                 .iter()
                 .filter(|c| c.workspace_id == id)
@@ -1604,7 +1604,7 @@ pub async fn list_workspaces(
             Ok(WorkspaceDto {
                 id: WorkspaceId::from_uuid(id),
                 name,
-                sign_up_allowed: sign_up && w.sign_up_allowed && role == Role::Owner,
+                sign_up_allowed: sign_up && w.sign_up_allowed && who.level() == Level::Owner,
                 role,
                 channels: chans,
                 lockdown: w.lockdown_since.filter(|_| moderation).map(|since| {
@@ -1616,13 +1616,13 @@ pub async fn list_workspaces(
                 timed_out_until: w.timed_out_until.filter(|_| moderation),
                 rules_pending: welcome
                     && crate::welcome::rules_pending(
-                        role,
+                        &who,
                         u32::try_from(w.rules_version).unwrap_or(0),
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
                 everyone_moves: voice_host && w.everyone_moves,
                 may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
-                    .is_some_and(|who| who.include(role)),
+                    .is_some_and(|makers| makers.include(&who)),
                 link_cards_off: !w.link_cards,
             })
         })

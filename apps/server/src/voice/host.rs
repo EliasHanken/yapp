@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use sqlx::PgConnection;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, Power, Role, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, RateLimitKind};
 use yapp_protocol::voice_host::{MAX_MOVED_AT_ONCE, MoveOutcome, MovePeopleRequest, MovedDto};
 
@@ -19,12 +19,11 @@ use crate::error::AppError;
 use crate::hub::{MoveRefused, SeatMove};
 use crate::moderation::{record, record_in_channel, record_move};
 use crate::standing::{self, Standing};
-use crate::workspaces::role_of;
 
 /// Someone moving people from one room to another, both of which they may join.
 struct Mover {
     me: UserId,
-    role: Role,
+    who: yapp_domain::Standing,
     workspace: WorkspaceId,
     from: Room,
     to: Room,
@@ -106,7 +105,7 @@ impl Mover {
             ));
         }
         let standing = Standing::of(&mut conn, me, from.workspace).await?;
-        if standing.role().may(Power::MovePeople)
+        if standing.who().may(Power::MovePeople)
             || !everyone_moves(&mut conn, from.workspace).await?
         {
             standing.may(Power::MovePeople)?;
@@ -117,7 +116,7 @@ impl Mover {
         }
         Ok(Mover {
             me,
-            role: standing.role(),
+            who: *standing.who(),
             workspace: from.workspace,
             from,
             to,
@@ -133,8 +132,8 @@ impl Mover {
         }
         let by = (user != self.me).then_some(self.me);
         let mut tx = state.pool.begin().await?;
-        let role = role_of(&mut tx, user, self.workspace).await?;
-        if by.is_some() && !self.role.reaches_in_voice(role) {
+        let level = standing::level_of(&mut tx, user, self.workspace).await?;
+        if by.is_some() && !self.who.level().reaches_in_voice(level) {
             return Ok(MoveOutcome::AboveYou);
         }
         let turn = state.hub.rights_turn();
@@ -145,7 +144,7 @@ impl Mover {
         // By members, where everyone may: hosts aren't held by it, nor use it up, and
         // moving yourself is a join.
         let key = format!("voice_moved:{user}");
-        let counted = match by.filter(|_| !self.role.may(Power::MovePeople)) {
+        let counted = match by.filter(|_| !self.who.may(Power::MovePeople)) {
             Some(_) => match state.voice_moved_limiter.check_at(&key) {
                 Ok(at) => Some(at),
                 Err(_) => return Ok(MoveOutcome::TooOften),
@@ -210,8 +209,8 @@ pub(super) async fn disconnect(
     if state.hub.voice_channel_of(user) != Some(room.id) {
         return Err(AppError::NotFound);
     }
-    let role = role_of(&mut tx, user, room.workspace).await?;
-    standing.may_on(Power::DisconnectFromVoice, role)?;
+    let level = standing::level_of(&mut tx, user, room.workspace).await?;
+    standing.may_on(Power::DisconnectFromVoice, level)?;
     record_in_channel(
         &mut tx,
         room.workspace,

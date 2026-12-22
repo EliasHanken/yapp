@@ -16,7 +16,7 @@ use crate::calendar;
 use crate::error::AppError;
 use crate::profiles::{self, user_dto};
 use crate::standing::{self, Standing};
-use crate::workspaces::{self, role_of};
+use crate::workspaces;
 
 /// Longest ban reason, in characters.
 pub const MAX_REASON_CHARS: usize = 200;
@@ -330,8 +330,8 @@ pub(crate) async fn ban_in(
     if target == actor {
         return Err(AppError::InvalidRequest("you can't ban yourself".into()));
     }
-    let target_role = role_of(&mut *tx, target, workspace).await?;
-    actor_standing.may_on(Power::BanMember, target_role)?;
+    let target_level = standing::level_of(&mut *tx, target, workspace).await?;
+    actor_standing.may_on(Power::BanMember, target_level)?;
     // Only people the moderator could know exist (a ban mustn't tell whether an id is
     // taken): someone they share a space with, or who has written here before.
     if !profiles::can_see(&mut *tx, actor, target).await?
@@ -453,7 +453,7 @@ pub async fn audit_log(
 ) -> Result<(Vec<AuditEntryDto>, bool), AppError> {
     let limit = i64::from(limit.clamp(1, MAX_AUDIT_PAGE));
     let mut conn = pool.acquire().await?;
-    let role = standing::ensure_may_view(&mut conn, actor, workspace, Power::ReadAudit).await?;
+    let standing = standing::ensure_may_view(&mut conn, actor, workspace, Power::ReadAudit).await?;
     let actions: Vec<&str> = filter.actions.iter().map(|a| action_name(*a)).collect();
     type Row = (
         i64,
@@ -506,7 +506,7 @@ pub async fn audit_log(
     // entries kept their channel names it only in its text, so it stays hidden. Who was in
     // a voice room is for those who can read it, whatever they manage; a move, for those
     // who can read both.
-    .bind(role.manages_channels())
+    .bind(standing.who().may(Power::ManageChannels))
     .fetch_all(&mut *conn)
     .await?;
     let has_more = rows.len() as i64 > limit;

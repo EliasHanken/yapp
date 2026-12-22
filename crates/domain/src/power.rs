@@ -7,7 +7,7 @@
 //! a member. So a moderator's powers reach only as far as the owner's trust, and only
 //! inside that one workspace: nothing here is trusted by the instance.
 
-use crate::Role;
+use crate::{Level, Role, Standing};
 
 /// Something a role may do in a workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,7 +108,7 @@ impl Role {
     /// such as someone who left or was never in): strictly above them. A moderator acts
     /// on members only, never on another moderator.
     pub fn outranks(self, target: Option<Role>) -> bool {
-        target.is_none_or(|t| self.rank() > t.rank()) && self.rank() > 0
+        self.level().outranks(target.map(Role::level))
     }
 
     /// Whether this role may move, disconnect or mute someone holding `target` in a
@@ -116,23 +116,22 @@ impl Role {
     /// couldn't sort out a room of moderators. What's done there is small, seen by all
     /// and easy to take back.
     pub fn reaches_in_voice(self, target: Option<Role>) -> bool {
-        target.is_none_or(|t| self.rank() >= t.rank())
+        self.level().reaches_in_voice(target.map(Role::level))
     }
 
-    fn rank(self) -> u8 {
+    /// How high this role alone puts someone. One this build doesn't know is a member's.
+    pub fn level(self) -> Level {
         match self {
-            Role::Owner => 3,
-            Role::Admin => 2,
-            Role::Moderator => 1,
-            Role::Member | Role::Unknown => 0,
+            Role::Owner => Level::Owner,
+            Role::Admin => Level::Admin,
+            Role::Moderator => Level::Staff,
+            Role::Member | Role::Unknown => Level::Member,
         }
     }
 
     /// Whether this role may use `power` on someone holding `target`.
     pub fn may_on(self, power: Power, target: Option<Role>) -> bool {
-        self.may(power)
-            && (!power.acts_on_someone() || self.outranks(target))
-            && (!power.acts_in_voice() || self.reaches_in_voice(target))
+        Standing::new(self).may_on(power, target.map(Role::level))
     }
 }
 

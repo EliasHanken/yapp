@@ -21,6 +21,7 @@ mod reaction;
 mod release;
 mod rooms;
 mod scheduling;
+mod standing;
 mod sticker;
 mod template;
 mod text;
@@ -69,6 +70,7 @@ pub use rooms::{RoomMakers, room_name};
 pub use scheduling::{
     MAX_REMINDERS, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at,
 };
+pub use standing::{Level, Standing};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
     StickerNameError,

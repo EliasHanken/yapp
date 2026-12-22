@@ -103,7 +103,7 @@ fn judge(rows: &[Rule], texts: &[&str], may_hold: bool) -> Result<Verdict, AppEr
         || role
             .as_deref()
             .and_then(yapp_domain::Role::parse)
-            .is_some_and(|r| r.may(Power::SetSlowMode));
+            .is_some_and(|r| yapp_domain::Standing::new(r).may(Power::SetSlowMode));
     if exempt {
         return Ok(Verdict::Pass);
     }

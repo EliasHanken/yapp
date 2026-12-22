@@ -43,19 +43,24 @@ macro_rules! usable {
 /// allows workspace sign-up links now. The one place this rule lives: registering and
 /// joining both use it. A workspace's sign-up link needs the operator's setting, an
 /// instance admin's leave for that workspace (anyone may make a workspace and own it), and
-/// its maker still owner; a join link needs its maker still owner or admin. A lockdown of
-/// its workspace pauses every invite to it (beta slice 5b): nothing is revoked, so
-/// lifting it restores them, and lists of invites still show them.
+/// its maker still owner; a join link needs its maker to still have
+/// [`Power::ManageInvites`](yapp_domain::Power::ManageInvites). A lockdown of its
+/// workspace pauses every invite to it (beta slice 5b): nothing is revoked, so lifting it
+/// restores them, and lists of invites still show them.
 macro_rules! authorized {
     () => {
-        "(i.issued_as = 'instance' OR ((NOT i.creates_accounts OR ($2 \
+        concat!(
+            "(i.issued_as = 'instance' OR ((NOT i.creates_accounts OR ($2 \
            AND EXISTS (SELECT 1 FROM workspaces w \
            WHERE w.id = i.workspace_id AND w.sign_up_allowed))) \
            AND EXISTS (SELECT 1 FROM memberships m \
            WHERE m.workspace_id = i.workspace_id AND m.user_id = i.created_by \
-           AND (m.role = 'owner' OR (m.role = 'admin' AND NOT i.creates_accounts))))) \
+           AND (m.role = 'owner' OR (NOT i.creates_accounts AND ",
+            $crate::standing::invites_and_manages_apps!("m"),
+            "))))) \
          AND NOT EXISTS (SELECT 1 FROM workspace_lockdowns wl \
            WHERE wl.workspace_id = i.workspace_id)"
+        )
     };
 }
 

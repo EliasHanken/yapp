@@ -17,7 +17,7 @@ pub use timeouts::{may_start_direct, timed_out_until};
 
 use sqlx::PgConnection;
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, Power, Role, UserId};
+use yapp_domain::{ChannelId, Power, Role, Standing, UserId};
 use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::peace::LOCKDOWN_SLOW_MODE_S;
 
@@ -29,8 +29,9 @@ const LOCKDOWN_READ_ONLY_HOUR: time::Duration = time::Duration::HOUR;
 /// What decides whether someone may act in a workspace channel now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Gate {
-    /// Their role there; `None` outside a workspace (a conversation) or for outsiders.
-    pub role: Option<Role>,
+    /// Where they stand there; `None` outside a workspace (a conversation) or for
+    /// outsiders.
+    pub standing: Option<Standing>,
     /// An app's bot: apps aren't timed out, slowed or locked down (uninstall them).
     pub bot: bool,
     pub timed_out_until: Option<OffsetDateTime>,
@@ -97,7 +98,7 @@ impl Gate {
         }
         if let (Some(since), Some(joined)) = (self.lockdown_since, self.joined_at)
             && joined > since - LOCKDOWN_READ_ONLY_HOUR
-            && !self.role.is_some_and(|r| r.may(Power::Lockdown))
+            && !self.has(Power::Lockdown)
         {
             return Err(AppError::Forbidden);
         }
@@ -107,19 +108,22 @@ impl Gate {
         Ok(())
     }
 
+    /// They have `power` in the channel's workspace.
+    fn has(&self, power: Power) -> bool {
+        self.standing.is_some_and(|s| s.may(power))
+    }
+
     /// The workspace has rules they must still agree to: everyone but bots and those who
     /// write the rules (owners and admins).
     pub fn rules_pending(&self) -> bool {
-        !self.bot
-            && self.rules_accepted < self.rules_version
-            && !self.role.is_some_and(|r| r.may(Power::ManageSettings))
+        !self.bot && self.rules_accepted < self.rules_version && !self.has(Power::ManageSettings)
     }
 
     /// Seconds they must leave between posts here: the channel's slow mode, at least
     /// [`LOCKDOWN_SLOW_MODE_S`] during a lockdown; 0 for those who may set slow mode,
     /// and for bots.
     pub fn slow_mode(&self) -> u32 {
-        if self.bot || self.role.is_some_and(|r| r.may(Power::SetSlowMode)) {
+        if self.bot || self.has(Power::SetSlowMode) {
             return 0;
         }
         match self.lockdown_since {
@@ -144,7 +148,7 @@ struct GateRow {
 impl From<GateRow> for Gate {
     fn from(row: GateRow) -> Gate {
         Gate {
-            role: row.role.as_deref().and_then(Role::parse),
+            standing: row.role.as_deref().and_then(Role::parse).map(Standing::new),
             bot: row.bot,
             timed_out_until: row.until,
             lockdown_since: row.started_at,
@@ -249,6 +253,10 @@ pub fn spawn_sweeper(state: crate::app::AppState) {
 mod tests {
     use super::*;
 
+    fn some(role: Role) -> Option<Standing> {
+        Some(Standing::new(role))
+    }
+
     fn at(minutes: i64) -> OffsetDateTime {
         OffsetDateTime::UNIX_EPOCH + time::Duration::minutes(minutes)
     }
@@ -256,7 +264,7 @@ mod tests {
     #[test]
     fn a_time_out_stops_everyone_but_bots() {
         let gate = Gate {
-            role: Some(Role::Admin),
+            standing: some(Role::Admin),
             timed_out_until: Some(at(10)),
             ..Gate::default()
         };
@@ -268,7 +276,7 @@ mod tests {
     #[test]
     fn a_lockdown_makes_only_the_last_hours_joiners_read_only() {
         let locked = |joined, role| Gate {
-            role: Some(role),
+            standing: some(role),
             lockdown_since: Some(at(120)),
             joined_at: Some(at(joined)),
             ..Gate::default()
@@ -290,7 +298,7 @@ mod tests {
     #[test]
     fn rules_wait_for_everyone_but_those_who_write_them_and_bots() {
         let gate = |role, accepted| Gate {
-            role: Some(role),
+            standing: some(role),
             rules_version: 2,
             rules_accepted: accepted,
             ..Gate::default()
@@ -320,7 +328,7 @@ mod tests {
     #[test]
     fn a_time_out_is_said_before_the_rules() {
         let gate = Gate {
-            role: Some(Role::Member),
+            standing: some(Role::Member),
             timed_out_until: Some(at(10)),
             rules_version: 1,
             ..Gate::default()
@@ -331,7 +339,7 @@ mod tests {
     #[test]
     fn slow_mode_is_at_least_30_s_in_a_lockdown_and_spares_moderators() {
         let gate = |slow, role, locked: bool| Gate {
-            role: Some(role),
+            standing: some(role),
             slow_mode_s: slow,
             lockdown_since: locked.then(|| at(0)),
             ..Gate::default()
