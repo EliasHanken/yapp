@@ -136,8 +136,20 @@ fn golden_apps() {
             workspace_id: WorkspaceId::from_uuid(uid(2)),
             version: "1.0.0".into(),
             scopes: vec!["messages:read".into()],
+            features: Vec::new(),
         },
     );
+}
+
+#[test]
+fn a_bot_hears_what_its_server_can_do_and_an_older_server_says_nothing() {
+    let golden = include_str!("golden/app_bot_self.json");
+    let old: BotSelfDto = serde_json::from_str(golden).unwrap();
+    assert!(old.features.is_empty());
+    let mut newer = serde_json::to_value(&old).unwrap();
+    newer["features"] = serde_json::json!(["message_cards.v1", "later.v9"]);
+    let newer: BotSelfDto = serde_json::from_value(newer).unwrap();
+    assert_eq!(newer.features, ["message_cards.v1", "later.v9"]);
 }
 
 #[test]

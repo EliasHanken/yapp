@@ -179,6 +179,13 @@ pub const ROOMS: &str = "rooms.v1";
 /// `crates/client-core/src/voice/arrival.rs`: change that only with its tests.
 pub const VOICE_HOST: &str = "voice.host.v1";
 
+/// Cards in messages (docs/plans/2026-12-22-official-bots.md): the `card` component
+/// ([`crate::interactions::CardDto`]), and the `time`, `people` and `channel` nodes in
+/// cards and widgets. An older app skips all of them and shows the message's text and
+/// buttons. A server without it refuses them, so a bot asks first
+/// ([`crate::apps::BotSelfDto::features`]).
+pub const MESSAGE_CARDS: &str = "message_cards.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -214,6 +221,7 @@ pub const FEATURES: &[&str] = &[
     INBOX,
     VOICE_HOST,
     ROOMS,
+    MESSAGE_CARDS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

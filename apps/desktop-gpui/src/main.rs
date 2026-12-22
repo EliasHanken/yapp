@@ -13,6 +13,7 @@ mod app_card;
 mod app_commands;
 mod app_components;
 mod app_links;
+mod app_nodes;
 mod app_scopes;
 mod app_widgets;
 mod appearance;

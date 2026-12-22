@@ -51,6 +51,7 @@ mod manifest_fuzz;
 mod media;
 mod media_livekit;
 mod members;
+mod message_cards;
 mod messaging;
 mod migration_numbers;
 mod moderation;

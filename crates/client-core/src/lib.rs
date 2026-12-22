@@ -12,6 +12,7 @@ mod backlog;
 pub mod cache;
 pub mod call;
 mod capture_prefs;
+pub mod cards;
 mod client;
 pub mod commands;
 pub mod composer;

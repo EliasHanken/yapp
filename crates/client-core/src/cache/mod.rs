@@ -47,7 +47,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 32;
+const SCHEMA_VERSION: i64 = 33;
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
@@ -302,6 +302,22 @@ pub(crate) fn gif_from(json: Option<String>) -> Option<yapp_protocol::http::GifD
     json.and_then(|j| serde_json::from_str(&j).ok())
 }
 
+/// Drop what the server can send again of `channel`: its sent messages, thread summaries
+/// and cursors. What you wrote and haven't sent stays.
+fn forget_history(conn: &Connection, channel: &[u8]) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'",
+        [channel],
+    )?;
+    conn.execute("DELETE FROM threads WHERE channel_id = ?1", [channel])?;
+    conn.execute("DELETE FROM forum_posts WHERE channel_id = ?1", [channel])?;
+    conn.execute(
+        "UPDATE channels SET base_seq = 0, contiguous_seq = 0, latest_seq = 0 WHERE id = ?1",
+        [channel],
+    )?;
+    Ok(())
+}
+
 /// A message's components as stored in its `components` column: none when empty.
 fn components_json(components: &[ComponentDto]) -> Option<String> {
     if components.is_empty() {
@@ -418,6 +434,25 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        }
+        32 => {
+            // v33: until now a component this app didn't know was kept as just "unknown",
+            // so what the bot sent is lost. Channels that hold one are fetched again, as
+            // if new here; from now on the cache keeps what came.
+            let tx = conn.unchecked_transaction()?;
+            let lost: Vec<Vec<u8>> = tx
+                .prepare(
+                    "SELECT DISTINCT channel_id FROM messages
+                     WHERE instr(components, '\"type\":\"unknown\"') > 0",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for channel in &lost {
+                forget_history(&tx, channel)?;
+            }
+            tx.pragma_update(None, "user_version", 33)?;
+            tx.commit()?;
             Ok(())
         }
         31 => {
@@ -1179,14 +1214,7 @@ impl Cache {
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
-                let id = blob(channel.as_uuid());
-                tx.execute("DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'", [&id])?;
-                tx.execute("DELETE FROM threads WHERE channel_id = ?1", [&id])?;
-                tx.execute("DELETE FROM forum_posts WHERE channel_id = ?1", [&id])?;
-                tx.execute(
-                    "UPDATE channels SET base_seq = 0, contiguous_seq = 0, latest_seq = 0 WHERE id = ?1",
-                    [&id],
-                )?;
+                forget_history(&tx, &blob(channel.as_uuid()))?;
                 tx.commit()?;
                 Ok(())
             })
