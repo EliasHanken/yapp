@@ -90,14 +90,13 @@ impl ClientHandle {
     /// first time and kept after that. It's its sender's bytes: whether it can be played
     /// is found out by reading it.
     pub async fn voice_recording(&self, file: &AttachmentDto) -> Result<Vec<u8>> {
-        // No server that checked it lets one be larger: not worth downloading.
+        // No server that checked it lets one be larger: not worth downloading, and one
+        // that turns out to be is given up on the way.
+        let (what, max_bytes) = (UploadKind::VoiceMessage, Some(MAX_BYTES));
         if file.size > MAX_BYTES {
-            return Err(ClientError::FileTooLarge {
-                what: UploadKind::VoiceMessage,
-                max_bytes: Some(MAX_BYTES),
-            });
+            return Err(ClientError::FileTooLarge { what, max_bytes });
         }
-        let path = self.attachment_file(file).await?;
+        let path = self.attachment_file_within(file, what, max_bytes).await?;
         Ok(tokio::fs::read(path).await?)
     }
 

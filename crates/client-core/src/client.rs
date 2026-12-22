@@ -1161,11 +1161,25 @@ impl ClientHandle {
 
     /// A local copy of `file`, downloaded the first time and kept after that.
     pub async fn attachment_file(&self, file: &AttachmentDto) -> Result<PathBuf> {
+        let what = UploadKind::File;
+        self.attachment_file_within(file, what, None).await
+    }
+
+    /// [`Self::attachment_file`], refused as too large a `what` if it's longer than
+    /// `max_bytes`.
+    pub(crate) async fn attachment_file_within(
+        &self,
+        file: &AttachmentDto,
+        what: UploadKind,
+        max_bytes: Option<u64>,
+    ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
         if tokio::fs::try_exists(&path).await? {
             return Ok(path);
         }
-        let bytes = self.shared.api.download_attachment(file.id).await?;
+        let api = &self.shared.api;
+        let bytes = (api.download_attachment(file.id, max_bytes).await?)
+            .ok_or(ClientError::FileTooLarge { what, max_bytes })?;
         self.keep_attachment(file, bytes).await
     }
 

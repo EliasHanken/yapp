@@ -114,6 +114,29 @@ async fn one_that_is_too_large_is_not_fetched() {
     );
 }
 
+/// Nor is more of it taken than that, whatever the server said of its size.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn one_that_turns_out_too_large_is_given_up(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    let ch = env.s.a_general;
+    let path = env.dir.path().join("long.ogg");
+    std::fs::write(&path, vec![1; MAX_BYTES as usize + 1]).unwrap();
+    let long = alice.upload_attachment(ch, &path).await.unwrap();
+    alice
+        .send_message_with(ch, "", vec![long.clone()])
+        .await
+        .unwrap();
+    let said = AttachmentDto { size: 9, ..long };
+    // Until it's sent, Bob may not fetch it at all.
+    let given_up = eventually(T, || async {
+        let asked = bob.voice_recording(&said).await;
+        matches!(asked, Err(ClientError::FileTooLarge { .. }))
+    });
+    assert!(given_up.await);
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_server_without_voice_messages_is_not_asked(pool: PgPool) {
     let env = Env::new(pool.clone()).await;
