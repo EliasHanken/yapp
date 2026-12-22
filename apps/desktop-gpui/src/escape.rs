@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
+//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
 //! suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -11,6 +11,8 @@ use crate::shell::Shell;
 /// What can be open, topmost first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layer {
+    /// Someone carried to another voice room: put back.
+    Carried,
     Confirm,
     Panel,
     /// The image viewer, over the whole app.
@@ -43,7 +45,8 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 22] = [
+    const TOP_FIRST: [Layer; 23] = [
+        Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
         Layer::ImageViewer,
@@ -124,6 +127,7 @@ impl Shell {
             Layer::Panel => self.close_modal(window, cx),
             Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::Actions => self.close_actions(window, cx),
+            Layer::Carried => self.put_back(window, cx),
             Layer::ProfileCard => self.close_profile_card(window, cx),
             Layer::StatusMenu => {
                 self.status_menu.close();
@@ -202,7 +206,11 @@ mod tests {
     #[test]
     fn the_topmost_open_layer_goes_first() {
         assert_eq!(topmost(|_| false), None);
-        assert_eq!(topmost(|_| true), Some(Layer::Confirm));
+        assert_eq!(
+            topmost(|_| true),
+            Some(Layer::Carried),
+            "someone being dragged is let go before anything closes"
+        );
         let open = [Layer::Panel, Layer::Confirm];
         assert_eq!(
             topmost(|l| open.contains(&l)),

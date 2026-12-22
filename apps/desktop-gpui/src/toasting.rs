@@ -13,7 +13,7 @@ use crate::shell::Shell;
 use crate::ui::toast::{self, OnUndo};
 
 /// How far above the window's bottom edge the toast floats: over the composer.
-const ABOVE_BOTTOM: f32 = 96.0;
+pub(crate) const ABOVE_BOTTOM: f32 = 96.0;
 
 impl Shell {
     /// Show `text`, with Undo running `undo`; it goes on its own.

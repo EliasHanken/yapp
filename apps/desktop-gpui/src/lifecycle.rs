@@ -8,10 +8,20 @@
 
 use gpui::{App, Bounds, DisplayId, Pixels, Size, Window};
 
+/// The window was closed while the app goes on without it: said each time, for what has
+/// to be seen (`crate::moved`).
+#[derive(Default)]
+pub struct Closed;
+
+impl gpui::Global for Closed {}
+
 /// Set up what closing `window`, the app's only window, does on this platform.
 pub fn manage(window: &Window, cx: &mut App) {
     if cfg!(target_os = "macos") {
-        hide_on_close(window, cx, |cx| cx.hide());
+        hide_on_close(window, cx, |cx| {
+            cx.set_global(Closed);
+            cx.hide()
+        });
     } else {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
