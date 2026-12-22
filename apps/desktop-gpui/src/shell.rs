@@ -502,6 +502,7 @@ impl Shell {
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
+                this.terminal_put_away(*cx.global(), cx);
                 this.sight_changed(true, cx);
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
@@ -1514,6 +1515,7 @@ impl Shell {
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
+        self.retheme_terminals(cx);
         cx.notify();
     }
 

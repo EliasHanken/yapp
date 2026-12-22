@@ -11,6 +11,8 @@ use yapp_protocol::terminal::TerminalShareDto;
 use yapp_terminal::wire::{Row, Run, Update};
 
 use crate::a11y_tree::{A11yTree, tree};
+#[cfg(unix)]
+use crate::lifecycle::PutAway;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
 struct InCall<'a> {
@@ -142,6 +144,78 @@ fn only_share_shares_a_terminal_and_not_an_enter_meant_for_a_message(cx: &mut Te
     call.app.tab_to("Don't share");
     call.app.press("enter");
     assert_eq!(answers.next_answer(), Some(false));
+}
+
+/// The strip comes up by itself and moves what was below it: a click on its way to
+/// something else can land on Share.
+#[cfg(unix)]
+#[gpui::test]
+fn a_click_that_was_on_its_way_shares_nothing(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
+    call.yours_is(YourTerminal::Asking);
+    let click = |call: &mut InCall<'_>| {
+        call.app.cx.run_until_parked();
+        let share = call.app.cx.debug_bounds("terminal-share").expect("Share");
+        call.app
+            .cx
+            .simulate_click(share.center(), Modifiers::none());
+    };
+    click(&mut call);
+    assert_eq!(answers.next_answer(), None);
+    let second = std::time::Duration::from_secs(1);
+    call.app.cx.executor().advance_clock(second);
+    click(&mut call);
+    assert_eq!(answers.next_answer(), Some(true), "it was there to be seen");
+
+    // The next time it comes up it's new again.
+    call.yours_is(YourTerminal::Off);
+    call.app.cx.run_until_parked();
+    call.yours_is(YourTerminal::Asking);
+    click(&mut call);
+    assert_eq!(answers.next_answer(), None);
+}
+
+/// You don't see what others see then, nor that anyone does.
+#[cfg(unix)]
+#[gpui::test]
+fn your_terminal_stops_when_the_screen_locks_and_you_read_why(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
+    let on = |watchers| YourTerminal::On { watchers };
+    let mira = call.mira.id;
+    for (away, why) in [
+        (PutAway::ScreenLocked, "when the screen locked"),
+        (PutAway::Asleep, "went to sleep"),
+        (PutAway::SwitchedUser, "when you switched users"),
+    ] {
+        call.yours_is(on(vec![]));
+        call.app.cx.update(|_, cx| cx.set_global(away));
+        assert_eq!(answers.next_answer(), Some(false), "{away:?}");
+        // Someone came meanwhile.
+        call.yours_is(on(vec![mira]));
+        call.yours_is(YourTerminal::Stopping);
+        call.yours_is(YourTerminal::Stopped(TerminalStop::You));
+        let notes = labels(&call.tree(), "Status");
+        assert!(notes.iter().any(|n| n.contains(why)), "{away:?}: {notes:?}");
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_closed_window_or_a_mere_question_stops_nothing(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
+    call.yours_is(YourTerminal::On { watchers: vec![] });
+    call.app
+        .cx
+        .update(|_, cx| cx.set_global(PutAway::WindowClosed));
+    assert_eq!(answers.next_answer(), None, "it is still in front of you");
+    call.yours_is(YourTerminal::Asking);
+    call.app
+        .cx
+        .update(|_, cx| cx.set_global(PutAway::ScreenLocked));
+    assert_eq!(answers.next_answer(), None, "nothing is shared yet");
 }
 
 #[cfg(unix)]

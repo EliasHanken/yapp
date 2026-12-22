@@ -6,10 +6,14 @@
 //! you scrolled away from it. Nothing new is read aloud by itself, as a build's log would
 //! never stop; a screen reader finds each line in view as text.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _,
     IntoElement, KeyBinding, ListHorizontalSizingBehavior, ParentElement as _, Pixels, Point,
-    Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Task,
     UniformListScrollHandle, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
     size, uniform_list,
 };
@@ -39,6 +43,12 @@ actions!(
 );
 
 const KEY_CONTEXT: &str = "TerminalScreen";
+
+/// The longest a drawing waits for its turn.
+const SLOWEST: Duration = Duration::from_secs(1);
+
+/// Time spent painting, counted where that happens.
+type Spent = Rc<Cell<Duration>>;
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
@@ -148,6 +158,14 @@ fn line(view: &View, ix: usize) -> Option<Line> {
     Some(Line::Row(view.screen().get(row)?.clone(), cursor))
 }
 
+/// How long to wait before the next drawing, `since` after the last one began, which took
+/// `took`. A screen full of colours can take longer to draw than changes are apart, and
+/// someone could send nothing else: it gets at most a quarter of the app's time.
+fn breather(took: Duration, since: Duration) -> Option<Duration> {
+    let wait = (took * 4).min(SLOWEST).checked_sub(since)?;
+    (wait > Duration::ZERO).then_some(wait)
+}
+
 /// What the view reads of the terminal before it draws.
 struct Seen {
     size: [u16; 2],
@@ -167,6 +185,11 @@ pub(crate) struct TerminalScreen {
     scroll: UniformListScrollHandle,
     /// The room it had for its lines when last drawn, which decides the text's size.
     area: Size<Pixels>,
+    /// When it was last drawn, and how long that took.
+    began: Instant,
+    took: Spent,
+    /// Until the next drawing, if that has to wait.
+    waits: Option<Task<()>>,
 }
 
 impl EventEmitter<TerminalScreenEvent> for TerminalScreen {}
@@ -187,10 +210,33 @@ impl TerminalScreen {
             around: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             area: size(px(0.0), px(0.0)),
+            began: cx.background_executor().now(),
+            took: Spent::default(),
+            waits: None,
         }
     }
 
-    /// Set by whoever draws it, right before: no need to say so.
+    /// Something new came to show: draws it, or once it's time to ([`breather`]).
+    pub(crate) fn came(&mut self, cx: &mut Context<Self>) {
+        if self.waits.is_some() {
+            return;
+        }
+        let since = cx.background_executor().now() - self.began;
+        let Some(wait) = breather(self.took.get(), since) else {
+            return cx.notify();
+        };
+        let time = cx.background_executor().timer(wait);
+        self.waits = Some(cx.spawn(async move |this, cx| {
+            time.await;
+            let _ = this.update(cx, |this, cx| {
+                this.waits = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Set by whoever draws it, right before. No need to say so: what was drawn in another
+    /// place, of another size, isn't used again.
     pub(crate) fn drawn_in(&mut self, place: Place) {
         if self.place != place {
             self.place = place;
@@ -252,6 +298,7 @@ impl TerminalScreen {
     /// The whole screen, as small as it takes.
     fn render_small(&self, theme: Theme) -> AnyElement {
         let (client, user) = (self.client.clone(), self.user);
+        let took = self.took.clone();
         canvas(
             move |_, _, _| {
                 client.with_terminal(user, |v| (v.size(), v.cursor(), v.screen().to_vec()))
@@ -260,6 +307,7 @@ impl TerminalScreen {
                 let Some((size, cursor, rows)) = seen else {
                     return;
                 };
+                let began = Instant::now();
                 let grid = Grid {
                     cols: usize::from(size[0]),
                     cells: Cells::fitting(size, bounds.size, TINY, window),
@@ -275,6 +323,7 @@ impl TerminalScreen {
                         .map(|[_, col]| usize::from(col));
                     paint_row(&grid, row, cursor, at, window, cx);
                 }
+                took.set(took.get() + began.elapsed());
             },
         )
         .size_full()
@@ -288,6 +337,7 @@ impl TerminalScreen {
             self.scroll.scroll_to_bottom();
         }
         let (client, user) = (self.client.clone(), self.user);
+        let took = self.took.clone();
         let width = grid.cells.width * grid.cols as f32;
         uniform_list("terminal-lines", seen.lines, move |range, _, _| {
             let lines: Vec<(usize, Option<Line>)> = client
@@ -299,6 +349,7 @@ impl TerminalScreen {
                 match line {
                     Some(Line::Row(row, cursor)) => {
                         let text = row.text();
+                        let took = took.clone();
                         place
                             .w(width)
                             // An empty line is nothing to stop at.
@@ -309,7 +360,9 @@ impl TerminalScreen {
                                 canvas(
                                     |_, _, _| {},
                                     move |at, _, window, cx| {
-                                        paint_row(&grid, &row, cursor, at.origin, window, cx)
+                                        let began = Instant::now();
+                                        paint_row(&grid, &row, cursor, at.origin, window, cx);
+                                        took.set(took.get() + began.elapsed());
                                     },
                                 )
                                 .size_full(),
@@ -516,6 +569,8 @@ impl TerminalScreen {
 
 impl Render for TerminalScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.began = cx.background_executor().now();
+        self.took.set(Duration::ZERO);
         match self.place {
             Place::Tile => self.render_tile(window, cx),
             Place::Open => self.render_open(window, cx),
@@ -555,6 +610,16 @@ mod tests {
             said(TerminalWatch::Unreadable, State::Live).as_deref(),
             Some("Mira's terminal sent something YAPP can't show.")
         );
+    }
+
+    #[test]
+    fn a_screen_that_is_slow_to_draw_is_drawn_less_often() {
+        let ms = Duration::from_millis;
+        assert_eq!(breather(ms(1), ms(50)), None, "an ordinary one, every time");
+        assert_eq!(breather(ms(12), ms(50)), None);
+        assert_eq!(breather(ms(60), ms(50)), Some(ms(190)));
+        assert_eq!(breather(ms(60), ms(240)), None, "it had its rest");
+        assert_eq!(breather(ms(5_000), ms(0)), Some(SLOWEST));
     }
 
     #[test]

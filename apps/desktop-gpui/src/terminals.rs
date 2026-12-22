@@ -5,26 +5,34 @@
 //!
 //! You share a terminal of your own by running `yapp-term` in it. The question then comes
 //! up by itself while you may be typing, so it's a strip that takes no keys and not a
-//! dialog: an Enter meant for a message can't share a terminal.
+//! dialog: an Enter meant for a message can't share a terminal, nor can a click meant for
+//! what was there before the strip ([`Steady`]).
+//!
+//! It ends when the screen locks, the computer sleeps or someone else's session takes over:
+//! you'd no longer see what the others see.
 
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{TerminalStop, YourTerminal};
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
+use crate::escape::Layer;
 use crate::icons::{Icon, icon};
+use crate::lifecycle::PutAway;
 use crate::shell::Shell;
 use crate::terminal_screen::{Place, TerminalScreen, TerminalScreenEvent, terminal_name};
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::steady::Steady;
 use crate::watching::SHARE_TILE_WIDTH;
 
 /// What the strip about your own terminal says, and its buttons.
@@ -105,11 +113,35 @@ pub(crate) fn stop_note(before: &YourTerminal, now: &YourTerminal) -> Option<Str
         TerminalStop::ServerLost => "Your terminal stopped being shared when the connection \
                                      dropped. To share it again, exit it and run yapp-term."
             .to_owned(),
+        TerminalStop::TakenAway => "Your terminal stopped being shared: the server ended it, as \
+                                    it does with a time-out. To share it again, exit it and \
+                                    run yapp-term."
+            .to_owned(),
         TerminalStop::NotAllowed => "You can't share a terminal in this call.".to_owned(),
         TerminalStop::Failed(why) => match before {
             YourTerminal::On { .. } => format!("Your terminal stopped being shared: {why}"),
             _ => format!("Couldn't share your terminal: {why}"),
         },
+    })
+}
+
+/// Why your terminal isn't shared any more after the app went `away`, if it ends then. A
+/// closed window leaves your terminal in front of you, so that doesn't end it.
+fn put_away_note(away: PutAway) -> Option<&'static str> {
+    Some(match away {
+        PutAway::WindowClosed => return None,
+        PutAway::ScreenLocked => {
+            "Your terminal stopped being shared when the screen locked. To share it again, exit \
+             it and run yapp-term."
+        }
+        PutAway::Asleep => {
+            "Your terminal stopped being shared when the computer or its screen went to sleep. \
+             To share it again, exit it and run yapp-term."
+        }
+        PutAway::SwitchedUser => {
+            "Your terminal stopped being shared when you switched users or disconnected. To \
+             share it again, exit it and run yapp-term."
+        }
     })
 }
 
@@ -126,6 +158,10 @@ pub(crate) struct Terminals {
     yours: YourTerminal,
     /// Why yours isn't shared any more, until you close it or share again.
     note: Option<String>,
+    /// Why you're about to read that it isn't, once it has ended ([`put_away_note`]).
+    put_away: Option<&'static str>,
+    /// The strip's Share, which comes up by itself.
+    share: Steady,
     /// Those you watch, by whose they are.
     screens: HashMap<UserId, (Entity<TerminalScreen>, Subscription)>,
     /// Whose fills the main area, instead of what else could ([`Shell::enlarged_share`]).
@@ -138,18 +174,44 @@ impl Shell {
     /// Your terminal got further, or its watchers changed.
     pub(crate) fn your_terminal_changed(&mut self) {
         let now = self.client.your_terminal();
-        let before = std::mem::replace(&mut self.terminals.yours, now);
-        let now = &self.terminals.yours;
-        if before == *now {
+        // Why, is said once it has ended, and by what it was before this.
+        if now == self.terminals.yours || now == YourTerminal::Stopping {
             return;
         }
-        match stop_note(&before, now) {
+        let before = std::mem::replace(&mut self.terminals.yours, now);
+        let now = &self.terminals.yours;
+        let away = match now {
+            YourTerminal::Stopped(_) => self.terminals.put_away.take(),
+            YourTerminal::Off | YourTerminal::Asking => {
+                self.terminals.put_away = None;
+                None
+            }
+            _ => None,
+        };
+        match away.map(str::to_owned).or_else(|| stop_note(&before, now)) {
             Some(note) => self.terminals.note = Some(note),
             None if !matches!(now, YourTerminal::Stopped(_) | YourTerminal::Off) => {
                 self.terminals.note = None
             }
             None => {}
         }
+    }
+
+    /// The app went `away` from your sight: your terminal isn't shared any more, if it was,
+    /// and you read why when you're back.
+    pub(crate) fn terminal_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
+        let shared = matches!(
+            self.client.your_terminal(),
+            YourTerminal::Starting | YourTerminal::On { .. }
+        );
+        let Some(why) = put_away_note(away).filter(|_| shared) else {
+            return;
+        };
+        // The news of it may not have been here yet.
+        self.your_terminal_changed();
+        self.terminals.put_away = Some(why);
+        self.client.stop_terminal();
+        cx.notify();
     }
 
     /// At the top of the main area, wherever you are: the question, or that your terminal
@@ -168,6 +230,13 @@ impl Shell {
         let place = room.map(|room| self.call_name(room));
         let others = room.map_or(0, |room| self.client.voice_in(room).len().saturating_sub(1));
         let place = place.as_deref().unwrap_or("your call");
+        // Under a dialog Share isn't seen: it turns up when that closes.
+        let covered = [Layer::Panel, Layer::Confirm, Layer::ImageViewer]
+            .into_iter()
+            .any(|layer| self.is_open(layer, cx));
+        if covered || yours != YourTerminal::Asking {
+            self.terminals.share.gone();
+        }
         let Some(strip) = strip(&yours, place, others, &watching) else {
             let note = self.terminals.note.clone()?;
             return Some(self.render_note_bar("terminal-note-bar", note, cx, |this| {
@@ -201,12 +270,19 @@ impl Shell {
             }))
         });
         let share = strip.asks.then(|| {
-            primary_button("terminal-share", "Share", true, &t)
+            let button = primary_button("terminal-share", "Share", true, &t)
+                .debug_selector(|| "terminal-share".to_owned())
                 .flex_none()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.client.share_terminal();
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|this, click, _, cx| {
+                    if this.terminals.share.meant(click) {
+                        this.client.share_terminal();
+                        cx.notify();
+                    }
+                }));
+            match covered {
+                true => button,
+                false => self.terminals.share.watch(button),
+            }
         });
         let bar = div()
             .id("your-terminal")
@@ -299,13 +375,20 @@ impl Shell {
             // It draws itself; the shell around it stays as it is.
             true => {
                 if let Some((screen, _)) = self.terminals.screens.get(&user) {
-                    screen.update(cx, |_, cx| cx.notify());
+                    screen.update(cx, |screen, cx| screen.came(cx));
                 }
             }
             false => {
                 self.forget_unwatched_terminals();
                 cx.notify();
             }
+        }
+    }
+
+    /// They keep what they drew until they change.
+    pub(crate) fn retheme_terminals(&self, cx: &mut Context<Self>) {
+        for (screen, _) in self.terminals.screens.values() {
+            screen.update(cx, |_, cx| cx.notify());
         }
     }
 
@@ -334,7 +417,11 @@ impl Shell {
     ) -> AnyElement {
         let screen = self.terminal_screen(user, cx);
         screen.update(cx, |screen, _| screen.drawn_in(Place::Open));
-        div().flex_1().min_h_0().child(screen).into_any_element()
+        div()
+            .flex_1()
+            .min_h_0()
+            .child(Kept(screen))
+            .into_any_element()
     }
 
     /// `user`'s terminal on the stage: whose it is, and Watch; once watched, a small
@@ -352,7 +439,7 @@ impl Shell {
             true => {
                 let screen = self.terminal_screen(user, cx);
                 screen.update(cx, |screen, _| screen.drawn_in(Place::Tile));
-                screen.into_any_element()
+                Kept(screen).into_any_element()
             }
             false => div()
                 .size_full()
@@ -430,6 +517,24 @@ impl Shell {
                     .child(title),
             )
             .into_any_element()
+    }
+}
+
+/// A screen that is drawn again only when it changed or has another place, and not with
+/// everything else that moves in the window. For a screen reader it's drawn every time, as
+/// in [`crate::sections::place`].
+#[derive(IntoElement)]
+struct Kept(Entity<TerminalScreen>);
+
+impl RenderOnce for Kept {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        match window.is_a11y_active() {
+            true => self.0.into_any_element(),
+            false => self
+                .0
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element(),
+        }
     }
 }
 
@@ -514,6 +619,11 @@ mod tests {
             note(&on, TerminalStop::ServerLost)
                 .unwrap()
                 .contains("run yapp-term")
+        );
+        assert!(
+            note(&on, TerminalStop::TakenAway)
+                .unwrap()
+                .contains("the server ended it")
         );
         let failed = || TerminalStop::Failed("the server didn't answer".into());
         assert_eq!(
