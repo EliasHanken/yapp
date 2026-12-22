@@ -30,11 +30,11 @@ pub struct ChosenCamera {
 }
 
 impl ChosenCamera {
-    /// Where it is among the cameras `present`: by its id, then by its name (systems
-    /// may number a camera plugged in elsewhere afresh).
+    /// It among the cameras `present`, by its id alone. Another of the same name may be its
+    /// twin, showing another room; so one the system numbers afresh when it's plugged in
+    /// elsewhere has to be picked again.
     pub fn find<'a>(&self, present: &'a [Camera]) -> Option<&'a Camera> {
-        (present.iter().find(|c| c.id == self.id))
-            .or_else(|| present.iter().find(|c| c.name == self.name))
+        present.iter().find(|c| c.id == self.id)
     }
 }
 
@@ -172,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_camera_is_found_again_by_its_id_then_its_name() {
+    fn a_picked_camera_is_found_by_its_id_and_never_swapped_for_its_twin() {
         let chosen = ChosenCamera {
             id: "2".into(),
             name: "Desk".into(),
@@ -180,9 +180,8 @@ mod tests {
         let found = |present: &[Camera]| chosen.find(present).map(|c| c.id.clone());
         let same = [camera("1", "Desk"), camera("2", "Desk")];
         assert_eq!(found(&same).as_deref(), Some("2"));
-        let moved = [camera("1", "Built-in"), camera("7", "Desk")];
-        assert_eq!(found(&moved).as_deref(), Some("7"), "plugged in elsewhere");
-        assert_eq!(found(&[camera("1", "Built-in")]), None, "gone: no other");
+        let twin = [camera("1", "Desk"), camera("3", "Built-in")];
+        assert_eq!(found(&twin), None, "unplugged: its twin isn't it");
     }
 
     #[test]

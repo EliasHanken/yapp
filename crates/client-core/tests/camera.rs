@@ -855,3 +855,25 @@ async fn no_camera_is_received_while_others_cameras_dont_show(pool: PgPool) {
     alice.change_camera_settings(|s| s.show_others = true);
     assert!(eventually(T, received).await, "and back");
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn someone_you_block_goes_from_the_screen_at_once(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, "alice", &on_alice).await;
+    let bob = device(&env, "bob", &on_bob).await;
+    let room = lounge(&env, &alice).await;
+    join(&alice, room).await;
+    join(&bob, room).await;
+    bob.start_camera().await.unwrap();
+    alice.show_cameras(CameraView::Tiles(TILE));
+    let received = || async { on_alice.receives(0, env.s.bob).is_some() };
+    assert!(eventually(T, received).await);
+
+    alice.block(env.s.bob).await.unwrap();
+    let gone = || async { on_alice.receives(0, env.s.bob).is_none() };
+    assert!(eventually(Duration::from_secs(1), gone).await);
+}
