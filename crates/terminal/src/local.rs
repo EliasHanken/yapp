@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
+use rustix::process::{Pid, test_kill_process};
 
 use serde::{Deserialize, Serialize};
 
@@ -39,8 +40,8 @@ use crate::wire::PACKET;
 /// The version of this channel, in the [`Hello`].
 pub const VERSION: u32 = 1;
 
+/// Holds a socket for each copy of the app that listens, named by its process.
 const FOLDER: &str = "terminal";
-const SOCKET: &str = "socket";
 /// The longest message that isn't an update.
 const WORDS: usize = 1_024;
 /// How long the other end may take for its first words, and to take what it's told.
@@ -138,8 +139,9 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Listens inside `data`, the app's data folder. The app holds that folder's lock
-    /// (`yapp-single-instance`), so a socket nobody answers on is left from a run before.
+    /// Listens inside `data`, the app's data folder. Nothing keeps a second copy of the app
+    /// from using that folder too, so each has a socket of its own, and `yapp-term` finds
+    /// the one that's in a call ([`App::ask`]). Those of processes that are gone are removed.
     pub fn bind(data: &Path) -> io::Result<Listener> {
         let folder = data.join(FOLDER);
         match DirBuilder::new().mode(0o700).create(&folder) {
@@ -149,11 +151,17 @@ impl Listener {
         if private(&folder, own_uid())? == Private::Loose {
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
         }
-        let path = folder.join(SOCKET);
+        for (process, left) in sockets(&folder)? {
+            if test_kill_process(process) == Err(Errno::SRCH) {
+                let _ = std::fs::remove_file(left);
+            }
+        }
+        let own = rustix::process::getpid();
+        let path = folder.join(own.as_raw_nonzero().to_string());
         if UnixStream::connect(&path).is_ok() {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                "another YAPP listens here",
+                "this YAPP listens here already",
             ));
         }
         match std::fs::remove_file(&path) {
@@ -384,14 +392,59 @@ pub struct App {
 }
 
 impl App {
-    /// Finds the app whose data folder is `data` and says hello. The answer is the first
-    /// of [`App::next`].
+    /// Asks the app whose data folder is `data` to take this terminal, and returns its
+    /// answer. Of several copies of it that run, the one that welcomes the terminal, as only
+    /// one in a call does; else any other's reason not to. Not found if none runs.
+    pub fn ask(data: &Path) -> io::Result<(App, Tell)> {
+        let mut refused: Option<(App, Tell)> = None;
+        let mut silent = io::ErrorKind::NotFound.into();
+        for socket in App::listening(data)? {
+            let app = match App::say_hello(&socket) {
+                Ok(app) => app,
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(e),
+                // Left behind by one that is gone.
+                Err(_) => continue,
+            };
+            match app.answer() {
+                Ok(Tell::Welcome) => return Ok((app, Tell::Welcome)),
+                Err(e) => silent = e,
+                Ok(no) => {
+                    let no_call = Tell::Refused { why: Why::NoCall };
+                    if refused
+                        .as_ref()
+                        .is_none_or(|(_, before)| *before == no_call)
+                    {
+                        refused = Some((app, no));
+                    }
+                }
+            }
+        }
+        refused.ok_or(silent)
+    }
+
+    /// Finds the app whose data folder is `data` and says hello, where one copy of it runs.
+    /// The answer is the first of [`App::next`].
     pub fn connect(data: &Path) -> io::Result<App> {
+        let found = App::listening(data)?
+            .iter()
+            .find_map(|s| App::say_hello(s).ok());
+        found.ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    /// The sockets in the folder of the app whose data folder is `data`.
+    fn listening(data: &Path) -> io::Result<Vec<PathBuf>> {
         let folder = data.join(FOLDER);
         if private(&folder, own_uid())? == Private::Loose {
             return Err(denied("others can write to the app's folder"));
         }
-        let stream = UnixStream::connect(folder.join(SOCKET))?;
+        Ok(sockets(&folder)?
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect())
+    }
+
+    fn say_hello(socket: &Path) -> io::Result<App> {
+        let stream = UnixStream::connect(socket)?;
         same_user(&stream, own_uid())?;
         stream.set_write_timeout(Some(ANSWER))?;
         write(
@@ -553,6 +606,22 @@ fn private(folder: &Path, uid: u32) -> io::Result<Private> {
     })
 }
 
+/// The sockets in `folder`, each with the process that listens there, or did.
+fn sockets(folder: &Path) -> io::Result<Vec<(Pid, PathBuf)>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let process = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok());
+        if let Some(process) = process.and_then(Pid::from_raw) {
+            found.push((process, entry.path()));
+        }
+    }
+    Ok(found)
+}
+
 fn same_user(stream: &UnixStream, uid: u32) -> io::Result<()> {
     if peer_uid(stream)? == uid {
         Ok(())
@@ -611,7 +680,8 @@ mod tests {
         );
         let _listener = Listener::bind(data.path()).unwrap();
         assert_eq!(mode(&folder), 0o700);
-        assert_eq!(mode(&folder.join(SOCKET)), 0o600);
+        let socket = std::process::id().to_string();
+        assert_eq!(mode(&folder.join(socket)), 0o600);
         App::connect(data.path()).unwrap();
     }
 
@@ -658,8 +728,57 @@ mod tests {
         );
         drop(first);
         // An app that was killed leaves its socket behind.
-        drop(UnixListener::bind(data.path().join(FOLDER).join(SOCKET)).unwrap());
-        Listener::bind(data.path()).unwrap();
+        let mut killed = std::process::Command::new("true").spawn().unwrap();
+        killed.wait().unwrap();
+        let left = [killed.id(), std::process::id(), 1]
+            .map(|process| data.path().join(FOLDER).join(process.to_string()));
+        for socket in &left {
+            drop(UnixListener::bind(socket).unwrap());
+        }
+        let _listener = Listener::bind(data.path()).unwrap();
+        App::connect(data.path()).unwrap();
+        let there = left.map(|socket| socket.exists());
+        assert_eq!(there, [false, true, true], "the first process still runs");
+    }
+
+    #[test]
+    fn of_two_running_copies_the_one_in_a_call_gets_the_terminal() {
+        let no_call = Tell::Refused { why: Why::NoCall };
+        let full = Tell::Refused {
+            why: Why::AlreadySharing,
+        };
+        for (answers, gets) in [
+            ([no_call, Tell::Welcome], Tell::Welcome),
+            ([Tell::Welcome, no_call], Tell::Welcome),
+            ([no_call, full], full),
+            ([full, no_call], full),
+            ([no_call, no_call], no_call),
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            let ours = Listener::bind(data.path()).unwrap();
+            // Another copy, by a process that surely runs.
+            let path = data.path().join(FOLDER).join("1");
+            let listener = UnixListener::bind(&path).unwrap();
+            for (copy, answer) in [ours, Listener { listener, path }].into_iter().zip(answers) {
+                std::thread::spawn(move || {
+                    let terminal = copy.accept().unwrap();
+                    terminal.tell(answer).unwrap();
+                    // As long as it's asked.
+                    let _ = terminal.next();
+                });
+            }
+            let (_app, answer) = App::ask(data.path()).unwrap();
+            assert_eq!(answer, gets, "{answers:?}");
+        }
+    }
+
+    #[test]
+    fn no_running_copy_is_told_apart_from_one_that_doesnt_answer() {
+        let data = tempfile::tempdir().unwrap();
+        let kind = || App::ask(data.path()).unwrap_err().kind();
+        assert_eq!(kind(), io::ErrorKind::NotFound, "never opened");
+        let _silent = Listener::bind(data.path()).unwrap();
+        assert_eq!(kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]
@@ -887,7 +1006,8 @@ mod tests {
     fn whoever_says_nothing_or_drips_holds_up_the_next_only_briefly() {
         let data = tempfile::tempdir().unwrap();
         let listener = Listener::bind(data.path()).unwrap();
-        let path = data.path().join(FOLDER).join(SOCKET);
+        let own = std::process::id().to_string();
+        let path = data.path().join(FOLDER).join(own);
         let mut drips = UnixStream::connect(&path).unwrap();
         let dripping = std::thread::spawn(move || {
             for _ in 0..30 {

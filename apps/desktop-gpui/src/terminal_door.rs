@@ -4,10 +4,14 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use gpui::{App, Global};
 use yapp_client_core::ClientHandle;
 use yapp_terminal::local::{Listener, Tell, Terminal, Why};
+
+/// Until listening is tried again after it failed.
+const AGAIN: Duration = Duration::from_secs(10);
 
 /// Who is asked about a terminal: the account signed in now.
 #[derive(Clone, Default)]
@@ -38,14 +42,17 @@ pub(crate) fn open(data: PathBuf, cx: &mut App) {
     let started = std::thread::Builder::new()
         .name("yapp-terminal-door".into())
         .spawn(move || {
-            let ended = Listener::bind(&data).and_then(|listener| {
-                loop {
-                    door.take_in(listener.accept()?);
+            loop {
+                let ended = Listener::bind(&data).and_then(|listener| {
+                    loop {
+                        door.take_in(listener.accept()?);
+                    }
+                });
+                // Never comes back otherwise.
+                if let Err::<(), _>(e) = ended {
+                    log::warn!("terminals can't be shared for now: {e}");
                 }
-            });
-            // Never comes back otherwise.
-            if let Err::<(), _>(e) = ended {
-                log::warn!("terminals can't be shared: {e}");
+                std::thread::sleep(AGAIN);
             }
         });
     if let Err(e) = started {
