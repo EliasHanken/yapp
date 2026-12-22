@@ -41,8 +41,9 @@ Longest 5 minutes, 1.2 MB. Xiph's page has [24 kbit/s reaching full band for spe
 so 32 leaves room.
 
 **Every OS should play it with what's in the tree**, since YAPP decodes it itself. The codec was
-seen in the macOS library; Windows and Linux use the same prebuilt release, **to verify** first
-thing in slice 1. Saved to disk it's an ordinary `.ogg`.
+seen in the macOS library. For Windows and Linux, how the same release is built says it is there
+too ([third_party/README.md](../../third_party/README.md), Platforms); the build stops if it
+isn't, and CI runs the codec's tests on both. Saved to disk it's an ordinary `.ogg`.
 
 | Way | Verdict |
 |---|---|

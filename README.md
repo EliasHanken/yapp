@@ -61,6 +61,7 @@ scripts/sandbox.sh up                                   # or: a throwaway copy, 
 | [`crates/protocol`](crates/protocol) | Wire protocol v1: HTTP types and gateway frames, frozen by golden tests. |
 | [`crates/domain`](crates/domain) | Domain types and rules: identifiers, entities, validation. No I/O. |
 | [`crates/app-manifest`](crates/app-manifest) | The app manifest (`yapp-app.toml`): parsed, validated field by field, canonical JSON out ([ADR-0016](docs/adr/0016-extensions.md)). |
+| [`crates/ogg-opus`](crates/ogg-opus) | Reads and writes the files voice messages are (Ogg Opus), without a codec; the server and the app both use it. |
 | `crates/fixtures`, `crates/marks`, [`benchmarks/`](benchmarks) | Deterministic benchmark data, timing marks, the harness and the load generator. |
 | [`deployment/`](deployment) | Docker Compose for development. |
 | [`scripts/`](scripts) | The quality gate (`check.sh`), a sandbox for testing on screen, backup and restore, benchmarks, cross-platform runs. |
