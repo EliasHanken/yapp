@@ -19,6 +19,7 @@ use gpui::{
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::format;
 use yapp_protocol::forward::ForwardedDto;
+use yapp_protocol::interactions::ComponentDto;
 
 pub(crate) use cursor::RowCursor;
 pub(crate) use keyboard::{COMPOSER_KIND, FocusRows, keys_hint};
@@ -591,6 +592,9 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> Stri
         Some(g) => format!(" (GIF: {})", g.title.trim()),
         None => String::new(),
     };
+    // What it says is its own group, under the text.
+    let has_card = (row.components.iter()).any(|c| matches!(c, ComponentDto::Card(_)));
+    let card = if has_card { " (card)" } else { "" };
     let forwarded = match &row.forwarded {
         Some(f) => format!("{}: ", forwarded_label(f)),
         None => String::new(),
@@ -598,7 +602,7 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool) -> Stri
     // As it shows: a screen reader reads no markup or code block fences.
     let text = format::rendered(&row.body).text;
     format!(
-        "{name}, {time}: {forwarded}{}{files}{gif}",
+        "{name}, {time}: {forwarded}{}{files}{gif}{card}",
         text.chars().take(280).collect::<String>()
     )
 }

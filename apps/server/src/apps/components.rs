@@ -1,12 +1,14 @@
-//! Buttons, a select and a note on a bot's message (M3 slice 5, ADR-0016 section 7), checked
+//! Buttons, a select, a note and a card on a bot's message (M3 slice 5, ADR-0016 section 7), checked
 //! strictly before they're stored: how many, how long, and nothing hidden, so a bot
 //! can't make a button pass for something it isn't or smuggle text past people.
 
 use std::collections::HashSet;
 
 use yapp_domain::has_hidden_characters;
-use yapp_protocol::interactions::{ButtonStyle, ComponentDto, NoteDto, SelectDto};
+use yapp_protocol::interactions::{ButtonStyle, CardDto, ComponentDto, NoteDto, SelectDto};
+use yapp_protocol::widgets::WidgetNode;
 
+use crate::apps::widget_tree::{self, Named};
 use crate::error::AppError;
 
 /// Buttons on one message.
@@ -17,6 +19,8 @@ pub const MAX_SELECTS: usize = 1;
 pub const MAX_OPTIONS: usize = 25;
 /// Notes on one message.
 pub const MAX_NOTES: usize = 1;
+/// Cards on one message.
+pub const MAX_CARDS: usize = 1;
 /// A note, in characters.
 pub const NOTE_CHARS: usize = 100;
 /// A label, an option's label or a placeholder, in characters.
@@ -44,6 +48,30 @@ impl Components {
     }
 }
 
+/// Whether people can click any of `components`: a card only shows something.
+pub fn any_clicks(components: &[ComponentDto]) -> bool {
+    !components
+        .iter()
+        .all(|c| matches!(c, ComponentDto::Card(_)))
+}
+
+/// What the card among `components` says in words, if there is one.
+pub fn card_words(components: &[ComponentDto]) -> Option<String> {
+    card(components).map(|content| widget_tree::words(content).join("\n"))
+}
+
+/// Who and what the card among `components` names; nobody without one.
+pub fn card_names(components: &[ComponentDto]) -> Named {
+    card(components).map(Named::on).unwrap_or_default()
+}
+
+fn card(components: &[ComponentDto]) -> Option<&[WidgetNode]> {
+    components.iter().find_map(|c| match c {
+        ComponentDto::Card(CardDto { content }) => Some(&content[..]),
+        _ => None,
+    })
+}
+
 fn check(components: &[ComponentDto]) -> Result<(), String> {
     let buttons = components
         .iter()
@@ -66,6 +94,13 @@ fn check(components: &[ComponentDto]) -> Result<(), String> {
     if notes > MAX_NOTES {
         return Err(format!("a message has at most {MAX_NOTES} note"));
     }
+    let cards = components
+        .iter()
+        .filter(|c| matches!(c, ComponentDto::Card(_)))
+        .count();
+    if cards > MAX_CARDS {
+        return Err(format!("a message has at most {MAX_CARDS} card"));
+    }
     let mut ids = HashSet::new();
     for (i, component) in components.iter().enumerate() {
         let at = |what: &str, why: String| format!("components[{i}].{what}: {why}");
@@ -86,8 +121,14 @@ fn check(components: &[ComponentDto]) -> Result<(), String> {
                 line(text, NOTE_CHARS).map_err(|e| at("text", e))?;
                 continue;
             }
-            ComponentDto::Unknown => {
-                return Err(format!("components[{i}]: a button, a select or a note"));
+            ComponentDto::Card(CardDto { content }) => {
+                widget_tree::card_ok(content, &format!("components[{i}].content"))?;
+                continue;
+            }
+            ComponentDto::Unknown(_) => {
+                return Err(format!(
+                    "components[{i}]: a button, a select, a note or a card"
+                ));
             }
         };
         custom(custom_id).map_err(|e| at("custom_id", e))?;
@@ -251,9 +292,41 @@ mod tests {
         }
     }
 
+    fn card() -> ComponentDto {
+        ComponentDto::Card(CardDto {
+            content: vec![WidgetNode::Heading {
+                text: "Valorant".into(),
+            }],
+        })
+    }
+
+    #[test]
+    fn one_card_rides_along_and_says_where_its_wrong() {
+        assert!(Components::parse(vec![card(), button("in", "In")]).is_ok());
+        assert!(refused(vec![card(), card()]).contains("at most 1 card"));
+        let hidden = ComponentDto::Card(CardDto {
+            content: vec![WidgetNode::Text {
+                text: "look\u{202E}here".into(),
+            }],
+        });
+        let why = refused(vec![button("in", "In"), hidden]);
+        assert!(why.starts_with("components[1].content[0].text"), "{why}");
+    }
+
+    #[test]
+    fn a_card_alone_has_nothing_to_click() {
+        assert!(!any_clicks(&[card()]));
+        assert!(any_clicks(&[card(), button("in", "In")]));
+        assert_eq!(card_words(&[card()]).as_deref(), Some("Valorant"));
+        assert_eq!(card_words(&[button("in", "In")]), None);
+    }
+
     #[test]
     fn unknown_kinds_and_styles_are_refused() {
-        assert!(refused(vec![ComponentDto::Unknown]).contains("a button, a select or a note"));
+        assert!(
+            refused(vec![ComponentDto::Unknown(Default::default())])
+                .contains("a button, a select, a note or a card")
+        );
         let glowing = ComponentDto::Button(ButtonDto {
             custom_id: "a".into(),
             label: "A".into(),

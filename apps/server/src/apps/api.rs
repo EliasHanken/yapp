@@ -31,7 +31,7 @@ use yapp_protocol::interactions::ComponentDto;
 
 use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
-use crate::apps::components::Components;
+use crate::apps::components::{self, Components};
 use crate::apps::limits::Use;
 use crate::chat::{self, Sent};
 use crate::error::AppError;
@@ -128,7 +128,7 @@ pub async fn history(
     })
 }
 
-/// Post a plain-text message, maybe with buttons and a select.
+/// Post a plain-text message, maybe with buttons, a select, a note and a card.
 pub async fn post(
     state: &AppState,
     bot: &BotPrincipal,
@@ -148,13 +148,13 @@ pub async fn post(
     Ok((sent.status(), one(state, sent.message).await?))
 }
 
-/// Components a bot sends, checked; any at all need `commands`, since clicks come to it
-/// as interactions.
+/// Components a bot sends, checked; any but a card need `commands`, since clicks come to
+/// it as interactions.
 pub(crate) fn components(
     bot: &BotPrincipal,
     sent: Vec<ComponentDto>,
 ) -> Result<Components, AppError> {
-    if !sent.is_empty() {
+    if components::any_clicks(&sent) {
         require(bot, Scope::Commands)?;
     }
     Components::parse(sent)

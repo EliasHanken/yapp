@@ -170,7 +170,7 @@ impl Interaction {
     /// Answer in the channel, as the bot, for everyone to see (`messages:write`; buttons
     /// also need `commands`).
     pub async fn reply(self, message: impl Into<Message>) -> Result<BotMessageDto> {
-        let message = message.into();
+        let message = self.client.fitted(message.into()).await;
         let answer = BotAnswerRequest {
             body: Some(message.body),
             components: message.components,

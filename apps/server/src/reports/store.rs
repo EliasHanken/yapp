@@ -3,16 +3,19 @@
 
 use std::collections::HashMap;
 
+use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, Power, ReportId, Role, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
+use yapp_protocol::interactions::ComponentDto;
 use yapp_protocol::reports::{
     MAX_REPORT_NOTE_CHARS, MAX_REPORTS_PAGE, ReportEntryDto, ReportGroupDto, ReportReason,
     ReportRequest, ReportSnapshotDto, ReportStatus, ResolveAction, SnapshotFileDto,
 };
 
+use crate::apps::components;
 use crate::authz;
 use crate::db;
 use crate::error::AppError;
@@ -171,8 +174,23 @@ async fn above_everyone(
 struct Reported {
     author: Uuid,
     body: String,
+    components: Option<Json<Vec<ComponentDto>>>,
     sent_at: OffsetDateTime,
     workspace: Option<Uuid>,
+}
+
+impl Reported {
+    fn components(&self) -> &[ComponentDto] {
+        self.components.as_ref().map_or(&[], |c| &c.0)
+    }
+
+    /// Everything it said: its text, and under it the words on its card.
+    fn words(&self) -> String {
+        match components::card_words(self.components()) {
+            Some(card) if !card.is_empty() => format!("{}\n\n{card}", self.body),
+            _ => self.body.clone(),
+        }
+    }
 }
 
 /// The message `reporter` reports, if they can read it and it's still there: `NotFound`
@@ -188,7 +206,7 @@ async fn reported_message(
         return Err(AppError::NotFound);
     }
     sqlx::query_as(
-        "SELECT m.author_id AS author, m.body, m.created_at AS sent_at, \
+        "SELECT m.author_id AS author, m.body, m.components, m.created_at AS sent_at, \
          c.workspace_id AS workspace \
          FROM messages m JOIN channels c ON c.id = m.channel_id \
          WHERE m.id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL",
@@ -235,24 +253,29 @@ async fn insert(
     Ok(done.rows_affected() == 1)
 }
 
-/// Keep what `message` says now, and its files' names and sizes (never their bytes).
+/// Keep what `message` says now, the ids its card names, and its files' names and sizes
+/// (never their bytes).
 async fn snapshot(
     db: &mut PgConnection,
     report: ReportId,
     message: MessageId,
     found: &Reported,
 ) -> Result<(), AppError> {
+    let named = components::card_names(found.components());
     sqlx::query(
-        "INSERT INTO report_snapshots (report_id, author_id, body, attachments, sent_at) \
+        "INSERT INTO report_snapshots \
+         (report_id, author_id, body, attachments, sent_at, people, channels) \
          SELECT $1, $2, $3, coalesce(jsonb_agg(jsonb_build_object('name', a.name, \
-         'size', a.size) ORDER BY a.position) FILTER (WHERE a.id IS NOT NULL), '[]'), $5 \
+         'size', a.size) ORDER BY a.position) FILTER (WHERE a.id IS NOT NULL), '[]'), $5, $6, $7 \
          FROM (SELECT 1) one LEFT JOIN attachments a ON a.message_id = $4",
     )
     .bind(report.as_uuid())
     .bind(found.author)
-    .bind(&found.body)
+    .bind(found.words())
     .bind(message.as_uuid())
     .bind(found.sent_at)
+    .bind((named.people.iter().map(|id| id.as_uuid())).collect::<Vec<_>>())
+    .bind((named.channels.iter().map(|id| id.as_uuid())).collect::<Vec<_>>())
     .execute(db)
     .await?;
     Ok(())
@@ -373,6 +396,8 @@ struct SnapshotRow {
     author_bot: Option<bool>,
     body: String,
     attachments: sqlx::types::Json<Vec<SnapshotFileDto>>,
+    people: Vec<Uuid>,
+    channels: Vec<Uuid>,
     sent_at: OffsetDateTime,
     deleted_since: bool,
 }
@@ -424,7 +449,7 @@ pub async fn queue(
         "SELECT DISTINCT ON (r.message_id) r.message_id, s.author_id, \
            a.username AS author_username, a.display_name AS author_display_name, \
            a.avatar_id AS author_avatar, a.kind = 'bot' AS author_bot, \
-           s.body, s.attachments, s.sent_at, \
+           s.body, s.attachments, s.people, s.channels, s.sent_at, \
            (m.id IS NULL OR m.deleted_at IS NOT NULL) AS deleted_since \
          FROM report_snapshots s JOIN reports r ON r.id = s.report_id \
          LEFT JOIN users a ON a.id = s.author_id \
@@ -453,6 +478,8 @@ pub async fn queue(
                 }),
                 body: s.body,
                 files: s.attachments.0,
+                people: s.people.into_iter().map(UserId::from_uuid).collect(),
+                channels: s.channels.into_iter().map(ChannelId::from_uuid).collect(),
                 sent_at: s.sent_at,
                 deleted_since: s.deleted_since,
             };

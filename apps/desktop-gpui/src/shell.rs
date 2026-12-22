@@ -367,6 +367,9 @@ pub struct Shell {
     pub(crate) known_stickers: crate::sticker_suggestions::KnownStickers,
     /// Who can read each channel opened, for `@` suggestions.
     pub(crate) channel_people: HashMap<ChannelId, Vec<yapp_protocol::http::UserDto>>,
+    pub(crate) people_fetches: crate::mentions::PeopleFetches,
+    /// What drawing widgets and message cards keeps between frames.
+    pub(crate) nodes: crate::app_nodes::NodeState,
     /// Apps' commands in each channel opened, for `/` suggestions (see `app_commands.rs`).
     pub(crate) channel_commands: HashMap<ChannelId, Vec<yapp_protocol::interactions::CommandDto>>,
     /// What you picked lately from the composer's suggestions: ranked higher next time.
@@ -631,6 +634,8 @@ impl Shell {
             over_toolbar: None,
             reacting: None,
             channel_people: HashMap::new(),
+            people_fetches: Default::default(),
+            nodes: Default::default(),
             channel_commands: HashMap::new(),
             suggestion_recents: Default::default(),
             channel_widgets: HashMap::new(),
@@ -1040,6 +1045,7 @@ impl Shell {
                     if let Some(channel) = self.channel {
                         self.load_channel_widgets(channel, cx);
                     }
+                    self.channel_people_changed(cx);
                 }
                 self.notifications_connection(&state);
                 self.connection = state;
@@ -1057,6 +1063,7 @@ impl Shell {
                 self.room_members.forget();
                 self.workspace_apps.forget();
                 self.channels_changed(cx);
+                self.channel_people_changed(cx);
                 if let Some(channel) = self.channel {
                     self.load_member_roles(channel, cx);
                 }

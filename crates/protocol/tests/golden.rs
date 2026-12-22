@@ -480,7 +480,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::ROOMS),
+        Some(&yapp_protocol::version::MESSAGE_CARDS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -493,6 +493,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::INBOX, "inbox.v1");
     assert_eq!(yapp_protocol::version::CAMERA, "camera.v1");
     assert_eq!(yapp_protocol::version::ROOMS, "rooms.v1");
+    assert_eq!(yapp_protocol::version::MESSAGE_CARDS, "message_cards.v1");
 }
 
 #[test]
@@ -2531,6 +2532,8 @@ fn report_types() {
                         name: "a.png".into(),
                         size: 1024,
                     }],
+                    people: Vec::new(),
+                    channels: Vec::new(),
                     sent_at: datetime!(2026-12-13 10:24:00 UTC),
                     deleted_since: true,
                 }),
