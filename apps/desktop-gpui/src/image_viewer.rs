@@ -106,6 +106,7 @@ impl Shell {
         if let Some(focus) = &viewer.restore {
             window.focus(focus, cx);
         }
+        self.mark_seen_if_watching(cx);
         cx.notify();
     }
 

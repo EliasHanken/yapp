@@ -1,13 +1,14 @@
 //! Reading on from where you stopped, in the shell: what opening, scrolling and the bar
 //! mark read.
 
-use gpui::TestAppContext;
+use gpui::{FollowMode, ListOffset, TestAppContext, px};
 use yapp_domain::{ChannelId, Role};
 use yapp_protocol::http::{MessageDto, UserDto};
 
 use super::News;
 use crate::a11y_tree;
-use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
+use crate::shell::Shell;
+use crate::shell_fixture::{COVERS, Opened, message, open, person, seq, workspace};
 
 /// Enough that they don't fit in the test window.
 const MANY: i64 = 90;
@@ -59,6 +60,28 @@ fn settle(o: &mut Opened<'_>, channel: ChannelId) {
             cx.notify();
         });
     }
+}
+
+/// Messages from `author` reach the open channel.
+fn arrive(
+    o: &mut Opened<'_>,
+    channel: ChannelId,
+    author: &UserDto,
+    seqs: std::ops::RangeInclusive<i64>,
+) {
+    keep(o, messages(channel, author, seqs));
+    o.shell(|s, _, cx| {
+        s.refresh_unread(channel);
+        s.refresh_list();
+        s.mark_seen_if_watching(cx);
+    });
+}
+
+/// Put `page` in the cache, without the shell hearing of it.
+fn keep(o: &mut Opened<'_>, page: Vec<MessageDto>) {
+    let cache = o.cache.clone();
+    o.rt.block_on(async move { cache.apply_messages(page).await })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -121,17 +144,7 @@ fn the_keyboard_lands_on_the_first_new_message(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_came_while_you_were_away_waits_above(cx: &mut TestAppContext) {
     let (mut o, channel, mira) = open_read_to(cx, MANY);
-    let arrive = |o: &mut Opened<'_>, seqs| {
-        let cache = o.cache.clone();
-        let page = messages(channel, &mira, seqs);
-        o.rt.block_on(async move { cache.apply_messages(page).await })
-            .unwrap();
-        o.shell(|s, _, cx| {
-            s.refresh_unread(channel);
-            s.refresh_list();
-            s.mark_seen_if_watching(cx);
-        });
-    };
+    let arrive = |o: &mut Opened<'_>, seqs| arrive(o, channel, &mira, seqs);
     o.shell(|s, _, _| s.window_active = false);
     arrive(&mut o, MANY + 1..=MANY + 60);
     settle(&mut o, channel);
@@ -172,4 +185,74 @@ fn marked_unread_it_stays_so_without_a_bar(cx: &mut TestAppContext) {
     settle(&mut o, channel);
     assert_eq!(unread(&mut o, channel), 70);
     assert_eq!(bar(&mut o), None);
+}
+
+#[gpui::test]
+fn a_jump_leaves_what_it_skipped_unread(cx: &mut TestAppContext) {
+    let (mut o, channel, _) = open_read_to(cx, 20);
+    settle(&mut o, channel);
+    o.shell(|s, window, cx| s.go_to_first_new(false, window, cx));
+    settle(&mut o, channel);
+    let left = unread(&mut o, channel);
+    assert!((1..70).contains(&left), "{left}");
+
+    // The pill, or anything else that goes to the newest.
+    let jump = |o: &mut Opened<'_>, to: &dyn Fn(&Shell)| {
+        o.shell(|s, _, cx| {
+            to(s);
+            cx.notify();
+        });
+        settle(o, channel);
+    };
+    jump(&mut o, &|s| {
+        let list = s.list.as_ref().unwrap();
+        list.state.set_follow_mode(FollowMode::Tail);
+    });
+    assert_eq!(unread(&mut o, channel), left, "none of them were on screen");
+    assert_eq!(o.shell(|s, _, _| s.catching_up.news()), Some(News::Above));
+    let says = bar(&mut o).expect("the bar is back");
+    assert!(says.starts_with(&format!("{left} new since ")), "{says}");
+
+    // A search hit or a link, in the middle of what's new.
+    jump(&mut o, &|s| {
+        s.list.as_ref().unwrap().state.scroll_to(ListOffset {
+            item_ix: 60,
+            offset_in_item: px(0.0),
+        })
+    });
+    assert_eq!(unread(&mut o, channel), left);
+    assert_eq!(o.shell(|s, _, _| s.catching_up.news()), Some(News::Above));
+}
+
+#[gpui::test]
+fn only_what_was_drawn_is_read(cx: &mut TestAppContext) {
+    let (mut o, channel, mira) = open_read_to(cx, MANY);
+    o.shell(|s, _, _| s.window_active = false);
+    arrive(&mut o, channel, &mira, MANY + 1..=MANY + 1);
+    // This one is kept already, but not on the screen yet.
+    keep(&mut o, messages(channel, &mira, MANY + 2..=MANY + 2));
+    o.shell(|s, _, cx| {
+        s.window_active = true;
+        s.mark_seen_if_watching(cx);
+    });
+    settle(&mut o, channel);
+    assert_eq!(unread(&mut o, channel), 1);
+}
+
+#[gpui::test]
+fn behind_what_covers_the_window_nothing_is_read_until_it_closes(cx: &mut TestAppContext) {
+    let (mut o, channel, mira) = open_read_to(cx, MANY);
+    for (i, (name, cover)) in COVERS.into_iter().enumerate() {
+        let next = MANY + 1 + i as i64;
+        o.shell(cover);
+        arrive(&mut o, channel, &mira, next..=next);
+        settle(&mut o, channel);
+        assert_eq!(unread(&mut o, channel), 1, "behind {name}");
+        o.cx.simulate_keystrokes("shift-escape");
+        settle(&mut o, channel);
+        assert_eq!(unread(&mut o, channel), 1, "Shift+Escape behind {name}");
+        o.shell(|s, window, cx| s.escape(window, cx));
+        settle(&mut o, channel);
+        assert_eq!(unread(&mut o, channel), 0, "{name} closed");
+    }
 }

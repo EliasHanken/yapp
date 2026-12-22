@@ -258,12 +258,14 @@ impl Shell {
     /// Read what you're looking at in the active window: the open channel's messages on
     /// the screen, and the open thread if any.
     pub(crate) fn mark_seen_if_watching(&mut self, cx: &mut Context<Self>) {
-        // Under the requests or Friends page nothing is on screen to read.
-        if self.page_open() {
+        // Under a page, a dialog or the image viewer nothing is on screen to read.
+        if self.page_open() || self.window_covered() {
             return;
         }
         self.read_thread_if_watching(cx);
-        let Some(channel) = self.channel else { return };
+        let Some(channel) = self.channel.filter(|_| !self.channel_covered(cx)) else {
+            return;
+        };
         if self.kept_unread == Some(channel) {
             // You marked it unread: it stays so until you leave it.
             return;
@@ -273,7 +275,7 @@ impl Shell {
         }
         // A forum shows its posts, not the messages: opening it reads them.
         if self.is_forum(channel) {
-            self.mark_seen(channel, crate::catching_up::Read::All(Seq::ZERO), cx);
+            self.mark_seen(channel, None, cx);
         } else {
             // Messages are read as they're drawn (`catching_up.rs`).
             cx.notify();

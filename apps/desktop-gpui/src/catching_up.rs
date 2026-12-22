@@ -2,7 +2,8 @@
 //! what's unread above the screen is no longer marked read just because the bottom is in
 //! view: a bar over the messages says how much is new and since when, and takes you to
 //! the first of them or marks them read. Reading on from there marks as far as you got,
-//! and a pill at the bottom says how much is left.
+//! and a pill at the bottom says how much is left. A message is read only once it has been
+//! on the screen: a jump, by the pill, a search hit or a link, leaves what it skips unread.
 //!
 //! Someone at the bottom of an up-to-date channel notices nothing: new messages that fit
 //! on the screen are read as they're drawn, and no rows are watched while nothing is
@@ -24,7 +25,6 @@ use gpui::{
 use yapp_domain::{ChannelId, Seq};
 
 pub(crate) use model::CatchingUp;
-pub(crate) use model::Read;
 use model::{News, View, in_view};
 
 use crate::composer::ComposeTarget;
@@ -127,7 +127,7 @@ impl Shell {
         let Some(channel) = self.catching_up_in() else {
             return;
         };
-        if !self.window_active || self.page_open() {
+        if !self.window_active || self.channel_covered(cx) {
             return;
         }
         let Some(list) = self.list.as_ref() else {
@@ -149,16 +149,16 @@ impl Shell {
                 return;
             }
         };
-        let first_new = (list.view.first_after(read)).and_then(|ix| list.view.seq_at(ix));
+        let next = |seq| (list.view.first_after(seq)).and_then(|ix| list.view.seq_at(ix));
         let before = self.catching_up.news();
-        let mark = self.catching_up.look(View {
+        let view = View {
             first,
             last,
             read,
-            first_new,
             held,
             at_newest,
-        });
+        };
+        let seen_to = self.catching_up.look(view, next);
         let now = self.catching_up.news();
         if now != before {
             if now == Some(News::Above) {
@@ -168,21 +168,20 @@ impl Shell {
             }
             cx.notify();
         }
-        self.mark_seen(channel, mark, cx);
+        if let Some(seq) = seen_to {
+            self.mark_seen(channel, Some(seq), cx);
+        }
     }
 
-    /// Tell your other devices what you just read in `channel`.
-    pub(crate) fn mark_seen(&self, channel: ChannelId, mark: Read, cx: &mut Context<Self>) {
+    /// Tell your other devices you just read `channel`, up to `seq` or all of it.
+    pub(crate) fn mark_seen(&self, channel: ChannelId, seq: Option<Seq>, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let job = match mark {
-            Read::Nothing => return,
-            Read::To(seq) => self
-                .rt
-                .spawn(async move { client.mark_read_to(channel, seq).await }),
-            Read::All(_) => self
-                .rt
-                .spawn(async move { client.mark_read(channel).await }),
-        };
+        let job = self.rt.spawn(async move {
+            match seq {
+                Some(seq) => client.mark_read_to(channel, seq).await,
+                None => client.mark_read(channel).await,
+            }
+        });
         cx.background_executor()
             .spawn(async move {
                 match job.await {
@@ -326,7 +325,7 @@ impl Shell {
         let Some(channel) = self.channel.filter(|&ch| self.unread_of(ch) > 0) else {
             return;
         };
-        if self.page_open() {
+        if self.channel_covered(cx) {
             return;
         }
         self.kept_unread = None;

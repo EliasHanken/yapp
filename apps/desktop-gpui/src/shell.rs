@@ -1317,6 +1317,7 @@ impl Shell {
         if !self.focus_page(window, cx) {
             self.focus_composer_of(self.writing_in, window, cx);
         }
+        self.mark_seen_if_watching(cx);
         cx.notify();
     }
 

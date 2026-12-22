@@ -82,12 +82,13 @@ pub fn fitted_size(info: ImageInfo, window_w: f32, window_h: f32) -> (f32, f32) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use yapp_domain::AttachmentId;
 
     use super::*;
 
-    fn image(name: &str) -> AttachmentDto {
+    /// A picture that was sent, by its file's name.
+    pub(crate) fn image(name: &str) -> AttachmentDto {
         AttachmentDto {
             id: AttachmentId::new(),
             name: name.to_owned(),
@@ -100,6 +101,12 @@ mod tests {
             sticker: false,
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::image;
+    use super::*;
 
     fn file(name: &str) -> AttachmentDto {
         AttachmentDto {

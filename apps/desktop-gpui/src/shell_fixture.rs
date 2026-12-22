@@ -54,6 +54,22 @@ impl Opened<'_> {
     }
 }
 
+/// Something that covers the whole window: its name, and how it's opened.
+type Cover = (
+    &'static str,
+    fn(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>),
+);
+
+pub(crate) const COVERS: [Cover; 4] = [
+    ("Settings", |s, window, cx| s.toggle_settings(window, cx)),
+    ("search", |s, window, cx| s.toggle_search(window, cx)),
+    ("What's new", |s, window, cx| s.open_whats_new(window, cx)),
+    ("the image viewer", |s, window, cx| {
+        let picture = crate::gallery::testing::image("cat.png");
+        s.open_image_viewer(picture, window, cx)
+    }),
+];
+
 /// The shell over a cache holding `workspaces`, and `messages` in their channels.
 pub(crate) fn open(
     cx: &mut TestAppContext,

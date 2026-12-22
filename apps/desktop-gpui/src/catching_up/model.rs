@@ -3,7 +3,7 @@
 use gpui::{Bounds, Pixels, px};
 use yapp_domain::Seq;
 
-/// The rows on the screen, and where the unread ones start.
+/// The rows on the screen, and how far you had read.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct View {
     /// The first and last messages you can read on the screen now.
@@ -11,9 +11,7 @@ pub(super) struct View {
     pub last: Seq,
     /// Where you had read up to: zero if you never opened the channel.
     pub read: Seq,
-    /// The first message after `read` that this device holds.
-    pub first_new: Option<Seq>,
-    /// Whether that is the first there is (nothing before it is missing here).
+    /// Whether this device holds everything after `read`.
     pub held: bool,
     /// The list is at its newest message and follows it.
     pub at_newest: bool,
@@ -26,27 +24,15 @@ pub(super) enum News {
     Below,
 }
 
-/// What a look marks read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Read {
-    Nothing,
-    /// Up to this message; what's after it stays new.
-    To(Seq),
-    /// The whole channel, whose newest on the screen is this one.
-    All(Seq),
-}
-
 /// How far you've got in the open channel's unread messages. Starts again once nothing
 /// is unread, and when another channel opens.
 #[derive(Debug, Default)]
 pub(crate) struct CatchingUp {
-    /// The messages you've had on the screen without a gap, first and last.
-    seen: Option<(Seq, Seq)>,
-    /// You've had the first new message on the screen, so what you see after it is read.
-    reached: bool,
+    /// The stretches of messages you've had on the screen, first and last.
+    seen: Vec<(Seq, Seq)>,
     news: Option<News>,
     /// The last mark asked for, so drawing again meanwhile doesn't ask again.
-    asked: Option<Read>,
+    asked: Option<Seq>,
     /// "Go to the first" is loading older messages.
     pub(super) fetching: bool,
 }
@@ -56,37 +42,57 @@ impl CatchingUp {
         self.news
     }
 
-    /// Take in what's on the screen: what that reads, if anything new.
-    pub(super) fn look(&mut self, view: View) -> Read {
-        let (from, to) = match self.seen {
-            // Scrolled on from what you'd seen: one stretch. After a jump, start again.
-            Some((from, to)) if view.first <= to && from <= view.last => {
-                (from.min(view.first), to.max(view.last))
-            }
-            _ => (view.first, view.last),
+    /// Take in what's on the screen, `next` giving the first message held after one:
+    /// how far that has you read, if further than before. A message is read once it has
+    /// been on the screen, and the mark is one place in the channel, so it stops at the
+    /// first you haven't had there, wherever you jump.
+    pub(super) fn look(&mut self, view: View, next: impl Fn(Seq) -> Option<Seq>) -> Option<Seq> {
+        let first = match view.read == Seq::ZERO && self.seen.is_empty() && view.at_newest {
+            // Nowhere you stopped reading: opening it at the newest reads it.
+            true => Seq::ZERO,
+            false => view.first,
         };
-        self.seen = Some((from, to));
-        self.reached |= match view.first_new {
-            // Nowhere you stopped reading: it opens at the newest, which reads it.
-            _ if view.read == Seq::ZERO => true,
-            None => true,
-            Some(first) => view.held && from <= first && first <= to,
-        };
-        self.news = match view.first_new {
-            Some(first) if first > view.last => Some(News::Below),
-            _ if self.reached => None,
-            _ => Some(News::Above),
-        };
-        let read = match (self.reached, view.at_newest) {
-            (false, _) => Read::Nothing,
-            (true, true) => Read::All(to),
-            (true, false) if to > view.read => Read::To(to),
-            (true, false) => Read::Nothing,
-        };
-        if read == Read::Nothing || self.asked == Some(read) {
-            return Read::Nothing;
+        self.see(first, view.last);
+        let read = self.read_from(view, &next);
+        self.news = next(read).map(|unseen| match unseen > view.last {
+            true => News::Below,
+            false => News::Above,
+        });
+        if read <= view.read || self.asked == Some(read) {
+            return None;
         }
         self.asked = Some(read);
+        Some(read)
+    }
+
+    /// Add what's on the screen to what you've seen, joined to what it overlaps.
+    fn see(&mut self, first: Seq, last: Seq) {
+        let mut joined = (first, last);
+        self.seen.retain(|&(from, to)| {
+            let apart = to < joined.0 || joined.1 < from;
+            if !apart {
+                joined = (from.min(joined.0), to.max(joined.1));
+            }
+            apart
+        });
+        self.seen.push(joined);
+    }
+
+    /// How far you've seen everything after what you had read.
+    fn read_from(&self, view: View, next: impl Fn(Seq) -> Option<Seq>) -> Seq {
+        let opened = self.seen.iter().find(|(from, _)| *from == Seq::ZERO);
+        let mut read = match opened {
+            Some((_, to)) => view.read.max(*to),
+            // What comes next may not be here yet.
+            None if !view.held => return view.read,
+            None => view.read,
+        };
+        while let Some(unseen) = next(read)
+            && let Some((_, to)) =
+                (self.seen.iter()).find(|(from, to)| (from..=to).contains(&&unseen))
+        {
+            read = *to;
+        }
         read
     }
 }
@@ -121,99 +127,152 @@ mod tests {
         Seq::try_from(n).unwrap()
     }
 
-    /// Rows `first` to `last` on the screen, having read up to `read` of `newest`.
-    fn view(first: i64, last: i64, read: i64, newest: i64) -> View {
-        View {
+    /// What `up` makes of rows `first` to `last` on the screen, having read up to `read`
+    /// of `newest`.
+    fn look(up: &mut CatchingUp, first: i64, last: i64, read: i64, newest: i64) -> Option<i64> {
+        let view = View {
             first: seq(first),
             last: seq(last),
             read: seq(read),
-            first_new: (read < newest).then(|| seq(read + 1)),
             held: true,
             at_newest: last == newest,
-        }
+        };
+        let next = |after: Seq| (after < seq(newest)).then(|| seq(after.get() + 1));
+        up.look(view, next).map(Seq::get)
     }
 
     #[test]
     fn a_new_message_at_the_bottom_is_read_as_it_shows() {
         let mut up = CatchingUp::default();
-        assert_eq!(up.look(view(91, 101, 100, 101)), Read::All(seq(101)));
+        assert_eq!(look(&mut up, 91, 101, 100, 101), Some(101));
         assert_eq!(up.news(), None, "no bar and no pill");
     }
 
     #[test]
     fn opening_with_more_than_a_screenful_new_reads_nothing_and_says_so() {
         let mut up = CatchingUp::default();
-        assert_eq!(up.look(view(131, 142, 100, 142)), Read::Nothing);
+        assert_eq!(look(&mut up, 131, 142, 100, 142), None);
         assert_eq!(up.news(), Some(News::Above));
     }
 
     #[test]
     fn reading_on_from_the_first_marks_as_far_as_you_got() {
         let mut up = CatchingUp::default();
-        up.look(view(131, 142, 100, 142));
+        look(&mut up, 131, 142, 100, 142);
         // "Go to the first", then down.
-        assert_eq!(up.look(view(101, 110, 100, 142)), Read::To(seq(110)));
-        assert_eq!(up.look(view(105, 114, 110, 142)), Read::To(seq(114)));
-        assert_eq!(up.news(), None, "the next new one is on the screen");
-        assert_eq!(up.look(view(105, 114, 114, 142)), Read::Nothing);
+        assert_eq!(look(&mut up, 101, 110, 100, 142), Some(110));
+        assert_eq!(look(&mut up, 105, 114, 110, 142), Some(114));
+        assert_eq!(look(&mut up, 105, 114, 114, 142), None);
         assert_eq!(up.news(), Some(News::Below));
-        assert_eq!(up.look(view(131, 142, 114, 142)), Read::All(seq(142)));
+    }
+
+    #[test]
+    fn a_jump_to_the_newest_leaves_what_it_skipped_unread() {
+        let mut up = CatchingUp::default();
+        look(&mut up, 101, 110, 100, 142);
+        assert_eq!(look(&mut up, 131, 142, 110, 142), None);
+        assert_eq!(up.news(), Some(News::Above));
+        // Read up to what you'd seen, and that is read with it.
+        assert_eq!(look(&mut up, 111, 120, 110, 142), Some(120));
+        assert_eq!(look(&mut up, 120, 130, 120, 142), Some(142));
+        assert_eq!(up.news(), None);
+    }
+
+    #[test]
+    fn a_jump_further_on_leaves_what_it_skipped_unread() {
+        let mut up = CatchingUp::default();
+        look(&mut up, 101, 110, 100, 142);
+        assert_eq!(look(&mut up, 120, 130, 110, 142), None);
+        assert_eq!(up.news(), Some(News::Above));
+    }
+
+    #[test]
+    fn a_link_into_a_channel_you_never_opened_reads_nothing_before_it() {
+        let mut up = CatchingUp::default();
+        assert_eq!(look(&mut up, 40, 50, 0, 600), None);
+        assert_eq!(up.news(), Some(News::Above));
+        assert_eq!(look(&mut up, 590, 600, 0, 600), None, "the pill");
+        assert_eq!(up.news(), Some(News::Above));
     }
 
     #[test]
     fn scrolling_up_to_the_first_reads_everything_you_passed() {
         let mut up = CatchingUp::default();
-        assert_eq!(up.look(view(131, 142, 100, 142)), Read::Nothing);
-        assert_eq!(up.look(view(121, 132, 100, 142)), Read::Nothing);
-        assert_eq!(up.look(view(110, 121, 100, 142)), Read::Nothing);
-        assert_eq!(up.look(view(99, 110, 100, 142)), Read::To(seq(142)));
+        assert_eq!(look(&mut up, 131, 142, 100, 142), None);
+        assert_eq!(look(&mut up, 121, 132, 100, 142), None);
+        assert_eq!(look(&mut up, 110, 121, 100, 142), None);
+        assert_eq!(look(&mut up, 99, 110, 100, 142), Some(142));
     }
 
     #[test]
     fn jumping_past_new_messages_reads_nothing() {
         let mut up = CatchingUp::default();
-        up.look(view(131, 142, 100, 142));
+        look(&mut up, 131, 142, 100, 142);
         // A link to an old message: everything new is below it.
-        assert_eq!(up.look(view(40, 50, 100, 142)), Read::Nothing);
+        assert_eq!(look(&mut up, 40, 50, 100, 142), None);
         assert_eq!(up.news(), Some(News::Below));
         // A search hit in the middle of what's new.
-        assert_eq!(up.look(view(118, 128, 100, 142)), Read::Nothing);
+        assert_eq!(look(&mut up, 118, 128, 100, 142), None);
         assert_eq!(up.news(), Some(News::Above));
+    }
+
+    #[test]
+    fn deleted_messages_leave_no_gap() {
+        let mut up = CatchingUp::default();
+        // 105 was deleted, so 106 comes after 104.
+        let next = |after: Seq| {
+            let next = after.get() + 1;
+            (next <= 110).then(|| seq(if next == 105 { 106 } else { next }))
+        };
+        let view = |first, last, read| View {
+            first: seq(first),
+            last: seq(last),
+            read: seq(read),
+            held: true,
+            at_newest: last == 110,
+        };
+        assert_eq!(up.look(view(101, 104, 100), next), Some(seq(104)));
+        assert_eq!(up.look(view(106, 110, 104), next), Some(seq(110)));
     }
 
     #[test]
     fn reading_old_messages_never_marks_back() {
         let mut up = CatchingUp::default();
-        up.look(view(99, 110, 100, 142));
-        assert_eq!(up.look(view(20, 30, 110, 142)), Read::Nothing);
+        look(&mut up, 99, 110, 100, 142);
+        assert_eq!(look(&mut up, 20, 30, 110, 142), None);
     }
 
     #[test]
     fn the_first_held_isnt_the_first_while_older_ones_are_missing() {
         let mut up = CatchingUp::default();
-        let missing = |v: View| View {
-            first_new: Some(seq(551)),
-            held: false,
-            ..v
-        };
-        assert_eq!(up.look(missing(view(590, 600, 100, 600))), Read::Nothing);
-        assert_eq!(up.look(missing(view(551, 561, 100, 600))), Read::Nothing);
+        // 101 to 550 aren't here.
+        let next = |after: Seq| (after < seq(600)).then(|| seq((after.get() + 1).max(551)));
+        for (first, last) in [(590, 600), (551, 561)] {
+            let view = View {
+                first: seq(first),
+                last: seq(last),
+                read: seq(100),
+                held: false,
+                at_newest: last == 600,
+            };
+            assert_eq!(up.look(view, next), None);
+        }
         assert_eq!(up.news(), Some(News::Above), "the bar stays, to load them");
     }
 
     #[test]
     fn a_channel_you_never_opened_is_read_at_its_newest() {
         let mut up = CatchingUp::default();
-        assert_eq!(up.look(view(590, 600, 0, 600)), Read::All(seq(600)));
+        assert_eq!(look(&mut up, 590, 600, 0, 600), Some(600));
         assert_eq!(up.news(), None);
     }
 
     #[test]
     fn the_same_mark_is_asked_for_once_and_a_later_one_again() {
         let mut up = CatchingUp::default();
-        assert_eq!(up.look(view(91, 101, 100, 101)), Read::All(seq(101)));
-        assert_eq!(up.look(view(91, 101, 100, 101)), Read::Nothing);
-        assert_eq!(up.look(view(92, 102, 100, 102)), Read::All(seq(102)));
+        assert_eq!(look(&mut up, 91, 101, 100, 101), Some(101));
+        assert_eq!(look(&mut up, 91, 101, 100, 101), None);
+        assert_eq!(look(&mut up, 92, 102, 100, 102), Some(102));
     }
 
     #[test]

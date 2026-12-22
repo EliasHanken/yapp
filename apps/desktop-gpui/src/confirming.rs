@@ -58,6 +58,7 @@ impl Shell {
         if answer == Answer::Yes {
             (confirming.confirmation.on_yes)(window, cx);
         }
+        self.mark_seen_if_watching(cx);
         cx.notify();
     }
 
