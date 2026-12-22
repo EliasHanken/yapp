@@ -154,6 +154,13 @@ pub struct ReportSnapshotDto {
     pub body: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SnapshotFileDto>,
+    /// The people its card named, by id as the bot gave them: an app names only those
+    /// its moderator's own lists hold, as on the card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<UserId>,
+    /// The channels its card led to, likewise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<ChannelId>,
     #[serde(with = "time::serde::rfc3339")]
     pub sent_at: OffsetDateTime,
     /// Deleted since (by its author or a moderator).

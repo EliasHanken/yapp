@@ -2363,6 +2363,8 @@ fn report_types() {
                         name: "a.png".into(),
                         size: 1024,
                     }],
+                    people: Vec::new(),
+                    channels: Vec::new(),
                     sent_at: datetime!(2026-12-13 10:24:00 UTC),
                     deleted_since: true,
                 }),

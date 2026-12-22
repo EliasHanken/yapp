@@ -6,8 +6,9 @@ use std::collections::HashSet;
 
 use yapp_domain::has_hidden_characters;
 use yapp_protocol::interactions::{ButtonStyle, CardDto, ComponentDto, NoteDto, SelectDto};
+use yapp_protocol::widgets::WidgetNode;
 
-use crate::apps::widget_tree;
+use crate::apps::widget_tree::{self, Named};
 use crate::error::AppError;
 
 /// Buttons on one message.
@@ -56,8 +57,17 @@ pub fn any_clicks(components: &[ComponentDto]) -> bool {
 
 /// What the card among `components` says in words, if there is one.
 pub fn card_words(components: &[ComponentDto]) -> Option<String> {
+    card(components).map(|content| widget_tree::words(content).join("\n"))
+}
+
+/// Who and what the card among `components` names; nobody without one.
+pub fn card_names(components: &[ComponentDto]) -> Named {
+    card(components).map(Named::on).unwrap_or_default()
+}
+
+fn card(components: &[ComponentDto]) -> Option<&[WidgetNode]> {
     components.iter().find_map(|c| match c {
-        ComponentDto::Card(CardDto { content }) => Some(widget_tree::words(content).join("\n")),
+        ComponentDto::Card(CardDto { content }) => Some(&content[..]),
         _ => None,
     })
 }
@@ -183,7 +193,6 @@ pub fn custom(id: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use yapp_protocol::interactions::{ButtonDto, SelectOptionDto};
-    use yapp_protocol::widgets::WidgetNode;
 
     fn button(id: &str, label: &str) -> ComponentDto {
         ComponentDto::Button(ButtonDto {

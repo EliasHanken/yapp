@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use yapp_domain::{UserId, has_hidden_characters};
+use yapp_domain::{ChannelId, UserId, has_hidden_characters};
 use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
@@ -96,8 +96,42 @@ pub fn card_ok(content: &[WidgetNode], at: &str) -> Result<(), String> {
     check(content, &CARD, at)
 }
 
-/// The words in `content`, a line each, in reading order: what it says without the app
-/// (people and channels are ids, so they are left out).
+/// The people and channels in `content`, by id, each once, in reading order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Named {
+    pub people: Vec<UserId>,
+    pub channels: Vec<ChannelId>,
+}
+
+impl Named {
+    pub fn on(content: &[WidgetNode]) -> Self {
+        let mut named = Named::default();
+        named.add(content);
+        named
+    }
+
+    fn add(&mut self, content: &[WidgetNode]) {
+        for node in content {
+            match node {
+                WidgetNode::List { items } => self.add(items),
+                WidgetNode::People { ids, .. } => {
+                    for id in ids {
+                        if !self.people.contains(id) {
+                            self.people.push(*id);
+                        }
+                    }
+                }
+                WidgetNode::Channel { id } if !self.channels.contains(id) => {
+                    self.channels.push(*id);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The words in `content`, a line each, in reading order: what it says without the app.
+/// For the people and channels, which are ids, see [`Named`].
 pub fn words(content: &[WidgetNode]) -> Vec<String> {
     let mut out = Vec::new();
     for node in content {
@@ -346,7 +380,6 @@ fn paragraph(text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use time::macros::datetime;
-    use yapp_domain::ChannelId;
 
     const MAX_NODES: usize = WIDGET.nodes;
     const TOTAL_CHARS: usize = WIDGET.chars;

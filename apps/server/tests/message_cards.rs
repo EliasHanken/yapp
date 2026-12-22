@@ -298,6 +298,7 @@ async fn a_report_keeps_what_the_card_said_too(pool: PgPool) {
     let rude = card(json!([
         { "type": "text", "text": "Something rude" },
         { "type": "people", "label": "Losers", "ids": [c.s.bob] },
+        { "type": "list", "items": [{ "type": "channel", "id": c.s.a_general }] },
     ]));
     let r = c.bot_posts(&bot, json!([rude])).await;
     let posted: BotMessageDto = r.json().await.unwrap();
@@ -325,5 +326,9 @@ async fn a_report_keeps_what_the_card_said_too(pool: PgPool) {
     assert_eq!(
         kept.body,
         "Who's in for Valorant?\n\nSomething rude\nLosers"
+    );
+    assert_eq!(
+        (&kept.people[..], &kept.channels[..]),
+        (&[c.s.bob][..], &[c.s.a_general][..])
     );
 }
