@@ -1,26 +1,30 @@
 //! Workspaces, channels and roles (M1 slice 4). The rules:
 //! - anyone signed in may create a workspace and becomes its only owner;
 //! - the owner and admins create channels; a private channel starts with its creator;
-//! - only the owner sets roles, and only to admin or member;
+//! - the owner sets the built-in roles, and admins those below their own; custom ones are
+//!   [`crate::roles`];
 //! - the owner removes anyone else, admins remove members, and anyone but the owner may
 //!   leave; leaving a workspace also leaves its private channels;
-//! - join links work only while their maker may invite: removing or demoting an admin
-//!   revokes the links they made;
+//! - join links work only while their maker may invite: removing someone, or taking that
+//!   from them, revokes the links they made;
 //! - to someone outside a workspace it does not exist (`NotFound`, never `Forbidden`).
 //!
 //! Every change returns the users whose view changed, for [`crate::hub::Hub::access_changed`].
 
+use std::collections::HashMap;
+
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, ChannelKind, ChannelMedium, ChannelName, Known, Level, Power, Role, Seq, UserId,
-    WorkspaceId, WorkspaceName,
+    ChannelId, ChannelKind, ChannelMedium, ChannelName, Known, Level, Power, Role, RoleId, Seq,
+    UserId, WorkspaceId, WorkspaceName,
 };
 use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
 
 use crate::error::AppError;
 use crate::moderation;
 use crate::profiles::user_dto;
+use crate::roles;
 use crate::standing::{self, Standing};
 
 /// Workspaces one user may own.
@@ -212,15 +216,37 @@ pub(crate) async fn member_ids(
     Ok(ids.into_iter().map(UserId::from_uuid).collect())
 }
 
-/// The members of `workspace`, owner first, then admins, then members, by username.
+/// The members of `workspace`, owner first, then admins, then members, by username. With
+/// `with_roles`, also the custom roles each holds and, for staff, how high each stands.
 pub async fn members(
     pool: &PgPool,
     viewer: UserId,
     workspace: WorkspaceId,
+    with_roles: bool,
 ) -> Result<Vec<MemberDto>, AppError> {
     let mut conn = pool.acquire().await?;
-    if role_of(&mut conn, viewer, workspace).await?.is_none() {
-        return Err(AppError::NotFound);
+    let viewer = standing::level_of(&mut conn, viewer, workspace)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let mut held: HashMap<UserId, Vec<RoleId>> = HashMap::new();
+    let mut standings = HashMap::new();
+    if with_roles {
+        let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT mr.user_id, mr.role_id FROM member_roles mr \
+             JOIN workspace_roles r ON r.id = mr.role_id \
+             WHERE mr.workspace_id = $1 ORDER BY lower(r.name)",
+        )
+        .bind(workspace.as_uuid())
+        .fetch_all(&mut *conn)
+        .await?;
+        for (user, role) in rows {
+            let roles = held.entry(UserId::from_uuid(user)).or_default();
+            roles.push(RoleId::from_uuid(role));
+        }
+        // How high someone stands tells what their roles turn on, which is staff's to know.
+        if viewer.is_at_least(Level::Staff) {
+            standings = standing::everyone_in(&mut conn, workspace).await?;
+        }
     }
     let rows: Vec<(Uuid, String, String, Option<Uuid>, bool, String)> = sqlx::query_as(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot', m.role \
@@ -234,16 +260,20 @@ pub async fn members(
     .await?;
     rows.into_iter()
         .map(|(id, username, display_name, avatar, bot, role)| {
+            let user = UserId::from_uuid(id);
             Ok(MemberDto {
                 user: user_dto(id, username, display_name, avatar, bot),
                 role: parse_role(&role)?,
+                roles: held.remove(&user).unwrap_or_default(),
+                level: standings.get(&user).map(|s| s.level()),
             })
         })
         .collect()
 }
 
-/// Make `target` an admin or a member of `workspace`. Only the owner may, and the owner's
-/// own role never changes. The change, its audit entry and the end of the links they may
+/// Give `target` the built-in `role` of `workspace`: the owner to anyone, admins to those
+/// below them and up to moderator ([`roles::ensure_may_set`]). Nobody changes their own, and
+/// the owner's never changes. The change, its audit entry and the end of the links they may
 /// no longer make commit together. Returns the user whose view changed.
 pub async fn set_role(
     pool: &PgPool,
@@ -253,18 +283,24 @@ pub async fn set_role(
     role: Role,
 ) -> Result<UserId, AppError> {
     let mut tx = pool.begin().await?;
-    standing::ensure_may(&mut tx, actor, workspace, Power::ManageRoles).await?;
+    let standing = roles::take_turn(&mut tx, actor, workspace).await?;
     if role == Role::Owner {
         return Err(AppError::InvalidRequest("a workspace has one owner".into()));
     }
     if target == actor {
-        return Err(AppError::InvalidRequest(
-            "the owner's role can't change".into(),
-        ));
+        return Err(AppError::InvalidRequest(match standing.level() {
+            Level::Owner => "the owner's role can't change".into(),
+            _ => "your own role is for someone above you to change".into(),
+        }));
     }
     if crate::apps::is_bot(&mut tx, target).await? {
         return Err(AppError::UninstallApp);
     }
+    let now = standing::look_up(&mut tx, target, workspace)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let change = (now.role(), role);
+    roles::ensure_may_set(&mut tx, &standing, workspace, now.level(), change).await?;
     let done =
         sqlx::query("UPDATE memberships SET role = $3 WHERE workspace_id = $1 AND user_id = $2")
             .bind(workspace.as_uuid())
@@ -284,11 +320,36 @@ pub async fn set_role(
         role.as_str(),
     )
     .await?;
-    if !role.may(Power::ManageInvites) {
-        revoke_links_by(&mut tx, workspace, target, actor, "demoted").await?;
-    }
+    revoke_dead_links(&mut tx, workspace, actor, &[target]).await?;
     tx.commit().await?;
     Ok(target)
+}
+
+/// Revoke the join links of those of `makers` who may no longer invite people to
+/// `workspace`, as `actor`'s doing: their roles changed.
+pub(crate) async fn revoke_dead_links(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: UserId,
+    makers: &[UserId],
+) -> Result<(), AppError> {
+    let ids: Vec<Uuid> = makers.iter().map(|u| u.as_uuid()).collect();
+    let lost: Vec<Uuid> = sqlx::query_scalar(concat!(
+        "SELECT DISTINCT i.created_by FROM invites i WHERE i.workspace_id = $1 \
+         AND i.created_by = ANY($2) AND NOT i.creates_accounts AND i.revoked_at IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = $1 \
+             AND m.user_id = i.created_by AND ",
+        standing::holds!("m", "'invite_people'"),
+        ")"
+    ))
+    .bind(workspace.as_uuid())
+    .bind(ids)
+    .fetch_all(&mut *db)
+    .await?;
+    for maker in lost {
+        revoke_links_by(db, workspace, UserId::from_uuid(maker), actor, "demoted").await?;
+    }
+    Ok(())
 }
 
 /// Revoke the join links `user` made for `workspace` (they may no longer invite), and

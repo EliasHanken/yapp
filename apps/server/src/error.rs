@@ -40,6 +40,8 @@ pub enum AppError {
     UsernameTaken,
     #[error("a channel with that name exists")]
     NameTaken,
+    #[error("a role with that name exists")]
+    RoleNameTaken,
     #[error("this server has no such endpoint")]
     UnknownEndpoint,
     /// An app's manifest has problems, one line per field.
@@ -183,7 +185,7 @@ impl AppError {
             AppError::RecoveryCodesExpired => ErrorCode::RecoveryCodesExpired,
             AppError::SignUpOff => ErrorCode::SignUpOff,
             AppError::UsernameTaken => ErrorCode::UsernameTaken,
-            AppError::NameTaken => ErrorCode::NameTaken,
+            AppError::NameTaken | AppError::RoleNameTaken => ErrorCode::NameTaken,
             AppError::UnknownEndpoint => ErrorCode::UnknownEndpoint,
             AppError::Unavailable(_) => ErrorCode::Unavailable,
             AppError::InvalidManifest(_) => ErrorCode::InvalidManifest,
@@ -242,7 +244,9 @@ impl AppError {
             AppError::InvalidTwoFactor { signing_in: true } => StatusCode::UNAUTHORIZED,
             AppError::InvalidTwoFactor { signing_in: false } => StatusCode::BAD_REQUEST,
             AppError::SignUpOff => StatusCode::FORBIDDEN,
-            AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
+            AppError::UsernameTaken | AppError::NameTaken | AppError::RoleNameTaken => {
+                StatusCode::CONFLICT
+            }
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,
             AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             AppError::InvalidManifest(_) => StatusCode::BAD_REQUEST,

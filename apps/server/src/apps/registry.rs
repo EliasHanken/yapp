@@ -325,7 +325,7 @@ macro_rules! may_see {
           OR EXISTS (SELECT 1 FROM users u WHERE u.id = $2 AND u.instance_admin) \
           OR (a.shared AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = $2 \
                      AND ",
-            $crate::standing::invites_and_manages_apps!("m"),
+            $crate::standing::holds!("m", "'manage_apps'"),
             ")))"
         )
     };

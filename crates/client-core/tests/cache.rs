@@ -104,6 +104,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                standing: None,
             }],
             vec![],
         )
@@ -638,6 +639,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                standing: None,
             }],
             vec![],
         )
@@ -687,6 +689,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
                 may_start_rooms: false,
                 link_cards_off: false,
+                standing: None,
             }],
             vec![],
         )
@@ -1526,6 +1529,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         everyone_moves: false,
         may_start_rooms: false,
         link_cards_off: false,
+        standing: None,
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(

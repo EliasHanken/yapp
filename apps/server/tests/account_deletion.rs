@@ -567,6 +567,8 @@ const KEPT: &[(&str, &str)] = &[
     // Keeping the peace (slice 5b): who acted, as with `workspace_bans.banned_by`.
     ("member_timeouts", "by_user"),
     ("voice_mutes", "by_user"),
+    // Who gave a role: the holder keeps it. The account's own go with its membership.
+    ("member_roles", "given_by"),
     ("word_filters", "created_by"),
     ("workspace_lockdowns", "started_by"),
     // Incoming webhooks: who made one, as with `invites.created_by`; its bot is no person.

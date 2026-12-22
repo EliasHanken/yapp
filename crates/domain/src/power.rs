@@ -1,13 +1,14 @@
-//! What each workspace role may do (beta slice 5a, docs/plans/2026-12-17-beta-slice5.md):
-//! one table, [`Role::may`], that every check reads, and who may act on whom,
-//! [`Role::outranks`].
+//! What someone may do in a workspace, and what the four built-in roles do on a server
+//! without custom ones ([`Role::may`], beta slice 5a). Where there are custom roles
+//! (`roles.v1`), [`crate::Standing`] says, and the server asks nothing else: a role is then
+//! a list of switches ([`crate::Switch`]), each opening some of these.
 //!
-//! Who grants a role matters as much as what it may do: only the owner sets roles
-//! ([`Power::ManageRoles`]), the owner is whoever made the workspace, and joining makes
-//! a member. So a moderator's powers reach only as far as the owner's trust, and only
-//! inside that one workspace: nothing here is trusted by the instance.
+//! Who gives a role matters as much as what it may do: nobody gives what they don't have,
+//! the owner is whoever made the workspace, and joining makes a member. So anyone's powers
+//! reach only as far as the owner's trust, and only inside that one workspace: nothing here
+//! is trusted by the instance.
 
-use crate::{Level, Role, Standing};
+use crate::{Level, Role};
 
 /// Something a role may do in a workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16,7 +17,7 @@ pub enum Power {
     ManageChannels,
     /// The workspace's own settings.
     ManageSettings,
-    /// Make someone an admin, a moderator or a member.
+    /// Make roles, and give and take them; an admin's is the owner's to give.
     ManageRoles,
     /// Join links (not sign-up links: those are the owner's, `invites.rs`).
     ManageInvites,
@@ -58,6 +59,30 @@ pub enum Power {
 }
 
 impl Power {
+    pub const ALL: [Power; 21] = [
+        Power::ManageChannels,
+        Power::ManageSettings,
+        Power::ManageRoles,
+        Power::ManageInvites,
+        Power::ManageApps,
+        Power::ManageEmoji,
+        Power::DeleteOthersMessages,
+        Power::RemoveMember,
+        Power::BanMember,
+        Power::LiftBan,
+        Power::WorkReports,
+        Power::ReadAudit,
+        Power::TimeOut,
+        Power::SetSlowMode,
+        Power::Lockdown,
+        Power::ManageWordFilter,
+        Power::ManageWebhooks,
+        Power::MovePeople,
+        Power::DisconnectFromVoice,
+        Power::MuteInVoice,
+        Power::EndRooms,
+    ];
+
     /// Powers used on a person (or their message): only on someone the actor
     /// [outranks](Role::outranks).
     pub fn acts_on_someone(self) -> bool {
@@ -131,7 +156,9 @@ impl Role {
 
     /// Whether this role may use `power` on someone holding `target`.
     pub fn may_on(self, power: Power, target: Option<Role>) -> bool {
-        Standing::new(self).may_on(power, target.map(Role::level))
+        self.may(power)
+            && (!power.acts_on_someone() || self.outranks(target))
+            && (!power.acts_in_voice() || self.reaches_in_voice(target))
     }
 }
 

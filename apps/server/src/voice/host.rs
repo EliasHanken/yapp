@@ -17,7 +17,7 @@ use crate::app::AppState;
 use crate::authz;
 use crate::error::AppError;
 use crate::hub::{MoveRefused, SeatMove};
-use crate::moderation::{record, record_in_channel, record_move};
+use crate::moderation::{record_in_channel, record_move};
 use crate::standing::{self, Standing};
 
 /// Someone moving people from one room to another, both of which they may join.
@@ -105,15 +105,7 @@ impl Mover {
             ));
         }
         let standing = Standing::of(&mut conn, me, from.workspace).await?;
-        if standing.who().may(Power::MovePeople)
-            || !everyone_moves(&mut conn, from.workspace).await?
-        {
-            standing.may(Power::MovePeople)?;
-        } else {
-            // Moving as anyone may is acting there: not for someone who joined just
-            // before a lockdown, or hasn't agreed to the rules.
-            crate::peace::ensure_may_act(&mut conn, me, to.id).await?;
-        }
+        standing.may(Power::MovePeople)?;
         Ok(Mover {
             me,
             who: *standing.who(),
@@ -144,7 +136,7 @@ impl Mover {
         // By members, where everyone may: hosts aren't held by it, nor use it up, and
         // moving yourself is a join.
         let key = format!("voice_moved:{user}");
-        let counted = match by.filter(|_| !self.who.may(Power::MovePeople)) {
+        let counted = match by.filter(|_| self.who.may_as_anyone(Power::MovePeople)) {
             Some(_) => match state.voice_moved_limiter.check_at(&key) {
                 Ok(at) => Some(at),
                 Err(_) => return Ok(MoveOutcome::TooOften),
@@ -226,46 +218,4 @@ pub(super) async fn disconnect(
     }
     tx.commit().await?;
     Ok(())
-}
-
-/// Whether every member of `workspace` may move people, not only moderators and up.
-async fn everyone_moves(conn: &mut PgConnection, workspace: WorkspaceId) -> Result<bool, AppError> {
-    let everyone = sqlx::query_scalar("SELECT everyone_moves FROM workspaces WHERE id = $1")
-        .bind(workspace.as_uuid())
-        .fetch_optional(conn)
-        .await?;
-    Ok(everyone.unwrap_or(false))
-}
-
-/// Let everyone in `workspace` move people, or only moderators and up, as `me`. Returns
-/// whom to tell: the members, or nobody when it was so already.
-pub(super) async fn set_everyone_moves(
-    state: &AppState,
-    me: UserId,
-    workspace: WorkspaceId,
-    everyone: bool,
-) -> Result<Vec<UserId>, AppError> {
-    let mut tx = state.pool.begin().await?;
-    standing::ensure_may(&mut tx, me, workspace, Power::ManageSettings).await?;
-    let changed = sqlx::query(
-        "UPDATE workspaces SET everyone_moves = $2 WHERE id = $1 AND everyone_moves <> $2",
-    )
-    .bind(workspace.as_uuid())
-    .bind(everyone)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        > 0;
-    if !changed {
-        return Ok(Vec::new());
-    }
-    let detail = match everyone {
-        true => "everyone may move people",
-        false => "moderators and up may move people",
-    };
-    let action = AuditAction::VoiceSettingsChanged;
-    record(&mut tx, workspace, me, action, None, detail).await?;
-    let members = crate::workspaces::member_ids(&mut tx, workspace).await?;
-    tx.commit().await?;
-    Ok(members)
 }

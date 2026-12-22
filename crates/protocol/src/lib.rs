@@ -37,6 +37,7 @@ pub mod profile;
 pub mod recovery;
 pub mod reminders;
 pub mod reports;
+pub mod roles;
 pub mod rooms;
 pub mod scheduled;
 pub mod share;

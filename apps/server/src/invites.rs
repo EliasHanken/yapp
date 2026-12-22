@@ -56,7 +56,7 @@ macro_rules! authorized {
            AND EXISTS (SELECT 1 FROM memberships m \
            WHERE m.workspace_id = i.workspace_id AND m.user_id = i.created_by \
            AND (m.role = 'owner' OR (NOT i.creates_accounts AND ",
-            $crate::standing::invites_and_manages_apps!("m"),
+            $crate::standing::holds!("m", "'invite_people'"),
             "))))) \
          AND NOT EXISTS (SELECT 1 FROM workspace_lockdowns wl \
            WHERE wl.workspace_id = i.workspace_id)"

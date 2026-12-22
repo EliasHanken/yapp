@@ -1184,6 +1184,8 @@ mod tests {
                 bot: false,
             },
             role,
+            roles: Vec::new(),
+            level: None,
         }
     }
 

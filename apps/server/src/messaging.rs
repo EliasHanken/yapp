@@ -8,8 +8,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, Level,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, Role, Seq,
-    UserId, WorkspaceId,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, PollOptions, PostTitle, Power, RoleId,
+    Seq, Switch, UserId, WorkspaceId,
 };
 use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::http::{
@@ -1489,7 +1489,10 @@ struct ChannelRow {
 struct WorkspaceRow {
     id: Uuid,
     name: String,
-    role: String,
+    #[sqlx(flatten)]
+    standing: standing::StandingRow,
+    /// The custom roles they hold.
+    roles: Vec<Uuid>,
     sign_up_allowed: bool,
     lockdown_since: Option<time::OffsetDateTime>,
     lockdown_reason: Option<String>,
@@ -1497,7 +1500,6 @@ struct WorkspaceRow {
     /// The rules' version, 0 while there are none, and the one `viewer` agreed to.
     rules_version: i32,
     rules_accepted: i32,
-    everyone_moves: bool,
     room_makers: String,
     link_cards: bool,
 }
@@ -1514,6 +1516,8 @@ pub struct Listing {
     pub welcome: bool,
     /// The app speaks `voice.host.v1`: where everyone may move people.
     pub voice_host: bool,
+    /// The app speaks `roles.v1`: where the viewer stands.
+    pub roles: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
@@ -1528,18 +1532,25 @@ pub async fn list_workspaces(
         moderation,
         welcome,
         voice_host,
+        roles,
     } = listing;
-    let workspaces: Vec<WorkspaceRow> = sqlx::query_as(
-        "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
+    let workspaces: Vec<WorkspaceRow> = sqlx::query_as(concat!(
+        "SELECT w.id, w.name, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted, w.everyone_moves, w.room_makers, w.link_cards FROM workspaces w \
+         m.rules_accepted_version AS rules_accepted, w.room_makers, w.link_cards, \
+         ARRAY(SELECT mr.role_id FROM member_roles mr \
+             JOIN workspace_roles r ON r.id = mr.role_id \
+             WHERE mr.workspace_id = w.id AND mr.user_id = $1 ORDER BY lower(r.name)) AS roles, ",
+        standing::standing_columns!("m"),
+        "FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
-             AND t.until > now() \
-         WHERE m.user_id = $1 ORDER BY w.name, w.id",
-    )
+             AND t.until > now()",
+        standing::join_standing!("m"),
+        "WHERE m.user_id = $1 ORDER BY w.name, w.id"
+    ))
     .bind(viewer.as_uuid())
     .fetch_all(pool)
     .await?;
@@ -1565,11 +1576,13 @@ pub async fn list_workspaces(
     workspaces
         .into_iter()
         .map(|w| {
-            let WorkspaceRow { id, name, role, .. } = w;
-            let role = Role::parse(&role).ok_or_else(|| {
-                AppError::Internal(anyhow::anyhow!("unknown role {role:?} in database"))
+            let who = w.standing.standing().ok_or_else(|| {
+                AppError::Internal(anyhow::anyhow!(
+                    "unknown role in database: {:?}",
+                    w.standing
+                ))
             })?;
-            let who = yapp_domain::Standing::new(role);
+            let WorkspaceRow { id, name, .. } = w;
             let chans = channels
                 .iter()
                 .filter(|c| c.workspace_id == id)
@@ -1605,7 +1618,7 @@ pub async fn list_workspaces(
                 id: WorkspaceId::from_uuid(id),
                 name,
                 sign_up_allowed: sign_up && w.sign_up_allowed && who.level() == Level::Owner,
-                role,
+                role: who.role(),
                 channels: chans,
                 lockdown: w.lockdown_since.filter(|_| moderation).map(|since| {
                     yapp_protocol::peace::LockdownDto {
@@ -1620,10 +1633,15 @@ pub async fn list_workspaces(
                         u32::try_from(w.rules_version).unwrap_or(0),
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
-                everyone_moves: voice_host && w.everyone_moves,
+                everyone_moves: voice_host && who.everyone().has(Switch::MovePeople),
                 may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
                     .is_some_and(|makers| makers.include(&who)),
                 link_cards_off: !w.link_cards,
+                standing: roles.then(|| yapp_protocol::roles::StandingDto {
+                    level: who.level(),
+                    switches: who.switches().iter().collect(),
+                    roles: w.roles.into_iter().map(RoleId::from_uuid).collect(),
+                }),
             })
         })
         .collect()

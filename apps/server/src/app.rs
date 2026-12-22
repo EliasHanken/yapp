@@ -150,6 +150,8 @@ pub struct Config {
     pub voice_hosting_per_user: (usize, Duration),
     /// Moves between voice rooms members put one person through, all members together.
     pub voice_moves_per_person: (usize, Duration),
+    /// Changes one person may make to roles, giving and taking them included.
+    pub role_changes_per_user: (usize, Duration),
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -264,6 +266,7 @@ impl Default for Config {
             friend_requests_per_user: (10, Duration::from_secs(60 * 60)),
             voice_hosting_per_user: (30, Duration::from_secs(60)),
             voice_moves_per_person: (3, Duration::from_secs(60)),
+            role_changes_per_user: (30, Duration::from_secs(60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -326,6 +329,7 @@ pub struct AppState {
     pub voice_host_limiter: Arc<LoginLimiter>,
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
+    pub role_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
@@ -462,6 +466,10 @@ impl AppState {
             voice_moved_limiter: Arc::new(LoginLimiter::new(
                 config.voice_moves_per_person.0,
                 config.voice_moves_per_person.1,
+            )),
+            role_limiter: Arc::new(LoginLimiter::new(
+                config.role_changes_per_user.0,
+                config.role_changes_per_user.1,
             )),
             room_limiter: Arc::new(LoginLimiter::new(
                 config.rooms_per_user.0,
@@ -634,6 +642,7 @@ impl AppState {
             RateLimitKind::FriendRequests => &self.friend_request_limiter,
             RateLimitKind::VoiceHost => &self.voice_host_limiter,
             RateLimitKind::Rooms => &self.room_limiter,
+            RateLimitKind::Roles => &self.role_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -907,6 +916,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/workspaces/{id}/members/{user_id}/role",
             axum::routing::put(http::set_role),
+        )
+        .route(
+            "/v1/workspaces/{id}/roles",
+            get(crate::roles::http::list).post(crate::roles::http::create),
+        )
+        .route(
+            "/v1/workspaces/{id}/roles/{role}",
+            axum::routing::patch(crate::roles::http::edit).delete(crate::roles::http::delete),
+        )
+        .route(
+            "/v1/workspaces/{id}/members/{user_id}/roles/{role}",
+            put(crate::roles::http::give).delete(crate::roles::http::take),
         )
         .route(
             "/v1/channels/{id}/messages",

@@ -17,14 +17,46 @@ pub use timeouts::{may_start_direct, timed_out_until};
 
 use sqlx::PgConnection;
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, Power, Role, Standing, UserId};
+use yapp_domain::{ChannelId, Power, Standing, UserId, WorkspaceId};
 use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::peace::LOCKDOWN_SLOW_MODE_S;
 
 use crate::error::AppError;
+use crate::standing::{StandingRow, join_standing, standing_columns};
 
 /// How long before a lockdown someone must have joined to keep posting during it.
 const LOCKDOWN_READ_ONLY_HOUR: time::Duration = time::Duration::HOUR;
+
+/// SQL: what a [`Gate`] reads of a workspace and the `memberships` row `m`, with
+/// [`join_gate!`].
+macro_rules! gate_columns {
+    () => {
+        concat!(
+            "t.until, l.started_at, m.created_at, \
+             CASE WHEN w.rules <> '' THEN w.rules_version ELSE 0 END AS rules_version, \
+             coalesce(m.rules_accepted_version, 0) AS rules_accepted, ",
+            standing_columns!("m")
+        )
+    };
+}
+
+/// SQL: the joins [`gate_columns!`] needs, for the person `$user` in `$workspace`.
+macro_rules! join_gate {
+    ($workspace:literal, $user:literal) => {
+        concat!(
+            " LEFT JOIN workspaces w ON w.id = ",
+            $workspace,
+            " LEFT JOIN member_timeouts t ON t.workspace_id = ",
+            $workspace,
+            " AND t.user_id = ",
+            $user,
+            " AND t.until > now() \
+              LEFT JOIN workspace_lockdowns l ON l.workspace_id = ",
+            $workspace,
+            join_standing!("m")
+        )
+    };
+}
 
 /// What decides whether someone may act in a workspace channel now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -64,26 +96,43 @@ impl Gate {
     ) -> Result<Vec<Gate>, AppError> {
         let (users, channels): (Vec<_>, Vec<_>) =
             (who.iter().map(|(u, c)| (u.as_uuid(), c.as_uuid()))).unzip();
-        let rows: Vec<GateRow> = sqlx::query_as(
-            "SELECT m.role, coalesce(c.id IS NOT NULL AND u.kind = 'bot', false) AS bot, t.until, l.started_at, \
-             m.created_at, coalesce(c.slow_mode_s, 0) AS slow_mode_s, \
-             CASE WHEN w.rules <> '' THEN w.rules_version ELSE 0 END AS rules_version, \
-             coalesce(m.rules_accepted_version, 0) AS rules_accepted \
-             FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS s(user_id, channel_id, n) \
+        let rows: Vec<GateRow> = sqlx::query_as(concat!(
+            "SELECT coalesce(c.id IS NOT NULL AND u.kind = 'bot', false) AS bot, \
+             coalesce(c.slow_mode_s, 0) AS slow_mode_s, ",
+            gate_columns!(),
+            "FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS s(user_id, channel_id, n) \
              LEFT JOIN users u ON u.id = s.user_id \
              LEFT JOIN channels c ON c.id = s.channel_id AND c.workspace_id IS NOT NULL \
-             LEFT JOIN workspaces w ON w.id = c.workspace_id \
-             LEFT JOIN memberships m ON m.workspace_id = c.workspace_id AND m.user_id = s.user_id \
-             LEFT JOIN member_timeouts t ON t.workspace_id = c.workspace_id \
-                 AND t.user_id = s.user_id AND t.until > now() \
-             LEFT JOIN workspace_lockdowns l ON l.workspace_id = c.workspace_id \
-             ORDER BY s.n",
-        )
+             LEFT JOIN memberships m ON m.workspace_id = c.workspace_id AND m.user_id = s.user_id",
+            join_gate!("c.workspace_id", "s.user_id"),
+            "ORDER BY s.n"
+        ))
         .bind(users)
         .bind(channels)
         .fetch_all(conn)
         .await?;
         Ok(rows.into_iter().map(Gate::from).collect())
+    }
+
+    /// The gate for `user` in any channel of `workspace`, slow mode aside: `None` outside
+    /// it.
+    pub(crate) async fn in_workspace(
+        conn: &mut PgConnection,
+        user: UserId,
+        workspace: WorkspaceId,
+    ) -> Result<Option<Gate>, AppError> {
+        let row: Option<GateRow> = sqlx::query_as(concat!(
+            "SELECT u.kind = 'bot' AS bot, 0 AS slow_mode_s, ",
+            gate_columns!(),
+            "FROM memberships m JOIN users u ON u.id = m.user_id",
+            join_gate!("m.workspace_id", "m.user_id"),
+            "WHERE m.workspace_id = $1 AND m.user_id = $2"
+        ))
+        .bind(workspace.as_uuid())
+        .bind(user.as_uuid())
+        .fetch_optional(conn)
+        .await?;
+        Ok(row.map(Gate::from))
     }
 
     /// Whether they may act at all: `TimedOut` while timed out; `Forbidden` for someone
@@ -135,7 +184,8 @@ impl Gate {
 
 #[derive(sqlx::FromRow)]
 struct GateRow {
-    role: Option<String>,
+    #[sqlx(flatten)]
+    standing: StandingRow,
     bot: bool,
     until: Option<OffsetDateTime>,
     started_at: Option<OffsetDateTime>,
@@ -148,7 +198,7 @@ struct GateRow {
 impl From<GateRow> for Gate {
     fn from(row: GateRow) -> Gate {
         Gate {
-            standing: row.role.as_deref().and_then(Role::parse).map(Standing::new),
+            standing: row.standing.standing(),
             bot: row.bot,
             timed_out_until: row.until,
             lockdown_since: row.started_at,
@@ -251,10 +301,12 @@ pub fn spawn_sweeper(state: crate::app::AppState) {
 
 #[cfg(test)]
 mod tests {
+    use yapp_domain::Role;
+
     use super::*;
 
     fn some(role: Role) -> Option<Standing> {
-        Some(Standing::new(role))
+        Some(Standing::built_in(role))
     }
 
     fn at(minutes: i64) -> OffsetDateTime {

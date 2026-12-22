@@ -529,6 +529,10 @@ pub struct WorkspaceDto {
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
+    /// Where you stand here and all you may do, custom roles included. Only to apps with
+    /// `roles.v1`; without it, go by `role`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<crate::roles::StandingDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -661,6 +665,13 @@ pub struct CreateChannelResponse {
 pub struct MemberDto {
     pub user: UserDto,
     pub role: Role,
+    /// The custom roles they hold. Only to apps with `roles.v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<yapp_domain::RoleId>,
+    /// How high they stand. Only to apps with `roles.v1`, and only to staff: it tells what
+    /// their roles turn on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<yapp_domain::Level>,
 }
 
 /// `GET /v1/workspaces/{id}/members` (members).
@@ -669,7 +680,8 @@ pub struct ListMembersResponse {
     pub members: Vec<MemberDto>,
 }
 
-/// `PUT /v1/workspaces/{id}/members/{user_id}/role` (the owner): admin or member.
+/// `PUT /v1/workspaces/{id}/members/{user_id}/role`: a built-in role but the owner's, below
+/// your own. The owner, and admins where there are custom roles (`roles.v1`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetRoleRequest {
@@ -1354,6 +1366,14 @@ pub enum AuditAction {
     /// A moderator left only the links on someone's message; `target` is its author,
     /// `detail` the channel.
     LinkCardsHidden,
+    /// A custom role was made, changed or deleted, or a built-in one changed
+    /// (`roles.v1`); `detail` is its name, and what changed.
+    RoleCreated,
+    RoleEdited,
+    RoleDeleted,
+    /// Someone was given a custom role, or it was taken from them; `detail` is its name.
+    RoleGiven,
+    RoleTaken,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1467,6 +1487,8 @@ pub enum RateLimitKind {
     VoiceHost,
     /// Making and renaming temporary rooms (`rooms.v1`).
     Rooms,
+    /// Changing roles, and giving and taking them (`roles.v1`), all together.
+    Roles,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

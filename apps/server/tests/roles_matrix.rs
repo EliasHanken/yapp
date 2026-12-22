@@ -491,7 +491,10 @@ async fn each_role_opens_the_doors_it_did(pool: PgPool) {
     for (door, power, open) in DOORS {
         let holds = POWERS.iter().find(|(p, _)| *p == power).unwrap().1;
         for (role, timed_out, token) in &people {
-            let has = holds[ROLES.iter().position(|r| r == role).unwrap()];
+            // Custom roles came with one change to the four: an admin sets the built-in
+            // roles below their own (`tests/custom_roles.rs`).
+            let has = holds[ROLES.iter().position(|r| r == role).unwrap()]
+                || (door, *role) == (Door::SetRole, Role::Admin);
             let (status, code) = said(c.knock(&p, door, token).await).await;
             let right = match (has, *timed_out && !door.looks()) {
                 (true, false) => status == open,

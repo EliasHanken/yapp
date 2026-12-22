@@ -5,7 +5,7 @@
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{Power, Role, UserId, WorkspaceId};
+use yapp_domain::{Power, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::peace::{
     MAX_PEACE_REASON_CHARS, TIMEOUT_MAX_MINUTES, TIMEOUT_MIN_MINUTES, TimeoutDto,
@@ -14,7 +14,7 @@ use yapp_protocol::peace::{
 use crate::error::AppError;
 use crate::moderation::record;
 use crate::profiles::user_dto;
-use crate::standing::{self, Standing};
+use crate::standing::{self, Standing, StandingRow, join_standing, standing_columns};
 
 /// Time `target` out in `workspace` for `minutes`, as `actor`. Returns when it ends.
 pub(super) async fn set(
@@ -184,14 +184,16 @@ pub async fn may_start_direct(
     others: &[Uuid],
 ) -> Result<(), AppError> {
     // Each workspace I'm in, and whether the gate lets me act there now.
-    let mine: Vec<MyWorkspace> = sqlx::query_as(
-        "SELECT m.workspace_id, m.role, m.created_at, l.started_at, t.until \
-         FROM memberships m \
+    let mine: Vec<MyWorkspace> = sqlx::query_as(concat!(
+        "SELECT m.workspace_id, m.created_at, l.started_at, t.until, ",
+        standing_columns!("m"),
+        "FROM memberships m \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = m.workspace_id \
          LEFT JOIN member_timeouts t ON t.workspace_id = m.workspace_id \
-             AND t.user_id = m.user_id AND t.until > now() \
-         WHERE m.user_id = $1",
-    )
+             AND t.user_id = m.user_id AND t.until > now()",
+        join_standing!("m"),
+        "WHERE m.user_id = $1"
+    ))
     .bind(me.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
@@ -199,7 +201,7 @@ pub async fn may_start_direct(
     let mut refusal: Option<AppError> = None;
     for w in mine {
         let gate = super::Gate {
-            standing: Role::parse(&w.role).map(yapp_domain::Standing::new),
+            standing: w.standing.standing(),
             bot: false,
             timed_out_until: w.until,
             lockdown_since: w.started_at,
@@ -249,7 +251,8 @@ pub async fn may_start_direct(
 #[derive(sqlx::FromRow)]
 struct MyWorkspace {
     workspace_id: Uuid,
-    role: String,
+    #[sqlx(flatten)]
+    standing: StandingRow,
     created_at: OffsetDateTime,
     started_at: Option<OffsetDateTime>,
     until: Option<OffsetDateTime>,

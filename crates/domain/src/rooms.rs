@@ -12,7 +12,8 @@ pub enum RoomMakers {
     /// Every member (the default).
     #[default]
     Everyone,
-    /// Moderators, admins and the owner.
+    /// Those who host rooms ([`crate::Switch::HostRooms`]): moderators, admins and the
+    /// owner, and whom a workspace gives it to.
     Moderators,
     /// No one: rooms are off.
     Nobody,
@@ -113,7 +114,7 @@ mod tests {
     fn who_may_make_one_follows_the_choice() {
         let may = |who: RoomMakers| {
             [Role::Member, Role::Moderator, Role::Admin, Role::Owner]
-                .map(|r| who.include(&Standing::new(r)))
+                .map(|r| who.include(&Standing::built_in(r)))
         };
         assert_eq!(may(RoomMakers::Everyone), [true; 4]);
         assert_eq!(may(RoomMakers::Moderators), [false, true, true, true]);

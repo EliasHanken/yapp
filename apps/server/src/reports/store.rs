@@ -330,8 +330,8 @@ macro_rules! shown_to {
             " AND EXISTS (SELECT 1 FROM memberships mo ",
             "JOIN channels c ON c.id = r.channel_id ",
             "WHERE mo.workspace_id = r.workspace_id AND ",
-            $crate::standing::works_reports_below_admins!("mo"),
-            " AND ",
+            $crate::standing::holds!("mo", "'handle_reports'"),
+            " AND mo.role NOT IN ('owner', 'admin') AND ",
             crate::authz::readable_predicate!("mo.user_id"),
             "))))))"
         )
@@ -803,7 +803,7 @@ pub async fn open_groups(pool: &PgPool, queue: Queue, worker: Worker) -> Result<
 fn worker(user: UserId, level: Level) -> Worker {
     Worker {
         user,
-        above_staff: level > Level::Staff,
+        above_staff: level.above(Level::Staff),
     }
 }
 

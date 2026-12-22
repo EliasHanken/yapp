@@ -54,6 +54,10 @@ macro_rules! id_type {
 }
 
 id_type!(
+    /// A workspace's role, built-in or custom: it never changes.
+    RoleId
+);
+id_type!(
     /// A user, scoped to one instance.
     UserId
 );

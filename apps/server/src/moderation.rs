@@ -8,7 +8,7 @@
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Level, Power, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
@@ -75,6 +75,11 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::LinkCardsEnabled => "link_cards_enabled",
         AuditAction::LinkCardsDisabled => "link_cards_disabled",
         AuditAction::LinkCardsHidden => "link_cards_hidden",
+        AuditAction::RoleCreated => "role_created",
+        AuditAction::RoleEdited => "role_edited",
+        AuditAction::RoleDeleted => "role_deleted",
+        AuditAction::RoleGiven => "role_given",
+        AuditAction::RoleTaken => "role_taken",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -501,12 +506,12 @@ pub async fn audit_log(
     .bind(filter.since)
     .bind(filter.until)
     .bind(actor.as_uuid())
-    // Those who manage channels see every channel's name already. Others see an entry
-    // made in a channel only if they can read it; a deleted message's entry from before
+    // Admins and the owner see every channel's name here. Others, whatever a role of theirs
+    // turns on, see an entry made in a channel only if they can read it; a deleted message's entry from before
     // entries kept their channel names it only in its text, so it stays hidden. Who was in
     // a voice room is for those who can read it, whatever they manage; a move, for those
     // who can read both.
-    .bind(standing.who().may(Power::ManageChannels))
+    .bind(standing.level().is_at_least(Level::Admin))
     .fetch_all(&mut *conn)
     .await?;
     let has_more = rows.len() as i64 > limit;

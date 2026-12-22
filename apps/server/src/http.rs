@@ -690,6 +690,7 @@ pub async fn list_workspaces(
         moderation: features.moderation,
         welcome: features.welcome,
         voice_host: features.voice_host,
+        roles: features.roles,
     };
     let workspaces = messaging::list_workspaces(&state.pool, session.user.id, listing).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;
@@ -837,10 +838,12 @@ pub async fn create_channel(
 pub async fn list_members(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(workspace): Path<String>,
 ) -> Result<Json<ListMembersResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    let members = workspaces::members(&state.pool, session.user.id, workspace).await?;
+    let members =
+        workspaces::members(&state.pool, session.user.id, workspace, features.roles).await?;
     Ok(Json(ListMembersResponse { members }))
 }
 

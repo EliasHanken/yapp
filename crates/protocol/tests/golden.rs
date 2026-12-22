@@ -178,6 +178,7 @@ fn golden_workspaces() {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                standing: None,
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -482,7 +483,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::LINK_CARDS),
+        Some(&yapp_protocol::version::ROLES),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -790,6 +791,7 @@ fn workspace_management_types() {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                standing: None,
             },
         },
     );
@@ -807,6 +809,7 @@ fn workspace_management_types() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            standing: None,
         },
     );
     check(
@@ -827,6 +830,8 @@ fn workspace_management_types() {
             members: vec![MemberDto {
                 user: user(),
                 role: Role::Admin,
+                roles: Vec::new(),
+                level: None,
             }],
         },
     );
@@ -2792,6 +2797,7 @@ fn keep_the_peace_types() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            standing: None,
         },
     );
 }
@@ -3001,6 +3007,7 @@ fn golden_welcome() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            standing: None,
         },
     );
     check(
@@ -3640,14 +3647,16 @@ fn direct_call_types() {
 
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
-    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    use yapp_protocol::version::{
+        CALLS_DIRECT, FEATURES, ROLES, SERVER_ONLY_FEATURES, app_features,
+    };
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, ROLES]);
     let named = app_features();
-    assert!(!named.contains(&CALLS_DIRECT));
+    assert!(!named.contains(&CALLS_DIRECT) && !named.contains(&ROLES));
     let rest: Vec<&str> = FEATURES
         .iter()
         .copied()
-        .filter(|f| *f != CALLS_DIRECT)
+        .filter(|f| ![CALLS_DIRECT, ROLES].contains(f))
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
 }
@@ -3777,6 +3786,120 @@ fn room_types() {
     };
     assert_eq!(set("nobody").unwrap().who, RoomMakers::Nobody);
     assert!(set("robots").is_err());
+}
+
+#[test]
+fn golden_roles() {
+    use yapp_domain::{Level, RoleIcon, RoleId, Switch};
+    use yapp_protocol::roles::{
+        BuiltInRole, CreateRoleRequest, EditRoleRequest, ListRolesResponse, RoleDto, StandingDto,
+    };
+    use yapp_protocol::version::{FEATURES, ROLES};
+    assert_eq!(ROLES, "roles.v1");
+    assert!(FEATURES.contains(&ROLES));
+    let role = |n, built_in, name: &str, switches| RoleDto {
+        id: RoleId::from_uuid(uid(n)),
+        built_in,
+        name: name.into(),
+        icon: RoleIcon::Smile,
+        colour: built_in.is_none().then_some(ProfileColour::Teal),
+        mentionable: built_in.is_none(),
+        switches,
+    };
+    let helper = Some(vec![Switch::DeleteMessages, Switch::HandleReports]);
+    check(
+        "roles_response_staff",
+        &ListRolesResponse {
+            roles: vec![
+                role(1, Some(BuiltInRole::Everyone), "Everyone", Some(vec![])),
+                role(2, None, "Helper", helper),
+            ],
+        },
+    );
+    check(
+        "roles_response_member",
+        &ListRolesResponse {
+            roles: vec![role(2, None, "Helper", None)],
+        },
+    );
+    check(
+        "create_role_request",
+        &CreateRoleRequest {
+            name: "Helper".into(),
+            icon: RoleIcon::Shield,
+            colour: Some(ProfileColour::Rose),
+            mentionable: false,
+            switches: vec![Switch::TimeOut],
+        },
+    );
+    check(
+        "edit_role_request",
+        &EditRoleRequest {
+            colour: Some(None),
+            switches: Some(vec![]),
+            ..EditRoleRequest::default()
+        },
+    );
+    check(
+        "standing",
+        &StandingDto {
+            level: Level::Staff,
+            switches: vec![Switch::MovePeople, Switch::TimeOut],
+            roles: vec![RoleId::from_uuid(uid(2))],
+        },
+    );
+    check(
+        "member_with_roles",
+        &MemberDto {
+            user: user(),
+            role: Role::Member,
+            roles: vec![RoleId::from_uuid(uid(2))],
+            level: Some(Level::Staff),
+        },
+    );
+    check(
+        "audit_actions_roles",
+        &[
+            AuditAction::RoleCreated,
+            AuditAction::RoleEdited,
+            AuditAction::RoleDeleted,
+            AuditAction::RoleGiven,
+            AuditAction::RoleTaken,
+        ],
+    );
+    check("rate_limit_roles", &RateLimitKind::Roles);
+}
+
+/// Asking is strict, so nobody makes a role that isn't what they meant; reading isn't.
+#[test]
+fn what_nobody_knows_is_refused_when_asked_and_read_as_unknown() {
+    use yapp_domain::{RoleIcon, Switch};
+    use yapp_protocol::roles::{CreateRoleRequest, EditRoleRequest, RoleDto};
+    let make = r#"{"name":"Pilot","switches":["move_people","fly"]}"#;
+    assert!(serde_json::from_str::<CreateRoleRequest>(make).is_err());
+    for (what, value) in [
+        ("switches", r#"["fly"]"#),
+        ("icon", r#""volcano""#),
+        ("colour", r##""#ff0000""##),
+    ] {
+        let change = format!(r#"{{"{what}":{value}}}"#);
+        assert!(serde_json::from_str::<EditRoleRequest>(&change).is_err());
+        let make = format!(r#"{{"name":"Pilot","{what}":{value}}}"#);
+        assert!(serde_json::from_str::<CreateRoleRequest>(&make).is_err());
+    }
+    let left_out: EditRoleRequest = serde_json::from_str(r#"{"name":"Pilot"}"#).unwrap();
+    assert_eq!((left_out.switches, left_out.colour), (None, None));
+    let plain: CreateRoleRequest = serde_json::from_str(r#"{"name":"Pilot"}"#).unwrap();
+    assert_eq!((plain.icon, plain.colour), (RoleIcon::People, None));
+    assert!(plain.mentionable);
+    let read = serde_json::json!({
+        "id": uid(1), "name": "Pilot", "icon": "volcano", "colour": "ultraviolet",
+        "mentionable": true, "switches": ["fly"],
+    });
+    let read: RoleDto = serde_json::from_value(read).unwrap();
+    assert_eq!(read.switches, Some(vec![Switch::Unknown]));
+    assert_eq!(read.icon, RoleIcon::Unknown);
+    assert_eq!(read.colour, Some(ProfileColour::Unknown));
 }
 
 fn link_card() -> yapp_protocol::link_cards::LinkCardDto {

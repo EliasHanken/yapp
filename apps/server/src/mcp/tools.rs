@@ -510,7 +510,7 @@ async fn run(
         }
         Args::ListMembers { query } => {
             let members =
-                crate::workspaces::members(pool, caller.user_id(), caller.workspace).await?;
+                crate::workspaces::members(pool, caller.user_id(), caller.workspace, false).await?;
             let query = query.map(|q| q.to_lowercase());
             let mut matching: Vec<_> = members
                 .into_iter()

@@ -193,6 +193,13 @@ pub const MESSAGE_CARDS: &str = "message_cards.v1";
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
 
+/// Custom roles ([`crate::roles`]): the routes there, `standing` in `WorkspaceDto`, and
+/// `roles` and `level` in `MemberDto`. A server without it has none of these, and the four
+/// built-in roles do what [`yapp_domain::Role::may`] says. An app without it is answered as
+/// on an unknown route, and goes by the built-in role: it may offer something that's then
+/// refused, or not offer something a custom role allows.
+pub const ROLES: &str = "roles.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -230,13 +237,15 @@ pub const FEATURES: &[&str] = &[
     ROOMS,
     MESSAGE_CARDS,
     LINK_CARDS,
+    ROLES,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
 /// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+/// `roles.v1` leaves it when the app goes by `standing` (roles slice 8).
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, ROLES];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

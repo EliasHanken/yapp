@@ -1,54 +1,153 @@
-//! Where someone stands in a workspace now: what they may do there and how high they
-//! stand ([`yapp_domain::Standing`]), and whether they're timed out. Every check of a
-//! workspace [`Power`] comes here, so none can forget the time-out (T66): [`ensure_may`]
-//! for doing something, [`ensure_may_view`] for looking at what only those with the power
-//! see. Nothing else reads a role, except where a query has to: those use this module's
-//! macros, which say the same.
+//! Where someone stands in a workspace now: what their roles let them do there and how
+//! high they stand ([`yapp_domain::Standing`]), and whether they're timed out. Every check
+//! of a workspace [`Power`] comes here, so none can forget the time-out (T66):
+//! [`ensure_may`] for doing something, [`ensure_may_view`] for looking at what only those
+//! with the power see. Nothing else reads a role, except where a query has to: those use
+//! [`holds!`] and [`is_staff!`], which the tests here hold to the same answers.
 //!
 //! Acting in a channel (posting, reacting, voting, speaking) is [`crate::peace::Gate`]'s.
 
+use std::collections::HashMap;
+
 use sqlx::{PgConnection, PgPool};
-use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{Level, Power, Role, UserId, WorkspaceId};
+use yapp_domain::{Level, Power, Role, Switches, UserId, WorkspaceId};
 
 use crate::error::AppError;
-use crate::peace::timed_out_until;
-use crate::workspaces::role_of;
+use crate::peace::Gate;
 
-/// SQL predicate over the `memberships` row `$m`: they may invite people
-/// ([`Power::ManageInvites`]) and manage apps ([`Power::ManageApps`]), the powers queries
-/// ask about.
-macro_rules! invites_and_manages_apps {
-    ($m:literal) => {
-        concat!($m, ".role IN ('owner', 'admin')")
+/// SQL predicate: the person of the `memberships` row `$m` holds the `workspace_roles` row
+/// `$r` of the same workspace, by their own role or because it was given to them.
+macro_rules! holds_role {
+    ($m:literal, $r:literal) => {
+        concat!(
+            "(",
+            $m,
+            ".role = ANY(",
+            $r,
+            ".held_by) OR EXISTS (SELECT 1 FROM member_roles mr ",
+            "WHERE mr.role_id = ",
+            $r,
+            ".id AND mr.user_id = ",
+            $m,
+            ".user_id))"
+        )
     };
 }
-pub(crate) use invites_and_manages_apps;
+pub(crate) use holds_role;
 
-/// SQL predicate over the `memberships` row `$m`: they're staff or above
-/// ([`Level::Staff`]).
+/// SQL: what decides the [`yapp_domain::Standing`] of the person of the `memberships` row
+/// `$m`, as the columns of a [`StandingRow`]. A `LATERAL` join, called `held`: select
+/// [`standing_columns!`] with it.
+macro_rules! join_standing {
+    ($m:literal) => {
+        concat!(
+            " LEFT JOIN LATERAL (SELECT \
+               array_agg(turned.switch) FILTER (WHERE wr.builtin = 'everyone') AS everyone, \
+               array_agg(turned.switch) FILTER (WHERE wr.builtin IS DISTINCT FROM 'everyone') \
+                 AS given, \
+               (SELECT u.kind = 'bot' FROM users u WHERE u.id = ",
+            $m,
+            ".user_id) AS bot \
+             FROM workspace_roles wr CROSS JOIN LATERAL unnest(wr.switches) AS turned(switch) \
+             WHERE wr.workspace_id = ",
+            $m,
+            ".workspace_id AND ",
+            $crate::standing::holds_role!($m, "wr"),
+            ") held ON true "
+        )
+    };
+}
+pub(crate) use join_standing;
+
+/// SQL: the columns of a [`StandingRow`], from the row `$m` and [`join_standing!`].
+macro_rules! standing_columns {
+    ($m:literal) => {
+        concat!(
+            $m,
+            ".role AS standing_role, held.given AS standing_given, \
+             held.everyone AS standing_everyone, held.bot AS standing_bot "
+        )
+    };
+}
+pub(crate) use standing_columns;
+
+/// SQL predicate over the `memberships` row `$m`: they have the switch stored as `$switch`
+/// (a quoted literal), as [`yapp_domain::Standing::may`] has it. An app's bot has none.
+macro_rules! holds {
+    ($m:literal, $switch:literal) => {
+        concat!(
+            "(",
+            $m,
+            ".role IN ('owner', 'admin') OR (EXISTS (SELECT 1 FROM workspace_roles wr ",
+            "WHERE wr.workspace_id = ",
+            $m,
+            ".workspace_id AND ",
+            $switch,
+            " = ANY(wr.switches) AND ",
+            $crate::standing::holds_role!($m, "wr"),
+            ") AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ",
+            $m,
+            ".user_id AND u.kind = 'bot')))"
+        )
+    };
+}
+pub(crate) use holds;
+
+/// SQL predicate over the `memberships` row `$m`: they're staff or above, as
+/// [`yapp_domain::Standing::level`] has it.
 macro_rules! is_staff {
     ($m:literal) => {
-        concat!($m, ".role <> 'member'")
+        concat!(
+            "(",
+            $m,
+            ".role <> 'member' OR (EXISTS (SELECT 1 FROM workspace_roles wr ",
+            "WHERE wr.workspace_id = ",
+            $m,
+            ".workspace_id AND wr.staff AND ",
+            $crate::standing::holds_role!($m, "wr"),
+            ") AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ",
+            $m,
+            ".user_id AND u.kind = 'bot')))"
+        )
     };
 }
 pub(crate) use is_staff;
 
-/// SQL predicate over the `memberships` row `$m`: they work reports
-/// ([`Power::WorkReports`]) and stand below the admins.
-macro_rules! works_reports_below_admins {
-    ($m:literal) => {
-        concat!($m, ".role = 'moderator'")
-    };
+/// What [`join_standing!`] reads about one person in one workspace. All `None` for someone
+/// outside it, where the membership is an outer join.
+#[derive(Debug, Clone, Default, sqlx::FromRow)]
+pub(crate) struct StandingRow {
+    standing_role: Option<String>,
+    standing_given: Option<Vec<String>>,
+    standing_everyone: Option<Vec<String>>,
+    standing_bot: Option<bool>,
 }
-pub(crate) use works_reports_below_admins;
+
+impl StandingRow {
+    /// Their standing: `None` outside the workspace, or with a role this build can't read.
+    pub(crate) fn standing(&self) -> Option<yapp_domain::Standing> {
+        let role = Role::parse(self.standing_role.as_deref()?)?;
+        if self.standing_bot == Some(true) {
+            return Some(yapp_domain::Standing::bot());
+        }
+        let on = |names: &Option<Vec<String>>| {
+            Switches::from_names(names.as_deref().unwrap_or_default())
+        };
+        Some(yapp_domain::Standing::new(
+            role,
+            on(&self.standing_given),
+            on(&self.standing_everyone),
+        ))
+    }
+}
 
 /// A member's standing in one workspace, now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Standing {
     who: yapp_domain::Standing,
-    timed_out_until: Option<OffsetDateTime>,
+    /// What holds them back in the workspace's channels, whichever it is.
+    gate: Gate,
 }
 
 impl Standing {
@@ -58,10 +157,11 @@ impl Standing {
         user: UserId,
         workspace: WorkspaceId,
     ) -> Result<Standing, AppError> {
-        let role = role_of(&mut *db, user, workspace).await?;
+        let gate = Gate::in_workspace(db, user, workspace).await?;
+        let gate = gate.ok_or(AppError::NotFound)?;
         Ok(Standing {
-            who: yapp_domain::Standing::new(role.ok_or(AppError::NotFound)?),
-            timed_out_until: timed_out_until(db, user, workspace).await?,
+            who: gate.standing.ok_or(AppError::NotFound)?,
+            gate,
         })
     }
 
@@ -76,16 +176,21 @@ impl Standing {
 
     /// `TimedOut` while they are timed out.
     pub(crate) fn may_act(&self) -> Result<(), AppError> {
-        match self.timed_out_until {
+        match self.gate.timed_out_until {
             Some(until) => Err(AppError::TimedOut(until)),
             None => Ok(()),
         }
     }
 
-    /// They may use `power` now: `Forbidden` without it, `TimedOut` while timed out.
+    /// They may use `power` now: `Forbidden` without it, `TimedOut` while timed out. What
+    /// they may do only because everyone may is acting there like anyone: not for someone
+    /// who joined just before a lockdown, or hasn't agreed to the rules.
     pub(crate) fn may(&self, power: Power) -> Result<(), AppError> {
         self.holds(power)?;
-        self.may_act()
+        match self.who.may_as_anyone(power) {
+            true => self.gate.may_act(),
+            false => self.may_act(),
+        }
     }
 
     /// [`Self::may`] on someone standing at `target` (`None`: not a member).
@@ -93,7 +198,7 @@ impl Standing {
         if !self.who.may_on(power, target) {
             return Err(AppError::Forbidden);
         }
-        self.may_act()
+        self.may(power)
     }
 
     /// They have `power`, timed out or not.
@@ -105,13 +210,54 @@ impl Standing {
     }
 }
 
+/// Where `user` stands in `workspace`, timed out or not, if they are a member.
+pub(crate) async fn look_up(
+    db: &mut PgConnection,
+    user: UserId,
+    workspace: WorkspaceId,
+) -> Result<Option<yapp_domain::Standing>, AppError> {
+    let row: Option<StandingRow> = sqlx::query_as(concat!(
+        "SELECT ",
+        standing_columns!("m"),
+        "FROM memberships m",
+        join_standing!("m"),
+        "WHERE m.workspace_id = $1 AND m.user_id = $2"
+    ))
+    .bind(workspace.as_uuid())
+    .bind(user.as_uuid())
+    .fetch_optional(db)
+    .await?;
+    Ok(row.and_then(|r| r.standing()))
+}
+
 /// How high `user` stands in `workspace`, if they are a member.
 pub(crate) async fn level_of(
     db: &mut PgConnection,
     user: UserId,
     workspace: WorkspaceId,
 ) -> Result<Option<Level>, AppError> {
-    Ok(role_of(db, user, workspace).await?.map(Role::level))
+    Ok(look_up(db, user, workspace).await?.map(|s| s.level()))
+}
+
+/// Everyone in `workspace`, and their standing, timed out or not.
+pub(crate) async fn everyone_in(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+) -> Result<HashMap<UserId, yapp_domain::Standing>, AppError> {
+    let rows: Vec<PersonRow> = sqlx::query_as(concat!(
+        "SELECT m.user_id AS id, ",
+        standing_columns!("m"),
+        "FROM memberships m",
+        join_standing!("m"),
+        "WHERE m.workspace_id = $1"
+    ))
+    .bind(workspace.as_uuid())
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| Some((UserId::from_uuid(r.id), r.row.standing()?)))
+        .collect())
 }
 
 /// Every member of `workspace` who has `power`, timed out or not, and their standing.
@@ -120,17 +266,10 @@ pub(crate) async fn holders(
     workspace: WorkspaceId,
     power: Power,
 ) -> Result<Vec<(UserId, yapp_domain::Standing)>, AppError> {
-    let rows: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT user_id, role FROM memberships WHERE workspace_id = $1")
-            .bind(workspace.as_uuid())
-            .fetch_all(pool)
-            .await?;
-    Ok(rows
+    let everyone = everyone_in(&mut *pool.acquire().await?, workspace).await?;
+    Ok(everyone
         .into_iter()
-        .filter_map(|(user, role)| {
-            let who = yapp_domain::Standing::new(Role::parse(&role)?);
-            who.may(power).then(|| (UserId::from_uuid(user), who))
-        })
+        .filter(|(_, who)| who.may(power))
         .collect())
 }
 
@@ -140,19 +279,29 @@ pub(crate) async fn held_by(
     user: UserId,
     power: Power,
 ) -> Result<Vec<(WorkspaceId, yapp_domain::Standing)>, AppError> {
-    let rows: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT workspace_id, role FROM memberships WHERE user_id = $1")
-            .bind(user.as_uuid())
-            .fetch_all(pool)
-            .await?;
+    let rows: Vec<PersonRow> = sqlx::query_as(concat!(
+        "SELECT m.workspace_id AS id, ",
+        standing_columns!("m"),
+        "FROM memberships m",
+        join_standing!("m"),
+        "WHERE m.user_id = $1"
+    ))
+    .bind(user.as_uuid())
+    .fetch_all(pool)
+    .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(workspace, role)| {
-            let who = yapp_domain::Standing::new(Role::parse(&role)?);
-            who.may(power)
-                .then(|| (WorkspaceId::from_uuid(workspace), who))
-        })
+        .filter_map(|r| Some((WorkspaceId::from_uuid(r.id), r.row.standing()?)))
+        .filter(|(_, who)| who.may(power))
         .collect())
+}
+
+/// A standing, and whose or where it is.
+#[derive(sqlx::FromRow)]
+struct PersonRow {
+    id: Uuid,
+    #[sqlx(flatten)]
+    row: StandingRow,
 }
 
 /// `actor` may use `power` in `workspace` now, and their standing there: `NotFound` to
@@ -183,20 +332,31 @@ pub(crate) async fn ensure_may_view(
 
 #[cfg(test)]
 mod tests {
+    use time::{Duration, OffsetDateTime};
+    use yapp_domain::Switch;
+
     use super::*;
 
-    fn standing(role: Role, timed_out: bool) -> Standing {
+    fn standing(who: yapp_domain::Standing, timed_out: bool) -> Standing {
         Standing {
-            who: yapp_domain::Standing::new(role),
-            timed_out_until: timed_out.then_some(OffsetDateTime::UNIX_EPOCH),
+            who,
+            gate: Gate {
+                standing: Some(who),
+                timed_out_until: timed_out.then_some(OffsetDateTime::UNIX_EPOCH),
+                ..Gate::default()
+            },
         }
+    }
+
+    fn built_in(role: Role, timed_out: bool) -> Standing {
+        standing(yapp_domain::Standing::built_in(role), timed_out)
     }
 
     #[test]
     fn a_time_out_leaves_the_role_but_nothing_to_do_with_it() {
         let power = Power::RemoveMember;
         for role in [Role::Moderator, Role::Admin] {
-            let (free, held) = (standing(role, false), standing(role, true));
+            let (free, held) = (built_in(role, false), built_in(role, true));
             assert!(free.may(power).is_ok() && free.may_on(power, Some(Level::Member)).is_ok());
             assert!(matches!(held.may(power), Err(AppError::TimedOut(_))));
             assert!(matches!(
@@ -210,12 +370,12 @@ mod tests {
     #[test]
     fn without_the_power_the_time_out_isnt_the_reason() {
         for timed_out in [false, true] {
-            let member = standing(Role::Member, timed_out);
+            let member = built_in(Role::Member, timed_out);
             assert!(matches!(
                 member.may(Power::ManageChannels),
                 Err(AppError::Forbidden)
             ));
-            let moderator = standing(Role::Moderator, timed_out);
+            let moderator = built_in(Role::Moderator, timed_out);
             assert!(matches!(
                 moderator.may_on(Power::BanMember, Some(Level::Admin)),
                 Err(AppError::Forbidden)
@@ -223,30 +383,176 @@ mod tests {
         }
     }
 
-    /// The roles written into queries are the ones the power table gives.
     #[test]
-    fn queries_name_the_roles_the_table_does() {
-        let named = |sql: &str| {
-            [Role::Owner, Role::Admin, Role::Moderator, Role::Member].map(|role| match sql {
-                "m.role <> 'member'" => role != Role::Member,
-                sql => sql.contains(&format!("'{}'", role.as_str())),
-            })
+    fn what_everyone_may_do_isnt_for_someone_who_came_just_before_a_lockdown() {
+        let invite = Switches::of(&[Switch::InvitePeople]);
+        let at = OffsetDateTime::UNIX_EPOCH + Duration::days(1);
+        let newcomer = |given| {
+            let who = yapp_domain::Standing::new(Role::Member, given, invite);
+            Standing {
+                gate: Gate {
+                    lockdown_since: Some(at),
+                    joined_at: Some(at - Duration::minutes(5)),
+                    ..standing(who, false).gate
+                },
+                who,
+            }
         };
-        let roles = [Role::Owner, Role::Admin, Role::Moderator, Role::Member];
-        for power in [Power::ManageInvites, Power::ManageApps] {
-            assert_eq!(
-                named(invites_and_manages_apps!("m")),
-                roles.map(|r| r.may(power)),
-                "{power:?}"
-            );
+        let as_anyone = newcomer(Switches::NONE).may(Power::ManageInvites);
+        assert!(matches!(as_anyone, Err(AppError::Forbidden)));
+        assert!(
+            newcomer(invite).may(Power::ManageInvites).is_ok(),
+            "given it"
+        );
+    }
+
+    /// A row of random numbers that's the same every run (xorshift).
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
         }
-        assert_eq!(
-            named(is_staff!("m")),
-            roles.map(|r| r.level() >= Level::Staff)
+
+        /// Some of the switches a role can have, and now and then a newer server's.
+        fn switches(&mut self, everyday: bool) -> Vec<&'static str> {
+            let mut on: Vec<_> = (Switch::ALL.into_iter())
+                .filter(|s| !(everyday && s.makes_staff()) && self.below(6) == 0)
+                .map(Switch::as_str)
+                .collect();
+            if !everyday && self.below(6) == 0 {
+                on.push("fly");
+            }
+            on
+        }
+    }
+
+    /// Whom the queries' own predicates pick, by switch, and as staff.
+    async fn by_sql(pool: &PgPool, workspace: WorkspaceId) -> Vec<(&'static str, Vec<Uuid>)> {
+        macro_rules! pick {
+            ($($switch:literal),*) => {
+                [
+                    $(($switch, concat!(
+                        "SELECT m.user_id FROM memberships m WHERE m.workspace_id = $1 AND ",
+                        holds!("m", $switch), " ORDER BY m.user_id"
+                    )),)*
+                    ("staff", concat!(
+                        "SELECT m.user_id FROM memberships m WHERE m.workspace_id = $1 AND ",
+                        is_staff!("m"), " ORDER BY m.user_id"
+                    )),
+                ]
+            };
+        }
+        let queries = pick!(
+            "'invite_people'",
+            "'move_people'",
+            "'handle_reports'",
+            "'manage_apps'",
+            "'manage_roles'"
         );
-        assert_eq!(
-            named(works_reports_below_admins!("m")),
-            roles.map(|r| r.may(Power::WorkReports) && r.level() < Level::Admin)
-        );
+        let mut picked = Vec::new();
+        for (what, query) in queries {
+            let ids = sqlx::query_scalar(query).bind(workspace.as_uuid());
+            picked.push((what, ids.fetch_all(pool).await.unwrap()));
+        }
+        picked
+    }
+
+    /// Whatever roles people have, bots and switches from a newer server among them, a
+    /// query that has to decide by itself decides as the domain does.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sql_and_the_domain_give_the_same_answer(pool: PgPool) {
+        use crate::testing::{add_member, insert_user, insert_workspace};
+        let mut people = Vec::new();
+        for n in 0..12 {
+            people.push(insert_user(&pool, &format!("p{n}"), "x").await);
+        }
+        sqlx::query("UPDATE users SET kind = 'bot' WHERE id = ANY($1)")
+            .bind(people[..2].iter().map(|p| p.as_uuid()).collect::<Vec<_>>())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut dice = Dice(0x5eed);
+        for round in 0..25 {
+            let ws = insert_workspace(&pool, "W").await;
+            for (i, person) in people.iter().enumerate() {
+                let role = match i {
+                    0 | 1 => "member",
+                    2 => "owner",
+                    _ => ["admin", "moderator", "member", "member"][dice.below(4)],
+                };
+                add_member(&pool, ws, *person, role).await;
+            }
+            for builtin in ["everyone", "moderator"] {
+                if dice.below(2) == 0 {
+                    sqlx::query(
+                        "UPDATE workspace_roles SET switches = $3 \
+                         WHERE workspace_id = $1 AND builtin = $2",
+                    )
+                    .bind(ws.as_uuid())
+                    .bind(builtin)
+                    .bind(dice.switches(builtin == "everyone"))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            }
+            for n in 0..dice.below(5) {
+                let on = dice.switches(false);
+                let role = Uuid::now_v7();
+                sqlx::query(
+                    "INSERT INTO workspace_roles (id, workspace_id, name, switches, staff) \
+                     VALUES ($1, $2, $3, $4, $5)",
+                )
+                .bind(role)
+                .bind(ws.as_uuid())
+                .bind(format!("Role {n}"))
+                .bind(&on)
+                .bind(Switches::from_names(&on).make_staff())
+                .execute(&pool)
+                .await
+                .unwrap();
+                for person in &people {
+                    if dice.below(3) == 0 {
+                        sqlx::query(
+                            "INSERT INTO member_roles (workspace_id, user_id, role_id) \
+                             VALUES ($1, $2, $3)",
+                        )
+                        .bind(ws.as_uuid())
+                        .bind(person.as_uuid())
+                        .bind(role)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                    }
+                }
+            }
+            let everyone = everyone_in(&mut pool.acquire().await.unwrap(), ws)
+                .await
+                .unwrap();
+            assert_eq!(everyone.len(), people.len());
+            for (what, picked) in by_sql(&pool, ws).await {
+                let switch = Switch::parse(what.trim_matches('\''));
+                let mut expected: Vec<Uuid> = (everyone.iter())
+                    .filter(|(_, who)| match switch {
+                        Some(switch) => who.switches().has(switch),
+                        None => who.level().is_at_least(Level::Staff),
+                    })
+                    .map(|(id, _)| id.as_uuid())
+                    .collect();
+                expected.sort();
+                assert_eq!(picked, expected, "round {round}: {what}");
+            }
+            for person in &people {
+                let one = look_up(&mut pool.acquire().await.unwrap(), *person, ws).await;
+                assert_eq!(one.unwrap(), everyone.get(person).copied());
+            }
+            for bot in &people[..2] {
+                assert_eq!(everyone[bot], yapp_domain::Standing::bot());
+            }
+        }
     }
 }

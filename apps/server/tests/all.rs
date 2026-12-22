@@ -26,6 +26,7 @@ mod calls;
 mod camera;
 mod crash_reports;
 mod custom_emoji;
+mod custom_roles;
 mod db;
 mod direct_calls;
 mod directory;

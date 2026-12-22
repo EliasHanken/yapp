@@ -165,6 +165,7 @@ mod tests {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                standing: None,
             }],
             direct: Vec::new(),
         };

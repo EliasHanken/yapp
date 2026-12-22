@@ -285,9 +285,41 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
     let request = c.dm(&carol, &[c.s.bob]).await;
     c.say_in(&carol, request, "hi bob, from carol").await;
 
+    // A role of his, and one nobody gave him.
+    for (name, his) in [("Helper", true), ("Other", false)] {
+        let path = format!("/v1/workspaces/{}/roles", c.s.ws_a);
+        let ask = |method, path: String| {
+            c.http
+                .request(method, c.url(&path))
+                .bearer_auth(&alice)
+                .header("yapp-features", "roles.v1")
+        };
+        let made = ask(reqwest::Method::POST, path)
+            .json(&json!({ "name": name }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(made.status(), StatusCode::CREATED);
+        let role: serde_json::Value = made.json().await.unwrap();
+        let hand = format!(
+            "/v1/workspaces/{}/members/{}/roles/{}",
+            c.s.ws_a,
+            c.s.bob,
+            role["id"].as_str().unwrap()
+        );
+        if his {
+            let given = ask(reqwest::Method::PUT, hand).send().await.unwrap();
+            assert_eq!(given.status(), StatusCode::NO_CONTENT);
+        }
+    }
+
     let zip = c.exported(&bob).await;
     let account = json_of(&zip, "account.json");
     assert_eq!(account["format"], "yapp-export-1");
+    assert_eq!(
+        account["account"]["workspaces"],
+        json!([{ "workspace": "Workspace A", "role": "member", "roles": ["Helper"] }])
+    );
     assert_eq!(account["account"]["username"], "bob");
     assert_eq!(account["account"]["dm_from"], "requests");
     assert_eq!(account["account"]["direct_connections"], "friends");
