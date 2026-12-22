@@ -384,8 +384,9 @@ and history are.
   bat, less, split tmux) the word that goes on below a cut key is hidden too, if it stands
   in the same part of the window and not further right than the text above it.
 - **What was found stays hidden** when the program edits, scrolls or wraps the line, or writes
-  over a part of it. **Not** when it draws the rest of a key again without its beginning, as
-  an editor scrolled sideways does.
+  over a part of it. **Not** when it draws the rest of a key again without its beginning: a
+  split `tmux` draws every row anew when a pane scrolls, so the rest of a wrapped key shows
+  once its first row has scrolled off, and an editor does when it scrolls sideways.
 - **What viewers see before a key is known.** Most shapes are known by their beginning, so
   while a key is typed they see that (`ghp_`, `MY_TOKEN=`) and then `•••• hidden` from the
   next letter on. Later than that: after `ASIA` three letters; after `://name:` five digits,
@@ -406,11 +407,12 @@ first. Hide can't undo what people saw." We never show "protected".
 - Shapes it doesn't know, passwords after a command's option (`-p`), a secret in a picture or
   with something between its letters.
 - Values that look like a program's: without quotes and with a name in small letters, a word
-  such as `secret` or `none`, a call, or letters only and a `,` or `;` after them. Names in
-  capitals with `=` have no such exception.
+  such as `secret` or `none`, a call that ends with its bracket, or letters only and a `,`
+  or `;` after them. Names in capitals have no such exception.
 - In a sentence, a password of letters only ("the password: whatever").
 - `http://name:22/x@host`: digits and a slash are taken for a port.
-- In split panes and editors: a border made of other characters than lines or `|`; a sign
+- In split panes and editors: what is left of a key whose first row scrolled off (above); a
+  key cut within a row or two of its first four letters in a very narrow pane; a border made of other characters than lines or `|`; a sign
   at the beginning of wrapped rows (vim's `showbreak`); rows that go on further right than
   the text above; the rest of a quoted value after its first blank; a private key's header
   that is itself cut.
@@ -537,8 +539,8 @@ under an Enter already on its way.
 
 **Fork 10: names in small letters** (slice 5).
 - *A. Hide their values, unless they look like a program's (chosen).* In this repository's
-  362,493 lines it hid something in 240, most of them made-up passwords in tests; in Python
-  3.9's library in 85 of 571,761, besides 2,954 lines of certificates. Weak spot: the
+  360,911 lines it hid something in 326, about half of them made-up passwords in tests;
+  in Python 3.9's library in 130 of 571,761, besides 2,954 lines of certificates. Weak spot: the
   exceptions above.
 - *B. Always hide.* Misses less, and hides half of any code about tokens.
 - Look again when people report either.

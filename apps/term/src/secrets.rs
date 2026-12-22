@@ -237,8 +237,8 @@ impl Part<'_> {
 
     /// The value of a secret name, at the `=` or `:` after that.
     ///
-    /// A name in capitals is one of the environment's, and whatever follows its `=` is
-    /// hidden. Others are in programs too: there, what [looks like one](is_code) isn't.
+    /// A name in capitals is one of the environment's, and whatever follows it is hidden.
+    /// Others are in programs too: there, what [looks like one](is_code) isn't.
     fn value(&mut self, at: usize) -> Option<Range<usize>> {
         let text = self.text;
         let mut end = back(text, at, |c| c == ' ');
@@ -292,7 +292,7 @@ impl Part<'_> {
 
         let to = self.word_end(from);
         let word = &text[from..to];
-        if (text[at] == ':' || !capitals) && is_code(word) {
+        if !capitals && is_code(word) {
             return None;
         }
         if !capitals {
@@ -482,7 +482,13 @@ fn is_code(word: &[char]) -> bool {
     let name = core.iter().take_while(|c| is_name(c)).count();
     if name > 0 && !core[0].is_ascii_digit() {
         match core[name..] {
-            ['(' | '[' | '<', ..] | [':', ':', ..] | ['!', '(', ..] => return true,
+            ['(' | '[' | '<', ..] | [':', ':', ..] | ['!', '(', ..] => {
+                let end = word
+                    .iter()
+                    .rfind(|c| !matches!(c, ',' | ';' | '?' | '{' | '|'));
+                let path = core[name] == ':' && !core.iter().any(char::is_ascii_digit);
+                return path || matches!(end, Some(')' | ']' | '>'));
+            }
             [] => {}
             _ => return false,
         }
@@ -762,6 +768,15 @@ mod tests {
                 "ls \u{2502} api_key: ab \u{2502} x",
                 "ls \u{2502} api_key: # \u{2502} x",
             ),
+            // An open bracket alone doesn't make it a program's.
+            ("DB_PASSWORD: ab(cd9", "DB_PASSWORD: #"),
+            ("db_password: ab(cd9", "db_password: #"),
+            ("db_password: ab::cd9", "db_password: #"),
+            ("db_password = ab<cd9 x", "db_password = #"),
+            // Names in capitals are hardly a program's variables.
+            ("DB_PASSWORD: ab::cd", "DB_PASSWORD: #"),
+            ("DB_PASSWORD: ab(cd)", "DB_PASSWORD: #"),
+            ("DB_PASSWORD: secret", "DB_PASSWORD: #"),
             // No plain word any more.
             ("password: strong", "password: #"),
         ] {
@@ -797,6 +812,8 @@ mod tests {
             "    password: password,",
             "  password: string",
             "api_key: Option<String>,",
+            "let token = cli.token()?;",
+            "    token: auth::Token,",
             "token = tokens[i]",
             "if token == \"x\" {",
             "token::spawn(token)",

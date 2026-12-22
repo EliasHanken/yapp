@@ -863,10 +863,13 @@ fn a_key_cut_anywhere_in_a_part_of_the_window_stays_hidden() {
         ("A=", "", "\u{2502} ls"),
         ("ls \u{2502}A=", "ls \u{2502}", ""),
         ("  2 A=", "    ", ""),
+        ("  501  A=", "", "\u{2502} ls"),
+        ("ls \u{2502}  501  A=", "ls \u{2502}", ""),
         ("  2 A=", "  2 ", "|  7 x"),
         ("  2 \u{2502} A=", "    \u{2502} ", "\u{2502}"),
     ] {
-        for (width, down) in (12..60).flat_map(|width| [(width, true), (width, false)]) {
+        let narrowest = 12.max(first.chars().count() + 1);
+        for (width, down) in (narrowest..60).flat_map(|width| [(width, true), (width, false)]) {
             let size = Size {
                 cols: (width + after.chars().count()) as u16,
                 rows: 9,
@@ -895,6 +898,32 @@ fn a_key_cut_anywhere_in_a_part_of_the_window_stays_hidden() {
                 "{screen:#?}"
             );
         }
+    }
+}
+
+#[test]
+fn the_digits_a_key_ends_with_arent_the_number_of_a_line() {
+    let key = &key("ghp_")[..20];
+    for (first, tail, hidden) in [
+        ("  501  A=", "13", true),
+        ("  501  A=", "13 # ls", true),
+        ("501 A=", "13", true),
+        ("  501  A=", "  502  ls", false),
+        ("  501  A=", "10502  ls", false),
+        ("501 A=", "502 ls", false),
+        ("  2 A=", "~", false),
+    ] {
+        let width = first.len() + key.len();
+        let mut pair = Pair::new(Size { cols: 60, rows: 4 });
+        for (y, text) in [(1, format!("{first}{key}")), (2, tail.to_owned())] {
+            pair.print(format!("\x1b[{y};1H{text:<width$}\u{2502} x").as_bytes());
+        }
+        let screen = pair.screen();
+        assert_eq!(
+            screen[1].contains("hidden"),
+            hidden,
+            "{first} {tail}: {screen:#?}"
+        );
     }
 }
 

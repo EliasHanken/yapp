@@ -26,8 +26,15 @@ pub fn continuation(above: &[Cell], below: &[Cell], end: usize) -> Option<(usize
     let (above, below) = (&above[left..end], &below[left..end]);
     let number = number(above);
     let begins = first(above, number.unwrap_or(0))?;
-    // What stands further right isn't a number but the rest of the word.
-    let next = self::number(below).filter(|ends| *ends <= begins);
+    // Digits can be the rest of the word too: further right, or at the left edge if nothing
+    // follows them or the number above them ends in another column.
+    let elsewhere =
+        |ends: usize| first(above, 0) != Some(0) && number.is_some_and(|number| number != ends);
+    let is_rest = |ends: usize| {
+        ends > begins
+            || first(below, 0) == Some(0) && (first(below, ends).is_none() || elsewhere(ends))
+    };
+    let next = self::number(below).filter(|ends| !is_rest(*ends));
     let from = first(below, next.unwrap_or(0))?;
     let same = match (number, next) {
         // Another number is another line.
@@ -38,7 +45,8 @@ pub fn continuation(above: &[Cell], below: &[Cell], end: usize) -> Option<(usize
                     .map(|c| c.c)
                     .eq(below[..b].iter().map(|c| c.c))
         }
-        (Some(a), None) => from > a,
+        // Editors go on under the text, and `tmux` at the edge.
+        (Some(a), None) => from > a || from == 0,
         (None, Some(_)) => false,
         // The terminal wrapped the row itself: blanks at the beginning were printed.
         (None, None) => from == begins || !above[end - left - 1].flags.contains(Flags::WRAPLINE),
@@ -52,6 +60,10 @@ pub fn continuation(above: &[Cell], below: &[Cell], end: usize) -> Option<(usize
     }
     let ends = |c: &Cell| matches!(c.c, ' ' | '\t' | '"' | '\'' | '`') || is_border(c.c);
     let length = row.iter().position(ends).unwrap_or(row.len());
+    // What `vim` draws below the last line.
+    if length == 1 && row[0].c == '~' {
+        return None;
+    }
     Some((left, left + from..left + from + length))
 }
 
