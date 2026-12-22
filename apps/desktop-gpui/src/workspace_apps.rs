@@ -111,3 +111,66 @@ impl Shell {
         self.workspace_apps.official(author.id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use time::macros::datetime;
+    use yapp_domain::Role;
+
+    use super::*;
+    use crate::a11y_tree;
+    use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
+
+    fn app(bot: &UserDto, official: bool) -> WorkspaceAppDto {
+        WorkspaceAppDto {
+            bot: bot.clone(),
+            name: bot.display_name.clone(),
+            description: None,
+            added_by: None,
+            added_at: datetime!(2026-12-22 10:00 UTC),
+            commands: Vec::new(),
+            scopes: Vec::new(),
+            official,
+        }
+    }
+
+    /// Whether the message `text` says its author is one of YAPP's own bots.
+    fn badged(o: &mut Opened<'_>, text: &str) -> bool {
+        let tree = a11y_tree::tree(o.cx);
+        let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+        let row = labels.find(|l| l.ends_with(text));
+        row.expect("the message's row").contains("(Official bot)")
+    }
+
+    /// In the messages, YAPP's own bot is Official. One with its very name is a bot, and
+    /// so is YAPP's until the server says whose it is.
+    #[gpui::test]
+    fn official_shows_on_yapps_own_bot_and_on_no_copycat(cx: &mut TestAppContext) {
+        let bot = || UserDto {
+            bot: true,
+            ..person("Who's in?")
+        };
+        let (ours, copycat) = (bot(), bot());
+        let mut acme = workspace("Acme", Role::Member, &["general"]);
+        acme.channels[0].latest_seq = seq(2);
+        let (id, general) = (acme.id, acme.channels[0].id);
+        let said = vec![
+            message(general, 1, &ours, "from ours"),
+            message(general, 2, &copycat, "from the copycat"),
+        ];
+        let mut o = open(cx, vec![acme], said);
+        assert!(!badged(&mut o, "from ours"), "not known yet");
+        o.shell(|s, _, cx| {
+            s.client.pretend_server_has_official_apps(true);
+            s.workspace_apps = WorkspaceApps {
+                workspace: Some(id),
+                stale: false,
+                apps: Remote::Loaded(vec![app(&ours, true), app(&copycat, false)]),
+            };
+            cx.notify();
+        });
+        assert!(badged(&mut o, "from ours"));
+        assert!(!badged(&mut o, "from the copycat"));
+    }
+}

@@ -51,6 +51,15 @@ impl ClientHandle {
         self.shared.server_official_apps.load(Ordering::Relaxed)
     }
 
+    /// Pretend the last connection said whether the server has them, for an app's tests
+    /// with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_official_apps(&self, has: bool) {
+        self.shared
+            .server_official_apps
+            .store(has, Ordering::Relaxed);
+    }
+
     /// The official apps you may add to a workspace, and whether their bots run
     /// ([`Self::server_has_official_apps`]).
     pub async fn official_apps(&self) -> Result<OfficialAppsResponse> {
