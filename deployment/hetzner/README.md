@@ -392,9 +392,8 @@ database. The team's data must go in **before** that, while the database is stil
   them gets a place for them once: `sudo
   /opt/yapp/current/deployment/hetzner/box/setup-bots.sh` from the first release that has
   it, then the deploy command again with the same tag and digest, which installs the
-  unit. Until then the server runs as before, without them. A release that carries no
-  bots ends the process at once, which is right: `systemctl status yapp-bots` says it
-  exited with 0. To turn them off, put `YAPP_NO_OFFICIAL_BOTS=1` in `yapp.env` and restart
+  unit. Until then the server runs as before, without them, and Settings › Apps says it
+  isn't running YAPP's bots. To turn them off, put `YAPP_NO_OFFICIAL_BOTS=1` in `yapp.env` and restart
   the server. Logs: `journalctl -u yapp-bots`.
 - **The Caddyfile** isn't part of a deploy. When a release changes it: `sudo install -o
   root -g caddy -m 0640 /opt/yapp/current/deployment/hetzner/Caddyfile
