@@ -718,12 +718,13 @@ mod tests {
             assert_eq!(seen(&text.replace('~', "")), expected, "{text}");
         }
         let inline = format!("\"-----BEGIN {}-----\\nMIIab\\n+/=\"", "PRIVATE KEY");
-        assert_eq!(seen(&inline), "\"-----BEGIN PRIVATE KEY-----#\"");
+        let expected = format!("\"-----BEGIN {}-----#\"", "PRIVATE KEY");
+        assert_eq!(seen(&inline), expected);
         let words = format!(
             "-----BEGIN {0}----- MIIab +/= -----END {0}-----",
             "PRIVATE KEY"
         );
-        let expected = "-----BEGIN PRIVATE KEY-----#-----END PRIVATE KEY-----";
+        let expected = format!("-----BEGIN {0}-----#-----END {0}-----", "PRIVATE KEY");
         assert_eq!(seen(&words), expected);
     }
 
