@@ -295,6 +295,7 @@ mod tests {
                 components: Vec::new(),
                 poll: None,
                 silent: false,
+                link_cards: None,
             },
             remind_at: OffsetDateTime::UNIX_EPOCH,
             only_if_no_reply: false,

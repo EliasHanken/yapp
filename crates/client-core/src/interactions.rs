@@ -576,6 +576,7 @@ mod tests {
                 components: Vec::new(),
                 poll: None,
                 silent: false,
+                link_cards: None,
             },
         }
     }

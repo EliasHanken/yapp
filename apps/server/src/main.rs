@@ -111,6 +111,17 @@ enum Command {
         /// starts without it. Managing them still works (the kill switch).
         #[arg(long, env = "YAPP_NO_INCOMING_WEBHOOKS", value_parser = clap::builder::FalseyValueParser::new())]
         no_incoming_webhooks: bool,
+        /// Never ask GitHub about anything: links to pull requests, issues and workflow
+        /// runs stay links. Without this, a public one linked in a workspace's channel
+        /// shows a card with its title and state, which this server asks
+        /// api.github.com for (each workspace has its own switch too). In the
+        /// environment, `1`, `true`, `yes` or `on`.
+        #[arg(long, env = "YAPP_NO_LINK_CARDS", value_parser = clap::builder::FalseyValueParser::new())]
+        no_link_cards: bool,
+        /// Development only: ask a stand-in for GitHub's API on this machine
+        /// (scripts/github-stand-in.py, `http://127.0.0.1:<port>`) instead of api.github.com.
+        #[arg(long, env = "YAPP_DEV_GITHUB_API", conflicts_with = "no_link_cards")]
+        dev_github_api: Option<String>,
         /// Switch on personal AI tokens and the read-only MCP server (ADR-0020): members
         /// of workspaces whose owner or admins turn AI tools on may let their own AI
         /// tool read what they can read there. Off by default. Off again, every token
@@ -310,6 +321,8 @@ async fn main() -> anyhow::Result<()> {
             downloads_url,
             dev_webhooks,
             no_incoming_webhooks,
+            no_link_cards,
+            dev_github_api,
             mcp,
             workspace_sign_up,
             max_sign_ups_per_hour,
@@ -382,6 +395,11 @@ async fn main() -> anyhow::Result<()> {
             .map(yapp_server::gifs::klipy::Klipy::new)
             .transpose()?
             .map(|k| std::sync::Arc::new(k) as std::sync::Arc<dyn yapp_server::app::GifProvider>);
+            let link_cards = config::link_cards_config(no_link_cards, dev_github_api.as_deref())
+                .context("--dev-github-api")?
+                .map(yapp_server::link_cards::LinkCards::new)
+                .transpose()?
+                .map(std::sync::Arc::new);
             let tls = match (tls_cert, tls_key) {
                 (Some(cert), Some(key)) => Some(yapp_server::tls::ServerTls::load(&cert, &key)?),
                 _ => None,
@@ -413,6 +431,7 @@ async fn main() -> anyhow::Result<()> {
                 },
                 media,
                 gifs,
+                link_cards,
                 trusted_proxies,
                 per_address_ipv6,
                 public_origin,

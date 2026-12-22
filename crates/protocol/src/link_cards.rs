@@ -1,0 +1,134 @@
+//! Link cards (`link_cards.v1`, docs/plans/2026-12-22-github-cards.md): a link to a public
+//! pull request, issue or workflow run on GitHub, in a message in a workspace's channel,
+//! shows a small card with its title and state. The server asks GitHub; a reader's app
+//! never does.
+//!
+//! - The cards are [`MessageDto::link_cards`](crate::http::MessageDto::link_cards) in
+//!   history, a thread's pages and what's replayed on reconnecting. Each change goes live
+//!   as `link_card.changed` ([`LinkCardsChange`]) to the channel's readers.
+//! - `PUT /v1/channels/{id}/messages/{message_id}/link-cards/hidden`: show only the links
+//!   on a message, for its sender and whoever may delete it. Answers [`LinkCardsChange`].
+//! - `POST /v1/channels/{id}/link-cards/refresh`: you opened the channel, so cards last
+//!   looked at a while ago are looked at again. `204`; what changed comes live.
+//! - `PUT /v1/workspaces/{id}/link-cards` ([`SetLinkCardsRequest`]): a workspace's switch,
+//!   for its owner and admins; off shows in
+//!   [`WorkspaceDto::link_cards_off`](crate::http::WorkspaceDto::link_cards_off).
+//!
+//! Text in a card is a stranger's: the server cuts it to one bounded line with nothing
+//! hidden in it, and an app draws it as plain text, never as markup.
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, MessageId};
+
+/// The most links in one message that get a card.
+pub const MAX_LINK_CARDS: usize = 3;
+
+/// What a link leads to, as GitHub said at `as_of`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkCardDto {
+    /// The item's page, `https://github.com/…`, built by the server.
+    pub url: String,
+    pub kind: LinkCardKind,
+    /// `owner/name`.
+    pub repo: String,
+    /// The pull request's or issue's number, or the run's (as GitHub counts a workflow's
+    /// runs, not the long id in its address).
+    pub number: u64,
+    pub title: String,
+    pub state: LinkCardState,
+    /// Who has the issue or pull request: their GitHub names, at most ten.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignees: Vec<String>,
+    /// A run's workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    /// The branch a run ran on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// When GitHub last said so. It stays as it was while GitHub can't be asked.
+    #[serde(with = "time::serde::rfc3339")]
+    pub as_of: OffsetDateTime,
+}
+
+impl LinkCardDto {
+    /// Whether `other` says the same, whenever each was looked at.
+    pub fn says_the_same(&self, other: &LinkCardDto) -> bool {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let undated = |c: &LinkCardDto| LinkCardDto {
+            as_of: at,
+            ..c.clone()
+        };
+        undated(self) == undated(other)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkCardKind {
+    PullRequest,
+    Issue,
+    /// A workflow run.
+    Run,
+    /// Something a newer server has cards for: not shown.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkCardState {
+    Open,
+    /// A pull request not ready for review.
+    Draft,
+    Merged,
+    Closed,
+    /// An issue closed without being done.
+    NotPlanned,
+    /// A run that hasn't started.
+    Waiting,
+    Running,
+    Passed,
+    Failed,
+    TimedOut,
+    Cancelled,
+    Skipped,
+    /// A run that ended in a way without a word of its own here: never taken for passed.
+    Finished,
+    /// One a newer server knows: the card shows without it.
+    #[serde(other)]
+    Unknown,
+}
+
+impl LinkCardState {
+    /// Whether it seldom changes any more, so it's looked at less often.
+    pub fn is_settled(self) -> bool {
+        !matches!(
+            self,
+            LinkCardState::Open
+                | LinkCardState::Draft
+                | LinkCardState::Waiting
+                | LinkCardState::Running
+                | LinkCardState::Unknown
+        )
+    }
+}
+
+/// What `link_card.changed` carries, and what hiding a message's cards answers: the
+/// message's cards at `rev`, all of them (none: only the links show). Apply it unless
+/// what you hold is from a newer `rev`; the same `rev` can come again with a newer
+/// `as_of`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkCardsChange {
+    pub channel_id: ChannelId,
+    pub message_id: MessageId,
+    pub rev: u64,
+    pub cards: Vec<LinkCardDto>,
+}
+
+/// Body and answer of `PUT /v1/workspaces/{id}/link-cards`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetLinkCardsRequest {
+    pub enabled: bool,
+}

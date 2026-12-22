@@ -15,6 +15,8 @@ pub struct RowActions {
     pub thread: bool,
     pub edit: bool,
     pub delete: bool,
+    /// It has link cards you may take off, for everyone.
+    pub only_links: bool,
     /// It has words to copy.
     pub copy: bool,
     /// It can be forwarded (`forward.v1`).
@@ -147,6 +149,8 @@ pub enum MoreAction {
     Report,
     /// Copy link to the message.
     CopyLink,
+    /// Show only the link: take its cards off.
+    OnlyLinks,
     Edit,
     Delete,
 }
@@ -167,7 +171,7 @@ impl MoreAction {
                 MoreGroup::Everyday
             }
             MoreAction::CopyText | MoreAction::CopyLink => MoreGroup::Copy,
-            MoreAction::Edit => MoreGroup::Settings,
+            MoreAction::Edit | MoreAction::OnlyLinks => MoreGroup::Settings,
             MoreAction::Report | MoreAction::Delete => MoreGroup::Danger,
         }
     }
@@ -183,6 +187,7 @@ pub fn more(can: &RowActions) -> Vec<MoreAction> {
         (can.copy, MoreAction::CopyText),
         (can.link, MoreAction::CopyLink),
         (can.edit, MoreAction::Edit),
+        (can.only_links, MoreAction::OnlyLinks),
         (can.report, MoreAction::Report),
         (can.delete, MoreAction::Delete),
     ]
@@ -221,6 +226,7 @@ mod tests {
             thread: true,
             edit: true,
             delete: true,
+            only_links: true,
             copy: true,
             forward: true,
             report: true,
@@ -306,6 +312,7 @@ mod tests {
                 MoreAction::CopyText,
                 MoreAction::CopyLink,
                 MoreAction::Edit,
+                MoreAction::OnlyLinks,
                 MoreAction::Report,
                 MoreAction::Delete
             ]
@@ -330,8 +337,8 @@ mod tests {
             .collect();
         assert_eq!(
             lines,
-            [false, false, true, false, true, true, false],
-            "everyday, the copies, Edit, then Report with Delete"
+            [false, false, true, false, true, false, true, false],
+            "everyday, the copies, Edit with the links, then Report with Delete"
         );
     }
 
