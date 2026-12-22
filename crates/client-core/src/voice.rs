@@ -13,6 +13,12 @@ use yapp_protocol::share::{ShareKind, StartShareRequest};
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::ClientError;
+use crate::voice_host::HeldBack;
+
+mod arrival;
+
+pub(crate) use arrival::cut_short;
+pub use arrival::{MOVED_PAUSE, MovedYou};
 
 /// The pass from joining is fetched afresh instead when it has less than this left
 /// (passes last a minute).
@@ -445,7 +451,7 @@ fn voice_input(sh: &Shared) -> VoiceInput {
 
 /// Whether the microphone should send now ([`mic_open`] with this device's state).
 pub(crate) fn mic_open_now(sh: &Shared) -> bool {
-    let here = sh.voice.here().is_some();
+    let here = sh.voice.here().is_some() && !sh.voice.arriving();
     mic_open(here, sh.voice.choice(), voice_input(sh), sh.voice.talking())
 }
 
@@ -585,6 +591,14 @@ struct State {
     /// The room this device is leaving: the server's words on your seat there are from
     /// before the leave, until it echoes the leave (or the leave fails).
     leaving: Option<ChannelId>,
+    /// The room this device last asked to join.
+    asked: Option<ChannelId>,
+    /// Someone moved this device's seat to the room it's in, or is about to.
+    arrival: Option<arrival::Arrival>,
+    /// Counts those moves.
+    moves: u64,
+    /// Why your microphone isn't let into the room it names.
+    held_back: Option<(ChannelId, HeldBack)>,
     /// Your own mute and deafen.
     mine: Mine,
 }
@@ -888,6 +902,7 @@ impl Voices {
         if state.here != here {
             state.talking = false;
             state.pass_spent = false;
+            state.seat_goes(here);
         }
         // The server says this device holds no seat: nothing for one is awaited, or
         // still to tell (your choice stays, for the next join).
@@ -905,6 +920,19 @@ impl Voices {
         }
     }
 
+    /// What you may send in `room` changed: your microphone isn't let in, for `why`, or
+    /// (`None`) it is.
+    pub(crate) fn set_held_back(&self, room: ChannelId, why: Option<HeldBack>) {
+        self.lock().held_back = why.map(|why| (room, why));
+    }
+
+    /// Why your microphone isn't let into the room this device is in.
+    pub(crate) fn held_back(&self) -> Option<HeldBack> {
+        let state = self.lock();
+        let (room, why) = state.held_back?;
+        (state.here == Some(room)).then_some(why)
+    }
+
     pub(crate) fn joining(&self) -> Option<ChannelId> {
         self.lock().joining
     }
@@ -913,6 +941,8 @@ impl Voices {
     pub(crate) fn connected(&self) {
         let mut state = self.lock();
         state.connections += 1;
+        // Said again if it still holds.
+        state.held_back = None;
         // A louder press from before the connection dropped is over, though the server may
         // have taken it: it's told what you are.
         let choice = state.choice();
@@ -942,6 +972,7 @@ impl Voices {
             state.mine.floor = VoiceChoice::default();
         }
         state.joining = Some(channel);
+        state.asked = Some(channel);
         state.joining_on = state.connections;
         state.mine.give_up_louder();
         let wanted = state.mine.wanted;
@@ -985,6 +1016,8 @@ impl Voices {
         state.left = state.here.or(state.joining);
         state.leaving = state.left;
         state.joining = None;
+        state.asked = None;
+        state.seat_goes(None);
         state.here = None;
         state.here_changes += 1;
         state.pass = None;
@@ -1105,6 +1138,7 @@ impl Voices {
             if state.here != Some(channel) {
                 state.talking = false;
                 state.pass_spent = false;
+                state.seat_goes(Some(channel));
             }
             state.here = Some(channel);
             state.here_changes += 1;
