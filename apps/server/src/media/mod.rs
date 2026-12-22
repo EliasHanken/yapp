@@ -191,7 +191,7 @@ pub async fn reconcile(
             .seat()
             .filter(|(user, channel)| hub.voice_channel_of(*user) == Some(*channel));
         match seat {
-            None => media.evict(&who).await?,
+            None => take_out(media, &who).await,
             Some((user, channel)) if camera && !hub.camera_on(user, channel) => {
                 unannounced_now.insert(who);
             }
@@ -200,9 +200,17 @@ pub async fn reconcile(
     }
     for who in seen_twice(unannounced, unannounced_now) {
         tracing::warn!(room = %who.room, identity = %who.identity, "a camera was published without being said to be on");
-        media.evict(&who).await?;
+        take_out(media, &who).await;
     }
     Ok(())
+}
+
+/// Take `who` out in a check. One who can't be is tried again by the next check, and
+/// doesn't keep the others in.
+async fn take_out(media: &dyn MediaBackend, who: &Occupant) {
+    if let Err(e) = media.evict(who).await {
+        tracing::warn!(error = %e, room = %who.room, identity = %who.identity, "taking someone out of a room failed");
+    }
 }
 
 /// Of those seen `now`, the ones seen `before` too; `before` becomes `now`.
