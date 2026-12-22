@@ -12,7 +12,7 @@ use yapp_protocol::peace::{
 };
 
 use crate::error::AppError;
-use crate::moderation::record;
+use crate::moderation::{BanLock, lock_bans, record};
 use crate::profiles::user_dto;
 use crate::standing::{self, Standing, StandingRow, join_standing, standing_columns};
 
@@ -37,6 +37,8 @@ pub(super) async fn set(
         )));
     }
     let mut tx = pool.begin().await?;
+    // Before reading where they stand: a role given meanwhile counts.
+    lock_bans(&mut tx, workspace, BanLock::Change).await?;
     let actor_standing = Standing::of(&mut tx, actor, workspace).await?;
     actor_standing.may(Power::TimeOut)?;
     if target == actor {
@@ -92,6 +94,7 @@ pub(super) async fn lift(
     target: UserId,
 ) -> Result<bool, AppError> {
     let mut tx = pool.begin().await?;
+    lock_bans(&mut tx, workspace, BanLock::Change).await?;
     let actor_standing = Standing::of(&mut tx, actor, workspace).await?;
     actor_standing.may(Power::TimeOut)?;
     let target_level = standing::level_of(&mut tx, target, workspace).await?;

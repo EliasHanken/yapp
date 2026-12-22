@@ -1010,6 +1010,14 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 - **A role's switches and others' levels** are sent to staff only, by the server.
 - **The audit log** names private channels to admins and the owner, and to those who can
   read them; managing channels through a role isn't enough.
+- **Losing**: being given a lower built-in role takes every custom role that turns something
+  on; groups stay. Losing "Manage roles" takes every role you gave yourself. The answer to
+  whoever did it names what went, so the app can say it and offer to give one back.
+- **A role's name and look** need what changing its switches needs: everyone else who holds
+  it is below you, admins too. How the built-in ones look is for admins and up.
+- **Names that look like a built-in role's** are refused, not only the same name.
+- **Join links** are ended by their maker or someone above them, and **a held message** is
+  decided on by someone above its author.
 - **Export**: your workspaces, your role in each and your custom roles, by name.
 - **A role's icon, colour and "everyone may mention it"** are kept and checked against the
   server's lists; mentioning is slice 9c. So is what a role is mentioned as, which no two

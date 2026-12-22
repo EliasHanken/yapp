@@ -38,6 +38,7 @@ use yapp_protocol::http::{
     ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
 use yapp_protocol::ping::VoicePingRequest;
+use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
 
 use crate::account;
@@ -376,7 +377,7 @@ pub async fn revoke_invite(
 ) -> Result<StatusCode, AppError> {
     require_instance_admin(&state, &session).await?;
     let id: InviteId = id.parse().map_err(|_| AppError::NotFound)?;
-    invites::revoke(&state.pool, session.user.id, id, None).await?;
+    invites::revoke(&state.pool, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -459,14 +460,7 @@ pub async fn revoke_workspace_invite(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let id = parse_id::<InviteId>(&id)?;
-    standing::ensure_may(
-        &mut *state.pool.acquire().await?,
-        session.user.id,
-        workspace,
-        Power::ManageInvites,
-    )
-    .await?;
-    invites::revoke(&state.pool, session.user.id, id, Some(workspace)).await?;
+    invites::revoke_in_workspace(&state.pool, session.user.id, workspace, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -850,9 +844,10 @@ pub async fn list_members(
 pub async fn set_role(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path((workspace, user)): Path<(String, String)>,
     body: Result<Json<SetRoleRequest>, JsonRejection>,
-) -> Result<StatusCode, AppError> {
+) -> Result<Response, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
@@ -861,13 +856,13 @@ pub async fn set_role(
         let as_of = std::time::Instant::now();
         let changed =
             workspaces::set_role(&state.pool, session.user.id, workspace, target, req.role).await?;
-        // Roles don't change what anyone can read: only the channel list's roles refresh.
-        state.access_grew(&[changed], &[], as_of);
-        // What they may do in a lockdown or before agreeing to the rules does follow it.
-        voice::recheck(&state, &[changed]).await;
-        // Their reports badge follows the role: a count if they now work reports, else none.
-        crate::reports::tell_role_changed(&state, workspace, target).await;
-        Ok(StatusCode::NO_CONTENT)
+        let went = changed.went.clone();
+        crate::roles::http::take_hold(&state, workspace, changed, as_of).await;
+        // An app from before custom roles is answered as it was.
+        Ok(match features.roles {
+            true => Json(RolesWentResponse { went }).into_response(),
+            false => StatusCode::NO_CONTENT.into_response(),
+        })
     })
     .await
 }

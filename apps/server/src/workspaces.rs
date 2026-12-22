@@ -273,15 +273,16 @@ pub async fn members(
 
 /// Give `target` the built-in `role` of `workspace`: the owner to anyone, admins to those
 /// below them and up to moderator ([`roles::ensure_may_set`]). Nobody changes their own, and
-/// the owner's never changes. The change, its audit entry and the end of the links they may
-/// no longer make commit together. Returns the user whose view changed.
+/// the owner's never changes. Someone lowered loses the custom roles that would keep them
+/// where they were ([`roles::after_setting`]). The change, its audit entries and the end of
+/// the links they may no longer make commit together. Returns what it did.
 pub async fn set_role(
     pool: &PgPool,
     actor: UserId,
     workspace: WorkspaceId,
     target: UserId,
     role: Role,
-) -> Result<UserId, AppError> {
+) -> Result<roles::Changed, AppError> {
     let mut tx = pool.begin().await?;
     let standing = roles::take_turn(&mut tx, actor, workspace).await?;
     if role == Role::Owner {
@@ -320,9 +321,9 @@ pub async fn set_role(
         role.as_str(),
     )
     .await?;
-    revoke_dead_links(&mut tx, workspace, actor, &[target]).await?;
+    let changed = roles::after_setting(&mut tx, actor, workspace, target, change).await?;
     tx.commit().await?;
-    Ok(target)
+    Ok(changed)
 }
 
 /// Revoke the join links of those of `makers` who may no longer invite people to
@@ -407,6 +408,8 @@ pub(crate) async fn remove_member_in(
     workspace: WorkspaceId,
     target: UserId,
 ) -> Result<UserId, AppError> {
+    // Before reading where they stand: a role given meanwhile counts.
+    moderation::lock_bans(&mut *tx, workspace, moderation::BanLock::Change).await?;
     let actor_standing = Standing::of(&mut *tx, actor, workspace).await?;
     if target == actor {
         if actor_standing.level() == Level::Owner {

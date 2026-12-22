@@ -1406,6 +1406,13 @@ pub async fn serve(
     config: Config,
     tls: Option<crate::tls::ServerTls>,
 ) -> anyhow::Result<()> {
+    let filled_in = crate::roles::fill_in_built_in(&pool).await?;
+    if filled_in > 0 {
+        tracing::info!(
+            workspaces = filled_in,
+            "gave them the roles every workspace has"
+        );
+    }
     let state = AppState::with_config(pool, config);
     let server = spawn_inner(state, bind, tls).await?;
     tokio::signal::ctrl_c().await?;

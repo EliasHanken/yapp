@@ -7,9 +7,12 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use yapp_domain::{RoleId, RoleName, UserId, WorkspaceId};
 use yapp_protocol::http::RateLimitKind;
-use yapp_protocol::roles::{CreateRoleRequest, EditRoleRequest, ListRolesResponse, RoleDto};
+use yapp_protocol::roles::{
+    CreateRoleRequest, EditRoleRequest, ListRolesResponse, RoleDto, RolesWentResponse,
+};
 
 use super::{Changed, Edit, New};
 use crate::app::AppState;
@@ -124,7 +127,7 @@ pub async fn give(
     session: AuthedSession,
     features: ClientFeatures,
     Path(path): Path<(String, String, String)>,
-) -> Result<StatusCode, AppError> {
+) -> Result<Response, AppError> {
     hand(state, session, features, path, true).await
 }
 
@@ -134,7 +137,7 @@ pub async fn take(
     session: AuthedSession,
     features: ClientFeatures,
     Path(path): Path<(String, String, String)>,
-) -> Result<StatusCode, AppError> {
+) -> Result<Response, AppError> {
     hand(state, session, features, path, false).await
 }
 
@@ -145,7 +148,7 @@ async fn hand(
     features: ClientFeatures,
     (workspace, user, role): (String, String, String),
     give: bool,
-) -> Result<StatusCode, AppError> {
+) -> Result<Response, AppError> {
     require(features)?;
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let user = parse_id::<UserId>(&user)?;
@@ -154,23 +157,36 @@ async fn hand(
     state.limit(RateLimitKind::Roles, me)?;
     to_the_end(async move {
         let as_of = Instant::now();
-        let changed = match give {
-            true => super::give(&state.pool, me, workspace, user, role).await?,
-            false => super::take(&state.pool, me, workspace, user, role).await?,
-        };
+        if give {
+            let changed = super::give(&state.pool, me, workspace, user, role).await?;
+            take_hold(&state, workspace, changed, as_of).await;
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        let changed = super::take(&state.pool, me, workspace, user, role).await?;
+        let went = changed.went.clone();
         take_hold(&state, workspace, changed, as_of).await;
-        Ok(StatusCode::NO_CONTENT)
+        Ok(Json(RolesWentResponse { went }).into_response())
     })
     .await
 }
 
 /// Make `changed` count at once, wherever its people are: their apps ask again what they
 /// may do, and a call they're in holds them to it. `as_of` was taken before the change.
-async fn take_hold(state: &AppState, workspace: WorkspaceId, changed: Changed, as_of: Instant) {
-    // Roles don't change what anyone can read yet (roles slice 7).
-    state.access_grew(&changed.people, &[], as_of);
-    // What they may do in a lockdown or before agreeing to the rules follows them.
-    crate::voice::recheck(state, &changed.people).await;
+pub(crate) async fn take_hold(
+    state: &AppState,
+    workspace: WorkspaceId,
+    changed: Changed,
+    as_of: Instant,
+) {
+    // Both look again at the calls they're in: what they may do in a lockdown or before
+    // agreeing to the rules follows their roles.
+    if changed.lowered {
+        state.access_changed(&changed.people).await;
+    } else {
+        // Roles don't change what anyone can read yet (roles slice 7).
+        state.access_grew(&changed.people, &[], as_of);
+        crate::voice::recheck(state, &changed.people).await;
+    }
     if changed.reports {
         for user in changed.people {
             crate::reports::tell_role_changed(state, workspace, user).await;

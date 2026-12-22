@@ -474,7 +474,14 @@ fn a_role_is_mentioned_by_the_letters_and_digits_of_its_name() {
         assert_eq!(handle(name).as_deref(), Some(mentioned), "{name:?}");
     }
     assert_eq!(handle("🎲🎲"), None);
-    for taken in ["Admin", "EVERYONE", "«Owner»", "moderator!"] {
+    for taken in [
+        "Admin",
+        "EVERYONE",
+        "«Owner»",
+        "moderator!",
+        "Аdmin",
+        "Ａｄｍｉｎ",
+    ] {
         assert_eq!(RoleName::parse(taken), Err(RoleNameError::BuiltIn));
     }
     assert!(RoleName::parse("Admins").is_ok());

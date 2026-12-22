@@ -3793,7 +3793,8 @@ fn room_types() {
 fn golden_roles() {
     use yapp_domain::{Level, RoleIcon, RoleId, Switch};
     use yapp_protocol::roles::{
-        BuiltInRole, CreateRoleRequest, EditRoleRequest, ListRolesResponse, RoleDto, StandingDto,
+        BuiltInRole, CreateRoleRequest, EditRoleRequest, ListRolesResponse, RoleDto,
+        RolesWentResponse, StandingDto, WentRoleDto,
     };
     use yapp_protocol::version::{FEATURES, ROLES};
     assert_eq!(ROLES, "roles.v1");
@@ -3839,6 +3840,15 @@ fn golden_roles() {
             colour: Some(None),
             switches: Some(vec![]),
             ..EditRoleRequest::default()
+        },
+    );
+    check(
+        "roles_went_response",
+        &RolesWentResponse {
+            went: vec![WentRoleDto {
+                id: RoleId::from_uuid(uid(2)),
+                name: "Helper".into(),
+            }],
         },
     );
     check(

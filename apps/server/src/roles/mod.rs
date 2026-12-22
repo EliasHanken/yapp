@@ -7,10 +7,12 @@
 //!   changes what such a person has by changing a role they hold;
 //! - only admins and the owner say who manages roles, and what everyone and moderators may
 //!   do;
+//! - whoever loses a role keeps nothing by one they gave themselves ([`losing`]);
 //! - one change at a time in a workspace, each decided on what holds once it's its turn, so
 //!   two at once can't add up to more than either.
 
 pub mod http;
+mod losing;
 
 use serde::Serialize;
 use sqlx::{FromRow, PgConnection, PgPool};
@@ -20,7 +22,7 @@ use yapp_domain::{
     RoleName, Switch, Switches, UserId, WorkspaceId,
 };
 use yapp_protocol::http::AuditAction;
-use yapp_protocol::roles::{BuiltInRole, RoleDto};
+use yapp_protocol::roles::{BuiltInRole, RoleDto, WentRoleDto};
 
 use crate::error::AppError;
 use crate::moderation::record;
@@ -54,6 +56,11 @@ pub struct Changed {
     pub people: Vec<UserId>,
     /// Whether they may work reports now or no longer.
     pub reports: bool,
+    /// Custom roles that went with it, from the person it was about.
+    pub went: Vec<WentRoleDto>,
+    /// Someone was lowered and lost roles by it: their connections start over, as when
+    /// someone is removed.
+    pub lowered: bool,
 }
 
 impl Changed {
@@ -61,7 +68,19 @@ impl Changed {
         Changed {
             people,
             reports: turned.has(Switch::HandleReports),
+            ..Changed::default()
         }
+    }
+
+    /// And `went` from `people`, of which only `from`'s are for the answer to say.
+    fn taking_along(mut self, went: Vec<losing::Went>, from: Option<UserId>) -> Changed {
+        let of_reports = |r: &losing::Went| r.turned_on().has(Switch::HandleReports);
+        self.reports |= went.iter().any(of_reports);
+        let theirs = went
+            .into_iter()
+            .filter(|r| from.is_some_and(|u| r.is_from(u)));
+        self.went.extend(theirs.map(losing::Went::into_dto));
+        self
     }
 }
 
@@ -115,8 +134,8 @@ impl RoleRow {
     }
 }
 
-/// Give the new `workspace` its built-in roles, everyone with `everyone` on, in its making
-/// transaction.
+/// Give `workspace` its built-in roles, everyone with `everyone` on, in its making
+/// transaction; one it has already stays as it is.
 pub(crate) async fn make_built_in(
     db: &mut PgConnection,
     workspace: WorkspaceId,
@@ -139,7 +158,7 @@ pub(crate) async fn make_built_in(
         sqlx::query(
             "INSERT INTO workspace_roles \
              (id, workspace_id, builtin, name, handle, icon, switches, staff, held_by) \
-             VALUES ($1, $2, $3, $4, $3, $5, $6, $7, $8)",
+             VALUES ($1, $2, $3, $4, $3, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
         )
         .bind(RoleId::new().as_uuid())
         .bind(workspace.as_uuid())
@@ -153,6 +172,37 @@ pub(crate) async fn make_built_in(
         .await?;
     }
     Ok(())
+}
+
+/// Give every workspace the built-in roles it lacks: a server from before roles, started
+/// again on this database, makes workspaces without them. Returns how many lacked any. Run
+/// at every start, before anyone is served.
+pub async fn fill_in_built_in(pool: &PgPool) -> Result<usize, AppError> {
+    let lacking: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM workspaces w WHERE (SELECT count(*) FROM workspace_roles r \
+         WHERE r.workspace_id = w.id AND r.builtin IS NOT NULL) < 3",
+    )
+    .fetch_all(pool)
+    .await?;
+    for id in &lacking {
+        fill_in(&mut *pool.acquire().await?, WorkspaceId::from_uuid(*id)).await?;
+    }
+    Ok(lacking.len())
+}
+
+/// The built-in roles `workspace` lacks, everyone with what that older server let them.
+async fn fill_in(db: &mut PgConnection, workspace: WorkspaceId) -> Result<(), AppError> {
+    let moves: Option<bool> =
+        sqlx::query_scalar("SELECT everyone_moves FROM workspaces WHERE id = $1")
+            .bind(workspace.as_uuid())
+            .fetch_optional(&mut *db)
+            .await?;
+    let everyone = match moves {
+        Some(true) => Switches::of(&[Switch::MovePeople]),
+        Some(false) => Switches::NONE,
+        None => return Err(AppError::NotFound),
+    };
+    Ok(make_built_in(db, workspace, everyone).await?)
 }
 
 fn names(switches: Switches) -> Vec<&'static str> {
@@ -230,6 +280,29 @@ async fn role(
     .fetch_optional(tx)
     .await?
     .ok_or(AppError::NotFound)
+}
+
+/// `workspace`'s built-in role stored as `which`, filled in if it lacks it
+/// ([`fill_in_built_in`]).
+async fn built_in_role(
+    tx: &mut PgConnection,
+    workspace: WorkspaceId,
+    which: &str,
+) -> Result<RoleRow, AppError> {
+    const FIND: &str = concat!(
+        "SELECT ",
+        role_columns!(),
+        " FROM workspace_roles WHERE workspace_id = $1 AND builtin = $2"
+    );
+    let find = || {
+        let query = sqlx::query_as(FIND);
+        query.bind(workspace.as_uuid()).bind(which.to_owned())
+    };
+    if let Some(role) = find().fetch_optional(&mut *tx).await? {
+        return Ok(role);
+    }
+    fill_in(&mut *tx, workspace).await?;
+    find().fetch_optional(tx).await?.ok_or(AppError::NotFound)
 }
 
 /// [`role`], if it's a custom one: a built-in one isn't given, taken or deleted here.
@@ -427,19 +500,14 @@ pub async fn edit(
     let standing = take_turn(&mut tx, actor, workspace).await?;
     let role = role(&mut tx, workspace, id).await?;
     let changed = edit_in(&mut tx, (actor, &standing), workspace, &role, edit).await?;
-    if let Some((_, detail)) = &changed {
-        record(
-            &mut tx,
-            workspace,
-            actor,
-            AuditAction::RoleEdited,
-            None,
-            detail,
-        )
-        .await?;
-    }
+    let Some((changed, detail)) = changed else {
+        return Ok(Changed::default());
+    };
+    let action = AuditAction::RoleEdited;
+    record(&mut tx, workspace, actor, action, None, &detail).await?;
+    let went = losing::settle(&mut tx, actor, workspace, &changed.people).await?;
     tx.commit().await?;
-    Ok(changed.map(|(changed, _)| changed).unwrap_or_default())
+    Ok(changed.taking_along(went, None))
 }
 
 /// [`edit`] in the caller's transaction, whose turn it is: what it did, and how the audit log
@@ -481,11 +549,15 @@ async fn edit_in(
         return Ok(None);
     }
     let people = holders(&mut *tx, workspace, role).await?;
-    if then != now {
-        ensure_above(&mut *tx, (actor, standing), workspace, &people, false).await?;
-    }
+    // How a role looks shows on whoever has it, an admin too. The built-in ones are an
+    // admin's to change, whoever has them.
+    let looks_new = RoleRow {
+        switches: role.switches.clone(),
+        ..after.clone()
+    } != *role;
+    let admins_too = looks_new && role.built_in().is_none();
+    ensure_above(&mut *tx, (actor, standing), workspace, &people, admins_too).await?;
     store(&mut *tx, &after).await?;
-    workspaces::revoke_dead_links(&mut *tx, workspace, actor, &people).await?;
     let turned = then.less(now).and(now.less(then));
     Ok(Some((Changed::by(people, turned), changes(role, &after))))
 }
@@ -522,15 +594,7 @@ pub(crate) async fn let_everyone_move(
 ) -> Result<Vec<UserId>, AppError> {
     let mut tx = pool.begin().await?;
     let standing = take_turn(&mut tx, actor, workspace).await?;
-    let everyone: RoleRow = sqlx::query_as(concat!(
-        "SELECT ",
-        role_columns!(),
-        " FROM workspace_roles \
-         WHERE workspace_id = $1 AND builtin = 'everyone'"
-    ))
-    .bind(workspace.as_uuid())
-    .fetch_one(&mut *tx)
-    .await?;
+    let everyone = built_in_role(&mut tx, workspace, "everyone").await?;
     let move_people = Switches::of(&[Switch::MovePeople]);
     let then = match may {
         true => everyone.turns_on().and(move_people),
@@ -550,6 +614,7 @@ pub(crate) async fn let_everyone_move(
     };
     let action = AuditAction::VoiceSettingsChanged;
     record(&mut tx, workspace, actor, action, None, detail).await?;
+    losing::settle(&mut tx, actor, workspace, &changed.people).await?;
     tx.commit().await?;
     Ok(changed.people)
 }
@@ -571,11 +636,11 @@ pub async fn delete(
         .bind(role.id)
         .execute(&mut *tx)
         .await?;
-    workspaces::revoke_dead_links(&mut tx, workspace, actor, &people).await?;
     let action = AuditAction::RoleDeleted;
     record(&mut tx, workspace, actor, action, None, &role.name).await?;
+    let went = losing::settle(&mut tx, actor, workspace, &people).await?;
     tx.commit().await?;
-    Ok(Changed::by(people, role.turns_on()))
+    Ok(Changed::by(people, role.turns_on()).taking_along(went, None))
 }
 
 /// Give `target`, in `workspace`, the custom role `id`.
@@ -625,9 +690,9 @@ pub async fn give(
     Ok(Changed::by(vec![target], role.turns_on()))
 }
 
-/// Take the custom role `id` from `target`. From someone level with you only if you gave it
-/// to them: giving a role that makes its holder staff could otherwise not be undone by who
-/// did it.
+/// Take the custom role `id` from `target`, and what goes with it ([`losing`]). From someone
+/// level with you only if you gave it to them: giving a role that makes its holder staff
+/// could otherwise not be undone by who did it.
 pub async fn take(
     pool: &PgPool,
     actor: UserId,
@@ -665,11 +730,11 @@ pub async fn take(
     .bind(role.id)
     .execute(&mut *tx)
     .await?;
-    workspaces::revoke_dead_links(&mut tx, workspace, actor, &[target]).await?;
     let action = AuditAction::RoleTaken;
     record(&mut tx, workspace, actor, action, Some(target), &role.name).await?;
+    let went = losing::settle(&mut tx, actor, workspace, &[target]).await?;
     tx.commit().await?;
-    Ok(Changed::by(vec![target], role.turns_on()))
+    Ok(Changed::by(vec![target], role.turns_on()).taking_along(went, Some(target)))
 }
 
 /// A workspace someone is in, and the roles they hold there, by name.
@@ -727,13 +792,31 @@ pub(crate) async fn ensure_may_set(
         return Err(AppError::Forbidden);
     }
     if from == Role::Moderator || to == Role::Moderator {
-        let moderator: Vec<String> = sqlx::query_scalar(
-            "SELECT switches FROM workspace_roles WHERE workspace_id = $1 AND builtin = 'moderator'",
-        )
-        .bind(workspace.as_uuid())
-        .fetch_one(tx)
-        .await?;
-        ensure_covers(actor, Switches::from_names(&moderator))?;
+        let moderator = built_in_role(tx, workspace, "moderator").await?;
+        ensure_covers(actor, moderator.turns_on())?;
     }
     Ok(())
+}
+
+/// `target`'s built-in role in `workspace` went `from` one `to` another, as `actor`'s doing:
+/// take what they'd otherwise keep, and say whom it's to be told and held to.
+pub(crate) async fn after_setting(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    target: UserId,
+    (from, to): (Role, Role),
+) -> Result<Changed, AppError> {
+    let mut went = Vec::new();
+    if from.level().above(to.level()) {
+        went = losing::when_lowered(&mut *tx, actor, workspace, target).await?;
+    }
+    let changed = Changed {
+        people: vec![target],
+        reports: true,
+        lowered: !went.is_empty(),
+        ..Changed::default()
+    };
+    went.extend(losing::settle(tx, actor, workspace, &[target]).await?);
+    Ok(changed.taking_along(went, Some(target)))
 }
