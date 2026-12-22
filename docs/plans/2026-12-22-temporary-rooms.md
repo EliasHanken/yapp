@@ -58,9 +58,9 @@ message, forward it; to keep a file, download it.
 - **If you're looking at it**, the page says that it ended, and that your call did if you
   were in it. You stay in the workspace, with no message box to go on typing into by
   mistake, and what you hadn't sent is there to copy: messages still waiting or refused,
-  and drafts, with the names of their files. If you're elsewhere, a notice says how it
-  began. Any channel that goes while you're in
-  it does the same, in words that fit. Someone taken out of a private room isn't told more
+  and drafts, with the names of their files. If you're elsewhere, or a page or
+  dialog covers it, a notice says how it began. Any channel that goes while you're in it
+  does the same, in words that fit. Someone taken out of a private room isn't told more
   than that it ended or they were taken out: their app can't know which.
 
 ## Limits
@@ -78,8 +78,9 @@ message, forward it; to keep a file, download it.
   add someone to a private room when there's a block, either way, between them and the one
   adding or the room's maker. The answer is the one for a person who isn't there.
 - **Audit log**: changing the setting, and ending someone else's room (its maker, and its
-  name unless it's private: admins who weren't in it read the log). Making one isn't
-  recorded: it isn't moderation, as with leaving.
+  name unless it's private: admins who weren't in it read the log; the same goes for
+  messages in it that were held, released or deleted). Making one isn't recorded: it isn't
+  moderation, as with leaving.
 
 ## The wire (`rooms.v1`)
 
@@ -107,6 +108,11 @@ channel, tell apps that speak `directory.v1` to fetch the list again, and close 
 ones. The loss must still be recorded as it is now, so that a connection being made at that
 moment, from a list read before, can't bring the channel back. The limit on moving someone
 in and out of rooms could then go.
+
+**Ordinary private channels in the audit log.** Entries about a message that was held,
+released or deleted say "a private room" for a private room, but still name an ordinary
+private channel. Only those who may read the channel, or manage channels, see the entry; if
+the name should be kept from the latter too, `moderation::name_in_log` is the one place.
 
 ## Order
 
