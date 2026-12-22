@@ -15,7 +15,14 @@ CREATE TABLE inbox_items (
     since      timestamptz NOT NULL DEFAULT now(),
     -- When they finished it; NULL while it's open.
     done_at    timestamptz,
+    -- The thread its message is in and where in it, if any: a message never moves, and an
+    -- answer in a thread finds what it finishes without reading the thread.
+    thread_root uuid,
+    thread_seq  bigint,
     PRIMARY KEY (user_id, message_id)
 );
+-- What an answer in a thread finishes, the latest first.
+CREATE INDEX inbox_items_thread ON inbox_items (user_id, thread_root, thread_seq)
+    WHERE done_at IS NULL AND thread_root IS NOT NULL;
 -- A deleted or edited message's rows.
 CREATE INDEX inbox_items_message ON inbox_items (message_id);

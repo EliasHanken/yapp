@@ -211,6 +211,29 @@ pub(crate) async fn by_ids(
         .collect()
 }
 
+/// How much of a thread a message's author had seen when they wrote it there: sending it
+/// marks no more than that read, and finishes no more in Activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    /// All of it: they're sending it now.
+    All,
+    /// Up to this reply, as their app says: it waited in a queue there.
+    UpTo(Seq),
+    /// Nobody knows: they wrote it some time ago, and the server sends it.
+    Unknown,
+}
+
+impl Seen {
+    /// The last reply they had seen when theirs is `own` (thread seqs), if that's known.
+    fn before(self, own: i64) -> Option<i64> {
+        match self {
+            Seen::All => Some(own),
+            Seen::UpTo(seq) => Some(seq.get().min(own)),
+            Seen::Unknown => None,
+        }
+    }
+}
+
 /// What a new message carries: text, files, a GIF, or a mix; and what it answers, if
 /// anything.
 pub struct Content {
@@ -232,6 +255,8 @@ pub struct Content {
     may_hold: bool,
     /// A held message a moderator released: past the filter and the gate already.
     released: bool,
+    /// How much of its thread its author had seen.
+    seen: Seen,
 }
 
 impl Content {
@@ -260,6 +285,7 @@ impl Content {
             forwarded: None,
             may_hold: false,
             released: false,
+            seen: Seen::All,
         })
     }
 
@@ -313,6 +339,7 @@ impl Content {
             forwarded: None,
             may_hold: false,
             released: false,
+            seen: Seen::All,
         }
     }
 
@@ -334,10 +361,17 @@ impl Content {
         }
     }
 
-    /// A held message a moderator released: not screened or gated again.
+    /// Written when its author had `seen` that much of its thread.
+    pub fn having_seen(self, seen: Seen) -> Self {
+        Content { seen, ..self }
+    }
+
+    /// A held message a moderator released: not screened or gated again, and its author
+    /// wrote it a while ago.
     pub(crate) fn released(self) -> Self {
         Content {
             released: true,
+            seen: Seen::Unknown,
             ..self
         }
     }
@@ -406,6 +440,7 @@ impl From<MessageBody> for Content {
             forwarded: None,
             may_hold: false,
             released: false,
+            seen: Seen::All,
         }
     }
 }
@@ -696,6 +731,7 @@ async fn post_within(
         }
         _ => {}
     }
+    let seen = thread_seq.and_then(|own| content.seen.before(own));
     let follows = match (content.thread_root, thread_seq) {
         (Some(root), Some(n)) => crate::thread_follows::after_reply(
             &mut *tx,
@@ -710,7 +746,8 @@ async fn post_within(
         .map_err(PostError::App)?,
         _ => Vec::new(),
     };
-    let mut inboxes = inbox::after_answer(&mut *tx, author, content.reply_to, content.thread_root)
+    let answered = content.thread_root.zip(seen);
+    let mut inboxes = inbox::after_answer(&mut *tx, author, content.reply_to, answered)
         .await
         .map_err(PostError::App)?;
     // A forwarded copy's words are someone else's, said elsewhere: they name nobody here.

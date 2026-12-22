@@ -200,6 +200,7 @@ fn golden_messages() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     check("message", &message());
@@ -215,6 +216,7 @@ fn golden_messages() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     let mut reply = message();
@@ -1204,6 +1206,7 @@ fn attachment_types() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
 }
@@ -1803,6 +1806,7 @@ fn gif_types() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     check(
@@ -1941,6 +1945,22 @@ fn thread_types() {
             also_in_channel: false,
             poll: None,
             silent: false,
+            thread_read_seq: None,
+        },
+    );
+    check(
+        "post_message_request_queued_in_thread",
+        &PostMessageRequest {
+            client_message_id: ClientMessageId::from_uuid(uid(7)),
+            body: "from the train".into(),
+            attachment_ids: Vec::new(),
+            reply_to: None,
+            gif: None,
+            thread_root: Some(MessageId::from_uuid(uid(4))),
+            also_in_channel: false,
+            poll: None,
+            silent: false,
+            thread_read_seq: Some(Seq::try_from(3).unwrap()),
         },
     );
     check(
@@ -1955,6 +1975,7 @@ fn thread_types() {
             also_in_channel: true,
             poll: None,
             silent: false,
+            thread_read_seq: None,
         },
     );
     check(
@@ -2139,6 +2160,7 @@ fn poll_types() {
                 ends_in_secs: Some(86_400),
             }),
             silent: false,
+            thread_read_seq: None,
         },
     );
     check(

@@ -14,6 +14,8 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, PW, Ws, error_code, next_matching};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, ClientMessageId, MAX_MENTIONED, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
@@ -34,6 +36,7 @@ fn busy() -> Config {
     Config {
         sends_per_user: (10_000, Duration::from_secs(1)),
         changes: (10_000, Duration::from_secs(1)),
+        scheduled_every: Duration::from_millis(50),
         ..Config::default()
     }
 }
@@ -200,6 +203,54 @@ impl Ctx {
             .execute(&self.pool)
             .await
             .unwrap();
+    }
+
+    /// `count` messages of `by`'s that need `owner`, named `tag` and a number, the last
+    /// one the newest and `minutes` old: more than a person writes in a test. In the
+    /// thread under `root`, if given.
+    async fn piles_up(
+        &self,
+        owner: UserId,
+        by: UserId,
+        (tag, count, minutes): (&str, i64, i32),
+        root: Option<&MessageDto>,
+    ) {
+        sqlx::query(
+            "WITH last AS (SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE channel_id = $1), \
+             said AS (INSERT INTO messages \
+                 (id, channel_id, seq, author_id, client_message_id, body, thread_root, thread_seq) \
+                 SELECT gen_random_uuid(), $1, CASE WHEN $7::uuid IS NULL THEN last.seq + n END, $2, \
+                     gen_random_uuid(), $4 || n, $7, CASE WHEN $7 IS NOT NULL THEN n END \
+                 FROM last, generate_series(1, $5) n RETURNING id, body, thread_root, thread_seq) \
+             INSERT INTO inbox_items (user_id, message_id, kind, since, thread_root, thread_seq) \
+             SELECT $3, id, 'mention', now() - make_interval(mins => $6, \
+                 secs => $5 - substr(body, length($4) + 1)::int), thread_root, thread_seq FROM said",
+        )
+        .bind(self.s.a_general.as_uuid())
+        .bind(by.as_uuid())
+        .bind(owner.as_uuid())
+        .bind(tag)
+        .bind(count)
+        .bind(minutes)
+        .bind(root.map(|r| r.id.as_uuid()))
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    /// The names of `owner`'s open items, or their finished ones, that start with `tag`.
+    async fn piled(&self, owner: UserId, tag: &str, done: bool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT m.body FROM inbox_items i JOIN messages m ON m.id = i.message_id \
+             WHERE i.user_id = $1 AND (i.done_at IS NOT NULL) = $3 AND starts_with(m.body, $2) \
+             ORDER BY i.since DESC, m.body",
+        )
+        .bind(owner.as_uuid())
+        .bind(tag)
+        .bind(done)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
     }
 
     async fn rows(&self) -> i64 {
@@ -834,4 +885,120 @@ async fn the_oldest_beyond_the_most_are_finished(pool: PgPool) {
     bodies.sort_unstable();
     assert_eq!(bodies, ["m1", "m2", "m3"], "the oldest");
     assert_eq!(c.listed(&eve).await, [(hers, InboxKind::Mention)]);
+}
+
+/// The channel is locked while an answer is sent, so it finishes no more than a list
+/// holds: the rest, if a list ever grew past that, waits for the next one or the sweep.
+#[sqlx::test(migrations = "./migrations")]
+async fn one_answer_finishes_no_more_than_a_list_holds(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let root = c.says(&alice, c.s.a_general, "@bob").await;
+    c.piles_up(c.s.bob, c.s.alice, ("m", MAX_OPEN + 2, 0), Some(&root))
+        .await;
+    sqlx::query(
+        "INSERT INTO threads \
+             (root_id, channel_id, last_seq, reply_count, last_reply_at, repliers, rev) \
+         VALUES ($1, $2, $3, $3, now(), '{}', 0)",
+    )
+    .bind(root.id.as_uuid())
+    .bind(root.channel_id.as_uuid())
+    .bind(MAX_OPEN + 2)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    c.in_thread(&bob, &root, "all of it").await;
+    assert_eq!(c.finished(&bob).await.len(), MAX_INBOX_PAGE);
+    assert_eq!(c.piled(c.s.bob, "m", false).await, ["m2", "m1"]);
+    c.in_thread(&bob, &root, "and the rest").await;
+    assert!(c.needs(&bob).await.is_empty());
+}
+
+/// Bob's reply in a thread, quoting one message, is written now and sent later by the
+/// server; meanwhile another there comes to need him.
+async fn sent_later(c: &Ctx, send: impl AsyncFn(&str, Value), release: impl AsyncFn()) {
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let root = c.says(&alice, c.s.a_general, "@bob one").await;
+    let quoted = c.in_thread(&alice, &root, "@bob two").await;
+    send(
+        &bob,
+        json!({ "client_message_id": ClientMessageId::new(), "body": "heck yes",
+                "thread_root": root.id, "reply_to": quoted.id }),
+    )
+    .await;
+    let meanwhile = c.in_thread(&alice, &root, "@bob three").await;
+    release().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while c.finished(&bob).await.is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "never sent");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(c.finished(&bob).await, [quoted.id], "what it answers");
+    let left: Vec<MessageId> = c.needs(&bob).await.iter().map(|i| i.message.id).collect();
+    assert_eq!(left, [meanwhile.id, root.id], "he may not have seen these");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_scheduled_message_finishes_only_what_it_quotes(pool: PgPool) {
+    let c = Ctx::with_config(pool, busy()).await;
+    let schedule = async |token: &str, body: Value| {
+        let mut body = body;
+        let tomorrow = OffsetDateTime::now_utc() + time::Duration::DAY;
+        body["send_at"] = json!(tomorrow.format(&Rfc3339).unwrap());
+        let path = format!("/v1/channels/{}/scheduled", c.s.a_general);
+        let r = c.post_json(token, &path, &body).await;
+        assert_eq!(
+            r.status(),
+            StatusCode::CREATED,
+            "{}",
+            r.text().await.unwrap()
+        );
+    };
+    let due = async || {
+        sqlx::query("UPDATE scheduled_messages SET send_at = now()")
+            .execute(&c.pool)
+            .await
+            .unwrap();
+    };
+    sent_later(&c, schedule, due).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_released_message_finishes_only_what_it_quotes(pool: PgPool) {
+    let c = Ctx::with_config(pool, busy()).await;
+    let alice = c.login("alice").await;
+    let filter = format!("/v1/workspaces/{}/word-filter", c.s.ws_a);
+    let entry = json!({ "pattern": "heck", "action": "hold" });
+    let r = c.post_json(&alice, &filter, &entry).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let hold = async |token: &str, body: Value| {
+        let r = c.post(token, c.s.a_general, body).await;
+        // Held all the same: this app is too old to be told.
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    };
+    let release = async || {
+        let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM held_messages")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+        let path = format!("/v1/held/{id}/release");
+        let r = c.post_json(&alice, &path, &json!({})).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    };
+    sent_later(&c, hold, release).await;
+}
+
+/// A reply queued while offline says how far its author had read.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_answer_finishes_only_what_its_author_had_read(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let root = c.says(&alice, c.s.a_general, "@bob one").await;
+    let read = c.in_thread(&alice, &root, "@bob two").await;
+    let unread = c.in_thread(&alice, &root, "@bob three").await;
+    let body = json!({ "body": "yes", "thread_root": root.id, "thread_read_seq": 1 });
+    c.write(&bob, c.s.a_general, body).await;
+    assert_eq!(c.listed(&bob).await, [(unread.id, InboxKind::Mention)]);
+    let finished = c.finished(&bob).await;
+    assert!(finished.contains(&root.id) && finished.contains(&read.id));
 }

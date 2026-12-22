@@ -1069,6 +1069,9 @@ async fn send_message(sh: &Shared, it: &OutboxItem) -> Result<crate::api::Sent, 
                         .load(std::sync::atomic::Ordering::Relaxed),
                 poll: None,
                 silent: it.silent,
+                // Said once this app keeps Activity (its slice 3): a server without
+                // `inbox.v1` refuses the field.
+                thread_read_seq: None,
             },
         )
         .await

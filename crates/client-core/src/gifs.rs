@@ -92,6 +92,7 @@ impl GifMessage {
             also_in_channel: self.thread_root.is_some() && self.also_in_channel && takes_also,
             poll: None,
             silent: self.silent,
+            thread_read_seq: None,
         })
     }
 }

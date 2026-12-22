@@ -7,6 +7,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, UserId, mentioned_names};
 
+use super::MAX_OPEN;
 use crate::authz::readable_predicate;
 use crate::error::AppError;
 
@@ -23,35 +24,48 @@ pub(crate) async fn after_post(
     add(tx, channel, message, author, &mentioned_names(body), quoted).await
 }
 
-/// `author` wrote a message that quotes `quoted`, in the thread under `root`: that
-/// answers what needed them there. The message quoted, the thread's root and any reply
-/// in it are finished.
+/// `author` wrote a message that quotes `quoted`, in `thread` (its root, and the last
+/// reply there they had seen): that answers what needed them there. The message quoted,
+/// the root and what they had seen under it are finished.
 ///
-/// The channel's row is locked meanwhile, so this waits for nothing: an item another
-/// change holds is being finished or deleted by it.
+/// The channel's row is locked meanwhile, so this waits for nothing (an item another
+/// change holds is being finished or deleted by it), reads only what it finishes, and
+/// finishes no more of a thread than [`MAX_OPEN`], the latest: a list grown far past that
+/// between two sweeps costs the channel no more.
 pub(crate) async fn after_answer(
     tx: &mut PgConnection,
     author: UserId,
     quoted: Option<MessageId>,
-    root: Option<MessageId>,
+    thread: Option<(MessageId, i64)>,
 ) -> Result<Vec<UserId>, AppError> {
-    if quoted.is_none() && root.is_none() {
+    let (root, seen) = thread.unzip();
+    let named: Vec<Uuid> = quoted
+        .into_iter()
+        .chain(root)
+        .map(|m| m.as_uuid())
+        .collect();
+    if named.is_empty() {
         return Ok(Vec::new());
     }
     let finished = sqlx::query(
         // Found once, whatever the planner thinks of a list it has no statistics on: as
         // `IN (…)` it looked each item up again for every other (0.5 s at 500 open).
-        "WITH answered AS MATERIALIZED \
-             (SELECT i.message_id FROM inbox_items i JOIN messages msg ON msg.id = i.message_id \
-              WHERE i.user_id = $1 AND i.done_at IS NULL \
-              AND (i.message_id = $2 OR i.message_id = $3 OR msg.thread_root = $3) \
-              FOR UPDATE OF i SKIP LOCKED) \
-         UPDATE inbox_items i SET done_at = now() FROM answered a \
+        "WITH named AS MATERIALIZED \
+             (SELECT message_id FROM inbox_items WHERE user_id = $1 \
+              AND message_id = ANY($2) AND done_at IS NULL FOR UPDATE SKIP LOCKED), \
+         under AS MATERIALIZED \
+             (SELECT message_id FROM inbox_items WHERE user_id = $1 \
+              AND thread_root = $3 AND thread_seq <= $4 AND done_at IS NULL \
+              ORDER BY thread_seq DESC LIMIT $5 FOR UPDATE SKIP LOCKED) \
+         UPDATE inbox_items i SET done_at = now() \
+         FROM (SELECT message_id FROM named UNION SELECT message_id FROM under) a \
          WHERE i.user_id = $1 AND i.message_id = a.message_id",
     )
     .bind(author.as_uuid())
-    .bind(quoted.map(|m| m.as_uuid()))
+    .bind(named)
     .bind(root.map(|m| m.as_uuid()))
+    .bind(seen)
+    .bind(MAX_OPEN)
     .execute(tx)
     .await?
     .rows_affected();
@@ -155,10 +169,10 @@ async fn add(
         return Ok(Vec::new());
     }
     const SQL: &str = concat!(
-        "INSERT INTO inbox_items (user_id, message_id, kind) \
+        "INSERT INTO inbox_items (user_id, message_id, kind, thread_root, thread_seq) \
          SELECT u.id, $2, CASE WHEN u.id = (SELECT q.author_id FROM messages q WHERE q.id = $5) \
-             THEN 'reply' ELSE 'mention' END \
-         FROM users u JOIN channels c ON c.id = $1 \
+             THEN 'reply' ELSE 'mention' END, msg.thread_root, msg.thread_seq \
+         FROM users u JOIN channels c ON c.id = $1 JOIN messages msg ON msg.id = $2 \
          WHERE (lower(u.username) = ANY($4) \
              OR u.id = (SELECT q.author_id FROM messages q WHERE q.id = $5)) \
          AND u.id <> $3 AND u.kind <> 'bot' \
