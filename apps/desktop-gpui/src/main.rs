@@ -103,6 +103,7 @@ mod new_direct;
 mod new_item;
 mod notifications;
 mod offline_banner;
+mod one_at_a_time;
 mod palette;
 mod peace;
 mod people;

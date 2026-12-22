@@ -725,6 +725,7 @@ impl Shell {
         if self.form_typed(target, cx) {
             return;
         }
+        self.command_started(target, cx);
         // A finished command name becomes a chip: the input's change from that does
         // the rest.
         if self.chip_typed_command(target, cx) {
