@@ -1,10 +1,10 @@
 //! Temporary voice rooms (docs/plans/2026-12-22-temporary-rooms.md): any member makes
 //! one, one at a time; it's a voice channel in every way, until nobody has been in it for
 //! a while; admins turn them off or limit them.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "support/peace.rs"]
 mod peace;
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

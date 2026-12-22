@@ -68,6 +68,7 @@ mod renames;
 mod replies;
 mod reports;
 mod roles;
+mod rooms;
 mod saved;
 mod scheduled;
 mod search;

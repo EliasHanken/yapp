@@ -45,6 +45,7 @@ mod recovery;
 mod reminders;
 mod replies;
 mod reports;
+mod rooms;
 mod saved;
 mod scheduled;
 mod search;

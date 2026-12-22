@@ -2,8 +2,8 @@
 //! docs/plans/2026-12-22-temporary-rooms.md), against the real server: a member makes one
 //! and joins it, everyone's list has it and loses it, and only its maker's app knows it
 //! as theirs.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;
