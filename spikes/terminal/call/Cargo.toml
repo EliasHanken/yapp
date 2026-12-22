@@ -1,0 +1,19 @@
+[package]
+name = "terminal-spike-call"
+version = "0.0.0"
+description = "Data rights in a LiveKit room, changed live, and a shared screen's way to its viewers."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+yapp-term-spike = { path = "../term" }
+livekit = { version = "=0.13.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
+anyhow = "1"
+base64 = "0.23"
+hmac = "0.13"
+sha2 = "0.11"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+libc = "0.2"

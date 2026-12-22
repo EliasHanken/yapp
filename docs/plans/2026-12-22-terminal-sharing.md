@@ -7,9 +7,9 @@ Feature `terminal.v1`, then `terminal.typing.v1`. Builds on calls and shares
 (docs/plans/2026-12-15-m2b.md); live typing shares its guard rails with "Share, together"
 stage 3 (docs/roadmap.md).
 
-This is a design only: nothing was built or run for it. Claims about our code were read on
-main at bdc21dc9. *(unverified)* marks what nobody has checked; *(estimate)* marks numbers
-that aren't measured.
+Slice 0 is done: **go** ([results](../research/terminal-sharing.md)), and this plan has its
+findings. Claims about our code were read on main at bdc21dc9. *(unverified)* marks what
+nobody has checked; *(estimate)* marks numbers that aren't measured.
 
 ## Intent
 
@@ -150,7 +150,9 @@ Starting inside it, or tmux, is the honest answer, and the dialog says so.
 ## What is sent
 
 State, not bytes (fork 2). Messages are JSON on the topic `yapp.terminal`, as the rest of
-the protocol is; a binary form only if slice 3's measurements ask for one.
+the protocol is; a binary form only if slice 3's measurements ask for one. Scrolling inside
+vim re-sends every row and reached the 64 KB/s limit in slice 0, so slice 3 first tries
+sending "these rows moved".
 
 ```json
 {"t":"screen","epoch":3,"n":0,"cols":120,"rows":32,"cursor":[14,31],"part":[1,3],
@@ -174,10 +176,12 @@ the protocol is; a binary form only if slice 3's measurements ask for one.
   disconnected, and are retried only so often
   ([docs](https://docs.livekit.io/transport/data/packets/)); its server also drops data for
   a slow reader (`pkg/rtc/transportmanager.go`). So a viewer who sees a gap in `n` asks for
-  a fresh `screen`, at most once every 2 s, and shows "Catching up…" meanwhile.
-- **Bandwidth** *(estimate)*: typing under 2 KB/s, a test run 5–20 KB/s, a hard cap of
-  64 KB/s per share. A 1080p30 share of our test pattern measured about 105 KB/s
-  (0.84 Mbit/s, docs/benchmarks/share.md) and may use up to 6 Mbit/s when much moves.
+  a fresh `screen`, at most once every 2 s, and shows "Catching up…" meanwhile. It goes only
+  to whoever asked: a whole screen replaces a viewer's scrollback.
+- **Bandwidth** (slice 0): typing 0.8 KB/s, a build log 37 KB/s, an htop-like screen 5 KB/s,
+  a cap of 64 KB/s per share with short bursts above it. A 1080p30 share of our test pattern
+  measured about 105 KB/s (0.84 Mbit/s, docs/benchmarks/share.md) and may use up to 6 Mbit/s
+  when much moves.
 
 ## Who may share, and who receives
 
@@ -192,8 +196,12 @@ the protocol is; a binary form only if slice 3's measurements ask for one.
   sending the full permission set, and takes it back on stop. LiveKit's server checks the
   permission at each packet (`pkg/rtc/participant.go`, `onReceivedDataMessage`). `SOURCES`
   maps track sources, which data isn't, so `MediaBackend` gains one method,
-  `allow_data(who, bool)`. If slice 0 finds this unreliable, the fallback is
-  `canPublishData` in the pass for people with the right, a wider grant.
+  `allow_data(who, bool)`. It took effect within 10 ms in slice 0. A partial set switches off
+  what it leaves out, so a test holds the full set.
+- **Old tokens.** LiveKit gives each client a new 10-minute token after a change, and one from
+  during a share brings the right back on a rejoin (seen in slice 0). So the 15-second check
+  of rooms against seats (`reconcile`) also compares the data right and takes it back. In
+  between, viewers ignore the data, as the next points say.
 - **Receiving is decided per person.** `PUT /v1/voice/terminal/{user}/watch` puts you on the
   sharer's list if you hold a seat in the same room, your app names `terminal.v1`, and no
   block stands between you. The sharer's device gets the list (`terminal.watchers`) at each
@@ -203,8 +211,7 @@ the protocol is; a binary form only if slice 3's measurements ask for one.
 - **Leaving the list**: leaving the call, losing access, a block, a time-out or the sharer
   removing you takes you off at once. What you already saw stays seen.
 - **A viewer trusts an update only** from the identity whose seat says it shares a terminal.
-  LiveKit's server writes the sender's identity on user packets; slice 0 confirms it on the
-  version we run.
+  LiveKit's server writes the sender's identity on user packets (`participant.go`, 1.14.0).
 - **Who can read it**: LiveKit and so our server could, as with voice and shares today. No
   end-to-end claim. When calls get E2EE, this must be covered too (the SDK's protocol has
   an `EncryptedPacket` for data).
@@ -262,7 +269,9 @@ typing it:
    ([manual](https://zsh.sourceforge.io/Doc/Release/Zsh-Line-Editor.html)).
 4. **Only after the sharer's own key.** `take` answers once, within 2 s of a real Ctrl+Y on
    the sharer's keyboard, and only on an empty line. A script calling `take` gets nothing.
-5. **What was shown is what arrives.** One suggestion waits at a time. Another queues and
+5. **Enter waits half a second.** The helper drops Enter for 500 ms after a fetch, so Ctrl+Y
+   and Enter in one breath can't run what nobody has read.
+6. **What was shown is what arrives.** One suggestion waits at a time. Another queues and
    never replaces it under the sharer's finger; a withdrawn one gives nothing.
 
 How Ctrl+Y works: only while a suggestion waits **and** the shell has said it's at a prompt
@@ -274,7 +283,7 @@ This check is for comfort: were it wrong, a program would get one odd key code, 
 command.
 
 **Where the shell can't fetch** (inside SSH, cmd.exe, Python, or macOS's own bash, which is
-3.2 and too old *(from memory)*): the card says "This program can't take suggestions" and
+3.2 and can't, as slice 0 saw): the card says "This program can't take suggestions" and
 offers **Copy**. The sharer pastes it like anything else, into a program they can see, with
 their own terminal's paste protection. The text has no newline or control character, so
 pasting can't press Enter, though a program that acts on single keys still would: that
@@ -435,12 +444,12 @@ Figures from crates.io on 2026-12-22; built size and quality not checked.
 
 | Crate | For | Licence | Latest | Notes |
 |---|---|---|---|---|
-| **`alacritty_terminal`** 0.26.0 (chosen) | The grid **and** the pty (Unix and ConPTY) | Apache-2.0 | April 2026, 2.3M recent downloads | One crate for both jobs. New to our tree with it: `vte`, `home`, `miow` (Windows), `rustix-openpty`, `signal-hook`, probably `cursor-icon`. The rest we have. About 1 MB in the helper *(estimate)*, none in the app |
+| **`alacritty_terminal`** 0.26.0 (chosen) | The grid **and** the pty (Unix and ConPTY) | Apache-2.0 | April 2026, 2.3M recent downloads | One crate for both jobs. New to our tree with it: `vte`, `home`, `miow` (Windows), `rustix-openpty`, `signal-hook`, `cursor-icon`. The rest we have. The whole spike helper is 0.69 MB, none of it in the app |
 | `vte` 0.15.0 | The parser under it | Apache-2.0 or MIT | February 2025 | Comes along |
 | *Instead:* `vt100` 0.18.1 + `portable-pty` 0.9.0 | Grid; pty | MIT; MIT | October 2026; February 2025 | A smaller grid, but `portable-pty` brings an older `nix`, `winapi`, `serial2` and more |
 
 All these licences are on `deny.toml`'s allow list. No crate for look-alikes, redaction,
-compression or encryption. `cargo deny` runs before adding anything.
+compression or encryption. `cargo deny` passes with the first row added (slice 0).
 
 ## Limits
 
@@ -476,13 +485,13 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 
 | # | PR | Size |
 |---|---|---|
-| 0 | `spike(terminal)`: LiveKit's live data permission, addressing and sender identity on our version; the helper's size; Ctrl+Y and fetching in four shells; ConPTY on the Windows machine. Throwaway code, findings in docs/research | S–M |
-| 1 | `feat(server): who shares a terminal and who watches` (`terminal.v1`, `share_terminal`, seat state, watch list, `allow_data`, rechecks, goldens) | M |
+| 0 | **Done, go.** `spike(terminal)`: LiveKit's live data permission and addressing on our version, the helper's size and cost, Ctrl+Y in zsh. bash 4+ and fish move to slice 6, PowerShell and ConPTY to slice 9 | S–M |
+| 1 | `feat(server): who shares a terminal and who watches` (`terminal.v1`, `share_terminal`, seat state, watch list, `allow_data`, the data right in `reconcile`, rechecks, goldens) | M |
 | 2 | `feat(term): yapp-term on macOS and Linux` (pty, pass-through, grid, updates, local socket) | M |
 | 3 | `feat(client-core): send and watch a terminal` (LiveKit data, catching up, measured bandwidth) | M |
 | 4 | `feat(desktop): terminals in a call` (tile, view, copying, start and stop, **Pause**, keyboard, screen readers), walked on screen | M |
 | 5 | `feat(term): hide lines and things that look like keys` | S |
-| 6 | `feat: suggest a command` (the text check, route, card, shell integrations, the never-reaches-the-pty tests) | M |
+| 6 | `feat: suggest a command` (the text check, route, card, shell integrations, the never-reaches-the-pty tests; bash 4+ and fish on Linux, and a shell whose tests don't pass gets Copy) | M |
 | — | **First version ships here, on macOS and Linux.** Nothing goes to people before 5 | |
 | 7 | `docs(adr): live typing` with its threat row, the key exchange written down and reviewed | S |
 | 8 | `feat: live typing` (grant, two words, strip, stop key, log), walked between two computers | L |
@@ -514,5 +523,5 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 2. **Secrets.** Someone will show a token. Pause and hiding make it rarer, not impossible.
 3. **Shell integration is fiddly**: people's own zsh and PowerShell set-ups differ. When it
    fails the result is Copy, never a command that runs.
-4. **LiveKit's behaviour** (live permission, addressing, sender identity) was read in its
-   docs and on its main branch, not tried on the version we run. Slice 0 comes first.
+4. **Only zsh is proven.** bash 4+, fish, PowerShell, Linux and Windows are still untried.
+   LiveKit's part was tried on 1.14.0 and works.

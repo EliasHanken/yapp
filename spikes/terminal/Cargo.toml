@@ -1,0 +1,22 @@
+# The terminal sharing spike (slice 0). Findings: docs/research/terminal-sharing.md.
+#
+# Its own workspace on purpose, like spikes/livekit: the main workspace, scripts/check.sh
+# and CI never build it. Throwaway code: nothing here ships.
+[workspace]
+resolver = "3"
+members = ["term", "call"]
+
+[workspace.package]
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+# The profile we ship with (the root Cargo.toml's `dist`), so the helper's size compares.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+[patch.crates-io]
+webrtc-sys = { path = "../../third_party/webrtc-sys" }
+libwebrtc = { path = "../../third_party/libwebrtc" }

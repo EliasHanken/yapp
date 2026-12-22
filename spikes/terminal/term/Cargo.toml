@@ -1,0 +1,15 @@
+[package]
+name = "yapp-term-spike"
+version = "0.0.0"
+description = "A pty wrapper that shares its screen as state, and the shells' Ctrl+Y fetch."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+alacritty_terminal = "=0.26.0"
+rustix = { version = "1", features = ["termios", "process", "pty", "stdio", "fs", "event"] }
+signal-hook = "0.4"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

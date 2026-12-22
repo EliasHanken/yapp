@@ -1,0 +1,13 @@
+# LiveKit for the terminal spike only, on 127.0.0.1 (docs/research/terminal-sharing.md).
+port: 7880
+rtc:
+  tcp_port: 17894
+  udp_port: 17895
+  use_external_ip: false
+logging:
+  level: info
+token_revocation:
+  enabled: true
+audio:
+  update_interval: 100
+  smooth_intervals: 1
