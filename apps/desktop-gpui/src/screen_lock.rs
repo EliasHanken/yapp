@@ -1,6 +1,8 @@
-//! Knowing when the screen locks: nobody at the computer can see that the camera is on
-//! then, so it goes off ([`PutAway::ScreenLocked`]). macOS and Windows tell apps; where
-//! nothing does (Linux), there is no camera button either.
+//! Knowing when nobody at the computer can see that the camera is on: the screen locked,
+//! the computer or its screens went to sleep, or another user's session took over. The
+//! camera goes off then ([`PutAway`]), and doesn't come back by itself. A lock alone isn't
+//! enough to go by: whether sleep locks is the person's own setting. macOS and Windows tell
+//! apps; where nothing does (Linux), there is no camera button either.
 
 #[cfg(target_os = "macos")]
 #[path = "screen_lock/mac.rs"]
@@ -14,23 +16,23 @@ use tokio::sync::mpsc;
 
 use crate::lifecycle::PutAway;
 
-/// Say [`PutAway::ScreenLocked`] each time the screen locks, for as long as the app runs.
+/// Say how ([`PutAway`]) each time that happens, for as long as the app runs.
 pub fn watch(cx: &mut App) {
-    let (locked, told) = mpsc::unbounded_channel();
+    let (tell, told) = mpsc::unbounded_channel();
     #[cfg(any(target_os = "macos", windows))]
-    system::watch(move || {
-        let _ = locked.send(());
+    system::watch(move |away| {
+        let _ = tell.send(away);
     });
     #[cfg(not(any(target_os = "macos", windows)))]
-    drop(locked);
+    drop(tell);
     follow(told, cx);
 }
 
-/// Put the app away each time `locked` says the screen locked.
-fn follow(mut locked: mpsc::UnboundedReceiver<()>, cx: &mut App) {
+/// Put the app away each time `told` says so.
+fn follow(mut told: mpsc::UnboundedReceiver<PutAway>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        while locked.recv().await.is_some() {
-            cx.update(|cx| cx.set_global(PutAway::ScreenLocked));
+        while let Some(away) = told.recv().await {
+            cx.update(|cx| cx.set_global(away));
         }
     })
     .detach();
@@ -44,8 +46,8 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn each_lock_puts_the_app_away(cx: &mut gpui::TestAppContext) {
-        let (locked, told) = mpsc::unbounded_channel();
+    fn each_time_it_happens_the_app_is_put_away_for_that(cx: &mut gpui::TestAppContext) {
+        let (tell, told) = mpsc::unbounded_channel();
         let heard = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
             let heard = heard.clone();
@@ -57,10 +59,11 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(heard.borrow().is_empty(), "nothing yet");
-        for times in 1..=2 {
-            locked.send(()).expect("still followed");
+        let news = [PutAway::ScreenLocked, PutAway::Asleep, PutAway::Asleep];
+        for (i, away) in news.into_iter().enumerate() {
+            tell.send(away).expect("still followed");
             cx.run_until_parked();
-            assert_eq!(*heard.borrow(), vec![PutAway::ScreenLocked; times]);
+            assert_eq!(*heard.borrow(), news[..=i]);
         }
     }
 }

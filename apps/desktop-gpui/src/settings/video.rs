@@ -51,11 +51,12 @@ fn on_this_device(can: bool, os: &str) -> &'static str {
     match (can, os) {
         (true, "macos") => {
             "macOS asks you once before YAPP may use the camera, and shows a green dot while \
-             it's on. It turns off when the screen locks or you close the window."
+             it's on. It turns off when the screen locks or sleeps, or you close the \
+             window. Hiding or minimising the window leaves it on."
         }
         (true, "windows") => {
-            "Windows shows when the camera is in use. It turns off when the screen locks or \
-             you close the window."
+            "Windows shows when the camera is in use. It turns off when the screen locks, the \
+             computer sleeps or you close the window. Minimising the window leaves it on."
         }
         (true, _) => "It turns off when you close the window.",
         (false, _) => "YAPP can't use a camera on this device yet. You still see others' cameras.",
@@ -252,6 +253,11 @@ mod tests {
     fn each_system_says_what_it_does_while_the_camera_is_on() {
         assert!(on_this_device(true, "macos").contains("green dot"));
         assert!(on_this_device(true, "windows").contains("screen locks"));
+        for os in ["macos", "windows"] {
+            let said = on_this_device(true, os);
+            assert!(said.contains("sleeps"), "{os}");
+            assert!(said.contains("inimising the window leaves it on"), "{os}");
+        }
         assert!(on_this_device(false, "linux").contains("can't use a camera"));
     }
 

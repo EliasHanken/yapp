@@ -72,16 +72,18 @@ harfrust = "0.12"
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Hearing that the screen locked (src/screen_lock/mac.rs); already in the tree through GPUI.
+# Hearing that the screen locked or went to sleep (src/screen_lock/mac.rs); already in the
+# tree through GPUI and yapp-media-livekit.
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDistributedNotificationCenter", "NSNotification", "NSObject", "NSString"] }
 # How long since the last keyboard or mouse input anywhere, for going idle on its own.
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 
 [target.'cfg(windows)'.dependencies]
-# Hearing that the screen locked (src/screen_lock/windows.rs); already in the tree through
-# GPUI, at the same version.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+# Hearing that the screen locked or the computer sleeps (src/screen_lock/windows.rs);
+# already in the tree through GPUI, at the same version.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 # Compile Metal shaders at startup instead of at build time. On by default because the

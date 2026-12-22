@@ -39,6 +39,8 @@ fn put_away_note(away: PutAway) -> &'static str {
     match away {
         PutAway::WindowClosed => "Your camera turned off when you closed the window.",
         PutAway::ScreenLocked => "Your camera turned off when the screen locked.",
+        PutAway::Asleep => "Your camera turned off when the computer or its screen went to sleep.",
+        PutAway::SwitchedUser => "Your camera turned off when you switched users or disconnected.",
     }
 }
 

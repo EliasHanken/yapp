@@ -449,8 +449,7 @@ enum Asked {
 enum Off {
     /// The button; Escape for a preview.
     You,
-    ScreenLocked,
-    WindowClosed,
+    Away(PutAway),
     Left,
     JoinedAnother,
     SignedOut,
@@ -497,8 +496,7 @@ impl InCall<'_> {
         match off {
             Off::You if previewing => self.cx.dispatch_action(CloseTopmost),
             Off::You => self.act(|s, window, cx| s.press_camera(CameraAction::TurnOff, window, cx)),
-            Off::ScreenLocked => (self.cx).update(|_, cx| cx.set_global(PutAway::ScreenLocked)),
-            Off::WindowClosed => (self.cx).update(|_, cx| cx.set_global(PutAway::WindowClosed)),
+            Off::Away(away) => self.cx.update(|_, cx| cx.set_global(away)),
             Off::Left => self.act(|s, _, cx| s.leave_call(cx)),
             Off::JoinedAnother => {
                 let client = self.shell.read_with(self.cx, |s, _| s.client.clone());
@@ -534,8 +532,10 @@ fn off_means_off_however_the_camera_was_asked_for(cx: &mut TestAppContext) {
     use Asked::*;
     let every = [
         Off::You,
-        Off::ScreenLocked,
-        Off::WindowClosed,
+        Off::Away(PutAway::WindowClosed),
+        Off::Away(PutAway::ScreenLocked),
+        Off::Away(PutAway::Asleep),
+        Off::Away(PutAway::SwitchedUser),
         Off::Left,
         Off::JoinedAnother,
         Off::SignedOut,

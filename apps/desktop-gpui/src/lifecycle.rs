@@ -14,8 +14,13 @@ use gpui::{App, Bounds, DisplayId, Global, Pixels, Size, Window};
 pub(crate) enum PutAway {
     /// Closing the window hid the app.
     WindowClosed,
-    /// The screen locked (`screen_lock.rs`).
+    /// The screen locked (`screen_lock.rs` hears of this and what's below).
     ScreenLocked,
+    /// The computer is going to sleep, or its screens did. With no password asked for
+    /// afterwards, no lock comes with it.
+    Asleep,
+    /// Another user's session took the screen, or a remote one was disconnected.
+    SwitchedUser,
 }
 
 impl Global for PutAway {}
