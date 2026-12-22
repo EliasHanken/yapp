@@ -940,6 +940,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
+        // Passkeys: not named yet either, until the app lists them (passkeys slice 2).
+        ServerFrame::PasskeysChanged => {}
         ServerFrame::InboxChanged => sh.inbox.want_read(),
         // Before the seat's own word: until the app has said who moved you, your
         // microphone stays closed.

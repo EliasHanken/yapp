@@ -574,6 +574,7 @@ mod hub {
             wants_direct_calls: false,
             wants_inbox: false,
             wants_voice_host: false,
+            wants_passkeys: false,
         });
         rx
     }

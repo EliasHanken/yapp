@@ -1360,6 +1360,7 @@ impl Api {
             .json(&ChangePasswordRequest {
                 current_password: current.to_owned(),
                 new_password: new.to_owned(),
+                keep_passkeys: Vec::new(),
             })
             .send()
             .await

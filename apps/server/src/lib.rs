@@ -44,6 +44,7 @@ pub mod media;
 pub mod messaging;
 pub mod moderation;
 pub mod mutes;
+pub mod passkeys;
 pub mod password_slots;
 pub mod peace;
 pub mod pins;

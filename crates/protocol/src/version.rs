@@ -172,6 +172,14 @@ pub const INBOX: &str = "inbox.v1";
 /// `crates/client-core/src/voice/arrival.rs`: change that only with its tests.
 pub const VOICE_HOST: &str = "voice.host.v1";
 
+/// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
+/// one through a page of the server's in the person's browser, `keep_passkeys` in
+/// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
+/// `passkeys.changed` frame. Listed only by a server its operator gave a domain for them
+/// (`--passkey-domain`); any other, and an app without it, is answered as on an unknown
+/// route. An app that isn't signed in asks `GET /v1/sign-in`.
+pub const PASSKEYS: &str = "passkeys.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -206,13 +214,15 @@ pub const FEATURES: &[&str] = &[
     CAMERA,
     INBOX,
     VOICE_HOST,
+    PASSKEYS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
 /// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+/// `passkeys.v1` leaves it with the app's part (passkeys slice 2).
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, PASSKEYS];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

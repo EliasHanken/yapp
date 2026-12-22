@@ -345,6 +345,8 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM sessions WHERE user_id = $1",
         "DELETE FROM recovery_codes WHERE user_id = $1",
         "DELETE FROM two_factor WHERE user_id = $1",
+        "DELETE FROM passkeys WHERE user_id = $1",
+        "UPDATE users SET passkey_handle = NULL WHERE id = $1",
         "DELETE FROM access_tokens WHERE user_id = $1",
         "DELETE FROM read_states WHERE user_id = $1",
         "DELETE FROM saved_messages WHERE user_id = $1",

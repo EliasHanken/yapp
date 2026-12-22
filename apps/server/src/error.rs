@@ -144,6 +144,10 @@ pub enum AppError {
     /// A call has this many cameras on, as many as one call may (`camera.v1`).
     #[error("{0} cameras are on in this call: that's as many as a call may have")]
     CamerasFull(usize),
+    /// A passkey or its page's hand-back that isn't accepted (`passkeys.v1`), whatever the
+    /// reason: `401` when signing in, `400` when adding one.
+    #[error("that passkey didn't work: start again")]
+    PasskeyRefused { signing_in: bool },
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -213,6 +217,7 @@ impl AppError {
             AppError::FriendsFull(_) => ErrorCode::FriendsFull,
             AppError::CamerasFull(_) => ErrorCode::CamerasFull,
             AppError::YouBlockedThem => ErrorCode::YouBlockedThem,
+            AppError::PasskeyRefused { .. } => ErrorCode::PasskeyRefused,
             AppError::Internal(_) => ErrorCode::Internal,
         }
     }
@@ -239,8 +244,10 @@ impl AppError {
             AppError::InvalidRecovery | AppError::TwoFactorRequired { .. } => {
                 StatusCode::UNAUTHORIZED
             }
-            AppError::InvalidTwoFactor { signing_in: true } => StatusCode::UNAUTHORIZED,
-            AppError::InvalidTwoFactor { signing_in: false } => StatusCode::BAD_REQUEST,
+            AppError::InvalidTwoFactor { signing_in: true }
+            | AppError::PasskeyRefused { signing_in: true } => StatusCode::UNAUTHORIZED,
+            AppError::InvalidTwoFactor { signing_in: false }
+            | AppError::PasskeyRefused { signing_in: false } => StatusCode::BAD_REQUEST,
             AppError::SignUpOff => StatusCode::FORBIDDEN,
             AppError::UsernameTaken | AppError::NameTaken => StatusCode::CONFLICT,
             AppError::UnknownEndpoint => StatusCode::NOT_FOUND,

@@ -1,0 +1,84 @@
+//! The domain this server's passkeys belong to (`--passkey-domain`), and the one address
+//! their answers may come from. A passkey works only with the domain it was made for, for
+//! good, so there's no default: the operator names it.
+
+use anyhow::Context as _;
+use reqwest::Url;
+use webauthn_rs::{Webauthn, WebauthnBuilder};
+
+/// Where passkeys work here.
+#[derive(Debug, Clone)]
+pub struct Site {
+    pub(super) webauthn: Webauthn,
+    domain: String,
+    origin: String,
+}
+
+impl Site {
+    /// `domain` must be the host of `public_origin` or a parent of it, and the origin
+    /// https (or this computer's `localhost`, for trying it out): browsers refuse others.
+    pub fn new(domain: &str, public_origin: Option<&str>) -> anyhow::Result<Site> {
+        let origin = public_origin.context("it needs --public-origin too: the page's address")?;
+        let url = Url::parse(origin).context("the public origin isn't an address")?;
+        let local = domain == "localhost";
+        anyhow::ensure!(
+            url.scheme() == "https" || local,
+            "passkeys need https: {origin} isn't"
+        );
+        anyhow::ensure!(
+            local
+                || (domain.contains('.')
+                    && domain
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-.".contains(c))),
+            "{domain:?} isn't a plain lower-case domain, like example.org"
+        );
+        let webauthn = WebauthnBuilder::new(domain, &url)
+            .and_then(|b| b.rp_name("YAPP").build())
+            .map_err(|_| {
+                anyhow::anyhow!("{domain:?} must be the name in {origin}, or a parent of it")
+            })?;
+        Ok(Site {
+            webauthn,
+            domain: domain.to_owned(),
+            origin: origin.to_owned(),
+        })
+    }
+
+    pub fn domain(&self) -> &str {
+        &self.domain
+    }
+
+    pub(super) fn origin(&self) -> &str {
+        &self.origin
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_domain_is_the_servers_own_or_a_parent_of_it() {
+        let origin = Some("https://chat.example.org");
+        for good in ["example.org", "chat.example.org"] {
+            assert_eq!(Site::new(good, origin).unwrap().domain(), good);
+        }
+        for bad in [
+            "example.com",
+            "ample.org",
+            "org",
+            "x.chat.example.org",
+            "Example.org",
+            "https://example.org",
+            "example.org.",
+            "",
+        ] {
+            assert!(Site::new(bad, origin).is_err(), "{bad:?}");
+        }
+        assert!(Site::new("example.org", None).is_err());
+        assert!(Site::new("example.org", Some("http://chat.example.org")).is_err());
+        assert!(Site::new("127.0.0.1", Some("https://127.0.0.1")).is_err());
+        assert!(Site::new("localhost", Some("http://localhost:7171")).is_ok());
+    }
+}

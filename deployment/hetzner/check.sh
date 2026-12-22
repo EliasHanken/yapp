@@ -180,10 +180,11 @@ assert re.search(r"servers \{\s*timeouts \{\s*read_header \d+s\s*idle \d+m\s*\}\
 assert "log_credentials" not in caddy, "Caddy must keep redacting credentials in logs"
 glob_opts = re.search(r"\A\{\n(.*?)\n\}$", caddy.lstrip("\n"), re.S | re.M).group(1)
 # Caddy's default logger (its errors, e.g. a 502 while the server is down) keeps the
-# path log_skip can't reach: it drops a webhook URL's token as well as query strings.
-DEFAULT_URI = r"^(/v1/hooks/[^/?]+/)[^?]*|[?].*"
+# path log_skip can't reach: it drops a webhook URL's token and a passkey page's name as
+# well as query strings.
+DEFAULT_URI = r"^(/v1/hooks/[^/?]+/|/passkeys/)[^?]*|[?].*"
 assert re.search(r"log default \{\s*format filter \{\s*request>uri regexp " + re.escape(DEFAULT_URI) + r" \$1…\s*\}", glob_opts), \
-    "Caddy's default logger (errors) must drop query strings and webhook tokens (T54, T72)"
+    "Caddy's default logger (errors) must drop query strings, webhook tokens and passkey pages (T54, T72, T89)"
 snippet = re.search(r"^\(access_log\) \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
 assert re.search(r"format filter \{\s*request>uri regexp \[\?\]\.\* \?\s*\}", snippet), \
     "no query string may reach a log: LiveKit's access_token, search terms (T54)"
@@ -194,6 +195,7 @@ for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN"):
 
 assert "log_skip /i/*" in caddy and "max_size" in caddy
 assert "log_skip /v1/hooks/*" in caddy, "webhook URLs carry their token (T72)"
+assert "log_skip /passkeys/*" in caddy, "a passkey page's address is a secret (T89)"
 assert "reverse_proxy 127.0.0.1:7171" in caddy and "reverse_proxy 127.0.0.1:7880" in caddy
 print("  Caddyfile: ok")
 PY
@@ -216,10 +218,11 @@ import re
 for name, log in logs.items():
     uri = log.get("encoder", {}).get("fields", {}).get("request>uri", {})
     assert uri.get("filter") == "regexp", f"logger {name} keeps query strings"
-    seen = re.sub(uri["regexp"], uri["value"].replace("$1", r"\\1"), "/v1/hooks/abc/yapp_wh_SECRET/github?q=x")
-    assert "q=x" not in seen, f"logger {name} keeps query strings: {seen}"
-    if name == "default":
-        assert "SECRET" not in seen, f"the default logger keeps webhook tokens: {seen}"
+    for path in ("/v1/hooks/abc/yapp_wh_SECRET/github?q=x", "/passkeys/SECRET/answer?q=x"):
+        seen = re.sub(uri["regexp"], uri["value"].replace("$1", r"\\1"), path)
+        assert "q=x" not in seen, f"logger {name} keeps query strings: {seen}"
+        if name == "default":
+            assert "SECRET" not in seen, f"the default logger keeps a secret path: {seen}"
 ' 
     say "caddy validate and fmt: ok"
 else

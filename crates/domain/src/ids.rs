@@ -156,3 +156,8 @@ id_type!(
     /// (ADR-0020). Not the token itself, which is never kept.
     AccessTokenId
 );
+id_type!(
+    /// One of a person's passkeys (`passkeys.v1`), as our own lists name it. Not the
+    /// credential id its authenticator knows it by.
+    PasskeyId
+);

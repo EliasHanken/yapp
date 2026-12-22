@@ -97,6 +97,12 @@ enum Command {
         /// app is connected to, which is `127.0.0.1` behind a proxy on the same machine.
         #[arg(long, env = "YAPP_PUBLIC_ORIGIN")]
         public_origin: Option<String>,
+        /// The domain passkeys belong to, such as `example.org`: the name in
+        /// --public-origin, or a parent of it. Choose it once: a passkey works only with
+        /// the domain it was made for, so changing this later ends everyone's. Without
+        /// it, this server has no passkeys.
+        #[arg(long, env = "YAPP_PASSKEY_DOMAIN")]
+        passkey_domain: Option<String>,
         /// Where the invite page sends people to download the app, such as the releases
         /// page; the page adds `#macos`, `#windows` or `#linux`. Without it, the page has
         /// no download links.
@@ -254,6 +260,9 @@ enum AdminCommand {
     /// Turn two-step sign-in off for someone who lost both their authenticator and
     /// their recovery codes. Check it's really them first: this is a way into the account.
     TwoFactorOff { username: String },
+    /// Remove every passkey of someone who lost the device they're on. They sign in with
+    /// their password; anyone signed in already stays so.
+    PasskeysOff { username: String },
     /// Create an invite and print its link.
     Invite {
         /// Workspace that people who use the invite join: its id, or its name if no
@@ -307,6 +316,7 @@ async fn main() -> anyhow::Result<()> {
             trusted_proxies,
             per_address_ipv6,
             public_origin,
+            passkey_domain,
             downloads_url,
             dev_webhooks,
             no_incoming_webhooks,
@@ -337,6 +347,16 @@ async fn main() -> anyhow::Result<()> {
                 ),
                 Some(origin) => tracing::info!(%origin, "invite links name this address"),
                 None => {}
+            }
+            let passkeys = passkey_domain
+                .as_deref()
+                .map(str::trim)
+                .filter(|domain| !domain.is_empty())
+                .map(|domain| yapp_server::passkeys::Site::new(domain, public_origin.as_deref()))
+                .transpose()
+                .context("--passkey-domain / YAPP_PASSKEY_DOMAIN")?;
+            if let Some(site) = &passkeys {
+                tracing::info!(domain = site.domain(), "passkeys are on");
             }
             let trusted_proxies = TrustedProxies::parse(&trusted_proxies)
                 .context("--trusted-proxy / YAPP_TRUSTED_PROXIES")?;
@@ -416,6 +436,7 @@ async fn main() -> anyhow::Result<()> {
                 trusted_proxies,
                 per_address_ipv6,
                 public_origin,
+                passkeys,
                 downloads_url,
                 workspace_sign_up,
                 workspace_sign_ups_per_hour: max_sign_ups_per_hour,
@@ -617,6 +638,20 @@ async fn main() -> anyhow::Result<()> {
                     "two-step sign-in was already off for {} ({id}); nothing changed",
                     username.as_str()
                 ),
+            }
+            Ok(())
+        }
+        Command::Admin {
+            command: AdminCommand::PasskeysOff { username },
+        } => {
+            let username = Username::parse(&username)?;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            match yapp_server::passkeys::remove_all_by_operator(&pool, &username).await? {
+                None => anyhow::bail!("no user {}", username.as_str()),
+                Some((id, removed)) => {
+                    println!("removed {removed} passkeys of {} ({id})", username.as_str());
+                }
             }
             Ok(())
         }

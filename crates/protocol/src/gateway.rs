@@ -231,6 +231,11 @@ pub enum ServerFrame {
     /// it.
     #[serde(rename = "inbox.changed")]
     InboxChanged,
+    /// One of your passkeys was added, renamed or removed (`passkeys.v1`), here or on
+    /// another device. Read the list again (`GET /v1/account/passkeys`) and tell the
+    /// person what's new or gone in it. Sent only to your own devices that speak it.
+    #[serde(rename = "passkeys.changed")]
+    PasskeysChanged,
     /// A lockdown of a workspace you're in started (`lockdown`) or was lifted (none)
     /// (beta slice 5b). To everyone in it, on `moderation.v1` connections.
     #[serde(rename = "workspace.lockdown")]
@@ -470,6 +475,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "dm_requests.changed",
     "friends.changed",
     "inbox.changed",
+    "passkeys.changed",
     "account.export",
     "emoji.changed",
     "stickers.changed",

@@ -101,6 +101,7 @@ fn golden_login() {
             recovery_codes: None,
             deletion_cancelled: false,
             two_factor_turned_off: false,
+            passkeys_removed: false,
         },
     );
     check(
@@ -116,6 +117,7 @@ fn golden_login() {
             }),
             deletion_cancelled: false,
             two_factor_turned_off: false,
+            passkeys_removed: false,
         },
     );
     check(
@@ -478,7 +480,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_HOST),
+        Some(&yapp_protocol::version::PASSKEYS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -518,6 +520,7 @@ fn golden_sessions_and_password_change() {
         &ChangePasswordRequest {
             current_password: "old password".into(),
             new_password: "new password".into(),
+            keep_passkeys: Vec::new(),
         },
     );
     check(
@@ -664,6 +667,7 @@ fn secrets_never_appear_in_debug_output() {
     let change = ChangePasswordRequest {
         current_password: "old-secret".into(),
         new_password: "new-secret".into(),
+        keep_passkeys: Vec::new(),
     };
     let response = LoginResponse {
         token: "yapp_s_secret".into(),
@@ -676,6 +680,7 @@ fn secrets_never_appear_in_debug_output() {
         }),
         deletion_cancelled: false,
         two_factor_turned_off: false,
+        passkeys_removed: false,
     };
     let recover = RecoverRequest {
         username: "alice".into(),
@@ -2802,6 +2807,7 @@ fn account_deletion() {
             recovery_codes: None,
             deletion_cancelled: true,
             two_factor_turned_off: false,
+            passkeys_removed: false,
         },
     );
     // Off unless asked, and nothing it doesn't know.
@@ -3618,14 +3624,16 @@ fn direct_call_types() {
 
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
-    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    use yapp_protocol::version::{
+        CALLS_DIRECT, FEATURES, PASSKEYS, SERVER_ONLY_FEATURES, app_features,
+    };
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, PASSKEYS]);
     let named = app_features();
-    assert!(!named.contains(&CALLS_DIRECT));
+    assert!(!named.contains(&CALLS_DIRECT) && !named.contains(&PASSKEYS));
     let rest: Vec<&str> = FEATURES
         .iter()
         .copied()
-        .filter(|f| *f != CALLS_DIRECT)
+        .filter(|f| !SERVER_ONLY_FEATURES.contains(f))
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
 }
@@ -3698,4 +3706,79 @@ fn an_older_app_reads_a_direct_offer_as_a_plain_join_and_skips_its_frames() {
         );
         assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
     }
+}
+
+#[test]
+fn golden_passkeys() {
+    use yapp_domain::PasskeyId;
+    use yapp_protocol::passkeys::*;
+    let hand_back = HandBack {
+        challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+        port: 49_152,
+    };
+    check("sign_in_options", &SignInOptions { passkeys: true });
+    check("passkey_hand_back", &hand_back);
+    let add = AddPasskeyRequest {
+        password: "add-pw-secret".into(),
+        code: Some("123456".into()),
+        hand_back,
+    };
+    check("add_passkey_request", &add);
+    let page = PasskeyPageResponse {
+        url: "https://chat.example.org/passkeys/page-secret".into(),
+        expires_in_s: PAGE_SECONDS,
+    };
+    check("passkey_page_response", &page);
+    let finish = FinishPasskeyRequest {
+        code: "code-secret".into(),
+        secret: "app-secret".into(),
+    };
+    check("finish_passkey_request", &finish);
+    let remove = RemovePasskeyRequest {
+        password: "remove-pw-secret".into(),
+    };
+    check("remove_passkey_request", &remove);
+    let shown = format!("{add:?} {page:?} {finish:?} {remove:?}");
+    assert!(!shown.contains("-secret") && !shown.contains("123456"));
+    check(
+        "passkeys_response",
+        &PasskeysResponse {
+            passkeys: vec![PasskeyDto {
+                id: PasskeyId::from_uuid(uid(1)),
+                name: "Blue security key".into(),
+                created_at: datetime!(2026-12-22 10:00:00 UTC),
+                last_used_at: None,
+                works: true,
+            }],
+        },
+    );
+    check(
+        "rename_passkey_request",
+        &RenamePasskeyRequest {
+            name: "Work laptop".into(),
+        },
+    );
+    check("frame_passkeys_changed", &ServerFrame::PasskeysChanged);
+    check(
+        "change_password_request_keeping_passkeys",
+        &ChangePasswordRequest {
+            current_password: "old password".into(),
+            new_password: "new password".into(),
+            keep_passkeys: vec![PasskeyId::from_uuid(uid(1))],
+        },
+    );
+    check(
+        "error_passkey_refused",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::PasskeyRefused,
+                message: "that passkey didn't work: start again".into(),
+                limit: None,
+            },
+        },
+    );
+    // An older app's password change names none.
+    let older: ChangePasswordRequest =
+        serde_json::from_str(r#"{"current_password":"a","new_password":"b"}"#).unwrap();
+    assert!(older.keep_passkeys.is_empty());
 }
