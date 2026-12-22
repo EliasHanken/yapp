@@ -1,0 +1,124 @@
+# Voice messages
+
+Founder's pick, 2026-12-22. Our code was read on main at e324f46f; outside facts are linked.
+**To verify** marks what was not checked. It ends with what this shares with
+[side talk](2026-12-22-side-talk.md) and the [soundboard](2026-12-22-soundboard.md).
+
+## What you do and see
+
+1. **Hold** the microphone button beside Send and talk, or **press** it once to record
+   hands-free. A bar replaces the text box: time, live level, Stop, Delete.
+2. Let go, or press Stop. **Nothing is sent yet.** You get the waveform, Play, Delete and
+   Send. Text you had typed goes along as the caption.
+3. Send. For your Undo Send time it can be taken back, and it hasn't left your device.
+
+```
+Writing   [▶ 0:24 ▁▃▆▂▅▇▃▁▂▅▃]  [Delete]  [Send to Bo]
+Reading   Ada  14:02   (▶) ▁▃▆▂▅▇▃▁▂▅▃  0:24   1×  •
+```
+
+Click the waveform to jump, and 1× for 1.5× and 2×, with the voice's pitch kept. The dot, which
+only you see, means not played yet. Starting one stops another.
+
+**Goals:** as quick as typing, and the same on every OS. **Left out:** transcripts (they belong
+with private captions), editing, voice messages from bots.
+**A failure if** one is ever sent by letting go of a button, or a recording is lost silently.
+
+## Today
+
+| Piece | What's there | So |
+|---|---|---|
+| Microphone outside a call | `mic_test/streams.rs` opens it with cpal; `noise/monitor.rs` runs a call's own noise suppression and gain on it. `meter()` throws the result away | Recording is a third user of that chain, not a new one |
+| Files | `attachments.rs` (server): up to 25 MB, the type decided from the bytes, only images shown inline | A voice message is an attachment with a duration and a waveform |
+| Sending from memory | `feat/quick-capture`: `upload_bytes`, and `pictures.rs` holds, then uploads, with undo | Reuse it, widened from pictures to any file. Undo Send itself is text only |
+| Playing | `sounds/output.rs`: whole short WAVs of ours | Needs a player that decodes as it goes, seeks and changes speed |
+| Opus | No crate in `Cargo.lock`, but the libwebrtc we ship has the whole codec: its headers, and `opus_encode` and `opus_decode` in the macOS library | No new dependency |
+
+## Format
+
+**Ogg Opus, mono, 48 kHz, 32 kbit/s: about 245 KB a minute**, 2 % of it the container.
+Longest 5 minutes, 1.2 MB. Xiph's page has [24 kbit/s reaching full band for speech][opus],
+so 32 leaves room.
+
+**Every OS should play it with what's in the tree**, since YAPP decodes it itself. The codec was
+seen in the macOS library; Windows and Linux use the same prebuilt release, **to verify** first
+thing in slice 1. Saved to disk it's an ordinary `.ogg`.
+
+| Way | Verdict |
+|---|---|
+| **Opus from our libwebrtc**, through a small bridge in `third_party/webrtc-sys` | **Picked.** Nothing new to ship; one more patch to carry when LiveKit is updated |
+| The `opus` crate | The fallback if a platform's library hides the codec. New dependency, needs a yes |
+| WAV | 5.8 MB a minute |
+| Each OS's own codec | Three sets of code, and nothing to count on in Linux |
+
+## How it works
+
+- **`crates/ogg-opus`** (new, no codec inside): writes and reads the container
+  ([RFC 7845][ogg]), adding up the packets' real length. Server and app both use it.
+  It reads strangers' files, so it's bounded and fuzzed.
+- **`media-livekit/src/clips/`**: `recorder` (the monitor's chain into Opus, on its own
+  thread) and `player` (decodes 20 ms at a time; seeking restarts 80 ms early, as the RFC
+  advises).
+- **Protocol, `voice_messages.v1`:** the upload takes `voice=<64 levels>`; `AttachmentDto` gains
+  `voice: {duration_ms, waveform}`. The server works out the duration and refuses anything that
+  isn't one Opus stream of at most 5 minutes. The waveform is the sender's word, and only a
+  drawing. An older app shows a file it can save; on an older server the button is hidden.
+- **Who may:** whoever may post there, by the same `can_post` and gate as any file, so time-outs,
+  slow mode, lockdowns, blocks and message requests hold without new rules. One per message.
+
+## Privacy, limits and the other states
+
+- **The microphone** opens on your press and closes at Stop or 5 minutes. The recording stays in
+  memory. Quitting or signing out asks first, then drops it.
+- **In a call**, recording turns your microphone in the call off, and the bar says so. Playing in
+  a call must go through the call's own mixer, or your microphone picks it up (shared piece B).
+- **Offline:** you can record and listen; Send waits for you, and nothing sends itself later.
+- **Abuse:** the word filter can't hear. A report keeps only a file's name and size today
+  (`reports/store.rs`), so an admin couldn't judge one from a private conversation. Reporting a
+  voice message therefore gives the reviewers a copy, kept as long as the report.
+- **Storage:** a thousand 20-second messages a day is about 80 MB a day, 30 GB a year. Deleted
+  with the message; in the account export as files are now.
+- **Accessibility:** both ways to record work from the keyboard, so nothing needs a long hold.
+  Screen readers hear "Voice message from Ada, 24 seconds, not played". The caption includes
+  people who can't hear it.
+
+## Slices
+
+| # | What | Size |
+|---|---|---|
+| 1 | The Opus bridge, `ogg-opus`, encode and decode tested on all three systems | 1 day |
+| 2 | Server: check, store, protocol, threat-model row | 1 day |
+| 3 | Recorder and the composer's bar: record, listen, send, undo | 1 day |
+| 4 | Player in messages: waveform, seek, the unplayed dot | 1 day |
+| 5 | Speed; playing during a call (piece B) | 1 day |
+| 6 | The copy in reports; before strangers join | half a day |
+
+Tests feed the recorder generated sound; none opens a microphone.
+
+## What the three plans share, and the order
+
+| | Piece | Voice messages | Soundboard | Side talk |
+|---|---|---|---|---|
+| A | Opus files: bridge, container, server check | makes it | uses it | |
+| B | **Our own sound inside the call's mixer**, as one more source in `PlayoutMixer` (`playout_processing.cpp`, from #365), so echo cancellation knows about it | makes it | needs it | |
+| C | A volume per person after the leveller, where #365 left room for it | | turning sounds down | quieter room while someone talks aside |
+| D | "May they speak now?": `voice/rights.rs` on `feat/voice-host` covers time-outs, mutes, lockdowns | | asks it | asks it |
+
+**Order: voice messages, then the soundboard, then side talk.** The soundboard is mostly A and B
+used again. Side talk shares least, needs `voice.host.v1` finished in the app, and has the one
+open technical risk; its first slice, a half-day trial, can run any time. #365 is merged. `feat/voice-host` must
+land before the other two start, and `feat/quick-capture` before slice 3 here.
+
+## Questions for the founder
+
+1. **Should the sender see that you've played it?** (a) No, only you see the dot. (b) Yes, for
+   everyone. (c) Each person chooses. *Pick: (a)*, calm and private. It costs "did you hear it?"
+   messages; (b) or (c) is about a day more and a new thing we store about people.
+2. **Soundboard before side talk?** Your list has them the other way round. (a) Soundboard
+   first. (b) Your order. *Pick: (a)*, for the reuse above. It costs waiting about four
+   days longer for side talk.
+
+**Decided here:** 5 minutes, 32 kbit/s, never sent by letting go, in memory only.
+
+[opus]: https://wiki.xiph.org/Opus_Recommended_Settings
+[ogg]: https://www.rfc-editor.org/rfc/rfc7845
