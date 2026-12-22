@@ -22,6 +22,7 @@ use crate::attachments;
 use crate::channel_settings;
 use crate::db;
 use crate::error::AppError;
+use crate::inbox;
 use crate::moderation;
 
 /// How long a room stays with nobody in voice in it.
@@ -35,6 +36,8 @@ struct Ended {
     workspace: WorkspaceId,
     /// Who could see it.
     readers: Vec<UserId>,
+    /// Those of them whom its messages needed ([`crate::inbox`]).
+    needed: Vec<UserId>,
     /// Messages in it waited for a moderator.
     held: bool,
 }
@@ -93,6 +96,8 @@ async fn delete(tx: &mut PgConnection, channel: ChannelId) -> Result<Option<Ende
         .fetch_all(&mut *tx)
         .await?;
     attachments::unlist(tx, &files).await?;
+    let mut needed = inbox::before_channel_goes(tx, channel).await?;
+    needed.retain(|person| readers.contains(person));
     // They carry its messages' text.
     outbox::forget_channel(tx, channel).await?;
     let held =
@@ -108,6 +113,7 @@ async fn delete(tx: &mut PgConnection, channel: ChannelId) -> Result<Option<Ende
         channel,
         workspace,
         readers,
+        needed: needed.into_iter().collect(),
         held,
     }))
 }
@@ -116,6 +122,7 @@ async fn delete(tx: &mut PgConnection, channel: ChannelId) -> Result<Option<Ende
 /// files.
 async fn after(state: AppState, ended: Ended) {
     state.hub.channel_gone(ended.channel, &ended.readers);
+    inbox::announce(&state, &ended.needed);
     if ended.held
         && let Err(e) = crate::word_filter::http::held_changed(&state, ended.workspace).await
     {

@@ -49,8 +49,9 @@ reactions, saves, reminders and what waited to be sent to apps. The room says so
 name and in the message box, and the question before ending it says so again. To keep a
 message, forward it; to keep a file, download it.
 
-- Unread counts and mentions go. Search finds its messages only while it's open. A link to
-  it afterwards says it isn't there, as for any channel you can't see.
+- Unread counts and mentions go, and what needed someone leaves their Activity. Search
+  finds its messages only while it's open. A link to it afterwards says it isn't there, as
+  for any channel you can't see.
 - Reports keep their own copy of the message. Once the room is gone, only admins and the
   owner see them, as for a channel no moderator can read.
 - Sending later into a room is refused: the message could be lost without a word.

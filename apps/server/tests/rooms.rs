@@ -1062,6 +1062,24 @@ async fn the_workspace_is_taken_before_the_room(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
 }
 
+/// Messages in it may be what needs someone in Activity: the list is read again.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_needed_someone_there_leaves_their_activity(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let room = c.room(&bob, c.s.ws_a, false).await.id;
+    let speaks = ["resume.v1", "directory.v1", "inbox.v1"];
+    let mut alices = c.gateway_with(&alice, &speaks).await;
+    let mut changed = async |when: &str| {
+        let what = |f| matches!(f, ServerFrame::InboxChanged).then_some(());
+        next_matching(&mut alices, when, what).await;
+    };
+    c.said(&bob, room, "@alice, are you coming?").await;
+    changed("inbox.changed as she's needed").await;
+    assert_eq!(c.end(&bob, room).await, StatusCode::NO_CONTENT);
+    changed("inbox.changed as the room ends").await;
+}
+
 /// Someone whose app hangs up as they end a room still ends all of it.
 #[sqlx::test(migrations = "./migrations")]
 async fn an_end_begun_is_finished_without_whoever_asked(pool: PgPool) {
@@ -1174,6 +1192,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_voice_pings: false,
         wants_friends: false,
         wants_direct_calls: false,
+        wants_inbox: false,
     });
     let made = Instant::now();
     assert!(hub.empty_rooms(&[room], made, WAIT).is_empty());
