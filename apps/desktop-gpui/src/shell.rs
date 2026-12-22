@@ -342,6 +342,8 @@ pub struct Shell {
     pub(crate) voice_messages: crate::voice_message::VoiceMessages,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
+    /// The moving pictures here, as far as they've played.
+    pub(crate) pictures: crate::gif_play::Pictures,
     /// Local copies of profile pictures and banners, as fetched.
     pub(crate) profile_images: ProfileImages,
     pub(crate) channel_members: crate::details::ChannelMembers,
@@ -690,6 +692,7 @@ impl Shell {
             sending: HashSet::new(),
             voice_messages,
             local_files: HashMap::new(),
+            pictures: Default::default(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
             going_on: Default::default(),
@@ -1296,6 +1299,7 @@ impl Shell {
         self.let_boxes_rest();
         self.drop_problem();
         self.writing_in = ComposeTarget::Channel;
+        self.pictures.forget();
         self.hovered_row = None;
         self.over_toolbar = None;
         self.row_menu = None;

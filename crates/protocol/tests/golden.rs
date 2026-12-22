@@ -14,7 +14,7 @@ use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
     CustomEmojiName, InviteId, MessageId, PollChoice, PollOptionId, Presence, ProfileColour,
     ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, Status, StickerId,
-    StickerName, UserId, WorkspaceId,
+    StickerName, Tone, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::{
     ClientFrame, Hello, PresenceEntry, ReactionChange, Ready, ServerFrame,
@@ -178,6 +178,7 @@ fn golden_workspaces() {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                tone: Default::default(),
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -482,7 +483,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::FILES_AND_LINKS),
+        Some(&yapp_protocol::version::TONE),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -503,6 +504,7 @@ fn negotiation() {
         yapp_protocol::version::FILES_AND_LINKS,
         "files_and_links.v1"
     );
+    assert_eq!(yapp_protocol::version::TONE, "tone.v1");
 }
 
 #[test]
@@ -796,6 +798,7 @@ fn workspace_management_types() {
                 everyone_moves: false,
                 may_start_rooms: false,
                 link_cards_off: false,
+                tone: Default::default(),
             },
         },
     );
@@ -813,6 +816,7 @@ fn workspace_management_types() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            tone: Default::default(),
         },
     );
     check(
@@ -1680,6 +1684,7 @@ fn voice_host_types() {
             everyone_moves: true,
         },
     );
+    check("set_tone_request", &SetToneRequest { tone: Tone::Play });
     check(
         "frame_voice_moved",
         &ServerFrame::VoiceMoved {
@@ -2862,6 +2867,7 @@ fn keep_the_peace_types() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            tone: Default::default(),
         },
     );
 }
@@ -3071,6 +3077,7 @@ fn golden_welcome() {
             everyone_moves: false,
             may_start_rooms: false,
             link_cards_off: false,
+            tone: Default::default(),
         },
     );
     check(

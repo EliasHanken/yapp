@@ -58,6 +58,7 @@ mod sharing;
 mod stickers;
 mod threads;
 mod tls;
+mod tone;
 mod topics;
 mod two_factor;
 mod typing;

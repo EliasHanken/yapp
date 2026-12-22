@@ -76,6 +76,7 @@ pub mod testing;
 pub mod thread_follows;
 pub mod threads;
 pub mod tls;
+pub mod tone;
 pub mod two_factor;
 pub mod typing;
 pub mod version;

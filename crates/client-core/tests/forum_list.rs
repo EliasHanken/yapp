@@ -117,6 +117,7 @@ async fn fixture() -> Fx {
                 }],
                 may_start_rooms: false,
                 link_cards_off: false,
+                tone: Default::default(),
             }],
             vec![],
         )

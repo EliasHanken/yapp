@@ -208,6 +208,10 @@ pub const VOICE_MESSAGES: &str = "voice_messages.v1";
 /// ([`crate::http::FilesAndLinksResponse`]). An app hides them from a server without it.
 pub const FILES_AND_LINKS: &str = "files_and_links.v1";
 
+/// A workspace's tone ([`crate::http::WorkspaceDto::tone`]) and its route
+/// ([`crate::http::SetToneRequest`]). An app offers the choice only on a server with it.
+pub const TONE: &str = "tone.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -248,6 +252,7 @@ pub const FEATURES: &[&str] = &[
     OFFICIAL_APPS,
     VOICE_MESSAGES,
     FILES_AND_LINKS,
+    TONE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

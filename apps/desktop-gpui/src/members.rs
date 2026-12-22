@@ -1005,6 +1005,38 @@ impl MembersPanel {
         )
     }
 
+    /// "Tone": how lively it is here, for the owner and admins.
+    fn render_tone(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let ws = self.target.workspace;
+        let mine = self.target.my_role.may(yapp_domain::Power::ManageSettings);
+        if !mine || !self.client.server_has_tones() {
+            return None;
+        }
+        let t = self.theme;
+        let now = self.client.workspace_tone(ws);
+        let choices = crate::tone::segments("workspace-tone-choice", Some(now), &t);
+        let choices = choices.map(|(tone, segment)| {
+            segment.on_click(cx.listener(move |this, _, _, cx| {
+                let client = this.client.clone();
+                let job = async move { client.set_workspace_tone(ws, tone).await };
+                this.act(job, After::Stay, cx);
+            }))
+        });
+        let strip = crate::segmented::segmented("workspace-tone", "Tone", &t).children(choices);
+        Some(
+            section("Tone".to_owned(), &t)
+                .child(strip)
+                .child(crate::tone::what_it_does(now, &t))
+                .child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(t.colors.muted)
+                        .child("For everyone here who hasn't chosen their own in Settings."),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The sheet's sections in order; Reports leads while some are open
     /// ([`reports::reports_go_first`]).
     fn sections(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -1027,6 +1059,7 @@ impl MembersPanel {
             self.render_emoji(cx).map(IntoElement::into_any_element),
             self.render_word_filter(cx),
             self.render_welcome(cx),
+            self.render_tone(cx),
             self.render_voice(cx),
             self.room_settings
                 .clone()

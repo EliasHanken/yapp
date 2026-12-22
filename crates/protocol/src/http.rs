@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
     CustomEmojiName, InviteId, MessageId, Presence, ProfileColour, ProfileImageId, ReactionEmoji,
-    RecoveryBatchId, Role, Seq, SessionId, StickerId, StickerName, UserId, WorkspaceId,
+    RecoveryBatchId, Role, Seq, SessionId, StickerId, StickerName, Tone, UserId, WorkspaceId,
 };
 
 use crate::profile::StatusTextDto;
@@ -529,6 +529,18 @@ pub struct WorkspaceDto {
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
+    /// How lively it is here (`tone.v1`), unless someone chose their own. Older apps
+    /// ignore it.
+    #[serde(default, skip_serializing_if = "Tone::is_default")]
+    pub tone: Tone,
+}
+
+/// Body of `PUT /v1/workspaces/{id}/tone` (`tone.v1`), for its owner and admins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetToneRequest {
+    #[serde(deserialize_with = "crate::strict::known")]
+    pub tone: Tone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -139,6 +139,11 @@ mockup's colour keeps its other jobs:
 - Catch up deals what's unread one conversation at a time, people first. It's a button you
   choose, never how the app opens, and has no streaks or scores. Nothing dealt counts as
   read before you say Done.
+- Tone: a workspace is Focus, Mixed or Play, and anyone may choose their own in Settings.
+  It changes four things and nothing else: whether GIFs play by themselves (never, once,
+  always), whether GIFs and stickers have buttons by the message box, how big a lone emoji
+  is, and how a poll's end is shown. Layout, colours and what you may do are the same in
+  all three. Something new that moves by itself goes by it (`tone.rs`, `gif_play.rs`).
 - Every view has empty, loading, error, offline and permission-denied states. No
   misleading disabled controls in demos.
 

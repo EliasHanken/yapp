@@ -757,6 +757,7 @@ impl ClientHandle {
             peace: Default::default(),
             welcome: Default::default(),
             rooms: Default::default(),
+            tones: Default::default(),
             link_cards: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),

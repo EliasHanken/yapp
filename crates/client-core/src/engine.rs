@@ -19,8 +19,8 @@ use yapp_protocol::http::{
 use yapp_protocol::version::{
     APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, INBOX,
     LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PROFILE_EXTRAS, PROTOCOL_VERSION,
-    READ_UNREAD, REMINDERS, ROOMS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST,
-    VOICE_MESSAGES, VOICE_PING, WEBHOOKS, WELCOME, app_features,
+    READ_UNREAD, REMINDERS, ROOMS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
+    VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WEBHOOKS, WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -77,6 +77,8 @@ pub(crate) struct Shared {
     pub(crate) welcome: crate::welcome::Welcome,
     /// Temporary voice rooms, and where you may make one.
     pub(crate) rooms: crate::rooms::Rooms,
+    /// How lively each workspace is.
+    pub(crate) tones: crate::tone::Tones,
     pub(crate) link_cards: crate::link_cards::LinkCards,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
@@ -296,6 +298,7 @@ impl Shared {
         }
         // Shown with the channels: `ChannelsChanged` below tells of it.
         self.rooms.take_directory(&dir);
+        self.tones.take_directory(&dir);
         self.link_cards.take_directory(&dir);
         let ahead = self
             .cache
@@ -548,6 +551,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::reports::reconnected(sh);
             let link_cards = ready.features.iter().any(|f| f == LINK_CARDS);
             sh.link_cards.connected(link_cards);
+            sh.tones.connected(ready.features.iter().any(|f| f == TONE));
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,

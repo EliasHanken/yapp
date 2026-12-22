@@ -83,6 +83,7 @@ mod thread_follows;
 mod threads;
 mod timeouts;
 mod tls;
+mod tone;
 mod topics;
 mod trusted_proxy;
 mod typing;

@@ -83,7 +83,13 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             "Signed-in devices",
             "sessions log out sign out computer phone",
         )],
-        SettingsTab::Appearance => &[("Theme", "dark light mode night system colours colors look")],
+        SettingsTab::Appearance => &[
+            ("Theme", "dark light mode night system colours colors look"),
+            (
+                "Tone",
+                "focus play mixed calm lively fun gif gifs autoplay animation stickers emoji",
+            ),
+        ],
         SettingsTab::Messages => &[(
             "Undo Send",
             "unsend delay wait take back seconds sending cancel",

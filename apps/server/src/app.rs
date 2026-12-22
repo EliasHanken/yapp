@@ -1062,6 +1062,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(crate::voice::http::set_settings),
         )
         .route(
+            "/v1/workspaces/{id}/tone",
+            axum::routing::put(crate::tone::set_tone),
+        )
+        .route(
             "/v1/voice",
             axum::routing::patch(http::update_voice).delete(http::leave_voice),
         )
