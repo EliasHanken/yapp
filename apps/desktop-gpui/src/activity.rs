@@ -1,0 +1,439 @@
+//! Activity (`inbox.v1`, docs/plans/2026-12-22-activity-inbox.md, slice 4): everything
+//! that needs you, in one list you empty. A row at the top of the sidebar says how much
+//! is new and opens the page ([`page`]) in the main area; what's listed, and that it
+//! holds still while you look, is [`board`]'s; the words are [`words`]'.
+//!
+//! The shell does what the page asks: it opens rows, finishes them (client-core does the
+//! same on your other devices) and puts them back. Opening one puts the page aside
+//! rather than away: Back returns to the same place in the list. Choosing a channel
+//! yourself puts it away.
+//!
+//! On a server without Activity none of it shows, and "Your mentions" stays where it was.
+
+mod board;
+mod page;
+#[cfg(test)]
+mod shell_tests;
+#[cfg(test)]
+mod tests;
+mod words;
+
+pub(crate) use page::{ActivityEvent, ActivityPage, bind_keys};
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px,
+};
+use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow, InboxUndo};
+use yapp_domain::{ChannelId, MessageId, WorkspaceId};
+use yapp_protocol::http::MessageDto;
+
+use crate::icons::{Icon, icon};
+use crate::search::{Reply, Target};
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::ui::icon_button::IconButton;
+use crate::ui::pill;
+use crate::ui::row::Row;
+
+/// Where Activity stands in the shell.
+#[derive(Default)]
+pub(crate) struct Activity {
+    open: Option<OpenActivity>,
+    /// How many rows are new, for the sidebar.
+    number: u32,
+    /// The messages listed, by where they are: a channel whose set changed counts its
+    /// mentions of you again.
+    listed: HashSet<(ChannelId, MessageId)>,
+}
+
+/// The Activity page, and the shell's ear on it.
+struct OpenActivity {
+    page: Entity<ActivityPage>,
+    /// Put aside while you look at what you opened from it.
+    aside: bool,
+    _sub: Subscription,
+}
+
+/// What a screen reader says for the sidebar's row.
+fn row_label(number: u32) -> String {
+    match number {
+        0 => "Activity".to_owned(),
+        n => format!("Activity, {n} new"),
+    }
+}
+
+/// What the toast says once `rows` are finished.
+fn finished_words(rows: &[InboxRow]) -> String {
+    let [row] = rows else {
+        return format!("Done with {}", rows.len());
+    };
+    match row.about {
+        InboxAbout::Reminder { .. } => "Reminder cleared",
+        InboxAbout::Conversation { .. } | InboxAbout::Thread { .. } => "Marked read",
+        InboxAbout::Reports { .. } => "Hidden until a new report comes",
+        _ => "Done",
+    }
+    .to_owned()
+}
+
+/// The messages `inbox` lists, by where they are.
+fn listed_messages(inbox: &Inbox) -> HashSet<(ChannelId, MessageId)> {
+    (inbox.rows())
+        .filter_map(|row| match &row.about {
+            InboxAbout::Message(item) => Some(&item.message),
+            InboxAbout::Reminder { reminder, .. } => Some(&reminder.message),
+            _ => None,
+        })
+        .map(|m| (m.channel_id, m.id))
+        .collect()
+}
+
+impl Shell {
+    /// Whether the Activity page has the main area.
+    pub(crate) fn activity_open(&self) -> bool {
+        self.activity.open.as_ref().is_some_and(|open| !open.aside)
+    }
+
+    /// Whether the Activity page waits for you to come back to it.
+    fn activity_aside(&self) -> bool {
+        self.activity.open.as_ref().is_some_and(|open| open.aside)
+    }
+
+    /// The page, while it has the main area.
+    pub(crate) fn activity_page(&self) -> Option<&Entity<ActivityPage>> {
+        (self.activity.open.as_ref())
+            .filter(|open| !open.aside)
+            .map(|open| &open.page)
+    }
+
+    /// Put the Activity page away.
+    pub(crate) fn close_activity(&mut self) {
+        self.activity.open = None;
+    }
+
+    /// The list changed, or whether this server has one: the sidebar's number, the red
+    /// counts of the channels it's about, and the open page.
+    pub(crate) fn activity_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.client.server_has_inbox() {
+            self.activity = Activity::default();
+            return;
+        }
+        let Some(inbox) = self.client.inbox_if_ready() else {
+            return;
+        };
+        self.activity.number = inbox.number();
+        let listed = listed_messages(&inbox);
+        let before = std::mem::replace(&mut self.activity.listed, listed);
+        let changed: HashSet<ChannelId> = (before.symmetric_difference(&self.activity.listed))
+            .map(|(channel, _)| *channel)
+            .collect();
+        for channel in changed {
+            self.refresh_unread(channel);
+        }
+        if let Some(open) = &self.activity.open {
+            let watched = self.window_active || open.aside;
+            open.page.update(cx, |p, cx| p.refresh(watched, cx));
+        }
+    }
+
+    /// The server refused to finish `messages` (or, not `done`, to put them back): they
+    /// are as it has them again.
+    pub(crate) fn activity_refused(
+        &mut self,
+        messages: &[MessageId],
+        done: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.activity_changed(cx);
+        let words = match (done, messages.len()) {
+            (true, 1) => "The server didn't take that as done, so it's back in Activity.",
+            (true, _) => "The server didn't take those as done, so they're back in Activity.",
+            (false, 1) => "The server didn't put that back in Activity.",
+            (false, _) => "The server didn't put those back in Activity.",
+        };
+        if done {
+            let keys: Vec<InboxKey> = messages.iter().map(|id| InboxKey::Message(*id)).collect();
+            self.put_back_in_activity(&keys, cx);
+        }
+        self.show_toast(words, None, cx);
+    }
+
+    /// Show the Activity page in the main area: the one put aside, or a new one.
+    pub(crate) fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.client.server_has_inbox() {
+            return;
+        }
+        // Menus belong to what's being covered; the other pages give way.
+        self.person_menu.dismiss();
+        self.row_menu = None;
+        self.close_requests();
+        self.friends = None;
+        let page = match &mut self.activity.open {
+            Some(open) => {
+                open.aside = false;
+                open.page.clone()
+            }
+            None => {
+                let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+                let page = cx.new(|cx| ActivityPage::new(rt, client, theme, cx));
+                let sub = cx.subscribe_in(&page, window, |this, _, event, window, cx| {
+                    this.activity_asks(event, window, cx)
+                });
+                self.activity.open = Some(OpenActivity {
+                    page: page.clone(),
+                    aside: false,
+                    _sub: sub,
+                });
+                page
+            }
+        };
+        window.focus(&page.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Back to the list, where you left it.
+    pub(crate) fn back_to_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.activity_aside() && !self.has_modal() {
+            true => self.open_activity(window, cx),
+            false => cx.propagate(),
+        }
+    }
+
+    fn activity_asks(
+        &mut self,
+        event: &ActivityEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ActivityEvent::Open(row) => self.open_from_activity(row, window, cx),
+            ActivityEvent::Finish(rows) => self.finish_in_activity(rows.clone(), cx),
+            ActivityEvent::Say(words) => self.show_toast(*words, None, cx),
+        }
+    }
+
+    /// Open what `row` is about, with the keys where you'd answer it.
+    fn open_from_activity(&mut self, row: &InboxRow, window: &mut Window, cx: &mut Context<Self>) {
+        match &row.about {
+            InboxAbout::Message(item) => self.open_message(&item.message, window, cx),
+            InboxAbout::Reminder { reminder, .. } => {
+                self.open_message(&reminder.message, window, cx)
+            }
+            InboxAbout::Conversation { channel, .. } => {
+                self.keeping_activity(cx, |this, cx| this.select_channel(*channel, cx));
+                self.focus_composer(window, cx);
+            }
+            InboxAbout::Thread { root, .. } => {
+                let Some(channel) = row.place.as_ref().map(|place| place.channel) else {
+                    return;
+                };
+                let reply = Reply::Server(*root);
+                self.open_at(channel, Target::InThread { root: *root, reply }, window, cx);
+            }
+            InboxAbout::MessageRequest { channel, .. } => {
+                self.keeping_activity(cx, |this, cx| this.open_requests(window, cx));
+                self.read_request(*channel, cx);
+            }
+            InboxAbout::FriendRequest { .. } | InboxAbout::Requests { .. } => {
+                self.keeping_activity(cx, |this, cx| this.open_requests(window, cx))
+            }
+            // Over the page, which has the keys again once it's closed.
+            InboxAbout::Reports { workspace, .. } => self.open_reports(*workspace, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn open_message(&mut self, m: &MessageDto, window: &mut Window, cx: &mut Context<Self>) {
+        match Target::of_server(m) {
+            Some(target) => self.open_at(m.channel_id, target, window, cx),
+            None => self.keeping_activity(cx, |this, cx| this.select_channel(m.channel_id, cx)),
+        }
+    }
+
+    fn open_at(
+        &mut self,
+        channel: ChannelId,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keeping_activity(cx, |this, cx| this.select_channel(channel, cx));
+        // The thread takes the keys itself.
+        if !target.in_thread() {
+            self.focus_composer(window, cx);
+        }
+        self.show_target(channel, target, window, cx);
+    }
+
+    fn open_reports(
+        &mut self,
+        workspace: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ws) = self.workspaces.iter().position(|w| w.id == workspace) {
+            self.open_members_with(ws, None, None, window, cx);
+        }
+    }
+
+    /// `go` somewhere else in the main area, keeping the Activity page to come back to.
+    pub(crate) fn keeping_activity(
+        &mut self,
+        cx: &mut Context<Self>,
+        go: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        let kept = self.activity.open.take();
+        go(self, cx);
+        self.activity.open = kept.map(|open| OpenActivity {
+            aside: true,
+            ..open
+        });
+        if let Some(open) = &self.activity.open {
+            open.page.update(cx, |p, _| p.put_aside());
+        }
+    }
+
+    /// Finish `rows`, which have left the page already.
+    fn finish_in_activity(&mut self, rows: Vec<InboxRow>, cx: &mut Context<Self>) {
+        let keys: Vec<InboxKey> = rows.iter().map(InboxRow::key).collect();
+        let words = finished_words(&rows);
+        let client = self.client.clone();
+        let asked = keys.clone();
+        let job = self.rt.spawn(async move {
+            if let [key] = asked[..] {
+                return client.finish_inbox_row(key).await;
+            }
+            let messages: Vec<MessageId> = (asked.iter())
+                .filter_map(|key| match key {
+                    InboxKey::Message(id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            client.set_inbox_done(&messages, true).await?;
+            Ok(Some(InboxUndo::Items(messages)))
+        });
+        cx.spawn(async move |this, cx| {
+            let finished = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let why = match finished {
+                    Ok(Ok(undo)) => {
+                        if let Some(open) = &this.activity.open {
+                            open.page.update(cx, |p, cx| p.finished(&keys, cx));
+                        }
+                        return this.say_finished(words, keys, undo, cx);
+                    }
+                    Ok(Err(e)) => crate::friends::why(&e, &this.client),
+                    Err(e) => e.to_string(),
+                };
+                this.put_back_in_activity(&keys, cx);
+                this.show_toast(format!("Still in Activity: {why}"), None, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn say_finished(
+        &mut self,
+        words: String,
+        keys: Vec<InboxKey>,
+        undo: Option<InboxUndo>,
+        cx: &mut Context<Self>,
+    ) {
+        let on_undo = undo.map(|undo| -> crate::ui::toast::OnUndo<Self> {
+            Rc::new(move |this, _, cx| this.undo_in_activity(undo.clone(), keys.clone(), cx))
+        });
+        self.show_toast(words, on_undo, cx);
+    }
+
+    fn undo_in_activity(&mut self, undo: InboxUndo, keys: Vec<InboxKey>, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = (self.rt).spawn(async move { client.undo_inbox_done(undo).await });
+        cx.spawn(async move |this, cx| {
+            let undone = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let why = match undone {
+                    Ok(Ok(())) => return this.put_back_in_activity(&keys, cx),
+                    Ok(Err(e)) => crate::friends::why(&e, &this.client),
+                    Err(e) => e.to_string(),
+                };
+                this.show_toast(format!("Couldn't put it back: {why}"), None, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn put_back_in_activity(&mut self, keys: &[InboxKey], cx: &mut Context<Self>) {
+        if let Some(open) = &self.activity.open {
+            open.page.update(cx, |p, cx| p.put_back(keys, cx));
+        }
+    }
+
+    /// The sidebar's row that opens the page, with how much is new.
+    pub(crate) fn render_activity_place(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let open = self.activity_open();
+        let number = self.activity.number;
+        let mut row = Row::new("open-activity", "Activity")
+            .lead(icon(
+                Icon::Bell,
+                t.layout.icon,
+                if open { t.colors.text } else { t.colors.muted },
+            ))
+            .selected(open)
+            .strong(number > 0);
+        if let Some(number) = crate::unread::badge(number) {
+            row = row.end(pill::count(number, pill::Count::Unread, &t));
+        }
+        row.build(&t)
+            .role(Role::Button)
+            .aria_label(SharedString::from(row_label(number)))
+            .debug_selector(|| "open-activity".to_owned())
+            .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
+            .into_any_element()
+    }
+
+    /// The way back to the list, while the page waits for you.
+    pub(crate) fn render_back_to_activity(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.activity_aside().then(|| {
+            IconButton::new("back-to-activity", Icon::Previous, "Back to Activity")
+                .shortcut("mod-[")
+                .build(&self.theme)
+                .debug_selector(|| "back-to-activity".to_owned())
+                .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx)))
+                .into_any_element()
+        })
+    }
+
+    /// The same over a page with a header of its own.
+    pub(crate) fn render_back_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let back = self.render_back_to_activity(cx)?;
+        Some(
+            div()
+                .flex_none()
+                .px(Theme::space(3))
+                .pt(Theme::space(2))
+                .flex()
+                .items_center()
+                .gap(Theme::space(1))
+                .text_size(px(t.size.small))
+                .text_color(t.colors.muted)
+                .child(back)
+                .child("Activity")
+                .into_any_element(),
+        )
+    }
+
+    /// Redraw the page in `theme`.
+    pub(crate) fn retheme_activity(&self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.activity.open {
+            let theme = self.theme;
+            open.page.update(cx, |p, cx| p.set_theme(theme, cx));
+        }
+    }
+}

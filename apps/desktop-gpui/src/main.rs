@@ -9,6 +9,7 @@
 
 #[cfg(test)]
 mod a11y_tree;
+mod activity;
 mod app_card;
 mod app_commands;
 mod app_components;
@@ -184,9 +185,9 @@ use yapp_single_instance::Start;
 use crate::app_links::Arrival;
 use crate::root::Root;
 use crate::shell::{
-    AttachFiles, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings, PrevChannel,
-    PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector, ToggleSearch,
-    UndoToast,
+    AttachFiles, BackToActivity, CloseTopmost, CopyMessage, NextChannel, NextUnread, OpenSettings,
+    PrevChannel, PrevUnread, Quit, SwitchWorkspace, ThreadOnLast, ToggleActions, ToggleInspector,
+    ToggleSearch, UndoToast,
 };
 
 fn main() {
@@ -278,6 +279,7 @@ fn main() {
         tabbing::bind_keys(cx);
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);
+        activity::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
@@ -407,6 +409,8 @@ fn bind_keys(cx: &mut App) {
             catching_up::MarkOpenRead,
             shell,
         ),
+        KeyBinding::new("cmd-[", BackToActivity, shell),
+        KeyBinding::new("ctrl-[", BackToActivity, shell),
         KeyBinding::new("cmd-z", UndoToast, shell),
         KeyBinding::new("ctrl-z", UndoToast, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),

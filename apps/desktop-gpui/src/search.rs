@@ -414,12 +414,14 @@ impl SearchOverlay {
                 .workspace
                 .is_some_and(|ws| self.client.may_start_rooms(ws)),
         };
+        let activity = self.client.server_has_inbox();
         hits.extend(
             palette::commands(&query, here)
                 .into_iter()
                 .filter(|c| {
                     *c != palette::Command::CaptureScreen || crate::quick_capture::available(cx)
                 })
+                .filter(|command| activity || *command != palette::Command::Activity)
                 .map(Hit::Command),
         );
         let settings = find::matching(&query, &self.settings_pages, |tab, name| {

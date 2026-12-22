@@ -40,6 +40,10 @@ pub fn row_badge(unread: u32, mentions: u32, muted: bool) -> Option<RowBadge> {
     }
 }
 
+/// Whether a workspace's tile counts the mentions of you in it on a server with Activity,
+/// whose row has the number already: without, the tile has its plain dot.
+const MENTIONS_ON_TILES: bool = false;
+
 /// What a workspace's tile in the rail shows about its channels.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Attention {
@@ -50,12 +54,13 @@ pub enum Attention {
     Mentions(String),
 }
 
-pub fn workspace_attention(channels: &[ChannelSummary]) -> Attention {
+/// `counted`: mentions show as their number, else as the dot anything unread gets.
+pub fn workspace_attention(channels: &[ChannelSummary], counted: bool) -> Attention {
     let mentions: u32 = channels.iter().map(|c| c.mentions).sum();
-    if let Some(m) = mention_badge(mentions) {
+    if let Some(m) = mention_badge(mentions).filter(|_| counted) {
         return Attention::Mentions(m);
     }
-    match channels.iter().any(|c| c.unread > 0 && !c.muted) {
+    match mentions > 0 || channels.iter().any(|c| c.unread > 0 && !c.muted) {
         true => Attention::Unread,
         false => Attention::None,
     }
@@ -248,10 +253,18 @@ impl Shell {
             .unwrap_or(0)
     }
 
-    /// Re-read one channel's unread count into the sidebar lists.
+    /// Whether workspace tiles count mentions of you.
+    pub(crate) fn counts_on_tiles(&self) -> bool {
+        MENTIONS_ON_TILES || !self.client.server_has_inbox()
+    }
+
+    /// Re-read one channel's unread count, and how many of those mention you, into the
+    /// sidebar lists.
     pub(crate) fn refresh_unread(&mut self, channel: ChannelId) {
-        let n = match self.client.unread(channel) {
-            Ok(n) => n,
+        let counts = (self.client.unread(channel))
+            .and_then(|unread| Ok((unread, self.client.unread_mentions(channel)?)));
+        let (unread, mentions) = match counts {
+            Ok(counts) => counts,
             Err(e) => {
                 log::warn!("reading unread count: {e}");
                 return;
@@ -262,10 +275,10 @@ impl Shell {
             .iter_mut()
             .flat_map(|w| w.channels.iter_mut());
         for c in in_workspaces.filter(|c| c.id == channel) {
-            c.unread = n;
+            (c.unread, c.mentions) = (unread, mentions);
         }
         for d in self.directs.iter_mut().filter(|d| d.id == channel) {
-            d.unread = n;
+            d.unread = unread;
         }
     }
 
@@ -398,24 +411,29 @@ mod tests {
 
     #[test]
     fn a_workspace_shows_mentions_then_unread_and_ignores_muted_chatter() {
-        assert_eq!(workspace_attention(&[]), Attention::None);
+        assert_eq!(workspace_attention(&[], true), Attention::None);
         assert_eq!(
-            workspace_attention(&[channel(0, 0, false)]),
+            workspace_attention(&[channel(0, 0, false)], true),
             Attention::None
         );
         assert_eq!(
-            workspace_attention(&[channel(0, 0, false), channel(4, 0, false)]),
+            workspace_attention(&[channel(0, 0, false), channel(4, 0, false)], true),
             Attention::Unread
         );
         assert_eq!(
-            workspace_attention(&[channel(9, 0, true)]),
+            workspace_attention(&[channel(9, 0, true)], true),
             Attention::None,
             "muted"
         );
         assert_eq!(
-            workspace_attention(&[channel(3, 1, false), channel(9, 2, true)]),
+            workspace_attention(&[channel(3, 1, false), channel(9, 2, true)], true),
             Attention::Mentions("@3".into()),
             "mentions count everywhere"
+        );
+        // Where Activity has the number, the tile has the dot, for a muted channel too.
+        assert_eq!(
+            workspace_attention(&[channel(9, 2, true)], false),
+            Attention::Unread
         );
     }
 
