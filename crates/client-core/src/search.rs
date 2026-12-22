@@ -187,20 +187,25 @@ impl ClientHandle {
         Ok(Some(scope))
     }
 
-    /// The channels called `name` you have, in `workspace` or in all of them.
+    /// The channels called `name` you have, in `workspace` or in all of them. Anyone may
+    /// give a room a channel's name, so rooms are only meant if no channel has it.
     fn channels_named(
         &self,
         name: &str,
         workspace: Option<WorkspaceId>,
     ) -> Result<Vec<ChannelId>, ClientError> {
-        let workspaces = self.workspaces()?;
-        Ok(workspaces
+        let (rooms, channels): (Vec<_>, Vec<_>) = self
+            .workspaces()?
             .iter()
             .filter(|w| workspace.is_none_or(|ws| ws == w.id))
             .flat_map(|w| &w.channels)
             .filter(|c| c.name == name)
             .map(|c| c.id)
-            .collect())
+            .partition(|&id| self.room(id).is_some());
+        Ok(match channels.is_empty() {
+            true => rooms,
+            false => channels,
+        })
     }
 
     /// Search `scope` for `text` keeping only what's in `named`, page after page: for
@@ -243,6 +248,20 @@ impl ClientHandle {
         Ok(local.map_or(Revealed::NotHereYet, Revealed::Here))
     }
 
+    /// The row of `message` (at `seq` in `channel`) if there's nothing to load for
+    /// [`Self::reveal`], so it can be shown at once.
+    pub fn revealed(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        seq: Seq,
+    ) -> Result<Option<i64>, ClientError> {
+        match self.holds_back_to(channel, seq)? {
+            true => Ok(self.shared.cache.local_id_of(message)?),
+            false => Ok(None),
+        }
+    }
+
     /// Load `channel`'s history back to the first message you haven't read. `false` when
     /// it's further back than [`MAX_REVEAL_PAGES`] pages (what was loaded stays).
     pub async fn load_unread(&self, channel: ChannelId) -> Result<bool, ClientError> {
@@ -256,11 +275,7 @@ impl ClientHandle {
     /// than [`MAX_REVEAL_PAGES`] pages.
     async fn load_back_to(&self, channel: ChannelId, seq: Seq) -> Result<bool, ClientError> {
         for _ in 0..=MAX_REVEAL_PAGES {
-            let reached = match self.shared.cache.older_cursor(channel)? {
-                None => true,
-                Some(start) => start <= seq,
-            };
-            if reached && self.shared.cache.has_sent_messages(channel)? {
+            if self.holds_back_to(channel, seq)? {
                 return Ok(true);
             }
             if self.load_older(channel).await? == 0 {
@@ -268,6 +283,13 @@ impl ClientHandle {
             }
         }
         Ok(false)
+    }
+
+    /// Whether `channel`'s history is held here back to `seq`, or to its start.
+    fn holds_back_to(&self, channel: ChannelId, seq: Seq) -> Result<bool, ClientError> {
+        let start = self.shared.cache.older_cursor(channel)?;
+        Ok(start.is_none_or(|start| start <= seq)
+            && self.shared.cache.has_sent_messages(channel)?)
     }
 }
 

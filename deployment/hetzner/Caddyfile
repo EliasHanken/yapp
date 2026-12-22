@@ -27,7 +27,7 @@
 	# the server is down logs its URI), so no query string (T54), and no webhook token
 	# either: log_skip keeps hook URLs out of the access logs, not out of this one (T72).
 	# /v1/hooks/<id>/<token>/github becomes /v1/hooks/<id>/…, a query string becomes …;
-	# and /passkeys/<page> becomes /passkeys/… (T89).
+	# and /passkeys/<page> becomes /passkeys/… (T96).
 	log default {
 		format filter {
 			request>uri regexp ^(/v1/hooks/[^/?]+/|/passkeys/)[^?]*|[?].* $1…
@@ -71,7 +71,7 @@
 	log_skip /i/*
 	# Incoming webhooks carry their token in the path: never log them (T72).
 	log_skip /v1/hooks/*
-	# A passkey page's address is a secret while it lasts: never log it (T89).
+	# A passkey page's address is a secret while it lasts: never log it (T96).
 	log_skip /passkeys/*
 	# The server takes files up to 25 MiB (Config::max_attachment_bytes); a little more
 	# here, so the server itself answers "too large" with its own message.

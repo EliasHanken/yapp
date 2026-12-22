@@ -59,6 +59,7 @@ fn channel(id: ChannelId, workspace: WorkspaceId, name: &str) -> ChannelDto {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     }
 }
 
@@ -82,6 +83,8 @@ fn belongs(
         timed_out_until: None,
         rules_pending: false,
         everyone_moves: false,
+        may_start_rooms: false,
+        link_cards_off: false,
     };
     let cache = Cache::open(path).unwrap();
     rt.block_on(cache.upsert_directory(vec![workspace], directs))

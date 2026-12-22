@@ -3,6 +3,8 @@
 //! costs nothing here. Each answers whose list changed, to tell their devices once it's
 //! committed: only those who can read the channel now, so nobody hears from one they lost.
 
+use std::collections::BTreeSet;
+
 use sqlx::PgConnection;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, UserId, mentioned_names};
@@ -148,6 +150,23 @@ pub(crate) async fn after_delete(
         .execute(tx)
         .await?;
     Ok(needed)
+}
+
+/// `channel` is about to be deleted with all its messages: whom they need, or needed until
+/// they finished them. Their items are held until the transaction ends, in the order their
+/// owners finish them (`store`), so neither waits for the other.
+pub(crate) async fn before_channel_goes(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+) -> Result<BTreeSet<UserId>, AppError> {
+    let people: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT i.user_id FROM inbox_items i JOIN messages m ON m.id = i.message_id \
+         WHERE m.channel_id = $1 ORDER BY i.message_id, i.user_id FOR UPDATE OF i",
+    )
+    .bind(channel.as_uuid())
+    .fetch_all(tx)
+    .await?;
+    Ok(people.into_iter().map(UserId::from_uuid).collect())
 }
 
 /// Write down that `message` needs those of `names`, and the author of `quoted`, who can

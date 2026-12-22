@@ -14,7 +14,7 @@ use yapp_client_core::cache::Timeline;
 use yapp_client_core::composer::{Attached, Attachment};
 use yapp_client_core::error::ClientError;
 use yapp_client_core::{UploadKind, size_text};
-use yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
+use yapp_domain::{MAX_ATTACHMENTS_PER_MESSAGE, file_name_on_disk};
 use yapp_protocol::http::AttachmentDto;
 
 use crate::composer::ComposeTarget;
@@ -428,8 +428,8 @@ impl Shell {
         let dir = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
-        let target = cx.prompt_for_new_path(&dir, Some(&file.name));
-        let suggested = file.name.to_string();
+        let suggested = file_name_on_disk(&file.name);
+        let target = cx.prompt_for_new_path(&dir, Some(&suggested));
         let client = self.client.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
@@ -444,11 +444,7 @@ impl Shell {
             } else {
                 dest
             };
-            let job = rt.spawn(async move {
-                let src = client.attachment_file(&file).await?;
-                tokio::fs::copy(&src, &dest).await?;
-                Ok::<_, ClientError>(())
-            });
+            let job = rt.spawn(async move { client.save_attachment(&file, dest).await });
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
                 match result {

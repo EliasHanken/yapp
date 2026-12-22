@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use time::macros::datetime;
 use url::Url;
-use yapp_client_core::cache::{Cache, DeliveryState, MessageQuery, Timeline};
+use yapp_client_core::cache::{AppliedDelta, Cache, DeliveryState, MessageQuery, Timeline};
 use yapp_client_core::paths::cache_path;
 use yapp_domain::{
     ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ProfileImageId, ReactionEmoji,
@@ -12,6 +12,9 @@ use yapp_domain::{
 };
 use yapp_protocol::gateway::ReactionChange;
 use yapp_protocol::http::{ChannelDto, MessageDto, ReactionDto, UserDto, WorkspaceDto};
+use yapp_protocol::interactions::{CardDto, ComponentDto};
+use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange};
+use yapp_protocol::widgets::WidgetNode;
 
 struct Fx {
     _dir: tempfile::TempDir,
@@ -61,11 +64,15 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         thread: None,
         poll: None,
         silent: false,
+        link_cards: None,
     }
 }
 
 async fn fixture() -> Fx {
-    let dir = tempfile::tempdir().unwrap();
+    fixture_in(tempfile::tempdir().unwrap()).await
+}
+
+async fn fixture_in(dir: tempfile::TempDir) -> Fx {
     let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
     let ws = WorkspaceId::new();
     let (x, y) = (ChannelId::new(), ChannelId::new());
@@ -81,6 +88,7 @@ async fn fixture() -> Fx {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     cache
         .upsert_directory(
@@ -94,6 +102,8 @@ async fn fixture() -> Fx {
                 timed_out_until: None,
                 rules_pending: false,
                 everyone_moves: false,
+                may_start_rooms: false,
+                link_cards_off: false,
             }],
             vec![],
         )
@@ -612,6 +622,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     f.cache
         .upsert_directory(
@@ -625,6 +636,8 @@ async fn upsert_removing_channel_purges_its_messages() {
                 timed_out_until: None,
                 rules_pending: false,
                 everyone_moves: false,
+                may_start_rooms: false,
+                link_cards_off: false,
             }],
             vec![],
         )
@@ -656,6 +669,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
         muted: true,
         muted_until: until,
         slow_mode_s: 0,
+        room: None,
     };
     let later = now + time::Duration::hours(1);
     let past = now - time::Duration::seconds(1);
@@ -671,6 +685,8 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 rules_pending: false,
                 everyone_moves: false,
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
+                may_start_rooms: false,
+                link_cards_off: false,
             }],
             vec![],
         )
@@ -834,6 +850,8 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              DROP TABLE inbox_items;
              DROP TABLE inbox_changes;
              ALTER TABLE messages DROP COLUMN thread_read_seq;
+             ALTER TABLE messages DROP COLUMN link_cards;
+             ALTER TABLE messages DROP COLUMN link_cards_rev;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -940,7 +958,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 32);
+    assert_eq!(version, 34);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1089,6 +1107,8 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE inbox_items;
              DROP TABLE inbox_changes;
              ALTER TABLE messages DROP COLUMN thread_read_seq;
+             ALTER TABLE messages DROP COLUMN link_cards;
+             ALTER TABLE messages DROP COLUMN link_cards_rev;
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
@@ -1329,6 +1349,106 @@ async fn a_newer_copy_with_no_reactions_clears_held_ones() {
     assert!(v.rows(0..1).unwrap()[0].reactions.is_empty());
 }
 
+/// A bot may change its card often: the row stays where it is, showing the new card, and
+/// what's unread stays as it was.
+#[tokio::test]
+async fn a_changed_card_stays_in_place_and_marks_nothing_unread() {
+    let f = fixture().await;
+    let bot = UserDto {
+        bot: true,
+        ..user("whos-in")
+    };
+    let card = |value| {
+        let content = vec![WidgetNode::Progress {
+            label: None,
+            value,
+            max: 5,
+        }];
+        vec![ComponentDto::Card(CardDto { content })]
+    };
+    let posted = MessageDto {
+        components: card(1),
+        ..msg(f.x, 1, &bot, "Who's in?")
+    };
+    let after = msg(f.x, 2, &user("a"), "me!");
+    f.cache
+        .apply_messages(vec![posted.clone(), after])
+        .await
+        .unwrap();
+    let unread = f.cache.unread(f.x, f.me.id).unwrap();
+    for n in 2..=4 {
+        let changed = MessageDto {
+            components: card(n),
+            rev: u64::from(n),
+            edited_at: Some(datetime!(2026-12-14 05:00:00 UTC)),
+            ..posted.clone()
+        };
+        f.cache.apply_messages(vec![changed]).await.unwrap();
+    }
+    assert_eq!(f.cache.unread(f.x, f.me.id).unwrap(), unread);
+    let rows = f.cache.open_channel(f.x).unwrap().rows(0..2).unwrap();
+    assert_eq!(rows[0].body, "Who's in?");
+    assert_eq!(rows[0].components, card(4));
+    assert_eq!(rows[1].body, "me!");
+}
+
+/// An app from before v33 kept a component it didn't know as just "unknown". Once
+/// updated it fetches those channels again, and only those.
+#[tokio::test]
+async fn a_channel_whose_components_were_lost_is_fetched_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite3");
+    let f = fixture_in(dir).await;
+    let bot = user("whos-in");
+    for channel in [f.x, f.y] {
+        let batch = vec![msg(channel, 1, &bot, "one"), msg(channel, 2, &bot, "two")];
+        f.cache.apply_messages(batch).await.unwrap();
+    }
+    let body = MessageBody::parse("not sent yet").unwrap();
+    f.cache
+        .enqueue_send(f.x, ClientMessageId::new(), body, f.me.clone(), 5)
+        .await
+        .unwrap();
+    let Fx {
+        _dir, cache, x, y, ..
+    } = f;
+    drop(cache);
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute(
+            "UPDATE messages SET components = '[{\"type\":\"unknown\"}]'
+             WHERE channel_id = ?1 AND seq = 1",
+            [x.as_uuid().as_bytes().to_vec()],
+        )
+        .unwrap();
+        // Someone writing about it is not it.
+        c.execute(
+            "UPDATE messages SET components = ?2 WHERE channel_id = ?1 AND seq = 1",
+            rusqlite::params![
+                y.as_uuid().as_bytes().to_vec(),
+                r#"[{"type":"note","text":"\"type\":\"unknown\""}]"#
+            ],
+        )
+        .unwrap();
+        c.execute_batch(
+            "ALTER TABLE messages DROP COLUMN link_cards;
+             ALTER TABLE messages DROP COLUMN link_cards_rev;
+             PRAGMA user_version = 32;",
+        )
+        .unwrap();
+    }
+    let cache = Cache::open(&path).unwrap();
+    let bodies = |channel| {
+        let view = cache.open_channel(channel).unwrap();
+        let rows = view.rows(0..view.len()).unwrap();
+        rows.into_iter().map(|r| r.body).collect::<Vec<_>>()
+    };
+    assert_eq!(bodies(x), ["not sent yet"], "what you wrote stays");
+    assert_eq!(cache.resume_map().unwrap()[&x], Seq::ZERO, "fetched anew");
+    assert_eq!(bodies(y), ["one", "two"], "the others stay as they are");
+    assert_eq!(cache.resume_map().unwrap()[&y], seq(2));
+}
+
 #[tokio::test]
 async fn device_preferences_are_kept_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
@@ -1392,6 +1512,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     let ws = WorkspaceDto {
         id: f.ws,
@@ -1403,6 +1524,8 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         timed_out_until: None,
         rules_pending: false,
         everyone_moves: false,
+        may_start_rooms: false,
+        link_cards_off: false,
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(
@@ -1551,4 +1674,81 @@ async fn deleting_everything_forgets_friends_too() {
     assert_eq!(f.cache.friends().unwrap(), Some(lists));
     f.cache.delete_all().await.unwrap();
     assert_eq!(f.cache.friends().unwrap(), None);
+}
+
+/// Link cards are versioned apart from the text, and a copy that says nothing of them
+/// (a frame from before any were looked up) keeps the ones held.
+#[tokio::test]
+async fn older_news_of_a_link_card_never_replaces_newer() {
+    let f = fixture().await;
+    let mut message = msg(f.x, 1, &user("a"), "https://github.com/acme/app/pull/412");
+    let card = |title: &str, as_of| LinkCardDto {
+        url: "https://github.com/acme/app/pull/412".into(),
+        kind: LinkCardKind::PullRequest,
+        repo: "acme/app".into(),
+        number: 412,
+        title: title.into(),
+        state: LinkCardState::Open,
+        assignees: Vec::new(),
+        workflow: None,
+        branch: None,
+        as_of,
+    };
+    let (at, later) = (
+        datetime!(2026-12-22 14:05 UTC),
+        datetime!(2026-12-22 15:05 UTC),
+    );
+    let news = async |rev, cards: Vec<LinkCardDto>| {
+        let change = LinkCardsChange {
+            channel_id: f.x,
+            message_id: message.id,
+            rev,
+            cards,
+        };
+        f.cache.apply_link_cards(change).await.unwrap()
+    };
+    let shown = || {
+        let view = f.cache.open_channel(f.x).unwrap();
+        view.rows(0..view.len())
+            .unwrap()
+            .into_iter()
+            .flat_map(|m| m.link_cards)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        news(1, vec![card("Early", at)]).await,
+        AppliedDelta::default(),
+        "of a message not held"
+    );
+    f.cache.apply_messages(vec![message.clone()]).await.unwrap();
+    assert_eq!(shown(), []);
+    assert_eq!(news(3, vec![card("New", at)]).await.channels, [f.x]);
+    assert_eq!(shown(), [card("New", at)]);
+    assert_eq!(news(2, vec![]).await, AppliedDelta::default(), "late news");
+    message.rev = 4;
+    f.cache.apply_messages(vec![message.clone()]).await.unwrap();
+    assert_eq!(shown(), [card("New", at)], "it doesn't say");
+    // The same revision again, looked at later.
+    news(3, vec![card("New", later)]).await;
+    assert_eq!(shown(), [card("New", later)]);
+    // History says there are none any more.
+    let bare = MessageDto {
+        rev: 5,
+        link_cards: Some(vec![]),
+        ..message.clone()
+    };
+    f.cache.apply_messages(vec![bare]).await.unwrap();
+    assert_eq!(shown(), []);
+    // Late news of a card doesn't bring it back; a deleted message has none at all.
+    news(4, vec![card("New", later)]).await;
+    assert_eq!(shown(), []);
+    news(6, vec![card("Back", later)]).await;
+    let gone = MessageDto {
+        rev: 7,
+        deleted: true,
+        body: String::new(),
+        ..message.clone()
+    };
+    f.cache.apply_messages(vec![gone]).await.unwrap();
+    assert_eq!(shown(), []);
 }

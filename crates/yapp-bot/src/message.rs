@@ -1,4 +1,4 @@
-//! What a bot says: text and, optionally, a note, up to five buttons and a select
+//! What a bot says: text and, optionally, a card, a note, up to five buttons and a select
 //! (ADR-0016 section 7). One builder for posting, editing and answering, so a message
 //! looks the same wherever it's sent.
 //!
@@ -6,7 +6,11 @@
 //! `route` or `route:data` (`roll-again:2d6`), so one handler serves every button of a
 //! kind and the data says which one.
 
-use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto, NoteDto, SelectDto};
+use yapp_protocol::interactions::{
+    ButtonDto, ButtonStyle, CardDto, ComponentDto, NoteDto, SelectDto,
+};
+
+use crate::card::Card;
 
 /// A message to send.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +48,31 @@ impl Message {
         self.components
             .push(ComponentDto::Note(NoteDto { text: text.into() }));
         self
+    }
+
+    /// Put `card` under the text, in place of any card there was (one a message). An
+    /// empty card is none.
+    pub fn card(self, card: Card) -> Message {
+        let mut message = self.without_card();
+        if !card.is_empty() {
+            message.components.push(ComponentDto::Card(CardDto {
+                content: card.into_nodes(),
+            }));
+        }
+        message
+    }
+
+    /// The message for a server that knows no cards: its text and buttons.
+    pub(crate) fn without_card(mut self) -> Message {
+        self.components
+            .retain(|c| !matches!(c, ComponentDto::Card(_)));
+        self
+    }
+
+    pub(crate) fn has_card(&self) -> bool {
+        self.components
+            .iter()
+            .any(|c| matches!(c, ComponentDto::Card(_)))
     }
 
     /// Add a select.
@@ -99,6 +128,25 @@ mod tests {
         };
         assert_eq!(first.style, ButtonStyle::Primary);
         assert_eq!(first.custom_id, "again:2d6");
+    }
+
+    #[test]
+    fn a_message_has_one_card_and_keeps_its_buttons_without_it() {
+        let m = Message::text("Who's in?")
+            .card(Card::new().heading("Old"))
+            .primary("in", "In")
+            .card(Card::new().heading("New"));
+        let cards: Vec<&CardDto> = (m.components.iter())
+            .filter_map(|c| match c {
+                ComponentDto::Card(card) => Some(card),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].content, Card::new().heading("New").into_nodes());
+        assert!(!Message::text("x").card(Card::new()).has_card(), "empty");
+        let plain = m.without_card();
+        assert_eq!(plain, Message::text("Who's in?").primary("in", "In"));
     }
 
     #[test]

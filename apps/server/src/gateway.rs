@@ -160,6 +160,14 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     if !state.config.mcp {
         features.retain(|f| f != version::MCP);
     }
+    // Not listed when the operator switched them off (`--no-official-bots`).
+    if !state.config.official_bots.on {
+        features.retain(|f| f != version::OFFICIAL_APPS);
+    }
+    // Nor link cards when the operator runs without them (`--no-link-cards`).
+    if state.config.link_cards.is_none() {
+        features.retain(|f| f != version::LINK_CARDS);
+    }
     // Listed only when the operator named a domain for them (`--passkey-domain`).
     if state.config.passkeys.is_none() {
         features.retain(|f| f != version::PASSKEYS);
@@ -408,7 +416,7 @@ async fn resume(
         }
         let mut after = *cursor;
         loop {
-            let (page, more) = messaging::history(
+            let (mut page, more) = messaging::history(
                 &state.pool,
                 session.user.id,
                 *channel,
@@ -417,6 +425,9 @@ async fn resume(
             )
             .await
             .map_err(|_| close::SERVER_RESTART)?;
+            crate::link_cards::attach(state, &mut page)
+                .await
+                .map_err(|_| close::SERVER_RESTART)?;
             for message in page {
                 // History pages hold only channel messages, which all have a seq.
                 if let Some(seq) = message.seq {
@@ -516,10 +527,13 @@ async fn send_revisions(
         }
         let mut after = since;
         loop {
-            let (page, more) =
+            let (mut page, more) =
                 messaging::changes(&state.pool, viewer, channel, after, up_to, MAX_PAGE)
                     .await
                     .map_err(|_| close::SERVER_RESTART)?;
+            crate::link_cards::attach(state, &mut page)
+                .await
+                .map_err(|_| close::SERVER_RESTART)?;
             for message in page {
                 after = message.rev;
                 let (frame, audience) = crate::threads::updated(message);

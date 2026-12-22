@@ -1,4 +1,4 @@
-//! Passkeys (`passkeys.v1`, docs/plans/2026-12-22-passkeys.md, T89): signing in with
+//! Passkeys (`passkeys.v1`, docs/plans/2026-12-22-passkeys.md, T96): signing in with
 //! Touch ID, Windows Hello or a security key, through a page of ours in the person's own
 //! browser ([`page`]) that hands back to the app that started it ([`pages`]).
 //!

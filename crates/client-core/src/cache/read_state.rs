@@ -9,7 +9,7 @@ use yapp_domain::{ChannelId, Seq, UserId};
 
 use super::codec::blob;
 use super::view::{self, MessageView};
-use super::{Cache, seq};
+use super::{Cache, inbox, seq};
 use crate::error::Result;
 
 /// Unread counts stop at this many cached messages (the sidebar shows "99+").
@@ -130,6 +130,25 @@ impl Cache {
         })
     }
 
+    /// Unread messages in `channel` that mention `username` (`me`'s), as the sidebar
+    /// lists count them.
+    pub fn unread_mentions(&self, channel: ChannelId, me: UserId, username: &str) -> Result<u32> {
+        self.inner.reads.with(|conn| {
+            let id = blob(channel.as_uuid());
+            let mark: Option<i64> = conn
+                .query_row(
+                    "SELECT last_read_seq FROM channels WHERE id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match mark {
+                Some(mark) => unread_mentions(conn, &id, &blob(me.as_uuid()), username, mark),
+                None => Ok(0),
+            }
+        })
+    }
+
     /// Where `me` has read `channel` up to: messages after it are new.
     pub fn read_up_to(&self, channel: ChannelId, me: UserId) -> Result<Seq> {
         self.inner.reads.with(|conn| {
@@ -192,7 +211,7 @@ fn read_position(conn: &Connection, channel: &[u8], me: &[u8], mark: i64) -> Res
 /// Unread messages in a channel that mention `username` (`me`'s): others' messages after
 /// the read position, among the last [`UNREAD_COUNT_CAP`] unread ones the cache holds.
 /// One sent silently (#165) isn't counted, nor a forwarded copy (its `@name`s were for
-/// the original's readers): unread, but no badge.
+/// the original's readers), nor one you finished in Activity: unread, but no badge.
 pub(super) fn unread_mentions(
     conn: &Connection,
     channel: &[u8],
@@ -203,16 +222,17 @@ pub(super) fn unread_mentions(
     let read = read_position(conn, channel, me, mark)?;
     let needle = format!("@{}", username.to_lowercase());
     let mut stmt = conn.prepare_cached(
-        "SELECT body FROM messages WHERE channel_id = ?1 AND seq > ?2 AND NOT deleted
+        "SELECT body, id FROM messages WHERE channel_id = ?1 AND seq > ?2 AND NOT deleted
          AND NOT silent AND forwarded IS NULL AND author_id <> ?3 AND instr(lower(body), ?4) > 0
          ORDER BY seq DESC LIMIT ?5",
     )?;
-    let bodies = stmt.query_map(params![channel, read, me, needle, UNREAD_COUNT_CAP], |r| {
-        r.get::<_, String>(0)
+    let found = stmt.query_map(params![channel, read, me, needle, UNREAD_COUNT_CAP], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
     })?;
     let mut count = 0;
-    for body in bodies {
-        if yapp_domain::mentions(&body?, username) {
+    for mention in found {
+        let (body, message) = mention?;
+        if yapp_domain::mentions(&body, username) && !inbox::finished(conn, &message)? {
             count += 1;
         }
     }

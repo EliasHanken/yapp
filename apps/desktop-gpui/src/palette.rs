@@ -16,6 +16,7 @@ pub enum Command {
     JoinWorkspace,
     Members,
     WelcomePage,
+    Activity,
     Mentions,
     Saved,
     Pins,
@@ -27,10 +28,12 @@ pub enum Command {
     LeaveVoice,
     CaptureScreen,
     Camera,
+    StartRoom,
+    StartPrivateRoom,
 }
 
 impl Command {
-    const ALL: [Command; 18] = [
+    const ALL: [Command; 21] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -38,6 +41,7 @@ impl Command {
         Command::JoinWorkspace,
         Command::Members,
         Command::WelcomePage,
+        Command::Activity,
         Command::Mentions,
         Command::Saved,
         Command::Pins,
@@ -49,6 +53,8 @@ impl Command {
         Command::LeaveVoice,
         Command::CaptureScreen,
         Command::Camera,
+        Command::StartRoom,
+        Command::StartPrivateRoom,
     ];
 
     /// What it does, in words: shown in the palette and matched against the query.
@@ -61,6 +67,7 @@ impl Command {
             Command::JoinWorkspace => "Join a workspace with an invite link",
             Command::Members => "Show members",
             Command::WelcomePage => "Show this workspace's welcome page and rules",
+            Command::Activity => "Show Activity: what needs you",
             Command::Mentions => "Show your mentions",
             Command::Saved => "Show saved messages",
             Command::Pins => "Show pinned messages",
@@ -72,6 +79,8 @@ impl Command {
             Command::LeaveVoice => "Leave voice",
             Command::CaptureScreen => "Send part of your screen",
             Command::Camera => "Camera preview and effects…",
+            Command::StartRoom => "Start a voice room",
+            Command::StartPrivateRoom => "Start a private voice room",
         }
     }
 
@@ -93,6 +102,7 @@ impl Command {
             Command::JoinWorkspace => Icon::Invites,
             Command::Members => Icon::Members,
             Command::WelcomePage => Icon::Info,
+            Command::Activity => Icon::Bell,
             Command::Mentions => Icon::AtSign,
             Command::Saved => Icon::Saved,
             Command::Pins => Icon::Pin,
@@ -104,23 +114,29 @@ impl Command {
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::CaptureScreen => crate::quick_capture::ICON,
             Command::Camera => Icon::Camera,
+            Command::StartRoom => Icon::Voice,
+            Command::StartPrivateRoom => Icon::PrivateChannel,
         }
     }
 
-    /// Only some make sense in voice.
-    fn needs_voice(self) -> bool {
-        matches!(
-            self,
-            Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice
-        )
+    /// Whether it makes sense where you are.
+    fn fits(self, here: Here) -> bool {
+        match self {
+            Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
+            Command::StartRoom | Command::StartPrivateRoom => here.rooms,
+            Command::Camera => here.camera,
+            _ => true,
+        }
     }
 }
 
-/// What there is now that some actions need.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Offers {
+/// What decides which commands make sense now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Here {
     /// You're in voice.
-    pub voice: bool,
+    pub in_voice: bool,
+    /// You may make a voice room in the workspace on screen.
+    pub rooms: bool,
     /// This app offers a camera of yours.
     pub camera: bool,
 }
@@ -132,13 +148,11 @@ fn matches(name: &str, query: &str) -> bool {
     words.peek().is_some() && words.all(|w| name.contains(&w.to_lowercase()))
 }
 
-/// The commands for `query`, of those that make sense with what's on `offer`; none for an
-/// empty one.
-pub fn commands(query: &str, offer: Offers) -> Vec<Command> {
+/// The commands for `query`; none for an empty one.
+pub fn commands(query: &str, here: Here) -> Vec<Command> {
     Command::ALL
         .into_iter()
-        .filter(|c| offer.voice || !c.needs_voice())
-        .filter(|c| offer.camera || *c != Command::Camera)
+        .filter(|c| c.fits(here))
         .filter(|c| matches(c.label(), query))
         .collect()
 }
@@ -161,8 +175,9 @@ pub fn people<'a>(query: &str, everyone: &'a [UserDto], me: UserId) -> Vec<&'a U
 mod tests {
     use super::*;
 
-    const IN_VOICE: Offers = Offers {
-        voice: true,
+    const IN_VOICE: Here = Here {
+        in_voice: true,
+        rooms: false,
         camera: false,
     };
 
@@ -178,10 +193,10 @@ mod tests {
 
     #[test]
     fn every_word_typed_must_appear() {
-        assert_eq!(commands("new ch", Offers::default()), [Command::NewChannel]);
-        assert_eq!(commands("SETT", Offers::default()), [Command::Settings]);
+        assert_eq!(commands("new ch", Here::default()), [Command::NewChannel]);
+        assert_eq!(commands("SETT", Here::default()), [Command::Settings]);
         assert_eq!(
-            commands("new", Offers::default()),
+            commands("new", Here::default()),
             [
                 Command::NewChannel,
                 Command::NewConversation,
@@ -189,29 +204,29 @@ mod tests {
             ]
         );
         assert!(
-            commands("", Offers::default()).is_empty(),
+            commands("", Here::default()).is_empty(),
             "the plain list stays channels"
         );
-        assert!(commands("zzz", Offers::default()).is_empty());
+        assert!(commands("zzz", Here::default()).is_empty());
     }
 
     #[test]
     fn the_camera_is_offered_where_there_is_one_in_voice_or_not() {
-        let with = Offers {
+        let with = Here {
             camera: true,
-            ..Offers::default()
+            ..Here::default()
         };
         assert_eq!(commands("camera", with), [Command::Camera]);
         assert_eq!(commands("effects", with), [Command::Camera]);
-        assert!(commands("camera", Offers::default()).is_empty());
+        assert!(commands("camera", Here::default()).is_empty());
     }
 
     #[test]
     fn voice_commands_only_in_voice() {
-        assert!(commands("microphone", Offers::default()).is_empty());
+        assert!(commands("microphone", Here::default()).is_empty());
         assert_eq!(commands("microphone", IN_VOICE), [Command::ToggleMute]);
         assert_eq!(
-            commands("mute", Offers::default()),
+            commands("mute", Here::default()),
             [Command::ToggleMuted],
             "the channel's"
         );
@@ -220,6 +235,19 @@ mod tests {
             [Command::ToggleMuted, Command::ToggleMute]
         );
         assert_eq!(commands("leave", IN_VOICE), [Command::LeaveVoice]);
+    }
+
+    #[test]
+    fn a_room_is_offered_only_where_you_may_make_one() {
+        let rooms = Here {
+            rooms: true,
+            ..Here::default()
+        };
+        assert_eq!(
+            commands("voice room", rooms),
+            [Command::StartRoom, Command::StartPrivateRoom]
+        );
+        assert!(commands("voice room", Here::default()).is_empty());
     }
 
     #[test]

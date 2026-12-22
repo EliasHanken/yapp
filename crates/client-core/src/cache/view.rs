@@ -27,7 +27,7 @@ macro_rules! select_rows {
          q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
          m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers, \
          m.components, m.poll, m.silent, coalesce(u.bot, 0), coalesce(qu.bot, 0), m.deleted, \
-         m.forwarded \
+         m.forwarded, m.link_cards \
          FROM messages m \
          LEFT JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages q ON q.id = m.reply_to \
@@ -86,6 +86,9 @@ pub struct MessageView {
     /// A poll (#161), as held: its question is `body`. Show it through
     /// `ClientHandle::poll_shown`, which adds a vote of yours on its way.
     pub poll: Option<yapp_protocol::polls::PollDto>,
+    /// The cards of its links, in their order, where the server has them and the
+    /// workspace lets them show (`ClientHandle::link_cards_show_in`).
+    pub link_cards: Vec<yapp_protocol::link_cards::LinkCardDto>,
     /// Sent without notifying (#165): don't ping or count it as a mention.
     pub silent: bool,
     /// Deleted: shown only as a root with replies (ADR-0015), as "Message deleted".
@@ -297,6 +300,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         silent: r.get(35)?,
         deleted: r.get(38)?,
         forwarded: super::forwarded_from(r.get(39)?),
+        link_cards: super::link_cards::cards_from(r.get(40)?),
     })
 }
 

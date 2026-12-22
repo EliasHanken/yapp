@@ -1,4 +1,4 @@
-//! Passkeys (`passkeys.v1`, docs/plans/2026-12-22-passkeys.md, T89), with a passkey in
+//! Passkeys (`passkeys.v1`, docs/plans/2026-12-22-passkeys.md, T96), with a passkey in
 //! software (support/authenticator.rs): added with the password and the two-step code,
 //! used once per page to sign in without either, bound to this server's own address,
 //! listed, renamed and removed; gone after a recovery code, and after a password change

@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
+use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
 use crate::calendar;
 use crate::error::AppError;
@@ -69,6 +70,11 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::VoiceMuted => "voice_muted",
         AuditAction::VoiceUnmuted => "voice_unmuted",
         AuditAction::VoiceSettingsChanged => "voice_settings_changed",
+        AuditAction::RoomSettingsChanged => "room_settings_changed",
+        AuditAction::RoomEnded => "room_ended",
+        AuditAction::LinkCardsEnabled => "link_cards_enabled",
+        AuditAction::LinkCardsDisabled => "link_cards_disabled",
+        AuditAction::LinkCardsHidden => "link_cards_hidden",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -176,6 +182,23 @@ pub(crate) async fn record_move(
     insert(db, workspace, actor, moved, target, detail, rooms).await
 }
 
+/// What an entry calls `channel`: `#name`, or that it's a private room, whose name is for
+/// those in it.
+pub(crate) async fn name_in_log(
+    db: &mut PgConnection,
+    channel: ChannelId,
+) -> Result<String, AppError> {
+    let (name, private_room): (String, bool) =
+        sqlx::query_as("SELECT name, is_room AND kind <> 'public' FROM channels WHERE id = $1")
+            .bind(channel.as_uuid())
+            .fetch_one(db)
+            .await?;
+    Ok(match private_room {
+        true => A_PRIVATE_ROOM.to_owned(),
+        false => format!("#{name}"),
+    })
+}
+
 /// Record something no one in the workspace did, such as an app's developer uploading a
 /// version (they may not be a member): the entry has no actor.
 pub(crate) async fn record_without_actor(
@@ -248,7 +271,7 @@ pub(crate) async fn lock_bans(
 ) -> Result<(), AppError> {
     let sql = match how {
         BanLock::Check => "SELECT 1 FROM workspaces WHERE id = $1 FOR SHARE",
-        BanLock::Change => "SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE",
+        BanLock::Change => "SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE",
     };
     sqlx::query(sql)
         .bind(workspace.as_uuid())

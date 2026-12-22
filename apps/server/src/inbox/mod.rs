@@ -29,7 +29,9 @@ pub use http::{list_inbox, set_inbox_done};
 pub(crate) use store::for_export;
 pub(crate) use sweep::spawn_sweeper;
 pub use sweep::sweep;
-pub(crate) use written::{after_answer, after_delete, after_edit, after_post, needed_by};
+pub(crate) use written::{
+    after_answer, after_delete, after_edit, after_post, before_channel_goes, needed_by,
+};
 
 /// How many days an item may need someone before the sweep finishes it for them. The
 /// founder decides (question 3 of the plan): 90, or never by leaving that step out of

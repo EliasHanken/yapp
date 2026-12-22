@@ -8,6 +8,7 @@ use gpui::{
 };
 use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
+use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
 use super::{After, MembersPanel, person_row, section};
 use crate::blocking::shown_name;
@@ -409,12 +410,28 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AiToolsDisabled => {
             format!("{actor} turned AI tools off, ending every AI token here")
         }
+        // Link cards: the detail of one taken off is where the message is.
+        AuditAction::LinkCardsEnabled => format!("{actor} turned GitHub cards on"),
+        AuditAction::LinkCardsDisabled => format!("{actor} turned GitHub cards off"),
+        AuditAction::LinkCardsHidden => format!(
+            "{actor} took the card off a message by {target} in {}",
+            entry.detail
+        ),
         AuditAction::AiTokenCreated => format!("{actor} made the AI token “{}”", entry.detail),
         AuditAction::AiTokenRevoked if same => {
             format!("{actor} revoked their AI token “{}”", entry.detail)
         }
         AuditAction::AiTokenRevoked => {
             format!("{actor} revoked {target}'s AI token “{}”", entry.detail)
+        }
+        AuditAction::RoomSettingsChanged => {
+            format!("{actor} set who makes voice rooms: {}", entry.detail)
+        }
+        AuditAction::RoomEnded if entry.detail == A_PRIVATE_ROOM => {
+            format!("{actor} ended {target}'s private voice room")
+        }
+        AuditAction::RoomEnded => {
+            format!("{actor} ended {target}'s voice room {}", entry.detail)
         }
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
@@ -555,6 +572,18 @@ mod tests {
             (
                 entry(MessageDeleted, Some("Bob"), "#general"),
                 "Alice deleted a message by Bob in #general",
+            ),
+            (
+                entry(MessageDeleted, Some("Bob"), A_PRIVATE_ROOM),
+                "Alice deleted a message by Bob in a private room",
+            ),
+            (
+                entry(RoomEnded, Some("Bob"), "bobs-room"),
+                "Alice ended Bob's voice room bobs-room",
+            ),
+            (
+                entry(RoomEnded, Some("Bob"), A_PRIVATE_ROOM),
+                "Alice ended Bob's private voice room",
             ),
             (entry(InviteCreated, None, ""), "Alice made a join link"),
             (

@@ -18,6 +18,7 @@ mod blocks;
 mod calls;
 mod direct;
 mod friends;
+mod rooms;
 mod typing;
 mod voice;
 
@@ -310,6 +311,8 @@ struct Inner {
     seats: voice::Seats,
     /// The calls going on in conversations, and whom they ring.
     calls: calls::Calls,
+    /// Since when each temporary room has been empty.
+    rooms: rooms::Rooms,
 }
 
 impl Inner {

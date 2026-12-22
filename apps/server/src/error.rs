@@ -144,6 +144,9 @@ pub enum AppError {
     /// A call has this many cameras on, as many as one call may (`camera.v1`).
     #[error("{0} cameras are on in this call: that's as many as a call may have")]
     CamerasFull(usize),
+    /// A bot keeps as much as one installation may ([`crate::apps::storage`]).
+    #[error("this bot keeps as much as it may: 500 keys, 1 MB in all. Delete some first")]
+    StorageFull,
     /// A passkey or its page's hand-back that isn't accepted (`passkeys.v1`), whatever the
     /// reason: `401` when signing in, `400` when adding one.
     #[error("that passkey didn't work: start again")]
@@ -216,6 +219,7 @@ impl AppError {
             AppError::TooManyRequestsOut => ErrorCode::TooManyRequestsOut,
             AppError::FriendsFull(_) => ErrorCode::FriendsFull,
             AppError::CamerasFull(_) => ErrorCode::CamerasFull,
+            AppError::StorageFull => ErrorCode::StorageFull,
             AppError::YouBlockedThem => ErrorCode::YouBlockedThem,
             AppError::PasskeyRefused { .. } => ErrorCode::PasskeyRefused,
             AppError::Internal(_) => ErrorCode::Internal,
@@ -269,7 +273,8 @@ impl AppError {
             | AppError::AlreadyFriends
             | AppError::TooManyRequestsOut
             | AppError::FriendsFull(_)
-            | AppError::CamerasFull(_) => StatusCode::CONFLICT,
+            | AppError::CamerasFull(_)
+            | AppError::StorageFull => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

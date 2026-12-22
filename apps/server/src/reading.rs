@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use yapp_domain::{ChannelId, Seq, UserId};
 
 use crate::authz;
+use crate::db;
 use crate::error::AppError;
 
 /// `user` has read `channel` up to `seq`. Moves forward only, and never past the
@@ -32,7 +33,8 @@ pub async fn mark(
     .bind(channel.as_uuid())
     .bind(seq.get())
     .fetch_optional(&mut *conn)
-    .await?;
+    .await
+    .map_err(db::not_found_if_gone)?;
     moved
         .filter(|s| *s > 0)
         .map(|s| Seq::try_from(s).map_err(|e| AppError::Internal(e.into())))

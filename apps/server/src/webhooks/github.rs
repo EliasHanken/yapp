@@ -289,7 +289,7 @@ fn code(s: &str) -> String {
 
 /// The first line of `s`, trimmed, at most `max` characters (with `…` when cut), with
 /// no control characters, and every `@` that would start a mention made `＠`.
-fn line(s: &str, max: usize) -> String {
+pub(crate) fn line(s: &str, max: usize) -> String {
     let first = s.lines().next().unwrap_or_default().trim();
     let mut out = String::new();
     let mut prev: Option<char> = None;

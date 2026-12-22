@@ -281,6 +281,7 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
 
 /// Everything personal of `user` goes, in `tx`; the row stays, renamed and emptied.
 async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> {
+    crate::rooms::lock_around(&mut *tx, user).await?;
     let sharers = crate::presence::sharers(&mut *tx, user).await?.users;
     let id = user.as_uuid();
     let username: String =
@@ -362,6 +363,10 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM voice_mutes WHERE user_id = $1",
         "DELETE FROM slow_mode_posts WHERE user_id = $1",
         "DELETE FROM app_developer_actions WHERE developer_id = $1",
+        // A temporary room goes on for whoever is in it, without their name.
+        "UPDATE channels c SET name = 'room' FROM temporary_rooms r \
+         WHERE r.channel_id = c.id AND r.made_by = $1",
+        "UPDATE temporary_rooms SET made_by = NULL WHERE made_by = $1",
     ] {
         sqlx::query(table).bind(id).execute(&mut *tx).await?;
     }

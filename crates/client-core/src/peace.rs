@@ -296,6 +296,7 @@ mod tests {
             muted: false,
             muted_until: None,
             slow_mode_s: slow,
+            room: None,
         };
         let workspace = WorkspaceDto {
             id: ws,
@@ -310,6 +311,8 @@ mod tests {
             timed_out_until: None,
             rules_pending: false,
             everyone_moves: false,
+            may_start_rooms: false,
+            link_cards_off: false,
         };
         let list = ListWorkspacesResponse {
             workspaces: vec![workspace],
