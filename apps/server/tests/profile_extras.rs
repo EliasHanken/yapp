@@ -276,10 +276,10 @@ async fn a_status_past_its_end_is_never_sent_and_the_sweep_clears_it(pool: PgPoo
     let seen = statuses.iter().find(|e| e.user_id == c.s.alice).unwrap();
     assert_eq!(seen.status_text, None, "not in a snapshot either");
 
-    let swept = yapp_server::profile_extras::sweep(c.srv.state(), OffsetDateTime::now_utc())
+    // Not how many it took: the server's own first pass may only come now, and take them.
+    yapp_server::profile_extras::sweep(c.srv.state(), OffsetDateTime::now_utc())
         .await
         .unwrap();
-    assert_eq!(swept, 1);
     let left: Option<String> = sqlx::query_scalar("SELECT status_text FROM users WHERE id = $1")
         .bind(c.s.alice.as_uuid())
         .fetch_one(&c.pool)
