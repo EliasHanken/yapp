@@ -4,6 +4,9 @@
 //! back by itself. Others' cameras are received without a click, but only while the app
 //! draws them and at the size it draws them.
 //!
+//! Before that, the preview shows you your own camera, in a call or not, and lets go of it
+//! as soon as you're done with it (slice 7).
+//!
 //! Both ends of the media server are fakes, as in tests/sharing.rs. crates/media-livekit's
 //! tests/camera.rs carries a generated camera through a real LiveKit.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -21,9 +24,10 @@ use tokio::sync::oneshot;
 use yapp_client_core::call::{
     AudioDeviceLists, BlurStrength, BoxFuture, BuiltinBackground, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect, CameraEffectFallback,
-    CameraError, CameraLook, CameraStop, CameraView, CaptureEnd, Connected, DeviceKind,
-    DeviceSelection, MeasuredStats, MediaPass, Picture, ShareFrame, ShareFrames, TileSize,
-    YourCamera,
+    CameraError, CameraLook, CameraPreview, CameraQuality, CameraSetup, CameraStop, CameraView,
+    CaptureEnd, ChosenCamera, Connected, DeviceKind, DeviceSelection, MeasuredStats, MediaPass,
+    OpenCamera, Picture, PreviewEnd, PreviewNews, PreviewRequest, PreviewSize, SelfView,
+    ShareFrame, ShareFrames, TileSize, YourCamera,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -70,6 +74,8 @@ impl MediaBackend for FakeMediaServer {
 /// What client-core asked of one call.
 #[derive(Debug, Default)]
 struct Placed {
+    /// How the camera was to be opened each time it was started.
+    setups: Vec<CameraSetup>,
     /// Times the camera was started, and stopped.
     starts: u32,
     stops: u32,
@@ -87,6 +93,41 @@ struct FakeEngine {
     /// The person's answer to the system's question about the camera, still to come;
     /// `None`: allowed already.
     asking: Mutex<Option<oneshot::Receiver<bool>>>,
+    /// The cameras opened for a preview.
+    previews: Arc<Mutex<Vec<Previewed>>>,
+}
+
+/// What client-core asked of one camera opened for a preview.
+#[derive(Debug)]
+struct Previewed {
+    setup: CameraSetup,
+    /// What was to be done to its frames, and how it was to be shown, in order.
+    looks: Vec<CameraLook>,
+    views: Vec<SelfView>,
+    frames: ShareFrames,
+    events: CallEvents,
+    open: bool,
+}
+
+struct FakeCamera {
+    previews: Arc<Mutex<Vec<Previewed>>>,
+    index: usize,
+}
+
+impl OpenCamera for FakeCamera {
+    fn set_look(&self, look: CameraLook) {
+        self.previews.lock().unwrap()[self.index].looks.push(look);
+    }
+
+    fn show(&self, view: SelfView) {
+        self.previews.lock().unwrap()[self.index].views.push(view);
+    }
+}
+
+impl Drop for FakeCamera {
+    fn drop(&mut self) {
+        self.previews.lock().unwrap()[self.index].open = false;
+    }
 }
 
 impl CallEngine for FakeEngine {
@@ -110,6 +151,29 @@ impl CallEngine for FakeEngine {
                 None => true,
             };
             yes.then_some(()).ok_or(CallError::CameraDenied)
+        })
+    }
+
+    fn preview_camera(
+        &self,
+        request: PreviewRequest,
+    ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
+        let previews = self.previews.clone();
+        Box::pin(async move {
+            let index = {
+                let mut all = previews.lock().unwrap();
+                assert!(all.iter().all(|p| !p.open), "one camera at a time");
+                all.push(Previewed {
+                    setup: request.setup,
+                    looks: vec![request.look],
+                    views: vec![request.view],
+                    frames: request.frames,
+                    events: request.events,
+                    open: true,
+                });
+                all.len() - 1
+            };
+            Ok(Box::new(FakeCamera { previews, index }) as Box<dyn OpenCamera>)
         })
     }
 
@@ -168,8 +232,11 @@ impl Call for FakeCall {
         Box::pin(async {})
     }
 
-    fn start_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
-        self.with(|c| c.starts += 1);
+    fn start_camera(&self, setup: CameraSetup) -> BoxFuture<'static, Result<(), CallError>> {
+        self.with(|c| {
+            c.starts += 1;
+            c.setups.push(setup);
+        });
         Box::pin(async { Ok(()) })
     }
 
@@ -206,6 +273,16 @@ impl FakeEngine {
         let (answer, asking) = oneshot::channel();
         *self.asking.lock().unwrap() = Some(asking);
         answer
+    }
+
+    /// The cameras opened for a preview so far, and whether one is open now.
+    fn previews(&self) -> (usize, bool) {
+        let all = self.previews.lock().unwrap();
+        (all.len(), all.iter().any(|p| p.open))
+    }
+
+    fn preview<R>(&self, i: usize, f: impl FnOnce(&Previewed) -> R) -> R {
+        f(&self.previews.lock().unwrap()[i])
     }
 
     fn placed(&self) -> usize {
@@ -597,4 +674,184 @@ async fn the_camera_effect_is_strong_blur_until_changed_applied_during_a_call_an
     // Another run of the app on this device.
     let alice = ClientHandle::restore(config).await.unwrap().unwrap();
     assert_eq!(alice.camera_effect(), CameraEffect::LightBlur, "remembered");
+}
+
+const PANE: PreviewSize = PreviewSize {
+    width: 640,
+    height: 360,
+    fps: 30,
+};
+
+/// The next news of `preview` that isn't about the effect.
+async fn news(preview: &CameraPreview) -> Option<PreviewNews> {
+    let next = async {
+        loop {
+            match preview.next().await {
+                Some(PreviewNews::Effect(_)) => {}
+                news => return news,
+            }
+        }
+    };
+    tokio::time::timeout(T, next).await.expect("news")
+}
+
+fn ended(news: Option<PreviewNews>) -> PreviewEnd {
+    match news {
+        Some(PreviewNews::Ended(why)) => why,
+        other => panic!("over, not {other:?}"),
+    }
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_preview_shows_you_to_yourself_and_follows_your_choices(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", &engine).await;
+    assert!(alice.has_camera());
+
+    // In no call at all; strong blur from its first picture; mirrored.
+    let preview = alice.preview_camera(PANE);
+    assert!(eventually(T, || async { engine.previews() == (1, true) }).await);
+    engine.preview(0, |p| {
+        assert_eq!(p.looks, [CameraLook::Blur(BlurStrength::Strong)]);
+        assert_eq!(p.setup, CameraSetup::default());
+        let mirrored = SelfView {
+            size: PANE,
+            mirrored: true,
+        };
+        assert_eq!(p.views, [mirrored]);
+        p.frames.send(ShareFrame {
+            width: 7,
+            height: 1,
+            picture: Picture::Bgra(Arc::from(vec![0u8; 28])),
+        });
+    });
+    assert!(matches!(news(&preview).await, Some(PreviewNews::Picture(f)) if f.width == 7));
+
+    // Another effect, and how you see yourself: the same camera goes on.
+    alice.set_camera_effect(CameraEffect::LightBlur);
+    alice.change_camera_settings(|s| s.mirror = false);
+    let followed = || async {
+        engine.preview(0, |p| {
+            p.looks.last() == Some(&CameraLook::Blur(BlurStrength::Light))
+                && p.views.last().is_some_and(|v| !v.mirrored)
+        })
+    };
+    assert!(eventually(T, followed).await);
+    engine.preview(0, |p| {
+        assert!(!p.looks.contains(&CameraLook::None), "{:?}", p.looks);
+    });
+    assert_eq!(engine.previews(), (1, true));
+
+    // Another camera: this one closes before that one opens (the fake insists).
+    let desk = ChosenCamera {
+        id: "2".into(),
+        name: "Desk".into(),
+    };
+    alice.change_camera_settings(|s| s.camera = Some(desk.clone()));
+    assert!(eventually(T, || async { engine.previews() == (2, true) }).await);
+    engine.preview(1, |p| assert_eq!(p.setup.camera, Some(desk)));
+
+    // Done with it: closed, and a late frame shows nothing.
+    preview.close().await;
+    assert_eq!(engine.previews(), (2, false));
+    engine.preview(1, |p| {
+        p.frames.send(ShareFrame {
+            width: 9,
+            height: 1,
+            picture: Picture::Bgra(Arc::from(vec![0u8; 36])),
+        });
+    });
+    assert!(news(&preview).await.is_none(), "over, without more");
+    assert_eq!(alice.camera(), YourCamera::Off, "never on in a call");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_preview_nobody_wants_any_more_opens_no_camera(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", &engine).await;
+
+    // Closed while the system still asks: a late yes opens nothing.
+    let answer = engine.asks();
+    let preview = alice.preview_camera(PANE);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(preview);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = answer.send(true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(engine.previews(), (0, false));
+
+    // No: said as that.
+    let answer = engine.asks();
+    let preview = alice.preview_camera(PANE);
+    answer.send(false).unwrap();
+    assert_eq!(ended(news(&preview).await), PreviewEnd::Denied);
+    assert!(news(&preview).await.is_none(), "the last news");
+    assert_eq!(engine.previews(), (0, false));
+
+    // Unplugged: over, and it doesn't come back.
+    let preview = alice.preview_camera(PANE);
+    assert!(eventually(T, || async { engine.previews() == (1, true) }).await);
+    engine.preview(0, |p| {
+        (p.events).send(CallEvent::CameraEnded(CaptureEnd::SourceClosed));
+    });
+    assert_eq!(ended(news(&preview).await), PreviewEnd::SourceClosed);
+    assert_eq!(engine.previews(), (1, false));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_camera_in_a_call_ends_the_preview_and_opens_as_you_chose(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", &engine).await;
+    let room = lounge(&env, &alice).await;
+    join(&alice, room).await;
+    alice.change_camera_settings(|s| s.quality = CameraQuality::DataSaver);
+
+    let preview = alice.preview_camera(PANE);
+    assert!(eventually(T, || async { engine.previews() == (1, true) }).await);
+    assert_eq!(
+        alice.camera(),
+        YourCamera::Off,
+        "a preview isn't a camera on"
+    );
+    assert!(!alice.voice_in(room).iter().any(|s| s.camera));
+
+    alice.start_camera().await.unwrap();
+    assert_eq!(ended(news(&preview).await), PreviewEnd::InCall);
+    assert_eq!(engine.previews(), (1, false));
+    engine.with(0, |c| {
+        assert_eq!(c.setups.len(), 1);
+        assert_eq!(c.setups[0].quality, CameraQuality::DataSaver);
+    });
+    // And none opens beside it.
+    let beside = alice.preview_camera(PANE);
+    assert_eq!(ended(news(&beside).await), PreviewEnd::InCall);
+    assert_eq!(engine.previews().0, 1);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn no_camera_is_received_while_others_cameras_dont_show(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, "alice", &on_alice).await;
+    let bob = device(&env, "bob", &on_bob).await;
+    let room = lounge(&env, &alice).await;
+    join(&alice, room).await;
+    join(&bob, room).await;
+    bob.start_camera().await.unwrap();
+    assert!(shows_camera(&alice, room, env.s.bob, true).await);
+    alice.show_cameras(CameraView::Tiles(TILE));
+    let received = || async { on_alice.receives(0, env.s.bob).is_some() };
+    assert!(eventually(T, received).await);
+
+    alice.change_camera_settings(|s| s.show_others = false);
+    let gone = || async { on_alice.receives(0, env.s.bob).is_none() };
+    assert!(eventually(T, gone).await, "at once");
+    alice.change_camera_settings(|s| s.show_others = true);
+    assert!(eventually(T, received).await, "and back");
 }

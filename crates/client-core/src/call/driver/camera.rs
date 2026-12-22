@@ -11,10 +11,11 @@ use super::{Driver, FromCall, Live, SHARE_STOP_TIMEOUT, answer_of};
 use crate::api::ApiError;
 use crate::call::announce::Refusal;
 use crate::call::camera::to_receive;
-use crate::call::effects;
+use crate::call::camera_settings::settings;
 use crate::call::{
-    BoxFuture, CallError, CameraError, CameraStop, SelfView, ShareFrames, ShareStop, YourCamera,
+    BoxFuture, CallError, CameraError, CameraStop, CameraView, ShareFrames, ShareStop, YourCamera,
 };
+use crate::call::{camera_preview, effects};
 use crate::client::ClientEvent;
 use crate::engine::Shared;
 
@@ -127,7 +128,7 @@ impl Driver {
             return;
         }
         self.camera_announcer.accepted(true, Instant::now());
-        let starting = live.call.start_camera();
+        let starting = live.call.start_camera(settings(&self.sh).setup());
         let done = Box::pin(async move {
             tokio::time::timeout(CAMERA_START_TIMEOUT, starting)
                 .await
@@ -235,7 +236,10 @@ impl Driver {
             Some(live) => to_receive(
                 &sh.voice.in_channel(live.room),
                 sh.user.id,
-                sh.calls.camera_view(),
+                match settings(sh).show_others {
+                    true => sh.calls.camera_view(),
+                    false => CameraView::Hidden,
+                },
                 self.recent.list(),
                 |user| sh.blocks.contains(user),
             ),
@@ -279,10 +283,7 @@ impl Driver {
     /// under your own id.
     pub(super) fn follow_camera_preview(&mut self) {
         let sh = &self.sh;
-        let want = (sh.calls.camera_preview()).map(|size| SelfView {
-            size,
-            mirrored: true,
-        });
+        let want = (sh.calls.camera_preview()).map(|size| camera_preview::view(sh, size));
         let Some(live) = self
             .live
             .as_mut()

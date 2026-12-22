@@ -23,6 +23,8 @@
 mod announce;
 mod backgrounds;
 mod camera;
+mod camera_preview;
+mod camera_settings;
 mod delay;
 mod devices;
 mod driver;
@@ -45,10 +47,14 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use yapp_domain::UserId;
 use yapp_protocol::http::MediaEngine;
 
-pub use backgrounds::{BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE};
+pub use backgrounds::{
+    BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
+};
 pub use camera::{
     CameraError, CameraStop, CameraView, MAX_CAMERAS, SelfView, TileSize, YourCamera,
 };
+pub use camera_preview::{CameraPreview, OpenCamera, PreviewEnd, PreviewNews, PreviewRequest};
+pub use camera_settings::{Camera, CameraQuality, CameraSettings, CameraSetup, ChosenCamera};
 pub(crate) use delay::received_pings;
 pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
@@ -108,6 +114,24 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     /// Fine by default, for engines whose system doesn't ask.
     fn allow_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// The cameras there are now. Must never open one or ask for a permission. None by
+    /// default.
+    fn cameras(&self) -> BoxFuture<'static, Result<Vec<Camera>, CallError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Open a camera for the person alone, as `request` says, and hand its pictures over
+    /// with the look done to them, from the first on. No call, and no way for a picture
+    /// to leave this device. Done once it's open; given up on before that, no camera
+    /// stays open. Client-core has asked the person first ([`Self::allow_camera`]).
+    fn preview_camera(
+        &self,
+        request: PreviewRequest,
+    ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
+        let _ = request;
+        Box::pin(async { Err(CallError::Camera("this app has no camera".into())) })
     }
 
     /// The windows and screens there are to share now, for the app's own picker
@@ -195,11 +219,13 @@ pub trait Call: Send {
         let _ = identity;
     }
 
-    /// Open the camera and publish it into the call. Done once it is captured and
+    /// Open the camera `setup` says and publish it into the call. A picked camera that
+    /// isn't there is an error; no other opens in its place. Done once it is captured and
     /// published; client-core has told the server first. If the camera later stops by
     /// itself, the engine says so with [`CallEvent::CameraEnded`]. Engines without a
     /// camera say so here (the default).
-    fn start_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+    fn start_camera(&self, setup: CameraSetup) -> BoxFuture<'static, Result<(), CallError>> {
+        let _ = setup;
         Box::pin(async { Err(CallError::Camera("this app can't send a camera".into())) })
     }
 
@@ -479,6 +505,8 @@ struct CallsInner {
     camera_preview: Option<PreviewSize>,
     /// Whose cameras are received now.
     cameras: HashSet<UserId>,
+    /// Your choices about cameras once read or set; `None` until then.
+    camera_settings: Option<CameraSettings>,
     /// Your camera effect once read or set; `None` until then.
     effect_choice: Option<CameraEffect>,
     /// Moves with every choice and import of a background ([`effects::revision`]).
@@ -871,7 +899,8 @@ impl ClientHandle {
     }
 
     /// Show your own camera at `size` (`None`: it isn't shown): its frames come as
-    /// sent, mirrored for you, as [`Self::camera_frame`] of your own id, never received back.
+    /// sent, mirrored for you unless you chose not ([`CameraSettings::mirror`]), as
+    /// [`Self::camera_frame`] of your own id, never received back.
     pub fn show_your_camera(&self, size: Option<PreviewSize>) {
         let changed = {
             let mut inner = self.shared.calls.lock();

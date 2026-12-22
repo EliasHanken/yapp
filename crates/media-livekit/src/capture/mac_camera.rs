@@ -712,7 +712,7 @@ mod tests {
         use crate::capture::Preview;
 
         let (stage, _track) = Stage::new(
-            crate::camera::SIZE,
+            crate::camera::Sending::of(Default::default()).size(),
             Preview::default(),
             crate::camera::effects::Effects::none(),
         );

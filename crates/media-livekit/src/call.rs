@@ -20,9 +20,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    CameraLook, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats,
-    MediaPass, NoiseFrames, PreviewSize, SelfView, ShareFrames, ShareStarted, ShareTarget,
-    TileSize,
+    CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
+    MeasuredStats, MediaPass, NoiseFrames, PreviewSize, SelfView, ShareFrames, ShareStarted,
+    ShareTarget, TileSize,
 };
 
 use crate::camera::CameraSender;
@@ -415,11 +415,11 @@ impl Call for LiveKitCall {
         self.sharer.preview.set(preview);
     }
 
-    fn start_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+    fn start_camera(&self, setup: CameraSetup) -> BoxFuture<'static, Result<(), CallError>> {
         let Some(camera) = &self.camera else {
             return Box::pin(async { Err(CallError::Camera("this app has no camera".into())) });
         };
-        Box::pin(camera.start(self.room.clone()))
+        Box::pin(camera.start(self.room.clone(), setup))
     }
 
     fn stop_camera(&self) -> BoxFuture<'static, ()> {

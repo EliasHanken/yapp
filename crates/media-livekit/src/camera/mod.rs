@@ -10,40 +10,73 @@
 //! pick for a 1280-wide frame is its 1080p preset at 3 Mbit/s (the spike's finding,
 //! docs/research/camera-effects.md). Under pressure a camera keeps its frame rate and
 //! gives up resolution, the opposite of a share. With dynacast on (`crate::call`), a
-//! layer nobody receives isn't encoded.
+//! layer nobody receives isn't encoded. Data saver sends the two smaller layers only.
+//!
+//! **Shown to you alone** first ([`own_view`]): the same stage without a track.
 
 pub(crate) mod effects;
+mod own_view;
 pub(crate) mod stage;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use livekit::options::{TrackPublishOptions, VideoEncoding, VideoPreset};
+use livekit::options::{TrackPublishOptions, VideoPreset};
 use livekit::prelude::*;
 use livekit::webrtc::rtp_parameters::DegradationPreference;
 use tokio::sync::{Mutex, oneshot};
-use yapp_client_core::call::{CallError, CallEvent, CallEvents, CameraLook, CaptureEnd};
+use yapp_client_core::call::{
+    CallError, CallEvent, CallEvents, Camera, CameraLook, CameraQuality, CameraSetup, CaptureEnd,
+    ChosenCamera,
+};
 
-use crate::capture::{CameraPermission, CameraSource, Capture, CaptureError, FrameSize, Preview};
+use crate::capture::{
+    CameraInfo, CameraPermission, CameraSource, Capture, CaptureError, FrameSize, Preview,
+};
 use effects::masks::MakeSegmenter;
 use effects::{Effects, Looks};
+pub(crate) use own_view::own_view;
 pub use stage::CameraIn;
 use stage::Stage;
 
-/// The picture a camera is opened at and sent.
-pub(crate) const SIZE: FrameSize = FrameSize {
-    width: 1280,
-    height: 720,
-};
-/// Frames a second asked of the camera, and sent at the top layer.
+/// Frames a second asked of the camera, and the most sent.
 pub(crate) const FPS: u32 = 30;
-/// The top layer's bitrate cap, in bits a second.
-const TOP_BITRATE: u64 = 1_700_000;
-/// The layers below the full picture, smallest first.
-const LOWER_LAYERS: [VideoPreset; 2] = [
+
+/// The layers a camera goes out in, smallest first.
+static LAYERS: [VideoPreset; 3] = [
     VideoPreset::new(320, 180, 160_000, 15.0),
     VideoPreset::new(640, 360, 450_000, 20.0),
+    VideoPreset::new(1280, 720, 1_700_000, FPS as f64),
 ];
+
+/// How a camera is opened and sent: at the top one of these layers, with those below it.
+#[derive(Clone, Copy)]
+pub(crate) struct Sending {
+    top: &'static VideoPreset,
+    lower: &'static [VideoPreset],
+}
+
+impl Sending {
+    /// Data saver leaves the biggest layer out, and opens the camera at what is left.
+    pub(crate) fn of(quality: CameraQuality) -> Self {
+        let top = match quality {
+            CameraQuality::Standard => 2,
+            CameraQuality::DataSaver => 1,
+        };
+        Sending {
+            top: &LAYERS[top],
+            lower: &LAYERS[..top],
+        }
+    }
+
+    /// The picture the camera is opened at.
+    pub(crate) fn size(self) -> FrameSize {
+        FrameSize {
+            width: self.top.width,
+            height: self.top.height,
+        }
+    }
+}
 
 /// Your camera in one call: at most one at a time.
 pub(crate) struct CameraSender {
@@ -91,6 +124,7 @@ impl CameraSender {
     pub(crate) fn start(
         &self,
         room: Arc<Room>,
+        setup: CameraSetup,
     ) -> impl Future<Output = Result<(), CallError>> + Send + 'static {
         let (now, cameras, events, turns, preview) = (
             self.now.clone(),
@@ -124,7 +158,7 @@ impl CameraSender {
                 }
             });
             let effects = Effects::new(looks, segmenter, tell);
-            let published = publish(&room, cameras, preview, effects, wanted, ended).await?;
+            let published = publish(&room, cameras, setup, preview, effects, wanted, ended).await?;
             // Turned off, or the call closed, while this started.
             if turns.load(Ordering::SeqCst) != turn {
                 unpublish(&room, published).await;
@@ -170,20 +204,23 @@ impl CameraSender {
 async fn publish(
     room: &Room,
     cameras: Arc<dyn CameraSource>,
+    setup: CameraSetup,
     preview: Preview,
     effects: Effects,
     wanted: impl Fn() -> bool + Send + 'static,
     ended: impl Fn(CaptureEnd) + Send + Sync + 'static,
 ) -> Result<Published, CallError> {
-    let (stage, track) = Stage::new(SIZE, preview, effects);
+    let sending = Sending::of(setup.quality);
+    let size = sending.size();
+    let (stage, track) = Stage::new(size, preview, effects);
     let publication = room
         .local_participant()
-        .publish_track(LocalTrack::Video(track), publish_options())
+        .publish_track(LocalTrack::Video(track), publish_options(sending))
         .await
         .map_err(|e| CallError::Camera(format!("couldn't send the camera: {e}")))?;
-    match open(cameras, stage.input(FPS, ended), wanted).await {
+    match open(cameras, setup.camera, stage.input(FPS, ended), wanted).await {
         Ok(capture) => {
-            tracing::info!(width = SIZE.width, height = SIZE.height, "camera on");
+            tracing::info!(width = size.width, height = size.height, "camera on");
             Ok(Published {
                 publication,
                 _capture: capture,
@@ -199,19 +236,54 @@ async fn publish(
     }
 }
 
-/// Open the camera into `into`, unless by then it isn't `wanted` any more.
+/// Open the camera `chosen` (`None`: the system's default) into `into`, unless by then it
+/// isn't `wanted` any more.
 async fn open(
     cameras: Arc<dyn CameraSource>,
+    chosen: Option<ChosenCamera>,
     into: CameraIn,
     wanted: impl Fn() -> bool + Send + 'static,
 ) -> Result<Capture, CallError> {
     // Opening a camera waits for the device: not on an async worker.
     tokio::task::spawn_blocking(move || match wanted() {
-        true => cameras.start(None, into).map_err(camera_error),
+        true => find(cameras.as_ref(), chosen.as_ref())
+            .and_then(|id| cameras.start(id.as_deref(), into))
+            .map_err(camera_error),
         false => Err(called_off()),
     })
     .await
     .map_err(|e| CallError::Camera(format!("opening the camera stopped: {e}")))?
+}
+
+/// The id `chosen` has now. One that isn't there is an error: another camera may show
+/// another room.
+fn find(
+    cameras: &dyn CameraSource,
+    chosen: Option<&ChosenCamera>,
+) -> Result<Option<String>, CaptureError> {
+    let Some(chosen) = chosen else {
+        return Ok(None);
+    };
+    let present = list(cameras)?;
+    let found = chosen.find(&present).ok_or(CaptureError::NotFound)?;
+    Ok(Some(found.id.clone()))
+}
+
+fn list(cameras: &dyn CameraSource) -> Result<Vec<Camera>, CaptureError> {
+    let named = |c: CameraInfo| Camera {
+        id: c.id,
+        name: c.name,
+        is_default: c.is_default,
+    };
+    Ok(cameras.cameras()?.into_iter().map(named).collect())
+}
+
+/// The cameras there are now.
+pub(crate) async fn listed(cameras: Arc<dyn CameraSource>) -> Result<Vec<Camera>, CallError> {
+    // Asking the system may take a moment: not on an async worker.
+    tokio::task::spawn_blocking(move || list(cameras.as_ref()).map_err(camera_error))
+        .await
+        .map_err(|e| CallError::Camera(format!("listing the cameras stopped: {e}")))?
 }
 
 /// Turned off, or the call closed, before the camera was on.
@@ -256,16 +328,13 @@ async fn unpublish(room: &Room, camera: Published) {
 }
 
 /// How a camera is published (see the top for why).
-fn publish_options() -> TrackPublishOptions {
+fn publish_options(sending: Sending) -> TrackPublishOptions {
     TrackPublishOptions {
         source: TrackSource::Camera,
         video_codec: crate::share::CODEC,
-        video_encoding: Some(VideoEncoding {
-            max_bitrate: TOP_BITRATE,
-            max_framerate: f64::from(FPS),
-        }),
+        video_encoding: Some(sending.top.encoding.clone()),
         simulcast: true,
-        simulcast_layers: Some(LOWER_LAYERS.to_vec()),
+        simulcast_layers: Some(sending.lower.to_vec()),
         degradation_preference: Some(DegradationPreference::MaintainFramerate),
         ..Default::default()
     }
@@ -286,9 +355,40 @@ mod tests {
 
     use super::*;
 
+    /// The layers sent at `quality`: width, bitrate and frame rate, smallest first.
+    fn layers(quality: CameraQuality) -> Vec<(u32, Option<u64>, Option<f64>)> {
+        let sending = Sending::of(quality);
+        let (width, height) = (sending.size().width, sending.size().height);
+        let options = publish_options(sending);
+        let mut layers: Vec<_> = compute_video_encodings(width, height, &options)
+            .into_iter()
+            .map(|e| {
+                let scale = e.scale_resolution_down_by.unwrap_or(1.0);
+                (
+                    (f64::from(width) / scale).round() as u32,
+                    e.max_bitrate,
+                    e.max_framerate,
+                )
+            })
+            .collect();
+        layers.sort_by_key(|(width, ..)| *width);
+        layers
+    }
+
+    #[test]
+    fn data_saver_leaves_the_biggest_layer_out() {
+        assert_eq!(
+            layers(CameraQuality::DataSaver),
+            [
+                (320, Some(160_000), Some(15.0)),
+                (640, Some(450_000), Some(20.0)),
+            ]
+        );
+    }
+
     #[test]
     fn a_camera_goes_out_in_three_layers_with_the_top_at_720p_and_1_7_mbit() {
-        let options = publish_options();
+        let options = publish_options(Sending::of(CameraQuality::Standard));
         assert_eq!(options.source, TrackSource::Camera);
         assert!(options.simulcast);
         assert_eq!(
@@ -296,20 +396,8 @@ mod tests {
             Some(DegradationPreference::MaintainFramerate),
             "a face keeps moving; it may get smaller"
         );
-        let mut layers: Vec<_> = compute_video_encodings(SIZE.width, SIZE.height, &options)
-            .into_iter()
-            .map(|e| {
-                let scale = e.scale_resolution_down_by.unwrap_or(1.0);
-                (
-                    (f64::from(SIZE.width) / scale).round() as u32,
-                    e.max_bitrate,
-                    e.max_framerate,
-                )
-            })
-            .collect();
-        layers.sort_by_key(|(width, ..)| *width);
         assert_eq!(
-            layers,
+            layers(CameraQuality::Standard),
             [
                 (320, Some(160_000), Some(15.0)),
                 (640, Some(450_000), Some(20.0)),
@@ -326,7 +414,7 @@ mod tests {
     }
 
     impl CameraSource for Asked {
-        fn cameras(&self) -> Result<Vec<crate::capture::CameraInfo>, CaptureError> {
+        fn cameras(&self) -> Result<Vec<CameraInfo>, CaptureError> {
             Ok(Vec::new())
         }
 
@@ -370,12 +458,13 @@ mod tests {
             answer: CameraPermission::Granted,
             opened: opened.clone(),
         });
-        let (stage, _track) = Stage::new(SIZE, Preview::default(), Effects::none());
-        let late = open(camera.clone(), stage.input(FPS, |_| {}), || false).await;
+        let size = Sending::of(CameraQuality::Standard).size();
+        let (stage, _track) = Stage::new(size, Preview::default(), Effects::none());
+        let late = open(camera.clone(), None, stage.input(FPS, |_| {}), || false).await;
         assert!(late.is_err());
         assert_eq!(opened.load(Ordering::SeqCst), 0);
         assert!(
-            open(camera, stage.input(FPS, |_| {}), || true)
+            open(camera, None, stage.input(FPS, |_| {}), || true)
                 .await
                 .is_ok()
         );
@@ -402,6 +491,7 @@ mod tests {
         let source_type = concat!("Native", "VideoSource");
         for (file, text) in [
             ("camera/mod.rs", include_str!("mod.rs")),
+            ("camera/own_view.rs", include_str!("own_view.rs")),
             ("capture/camera.rs", include_str!("../capture/camera.rs")),
             (
                 "capture/mac_camera.rs",

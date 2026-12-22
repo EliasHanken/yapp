@@ -24,7 +24,8 @@ use crate::capture::{FrameSize, Preview};
 
 /// Where a camera's frames go before the track.
 pub(crate) struct Stage {
-    source: NativeVideoSource,
+    /// The track's; `None` for a preview, which has no track to send on.
+    source: Option<NativeVideoSource>,
     size: FrameSize,
     /// Where your own camera is drawn for you, from what is sent.
     preview: Preview,
@@ -48,12 +49,22 @@ impl Stage {
         let track =
             LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source.clone()));
         let stage = Arc::new(Stage {
-            source,
+            source: Some(source),
             size,
             preview,
             effects: Mutex::new(effects),
         });
         (stage, track)
+    }
+
+    /// A stage that sends nothing: its frames go through `effects` to `preview` alone.
+    pub(crate) fn unsent(size: FrameSize, preview: Preview, effects: Effects) -> Arc<Stage> {
+        Arc::new(Stage {
+            source: None,
+            size,
+            preview,
+            effects: Mutex::new(effects),
+        })
     }
 
     /// The handle a camera sends into, asked for `fps` frames a second; `ended` hears
@@ -97,7 +108,9 @@ impl Stage {
             frame_metadata: None,
             buffer,
         };
-        self.source.capture_frame(&frame);
+        if let Some(source) = &self.source {
+            source.capture_frame(&frame);
+        }
         // After it is on its way to the encoder, so drawing it never delays that.
         self.preview.offer(frame.buffer.as_ref());
     }

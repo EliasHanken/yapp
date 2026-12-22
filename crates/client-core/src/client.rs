@@ -273,6 +273,8 @@ pub enum ClientEvent {
     /// Your camera effect changed, or why it isn't running as chosen (see
     /// [`ClientHandle::camera_effect`] and [`ClientHandle::camera_effect_fallback`]).
     CameraEffectChanged,
+    /// Your choices about cameras changed (see [`ClientHandle::camera_settings`]).
+    CameraSettingsChanged,
     /// Whose cameras are received changed: someone turned theirs on or off, or the
     /// [bounded](crate::call::MAX_CAMERAS) choice moved (see
     /// [`ClientHandle::received_cameras`]).

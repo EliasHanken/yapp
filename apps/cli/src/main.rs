@@ -383,6 +383,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::ShareFrame { .. }
                         | ClientEvent::CameraChanged
                         | ClientEvent::CameraEffectChanged
+                        | ClientEvent::CameraSettingsChanged
                         | ClientEvent::CamerasChanged
                         | ClientEvent::CameraFrame { .. }
                         | ClientEvent::ScheduledChanged { .. }

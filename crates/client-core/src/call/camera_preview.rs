@@ -1,0 +1,326 @@
+//! Seeing your own camera before anyone else does (camera plan, "Desktop"): opened from
+//! your press, with your effect and your camera, for you alone. No call is needed, and
+//! nothing can be sent: the engine's side of it has no track ([`super::CallEngine::preview_camera`]).
+//!
+//! The system asks you first, if it hasn't. The preview then follows your effect and
+//! your camera settings as they change, and is over when you let go of it, when the
+//! camera goes away, or when your camera is turned on in a call: one camera at a time.
+
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::{Notify, broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
+
+use super::camera_settings::{CameraSetup, settings};
+use super::{
+    CallError, CallEvent, CallEvents, CameraEffectFallback, CameraLook, CaptureEnd, PreviewSize,
+    SelfView, ShareFrame, ShareFrames, YourCamera, effects,
+};
+use crate::client::{ClientEvent, ClientHandle};
+use crate::engine::Shared;
+
+/// A camera an engine opened for the person alone. Dropping it closes the camera.
+pub trait OpenCamera: Send {
+    /// What to do to its frames from the next one on, as [`super::Call::set_camera_look`].
+    fn set_look(&self, look: CameraLook);
+
+    /// Draw it so from now on.
+    fn show(&self, view: SelfView);
+}
+
+/// What an engine opens for a preview, and where it reports.
+pub struct PreviewRequest {
+    pub setup: CameraSetup,
+    pub look: CameraLook,
+    pub view: SelfView,
+    pub frames: ShareFrames,
+    /// Hears [`CallEvent::CameraEnded`] and [`CallEvent::CameraEffect`] only.
+    pub events: CallEvents,
+}
+
+/// News of your preview.
+#[derive(Debug, Clone)]
+pub enum PreviewNews {
+    /// The newest picture, with your effect done to it: what others would get.
+    Picture(ShareFrame),
+    /// Why your effect isn't running as chosen; `None`: it is again.
+    Effect(Option<CameraEffectFallback>),
+    /// It's over, and its camera closed. The last news.
+    Ended(PreviewEnd),
+}
+
+/// Why a preview is over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewEnd {
+    /// The system doesn't let this app use the camera.
+    Denied,
+    /// The camera went away.
+    SourceClosed,
+    /// Your camera is on, or coming on, in your call.
+    InCall,
+    /// Opening it or capturing failed.
+    Failed(String),
+}
+
+/// Your own camera, shown to you alone for as long as you hold this. Dropping it closes
+/// the camera, or calls off one still opening.
+pub struct CameraPreview {
+    news: Arc<News>,
+    closing: CancellationToken,
+    closed: CancellationToken,
+}
+
+impl CameraPreview {
+    /// The next news, however long it takes; `None` once it's over. Of pictures only
+    /// the newest waits.
+    pub async fn next(&self) -> Option<PreviewNews> {
+        self.news.next().await
+    }
+
+    /// Close the camera, or call off one still opening. The future returned is done once
+    /// it's let go of.
+    pub fn close(&self) -> impl Future<Output = ()> + Send + use<> {
+        self.closing.cancel();
+        self.closed.clone().cancelled_owned()
+    }
+}
+
+impl Drop for CameraPreview {
+    fn drop(&mut self) {
+        self.closing.cancel();
+    }
+}
+
+impl std::fmt::Debug for CameraPreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CameraPreview")
+    }
+}
+
+impl ClientHandle {
+    /// Whether this app can open a camera at all, a server or not.
+    pub fn has_camera(&self) -> bool {
+        self.shared.calls.engine().is_some_and(|e| e.has_camera())
+    }
+
+    /// Open your camera for you alone, at `size`. Only ever from the person's own
+    /// action: the system may ask them for the camera here. Called within the client's
+    /// runtime.
+    pub fn preview_camera(&self, size: PreviewSize) -> CameraPreview {
+        let news = Arc::<News>::default();
+        let closing = self.shared.cancel.child_token();
+        let run = run(self.shared.clone(), size, news.clone(), closing.clone());
+        let closed = CancellationToken::new();
+        let (told, over, done) = (news.clone(), closing.clone(), closed.clone().drop_guard());
+        // Detached: it ends with the preview, or with the client.
+        drop(tokio::spawn(async move {
+            // Dropping `run` closes the camera, or calls off one still opening.
+            let ended = over.run_until_cancelled_owned(run).await;
+            told.end(ended);
+            drop(done);
+        }));
+        CameraPreview {
+            news,
+            closing,
+            closed,
+        }
+    }
+}
+
+/// Keep a camera open for a preview, as the settings say, until it's over.
+async fn run(
+    sh: Arc<Shared>,
+    size: PreviewSize,
+    news: Arc<News>,
+    closing: CancellationToken,
+) -> PreviewEnd {
+    let Some(engine) = sh.calls.engine().cloned() else {
+        return PreviewEnd::Failed("this app has no camera".into());
+    };
+    let mut wake = sh.events.subscribe();
+    if in_call(&sh) {
+        return PreviewEnd::InCall;
+    }
+    if let Err(e) = engine.allow_camera().await {
+        return failed(e);
+    }
+    loop {
+        if in_call(&sh) {
+            return PreviewEnd::InCall;
+        }
+        let setup = settings(&sh).setup();
+        let mut look_rev = effects::revision(&sh);
+        let mut view = view(&sh, size);
+        let (events, mut heard) = CallEvents::channel();
+        let (into, over) = (news.clone(), closing.clone());
+        let opening = engine.preview_camera(PreviewRequest {
+            setup: setup.clone(),
+            look: effects::look(&sh),
+            view,
+            frames: ShareFrames::new(move |frame| {
+                if !over.is_cancelled() {
+                    into.picture(frame);
+                }
+            }),
+            events,
+        });
+        let open = match opening.await {
+            Ok(open) => open,
+            Err(e) => return failed(e),
+        };
+        loop {
+            // First what changed, while it opened included; then wait for more.
+            if in_call(&sh) {
+                return PreviewEnd::InCall;
+            }
+            let now = settings(&sh);
+            if now.setup() != setup {
+                // Another camera or quality: this one closes before that one opens.
+                drop(open);
+                news.waiting();
+                break;
+            }
+            if effects::revision(&sh) != look_rev {
+                look_rev = effects::revision(&sh);
+                open.set_look(effects::look(&sh));
+            }
+            let wanted = self::view(&sh, size);
+            if wanted != view {
+                view = wanted;
+                open.show(view);
+            }
+            if let Some(end) = change(&news, &mut wake, &mut heard).await {
+                return end;
+            }
+        }
+    }
+}
+
+/// Wait for something that may matter to a preview; `Some`: it's over.
+async fn change(
+    news: &News,
+    wake: &mut broadcast::Receiver<ClientEvent>,
+    heard: &mut mpsc::UnboundedReceiver<CallEvent>,
+) -> Option<PreviewEnd> {
+    loop {
+        tokio::select! {
+            woke = wake.recv() => match woke {
+                Ok(
+                    ClientEvent::CameraChanged
+                    | ClientEvent::CameraEffectChanged
+                    | ClientEvent::CameraSettingsChanged,
+                )
+                | Err(broadcast::error::RecvError::Lagged(_)) => return None,
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Closed) => {
+                    return Some(PreviewEnd::SourceClosed);
+                }
+            },
+            event = heard.recv() => match event {
+                Some(CallEvent::CameraEffect(fallback)) => news.effect(fallback),
+                Some(CallEvent::CameraEnded(CaptureEnd::Failed(why))) => {
+                    return Some(PreviewEnd::Failed(why));
+                }
+                // The engine let go of it without a word: the camera is gone too.
+                Some(CallEvent::CameraEnded(_)) | None => return Some(PreviewEnd::SourceClosed),
+                Some(_) => {}
+            },
+        }
+    }
+}
+
+/// How you see yourself, `size` big.
+pub(crate) fn view(sh: &Shared, size: PreviewSize) -> SelfView {
+    SelfView {
+        size,
+        mirrored: settings(sh).mirror,
+    }
+}
+
+/// Whether your camera is on, or coming on, in your call.
+fn in_call(sh: &Shared) -> bool {
+    matches!(
+        sh.calls.lock().camera,
+        YourCamera::On | YourCamera::Starting
+    )
+}
+
+fn failed(e: CallError) -> PreviewEnd {
+    match e {
+        CallError::CameraDenied => PreviewEnd::Denied,
+        e => PreviewEnd::Failed(e.to_string()),
+    }
+}
+
+/// News on its way to the app: the newest of each kind.
+#[derive(Default)]
+struct News {
+    waiting: Mutex<Waiting>,
+    told: Notify,
+}
+
+#[derive(Default)]
+struct Waiting {
+    picture: Option<ShareFrame>,
+    effect: Option<Option<CameraEffectFallback>>,
+    /// Over: with news of why, unless the app closed it.
+    over: Option<Option<PreviewEnd>>,
+}
+
+impl News {
+    fn picture(&self, picture: ShareFrame) {
+        self.tell(|w| w.picture = Some(picture));
+    }
+
+    fn effect(&self, fallback: Option<CameraEffectFallback>) {
+        self.tell(|w| w.effect = Some(fallback));
+    }
+
+    /// Another camera is opening: what the last one showed is no news.
+    fn waiting(&self) {
+        self.tell(|w| {
+            w.picture = None;
+            w.effect = Some(None);
+        });
+    }
+
+    fn end(&self, why: Option<PreviewEnd>) {
+        self.tell(|w| {
+            w.picture = None;
+            w.effect = None;
+            w.over = Some(why);
+        });
+    }
+
+    /// Once it's over nothing more is told: a late frame goes nowhere.
+    fn tell(&self, change: impl FnOnce(&mut Waiting)) {
+        let mut waiting = self.lock();
+        if waiting.over.is_none() {
+            change(&mut waiting);
+            drop(waiting);
+            self.told.notify_one();
+        }
+    }
+
+    async fn next(&self) -> Option<PreviewNews> {
+        loop {
+            {
+                let mut waiting = self.lock();
+                if let Some(fallback) = waiting.effect.take() {
+                    return Some(PreviewNews::Effect(fallback));
+                }
+                if let Some(picture) = waiting.picture.take() {
+                    return Some(PreviewNews::Picture(picture));
+                }
+                if let Some(over) = waiting.over.as_mut() {
+                    return over.take().map(PreviewNews::Ended);
+                }
+            }
+            self.told.notified().await;
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}

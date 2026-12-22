@@ -933,7 +933,11 @@ impl Shell {
             }
             // Whose cameras are drawn is read while rendering, which lets go of the
             // pictures of those no longer drawn. Effects aren't shown yet (camera slice 7).
-            Some(ClientEvent::CamerasChanged | ClientEvent::CameraEffectChanged) => {}
+            Some(
+                ClientEvent::CamerasChanged
+                | ClientEvent::CameraEffectChanged
+                | ClientEvent::CameraSettingsChanged,
+            ) => {}
             // Many a second: redraws only for a camera on screen (it notifies itself).
             Some(ClientEvent::CameraFrame { user_id }) => {
                 return self.camera_frame_came(user_id, cx);

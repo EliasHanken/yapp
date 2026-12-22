@@ -77,8 +77,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use yapp_client_core::call::{
-    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Connected,
-    DeviceSelection, MediaPass, ShareSource, ShareSupport,
+    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Camera,
+    Connected, DeviceSelection, MediaPass, OpenCamera, PreviewRequest, ShareSource, ShareSupport,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -191,6 +191,26 @@ impl CallEngine for LiveKitEngine {
     fn allow_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
         match self.cameras.clone() {
             Some(cameras) => Box::pin(camera::allow(cameras)),
+            None => Box::pin(async { Err(CallError::Camera("this app has no camera".into())) }),
+        }
+    }
+
+    fn cameras(&self) -> BoxFuture<'static, Result<Vec<Camera>, CallError>> {
+        match self.cameras.clone() {
+            Some(cameras) => Box::pin(camera::listed(cameras)),
+            None => Box::pin(async { Ok(Vec::new()) }),
+        }
+    }
+
+    fn preview_camera(
+        &self,
+        request: PreviewRequest,
+    ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
+        match self.cameras.clone() {
+            Some(cameras) => {
+                let segmenter = camera::effects::selfie();
+                Box::pin(camera::own_view(cameras, segmenter, request))
+            }
             None => Box::pin(async { Err(CallError::Camera("this app has no camera".into())) }),
         }
     }

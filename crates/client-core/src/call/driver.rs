@@ -348,6 +348,7 @@ impl Driver {
                         ClientEvent::AudioDevicesChanged
                         | ClientEvent::NoiseSuppressionChanged
                         | ClientEvent::CameraEffectChanged
+                        | ClientEvent::CameraSettingsChanged
                         | ClientEvent::EvenVoicesChanged,
                     ) => {
                         return Next::Continue;
