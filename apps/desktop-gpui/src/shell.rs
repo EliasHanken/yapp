@@ -873,6 +873,8 @@ impl Shell {
             Some(ClientEvent::ExportChanged(_)) => {}
             // The sidebar's count and the open requests page.
             Some(ClientEvent::DmRequestsChanged) => self.requests_changed(cx),
+            // Activity isn't on screen yet (its slice 4).
+            Some(ClientEvent::InboxChanged | ClientEvent::InboxChangeRefused { .. }) => {}
             // The sidebar's Friends and the open Friends page.
             Some(ClientEvent::FriendsChanged) => self.friends_changed(cx),
             // Who is in voice is read while rendering; it may call for a sound. A share

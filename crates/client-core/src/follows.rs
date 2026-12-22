@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::http::ThreadStateDto;
 
+use crate::api::ApiError;
 use crate::cache::{FollowedThread, ThreadFollow};
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
@@ -77,7 +78,8 @@ impl Shared {
     }
 
     /// Fetch the threads you follow (on connecting: changes made meanwhile weren't
-    /// heard), with their roots and summaries, and catch those behind up.
+    /// heard), with their roots and summaries, and catch those behind up. What you read
+    /// here that the server hasn't heard of, read offline, it's told now.
     pub(crate) async fn refresh_followed(&self) -> Result<()> {
         let recording = self.follow_fetch.start();
         let listed = self.api.followed_threads().await?;
@@ -88,10 +90,20 @@ impl Shared {
         let roots = listed.iter().map(|t| t.root.clone()).collect();
         self.cache.apply_messages(roots).await?;
         let meanwhile = recording.finish();
-        self.cache.replace_followed(listed, &meanwhile).await?;
+        let ahead = self.cache.replace_followed(listed, &meanwhile).await?;
         self.follows_changed();
         for (channel, root) in threads {
             crate::threads::summary_arrived(self, channel, root);
+        }
+        for (channel, root, seq) in ahead {
+            match self.api.mark_thread_read(channel, root, seq).await {
+                // Gone, or not yours to read any more.
+                Err(ApiError::Status {
+                    status: 400 | 403 | 404,
+                    ..
+                }) => tracing::debug!(%root, "the server refused a thread's read mark"),
+                sent => sent?,
+            }
         }
         Ok(())
     }
@@ -156,8 +168,8 @@ impl ClientHandle {
     }
 
     /// You've read the thread under `root` up to its newest reply held here: at once on
-    /// this device, and on the server (so on your others) when the server keeps read
-    /// marks and this is online; a failure there is only logged.
+    /// this device, and on the server (so on your others) when it keeps read marks: now,
+    /// or if that fails (offline, say) on the next connection, if you follow the thread.
     pub async fn read_thread(&self, channel: ChannelId, root: MessageId) -> Result<()> {
         let Some(seq) = self.shared.cache.mark_thread_read_to_newest(root).await? else {
             return Ok(());

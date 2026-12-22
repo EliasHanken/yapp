@@ -4,6 +4,7 @@
 //! client would use, so it exercises the real sync engine (ADR-0005).
 
 mod app;
+mod inbox;
 mod mcp;
 mod netsim;
 
@@ -59,6 +60,15 @@ enum Cmd {
         /// Fetch older pages until the history is complete.
         #[arg(long)]
         all: bool,
+    },
+    /// List everything that needs you, in every workspace (Activity): mentions, replies,
+    /// conversations, threads, requests, due reminders and reports. `*` marks what counts.
+    Inbox {
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: Option<inbox::InboxCmd>,
     },
     /// Revoke the session and delete this account's local data.
     Logout,
@@ -390,6 +400,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::RemindersChanged { .. }
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
+                        | ClientEvent::InboxChanged
+                        | ClientEvent::InboxChangeRefused { .. }
                         | ClientEvent::ExportChanged(_)
                         | ClientEvent::RingChanged { .. }
                         | ClientEvent::DeclinesChanged { .. }
@@ -442,6 +454,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 rows.iter().for_each(print_row);
             }
             c.shutdown().await;
+        }
+        Cmd::Inbox { json, cmd } => {
+            let c = restore(&cli).await?;
+            let code = inbox::run(&c, cmd.as_ref(), *json, wait).await;
+            c.shutdown().await;
+            return code;
         }
         Cmd::Fixture(FixtureCmd::Build { out, spec }) => fixture_build(out, spec).await?,
         Cmd::Dev(DevCmd::Netsim { listen, preset }) => {
