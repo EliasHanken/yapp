@@ -70,6 +70,7 @@ async fn a_report_reaches_only_that_workspace_s_moderators(pool: PgPool) {
     let alice = c.login("alice").await;
     let carol = c.login("carol").await;
     let mut dave_ws = c.gateway_with(&dave, &[MODERATION]).await;
+    assert_eq!(heard_open(&mut dave_ws).await, 0, "none as it connects");
     let mut dave_old = c.gateway_with(&dave, &[THREADS]).await;
     let mut bob_ws = c.gateway_with(&bob, &[MODERATION]).await;
     let m = c.say(&bob, c.s.a_general, "you are all fools").await;
@@ -142,6 +143,15 @@ async fn a_moderator_hears_the_count_on_connect_and_none_once_demoted(pool: PgPo
     })
     .await;
     assert_eq!(open, (ws, 1));
+    // Closed: heard live, and by an app that connects after it.
+    let group = c.queue(&dave, ws).await.remove(0);
+    let r = c
+        .resolve(&alice, &group, json!({ "action": "dismiss" }))
+        .await;
+    assert!(r.status().is_success(), "{}", r.status());
+    assert_eq!(heard_open(&mut dave_ws).await, 0);
+    let mut later = c.gateway_with(&dave, &[MODERATION, DIRECTORY]).await;
+    assert_eq!(heard_open(&mut later).await, 0);
     // A member isn't told on connect.
     let mut bob_ws = c.gateway_with(&bob, &[MODERATION]).await;
     c.say(&alice, c.s.a_general, "later").await;
@@ -642,6 +652,9 @@ async fn a_private_channels_report_reaches_only_moderators_who_can_read_it(pool:
     let bob = c.login("bob").await;
     let mut dave_ws = c.gateway_with(&dave, &[MODERATION]).await;
     let mut mia_ws = c.gateway_with(&mia, &[MODERATION]).await;
+    for app in [&mut dave_ws, &mut mia_ws] {
+        assert_eq!(heard_open(app).await, 0, "none as it connects");
+    }
     let m = c.say(&bob, private, "between us").await;
     assert_eq!(
         c.report_message(&alice, &m, "harassment").await,

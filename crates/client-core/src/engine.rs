@@ -17,8 +17,8 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, MCP, MODERATION, MUTE_TIMED,
-    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
+    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, MCP, MODERATION,
+    MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
     THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME, app_features,
 };
 
@@ -27,6 +27,7 @@ use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
+use crate::fetching::fetch_until_held;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
 use crate::session::SessionStorage;
@@ -133,6 +134,8 @@ pub(crate) struct Shared {
     pub(crate) server_friends: std::sync::atomic::AtomicBool,
     /// Your friends and friend requests, as the server last said (or the cache kept).
     pub(crate) friends: crate::friends::Friends,
+    /// Activity: everything that needs you.
+    pub(crate) inbox: crate::inbox::InboxState,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
@@ -579,6 +582,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::dm_requests::connected(sh, ready.features.iter().any(|f| f == DM_REQUESTS));
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
+            // What needs you may have changed on another device, or come, meanwhile.
+            crate::inbox::connected(sh, ready.features.iter().any(|f| f == INBOX));
             // The server registered this connection before Ready, so changes from now on
             // arrive as a resync; this fetch catches any made since the one before connecting.
             match sh.refresh_directory().await {
@@ -611,21 +616,17 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             // Nor were follows and read marks changed on other devices.
             if follows {
-                let follows_sh = sh.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = follows_sh.refresh_followed().await {
-                        tracing::debug!(error = %e, "fetching followed threads after connecting failed");
-                    }
+                fetch_until_held(sh, "followed threads", |sh| async move {
+                    sh.refresh_followed().await
                 });
             }
             // Nor were reminders set, cleared or come due meanwhile.
             if reminders {
-                let reminders_sh = sh.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = reminders_sh.refresh_reminders().await {
-                        tracing::debug!(error = %e, "fetching reminders after connecting failed");
-                    }
-                });
+                fetch_until_held(
+                    sh,
+                    "reminders",
+                    |sh| async move { sh.refresh_reminders().await },
+                );
             } else {
                 sh.forget_reminders();
             }
@@ -637,22 +638,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 }
             });
             // Blocks aren't pushed (another device may have changed them): fetch them.
-            let blocks_sh = sh.clone();
-            tokio::spawn(async move {
-                match blocks_sh.api.blocks().await {
-                    Ok(users) => {
-                        if blocks_sh
-                            .blocks
-                            .replace(users.iter().map(|u| u.id).collect())
-                        {
-                            let _ = blocks_sh.events.send(ClientEvent::BlocksChanged);
-                        }
-                    }
-                    Err(e) => {
-                        tracing::debug!(error = %e, "fetching blocks after connecting failed")
-                    }
-                }
-            });
+            fetch_until_held(sh, "blocks", |sh| async move { sh.refresh_blocks().await });
             if let Err(e) = sh.cache.make_outbox_due(now_ms()).await {
                 tracing::warn!(error = %e, "rescheduling outbox failed");
             }
@@ -665,6 +651,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         | ServerFrame::MessageUpdated { message }
         | ServerFrame::ThreadReply { message }
         | ServerFrame::ThreadReplyUpdated { message } => {
+            sh.reminded_message_changed(&message);
             match sh.cache.apply_messages(vec![message]).await {
                 Ok(d) => sh.applied(&d),
                 Err(e) => {
@@ -805,6 +792,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // conversation that became yours brings what was written before, too.
         ServerFrame::DirectoryChanged => match sh.refresh_directory().await {
             Ok(()) => {
+                // It hides what's in a channel you lost, and shows it again.
+                sh.inbox.want_read();
                 if let Err(e) = sh.catch_up_new_directs().await {
                     // The next connection's resume brings them instead.
                     tracing::debug!(error = %e, "fetching a new conversation's messages failed");
@@ -874,14 +863,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::DmRequestsChanged => crate::dm_requests::changed(sh),
         ServerFrame::FriendsChanged => crate::friends::changed(sh),
         ServerFrame::RemindersChanged => {
-            let sh = sh.clone();
-            tokio::spawn(async move {
-                if let Err(e) = sh.refresh_reminders().await {
-                    tracing::debug!(error = %e, "fetching reminders after a change failed");
-                }
-            });
+            fetch_until_held(
+                sh,
+                "reminders",
+                |sh| async move { sh.refresh_reminders().await },
+            );
         }
         ServerFrame::VoiceSnapshot { states } => {
+            // The counts of reports come before it.
+            crate::reports::all_told(sh);
             crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));
             sh.voice.replace(sh.user.id, states);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
@@ -932,8 +922,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
-        // Activity (`inbox.v1`): not named yet either, until its slice 3.
-        ServerFrame::InboxChanged => {}
+        ServerFrame::InboxChanged => sh.inbox.want_read(),
     }
     None
 }
@@ -1069,9 +1058,8 @@ async fn send_message(sh: &Shared, it: &OutboxItem) -> Result<crate::api::Sent, 
                         .load(std::sync::atomic::Ordering::Relaxed),
                 poll: None,
                 silent: it.silent,
-                // Said once this app keeps Activity (its slice 3): a server without
-                // `inbox.v1` refuses the field.
-                thread_read_seq: None,
+                // A server without `inbox.v1` refuses the field.
+                thread_read_seq: it.thread_read_seq.filter(|_| sh.inbox.is_on()),
             },
         )
         .await
@@ -1150,7 +1138,10 @@ async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<crate::api:
     };
     match stored {
         // Its row's delivery state changed (sent rows were announced above).
-        Ok(()) => sh.local_changed(it.channel_id, it.thread_root, it.also_in_channel),
+        Ok(()) => {
+            sh.inbox.answer_settled();
+            sh.local_changed(it.channel_id, it.thread_root, it.also_in_channel);
+        }
         Err(e) => tracing::warn!(error = %e, "updating outbox failed"),
     }
 }
