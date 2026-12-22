@@ -155,6 +155,7 @@ mod welcome;
 mod welcome_page;
 mod whats_new;
 mod workspace_apps;
+mod workspace_menu;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
 

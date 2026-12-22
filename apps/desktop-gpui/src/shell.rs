@@ -203,6 +203,8 @@ pub struct Shell {
     /// Around the channel's composer and the thread's: whether the keys are inside.
     pub(crate) composer_focus: FocusHandle,
     pub(crate) thread_composer_focus: FocusHandle,
+    /// The open workspace's menu, from its name (`workspace_menu.rs`).
+    pub(crate) workspace_menu: crate::ui::menu::ContextMenu<WorkspaceId>,
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
     pub(crate) channel_menu:
         crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
@@ -527,6 +529,7 @@ impl Shell {
             kept_unread: None,
             composer_focus: cx.focus_handle(),
             thread_composer_focus: cx.focus_handle(),
+            workspace_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             mute_end_watch: None,
             poll_voters: Default::default(),
@@ -1631,7 +1634,7 @@ impl Shell {
         self.open_members_with(ws, private_channel, landing, window, cx);
     }
 
-    fn open_members_with(
+    pub(crate) fn open_members_with(
         &mut self,
         ws: usize,
         private_channel: Option<(ChannelId, String)>,
@@ -2136,18 +2139,10 @@ impl Shell {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .px(Theme::space(4))
+                    .px(Theme::space(2))
                     .border_b_1()
                     .border_color(c.line)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(ws.map(|w| w.name.clone()).unwrap_or_default()),
-                    ),
+                    .children(self.render_workspace_name(cx)),
             )
             .child(
                 div()
