@@ -4,7 +4,6 @@
 //! what's drawn for them is only what this app already holds for its reader
 //! ([`yapp_client_core::cards::Reader`]).
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::{
@@ -53,9 +52,6 @@ impl Place<'_> {
 /// What drawing nodes keeps between frames.
 #[derive(Default)]
 pub(crate) struct NodeState {
-    /// People a card named whom we didn't know, asked about since the list was fetched:
-    /// asking again for the same ones would change nothing.
-    asked: HashSet<(ChannelId, UserId)>,
     /// A `time` was drawn since the clock last ticked.
     time_drawn: bool,
     clock_runs: bool,
@@ -234,27 +230,10 @@ impl Shell {
     }
 
     /// Fetch who can read `channel` again if `ids` name someone we don't know there: they
-    /// may have joined since. Once for each, so an id that's nobody doesn't ask forever.
+    /// may have joined since.
     fn ask_who_they_are(&mut self, channel: ChannelId, ids: &[UserId], cx: &mut Context<Self>) {
-        if self.fixture {
-            return;
-        }
-        let mut news = false;
-        for id in self.node_reader(channel).unknown(ids) {
-            news |= self.nodes.asked.insert((channel, id));
-        }
-        if news {
-            self.load_channel_people(channel, cx);
-        }
-    }
-
-    /// Who can read a channel may have changed: ask again, so a card doesn't name someone
-    /// who left.
-    pub(crate) fn channel_people_changed(&mut self, cx: &mut Context<Self>) {
-        self.nodes.asked.clear();
-        if let Some(channel) = self.channel {
-            self.load_channel_people(channel, cx);
-        }
+        let unknown = self.node_reader(channel).unknown(ids);
+        self.unknown_people_named(channel, &unknown, cx);
     }
 
     /// Redraw as each minute starts, for as long as a `time` is on screen.
