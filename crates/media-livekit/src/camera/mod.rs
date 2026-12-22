@@ -30,6 +30,7 @@ use yapp_client_core::call::{
     CaptureEnd, ChosenCamera,
 };
 
+use crate::awake::DisplayAwake;
 use crate::capture::{
     CameraInfo, CameraPermission, CameraSource, Capture, CaptureError, FrameSize, Preview,
 };
@@ -104,6 +105,8 @@ struct Published {
     wanted: Wanted,
     /// Dropping it closes the camera.
     _capture: Capture,
+    /// Or the screen would lock while you only talk, and the lock turns the camera off.
+    _display: DisplayAwake,
 }
 
 impl CameraSender {
@@ -254,6 +257,7 @@ impl Opening {
                 Ok(Published {
                     wanted: turn.wanted,
                     _capture: capture,
+                    _display: DisplayAwake::new("Your camera is on in a call"),
                 })
             }
             Err(e) => {

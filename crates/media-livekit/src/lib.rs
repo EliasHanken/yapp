@@ -60,6 +60,7 @@
 //! a simulcast `camera` track ([`camera`]). Others' cameras are received only while
 //! watched, at the size they're drawn, as shares are.
 
+mod awake;
 mod call;
 mod camera;
 pub mod capture;

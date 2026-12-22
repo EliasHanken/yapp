@@ -61,7 +61,7 @@ objc2-screen-capture-kit = { version = "0.3", default-features = false, features
 # Camera capture on Windows (src/capture/win_camera/), through Media Foundation. The same
 # version GPUI and cpal use.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", default-features = false, features = ["std", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader"] }
+windows = { version = "0.62", default-features = false, features = ["std", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # AGPL server used only to run the end-to-end test; dev-dependencies are not part of
