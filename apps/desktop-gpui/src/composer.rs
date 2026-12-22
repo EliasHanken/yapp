@@ -865,7 +865,8 @@ pub(crate) fn actions_button(
 }
 
 /// The labelled half of the split at the end of the tool row: `Send ↵`, or `Run ↵`
-/// for a command. Without `in_words` it's the arrow alone, and the tooltip says it.
+/// for a command. Without `in_words` it's the arrow alone, and the tooltip says it: drawn,
+/// as the key's name is a word of its own away from macOS.
 pub(crate) fn send_button(
     label: &'static str,
     in_words: bool,
@@ -892,19 +893,20 @@ pub(crate) fn send_button(
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
         .map(|d| match in_words {
-            true => d.child(label),
-            false => d.tooltip(crate::ui::tooltip::Tooltip::with_keys(
-                label,
-                Some("enter"),
-                *t,
-            )),
+            true => d.child(label).child(
+                div()
+                    .text_size(px(t.size.caption - 0.5))
+                    .opacity(0.7)
+                    .child(shortcut::label("enter")),
+            ),
+            false => d
+                .tooltip(crate::ui::tooltip::Tooltip::with_keys(
+                    label,
+                    Some("enter"),
+                    *t,
+                ))
+                .child(icon(Icon::Enter, 14.0, c.on_strong)),
         })
-        .child(
-            div()
-                .text_size(px(t.size.caption - 0.5))
-                .opacity(0.7)
-                .child(shortcut::label("enter")),
-        )
 }
 
 /// Which composer shows `timeline`, given what the channel's and the thread's show.
