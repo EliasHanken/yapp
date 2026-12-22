@@ -1,29 +1,39 @@
 //! Activity (`inbox.v1`): the messages that need you. Mentions and replies come to it when
 //! they're written, for people who can read them; it lists each only while they still can,
-//! and it is theirs alone.
+//! and it is theirs alone. Finishing one, by hand or by answering, holds on every device,
+//! and in time old ones are tidied away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "support/mod.rs"]
 mod support;
 
+use std::time::Duration;
+
+use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, PW, error_code};
+use support::{Ctx, PW, Ws, error_code, next_matching};
+use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, ClientMessageId, MAX_MENTIONED, MessageId, UserId, WorkspaceId};
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{MessageDto, OpenDirectResponse};
-use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse, MAX_INBOX_PAGE};
+use yapp_protocol::inbox::{
+    InboxItemDto, InboxKind, InboxResponse, MAX_INBOX_DONE, MAX_INBOX_PAGE,
+};
 use yapp_server::app::Config;
 use yapp_server::auth::hash_password;
+use yapp_server::inbox::{DONE_DAYS, MAX_OPEN, OPEN_DAYS, PUT_BACK_DAYS, sweep};
 use yapp_server::testing::{add_channel_member, add_member, insert_user};
 
 const APP: &str = "threads.v1, forum.v1, inbox.v1";
+const FEATURES: &[&str] = &["resume.v1", "threads.v1", "inbox.v1"];
 
 /// Room to send more than a person would.
 fn busy() -> Config {
     Config {
-        sends_per_user: (10_000, std::time::Duration::from_secs(1)),
-        changes: (10_000, std::time::Duration::from_secs(1)),
+        sends_per_user: (10_000, Duration::from_secs(1)),
+        changes: (10_000, Duration::from_secs(1)),
         ..Config::default()
     }
 }
@@ -113,6 +123,48 @@ impl Ctx {
     async fn listed(&self, token: &str) -> Vec<(MessageId, InboxKind)> {
         let items = self.needs(token).await;
         items.iter().map(|i| (i.message.id, i.kind)).collect()
+    }
+
+    async fn set_done(&self, token: &str, body: Value) -> reqwest::Response {
+        self.http
+            .put(self.url("/v1/inbox/done"))
+            .bearer_auth(token)
+            .header("yapp-features", APP)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn finish(&self, token: &str, ids: &[MessageId]) {
+        let body = json!({ "message_ids": ids, "done": true });
+        let r = self.set_done(token, body).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    async fn put_back(&self, token: &str, ids: &[MessageId]) {
+        let body = json!({ "message_ids": ids, "done": false });
+        let r = self.set_done(token, body).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// The first page of what they finished.
+    async fn finished(&self, token: &str) -> Vec<MessageId> {
+        let items = self.page(token, "?done=true").await.items;
+        assert!(items.iter().all(|i| i.done_at.is_some()));
+        items.iter().map(|i| i.message.id).collect()
+    }
+
+    /// Make every item `days` older: when it came, and when it was finished.
+    async fn days_pass(&self, days: i32) {
+        sqlx::query(
+            "UPDATE inbox_items SET since = since - make_interval(days => $1), \
+             done_at = done_at - make_interval(days => $1)",
+        )
+        .bind(days)
+        .execute(&self.pool)
+        .await
+        .unwrap();
     }
 
     /// Someone new in `ws`, signed in.
@@ -236,6 +288,7 @@ async fn losing_access_hides_an_item_until_it_comes_back(pool: PgPool) {
     let nothing = InboxResponse {
         items: Vec::new(),
         next_cursor: None,
+        done: Vec::new(),
     };
     assert_eq!(c.page(&bob, "").await, nothing, "out of the workspace");
 
@@ -273,6 +326,11 @@ async fn a_deleted_message_leaves_for_good(pool: PgPool) {
     c.deletes(&alice, &named).await;
     assert!(c.needs(&bob).await.is_empty());
     assert_eq!(c.rows().await, 0, "not only hidden");
+
+    let named = c.says(&alice, c.s.a_general, "@bob again").await;
+    c.finish(&bob, &[named.id]).await;
+    c.deletes(&alice, &named).await;
+    assert!(c.finished(&bob).await.is_empty(), "nor among the finished");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -400,7 +458,7 @@ async fn pages_go_back_without_missing_or_repeating_one(pool: PgPool) {
     written.reverse();
     assert_eq!(listed, written);
 
-    for bad in ["x", "1", "1.x", "", "99999999999999999999.0"] {
+    for bad in ["x", "o", "o.1", "o.1.x", "", "o.99999999999999999999.0"] {
         let r = c.inbox_as(&bob, APP, &format!("?before={bad}")).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad:?}");
         assert_eq!(error_code(r).await, "invalid_request");
@@ -465,9 +523,315 @@ async fn naming_someone_waits_for_nothing(pool: PgPool) {
         .await
         .unwrap();
     let named = c.says(&alice, c.s.a_general, "@bob hi");
-    let named = tokio::time::timeout(std::time::Duration::from_secs(5), named)
+    let named = tokio::time::timeout(Duration::from_secs(5), named)
         .await
         .expect("sent while his row is held");
     held.rollback().await.unwrap();
     assert_eq!(c.listed(&bob).await, [(named.id, InboxKind::Mention)]);
+}
+
+fn changed(f: ServerFrame) -> Option<()> {
+    matches!(f, ServerFrame::InboxChanged).then_some(())
+}
+
+async fn hears(ws: &mut Ws) {
+    next_matching(ws, "inbox.changed", changed).await;
+}
+
+/// No `inbox.changed` comes for a little while.
+async fn quiet(ws: &mut Ws, why: &str) {
+    let until = tokio::time::Instant::now() + Duration::from_millis(300);
+    while let Ok(Some(Ok(Message::Text(t)))) = tokio::time::timeout_at(until, ws.next()).await {
+        if let Ok(Some(frame)) = ServerFrame::decode(&t) {
+            assert!(changed(frame).is_none(), "{why}");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn done_and_put_back_hold_on_every_device(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, other) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("bob").await,
+    );
+    let first = c.says(&alice, c.s.a_general, "@bob one").await.id;
+    let second = c.says(&alice, c.s.a_general, "@bob two").await.id;
+    let mut there = c.gateway_with(&other, FEATURES).await;
+    let mut old = c.gateway(&other).await;
+    let mut hers = c.gateway_with(&alice, FEATURES).await;
+
+    c.finish(&bob, &[first]).await;
+    hears(&mut there).await;
+    let now = c.page(&other, "").await;
+    assert_eq!(now.items.len(), 1);
+    assert_eq!((now.items[0].message.id, now.done), (second, vec![first]));
+    assert_eq!(c.finished(&other).await, [first]);
+
+    c.finish(&bob, &[first]).await;
+    quiet(&mut there, "finishing it twice changes nothing").await;
+
+    c.finish(&other, &[second]).await;
+    assert_eq!(
+        c.finished(&bob).await,
+        [second, first],
+        "last finished first"
+    );
+    c.put_back(&bob, &[first, second]).await;
+    let listed: Vec<MessageId> = c.listed(&other).await.iter().map(|(id, _)| *id).collect();
+    assert_eq!(listed, [second, first], "back where they were");
+    assert!(c.page(&bob, "").await.done.is_empty());
+
+    quiet(&mut old, "an app that doesn't speak it").await;
+    quiet(&mut hers, "someone else").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_your_own_items_change_and_the_rest_are_passed_over(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (_, eve) = c.joins("eve", c.s.ws_a).await;
+    let m = c.says(&alice, c.s.a_general, "@bob @eve").await.id;
+    c.finish(&eve, &[m, MessageId::new()]).await;
+    assert_eq!(c.listed(&bob).await, [(m, InboxKind::Mention)]);
+    c.finish(&alice, &[m]).await;
+    assert_eq!(c.listed(&bob).await, [(m, InboxKind::Mention)]);
+
+    // One he can't see any more doesn't change either, and the answer doesn't tell.
+    c.change(
+        "DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2",
+        c.s.ws_a.as_uuid(),
+        c.s.bob,
+    )
+    .await;
+    c.finish(&bob, &[m]).await;
+    add_member(&c.pool, c.s.ws_a, c.s.bob, "member").await;
+    assert_eq!(c.listed(&bob).await, [(m, InboxKind::Mention)]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn finished_items_you_lost_are_named_nowhere(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    add_channel_member(&c.pool, c.s.a_private, c.s.bob).await;
+    let m = c.says(&alice, c.s.a_private, "@bob secret").await.id;
+    c.finish(&bob, &[m]).await;
+    assert_eq!(c.finished(&bob).await, [m]);
+    c.change(
+        "DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2",
+        c.s.a_private.as_uuid(),
+        c.s.bob,
+    )
+    .await;
+    assert!(c.finished(&bob).await.is_empty());
+    assert!(c.page(&bob, "").await.done.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_change_names_a_hundred_at_most_and_nothing_else(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    let ids: Vec<MessageId> = (0..=MAX_INBOX_DONE).map(|_| MessageId::new()).collect();
+    for bad in [
+        json!({ "message_ids": ids, "done": true }),
+        json!({ "message_ids": [], "done": true, "user_id": c.s.alice }),
+        json!({ "message_ids": [] }),
+    ] {
+        assert_eq!(
+            c.set_done(&bob, bad).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn answering_finishes_it(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ch = c.s.a_general;
+    let mut ws = c.gateway_with(&bob, FEATURES).await;
+
+    let quoted = c.says(&alice, ch, "@bob one").await;
+    let root = c.says(&alice, ch, "@bob two").await;
+    let within = c.in_thread(&alice, &root, "@bob three").await;
+    let left = c.says(&alice, ch, "@bob four").await;
+    for _ in 0..4 {
+        hears(&mut ws).await;
+    }
+    c.says(&bob, ch, "just talking").await;
+    let r = c
+        .http
+        .put(c.url(&format!(
+            "/v1/channels/{ch}/messages/{}/reactions/👀",
+            left.id
+        )))
+        .bearer_auth(&bob)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    quiet(&mut ws, "neither talk nor a reaction answers").await;
+    assert_eq!(c.needs(&bob).await.len(), 4);
+
+    c.quotes(&bob, &quoted, "yes").await;
+    hears(&mut ws).await;
+    assert_eq!(c.finished(&bob).await, [quoted.id]);
+    c.in_thread(&bob, &root, "done, both").await;
+    hears(&mut ws).await;
+    let finished = c.finished(&bob).await;
+    assert_eq!(finished.len(), 3);
+    assert!(finished.contains(&root.id) && finished.contains(&within.id));
+    assert_eq!(c.listed(&bob).await, [(left.id, InboxKind::Mention)]);
+}
+
+/// Sending never waits for a change to the sender's items: the channel is locked
+/// meanwhile, for everyone.
+#[sqlx::test(migrations = "./migrations")]
+async fn answering_waits_for_nothing(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let asked = c.says(&alice, c.s.a_general, "@bob?").await;
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM inbox_items FOR UPDATE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let answer = c.quotes(&bob, &asked, "yes");
+    tokio::time::timeout(Duration::from_secs(5), answer)
+        .await
+        .expect("sent while his item is held");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn devices_hear_of_each_change_unless_it_is_in_a_channel_they_lost(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (_, eve) = c.joins("eve", c.s.ws_a).await;
+    let ch = c.s.a_general;
+    let mut ws = c.gateway_with(&bob, FEATURES).await;
+    let mut eves = c.gateway_with(&eve, FEATURES).await;
+
+    let m = c.says(&alice, ch, "@bob hi").await;
+    hears(&mut ws).await;
+    c.edits(&alice, &m, "@eve hi").await;
+    hears(&mut ws).await;
+    hears(&mut eves).await;
+    c.edits(&alice, &m, "@eve @bob hi").await;
+    hears(&mut ws).await;
+    c.deletes(&alice, &m).await;
+    hears(&mut ws).await;
+    hears(&mut eves).await;
+    c.blocks(&bob, c.s.alice, true).await;
+    hears(&mut ws).await;
+
+    let (gone, changed) = (
+        c.says(&alice, ch, "@eve one").await,
+        c.says(&alice, ch, "@eve two").await,
+    );
+    hears(&mut eves).await;
+    hears(&mut eves).await;
+    sqlx::query(
+        "DELETE FROM memberships WHERE user_id = (SELECT id FROM users WHERE username = 'eve')",
+    )
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    c.deletes(&alice, &gone).await;
+    c.edits(&alice, &changed, "nobody").await;
+    quiet(&mut eves, "what happens there isn't hers to hear").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn finished_pages_have_their_own_cursors(pool: PgPool) {
+    let c = Ctx::with_config(pool, busy()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let mut ids = Vec::new();
+    for i in 0..MAX_INBOX_PAGE + 5 {
+        ids.push(c.says(&alice, c.s.a_general, &format!("@bob {i}")).await.id);
+    }
+    // Finished together, as "Done with all seen" does: at one moment.
+    c.finish(&bob, &ids[..100]).await;
+    c.finish(&bob, &ids[100..]).await;
+    let first = c.page(&bob, "?done=true").await;
+    let cursor = first.next_cursor.unwrap();
+    let last = c.page(&bob, &format!("?done=true&before={cursor}")).await;
+    let mut listed: Vec<MessageId> = first
+        .items
+        .iter()
+        .chain(&last.items)
+        .map(|i| i.message.id)
+        .collect();
+    listed.sort();
+    listed.dedup();
+    assert_eq!((listed, last.next_cursor), (ids, None));
+    let r = c.inbox_as(&bob, APP, &format!("?before={cursor}")).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "the other list's");
+}
+
+// The sweep. Not how many it took: the server's own first pass may only come now.
+
+#[sqlx::test(migrations = "./migrations")]
+async fn old_items_are_finished_and_later_forgotten(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let old = c.says(&alice, c.s.a_general, "@bob old").await.id;
+    c.days_pass(1).await;
+    let newer = c.says(&alice, c.s.a_general, "@bob newer").await.id;
+    // Connected before any is old enough for the server's own first pass.
+    let mut ws = c.gateway_with(&bob, FEATURES).await;
+    c.days_pass(OPEN_DAYS - 1).await;
+    sweep(c.srv.state()).await.unwrap();
+    hears(&mut ws).await;
+    assert_eq!(c.listed(&bob).await, [(newer, InboxKind::Mention)]);
+    assert_eq!(c.finished(&bob).await, [old]);
+
+    // Put back, it stays a while, however old it is.
+    c.put_back(&bob, &[old]).await;
+    c.days_pass(PUT_BACK_DAYS - 1).await;
+    sweep(c.srv.state()).await.unwrap();
+    assert_eq!(c.listed(&bob).await, [(old, InboxKind::Mention)]);
+    c.days_pass(1).await;
+    sweep(c.srv.state()).await.unwrap();
+    assert_eq!(c.finished(&bob).await, [old, newer]);
+
+    c.days_pass(DONE_DAYS).await;
+    sweep(c.srv.state()).await.unwrap();
+    assert_eq!(c.rows().await, 0, "forgotten");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_oldest_beyond_the_most_are_finished(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (_, eve) = c.joins("eve", c.s.ws_a).await;
+    let hers = c.says(&alice, c.s.a_general, "@eve").await.id;
+    c.says(&alice, c.s.a_general, "from before").await;
+    // More messages than a person writes in a test, and each needs bob.
+    sqlx::query(
+        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body) \
+         SELECT gen_random_uuid(), $1, 1000 + n, $2, gen_random_uuid(), 'm' || n \
+         FROM generate_series(1, $3) n",
+    )
+    .bind(c.s.a_general.as_uuid())
+    .bind(c.s.alice.as_uuid())
+    .bind(MAX_OPEN as i32 + 3)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO inbox_items (user_id, message_id, kind, since) \
+         SELECT $1, id, 'mention', now() - make_interval(mins => (2000 - seq)::int) \
+         FROM messages WHERE seq > 1000",
+    )
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sweep(c.srv.state()).await.unwrap();
+    let finished = c.page(&bob, "?done=true").await.items;
+    let mut bodies: Vec<&str> = finished.iter().map(|i| i.message.body.as_str()).collect();
+    bodies.sort_unstable();
+    assert_eq!(bodies, ["m1", "m2", "m3"], "the oldest");
+    assert_eq!(c.listed(&eve).await, [(hers, InboxKind::Mention)]);
 }

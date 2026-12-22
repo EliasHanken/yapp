@@ -3,6 +3,14 @@
 //!
 //! - What needs you, newest first: `GET /v1/inbox[?before=<cursor>]` ([`InboxResponse`],
 //!   [`MAX_INBOX_PAGE`] a page).
+//! - What you finished, the last finished first: the same with `done=true`.
+//! - Finish items, or put them back: `PUT /v1/inbox/done` ([`SetInboxDoneRequest`],
+//!   answered `204`). Several at once: it counts as one of your small changes, so an app
+//!   gathers what's finished quickly after each other.
+//!
+//! Your devices hear of every change as `inbox.changed`, which says nothing more, and read
+//! the list again. So should an app after connecting, and after `directory.changed`, as
+//! what you can read changed.
 //!
 //! The server puts a message here when it's written: one that mentions you or quotes a
 //! message of yours, in a channel or a group conversation you can read. Nothing for your
@@ -13,14 +21,21 @@
 //! A message shows here only while you can read it: not once it's deleted, nor after you
 //! lose its channel, nor while you block its author. Getting the channel back, or
 //! unblocking, shows it again.
+//!
+//! Answering finishes an item too: a message of yours that quotes it, or one in its
+//! thread. A reaction doesn't. In time the server finishes old ones itself, the oldest
+//! first, and forgets those finished long ago; how long isn't part of the protocol.
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+use yapp_domain::MessageId;
 
 use crate::http::MessageDto;
 
 /// Items in one page of `GET /v1/inbox`.
 pub const MAX_INBOX_PAGE: usize = 100;
+/// Messages one `PUT /v1/inbox/done` names at most.
+pub const MAX_INBOX_DONE: usize = 100;
 
 /// Why a message needs you.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -49,6 +64,13 @@ pub struct InboxItemDto {
     /// answered. Reading it here or on another device doesn't change the list, so
     /// `inbox.changed` doesn't tell of it: `read.updated` and `thread.state` do.
     pub seen: bool,
+    /// When it was finished; `None` while it needs you.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub done_at: Option<OffsetDateTime>,
 }
 
 /// `GET /v1/inbox`.
@@ -58,4 +80,20 @@ pub struct InboxResponse {
     /// `before` for the next page; `None` on the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// The messages you finished lately, the last first: what an app shows as needing you
+    /// by its own reading (a red @ on a channel) and shouldn't any more. Only on the first
+    /// page of what needs you.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done: Vec<MessageId>,
+}
+
+/// Body of `PUT /v1/inbox/done`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetInboxDoneRequest {
+    /// At most [`MAX_INBOX_DONE`]. One that isn't in your list (any more) is passed over,
+    /// so a change made offline can always be sent.
+    pub message_ids: Vec<MessageId>,
+    /// `true` finishes them, `false` puts them back.
+    pub done: bool,
 }

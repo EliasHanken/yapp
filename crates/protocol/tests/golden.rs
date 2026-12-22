@@ -2475,12 +2475,13 @@ fn golden_reminders() {
 /// Activity (`inbox.v1`).
 #[test]
 fn golden_inbox() {
-    use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse};
+    use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse, SetInboxDoneRequest};
     let mention = InboxItemDto {
         message: message(),
         kind: InboxKind::Mention,
         since: datetime!(2026-12-13 10:24:00 UTC),
         seen: false,
+        done_at: None,
     };
     check(
         "inbox_response",
@@ -2490,12 +2491,24 @@ fn golden_inbox() {
                 InboxItemDto {
                     kind: InboxKind::Reply,
                     seen: true,
+                    done_at: Some(datetime!(2026-12-13 11:00:00 UTC)),
                     ..mention
                 },
             ],
-            next_cursor: Some("1765621440000000.01900000000070008000000000000004".into()),
+            next_cursor: Some("o.1765621440000000.01900000000070008000000000000004".into()),
+            done: vec![MessageId::from_uuid(uid(9))],
         },
     );
+    check(
+        "set_inbox_done_request",
+        &SetInboxDoneRequest {
+            message_ids: vec![MessageId::from_uuid(uid(4))],
+            done: true,
+        },
+    );
+    check("frame_inbox_changed", &ServerFrame::InboxChanged);
+    let extra = r#"{"message_ids":[],"done":true,"until":"tomorrow"}"#;
+    assert!(serde_json::from_str::<SetInboxDoneRequest>(extra).is_err());
 }
 
 #[test]

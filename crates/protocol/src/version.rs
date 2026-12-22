@@ -156,8 +156,9 @@ pub const CALLS_DIRECT: &str = "calls.direct.v1";
 /// routes; an app without it is answered as on an unknown route.
 pub const CAMERA: &str = "camera.v1";
 /// Activity (docs/plans/2026-12-22-activity-inbox.md, see [`crate::inbox`]): the messages
-/// that need you, kept by the server: `GET /v1/inbox`. A server without it has no such
-/// route; an app without it is answered as on an unknown route.
+/// that need you, kept by the server: `GET /v1/inbox`, `PUT /v1/inbox/done` and the
+/// `inbox.changed` frame. A server without it has none of these; an app without it is
+/// answered as on an unknown route, and never sent the frame.
 pub const INBOX: &str = "inbox.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.

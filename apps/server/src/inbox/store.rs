@@ -2,12 +2,13 @@
 //! so nobody else can read or change it, or learn it exists.
 
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{MessageId, UserId};
 use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse, MAX_INBOX_PAGE};
 
+use super::{OPEN_DAYS, PUT_BACK_DAYS};
 use crate::authz::readable_predicate;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
@@ -35,23 +36,44 @@ macro_rules! from_items {
     };
 }
 
+/// Which of someone's two lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    /// What needs them, the newest first.
+    Open,
+    /// What they finished, the last finished first.
+    Done,
+}
+
+impl List {
+    /// How its cursors start.
+    fn tag(self) -> &'static str {
+        match self {
+            List::Open => "o",
+            List::Done => "d",
+        }
+    }
+}
+
 /// Where the next page starts: after this item. Opaque to apps: [`Cursor::encode`] and
 /// [`Cursor::decode`] are its only spellings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
+    /// When it came to need them, or in [`List::Done`] was finished.
     at: OffsetDateTime,
     message: Uuid,
 }
 
 impl Cursor {
-    fn encode(&self) -> String {
+    fn encode(&self, list: List) -> String {
         let at = self.at.unix_timestamp_nanos();
-        format!("{at}.{}", self.message.simple())
+        format!("{}.{at}.{}", list.tag(), self.message.simple())
     }
 
-    pub fn decode(text: &str) -> Result<Cursor, AppError> {
+    pub fn decode(text: &str, list: List) -> Result<Cursor, AppError> {
         let read = || {
-            let (at, message) = text.split_once('.')?;
+            let rest = text.strip_prefix(list.tag())?.strip_prefix('.')?;
+            let (at, message) = rest.split_once('.')?;
             Some(Cursor {
                 at: OffsetDateTime::from_unix_timestamp_nanos(at.parse().ok()?).ok()?,
                 message: Uuid::try_parse(message).ok()?,
@@ -67,10 +89,39 @@ struct Held {
     message_id: Uuid,
     kind: String,
     since: OffsetDateTime,
+    done_at: Option<OffsetDateTime>,
     seen: bool,
 }
 
-/// A stored kind as the protocol's; one an older build doesn't know is left out by apps.
+/// A page of one list: the items `$state` picks, by `$at`, the latest first.
+macro_rules! page_of {
+    ($state:literal, $at:literal) => {
+        concat!(
+            "SELECT i.message_id, i.kind, i.since, i.done_at, \
+             coalesce(msg.seq <= rs.seq, false) \
+                 OR coalesce(msg.thread_seq <= tf.read_seq, false) AS seen ",
+            from_items!(),
+            "LEFT JOIN read_states rs ON rs.user_id = $1 AND rs.channel_id = c.id \
+             LEFT JOIN thread_follows tf ON tf.user_id = $1 AND tf.root_id = msg.thread_root \
+             WHERE ",
+            $state,
+            " AND ($2 OR msg.seq IS NOT NULL) AND ($3 OR c.medium <> 'forum') \
+             AND ($4::timestamptz IS NULL OR (",
+            $at,
+            ", i.message_id) < ($4, $5)) AND ",
+            visible!(),
+            " ORDER BY ",
+            $at,
+            " DESC, i.message_id DESC LIMIT $6"
+        )
+    };
+}
+
+/// How many messages finished lately the first page names: past these, a device that was
+/// away may show one as needing you by its own reading until it's read.
+const DONE_NAMED: i64 = 200;
+
+/// A stored kind as the protocol's; one this build doesn't know, apps leave out.
 fn kind_of(stored: &str) -> InboxKind {
     match stored {
         "mention" => InboxKind::Mention,
@@ -79,30 +130,22 @@ fn kind_of(stored: &str) -> InboxKind {
     }
 }
 
-/// A page of what needs `owner`, newest first, from `before` (a cursor from the page
-/// before it). Replies only in a thread only for apps that speak threads, forums' only
-/// for apps that show forums, as for reminders.
+/// A page of `owner`'s `list`, from `before` (a cursor from the page before it). Replies
+/// only in a thread only for apps that speak threads, forums' only for apps that show
+/// forums, as for reminders.
 pub async fn list(
     pool: &PgPool,
     owner: UserId,
     features: ClientFeatures,
+    list: List,
     before: Option<Cursor>,
 ) -> Result<InboxResponse, AppError> {
-    const HELD: &str = concat!(
-        "SELECT i.message_id, i.kind, i.since, \
-         coalesce(msg.seq <= rs.seq, false) \
-             OR coalesce(msg.thread_seq <= tf.read_seq, false) AS seen ",
-        from_items!(),
-        "LEFT JOIN read_states rs ON rs.user_id = $1 AND rs.channel_id = c.id \
-         LEFT JOIN thread_follows tf ON tf.user_id = $1 AND tf.root_id = msg.thread_root \
-         WHERE i.done_at IS NULL AND ($2 OR msg.seq IS NOT NULL) \
-         AND ($3 OR c.medium <> 'forum') \
-         AND ($4::timestamptz IS NULL OR (i.since, i.message_id) < ($4, $5)) AND ",
-        visible!(),
-        " ORDER BY i.since DESC, i.message_id DESC LIMIT $6"
-    );
+    let sql = match list {
+        List::Open => page_of!("i.done_at IS NULL", "i.since"),
+        List::Done => page_of!("i.done_at IS NOT NULL", "i.done_at"),
+    };
     let mut conn = pool.acquire().await?;
-    let mut held: Vec<Held> = sqlx::query_as(HELD)
+    let mut held: Vec<Held> = sqlx::query_as(sql)
         .bind(owner.as_uuid())
         .bind(features.threads)
         .bind(features.forum)
@@ -115,10 +158,10 @@ pub async fn list(
     held.truncate(MAX_INBOX_PAGE);
     let next_cursor = held.last().filter(|_| more).map(|last| {
         let cursor = Cursor {
-            at: last.since,
+            at: last.done_at.unwrap_or(last.since),
             message: last.message_id,
         };
-        cursor.encode()
+        cursor.encode(list)
     });
     let ids: Vec<Uuid> = held.iter().map(|h| h.message_id).collect();
     let mut messages = messaging::by_ids(&mut conn, &ids).await?;
@@ -130,10 +173,92 @@ pub async fn list(
                 kind: kind_of(&h.kind),
                 since: h.since,
                 seen: h.seen,
+                done_at: h.done_at,
             })
         })
         .collect();
-    Ok(InboxResponse { items, next_cursor })
+    let done = match (list, before) {
+        (List::Open, None) => done_lately(&mut conn, owner).await?,
+        _ => Vec::new(),
+    };
+    Ok(InboxResponse {
+        items,
+        next_cursor,
+        done,
+    })
+}
+
+/// The messages `owner` finished last, the last first.
+async fn done_lately(conn: &mut PgConnection, owner: UserId) -> Result<Vec<MessageId>, AppError> {
+    const SQL: &str = concat!(
+        "SELECT i.message_id ",
+        from_items!(),
+        "WHERE i.done_at IS NOT NULL AND ",
+        visible!(),
+        " ORDER BY i.done_at DESC, i.message_id DESC LIMIT $2"
+    );
+    let ids: Vec<Uuid> = sqlx::query_scalar(SQL)
+        .bind(owner.as_uuid())
+        .bind(DONE_NAMED)
+        .fetch_all(conn)
+        .await?;
+    Ok(ids.into_iter().map(MessageId::from_uuid).collect())
+}
+
+/// Those of `messages` (`$2`) in `owner`'s list, open or finished as `$state` says, that
+/// they can see now, as `theirs`. Locked in one order, so two devices changing the same
+/// ones at once don't wait on each other.
+macro_rules! with_theirs {
+    ($state:literal) => {
+        concat!(
+            "WITH theirs AS MATERIALIZED (SELECT i.message_id ",
+            from_items!(),
+            "WHERE i.message_id = ANY($2) AND ",
+            $state,
+            " AND ",
+            visible!(),
+            " ORDER BY i.message_id FOR UPDATE OF i) "
+        )
+    };
+}
+
+/// Finish those of `messages` that need `owner`; whether that changed anything. Those
+/// that don't, or that they can't see, are passed over.
+pub async fn finish(
+    pool: &PgPool,
+    owner: UserId,
+    messages: &[MessageId],
+) -> Result<bool, AppError> {
+    const SQL: &str = concat!(
+        with_theirs!("i.done_at IS NULL"),
+        "UPDATE inbox_items i SET done_at = now() FROM theirs t \
+         WHERE i.user_id = $1 AND i.message_id = t.message_id"
+    );
+    let ids: Vec<Uuid> = messages.iter().map(|m| m.as_uuid()).collect();
+    let changed = sqlx::query(SQL).bind(owner.as_uuid()).bind(ids);
+    Ok(changed.execute(pool).await?.rows_affected() > 0)
+}
+
+/// Put those of `messages` that `owner` finished back where they were; whether that
+/// changed anything. One so old that the sweep would soon finish it again counts as
+/// newer, so it stays [`PUT_BACK_DAYS`].
+pub async fn put_back(
+    pool: &PgPool,
+    owner: UserId,
+    messages: &[MessageId],
+) -> Result<bool, AppError> {
+    const SQL: &str = concat!(
+        with_theirs!("i.done_at IS NOT NULL"),
+        "UPDATE inbox_items i SET done_at = NULL, \
+             since = greatest(i.since, now() - make_interval(days => $3)) \
+         FROM theirs t WHERE i.user_id = $1 AND i.message_id = t.message_id"
+    );
+    let ids: Vec<Uuid> = messages.iter().map(|m| m.as_uuid()).collect();
+    let changed = sqlx::query(SQL)
+        .bind(owner.as_uuid())
+        .bind(ids)
+        .bind(OPEN_DAYS - PUT_BACK_DAYS);
+    Ok(changed.execute(pool).await?.rows_affected() > 0)
 }
 
 /// An item as an export lists it: which message and whose, not its words, which are
@@ -173,9 +298,10 @@ mod tests {
             at: OffsetDateTime::UNIX_EPOCH + time::Duration::microseconds(1_234_567),
             message: Uuid::from_u128(7),
         };
-        assert_eq!(Cursor::decode(&cursor.encode()).unwrap(), cursor);
-        for bad in ["", ".", "1.", "a.b", "1.2.3"] {
-            assert!(Cursor::decode(bad).is_err(), "{bad:?}");
+        let text = cursor.encode(List::Done);
+        assert_eq!(Cursor::decode(&text, List::Done).unwrap(), cursor);
+        for bad in ["", ".", "o.", "o.1.", "o.a.b", "1.2", &text] {
+            assert!(Cursor::decode(bad, List::Open).is_err(), "{bad:?}");
         }
     }
 }

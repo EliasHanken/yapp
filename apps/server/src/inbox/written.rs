@@ -1,7 +1,10 @@
 //! What writing, changing and deleting a message does to people's inboxes, each in the
-//! message's own transaction. A message that names and quotes nobody costs nothing here.
+//! message's own transaction. A message that names and quotes nobody, outside a thread,
+//! costs nothing here. Each answers whose list changed, to tell their devices once it's
+//! committed: only those who can read the channel now, so nobody hears from one they lost.
 
 use sqlx::PgConnection;
+use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, UserId, mentioned_names};
 
 use crate::authz::readable_predicate;
@@ -16,8 +19,69 @@ pub(crate) async fn after_post(
     author: UserId,
     body: &str,
     quoted: Option<MessageId>,
-) -> Result<(), AppError> {
+) -> Result<Vec<UserId>, AppError> {
     add(tx, channel, message, author, &mentioned_names(body), quoted).await
+}
+
+/// `author` wrote a message that quotes `quoted`, in the thread under `root`: that
+/// answers what needed them there. The message quoted, the thread's root and any reply
+/// in it are finished.
+///
+/// The channel's row is locked meanwhile, so this waits for nothing: an item another
+/// change holds is being finished or deleted by it.
+pub(crate) async fn after_answer(
+    tx: &mut PgConnection,
+    author: UserId,
+    quoted: Option<MessageId>,
+    root: Option<MessageId>,
+) -> Result<Vec<UserId>, AppError> {
+    if quoted.is_none() && root.is_none() {
+        return Ok(Vec::new());
+    }
+    let finished = sqlx::query(
+        // Found once, whatever the planner thinks of a list it has no statistics on: as
+        // `IN (…)` it looked each item up again for every other (0.5 s at 500 open).
+        "WITH answered AS MATERIALIZED \
+             (SELECT i.message_id FROM inbox_items i JOIN messages msg ON msg.id = i.message_id \
+              WHERE i.user_id = $1 AND i.done_at IS NULL \
+              AND (i.message_id = $2 OR i.message_id = $3 OR msg.thread_root = $3) \
+              FOR UPDATE OF i SKIP LOCKED) \
+         UPDATE inbox_items i SET done_at = now() FROM answered a \
+         WHERE i.user_id = $1 AND i.message_id = a.message_id",
+    )
+    .bind(author.as_uuid())
+    .bind(quoted.map(|m| m.as_uuid()))
+    .bind(root.map(|m| m.as_uuid()))
+    .execute(tx)
+    .await?
+    .rows_affected();
+    Ok(match finished {
+        0 => Vec::new(),
+        _ => vec![author],
+    })
+}
+
+/// Whom `message` in `channel` needs, or needed until they finished it.
+pub(crate) async fn needed_by(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<Vec<UserId>, AppError> {
+    const SQL: &str = concat!(
+        "SELECT i.user_id FROM inbox_items i JOIN channels c ON c.id = $1 \
+         WHERE i.message_id = $2 AND ",
+        readable_predicate!("i.user_id")
+    );
+    let people: Vec<Uuid> = sqlx::query_scalar(SQL)
+        .bind(channel.as_uuid())
+        .bind(message.as_uuid())
+        .fetch_all(tx)
+        .await?;
+    Ok(users(people))
+}
+
+fn users(ids: Vec<Uuid>) -> Vec<UserId> {
+    ids.into_iter().map(UserId::from_uuid).collect()
 }
 
 /// After `author` changed `message` in `channel` from `old` to `new`: it needs those it
@@ -30,37 +94,46 @@ pub(crate) async fn after_edit(
     author: UserId,
     old: &str,
     new: &str,
-) -> Result<(), AppError> {
+) -> Result<Vec<UserId>, AppError> {
     let (old, new) = (mentioned_names(old), mentioned_names(new));
     let without = |these: &[String], those: &[String]| -> Vec<String> {
         let gone = these.iter().filter(|n| !those.contains(n));
         gone.cloned().collect()
     };
     let removed = without(&old, &new);
+    let mut changed = Vec::new();
     if !removed.is_empty() {
-        sqlx::query(
-            "DELETE FROM inbox_items i USING users u \
-             WHERE i.message_id = $1 AND i.kind = 'mention' AND i.done_at IS NULL \
-             AND u.id = i.user_id AND lower(u.username) = ANY($2)",
-        )
-        .bind(message.as_uuid())
-        .bind(&removed)
-        .execute(&mut *tx)
-        .await?;
+        const SQL: &str = concat!(
+            "WITH gone AS (DELETE FROM inbox_items i USING users u \
+                 WHERE i.message_id = $2 AND i.kind = 'mention' AND i.done_at IS NULL \
+                 AND u.id = i.user_id AND lower(u.username) = ANY($3) RETURNING i.user_id) \
+             SELECT gone.user_id FROM gone JOIN channels c ON c.id = $1 WHERE ",
+            readable_predicate!("gone.user_id")
+        );
+        let gone: Vec<Uuid> = sqlx::query_scalar(SQL)
+            .bind(channel.as_uuid())
+            .bind(message.as_uuid())
+            .bind(&removed)
+            .fetch_all(&mut *tx)
+            .await?;
+        changed = users(gone);
     }
-    add(tx, channel, message, author, &without(&new, &old), None).await
+    changed.extend(add(tx, channel, message, author, &without(&new, &old), None).await?);
+    Ok(changed)
 }
 
-/// `message` was deleted: it needs nobody, finished or not.
+/// `message` in `channel` was deleted: it needs nobody, finished or not.
 pub(crate) async fn after_delete(
     tx: &mut PgConnection,
+    channel: ChannelId,
     message: MessageId,
-) -> Result<(), AppError> {
+) -> Result<Vec<UserId>, AppError> {
+    let needed = needed_by(&mut *tx, channel, message).await?;
     sqlx::query("DELETE FROM inbox_items WHERE message_id = $1")
         .bind(message.as_uuid())
         .execute(tx)
         .await?;
-    Ok(())
+    Ok(needed)
 }
 
 /// Write down that `message` needs those of `names`, and the author of `quoted`, who can
@@ -77,9 +150,9 @@ async fn add(
     author: UserId,
     names: &[String],
     quoted: Option<MessageId>,
-) -> Result<(), AppError> {
+) -> Result<Vec<UserId>, AppError> {
     if names.is_empty() && quoted.is_none() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     const SQL: &str = concat!(
         "INSERT INTO inbox_items (user_id, message_id, kind) \
@@ -92,15 +165,15 @@ async fn add(
          AND NOT (c.kind = 'direct' AND \
              (SELECT count(*) FROM channel_members t WHERE t.channel_id = c.id) <= 2) AND ",
         readable_predicate!("u.id"),
-        " ON CONFLICT (user_id, message_id) DO NOTHING"
+        " ON CONFLICT (user_id, message_id) DO NOTHING RETURNING user_id"
     );
-    sqlx::query(SQL)
+    let added: Vec<Uuid> = sqlx::query_scalar(SQL)
         .bind(channel.as_uuid())
         .bind(message.as_uuid())
         .bind(author.as_uuid())
         .bind(names)
         .bind(quoted.map(|m| m.as_uuid()))
-        .execute(tx)
+        .fetch_all(tx)
         .await?;
-    Ok(())
+    Ok(users(added))
 }

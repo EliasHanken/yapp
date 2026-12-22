@@ -7,13 +7,51 @@
 //!
 //! Who may see an item is asked when the list is read ([`store`]), by the same rule as
 //! everywhere ([`crate::authz`]): someone who lost a channel since sees nothing of it.
-//! A list is its owner's alone. Time-outs and lockdowns don't touch it: reading it says
-//! nothing to anyone.
+//! A list is its owner's alone. Time-outs and lockdowns don't touch it: reading it, or
+//! finishing something in it, says nothing to anyone.
+//!
+//! An item is finished by its owner, by their answer, or in time by the daily [`sweep()`].
+//! Every change goes to the owner's devices as `inbox.changed`, which they answer by
+//! reading the list again.
 
 mod http;
 mod store;
+mod sweep;
 mod written;
 
-pub use http::list_inbox;
+use yapp_domain::UserId;
+use yapp_protocol::gateway::ServerFrame;
+
+use crate::app::AppState;
+use crate::hub::Audience;
+
+pub use http::{list_inbox, set_inbox_done};
 pub(crate) use store::for_export;
-pub(crate) use written::{after_delete, after_edit, after_post};
+pub(crate) use sweep::spawn_sweeper;
+pub use sweep::sweep;
+pub(crate) use written::{after_answer, after_delete, after_edit, after_post, needed_by};
+
+/// How many days an item may need someone before the sweep finishes it for them. The
+/// founder decides (question 3 of the plan): 90, or never by leaving that step out of
+/// [`sweep()`], change nothing else.
+pub const OPEN_DAYS: i32 = 30;
+
+/// How many days a finished item is kept.
+pub const DONE_DAYS: i32 = 30;
+
+/// How many days an item put back is left before the sweep may finish it again, however
+/// old it is.
+pub const PUT_BACK_DAYS: i32 = 7;
+
+/// The most items that may need one person: the sweep finishes the oldest beyond it.
+pub const MAX_OPEN: i64 = 500;
+
+/// Tell each of `owners`' devices that speak Activity that their list changed. The frame
+/// says nothing else: each device reads the list as its app may be sent it.
+pub(crate) fn announce(state: &AppState, owners: &[UserId]) {
+    for owner in owners {
+        state
+            .hub
+            .send_to_user_as(*owner, &ServerFrame::InboxChanged, Audience::Inbox);
+    }
+}

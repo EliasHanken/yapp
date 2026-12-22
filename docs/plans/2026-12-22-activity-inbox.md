@@ -170,6 +170,23 @@ place. Replies go through `can_post` and the peace-keeping gate like any message
 
 No row leaves the sidebar before what replaces it works.
 
+**As built, slices 1 and 2 (2026-12-22), where it differs from or adds to the above:**
+
+- `GET /v1/inbox` pages with an opaque cursor, and each item says whether you had **seen**
+  it: the app has no read mark for a thread you unfollowed, so a reply there would stay new.
+  Questions 1 and 2 stay the app's to answer; nothing on the server depends on them.
+- A message that names you **and** quotes you is a reply, so taking the name out leaves it.
+  An edit is news only to people it newly names.
+- An item you put back is left for 7 more days, however old it is; otherwise the next
+  sweep would take it again. Question 3 is `OPEN_DAYS` in `apps/server/src/inbox/mod.rs`.
+- Reactions have a place in the table (`kind`) and are neither written nor sent yet.
+- **Cost**, measured on the dev Mac (debug build, shared with other builds; 1,000 members,
+  10,000 accounts, 100,000 messages): the write for a message naming 50 people, the most
+  one can, takes 1.5 ms in the database, and sending one takes about 2 ms more than the
+  same words without the names. A row is 170 bytes with its indexes. Answering with 500
+  open isn't measurably slower than with none; the first page of 500 takes 15 ms. The
+  beta server's size is still to be measured.
+
 ## Decided here
 
 - **One-to-one conversations are listed**, one row each, as in that idea's picture. Group

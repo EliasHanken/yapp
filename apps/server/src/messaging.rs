@@ -55,6 +55,9 @@ pub struct Posted {
     /// Whom the conversation waits on (pending message requests): their requests now
     /// show this message.
     pub waiting_on: Vec<UserId>,
+    /// Whose Activity it changed: those it needs, and its author if it answered
+    /// something.
+    pub inboxes: Vec<UserId>,
 }
 
 impl PostOutcome {
@@ -538,11 +541,15 @@ async fn post_within(
         let waiting_on = crate::dm_requests::waiting_on(&mut *tx, channel)
             .await
             .map_err(|e| PostError::App(e.into()))?;
+        let inboxes = inbox::needed_by(&mut *tx, channel, message.id)
+            .await
+            .map_err(PostError::App)?;
         return Ok(PostOutcome::Replayed(Posted {
             message,
             thread,
             follows: Vec::new(),
             waiting_on,
+            inboxes,
         }));
     }
     // Sent again after it was held: held still, not held twice (beta slice 5b).
@@ -703,9 +710,12 @@ async fn post_within(
         .map_err(PostError::App)?,
         _ => Vec::new(),
     };
+    let mut inboxes = inbox::after_answer(&mut *tx, author, content.reply_to, content.thread_root)
+        .await
+        .map_err(PostError::App)?;
     // A forwarded copy's words are someone else's, said elsewhere: they name nobody here.
     if content.forwarded.is_none() {
-        inbox::after_post(
+        let needed = inbox::after_post(
             &mut *tx,
             channel,
             id,
@@ -715,6 +725,7 @@ async fn post_within(
         )
         .await
         .map_err(PostError::App)?;
+        inboxes.extend(needed);
     }
     if let Some(poll) = &content.poll {
         polls::create(&mut *tx, id, poll)
@@ -745,6 +756,7 @@ async fn post_within(
         thread,
         follows,
         waiting_on,
+        inboxes,
     }))
 }
 
@@ -1129,12 +1141,13 @@ pub async fn edit_message(
     .bind(components.as_ref().and_then(components_json))
     .fetch_one(&mut *tx)
     .await?;
-    inbox::after_edit(&mut tx, channel, message, actor, &old_text, text).await?;
+    let inboxes = inbox::after_edit(&mut tx, channel, message, actor, &old_text, text).await?;
     let message = finish_change(&mut tx, channel, message, found.rev, Change::Edited).await?;
     tx.commit().await?;
     Ok(Edited {
         message,
         files: removed.into_iter().map(AttachmentId::from_uuid).collect(),
+        inboxes,
     })
 }
 
@@ -1151,6 +1164,8 @@ pub struct Edited {
     pub message: MessageDto,
     /// The files it removed, whose rows are gone: delete their stored bytes.
     pub files: Vec<AttachmentId>,
+    /// Whose Activity it changed.
+    pub inboxes: Vec<UserId>,
 }
 
 /// Delete a message: your own, or any in a workspace channel when you are its owner or an
@@ -1243,6 +1258,7 @@ async fn erase(
             changed: false,
             files: Vec::new(),
             thread: None,
+            inboxes: Vec::new(),
         });
     }
     sqlx::query(
@@ -1264,7 +1280,7 @@ async fn erase(
         .bind(message.as_uuid())
         .execute(&mut *tx)
         .await?;
-    inbox::after_delete(&mut *tx, message).await?;
+    let inboxes = inbox::after_delete(&mut *tx, channel, message).await?;
     let files: Vec<Uuid> =
         sqlx::query_scalar("DELETE FROM attachments WHERE message_id = $1 RETURNING id")
             .bind(message.as_uuid())
@@ -1291,6 +1307,7 @@ async fn erase(
         changed: true,
         files: files.into_iter().map(AttachmentId::from_uuid).collect(),
         thread,
+        inboxes,
     })
 }
 
@@ -1312,6 +1329,8 @@ pub struct Deleted {
     pub files: Vec<AttachmentId>,
     /// For a reply in a thread: the thread's summary afterwards.
     pub thread: Option<ThreadDto>,
+    /// Whose Activity it left.
+    pub inboxes: Vec<UserId>,
 }
 
 /// The channel's latest revision: every edit and delete up to it is committed.
