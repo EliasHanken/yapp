@@ -14,6 +14,7 @@ use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
 use crate::icons::Icon;
+use crate::lifecycle::PutAway;
 use crate::watching::SHARE_TILE_WIDTH;
 
 /// Whether the camera button shows: only in dev builds run with the test camera
@@ -30,9 +31,14 @@ pub(crate) fn camera_shown() -> bool {
     }
 }
 
-/// What closing the window says, as it turns your camera off: with the window away,
-/// nothing would show that it's on.
-pub(crate) const OFF_WITH_WINDOW: &str = "Your camera turned off when you closed the window.";
+/// What to say when your camera turned off because the app went `away`: nothing would
+/// have shown that it's on.
+pub(crate) fn put_away_note(away: PutAway) -> &'static str {
+    match away {
+        PutAway::WindowClosed => "Your camera turned off when you closed the window.",
+        PutAway::ScreenLocked => "Your camera turned off when the screen locked.",
+    }
+}
 
 /// A camera tile's width on the stage, as a share's; it keeps a 16:9 shape.
 pub(crate) const CAMERA_TILE_WIDTH: f32 = SHARE_TILE_WIDTH;

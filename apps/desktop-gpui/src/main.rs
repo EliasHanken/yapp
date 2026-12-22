@@ -111,6 +111,7 @@ mod rich_text;
 mod root;
 mod saved;
 mod scheduling;
+mod screen_lock;
 mod search;
 mod segmented;
 mod selectable_text;
@@ -261,6 +262,7 @@ fn main() {
         if let Err(e) = lifecycle::display_found(cx) {
             lifecycle::no_window(&e);
         }
+        screen_lock::watch(cx);
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {

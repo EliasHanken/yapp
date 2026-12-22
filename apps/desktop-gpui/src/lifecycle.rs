@@ -8,9 +8,15 @@
 
 use gpui::{App, Bounds, DisplayId, Global, Pixels, Size, Window};
 
-/// Set each time closing the window hides the app: observe it for what must not go on
-/// with no window to show it (your camera).
-pub(crate) struct PutAway;
+/// Set each time the app goes where nobody sees it, and says why: observe it for what
+/// must not go on unseen (your camera).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PutAway {
+    /// Closing the window hid the app.
+    WindowClosed,
+    /// The screen locked (`screen_lock.rs`).
+    ScreenLocked,
+}
 
 impl Global for PutAway {}
 
@@ -31,7 +37,7 @@ pub fn manage(window: &Window, cx: &mut App) {
 /// Closing `window` says so ([`PutAway`]), hides the app (by `hide`) and keeps the window.
 pub(crate) fn hide_on_close(window: &Window, cx: &App, hide: impl Fn(&mut App) + 'static) {
     window.on_window_should_close(cx, move |_, cx| {
-        cx.set_global(PutAway);
+        cx.set_global(PutAway::WindowClosed);
         hide(cx);
         false
     });

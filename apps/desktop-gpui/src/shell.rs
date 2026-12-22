@@ -447,7 +447,7 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
-                this.camera_off_with_window(cx)
+                this.camera_put_away(*cx.global(), cx)
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
                 // In a command's form or after its chip, ↑ in an empty field isn't "edit

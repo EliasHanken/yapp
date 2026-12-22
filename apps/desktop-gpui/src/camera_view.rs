@@ -15,10 +15,11 @@ use yapp_domain::UserId;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::camera::{
-    CAMERA_TILE_HEIGHT, CAMERA_TILE_WIDTH, CameraAction, OFF_WITH_WINDOW, camera_button,
-    camera_name, camera_shown, camera_view, draws_camera, start_error,
+    CAMERA_TILE_HEIGHT, CAMERA_TILE_WIDTH, CameraAction, camera_button, camera_name, camera_shown,
+    camera_view, draws_camera, put_away_note, start_error,
 };
 use crate::icons::{Icon, icon};
+use crate::lifecycle::PutAway;
 use crate::share_video::mirrored;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -196,12 +197,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// The window was closed, which hides the app: turn your camera off, and say so when
-    /// it's back.
-    pub(crate) fn camera_off_with_window(&mut self, cx: &mut Context<Self>) {
+    /// The app went `away` from your sight: turn your camera off, and say so when you're
+    /// back.
+    pub(crate) fn camera_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
         if matches!(self.client.camera(), YourCamera::On | YourCamera::Starting) {
             self.stop_camera(cx);
-            self.your_camera.note = Some(OFF_WITH_WINDOW.to_owned());
+            self.your_camera.note = Some(put_away_note(away).to_owned());
         }
     }
 
