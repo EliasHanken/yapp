@@ -102,4 +102,5 @@ pub use tls::client_config as tls_client_config;
 pub use undo_send::{TakeBack, UndoSend};
 pub use voice::{MOVED_PAUSE, MovedYou, VoiceChoice, VoiceInput};
 pub use voice_host::{HeldBack, VoicePowers};
+pub use voice_messages::VoiceSpeed;
 pub use yapp_protocol::gateway::RingEnd;
