@@ -10,8 +10,8 @@ use tokio::sync::mpsc;
 
 use super::camera_ask::is_wanted;
 use super::{
-    CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraStop, PreviewOf, ShareFrame,
-    YourCamera,
+    CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
+    ChosenCamera, PreviewOf, ShareFrame, YourCamera,
 };
 use crate::client::{ClientEvent, ClientHandle};
 
@@ -53,7 +53,11 @@ impl ClientHandle {
 
     /// What a preview's picture would show now, for one made up in a test.
     pub fn pretend_preview_of(&self) -> PreviewOf {
-        super::camera_preview::now_showing(&self.shared)
+        let camera = ChosenCamera {
+            id: "pretend".into(),
+            name: "Pretend".into(),
+        };
+        super::camera_preview::showing(&self.shared, camera)
     }
 
     /// You left the call.
@@ -80,6 +84,11 @@ pub struct PretendCall {
 }
 
 impl PretendCall {
+    /// What your camera is on as, if it is.
+    pub fn camera(&self) -> Option<&CameraSetup> {
+        self.camera.as_ref().map(|ask| &ask.setup)
+    }
+
     /// Do what was asked until now. Returns whether your camera is on then.
     pub fn catch_up(&mut self) -> bool {
         let sh = self.client.shared.clone();

@@ -12,8 +12,8 @@ use std::time::Instant;
 use gpui::{Context, Entity, TestAppContext, VisualTestContext, Window, px, size};
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraEffect,
-    CameraHold, CameraLook, Connected, DeviceSelection, MediaPass, OpenCamera, Picture,
-    PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames, YourCamera,
+    CameraHold, CameraLook, ChosenCamera, Connected, DeviceSelection, MediaPass, OpenCamera,
+    Picture, PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames, YourCamera,
 };
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
@@ -101,6 +101,18 @@ impl OpenCamera for Opened {
     }
 
     fn show(&self, _: SelfView) {}
+
+    fn camera(&self) -> ChosenCamera {
+        self.1.setup.camera.clone().unwrap_or_else(system_default)
+    }
+}
+
+/// The camera [`OneCamera`] opens when none was picked.
+fn system_default() -> ChosenCamera {
+    ChosenCamera {
+        id: "lid".into(),
+        name: "Lid".into(),
+    }
 }
 
 impl Drop for Opened {
@@ -280,7 +292,7 @@ impl InCall<'_> {
             if can {
                 camera.sends_a_picture();
             }
-            cx.update(|_, cx| dialog.read(cx).can_turn_on(cx)) == can
+            cx.update(|_, cx| dialog.read(cx).to_turn_on(cx).is_some()) == can
         })
     }
 
@@ -552,6 +564,16 @@ fn turning_the_camera_on_doesnt_wait_for_the_previews_to_close(cx: &mut TestAppC
     let mut call = in_call_with(cx, 1, YourCamera::Off);
     call.ask(Asked::FromPreview);
     assert!(call.heard.catch_up());
+}
+
+/// The system's default may be another one when it's opened.
+#[gpui::test]
+fn turning_the_camera_on_opens_the_very_one_you_saw(cx: &mut TestAppContext) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    call.ask(Asked::FromPreview);
+    call.heard.catch_up();
+    let camera = call.heard.camera().and_then(|setup| setup.camera.clone());
+    assert_eq!(camera, Some(system_default()));
 }
 
 /// Before the app has even heard that the camera is on its way.

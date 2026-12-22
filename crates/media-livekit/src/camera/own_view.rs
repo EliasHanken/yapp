@@ -6,7 +6,8 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use yapp_client_core::call::{
-    CallError, CallEvent, CameraLook, OpenCamera, PreviewRequest, SelfView, ShareFrames,
+    CallError, CallEvent, CameraLook, ChosenCamera, OpenCamera, PreviewRequest, SelfView,
+    ShareFrames,
 };
 
 use super::effects::{Effects, Looks, masks::MakeSegmenter};
@@ -17,6 +18,7 @@ use crate::capture::{Capture, Preview};
 
 /// A camera open for the person alone; dropping it closes the camera.
 struct OwnView {
+    camera: ChosenCamera,
     stage: Arc<Stage>,
     looks: Looks,
     preview: Preview,
@@ -41,6 +43,10 @@ impl OpenCamera for OwnView {
         let mut shown = self.shown();
         shown.0 = view;
         self.preview.set(Some(shown.clone()));
+    }
+
+    fn camera(&self) -> ChosenCamera {
+        self.camera.clone()
     }
 }
 
@@ -82,8 +88,9 @@ pub(crate) async fn own_view(
     let into = stage
         .input(FPS, move |why| events.send(CallEvent::CameraEnded(why)))
         .while_wanted(turn.wanted.clone());
-    let capture = cameras.open(setup.camera, into, &turn).await?;
+    let (camera, capture) = cameras.open(setup.camera, into, &turn).await?;
     Ok(Box::new(OwnView {
+        camera,
         stage,
         looks,
         preview,
@@ -107,8 +114,7 @@ mod tests {
     use std::time::Duration;
 
     use yapp_client_core::call::{
-        CallEvents, CameraHold, CameraSetup, CaptureEnd, ChosenCamera, Picture, PreviewSize,
-        ShareFrame,
+        CallEvents, CameraHold, CameraSetup, CaptureEnd, Picture, PreviewSize, ShareFrame,
     };
 
     use super::*;

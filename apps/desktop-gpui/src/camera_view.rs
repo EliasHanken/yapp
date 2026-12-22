@@ -10,7 +10,7 @@ use gpui::{
     MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{CallState, CameraView, YourCamera};
+use yapp_client_core::call::{CallState, CameraError, CameraView, YourCamera};
 use yapp_domain::UserId;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
@@ -159,7 +159,7 @@ impl Shell {
             CameraAction::TurnOn if previews_first(&self.client.camera_settings()) => {
                 self.open_camera_dialog(window, cx)
             }
-            CameraAction::TurnOn => self.start_camera(cx),
+            CameraAction::TurnOn => self.camera_asked(self.client.start_camera(), cx),
             CameraAction::TurnOff => self.stop_camera(cx),
         }
     }
@@ -182,15 +182,16 @@ impl Shell {
             window,
             |this, dialog, event: &CameraDialogEvent, window, cx| {
                 let turn_on = matches!(event, CameraDialogEvent::TurnOn);
-                if turn_on && !dialog.read(cx).can_turn_on(cx) {
+                let seen = turn_on.then(|| dialog.read(cx).to_turn_on(cx)).flatten();
+                if turn_on && seen.is_none() {
                     // You haven't seen yourself as you'd be seen.
                     return;
                 }
                 dialog.update(cx, |dialog, cx| dialog.close_preview(cx));
                 this.close_modal(window, cx);
-                if turn_on {
+                if let Some(seen) = seen {
                     (this.client).change_camera_settings(|settings| settings.previewed = true);
-                    this.start_camera(cx);
+                    this.camera_asked(this.client.start_camera_as_shown(&seen), cx);
                 }
             },
         );
@@ -204,14 +205,17 @@ impl Shell {
         }
     }
 
-    /// Turn your camera on, with your effect. Asked for here and now, so that whatever puts
-    /// it off next takes this back; a preview's camera that is still closing is waited for
-    /// where cameras are opened. How it goes arrives as
-    /// [`yapp_client_core::ClientEvent::CameraChanged`]; only a refusal before it began is
-    /// said here.
-    fn start_camera(&mut self, cx: &mut Context<Self>) {
+    /// Your camera was asked for just now, with your effect: whatever puts it off next
+    /// takes that back. A preview's camera still closing is waited for where cameras are
+    /// opened. How it goes arrives as [`yapp_client_core::ClientEvent::CameraChanged`]; only
+    /// a refusal before it began, in `answer`, is said here.
+    fn camera_asked(
+        &mut self,
+        answer: impl Future<Output = Result<(), CameraError>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.your_camera.note = None;
-        let job = self.rt.spawn(self.client.start_camera());
+        let job = self.rt.spawn(answer);
         cx.spawn(async move |this, cx| {
             let refused = match job.await {
                 Ok(Err(e)) => start_error(&e),

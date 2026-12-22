@@ -879,6 +879,16 @@ impl ClientHandle {
         async move { asked?.await.unwrap_or(Err(CameraError::Stopped)) }
     }
 
+    /// As [`Self::start_camera`], with the very camera a preview showed in the picture `of`,
+    /// whatever the system's default is by now.
+    pub fn start_camera_as_shown(
+        &self,
+        of: &PreviewOf,
+    ) -> impl Future<Output = Result<(), CameraError>> + Send + use<> {
+        let asked = self.ask_for_camera(of.setup());
+        async move { asked?.await.unwrap_or(Err(CameraError::Stopped)) }
+    }
+
     fn ask_for_camera(
         &self,
         setup: CameraSetup,

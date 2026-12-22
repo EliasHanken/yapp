@@ -66,7 +66,8 @@ impl Cameras {
         }
     }
 
-    /// Open the camera `chosen` (`None`: the system's default) into `into`, in `turn`.
+    /// Open the camera `chosen` (`None`: the system's default) into `into`, in `turn`, and
+    /// say which one it is.
     /// Returns as soon as it's called off; the camera then doesn't open, or closes as soon
     /// as it has, and `turn` is held until it's closed.
     pub(super) async fn open(
@@ -74,7 +75,7 @@ impl Cameras {
         chosen: Option<ChosenCamera>,
         into: CameraIn,
         turn: &Turn,
-    ) -> Result<Capture, CallError> {
+    ) -> Result<(ChosenCamera, Capture), CallError> {
         let hold = turn.hold.within();
         let before = self.follow(hold.closed());
         let opening = async {
@@ -89,8 +90,12 @@ impl Cameras {
             let (source, wanted) = (self.source.clone(), turn.wanted.clone());
             // Opening a camera waits for the device: not on an async worker.
             tokio::task::spawn_blocking(move || match wanted.still() {
+                // By its id, so it's the one we say, though the default changes meanwhile.
                 true => find(source.as_ref(), chosen.as_ref())
-                    .and_then(|id| source.start(id.as_deref(), into, hold))
+                    .and_then(|found| {
+                        let capture = source.start(Some(&found.id), into, hold)?;
+                        Ok((found, capture))
+                    })
                     .map_err(camera_error),
                 false => Err(called_off()),
             })
@@ -132,6 +137,10 @@ mod tests {
     /// of; it refuses to open while it's open, as on Windows.
     #[derive(Debug)]
     struct Slow {
+        /// The system's default of [`Self::cameras`].
+        default: &'static str,
+        /// The ids it was asked to open.
+        started: Arc<Mutex<Vec<Option<String>>>>,
         opens: Mutex<Option<mpsc::Receiver<()>>>,
         closing: Duration,
         open: Arc<AtomicUsize>,
@@ -141,6 +150,8 @@ mod tests {
     impl Slow {
         fn new(closing: Duration) -> Self {
             Slow {
+                default: "desk",
+                started: Arc::default(),
                 opens: Mutex::default(),
                 closing,
                 open: Arc::default(),
@@ -164,7 +175,12 @@ mod tests {
 
     impl CameraSource for Slow {
         fn cameras(&self) -> Result<Vec<CameraInfo>, CaptureError> {
-            Ok(Vec::new())
+            let listed = ["lid", "desk"].map(|id| CameraInfo {
+                id: id.into(),
+                name: format!("The {id} camera"),
+                is_default: id == self.default,
+            });
+            Ok(listed.into())
         }
 
         fn permission(&self) -> CameraPermission {
@@ -173,11 +189,12 @@ mod tests {
 
         fn start(
             &self,
-            _: Option<&str>,
+            camera: Option<&str>,
             _: CameraIn,
             hold: CameraHold,
         ) -> Result<Capture, CaptureError> {
             self.tried.fetch_add(1, Ordering::SeqCst);
+            (self.started.lock().unwrap()).push(camera.map(str::to_owned));
             if self.open.fetch_add(1, Ordering::SeqCst) > 0 {
                 self.open.fetch_sub(1, Ordering::SeqCst);
                 return Err(CaptureError::Failed("in use".into()));
@@ -212,6 +229,18 @@ mod tests {
         let third = Turn::default();
         let opened = cameras.open(None, into(&third), &third).await;
         assert!(opened.is_ok(), "{opened:?}");
+    }
+
+    /// Or a default that changes between would open one you didn't see.
+    #[tokio::test]
+    async fn the_systems_default_is_opened_by_name_and_said_to_be_that_one() {
+        let slow = Slow::new(Duration::ZERO);
+        let started = slow.started.clone();
+        let cameras = Cameras::new(Arc::new(slow));
+        let turn = Turn::default();
+        let (camera, _up) = cameras.open(None, into(&turn), &turn).await.unwrap();
+        assert_eq!(camera.id, "desk");
+        assert_eq!(*started.lock().unwrap(), [Some("desk".to_owned())]);
     }
 
     #[tokio::test]

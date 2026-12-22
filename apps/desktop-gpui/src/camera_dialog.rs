@@ -10,7 +10,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_client_core::call::{CallState, YourCamera};
+use yapp_client_core::call::{CallState, PreviewOf, YourCamera};
 use yapp_domain::ChannelId;
 
 use crate::camera_choice::CameraChoice;
@@ -26,7 +26,7 @@ use crate::ui::section_label::section_label;
 pub(crate) enum CameraDialogEvent {
     Dismiss,
     /// Turn your camera on in your call, in place of the preview. Heard only while
-    /// [`CameraDialog::can_turn_on`].
+    /// there's something [`CameraDialog::to_turn_on`].
     TurnOn,
 }
 
@@ -97,9 +97,11 @@ impl CameraDialog {
             )
     }
 
-    /// Whether it may be turned on now: once you see what others would.
-    pub(crate) fn can_turn_on(&self, cx: &App) -> bool {
-        self.offers_turn_on() && self.pane.read(cx).shows_what_others_would_see()
+    /// What may be turned on now: your camera as you see it, once that's what others
+    /// would.
+    pub(crate) fn to_turn_on(&self, cx: &App) -> Option<PreviewOf> {
+        let seen = self.pane.read(cx).what_others_would_see();
+        seen.filter(|_| self.offers_turn_on()).cloned()
     }
 
     /// Your call may have ended, or be another one: a dialog opened in it goes with it.
@@ -114,7 +116,7 @@ impl Render for CameraDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        let (offers_turn_on, can_turn_on) = (self.offers_turn_on(), self.can_turn_on(cx));
+        let (offers_turn_on, can_turn_on) = (self.offers_turn_on(), self.to_turn_on(cx).is_some());
         let leave = if offers_turn_on { "Cancel" } else { "Done" };
         form::trap_focus(div().id("camera-dialog"), &self.focus)
             .role(Role::Dialog)

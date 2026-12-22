@@ -87,10 +87,10 @@ impl CameraPane {
         self.preview.is_some()
     }
 
-    /// Whether you see yourself as others would if you turned your camera on now: a
+    /// What you see, if it's you as others would if you turned your camera on now: a
     /// picture is there, from this camera, with this effect and at this quality.
-    pub(crate) fn shows_what_others_would_see(&self) -> bool {
-        (self.shown.as_ref()).is_some_and(|of| self.client.shows_your_camera(of))
+    pub(crate) fn what_others_would_see(&self) -> Option<&PreviewOf> {
+        (self.shown.as_ref()).filter(|of| self.client.shows_your_camera(of))
     }
 
     /// Open your camera, for you alone. Only from a press: the system may ask for it.
@@ -237,7 +237,7 @@ impl Render for CameraPane {
         let t = self.theme;
         let c = t.colors;
         let me = self.client.user_id();
-        if self.shown.is_some() && !self.shows_what_others_would_see() {
+        if self.shown.is_some() && self.what_others_would_see().is_none() {
             // From before you picked something else: you'd take it for what others see.
             self.forget_picture(cx);
         }
@@ -356,7 +356,7 @@ mod tests {
         let (pane, cx, _rt, _dir) = pane(cx);
         let client = pane.read_with(cx, |p, _| p.client.clone());
         let shows = |cx: &mut VisualTestContext| {
-            let shows = pane.read_with(cx, |p, _| p.shows_what_others_would_see());
+            let shows = pane.read_with(cx, |p, _| p.what_others_would_see().is_some());
             let drawn = a11y_tree::tree(cx).has("Image", "Your camera preview");
             assert_eq!(shows, drawn);
             drawn

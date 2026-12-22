@@ -6,12 +6,12 @@
 //! your camera settings as they change, and is over when you let go of it, when the
 //! camera goes away, or when your camera is turned on in a call: one camera at a time.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::{Notify, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use super::camera_settings::{CameraSetup, settings};
+use super::camera_settings::{CameraSetup, ChosenCamera, settings};
 use super::{
     CallError, CallEvent, CallEvents, CameraClosed, CameraEffectFallback, CameraHold, CameraLook,
     CaptureEnd, PreviewSize, SelfView, ShareFrame, ShareFrames, YourCamera, effects,
@@ -27,6 +27,9 @@ pub trait OpenCamera: Send {
 
     /// Draw it so from now on.
     fn show(&self, view: SelfView);
+
+    /// The camera it is. Asked for the system's default, the one that was it then.
+    fn camera(&self) -> ChosenCamera;
 }
 
 /// What an engine opens for a preview, and where it reports.
@@ -45,6 +48,25 @@ pub struct PreviewRequest {
 /// What a picture of a preview shows: which camera, sent how, with which effect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewOf {
+    choices: Choices,
+    /// The very camera it's from, also when you chose the system's default: that may be
+    /// another one by the time you turn yours on.
+    camera: ChosenCamera,
+}
+
+impl PreviewOf {
+    /// What opens the same camera, sent the same way.
+    pub(super) fn setup(&self) -> CameraSetup {
+        CameraSetup {
+            camera: Some(self.camera.clone()),
+            quality: self.choices.setup.quality,
+        }
+    }
+}
+
+/// Your choices about your camera, as they were at some moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Choices {
     setup: CameraSetup,
     /// [`effects::revision`] of the look done to it.
     look_rev: u64,
@@ -153,18 +175,26 @@ impl ClientHandle {
     }
 
     /// Whether a picture of a preview that shows `of` is what others would get if you
-    /// turned your camera on now: the camera, the quality and the effect are still the
-    /// ones it was made with.
+    /// turned your camera on with it now ([`Self::start_camera_as_shown`]): the camera, the
+    /// quality and the effect you chose are still the ones it was made with.
     pub fn shows_your_camera(&self, of: &PreviewOf) -> bool {
-        now_showing(&self.shared) == *of
+        choices(&self.shared) == of.choices
     }
 }
 
-/// What a camera opened now would show.
-pub(super) fn now_showing(sh: &Shared) -> PreviewOf {
-    PreviewOf {
+fn choices(sh: &Shared) -> Choices {
+    Choices {
         setup: settings(sh).setup(),
         look_rev: effects::revision(sh),
+    }
+}
+
+/// What a preview of `camera` would show now.
+#[cfg(feature = "testing")]
+pub(super) fn showing(sh: &Shared, camera: ChosenCamera) -> PreviewOf {
+    PreviewOf {
+        choices: choices(sh),
+        camera,
     }
 }
 
@@ -195,14 +225,19 @@ async fn run(
         if in_call(&sh) {
             return PreviewEnd::InCall;
         }
-        let mut of = now_showing(&sh);
+        let mut chosen = choices(&sh);
         let mut view = view(&sh, size);
         let (events, mut heard) = CallEvents::channel();
-        let frames = |of: &PreviewOf| {
-            let (into, over, of) = (news.clone(), closing.clone(), of.clone());
+        let opened = Arc::new(OnceLock::new());
+        let frames = |chosen: &Choices| {
+            let (into, over) = (news.clone(), closing.clone());
+            let (choices, opened) = (chosen.clone(), opened.clone());
             ShareFrames::new(move |frame| {
-                if !over.is_cancelled() {
-                    into.picture(frame, of.clone());
+                // None is shown before it's known which camera it's from.
+                let camera: Option<&ChosenCamera> = opened.get();
+                if let Some(camera) = camera.filter(|_| !over.is_cancelled()) {
+                    let (choices, camera) = (choices.clone(), camera.clone());
+                    into.picture(frame, PreviewOf { choices, camera });
                 }
             })
         };
@@ -210,10 +245,10 @@ async fn run(
         let closed = hold.closed();
         *lock(&camera) = Some(closed.clone());
         let opening = engine.preview_camera(PreviewRequest {
-            setup: of.setup.clone(),
+            setup: chosen.setup.clone(),
             look: effects::look(&sh),
             view,
-            frames: frames(&of),
+            frames: frames(&chosen),
             events,
             hold,
         });
@@ -221,22 +256,23 @@ async fn run(
             Ok(open) => open,
             Err(e) => return failed(e),
         };
+        let _ = opened.set(open.camera());
         loop {
             // First what changed, while it opened included; then wait for more.
             if in_call(&sh) {
                 return PreviewEnd::InCall;
             }
-            let now = now_showing(&sh);
-            if now.setup != of.setup {
+            let now = choices(&sh);
+            if now.setup != chosen.setup {
                 // Another camera or quality: this one closes before that one opens.
                 drop(open);
                 news.waiting();
                 closed.wait().await;
                 break;
             }
-            if now != of {
-                of = now;
-                open.set_look(effects::look(&sh), frames(&of));
+            if now != chosen {
+                chosen = now;
+                open.set_look(effects::look(&sh), frames(&chosen));
             }
             let wanted = self::view(&sh, size);
             if wanted != view {

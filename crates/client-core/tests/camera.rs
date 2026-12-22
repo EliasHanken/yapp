@@ -121,6 +121,7 @@ struct Previewed {
 }
 
 struct FakeCamera {
+    camera: ChosenCamera,
     previews: Arc<Mutex<Vec<Previewed>>>,
     index: usize,
     hold: Option<CameraHold>,
@@ -138,6 +139,18 @@ impl OpenCamera for FakeCamera {
 
     fn show(&self, view: SelfView) {
         self.previews.lock().unwrap()[self.index].views.push(view);
+    }
+
+    fn camera(&self) -> ChosenCamera {
+        self.camera.clone()
+    }
+}
+
+/// The system's default camera, as long as a preview is opening.
+fn lid() -> ChosenCamera {
+    ChosenCamera {
+        id: "lid".into(),
+        name: "Lid".into(),
     }
 }
 
@@ -187,6 +200,7 @@ impl CallEngine for FakeEngine {
             if let Some(opens) = opening {
                 let _ = opens.await;
             }
+            let camera = request.setup.camera.clone().unwrap_or_else(lid);
             let index = {
                 let mut all = previews.lock().unwrap();
                 assert!(all.iter().all(|p| !p.open), "one camera at a time");
@@ -201,6 +215,7 @@ impl CallEngine for FakeEngine {
                 all.len() - 1
             };
             Ok(Box::new(FakeCamera {
+                camera,
                 previews,
                 index,
                 hold: Some(request.hold),
@@ -1292,4 +1307,24 @@ async fn signing_out_ends_the_call_and_the_camera_before_the_server_answers(pool
         proxy.set_holding_downstream(false);
         signing_out.await.unwrap().unwrap();
     }
+}
+
+/// With "System default" chosen, that may be another camera by the time you turn yours on.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn turning_the_camera_on_from_the_preview_opens_the_one_you_saw(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", &engine).await;
+    let room = lounge(&env, &alice).await;
+    join(&alice, room).await;
+
+    let preview = alice.preview_camera(PANE);
+    let open = || async { engine.previews().1 };
+    assert!(eventually(T, open).await);
+    engine.preview(0, |p| p.frames.send(picture(8)));
+    let of = shown(news(&preview).await, 8);
+    assert_eq!(alice.camera_settings().camera, None);
+    alice.start_camera_as_shown(&of).await.unwrap();
+    let opened = engine.with(0, |c| c.setups[0].camera.clone());
+    assert_eq!(opened, Some(lid()));
 }

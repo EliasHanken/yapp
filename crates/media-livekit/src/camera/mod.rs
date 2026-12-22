@@ -252,7 +252,7 @@ impl Opening {
             .map_err(|e| CallError::Camera(format!("couldn't send the camera: {e}")))?;
         let into = stage.input(FPS, ended).while_wanted(turn.wanted.clone());
         match self.cameras.open(self.setup.camera, into, &turn).await {
-            Ok(capture) => {
+            Ok((_, capture)) => {
                 tracing::info!(width = size.width, height = size.height, "camera on");
                 Ok(Published {
                     wanted: turn.wanted,
@@ -268,18 +268,19 @@ impl Opening {
     }
 }
 
-/// The id `chosen` has now. One that isn't there is an error: another camera may show
-/// another room.
+/// `chosen` as it is now, or the system's default without one. One that isn't there is an
+/// error: another camera may show another room.
 fn find(
     cameras: &dyn CameraSource,
     chosen: Option<&ChosenCamera>,
-) -> Result<Option<String>, CaptureError> {
-    let Some(chosen) = chosen else {
-        return Ok(None);
-    };
+) -> Result<ChosenCamera, CaptureError> {
     let present = list(cameras)?;
-    let found = chosen.find(&present).ok_or(CaptureError::NotFound)?;
-    Ok(Some(found.id.clone()))
+    let found = match chosen {
+        Some(chosen) => chosen.find(&present),
+        None => present.iter().find(|camera| camera.is_default),
+    };
+    let Camera { id, name, .. } = found.cloned().ok_or(CaptureError::NotFound)?;
+    Ok(ChosenCamera { id, name })
 }
 
 fn list(cameras: &dyn CameraSource) -> Result<Vec<Camera>, CaptureError> {
