@@ -15,6 +15,7 @@ use yapp_domain::{Presence, Status};
 use yapp_protocol::profile::StatusTextDto;
 
 use crate::icons::Icon;
+use crate::lit_faces::Face;
 use crate::popover;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
@@ -78,7 +79,8 @@ impl Shell {
             &t,
         );
         let open = self.status_menu.is_open() || self.status_editor.is_some();
-        let ringed = self.render_status_ring(picture, shown);
+        let ringed = self.render_status_ring(picture, shown, None);
+        let ringed = self.lit_faces.note(Face::Yours, ringed);
         // The sentence takes the word's place: the word is still said, and shown on
         // hover, so the status never rests on colour alone.
         let word = sentence
@@ -190,13 +192,12 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Your picture in its presence ring. While you talk the ring lights in your colour
-    /// (the accent without one) and glows with your voice, as faces in voice do.
-    fn render_status_ring(&self, picture: AnyElement, shown: Status) -> Div {
+    /// Your picture in its presence ring. While you talk, this loud (`level`), the ring
+    /// lights in your colour (the accent without one) and glows with your voice, as faces
+    /// in voice do.
+    fn render_status_ring(&self, picture: AnyElement, shown: Status, level: Option<f32>) -> Div {
         let t = self.theme;
-        let me = self.client.user_id();
-        let level = self.speaking_level(me);
-        let voice = self.voice_ring(me);
+        let voice = self.voice_ring(self.client.user_id());
         let ring = match level {
             Some(_) => Some(voice),
             None => crate::avatar::presence_ring(shown, &t),
@@ -204,6 +205,19 @@ impl Shell {
         crate::avatar::ringed(picture, AVATAR.px(), ring, None).when_some(level, |d, level| {
             d.shadow(vec![crate::voice::speaking_glow(level, voice)])
         })
+    }
+
+    /// Your picture on the bar while you talk, to draw over it (`lit_faces.rs`).
+    pub(crate) fn render_my_lit_face(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let me = self.client.user();
+        let level = self.speaking_level(me.id, cx)?;
+        let colour = self.client.my_colour();
+        let picture = self.render_avatar_in(&me, AVATAR.px(), colour, cx);
+        let lit = self.render_status_ring(picture, self.client.my_status(), Some(level));
+        Some(
+            lit.debug_selector(|| "lit-yours".to_owned())
+                .into_any_element(),
+        )
     }
 
     /// Above the bar: the four statuses, the one you chose ticked, and Edit profile.

@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use super::SettingsPanel;
+use super::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::check_box::check_box;
 
@@ -78,6 +79,7 @@ impl SettingsPanel {
                             .child(detail),
                     ),
             )
+            .findable(label)
             .into_any_element()
     }
 }

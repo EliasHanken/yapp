@@ -14,13 +14,15 @@ use gpui::{
 use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::call::{CallQuality, CallState};
 use yapp_client_core::{ClientError, VoiceChoice, VoiceInput};
-use yapp_domain::{ChannelId, ChannelMedium};
+use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::share::ShareKind;
 
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::lit_faces::Face;
 use crate::popover;
+use crate::room_row;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -32,6 +34,9 @@ const ROSTER_AVATAR: f32 = 18.0;
 /// How far the speaking glow reaches past the ring, quiet to loud, in pixels.
 const GLOW_MIN: f32 = 2.0;
 const GLOW_MAX: f32 = 8.0;
+
+/// How loud everyone looks with reduced motion.
+const STEADY: f32 = 0.5;
 
 /// How far the speaking glow reaches at `level` (0 silent to 1 loudest).
 fn glow(level: f32) -> f32 {
@@ -115,6 +120,17 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
         Some(ShareKind::Window) => format!("{heard}, sharing a window"),
         Some(ShareKind::Screen) => format!("{heard}, sharing their screen"),
         Some(ShareKind::Other) | None => format!("{heard}, sharing"),
+    }
+}
+
+/// Someone in voice this device doesn't know yet; they're being looked up.
+fn stranger(id: UserId) -> UserDto {
+    UserDto {
+        id,
+        username: String::new(),
+        display_name: "…".into(),
+        avatar: None,
+        bot: false,
     }
 }
 
@@ -268,10 +284,14 @@ impl Shell {
             if states.is_empty() {
                 continue;
             }
-            let rows: Vec<AnyElement> = states
+            let (listed, more) = room_row::listed(states);
+            let mut rows: Vec<AnyElement> = listed
                 .iter()
                 .map(|state| self.render_voice_person(state, cx))
                 .collect();
+            if more > 0 {
+                rows.push(self.render_more_in_room(channel, more, cx));
+            }
             let roster = div()
                 .id(SharedString::from(format!("voice-roster-{channel}")))
                 .role(Role::List)
@@ -290,23 +310,13 @@ impl Shell {
     fn render_voice_person(&mut self, state: &VoiceStateDto, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let person = self.client.known_user(state.user_id).unwrap_or(UserDto {
-            id: state.user_id,
-            username: String::new(),
-            display_name: "…".into(),
-            avatar: None,
-            bot: false,
-        });
-        let level = self.speaking_level(state.user_id);
-        let speaking = level.is_some();
+        let person = self.client.known_user(state.user_id);
+        let person = person.unwrap_or_else(|| stranger(state.user_id));
+        let speaking = self.speaking_level(state.user_id, cx).is_some();
+        let face = self.render_avatar(&person, ROSTER_AVATAR, cx);
+        let face = self.lit_faces.note(Face::InRoom(state.user_id), face);
         // Room for the ring outside the picture, so a lit ring keeps to its own row.
-        let picture = div().m(px(3.0)).child(speaking_ring(
-            self.render_avatar(&person, ROSTER_AVATAR, cx)
-                .into_any_element(),
-            ROSTER_AVATAR,
-            level,
-            self.voice_ring(state.user_id),
-        ));
+        let picture = div().m(px(3.0)).child(face);
         let label = match speaking {
             true => format!("{}, speaking", describe(&person.display_name, state)),
             false => describe(&person.display_name, state),
@@ -334,22 +344,64 @@ impl Shell {
                     .truncate()
                     .child(person.display_name),
             )
+            .when(state.sharing.is_some(), |d| {
+                d.child(icon(Icon::Share, 13.0, c.accent_text))
+            })
             .children(marker.map(|m| icon(m, 13.0, c.muted)))
             .into_any_element()
     }
 
+    /// `face` as it's lit now, to draw over where the sidebar has it; `None` while its
+    /// person isn't speaking.
+    pub(crate) fn render_lit_face(
+        &mut self,
+        face: Face,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match face {
+            Face::InRoom(user) => {
+                let level = self.speaking_level(user, cx)?;
+                let person = self.client.known_user(user);
+                let person = person.unwrap_or_else(|| stranger(user));
+                let picture = self.render_avatar(&person, ROSTER_AVATAR, cx);
+                let ring = self.voice_ring(user);
+                let lit = speaking_ring(picture, ROSTER_AVATAR, Some(level), ring);
+                let lit = div().size_full().child(lit);
+                Some(
+                    lit.debug_selector(|| "lit-in-room".to_owned())
+                        .into_any_element(),
+                )
+            }
+            Face::Yours => self.render_my_lit_face(cx),
+        }
+    }
+
+    /// Someone in your call began or stopped speaking, or got louder: many times a
+    /// second, so only what shows it is drawn again. That's the faces over the sidebar,
+    /// with the stage, and the people beside the messages.
+    pub(crate) fn speaking_changed(&self, cx: &mut Context<Self>) {
+        self.lit_faces.light.update(cx, |_, cx| cx.notify());
+        if self.left_at.details_open && self.thread.is_none() {
+            self.sections.side.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     /// The colour `user`'s face lights in while they speak.
-    pub(crate) fn voice_ring(&self, user: yapp_domain::UserId) -> gpui::Hsla {
+    pub(crate) fn voice_ring(&self, user: UserId) -> gpui::Hsla {
         ring_colour(self.chosen_paint(user), &self.theme)
     }
 
-    /// How loud `user` is speaking in your call now, if they are.
-    pub(crate) fn speaking_level(&self, user: yapp_domain::UserId) -> Option<f32> {
+    /// How loud `user` is speaking in your call now, if they are; always the same with
+    /// reduced motion, so a ring lights and goes out but doesn't move with the voice.
+    pub(crate) fn speaking_level(&self, user: UserId, cx: &gpui::App) -> Option<f32> {
         self.client
             .speakers()
             .into_iter()
             .find(|s| s.user == user)
-            .map(|s| s.level)
+            .map(|s| match cx.reduce_motion() {
+                true => STEADY,
+                false => s.level,
+            })
     }
 
     /// Above your card while you're in voice: where, and mute, deafen and leave.
@@ -573,6 +625,8 @@ impl Shell {
     }
 
     pub(crate) fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        crate::room_row::tests::asked_to_join(channel, false, cx);
         let client = self.client.clone();
         self.voice_job(async move { client.join_voice(channel).await }, cx);
     }
@@ -602,7 +656,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use yapp_domain::{ProfileColour, UserId};
+    use yapp_domain::ProfileColour;
     use yapp_protocol::share::ShareDto;
 
     use super::*;

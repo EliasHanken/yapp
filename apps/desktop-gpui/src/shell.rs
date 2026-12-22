@@ -11,7 +11,8 @@ use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, actions, div, list, prelude::FluentBuilder, px,
+    StyleRefinement, Styled, Subscription, Task, Window, actions, div, list,
+    prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -32,11 +33,12 @@ use crate::icons::{Icon, icon};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
 use crate::message_list::{MessageList, Refreshed};
 use crate::message_panel;
-use crate::new_direct::{NewDirectDialog, NewDirectEvent};
+use crate::new_direct::{MayFind, NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
 use crate::palette::Command;
 use crate::people::conversation_name;
 use crate::search::{ChannelEntry, EntryKind, SearchEvent, SearchOverlay, Target};
+use crate::sections::place;
 use crate::selectable_text::SelectEvent;
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel};
@@ -180,6 +182,10 @@ pub struct Shell {
     /// The menu for a person right-clicked outside the members panel (#144) and its
     /// keys.
     pub(crate) person_menu: crate::ui::menu::ContextMenu<crate::person_menu::PersonMenuTarget>,
+    /// Channels a first hello is on its way to (`first_moves`).
+    pub(crate) saying_hello: HashSet<ChannelId>,
+    /// The voice room the pointer is on, and how long its Join has shown there.
+    pub(crate) pointed_room: Option<(ChannelId, crate::ui::steady::Steady)>,
     /// Whose + or Aa menu is open: the channel's composer's, or the thread's.
     pub(crate) tools_for: ComposeTarget,
     /// A person's profile card, when one is open (#145).
@@ -249,6 +255,8 @@ pub struct Shell {
     pub(crate) stage_height: Option<f32>,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
+    /// The cards of the calls ringing you now (`calls`).
+    pub(crate) ring_cards: Vec<crate::calls::RingCard>,
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -365,7 +373,7 @@ pub struct Shell {
     pub(crate) left_at: yapp_client_core::LeftAt,
     /// The places you were reading at in the channels you're not in.
     pub(crate) places: HashMap<ChannelId, crate::coming_back::Place>,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     pub(crate) list_focus: FocusHandle,
     /// The summary under the message whose thread was opened last, which takes focus
     /// back when the thread closes.
@@ -389,6 +397,11 @@ pub struct Shell {
     pub(crate) share_videos: crate::share_video::ShareVideos,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
     pub(crate) enlarged_share: Option<UserId>,
+    /// The rail, the sidebar, the messages and what's beside them, each drawn again only
+    /// when something changed (see `sections.rs`).
+    pub(crate) sections: crate::sections::Sections,
+    /// Over the sidebar, the rings of whoever is speaking (see `lit_faces.rs`).
+    pub(crate) lit_faces: crate::lit_faces::LitFaces,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// You hid your own share's tile; kept on this device.
@@ -449,6 +462,7 @@ impl Shell {
                 }
                 this.mark_seen_if_watching(cx);
             }),
+            cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
                 // In a command's form or after its chip, ↑ in an empty field isn't "edit
                 // your last".
@@ -517,6 +531,8 @@ impl Shell {
             format_menu: Default::default(),
             format_menu_keys: crate::ui::menu::MenuState::new(cx),
             person_menu: crate::ui::menu::ContextMenu::new(cx),
+            saying_hello: HashSet::new(),
+            pointed_room: None,
             tools_for: ComposeTarget::Channel,
             profile_card: Default::default(),
             poll_menu: None,
@@ -550,6 +566,7 @@ impl Shell {
             stage_folded: None,
             stage_height: None,
             ring_clock: Default::default(),
+            ring_cards: Vec::new(),
             ws_ix: 0,
             channel: None,
             list: None,
@@ -628,6 +645,8 @@ impl Shell {
             your_share: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
+            sections: crate::sections::Sections::new(cx),
+            lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
             your_share_hidden,
             _subs: {
@@ -874,9 +893,11 @@ impl Shell {
                 self.observe_sounds(cx);
                 self.forget_unwatched_videos(cx);
             }
-            // The call's state (voice bar) and who is speaking (rings) are read while
-            // rendering; a call that ends closes its details (below).
-            Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {
+            // Many times a second: the rings alone are drawn again.
+            Some(ClientEvent::SpeakingChanged) => return self.speaking_changed(cx),
+            // The call's state (voice bar) is read while rendering; a call that ends
+            // closes its details (below).
+            Some(ClientEvent::CallChanged) => {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
@@ -1406,6 +1427,19 @@ impl Shell {
         panel.update(cx, |p, cx| p.show_app(bot, cx));
     }
 
+    /// The settings, open where `found` is, marked for a moment.
+    pub(crate) fn open_setting(
+        &mut self,
+        found: crate::settings::find::Found,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.fixture {
+            let panel = self.show_settings(window, cx);
+            panel.update(cx, |p, cx| p.show_found(found, cx));
+        }
+    }
+
     /// Open the settings, in place of any other dialog.
     fn show_settings(
         &mut self,
@@ -1589,15 +1623,26 @@ impl Shell {
 
     fn new_direct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| NewDirectDialog::new(rt, client, theme, window, cx));
+        let may = MayFind {
+            add_friends: self.friends_shown,
+            invite: (self.workspaces.get(self.ws_ix)).is_some_and(|w| w.role.manages_channels()),
+        };
+        let dialog = cx.new(|cx| NewDirectDialog::new(rt, client, theme, window, cx).offering(may));
         let sub = cx.subscribe_in(
             &dialog,
             window,
             |this, _, event: &NewDirectEvent, window, cx| {
                 this.close_modal(window, cx);
-                if let NewDirectEvent::Opened(channel) = *event {
-                    this.reload_workspaces();
-                    this.select_channel(channel, cx);
+                match *event {
+                    NewDirectEvent::Dismiss => {}
+                    NewDirectEvent::Opened(channel) => {
+                        this.reload_workspaces();
+                        this.select_channel(channel, cx);
+                    }
+                    NewDirectEvent::AddFriend => this.add_friend(window, cx),
+                    NewDirectEvent::InvitePeople => {
+                        this.open_members_with(this.ws_ix, None, None, window, cx)
+                    }
                 }
             },
         );
@@ -1705,7 +1750,11 @@ impl Shell {
         let channels = self.channel_entries();
         let theme = self.theme;
         let rt = self.rt.clone();
-        let overlay = cx.new(|cx| SearchOverlay::new(client, rt, channels, theme, window, cx));
+        let role = self.workspaces.get(self.ws_ix).map(|w| w.role);
+        let pages = crate::settings::find::known_pages(&client, role);
+        let overlay = cx.new(|cx| {
+            SearchOverlay::new(client, rt, channels, theme, window, cx).with_settings(pages)
+        });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
             match ev {
@@ -1724,6 +1773,7 @@ impl Shell {
                 }
                 SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
                 SearchEvent::Run(command) => this.run_command(*command, window, cx),
+                SearchEvent::OpenSetting(found) => this.open_setting(*found, window, cx),
                 SearchEvent::Dismiss => {}
             }
         });
@@ -1939,7 +1989,7 @@ impl Shell {
             .map(|w| w.role)
     }
 
-    fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         div()
@@ -2030,9 +2080,10 @@ impl Shell {
             })
     }
 
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
+        self.lit_faces.begin();
         let card = self.render_user_card(cx);
         let voice_bar = self.render_voice_bar(cx);
         let mut rosters = self.voice_rosters(cx);
@@ -2069,7 +2120,21 @@ impl Shell {
                     cx,
                 );
                 let channel = ch.id;
+                let name = ch.name.clone();
                 div()
+                    // By channel: a card or a press must not pass to the room that takes
+                    // this one's place.
+                    .id(SharedString::from(format!("room-{channel}")))
+                    .debug_selector(move || format!("room-{name}"))
+                    .group(crate::room_row::ROOM)
+                    .when(ch.medium == ChannelMedium::Voice, |d| {
+                        d.on_hover(cx.listener(move |this, over: &bool, _, _| {
+                            this.point_at_room(channel, *over)
+                        }))
+                    })
+                    .when(self.has_room_card(channel), |d| {
+                        d.hoverable_tooltip(self.room_card(channel, cx))
+                    })
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
@@ -2093,6 +2158,7 @@ impl Shell {
                                 this.channel_keyed(channel, window, cx)
                             }))
                             .child(row)
+                            .children(self.render_room_join(channel, cx))
                             .children(self.render_channel_menu(channel, Place::Sidebar, cx)),
                     )
                     .children(rosters.remove(&ch.id))
@@ -2585,31 +2651,24 @@ impl Shell {
             )
     }
 
-    fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// In place of the composer, while something keeps you from writing here.
+    pub(crate) fn composer_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.render_blocked_note()
+            .or_else(|| self.render_rules_note(cx))
+            .or_else(|| self.render_timed_out_note())
+    }
+
+    pub(crate) fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let notice =
-            |glyph: Icon, text: String| empty_state(glyph, text, None, &t).into_any_element();
         if let Some(e) = &self.list_error {
-            return notice(Icon::Failed, e.clone());
+            return empty_state(Icon::Failed, e.clone(), None, &t).into_any_element();
         }
         if let Some(forum) = self.render_forum(cx) {
             return forum;
         }
         match &self.list {
-            None => notice(Icon::Channel, "No channel selected".into()),
-            Some(l) if l.len() == 0 => match self.current_channel() {
-                Some(ch) => notice(
-                    voice::channel_icon(ch),
-                    format!("No messages in {} yet", voice::prose_name(ch)),
-                ),
-                None => notice(
-                    Icon::NewMessage,
-                    format!(
-                        "This is the start of your conversation with {}",
-                        self.current_title()
-                    ),
-                ),
-            },
+            None => self.render_no_messages(cx),
+            Some(l) if l.len() == 0 => self.render_no_messages(cx),
             Some(l) => {
                 let state = l.state.clone();
                 self.begin_catching_up();
@@ -2747,14 +2806,9 @@ impl Render for Shell {
                 let enlarged =
                     (self.enlarged_share_here()).map(|tile| self.render_enlarged_share(tile, cx));
                 let stage = self.render_stage(window, cx);
-                let body = self.render_body(cx);
                 // Rules that wait for you open their page once, and close the composer.
                 self.welcome_when_due(window, cx);
-                let composer = match self
-                    .render_blocked_note()
-                    .or_else(|| self.render_rules_note(cx))
-                    .or_else(|| self.render_timed_out_note())
-                {
+                let composer = match self.composer_note(cx) {
                     Some(note) => note,
                     None => {
                         let composer = self.render_composer(ComposeTarget::Channel, window, cx);
@@ -2770,8 +2824,21 @@ impl Render for Shell {
                         }
                     }
                 };
-                root.child(self.render_rail(cx))
-                    .child(self.render_sidebar(cx))
+                let sections = self.sections.clone();
+                let column =
+                    |width: f32| StyleRefinement::default().flex_none().w(px(width)).h_full();
+                let body = place(
+                    &sections.messages,
+                    StyleRefinement::default().flex_1().w_full().min_h_0(),
+                    window,
+                );
+                root.child(place(&sections.rail, column(t.layout.rail_width), window))
+                    .child(place(
+                        &sections.sidebar,
+                        column(t.layout.sidebar_width),
+                        window,
+                    ))
+                    .child(self.lit_faces.light.clone())
                     .child(
                         div()
                             .id("main")
@@ -2812,13 +2879,13 @@ impl Render for Shell {
                     )
                     // The requests and Friends pages have neither a thread nor details.
                     .when(!self.page_open(), |d| {
-                        d.map(|d| match self.render_thread_panel(window, cx) {
-                            // The thread takes the details panel's place while open.
-                            Some(thread) => d.child(thread),
-                            None => d.when(self.left_at.details_open && wide, |d| {
-                                d.child(self.render_details(cx))
-                            }),
-                        })
+                        // The thread takes the details panel's place while open.
+                        let width = match &self.thread {
+                            Some(_) => Some(crate::thread_panel::PANEL_WIDTH),
+                            None => (self.left_at.details_open && wide)
+                                .then_some(t.layout.inspector_width),
+                        };
+                        d.children(width.map(|width| place(&sections.side, column(width), window)))
                     })
             }
         };

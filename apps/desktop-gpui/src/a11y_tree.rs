@@ -14,6 +14,7 @@ pub struct A11yNode {
     pub key: String,
     pub role: String,
     pub label: Option<String>,
+    pub description: Option<String>,
     pub value: Option<String>,
     pub placeholder: Option<String>,
     pub toggled: Option<String>,
@@ -64,6 +65,15 @@ impl A11yTree {
             .filter_map(|key| self.nodes.iter().find(|n| &n.key == key))
             .collect()
     }
+
+    /// The names of the buttons right in the node labelled `label`, in order.
+    pub fn buttons_in(&self, label: &str) -> Vec<String> {
+        let inside = self.children_of(self.labelled(label)).into_iter();
+        inside
+            .filter(|n| n.role == "Button")
+            .filter_map(|n| n.label.clone())
+            .collect()
+    }
 }
 
 /// Connects a simulated screen reader, draws, and returns the tree.
@@ -99,6 +109,7 @@ fn parse(json: &str) -> A11yTree {
                 key: key.clone(),
                 role: text(aria, "role").unwrap_or_default(),
                 label: text(aria, "label"),
+                description: text(aria, "description"),
                 value: text(aria, "value"),
                 placeholder: text(aria, "placeholder"),
                 toggled: text(aria, "toggled"),

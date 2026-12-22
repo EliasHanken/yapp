@@ -15,6 +15,7 @@ use super::super::SettingsPanel;
 use super::caption;
 use crate::icons::{Icon, icon};
 use crate::segmented::{segment, segmented};
+use crate::settings::find::{Findable as _, SENSITIVITY};
 use crate::theme::Theme;
 
 impl SettingsPanel {
@@ -77,12 +78,13 @@ impl SettingsPanel {
              keys."
         };
         div()
+            .findable(SENSITIVITY)
             .flex()
             .flex_col()
             .gap(Theme::space(2))
-            .child(div().child("Input sensitivity"))
+            .child(div().child(SENSITIVITY))
             .child(
-                segmented("sensitivity", "Input sensitivity", &t)
+                segmented("sensitivity", SENSITIVITY, &t)
                     .child(
                         segment("sensitivity-auto", "Automatic", automatic, &t).on_click(
                             cx.listener(|this, _, _, cx| this.set_sensitivity_automatic(true, cx)),

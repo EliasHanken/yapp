@@ -320,7 +320,7 @@ impl Shell {
             .collect();
         for state in people {
             let person = self.stage_person(state);
-            let level = self.speaking_level(state.user_id);
+            let level = self.speaking_level(state.user_id, cx);
             let caption = tile_caption(state, level.is_some());
             let label = match level.is_some() {
                 true => format!("{}, speaking", describe(&person.display_name, state)),
@@ -445,7 +445,7 @@ impl Shell {
             .iter()
             .map(|state| {
                 let person = self.stage_person(state);
-                let level = self.speaking_level(state.user_id);
+                let level = self.speaking_level(state.user_id, cx);
                 let ring = self.voice_ring(state.user_id);
                 let picture = self.render_avatar(&person, 28.0, cx);
                 div()

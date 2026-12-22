@@ -8,9 +8,9 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::{DeliveryState, PostView, Timeline};
@@ -24,7 +24,8 @@ use crate::shell::{Shell, input_colors};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
-use crate::ui::empty_state::empty_state;
+use crate::ui::button::secondary_button;
+use crate::ui::empty_state::{empty_state, moves_row};
 
 /// The most posts listed from the cache at once.
 const LISTED: usize = 200;
@@ -297,15 +298,29 @@ impl Shell {
                     .child("Fetching posts…")
             }));
         let now = crate::message_list::now_ms();
+        let first = self.composer_note(cx).is_none().then(|| {
+            secondary_button("first-post", "Write the first post", &t).on_click(cx.listener(
+                |this, _, window, cx| {
+                    if let Some(forum) = &this.forum {
+                        window.focus(&forum.title.focus_handle(cx), cx);
+                    }
+                },
+            ))
+        });
+        let first = moves_row(first);
         let body = if let Some(e) = &forum.error {
             empty_state(Icon::Failed, e.clone(), None, &t).into_any_element()
         } else if forum.posts.is_empty() {
             empty_state(
                 Icon::Channel,
                 "No posts yet",
-                Some("Give it a title below and write the first one.".into()),
+                Some("Each post is a conversation of its own, under a title.".into()),
                 &t,
             )
+            .children(first)
+            .id("no-posts")
+            .role(Role::Status)
+            .aria_label("No posts yet")
             .into_any_element()
         } else {
             let rows: Vec<AnyElement> = (forum.posts.iter().enumerate())

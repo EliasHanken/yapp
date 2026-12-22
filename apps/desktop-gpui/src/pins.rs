@@ -132,6 +132,7 @@ impl Shell {
         };
         let kind = PanelKind {
             removable: self.may_pin(),
+            from_a_message: self.may_pin(),
             ..PINNED
         };
         let unpin = |this: &mut Shell, channel, message, cx: &mut Context<Shell>| {
