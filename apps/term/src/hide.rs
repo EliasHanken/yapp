@@ -15,6 +15,7 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 
+use crate::panes;
 use crate::secrets::{self, Header};
 
 type Grid = Term<VoidListener>;
@@ -22,9 +23,10 @@ type Grid = Term<VoidListener>;
 /// The one flag the grid has no use for.
 const MARK: Flags = Flags::from_bits_retain(1 << 15);
 
-/// How far back a wrapped line is read, in characters, and how far on. Further back, a key
-/// is known by the marks on its beginning.
-const BACK: usize = 400;
+/// How far a wrapped line is read before the cursor and after it, in characters. Further
+/// back, a key is known by the marks on its beginning; further on, only what was found up to
+/// there is followed, as far as [`ON`].
+const NEAR: usize = 400;
 const ON: usize = 4_000;
 
 /// Rows that the lines of a private key's header take at most, even in a narrow window.
@@ -32,6 +34,9 @@ const FEW: i32 = 40;
 
 /// How much of rows that are gone is kept: longer than any beginning of a key, and most names.
 const ABOVE: usize = 64;
+
+/// Parts of the window side by side that keys are followed in; more are a table's columns.
+const PANES: usize = 8;
 
 /// What stands in a cell the person hid; its text is gone from the grid too.
 const WIPED: char = '\u{2022}';
@@ -48,6 +53,9 @@ pub struct Watch {
     pub printed: bool,
     /// A private key was seen, so its lines may follow anywhere.
     private_key: bool,
+    /// A border between parts of the window was seen, so what goes on may do so anywhere in a
+    /// row, and not only from its end.
+    borders: bool,
     /// The end of the rows before, while the cursor is on a line that was wrapped and they may
     /// be gone: in a narrow window, in a part of one that scrolls, or below that part.
     above: Vec<char>,
@@ -55,6 +63,8 @@ pub struct Watch {
     text: Vec<char>,
     /// Some of `text` is hidden already.
     has_hidden: bool,
+    /// There may be borders in `text`.
+    has_borders: bool,
     full: Vec<usize>,
     found: Vec<Range<usize>>,
 }
@@ -99,25 +109,44 @@ impl Watch {
         let cursor = term.grid().cursor.point.line.0;
         let cols = term.columns();
         let mut top = cursor;
-        while (cursor - top) as usize * cols < BACK && goes_on(term, top - 1) {
+        while (cursor - top) as usize * cols < NEAR && goes_on(term, top - 1) {
             top -= 1;
-        }
-        let mut last = cursor;
-        while (last - cursor) as usize * cols < ON && goes_on(term, last) {
-            last += 1;
         }
         if !self.above.is_empty() {
             self.find_after_gone(term, cursor);
         }
-        let header = self.find(term, top, last);
-        if self.has_hidden {
-            self.find_added(term, top);
-        }
-        if self.private_key {
-            secrets::long_words(&self.text, &mut self.found);
-        }
+        let mut on = NEAR;
+        let (last, header) = loop {
+            let last = last_row(term, cursor, on);
+            let header = self.find(term, top, last);
+            if self.has_hidden {
+                self.find_added(term, top);
+            }
+            if self.private_key {
+                secrets::long_words(&self.text, &mut self.found);
+            }
+            // A key that is new and longer than what was read.
+            let end = self.text.len();
+            let new = end > 0 && !is_hidden(cell(term, top, end - 1));
+            if on >= ON || !new || !goes_on(term, last) || self.found.iter().all(|r| r.end < end) {
+                break (last, header);
+            }
+            on *= 3;
+        };
+        // Rows where something is hidden now that wasn't.
+        let (mut first, mut end) = (cursor - 1, cursor + 1);
         for range in &self.found {
-            mark(term, top, range.clone());
+            if mark(term, top, range.clone()) {
+                first = first.min(top + (range.start / cols) as i32);
+                end = end.max(top + ((range.end - 1) / cols) as i32 + 1);
+            }
+        }
+        self.borders |= self.has_borders;
+        for line in first.max(term.topmost_line().0)..end {
+            let last = &term.grid()[Line(line)][Column(cols - 1)];
+            if self.borders || last.c != ' ' {
+                self.carry(term, line);
+            }
         }
         self.private_key |= header.is_some();
         match header {
@@ -148,6 +177,7 @@ impl Watch {
             begins: !cut,
             goes_on: cut && is_hidden(&term.grid()[Line(top - 1)][Column(term.columns() - 1)]),
             full: &self.full,
+            borders: self.has_borders,
         };
         self.found.clear();
         secrets::find(&line, &mut self.found)
@@ -163,6 +193,7 @@ impl Watch {
             begins: false,
             goes_on: false,
             full: &[],
+            borders: true,
         };
         self.found.clear();
         let _ = secrets::find(&text, &mut self.found);
@@ -194,6 +225,7 @@ impl Watch {
         self.text.clear();
         self.full.clear();
         self.has_hidden = false;
+        self.has_borders = false;
         let last = *rows.end();
         for line in rows {
             let row = &term.grid()[Line(line)][..];
@@ -204,20 +236,84 @@ impl Watch {
             } else {
                 cols
             };
-            self.text.extend(row[..end].iter().map(character));
-            self.has_hidden |= row[..end].iter().any(is_hidden);
+            for cell in &row[..end] {
+                self.text.push(character(cell));
+                self.has_hidden |= is_hidden(cell);
+                self.has_borders |= panes::is_edge(cell);
+            }
             if line != last && !wraps {
                 self.full.push(self.text.len());
             }
         }
     }
 
-    /// Reads the line that begins in row `top`, and returns its last row.
-    fn read_line(&mut self, term: &Grid, top: i32) -> i32 {
-        let mut last = top;
-        while (last - top) as usize * term.columns() < ON && goes_on(term, last) {
-            last += 1;
+    /// In a part of the window, or beside line numbers, programs wrap by themselves. Hides
+    /// what goes on in the next row of a key that was cut at the edge in row `line`, and so on
+    /// down.
+    fn carry(&mut self, term: &mut Grid, mut line: i32) {
+        while line + 1 < term.screen_lines() as i32 && tag(term, line).is_none() {
+            let row = |line| &term.grid()[Line(line)][..];
+            let (above, below) = (row(line), row(line + 1));
+            let wrapped = goes_on(term, line);
+            let mut new = Vec::new();
+            for end in panes::ends(above).take(PANES) {
+                let last = &above[end - 1];
+                if last.c == WIPED {
+                    continue;
+                }
+                let Some((left, word)) = panes::continuation(above, below, end) else {
+                    continue;
+                };
+                if is_hidden(last) {
+                    new.push((line + 1, word));
+                } else if secrets::is_token(last.c) && !(wrapped && word.start == 0) {
+                    // Perhaps only the two together are known for a key.
+                    let from = left.max(end.saturating_sub(ABOVE));
+                    if let Some(key) = self.find_across(&above[from..end], &below[word.start..end])
+                    {
+                        new.push((line, from + key.start..end));
+                        new.push((line + 1, word.start..word.start + key.end - (end - from)));
+                    }
+                }
+            }
+            let grid = term.grid_mut();
+            let mut any = false;
+            for (line, range) in new {
+                for cell in &mut grid[Line(line)][..][range] {
+                    any |= !is_hidden(cell);
+                    cell.flags.insert(MARK);
+                }
+            }
+            if !any {
+                return;
+            }
+            line += 1;
         }
+    }
+
+    /// The key that begins in `above` and ends in `below`.
+    fn find_across(&mut self, above: &[Cell], below: &[Cell]) -> Option<Range<usize>> {
+        self.text.clear();
+        self.text.extend(above.iter().chain(below).map(character));
+        self.found.clear();
+        let text = secrets::Line {
+            text: &self.text,
+            begins: false,
+            goes_on: false,
+            full: &[],
+            borders: true,
+        };
+        let _ = secrets::find(&text, &mut self.found);
+        let cut = above.len();
+        self.found
+            .iter()
+            .find(|key| key.start < cut && key.end > cut)
+            .cloned()
+    }
+
+    /// Reads the line that begins in row `top`, as far as [`NEAR`], and returns the last row.
+    fn read_line(&mut self, term: &Grid, top: i32) -> i32 {
+        let last = last_row(term, top, NEAR);
         self.read(term, top..=last);
         last
     }
@@ -291,6 +387,7 @@ impl Watch {
                 begins: true,
                 goes_on: false,
                 full: &self.full,
+                borders: self.has_borders,
             };
             match secrets::find(&text, &mut self.found) {
                 Some(Header::Begin(column)) => return Some(column),
@@ -347,11 +444,24 @@ fn goes_on(term: &Grid, line: i32) -> bool {
     if last.flags.contains(Flags::WRAPLINE) {
         return true;
     }
-    let next = &term.grid()[Line(line + 1)][..];
+    let (row, next) = (
+        &term.grid()[Line(line)][..],
+        &term.grid()[Line(line + 1)][..],
+    );
     secrets::is_token(last.c)
         && secrets::is_token(next[0].c)
         && !next.iter().take(5).all(|c| c.c == '-')
+        && !panes::are_beside(row, next)
         && tag(term, line).is_none()
+}
+
+/// The last row of the line in row `line` that begins before `most` characters.
+fn last_row(term: &Grid, line: i32, most: usize) -> i32 {
+    let mut last = line;
+    while (last - line) as usize * term.columns() < most && goes_on(term, last) {
+        last += 1;
+    }
+    last
 }
 
 fn character(cell: &Cell) -> char {
@@ -378,10 +488,15 @@ fn cell_mut(term: &mut Grid, top: i32, i: usize) -> &mut Cell {
     &mut term.grid_mut()[line][col]
 }
 
-fn mark(term: &mut Grid, top: i32, range: Range<usize>) {
+/// Hides these cells of the line at row `top`, and returns whether any wasn't hidden.
+fn mark(term: &mut Grid, top: i32, range: Range<usize>) -> bool {
+    let mut new = false;
     for i in range {
-        cell_mut(term, top, i).flags.insert(MARK);
+        let cell = cell_mut(term, top, i);
+        new |= !is_hidden(cell);
+        cell.flags.insert(MARK);
     }
+    new
 }
 
 /// The column where a private key's lines begin, if row `line` is one. It is kept in the

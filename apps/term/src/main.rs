@@ -20,6 +20,8 @@ mod inside;
 #[cfg(unix)]
 mod io;
 #[cfg(unix)]
+mod panes;
+#[cfg(unix)]
 mod queue;
 #[cfg(unix)]
 mod secrets;

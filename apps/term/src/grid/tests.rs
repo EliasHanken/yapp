@@ -750,6 +750,201 @@ fn a_private_key_is_hidden_line_by_line() {
     assert_eq!(pair.screen()[7..], ["$ ls", "file"]);
 }
 
+/// A file with a key in it, as `vim` 9.1 and `less` 668 drew it (recorded, without what they
+/// ask the terminal), and by hand as `bat` and two panes of `tmux` would.
+fn drawn() -> Vec<(&'static str, Size, String)> {
+    let size = |cols| Size { cols, rows: 8 };
+    let number = |n: &str| format!("\x1b[38;5;130m{n} \x1b[m");
+    let k = key("ghp_");
+    let vim = [
+        format!(
+            "\x1b[?1049h\x1b[1;8r\x1b[H\x1b[2J\x1b[1;1H{}one\r\n",
+            number("  1")
+        ),
+        format!("{}export A={}{}", number("  2"), &k[..17], &k[16..17]),
+        format!(
+            "\x1b[3;1H{}{}\x1b[3;28H\x1b[K\x1b[4;1H",
+            number("   "),
+            &k[17..]
+        ),
+        format!(
+            "{}last\r\n\x1b[94m~                             ",
+            number("  3")
+        ),
+    ];
+    let bar = "\x1b[7m|\x1b[m";
+    let split = [
+        format!(
+            "\x1b[?1049h\x1b[H\x1b[2J{}one\x1b[18C{bar}\r\n",
+            number("  1")
+        ),
+        format!("{}export A={}{bar}\r\n", number("  2"), &k[..12]),
+        format!("{}{}{bar}\r\n", number("   "), &k[12..33]),
+        format!("{}{}\x1b[14C{bar}\r\n", number("   "), &k[33..]),
+        format!("{}last\x1b[17C{bar}\x1b[6;26H|\x1b[m\r", number("  3")),
+        format!("\x1b[1;27H{}one", number("  1")),
+        format!("\x1b[2;27H{}export A={}", number("  2"), &k[..11]),
+        format!("\x1b[3;27H{}{}", number("   "), &k[11..31]),
+        format!("\x1b[4;27H{}{}", number("   "), &k[31..]),
+        format!("\x1b[5;27H{}last", number("  3")),
+    ];
+    let number = |n: u8| format!("      \x1b[1m{n}\x1b[0m ");
+    let less = [
+        format!(
+            "\x1b[?1049h\x1b[8;1H\r{}one\r\n{}export A=",
+            number(1),
+            number(2)
+        ),
+        format!("{} \x08{}{}", &k[..13], number(2), &k[13..35]),
+        format!(" \x08{}{}\r\n{}last\r\n", number(2), &k[35..], number(3)),
+    ];
+    let bat = [
+        "\u{2500}\u{2500}\u{252c}\u{2500}\r\n".to_owned(),
+        format!("   2   \x1b[38;5;238m\u{2502}\x1b[0m   A={}\r\n", &k[..17]),
+        format!("       \x1b[38;5;238m\u{2502}\x1b[0m {}\r\n", &k[17..38]),
+        format!("       \x1b[38;5;238m\u{2502}\x1b[0m {}\r\n", &k[38..]),
+    ];
+    let line = "\x1b[32m\u{2502}\x1b[39m";
+    let tmux = |order: [usize; 3]| {
+        let rows = [
+            ("$ echo ", 0..13, "$ ls"),
+            ("", 13..33, "one two"),
+            ("", 33..40, "$"),
+        ];
+        let draw = |i: usize| {
+            let (before, of, other) = &rows[i];
+            let (y, of) = (i + 1, &k[of.clone()]);
+            format!("\x1b[{y};1H{before}{of}\x1b[K\x1b[{y};21H{line}{other}")
+        };
+        order.map(draw).concat()
+    };
+    // The same pane at the right of the other one.
+    let right = [("$ echo ", 0, 13), ("", 13, 33), ("", 33, 40)]
+        .iter()
+        .zip(1..)
+        .map(|((before, from, to), y)| {
+            format!("\x1b[{y};1Hsome words {line}{before}{}", &k[*from..*to])
+        })
+        .collect();
+    vec![
+        ("vim", size(30), vim.concat()),
+        ("vim -O", size(50), split.concat()),
+        ("less -N", size(30), less.concat()),
+        ("bat", size(30), bat.concat()),
+        ("tmux, left", size(60), tmux([0, 1, 2])),
+        ("tmux, left, from below", size(60), tmux([2, 1, 0])),
+        ("tmux, right", size(32), right),
+    ]
+}
+
+#[test]
+fn a_key_stays_hidden_beside_borders_and_line_numbers() {
+    for (what, size, output) in drawn() {
+        let mut pair = Pair::new(size);
+        pair.print(output.as_bytes());
+        let screen = pair.screen();
+        assert_eq!(leak(&pair.all), None, "{what}: {screen:#?}");
+        let hidden = screen.join(" ").matches("\u{2022}\u{2022}\u{2022}").count();
+        assert!(hidden >= 2, "{what}: {screen:#?}");
+        // What isn't a key shows.
+        for word in ["one", "last", "words"] {
+            if output.contains(word) {
+                assert!(screen.join(" ").contains(word), "{what}: {screen:#?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_cut_anywhere_in_a_part_of_the_window_stays_hidden() {
+    let key: Vec<char> = key("ghp_").chars().collect();
+    // Before the first row and the ones after it, and after each.
+    for (first, then, after) in [
+        ("A=", "", "\u{2502} ls"),
+        ("ls \u{2502}A=", "ls \u{2502}", ""),
+        ("  2 A=", "    ", ""),
+        ("  2 A=", "  2 ", "|  7 x"),
+        ("  2 \u{2502} A=", "    \u{2502} ", "\u{2502}"),
+    ] {
+        for (width, down) in (12..60).flat_map(|width| [(width, true), (width, false)]) {
+            let size = Size {
+                cols: (width + after.chars().count()) as u16,
+                rows: 9,
+            };
+            let mut rest = &key[..];
+            let mut rows = Vec::new();
+            for before in std::iter::once(first).chain(std::iter::repeat(then)) {
+                let (now, later) = rest.split_at((width - before.chars().count()).min(rest.len()));
+                let text: String = before.chars().chain(now.iter().copied()).collect();
+                rows.push(format!("\x1b[{};1H{text:<width$}{after}", rows.len() + 1));
+                rest = later;
+                if rest.is_empty() {
+                    break;
+                }
+            }
+            rows.push(format!("\x1b[{};1H  3 $ next", rows.len() + 1));
+            if !down {
+                rows.reverse();
+            }
+            let mut pair = Pair::new(size);
+            pair.print(rows.concat().as_bytes());
+            let screen = pair.screen();
+            assert_eq!(leak(&pair.all), None, "{width} {down}: {screen:#?}");
+            assert!(
+                screen.iter().any(|row| row.contains("$ next")),
+                "{screen:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_stands_below_a_key_at_the_edge_shows_if_it_begins_elsewhere() {
+    let key = &key("ghp_")[..20];
+    let mut pair = Pair::new(SMALL);
+    pair.print(format!("{key}\r\n  indented\r\n").as_bytes());
+    assert_eq!(pair.screen()[1], "  indented");
+}
+
+#[test]
+fn a_private_key_is_hidden_in_a_pane() {
+    let header = format!("-----BEGIN {} KEY-----", "PRIVATE");
+    for (left, right) in [
+        ("", "\u{2502} other words here"),
+        ("other words \u{2502}", ""),
+    ] {
+        let mut pair = Pair::new(Size { cols: 60, rows: 6 });
+        let rows = [&header[..], &BODY[..30], &BODY[7..], &BODY[20..24], "$ ls"];
+        for (row, y) in rows.iter().zip(1..) {
+            pair.print(format!("\x1b[{y};1H{left}{row:<30}{right}").as_bytes());
+        }
+        assert_eq!(leak(&pair.all), None, "{:#?}", pair.screen());
+        let screen = pair.screen();
+        assert!(
+            screen[4].contains("$ ls") && screen[2].contains("words"),
+            "{screen:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_coloured_row_doesnt_tell_how_long_a_key_is() {
+    let looks = |body: usize, after: &str| {
+        let mut pair = Pair::new(Size { cols: 60, rows: 2 });
+        let key = &key("ghp_")[..4 + body];
+        // Coloured to the edge; and a border in its own column.
+        pair.print(format!("\x1b[44m$ x {key}{after}\x1b[K\x1b[0m\r\n").as_bytes());
+        pair.print(format!("$ x {key}{after}\x1b[50G\u{2502} y").as_bytes());
+        pair.view.screen().to_vec()
+    };
+    for after in ["", " ", " ls", "  ", " ls -l  "] {
+        let short = looks(20, after);
+        assert_eq!(short, looks(30, after), "{after:?}");
+        assert_eq!(short[0].runs.iter().map(Run::width).sum::<usize>(), 60);
+        assert_eq!(short[1].text().chars().nth(49), Some('\u{2502}'));
+    }
+}
+
 #[test]
 fn hiding_the_last_lines_takes_them_off_everywhere_for_good() {
     for full in ["", "\x1b[?1049hvim", "\x1b[?1049h\x1b[Hsecret"] {
@@ -858,15 +1053,43 @@ fn how_fast_the_grid_reads() {
     let log = "2026-12-22T10:00:00Z INFO server: a request came in path=/v1/things ms=12\r\n";
     let long = "words and x=1 in one line that never ends, ";
     let keys = format!("export MY_TOKEN={} # and more\r\n", key("ghp_"));
+    let build =
+        "\x1b[1m\x1b[32m   Compiling\x1b[0m crate v0.1.0 (/build/crates/crate) and more\r\n";
     for (what, output) in [
         ("a log", log),
+        ("a build", build),
         ("one long line", long),
         ("nothing but keys", &keys),
         ("back and forth", "\x08x"),
         ("a colour a letter", "\x1b[31mx\x1b[32my"),
+        // The cursor in the middle of a line that fills the whole screen.
+        ("back and forth in words", "\x08x"),
+        ("back and forth in names", "\x08x"),
+        ("back and forth in addresses", "\x08x"),
+        ("back and forth in borders", "\x08x"),
+        ("back and forth in a key", "\x08x"),
+        ("back and forth after a private key", "\x08x"),
     ] {
         for (cols, rows) in [(20, 4), (80, 24), (250, 70)] {
             let mut grid = Grid::new(Size { cols, rows });
+            let cells = usize::from(cols) * usize::from(rows);
+            let full = |of: &str| of.repeat(cells / of.len() + 1)[..cells].to_owned();
+            let before = match what.strip_prefix("back and forth ") {
+                Some("in words") => full("word "),
+                Some("in names") => full("_KEY=x "),
+                Some("in addresses") => full("a://b:1/"),
+                Some("in borders") => full("x|"),
+                Some("in a key") => full(&key("ghp_")),
+                Some("after a private key") => {
+                    let header = format!("-----BEGIN {} KEY-----\r\n", "PRIVATE");
+                    header + &full(BODY)
+                }
+                _ => String::new(),
+            };
+            if !before.is_empty() {
+                grid.feed(before.as_bytes());
+                grid.feed(format!("\x1b[{};{}H", rows / 2, cols / 2).as_bytes());
+            }
             let piece = output.repeat(65_536 / output.len());
             let began = Instant::now();
             let mut bytes = 0;
@@ -875,7 +1098,7 @@ fn how_fast_the_grid_reads() {
                 bytes += piece.len();
             }
             let speed = bytes as f64 / began.elapsed().as_secs_f64() / 1e6;
-            println!("{what}, {cols}x{rows}: {speed:.0} MB/s");
+            println!("{what}, {cols}x{rows}: {speed:.1} MB/s");
         }
     }
 }

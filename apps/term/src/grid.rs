@@ -24,9 +24,10 @@ use crate::hide::{self, Watch};
 use crate::strings::Strings;
 
 /// Lines the grid keeps above the screen. They are [taken](Gone::take) before it is full.
-const HISTORY: usize = 1_024;
-/// Taken at the latest when there are more than this many.
-const TAKE: usize = HISTORY / 2;
+const HISTORY: usize = 1_536;
+/// Taken at the latest when there are more than this many. In a flood only the last
+/// [`SCROLL`] of them are worth drawing, so more at a time cost less.
+const TAKE: usize = HISTORY / 3 * 2;
 /// Output is read in pieces of this size: as many newlines still fit above the screen.
 const PIECE: usize = HISTORY - TAKE;
 /// How long a screen may be left half drawn, as in other terminals.
@@ -382,28 +383,44 @@ impl Grid {
 /// Where the cells of a row stand for viewers: something hidden takes the room of
 /// [`HIDDEN`], so that nothing after it tells how long it is.
 struct Layout {
-    /// Cells from, to, and where the first of them stands; and whether they are hidden.
-    spans: Vec<(usize, usize, usize, bool)>,
+    /// What isn't a gap after something hidden.
+    spans: Vec<Span>,
+}
+
+struct Span {
+    from: usize,
+    to: usize,
+    /// Where the first of its cells stands.
+    at: usize,
+    hidden: bool,
 }
 
 impl Layout {
     fn of(term: &Term<VoidListener>, line: i32) -> Layout {
         let cells = &term.grid()[Line(line)][..];
-        let empty = |c: &Cell| blank(c) && !hide::is_hidden(c);
-        let end = cells.iter().rposition(|c| !empty(c)).map_or(0, |i| i + 1);
+        let end = cells.iter().rposition(|c| !is_gap(c)).map_or(0, |i| i + 1);
         let mut layout = Layout { spans: Vec::new() };
+        let mut after_hidden = false;
         let mut from = 0;
         while from < end {
             let hidden = hide::is_hidden(&cells[from]);
             let same = |c: &&Cell| hide::is_hidden(c) == hidden;
             let mut to = from + cells[from..end].iter().take_while(same).count();
-            let after_hidden = layout.spans.last().is_some_and(|span| span.3);
-            let gap = cells[from..to].iter().take_while(|c| empty(c)).count();
-            if after_hidden && gap > 0 && from + gap < to {
-                to = from + gap;
+            if after_hidden && !hidden {
+                from += cells[from..to].iter().take_while(|c| is_gap(c)).count();
+                let gap = |i: &usize| is_gap(&cells[*i]) && is_gap(&cells[*i + 1]);
+                to = (from..to.saturating_sub(1)).find(gap).unwrap_or(to);
             }
-            let at = layout.place(from);
-            layout.spans.push((from, to, at, hidden));
+            after_hidden |= hidden;
+            if from < to {
+                let at = layout.place(from);
+                layout.spans.push(Span {
+                    from,
+                    to,
+                    at,
+                    hidden,
+                });
+            }
             from = to;
         }
         layout
@@ -412,20 +429,20 @@ impl Layout {
     /// Where cell `col` stands. What comes after a gap wider than one blank stays in its
     /// column if there is room, as in a table or beside a border.
     fn place(&self, col: usize) -> usize {
-        let Some(&(from, to, at, hidden)) = self.spans.iter().rfind(|span| span.0 <= col) else {
+        let Some(span) = self.spans.iter().rfind(|span| span.from <= col) else {
             return col;
         };
-        if hidden && col < to {
-            return at + HIDDEN_WIDTH;
-        }
-        if !hidden && col < to {
-            return at + col - from;
-        }
-        let end = at + if hidden { HIDDEN_WIDTH } else { to - from };
-        if col - to < 2 {
-            end + col - to
-        } else {
-            (end + 1).max(col)
+        let end = span.at
+            + if span.hidden {
+                HIDDEN_WIDTH
+            } else {
+                span.to - span.from
+            };
+        match col.checked_sub(span.to) {
+            None if span.hidden => end,
+            None => span.at + col - span.from,
+            Some(gap @ 0..2) => end + gap,
+            Some(_) => (end + 1).max(col),
         }
     }
 }
@@ -445,19 +462,37 @@ fn row(term: &Term<VoidListener>, line: i32) -> Row {
         return row;
     }
     let mut width = 0;
-    for (from, to, at, hidden) in Layout::of(term, line).spans {
-        if at > width {
-            push(&mut row, &" ".repeat(at - width), Look::default());
+    for span in Layout::of(term, line).spans {
+        if span.at > width {
+            let look = under(&cells[span.from.saturating_sub(1)]);
+            push(&mut row, &" ".repeat(span.at - width), look);
         }
-        if hidden {
+        if span.hidden {
             push(&mut row, HIDDEN, Look::default());
         } else {
-            draw(cells, from..to, &mut row);
+            draw(cells, span.from..span.to, &mut row);
         }
         width = row.runs.iter().map(Run::width).sum();
     }
+    // A background goes on to the edge: where it ended would tell the length.
+    let look = under(&cells[cells.len() - 1]);
+    if width < cells.len() && look != Look::default() {
+        push(&mut row, &" ".repeat(cells.len() - width), look);
+    }
     cut(&mut row, cells.len());
     row
+}
+
+/// What is seen of a cell where nothing is written.
+fn under(cell: &Cell) -> Look {
+    if is_gap(cell) && !blank(cell) {
+        look(cell)
+    } else {
+        Look {
+            bg: color(cell.bg),
+            ..Look::default()
+        }
+    }
 }
 
 fn push(row: &mut Row, text: &str, look: Look) {
@@ -540,6 +575,12 @@ fn draw(cells: &[Cell], range: std::ops::Range<usize>, row: &mut Row) {
         }
         c += if wide { 2 } else { 1 };
     }
+}
+
+/// Whether nothing is written in a cell, whatever its background.
+fn is_gap(cell: &Cell) -> bool {
+    let half = Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER;
+    matches!(cell.c, ' ' | '\t') && !hide::is_hidden(cell) && !cell.flags.intersects(half)
 }
 
 /// Whether a cell shows nothing, not even a background.
