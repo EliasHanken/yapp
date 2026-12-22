@@ -518,7 +518,7 @@ impl Shell {
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
-                this.voice_message_out_of_sight(cx);
+                this.voice_messages_put_away(cx);
                 this.sight_changed(true, cx);
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
@@ -568,6 +568,7 @@ impl Shell {
         let your_share_hidden = client.your_share_hidden();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
+        let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
         let mut shell = Shell {
             theme,
             rt,
@@ -680,7 +681,7 @@ impl Shell {
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
             sending: HashSet::new(),
-            voice_messages: crate::voice_message::VoiceMessages::new(cx.focus_handle()),
+            voice_messages,
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
@@ -922,6 +923,7 @@ impl Shell {
                 {
                     self.refresh_thread_list();
                 }
+                self.mind_what_is_heard(cx);
             }
             Some(ClientEvent::ReadChanged {
                 channel_id,
@@ -941,6 +943,7 @@ impl Shell {
                 }
                 // Its unread, your read mark, and a sound if it's news for you.
                 self.follows_changed(cx);
+                self.mind_what_is_heard(cx);
             }
             // Summary lines' dots and the Threads count are read while rendering.
             Some(ClientEvent::ThreadFollowsChanged) => self.follows_changed(cx),
@@ -954,7 +957,7 @@ impl Shell {
             // going Do Not Disturb silences a ring.
             Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
             // Whose messages are hidden is read while rendering.
-            Some(ClientEvent::BlocksChanged) => {}
+            Some(ClientEvent::BlocksChanged) => self.mind_what_is_heard(cx),
             // The Members button's count is read while rendering; an open Members
             // panel fetches its reports again.
             Some(ClientEvent::ReportsChanged { workspace_id }) => {
@@ -1080,6 +1083,7 @@ impl Shell {
                 self.room_members.forget();
                 self.workspace_apps.forget();
                 self.channels_changed(cx);
+                self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
                 if let Some(channel) = self.channel {
                     self.load_member_roles(channel, cx);
@@ -2879,6 +2883,7 @@ impl Shell {
     }
 
     pub(crate) fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.begin_drawing_voice_messages(ComposeTarget::Channel);
         let t = self.theme;
         if let Some(e) = &self.list_error {
             return empty_state(Icon::Failed, e.clone(), None, &t).into_any_element();
@@ -3052,6 +3057,7 @@ impl Render for Shell {
                 let sharing_bar = self.render_sharing_bar(cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
+                let listening_line = self.render_listening_line(cx);
                 self.catch_up_share_videos(cx);
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
@@ -3141,6 +3147,7 @@ impl Render for Shell {
                             .children(sharing_bar)
                             .children(camera_note)
                             .children(effect_note)
+                            .children(listening_line)
                             .map(|d| {
                                 if let Some(page) = self.activity_page() {
                                     d.children(banner).child(page.clone())
