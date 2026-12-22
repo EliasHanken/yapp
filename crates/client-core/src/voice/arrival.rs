@@ -4,8 +4,9 @@
 //! you press.
 //!
 //! What cuts that moment short leaves you muted, for you and the others to see, and
-//! opening takes a press: a lost connection, a window that closes, or a move the server
-//! didn't explain. Leaving, or joining another room yourself, ends it.
+//! opening takes a press: a lost connection, a window that closes, a way back that fails,
+//! or a move the server didn't explain. Leaving, or getting to another room yourself, ends
+//! it.
 
 use std::time::Duration;
 
@@ -89,7 +90,7 @@ impl Voices {
     }
 
     /// The pause after saying `moved` is over. On your way elsewhere, nothing opens: if
-    /// you don't get there, it's said again first.
+    /// you don't get there, it's said again.
     fn pause_over(&self, moved: MovedYou) {
         let mut state = self.lock();
         let going = state.joining.is_some();
@@ -186,7 +187,8 @@ impl ClientHandle {
         }
     }
 
-    /// The person can't see the app now (its window closed): if a move's pause isn't
+    /// The person can't tell that they were moved (the window closed, or nothing to be
+    /// heard behind others): if a move's pause isn't
     /// over, their microphone won't open by itself, and they're muted.
     pub async fn moved_unseen(&self) {
         cut_short(&self.shared);

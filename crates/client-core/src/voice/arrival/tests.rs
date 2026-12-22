@@ -1,10 +1,12 @@
 //! Being moved, as the voice state sees it: when the microphone may open, and each way
 //! out of the pause before it does.
 
+use std::time::Instant;
+
 use yapp_protocol::http::VoiceStateDto;
 
 use super::*;
-use crate::voice::mic_open;
+use crate::voice::{Joining, mic_open};
 use crate::voice_host::HeldBack;
 
 const MUTED: VoiceChoice = VoiceChoice {
@@ -249,18 +251,60 @@ fn going_back_during_the_pause_opens_nothing_on_the_way() {
     assert_eq!(m.voices.moved_you(), None);
 }
 
-#[test]
-fn going_back_that_fails_is_told_of_the_move_again_first() {
-    let m = Moved::to_the_studio();
-    let moved = m.say();
-    let ticket = m.voices.begin_join(m.lounge);
-    m.voices.pause_over(moved);
-    assert_eq!(m.voices.moved_to_say(), None, "not while on your way");
-    assert!(m.voices.join_ended(m.lounge, &ticket));
-    assert!(!m.sends());
-    assert_eq!(m.say(), moved);
-    m.voices.pause_over(moved);
-    assert!(m.sends());
+/// A client with nothing to talk to, whose every request fails, just moved from the
+/// lounge to the studio.
+async fn moved_client(dir: &tempfile::TempDir) -> (ClientHandle, Moved) {
+    let client = ClientHandle::open_offline(&dir.path().join("cache.db"), UserId::new())
+        .await
+        .unwrap();
+    let m = Moved {
+        me: client.user_id(),
+        by: UserId::new(),
+        lounge: ChannelId::new(),
+        studio: ChannelId::new(),
+        voices: Voices::default(),
+    };
+    let voice = &client.shared.voice;
+    voice.set_here(Some(m.lounge));
+    voice.moved(m.by, m.lounge, m.studio);
+    voice.joined(m.me, seat(m.me, m.studio, false));
+    voice.set_here(Some(m.studio));
+    (client, m)
+}
+
+/// Whether the way back fails before the pause ends or after it.
+#[tokio::test]
+async fn going_back_that_fails_leaves_you_muted_until_you_press() {
+    let dir = tempfile::tempdir().unwrap();
+    let (client, m) = moved_client(&dir).await;
+    let moved = client.moved_to_say().unwrap();
+    let saying = tokio::spawn({
+        let client = client.clone();
+        async move { client.moved_said(moved).await }
+    });
+    tokio::task::yield_now().await;
+    client.join_voice(m.lounge).await.unwrap_err();
+    saying.await.unwrap();
+    assert!(!client.mic_open());
+    assert_eq!(client.voice_choice(), MUTED);
+    assert_eq!(client.moved_you(), Some(moved), "the way back stays");
+}
+
+#[tokio::test]
+async fn going_back_that_fails_after_the_pause_leaves_you_muted_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (client, m) = moved_client(&dir).await;
+    let voice = &client.shared.voice;
+    let moved = client.moved_to_say().unwrap();
+    assert!(voice.moved_said(moved));
+    let joining = Joining::start(&client.shared, m.lounge, false);
+    voice.pause_over(moved);
+    drop(joining);
+    assert_eq!(client.voice_choice(), MUTED);
+    // It may be long ago by now: said again, which opens nothing.
+    assert_eq!(client.moved_to_say(), Some(moved));
+    client.moved_said(moved).await;
+    assert!(!client.mic_open());
 }
 
 /// A seat that goes to another room without a word on who moved it, and that this device
@@ -308,4 +352,76 @@ fn why_you_cant_speak_goes_with_the_room_and_the_connection() {
     m.voices.set_held_back(m.studio, Some(why));
     m.voices.set_held_back(m.studio, None);
     assert_eq!(m.voices.held_back(), None);
+}
+
+/// Undeafening shows the mute that stays, on every way into being held back.
+#[test]
+fn while_held_back_you_are_muted_and_want_to_be() {
+    let why = HeldBack {
+        by: yapp_protocol::voice_host::HeldBackBy::Mute,
+        until: None,
+    };
+    let deaf = |c| VoiceChoice {
+        self_deaf: true,
+        ..c
+    };
+    let hears = |c| VoiceChoice {
+        self_deaf: false,
+        ..c
+    };
+    let undeafens = |m: &Moved| {
+        assert!(m.voices.choose(m.me, hears));
+        let telling = m.voices.next_tell().unwrap();
+        assert_eq!(telling.sent, MUTED, "what the server will show");
+        m.voices.answered(&telling);
+        m.voices.joined(m.me, seat(m.me, m.lounge, true));
+        m.voices
+            .expire(Instant::now() + crate::voice::ECHO_WITHIN * 2);
+        assert_eq!(m.voices.louder_not_told(), None);
+        assert_eq!(m.voices.choice(), MUTED);
+    };
+    let deafened = || {
+        let m = Moved::before();
+        m.voices.choose(m.me, deaf);
+        let telling = m.voices.next_tell().unwrap();
+        m.voices.answered(&telling);
+        let shown = VoiceStateDto {
+            self_deaf: true,
+            ..seat(m.me, m.lounge, true)
+        };
+        m.voices.joined(m.me, shown);
+        m
+    };
+
+    // Muted by someone while deafened, or deafened since.
+    let m = deafened();
+    m.voices.set_held_back(m.lounge, Some(why));
+    undeafens(&m);
+
+    // Unmuting changes nothing until it's lifted, and then it takes a press.
+    m.voices.choose(m.me, |_| VoiceChoice::default());
+    assert_eq!(m.voices.next_tell().map(|t| t.sent), Some(MUTED));
+    m.voices.set_held_back(m.lounge, None);
+    assert_eq!(m.voices.choice(), MUTED);
+    m.voices.choose(m.me, |_| VoiceChoice::default());
+    let telling = m.voices.next_tell().unwrap();
+    assert_eq!(telling.sent, VoiceChoice::default());
+}
+
+/// The word on it can come before the seat it's about does.
+#[test]
+fn a_room_that_holds_you_back_you_enter_wanting_to_be_muted() {
+    let why = HeldBack {
+        by: yapp_protocol::voice_host::HeldBackBy::Lockdown,
+        until: None,
+    };
+    let m = Moved::before();
+    let ticket = m.voices.begin_join(m.studio);
+    m.voices.set_held_back(m.studio, Some(why));
+    let states = vec![seat(m.me, m.studio, true)];
+    m.voices.joined_room(m.me, m.studio, states, None, ticket);
+    m.voices
+        .expire(Instant::now() + crate::voice::ECHO_WITHIN * 2);
+    assert_eq!(m.voices.louder_not_told(), None);
+    assert_eq!(m.voices.choice(), MUTED);
 }

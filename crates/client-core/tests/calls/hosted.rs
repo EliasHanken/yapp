@@ -229,6 +229,24 @@ async fn going_back_in_that_second_is_heard_only_there(pool: PgPool) {
     h.over().await;
 }
 
+/// Nor does the studio if he doesn't get there: he's muted until he presses.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn going_back_that_fails_in_that_second_leaves_you_muted(pool: PgPool) {
+    let h = hosted(pool).await;
+    h.move_bob(h.lounge, h.studio).await;
+    let saying = h.tell_bob();
+    let said = || async { h.bob.moved_to_say().is_none() };
+    assert!(eventually(T, said).await);
+    let gone = h.bob.join_voice(ChannelId::new()).await;
+    assert!(matches!(gone, Err(ClientError::NotFound)), "{gone:?}");
+    saying.await.unwrap();
+    assert!(h.stays_closed(1).await);
+    assert!(h.alice_sees_him_muted(h.studio).await);
+    h.bob.set_self_mute(false).await.unwrap();
+    assert!(h.comes_to_send(1).await, "a press opens it");
+    h.over().await;
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn someone_disconnected_is_told_by_whom(pool: PgPool) {
     let h = hosted(pool).await;
@@ -279,6 +297,26 @@ async fn someone_muted_for_everyone_knows_why_and_unmutes_once_they_may(pool: Pg
     h.bob.set_self_mute(false).await.unwrap();
     assert!(h.comes_to_send(0).await, "in the call he was in");
     assert_eq!(h.engine.placed(), 1);
+    h.over().await;
+}
+
+/// Muted by a moderator while he was deafened: hearing again is only that, and nothing
+/// says his unmuting failed.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn undeafening_while_muted_for_everyone_tells_of_no_failed_unmute(pool: PgPool) {
+    let h = hosted(pool).await;
+    h.bob.set_self_deaf(true).await.unwrap();
+    let (ws, bob) = (h.env.s.ws_a, h.bob.user().id);
+    h.alice.mute_in_voice(ws, bob, 15).await.unwrap();
+    let held = || async { h.bob.microphone_held_back().is_some() };
+    assert!(eventually(T, held).await);
+    h.bob.set_self_deaf(false).await.unwrap();
+    // As long as an echo is waited for, and a bit.
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    let debug = h.bob.voice_debug();
+    assert_eq!(h.bob.voice_louder_not_told(), None, "{debug}");
+    let choice = h.bob.voice_choice();
+    assert!(choice.self_mute && !choice.self_deaf, "{debug}");
     h.over().await;
 }
 

@@ -272,6 +272,7 @@ impl ClientHandle {
         Ok(())
     }
 
+    /// Unmuting does nothing while [`Self::microphone_held_back`].
     pub async fn set_self_mute(&self, self_mute: bool) -> Result<(), ClientError> {
         self.change_choice(|c| VoiceChoice { self_mute, ..c }).await
     }
@@ -415,13 +416,13 @@ fn expire_echoes_later(sh: &Arc<Shared>) {
 /// A join waiting for the server's answer. However the wait ends (answered, failed, or
 /// the caller gave up on it), the call stops waiting for its pass.
 struct Joining<'a> {
-    sh: &'a Shared,
+    sh: &'a Arc<Shared>,
     channel: ChannelId,
     ticket: JoinTicket,
 }
 
 impl<'a> Joining<'a> {
-    fn start(sh: &'a Shared, channel: ChannelId, muted: bool) -> Self {
+    fn start(sh: &'a Arc<Shared>, channel: ChannelId, muted: bool) -> Self {
         let ticket = sh.voice.begin_join_as(channel, muted);
         Joining {
             sh,
@@ -435,6 +436,9 @@ impl Drop for Joining<'_> {
     fn drop(&mut self) {
         // Answered: `joined_room` has already cleared it, and announced the seat.
         if self.sh.voice.join_ended(self.channel, &self.ticket) {
+            // Still in a room someone moved you to: you were on your way out of it.
+            cut_short(self.sh);
+            tell_kept(self.sh);
             let _ = self.sh.events.send(ClientEvent::VoiceChanged);
         }
     }
@@ -910,6 +914,7 @@ impl Voices {
             state.mine.reset();
         }
         state.here = here;
+        state.mute_if_held_back();
         let room = here.map(|c| c.to_string());
         if state
             .pass
@@ -921,16 +926,16 @@ impl Voices {
     }
 
     /// What you may send in `room` changed: your microphone isn't let in, for `why`, or
-    /// (`None`) it is.
+    /// (`None`) it is, which unmutes nothing.
     pub(crate) fn set_held_back(&self, room: ChannelId, why: Option<HeldBack>) {
-        self.lock().held_back = why.map(|why| (room, why));
+        let mut state = self.lock();
+        state.held_back = why.map(|why| (room, why));
+        state.mute_if_held_back();
     }
 
     /// Why your microphone isn't let into the room this device is in.
     pub(crate) fn held_back(&self) -> Option<HeldBack> {
-        let state = self.lock();
-        let (room, why) = state.held_back?;
-        (state.here == Some(room)).then_some(why)
+        self.lock().held_back_here()
     }
 
     pub(crate) fn joining(&self) -> Option<ChannelId> {
@@ -1141,6 +1146,7 @@ impl Voices {
                 state.seat_goes(Some(channel));
             }
             state.here = Some(channel);
+            state.mute_if_held_back();
             state.here_changes += 1;
             state.joined_before_snapshot =
                 state.snapshot_due && ticket.connection == state.connections;
@@ -1189,6 +1195,7 @@ impl Voices {
         state.mine.me = Some(me);
         state.mine.give_up_louder();
         state.mine.wanted = change(state.mine.wanted);
+        state.mute_if_held_back();
         let joining = state.joining.is_some();
         let seated = state.seated();
         state.mine.unsent = seated || joining;
@@ -1411,6 +1418,21 @@ impl State {
 
     fn choice(&self) -> VoiceChoice {
         self.mine.choice(self.seated() || self.joining.is_some())
+    }
+
+    /// Why your microphone isn't let into the room this device is in.
+    fn held_back_here(&self) -> Option<HeldBack> {
+        let (room, why) = self.held_back?;
+        (self.here == Some(room)).then_some(why)
+    }
+
+    /// While your microphone isn't let in, muted is what the server shows whatever it's
+    /// told, so it's also what you want: undeafening is then only that, and once you may
+    /// speak again, it takes a press.
+    fn mute_if_held_back(&mut self) {
+        if self.held_back_here().is_some() {
+            self.mine.wanted.self_mute = true;
+        }
     }
 
     /// Disconnected: what's still to tell is kept if it's quieter. Something louder is

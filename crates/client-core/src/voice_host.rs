@@ -206,7 +206,7 @@ impl ClientHandle {
     }
 
     /// Someone is in voice as `seat` says; your own is this device's.
-    pub fn pretend_in_voice(&self, seat: VoiceStateDto) {
+    pub fn pretend_my_seat(&self, seat: VoiceStateDto) {
         let (voice, me) = (&self.shared.voice, self.shared.user.id);
         if seat.user_id == me {
             voice.set_here(Some(seat.channel_id));
@@ -217,7 +217,7 @@ impl ClientHandle {
     /// `by` moved you from one voice room to another.
     pub fn pretend_moved(&self, by: UserId, from: ChannelId, to: ChannelId) {
         self.shared.voice.moved(by, from, to);
-        self.pretend_in_voice(VoiceStateDto {
+        self.pretend_my_seat(VoiceStateDto {
             user_id: self.shared.user.id,
             channel_id: to,
             self_mute: false,
