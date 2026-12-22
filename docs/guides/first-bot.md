@@ -301,7 +301,8 @@ with `--dev-webhooks`.
   turning `tungstenite` up to `trace`, which logs the bytes of every WebSocket frame;
   the template's logging setup holds it at `info`.
 - If it leaks, a workspace admin rotates it (`POST /v1/installations/{id}/token`); the
-  old one stops working at once. Delete `.yapp/bot-token` and run `yapp-cli app
+  old one stops working at once. If the bot is in a private channel, that takes an admin
+  who is in it too; any admin can disable the app meanwhile. Delete `.yapp/bot-token` and run `yapp-cli app
   install` again to get a new one.
 
 ## When something's wrong

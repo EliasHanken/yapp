@@ -8,7 +8,7 @@
 //! may read its history to decide ([`can_read_history`]).
 
 use sqlx::{PgConnection, PgPool};
-use yapp_domain::{ChannelId, DmRequest, Seq, UserId};
+use yapp_domain::{ChannelId, DmRequest, Seq, UserId, WorkspaceId};
 
 use crate::error::AppError;
 
@@ -118,6 +118,29 @@ pub async fn can_read_history(
 ) -> Result<bool, sqlx::Error> {
     Ok(can_read(conn, user, channel).await?
         || request_of(conn, user, channel).await? == Some(DmRequest::Pending))
+}
+
+/// Does `user` read every channel of `workspace` that `other` reads? What must hold for
+/// `user` to be handed something that reads as `other` does, such as a bot's token.
+pub async fn reads_all_that(
+    conn: &mut PgConnection,
+    user: UserId,
+    other: UserId,
+    workspace: WorkspaceId,
+) -> Result<bool, sqlx::Error> {
+    const SQL: &str = concat!(
+        "SELECT NOT EXISTS (SELECT 1 FROM channels c WHERE c.workspace_id = $3 AND ",
+        readable_predicate!("$2"),
+        " AND NOT ",
+        readable_predicate!("$1"),
+        ")"
+    );
+    sqlx::query_scalar(SQL)
+        .bind(user.as_uuid())
+        .bind(other.as_uuid())
+        .bind(workspace.as_uuid())
+        .fetch_one(conn)
+        .await
 }
 
 /// The refusal for `user` acting in `channel`, where they may not: `Forbidden` for
