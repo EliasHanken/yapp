@@ -108,6 +108,8 @@ mockup's colour keeps its other jobs:
   `⌘J` / `Ctrl+J` is the same list over the composer, starting at the composer's part.
   `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
   `⇧Esc` marks the open channel read. `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
+- `⇧⌘F` / `Ctrl+Shift+F` leaves only the share or camera you made large; again, or
+  `Esc`, brings the rest back.
 - Messages are grouped by author when consecutive and less than 5 minutes apart, with day
   separators.
 - Delivery states are visible: _pending_ (muted, clock), _sent_ (normal), _failed_

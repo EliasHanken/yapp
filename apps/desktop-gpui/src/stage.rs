@@ -443,7 +443,7 @@ impl Shell {
     }
 
     /// The folded stage: a row of small faces, each ringed while they speak.
-    fn render_stage_strip(
+    pub(crate) fn render_stage_strip(
         &mut self,
         people: &[VoiceStateDto],
         cx: &mut Context<Self>,

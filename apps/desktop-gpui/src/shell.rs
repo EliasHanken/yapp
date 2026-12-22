@@ -59,6 +59,7 @@ use crate::ui::section_label::section_label;
 use crate::ui::shortcut;
 use crate::unread;
 use crate::voice;
+use crate::watch_and_talk::Chat;
 
 actions!(
     yapp,
@@ -424,6 +425,10 @@ pub struct Shell {
     pub(crate) enlarged_camera: Option<UserId>,
     /// What had the keys before something was enlarged over it (`escape.rs`).
     pub(crate) keys_before_enlarged: Option<FocusHandle>,
+    /// Something large is alone in the window, and whether it has the chat beside it
+    /// (`watch_and_talk.rs`).
+    pub(crate) only_picture: bool,
+    pub(crate) chat_beside: bool,
     /// The card of your call (`live_call.rs`) shows only its faces, and when its picture
     /// was last a new one.
     pub(crate) call_card_folded: bool,
@@ -700,6 +705,8 @@ impl Shell {
             camera_videos: Default::default(),
             enlarged_camera: None,
             keys_before_enlarged: None,
+            only_picture: false,
+            chat_beside: false,
             call_card_folded: false,
             call_card_pictured: None,
             sections: crate::sections::Sections::new(cx),
@@ -1409,9 +1416,8 @@ impl Shell {
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
-            Layer::EnlargedShare => {
-                self.enlarged_share_here().is_some() || self.enlarged_camera_here().is_some()
-            }
+            Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
+            Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::Confirm => self.confirming.is_some(),
@@ -1875,9 +1881,11 @@ impl Shell {
         let pages = crate::settings::find::known_pages(&client, role);
         let workspace = self.workspace_and_role();
         let (been, in_composer) = (self.been(), self.composers_actions(cx));
+        let watching = self.watching_large();
         let overlay = cx.new(|cx| {
             SearchOverlay::new(client, rt, channels, workspace, theme, window, cx)
                 .with_settings(pages)
+                .with_watching(watching)
                 .with_actions_and_places(in_composer, been, cx)
         });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
@@ -2004,6 +2012,7 @@ impl Shell {
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
             Command::LeaveVoice => self.leave_call(cx),
+            Command::OnlyPicture => self.toggle_only_picture(cx),
             Command::CaptureScreen => crate::quick_capture::start(cx),
             Command::Camera => self.open_camera_dialog(window, cx),
             Command::StartRoom => self.start_room(false, window, cx),
@@ -2915,6 +2924,7 @@ impl Render for Shell {
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
+        self.settle_watching(window);
         self.return_keys(window, cx);
         let t = self.theme;
         let c = t.colors;
@@ -2969,6 +2979,11 @@ impl Render for Shell {
                     this.mark_open_channel_read(cx)
                 }),
             )
+            .on_action(cx.listener(
+                |this, _: &crate::watch_and_talk::ToggleOnlyPicture, _, cx| {
+                    this.toggle_only_picture(cx)
+                },
+            ))
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
             .on_action(
                 cx.listener(|this, _: &BackToActivity, window, cx| {
@@ -3015,8 +3030,8 @@ impl Render for Shell {
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
                 self.follow_cameras(window);
-                // An enlarged share or camera takes the place of the stage, messages and
-                // composer.
+                // An enlarged share or camera takes the place of the stage, and the messages
+                // and composer go beside it where there's room (`watch_and_talk.rs`).
                 let enlarged = match self.enlarged_share_here() {
                     Some(tile) => Some(self.render_enlarged_share(tile, cx)),
                     None => (self.enlarged_camera_here())
@@ -3046,6 +3061,12 @@ impl Render for Shell {
                         }
                     }
                 };
+                let watching = self.chat_while_watching(window);
+                let under_picture = match watching {
+                    Some(chat) => self.render_under_picture(chat, cx),
+                    None => Vec::new(),
+                };
+                let alone = self.picture_alone();
                 let sections = self.sections.clone();
                 let column =
                     |width: f32| StyleRefinement::default().flex_none().w(px(width)).h_full();
@@ -3054,13 +3075,22 @@ impl Render for Shell {
                     StyleRefinement::default().flex_1().w_full().min_h_0(),
                     window,
                 );
-                root.child(place(&sections.rail, column(t.layout.rail_width), window))
-                    .child(place(
-                        &sections.sidebar,
-                        column(t.layout.sidebar_width),
-                        window,
-                    ))
-                    .child(self.lit_faces.light.clone())
+                let (chat, beside) = match watching {
+                    Some(Chat::Beside(width)) if self.thread.is_none() => {
+                        let beside = self.render_chat_beside(width, [body, composer], cx);
+                        (None, Some(beside))
+                    }
+                    Some(_) => (None, None),
+                    None => (Some([body, composer]), None),
+                };
+                let around = (!alone).then(|| {
+                    [
+                        place(&sections.rail, column(t.layout.rail_width), window),
+                        place(&sections.sidebar, column(t.layout.sidebar_width), window),
+                        self.lit_faces.light.clone().into_any_element(),
+                    ]
+                });
+                root.children(around.into_iter().flatten())
                     .child(
                         div()
                             .id("main")
@@ -3098,14 +3128,16 @@ impl Render for Shell {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
                                         .child(gone)
-                                } else if let Some(share) = enlarged {
-                                    d.child(header).children(banner).child(share)
+                                } else if let Some(large) = enlarged {
+                                    d.children((!alone).then_some(header))
+                                        .children(banner)
+                                        .child(large)
+                                        .children(under_picture)
                                 } else {
                                     d.child(header)
                                         .children(banner)
                                         .children(stage)
-                                        .child(body)
-                                        .child(composer)
+                                        .children(chat.into_iter().flatten())
                                 }
                             }),
                     )
@@ -3113,12 +3145,18 @@ impl Render for Shell {
                     // has a channel that went.
                     .when(!self.page_open() && self.gone.is_none(), |d| {
                         // The thread takes the details panel's place while open.
-                        let width = match &self.thread {
-                            Some(_) => Some(crate::thread_panel::PANEL_WIDTH),
-                            None => (self.left_at.details_open && wide)
+                        let width = match (watching, &self.thread) {
+                            // Beside something large, a thread is no wider than the chat.
+                            (Some(Chat::Beside(width)), Some(_)) => Some(width),
+                            (Some(_), _) => None,
+                            (None, Some(_)) => Some(crate::thread_panel::PANEL_WIDTH),
+                            (None, None) => (self.left_at.details_open && wide)
                                 .then_some(t.layout.inspector_width),
                         };
-                        d.children(width.map(|width| place(&sections.side, column(width), window)))
+                        let panel = beside.or_else(|| {
+                            width.map(|width| place(&sections.side, column(width), window))
+                        });
+                        d.children(panel)
                     })
             }
         };

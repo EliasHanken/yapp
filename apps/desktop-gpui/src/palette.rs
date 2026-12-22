@@ -47,6 +47,8 @@ pub enum Command {
     LeaveVoice,
     ShareScreen,
     StopSharing,
+    /// Leave only the share or camera you watch, or bring the rest back.
+    OnlyPicture,
     CaptureScreen,
     Camera,
     StartRoom,
@@ -63,7 +65,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    const ALL: [Command; 40] = [
+    const ALL: [Command; 41] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -90,6 +92,7 @@ impl Command {
         Command::LeaveVoice,
         Command::ShareScreen,
         Command::StopSharing,
+        Command::OnlyPicture,
         Command::CaptureScreen,
         Command::Camera,
         Command::StartRoom,
@@ -135,6 +138,7 @@ impl Command {
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
             Command::StopSharing => "Stop sharing your screen",
+            Command::OnlyPicture => "Show only the picture, or everything again",
             Command::CaptureScreen => "Send part of your screen",
             Command::Camera => "Camera preview and effects…",
             Command::StartRoom => "Start a voice room",
@@ -183,6 +187,7 @@ impl Command {
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
             Command::StopSharing => "present stream end",
+            Command::OnlyPicture => "full screen fullscreen watch large hide focus",
             Command::CaptureScreen => "screenshot snip picture capture",
             Command::Camera => "video webcam blur background",
             Command::StartRoom => "call talk temporary",
@@ -238,6 +243,7 @@ impl Command {
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::ShareScreen => Icon::Share,
             Command::StopSharing => Icon::StopSharing,
+            Command::OnlyPicture => Icon::Enlarge,
             Command::CaptureScreen => crate::quick_capture::ICON,
             Command::Camera => Icon::Camera,
             Command::StartRoom => Icon::Voice,
@@ -256,6 +262,7 @@ impl Command {
             Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
             Command::ShareScreen => here.may_share,
             Command::StopSharing => here.sharing,
+            Command::OnlyPicture => here.watching,
             Command::StartRoom | Command::StartPrivateRoom => here.rooms,
             Command::Camera => here.camera,
             Command::CaptureScreen => here.capture,
@@ -480,6 +487,16 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), all);
+    }
+
+    #[test]
+    fn only_the_picture_is_offered_while_one_is_large() {
+        assert!(!commands("full screen", &in_voice()).contains(&Command::OnlyPicture));
+        let watching = Here {
+            watching: true,
+            ..in_voice()
+        };
+        assert_eq!(commands("full screen", &watching)[0], Command::OnlyPicture);
     }
 
     #[test]

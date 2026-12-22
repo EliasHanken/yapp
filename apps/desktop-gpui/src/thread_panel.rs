@@ -562,7 +562,7 @@ impl Shell {
                     this.add_files(ComposeTarget::Thread, paths.paths().iter().cloned(), cx)
                 }))
                 .flex_none()
-                .w(px(PANEL_WIDTH))
+                .w_full()
                 .h_full()
                 .flex()
                 .flex_col()

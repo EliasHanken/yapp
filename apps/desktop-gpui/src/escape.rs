@@ -30,7 +30,7 @@ pub(crate) enum Layer {
     /// The composer's Aa menu.
     FormatMenu,
     CallDetails,
-    /// A share or a camera filling the main area.
+    /// A share or a camera filling the main area, the messages out of sight.
     EnlargedShare,
     Edit,
     QuickReactions,
@@ -41,6 +41,9 @@ pub(crate) enum Layer {
     Command,
     DraftGif,
     Reply,
+    /// The same with the chat beside it (`watch_and_talk.rs`): what's being written there
+    /// goes first.
+    EnlargedBesideChat,
     Thread,
     Selection,
     Highlight,
@@ -49,7 +52,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 23] = [
+    const TOP_FIRST: [Layer; 24] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -69,6 +72,7 @@ impl Layer {
         Layer::Command,
         Layer::DraftGif,
         Layer::Reply,
+        Layer::EnlargedBesideChat,
         Layer::Thread,
         Layer::Selection,
         Layer::Highlight,
@@ -165,10 +169,7 @@ impl Shell {
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
-            Layer::EnlargedShare => {
-                self.enlarged_share = None;
-                self.enlarged_camera = None;
-            }
+            Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),
@@ -274,6 +275,12 @@ mod tests {
             topmost(|l| open.contains(&l)),
             Some(Layer::EnlargedShare),
             "an enlarged share covers the messages being edited"
+        );
+        let open = [Layer::EnlargedBesideChat, Layer::Reply];
+        assert_eq!(
+            topmost(|l| open.contains(&l)),
+            Some(Layer::Reply),
+            "the chat beside it is in sight, so what's written there goes first"
         );
     }
 

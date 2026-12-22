@@ -174,6 +174,7 @@ mod user_card;
 mod views;
 mod voice;
 mod voice_host;
+mod watch_and_talk;
 mod watching;
 mod welcome;
 mod welcome_page;
@@ -416,6 +417,8 @@ fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("cmd-[", BackToActivity, shell),
         KeyBinding::new("ctrl-[", BackToActivity, shell),
+        KeyBinding::new("cmd-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
+        KeyBinding::new("ctrl-shift-f", watch_and_talk::ToggleOnlyPicture, shell),
         KeyBinding::new("cmd-z", UndoToast, shell),
         KeyBinding::new("ctrl-z", UndoToast, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),
