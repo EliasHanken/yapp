@@ -771,7 +771,7 @@ impl MembersPanel {
                         .text_size(px(t.size.caption))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c.muted)
-                        .child("ADD FROM THE WORKSPACE"),
+                        .child("Add from the workspace"),
                 )
                 .child(
                     div()

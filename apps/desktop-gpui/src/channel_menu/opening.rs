@@ -153,7 +153,9 @@ impl Shell {
             ChannelAction::Mute => self.mute_channel(channel, MuteFor::Unmuted, cx),
             ChannelAction::MuteFor(how_long) => self.mute_channel(channel, how_long, cx),
             ChannelAction::Unmute => self.unmute_channel(channel, cx),
-            ChannelAction::Notify(Notify::All) if facts.muted => self.unmute_channel(channel, cx),
+            ChannelAction::Notify(Notify::WithCount) if facts.muted => {
+                self.unmute_channel(channel, cx)
+            }
             ChannelAction::Notify(Notify::Mentions) if !facts.muted => {
                 self.mute_channel(channel, MuteFor::Unmuted, cx)
             }
