@@ -70,6 +70,7 @@ mod renames;
 mod replies;
 mod reports;
 mod roles;
+mod roles_matrix;
 mod rooms;
 mod saved;
 mod scheduled;
