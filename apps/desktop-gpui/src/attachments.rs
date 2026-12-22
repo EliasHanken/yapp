@@ -449,7 +449,7 @@ impl Shell {
             let _ = this.update(cx, |s, cx| {
                 match result {
                     Ok(Ok(())) => return,
-                    Ok(Err(e)) => s.show_failure(Some("Not saved"), &e, cx),
+                    Ok(Err(e)) => s.show_file_failure("Not saved", &e, cx),
                     Err(e) => s.show_problem(format!("Not saved: {e}")),
                 }
                 cx.notify();
