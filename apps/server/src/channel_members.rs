@@ -1,7 +1,8 @@
 //! Who is in a private channel (M1 slice 4c). Anyone in a private channel may add people
 //! from its workspace; the owner and admins (when in the channel) may remove them; anyone
-//! may leave. While timed out you may only leave. Public channels include the whole workspace, and a direct-message
-//! conversation's people are fixed (another set of people is another conversation).
+//! may leave. While timed out you may only leave. Public channels include the whole
+//! workspace, and a direct-message conversation's people are fixed (another set of people
+//! is another conversation).
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
