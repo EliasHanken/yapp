@@ -415,11 +415,11 @@ async fn evicting_asks_the_room_service_as_admin_of_that_room() {
         .expect("someone already out is not an error");
 
     let removals = fake.removals.lock().unwrap().clone();
-    assert_eq!(removals.len(), 2);
-    assert_eq!(
-        (removals[0].0.as_str(), removals[0].1.as_str()),
-        ("r1", "a")
-    );
+    // Twice for each when asking took into the next second (`LiveKit::remove`).
+    assert!((2..=4).contains(&removals.len()), "{removals:?}");
+    for (room, identity, _) in &removals {
+        assert_eq!((room.as_str(), identity.as_str()), ("r1", "a"));
+    }
     let claims = verified_claims(removals[0].2.strip_prefix("Bearer ").unwrap());
     assert_eq!(claims["iss"], KEY);
     assert_eq!(claims["video"]["roomAdmin"], true);
