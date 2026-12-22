@@ -1,14 +1,18 @@
 //! Widgets (M3 slice 6, ADR-0016 section 8): a bot sets what its widget shows in a
 //! channel as a tree of host components, and the app draws it in the channel's Details
 //! panel, in its own style. Plain values only: no markup, no scripts, no addresses the
-//! app would fetch. A widget's buttons send the bot an interaction (section 7).
+//! app would fetch. A widget's buttons send the bot an interaction (section 7). A card in
+//! a message holds the same nodes ([`crate::interactions::CardDto`]).
+//!
+//! `people` and `channel` carry ids alone: the server never puts a name beside them, and
+//! an app names only who and what its own reader may see (`message_cards.v1`).
 //!
 //! Newer servers may add node kinds and fields: a client shows what it knows and skips
 //! the rest (`Unknown`).
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::InstallationId;
+use yapp_domain::{ChannelId, InstallationId, UserId};
 
 use crate::http::UserDto;
 use crate::interactions::ButtonStyle;
@@ -41,6 +45,23 @@ pub enum WidgetNode {
     },
     /// A line between parts.
     Divider,
+    /// A moment, shown in the reader's own zone, and how far off it is.
+    Time {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(with = "time::serde::rfc3339")]
+        at: OffsetDateTime,
+    },
+    /// People, shown as pictures and names in this order. Nobody is notified. Each
+    /// reader sees those who can read the channel; the rest are only counted.
+    People {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        ids: Vec<UserId>,
+    },
+    /// A way into a channel of the same workspace, for readers who can see it. Others
+    /// learn neither its name nor whether it's still there.
+    Channel { id: ChannelId },
     /// A kind a newer server knows: not shown. A bot may never send it.
     #[serde(other)]
     Unknown,

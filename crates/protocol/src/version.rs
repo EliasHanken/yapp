@@ -155,6 +155,12 @@ pub const CALLS_DIRECT: &str = "calls.direct.v1";
 /// room (`cameras_full`). Older apps ignore the field. A server without it has no such
 /// routes; an app without it is answered as on an unknown route.
 pub const CAMERA: &str = "camera.v1";
+/// Cards in messages (docs/plans/2026-12-22-official-bots.md): the `card` component
+/// ([`crate::interactions::CardDto`]), and the `time`, `people` and `channel` nodes in
+/// cards and widgets. An older app skips all of them and shows the message's text and
+/// buttons. A server without it refuses them, so a bot asks first
+/// ([`crate::apps::BotSelfDto::features`]).
+pub const MESSAGE_CARDS: &str = "message_cards.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -188,6 +194,7 @@ pub const FEATURES: &[&str] = &[
     FRIENDS,
     CALLS_DIRECT,
     CAMERA,
+    MESSAGE_CARDS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

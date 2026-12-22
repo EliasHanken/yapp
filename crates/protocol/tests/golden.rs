@@ -475,7 +475,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::CAMERA),
+        Some(&yapp_protocol::version::MESSAGE_CARDS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -485,6 +485,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::APPS_DEV, "apps.dev.v1");
     assert_eq!(yapp_protocol::version::FRIENDS, "friends.v1");
     assert_eq!(yapp_protocol::version::CALLS_DIRECT, "calls.direct.v1");
+    assert_eq!(yapp_protocol::version::MESSAGE_CARDS, "message_cards.v1");
 }
 
 #[test]

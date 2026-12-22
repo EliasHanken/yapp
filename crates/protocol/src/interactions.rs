@@ -14,8 +14,9 @@ use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
 
 use crate::bot::{BotMemberDto, BotMessageDto};
 use crate::http::{MessageDto, UserDto};
+use crate::widgets::WidgetNode;
 
-/// A button, a select or a note on a bot's message.
+/// A button, a select, a note or a card on a bot's message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ComponentDto {
@@ -24,6 +25,9 @@ pub enum ComponentDto {
     /// A quiet line between the text and the buttons (M3 slice 11): what changed, say,
     /// when a bot updates its message in place.
     Note(NoteDto),
+    /// A card under the text (`message_cards.v1`). The text always shows above it, so
+    /// an app that doesn't know cards still shows the message and its buttons.
+    Card(CardDto),
     /// A kind a newer server knows: not shown. A bot may never send it.
     #[serde(other)]
     Unknown,
@@ -34,6 +38,14 @@ pub enum ComponentDto {
 pub struct NoteDto {
     /// 1 to 100 characters, one line, nothing hidden.
     pub text: String,
+}
+
+/// A card: the nodes a widget has, in a message, at most one a message. Buttons go beside
+/// it, as the message's own components, never in it: an app that skips the card must
+/// still show them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardDto {
+    pub content: Vec<WidgetNode>,
 }
 
 /// A button: clicking it sends the bot `custom_id`.

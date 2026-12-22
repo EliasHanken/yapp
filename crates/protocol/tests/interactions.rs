@@ -13,6 +13,7 @@ use yapp_domain::{ChannelId, ClientMessageId, InstallationId, InteractionId, Mes
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{MessageDto, UserDto};
 use yapp_protocol::interactions::*;
+use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
 fn uid(n: u128) -> Uuid {
     Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
@@ -296,5 +297,79 @@ fn a_person_can_only_send_the_interactions_there_are() {
     assert!(
         serde_json::from_str::<BotAnswerRequest>(r#"{"body":"hi","public":true}"#).is_err(),
         "an answer has no fields but its own"
+    );
+}
+
+/// Every node a card can hold but the plain ones a widget's golden already has.
+fn card() -> ComponentDto {
+    ComponentDto::Card(CardDto {
+        content: vec![
+            WidgetNode::Time {
+                label: Some("Starts".into()),
+                at: datetime!(2026-12-22 20:00 UTC),
+            },
+            WidgetNode::Progress {
+                label: Some("Players".into()),
+                value: 3,
+                max: 5,
+            },
+            WidgetNode::KeyValue {
+                rows: vec![KeyValueRow {
+                    key: "Asked by".into(),
+                    value: "Ada".into(),
+                }],
+            },
+            WidgetNode::People {
+                label: Some("In".into()),
+                ids: vec![UserId::from_uuid(uid(1)), UserId::from_uuid(uid(2))],
+            },
+            WidgetNode::Channel {
+                id: ChannelId::from_uuid(uid(11)),
+            },
+        ],
+    })
+}
+
+#[test]
+fn golden_card() {
+    let mut with_buttons = vec![card()];
+    with_buttons.extend(components());
+    check("message_components_with_card", &with_buttons);
+}
+
+/// What an app from before `message_cards.v1` makes of a card: its own enum had no such
+/// kind, as this one has no `hologram`. It keeps the buttons beside it.
+#[test]
+fn an_app_that_doesnt_know_a_component_keeps_the_buttons_beside_it() {
+    let read: Vec<ComponentDto> = serde_json::from_str(
+        r#"[{"type":"hologram","content":[{"type":"people","ids":["x"]}]},
+            {"type":"button","custom_id":"in","label":"In"}]"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        &read[..],
+        [ComponentDto::Unknown, ComponentDto::Button(b)] if b.custom_id == "in"
+    ));
+}
+
+#[test]
+fn a_card_from_a_newer_server_shows_what_this_app_knows() {
+    let read: ComponentDto = serde_json::from_str(
+        r#"{"type":"card","colour":"red","content":[{"type":"chart","points":[1]},
+            {"type":"time","at":"2026-12-22T20:00:00Z","style":"short"}]}"#,
+    )
+    .unwrap();
+    let ComponentDto::Card(card) = read else {
+        panic!("a card")
+    };
+    assert_eq!(
+        card.content,
+        [
+            WidgetNode::Unknown,
+            WidgetNode::Time {
+                label: None,
+                at: datetime!(2026-12-22 20:00 UTC),
+            }
+        ]
     );
 }
