@@ -65,6 +65,7 @@ pub(super) async fn placed_in(channel: ChannelId, audio: Headless) -> Option<Pla
     let pass = MediaPass {
         url: pass.url,
         token: pass.token,
+        microphone: true,
     };
     let (call, _) = LiveKitCall::connect(
         LiveKitEngine::headless(audio),

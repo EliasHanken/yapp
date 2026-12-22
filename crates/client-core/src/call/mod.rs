@@ -240,6 +240,9 @@ pub struct MediaPass {
     pub url: String,
     /// A credential: never logged or shown.
     pub token: String,
+    /// Whether it lets you send your microphone. If not (timed out, say), the call is for
+    /// listening: a media server refuses to connect someone who offers one all the same.
+    pub microphone: bool,
 }
 
 impl fmt::Debug for MediaPass {
@@ -247,6 +250,7 @@ impl fmt::Debug for MediaPass {
         f.debug_struct("MediaPass")
             .field("url", &self.url)
             .field("token", &"<redacted>")
+            .field("microphone", &self.microphone)
             .finish()
     }
 }

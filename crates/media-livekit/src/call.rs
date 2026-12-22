@@ -50,6 +50,8 @@ const VOICE_BITRATE: u64 = 64_000;
 pub(crate) struct LiveKitCall {
     /// Shared with each stats read, whose future must stand alone (`'static`).
     room: Arc<Room>,
+    /// Not in the room where the pass doesn't let us send it: a call to listen in. Getting
+    /// it there takes a new connection, with a fresh pass (the server ends this one then).
     microphone: Microphone,
     deafened: Arc<AtomicBool>,
     /// Follows the room's events: what to tell client-core, and deafen for new tracks.
@@ -166,10 +168,12 @@ impl LiveKitCall {
         // Muted before it is published, so a muted join never sends a sound.
         let microphone = Microphone::new(track.clone(), controls.send);
         let mut options = room_options();
-        options.publish_tracks = vec![(
-            LocalTrack::Audio(track.clone()),
-            microphone_publish_options(),
-        )];
+        if pass.microphone {
+            options.publish_tracks = vec![(
+                LocalTrack::Audio(track.clone()),
+                microphone_publish_options(),
+            )];
+        }
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
             .map_err(|e| CallError::Connect(without(&e.to_string(), &pass.token)))?;
@@ -182,7 +186,7 @@ impl LiveKitCall {
         );
         let publications = room.local_participant().track_publications();
         let published = (publications.values()).any(|p| p.source() == TrackSource::Microphone);
-        if !published {
+        if pass.microphone && !published {
             let _ = room.close().await;
             return Err(CallError::Connect(
                 "the room took the microphone track but has no publication for it".into(),
