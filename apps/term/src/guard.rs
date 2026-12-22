@@ -23,11 +23,18 @@ pub const INSIDE: &str = "--inside";
 pub const AS_IT_SHOULD: u8 = 0;
 
 /// After a program was cut off: leave the full-screen mode it may have been in and turn off
-/// what else it may have turned on (mouse, paste marks, focus marks, other keypad keys,
-/// colours), and show the cursor. The cursor is saved first, because leaving a full screen
-/// that wasn't entered would move it.
-const RESET: &[u8] = b"\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\
-\x1b[?2004l\x1b[?1l\x1b>\x1b[r\x1b8\x1b[0m\x1b[?25h\r\n";
+/// what else it may have turned on (a drawing it hadn't finished, mouse, paste marks, focus
+/// marks, other keypad keys, colours), and show the cursor. The cursor is saved first,
+/// because leaving a full screen that wasn't entered would move it.
+///
+/// Keys too: kitty's keyboard protocol (`<u` takes back every change, `=0u` turns it off),
+/// which has a state for each of the two screens, and xterm's modifyOtherKeys (`>4m`). A
+/// terminal without them skips them, by the `<`, `=` and `>`. If one took them for the plain
+/// `u` and `4m`, which are "back to the saved cursor" and "underline", the end of this puts
+/// that right.
+const RESET: &[u8] = b"\x1b7\x1b[?2026l\x1b[<99u\x1b[=0u\x1b[?1049l\x1b[<99u\x1b[=0u\x1b[>4m\
+\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?1l\x1b>\x1b[r\x1b8\
+\x1b[0m\x1b[?25h\r\n";
 
 /// How long `inside` gets to end after a signal.
 const LEAVE: Duration = Duration::from_secs(2);
@@ -102,4 +109,59 @@ fn guard(command: &[OsString]) -> std::io::Result<ExitCode> {
         Some(Ok(code)) => ExitCode::from(code),
         _ => ExitCode::FAILURE,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::term::{Config, Term, TermMode};
+    use alacritty_terminal::vte::ansi::Processor;
+
+    use super::*;
+    use crate::grid::Size;
+
+    fn after(output: &[u8], kitty_keyboard: bool) -> (Term<VoidListener>, Processor) {
+        let config = Config {
+            kitty_keyboard,
+            ..Config::default()
+        };
+        let mut term = Term::new(config, &Size { cols: 20, rows: 5 }, VoidListener);
+        let mut parser = Processor::new();
+        parser.advance(&mut term, output);
+        (term, parser)
+    }
+
+    #[test]
+    fn after_a_program_was_cut_off_keys_are_plain_again_on_both_screens() {
+        // On each screen the program changed them, twice, and it was still drawing.
+        let program = b"$ x\r\n\x1b[>1u\x1b[>15u\x1b[?1049h\x1b[>3u\x1b[=31u\x1b[4mfull\x1b[?2026h";
+        let (mut term, mut parser) = after(program, true);
+        assert!(term.mode().intersects(TermMode::KITTY_KEYBOARD_PROTOCOL));
+        parser.advance(&mut term, RESET);
+        assert!(!term.mode().contains(TermMode::ALT_SCREEN));
+        assert!(!term.mode().intersects(TermMode::KITTY_KEYBOARD_PROTOCOL));
+        parser.advance(&mut term, b"\x1b[?1049h");
+        assert!(!term.mode().intersects(TermMode::KITTY_KEYBOARD_PROTOCOL));
+    }
+
+    #[test]
+    fn a_terminal_without_those_keys_skips_them() {
+        let (mut term, mut parser) = after(b"one\r\ntwo", false);
+        parser.advance(&mut term, RESET);
+        parser.advance(&mut term, b"three");
+        let grid = term.grid();
+        let line = |l: i32| -> String {
+            let row = &grid[alacritty_terminal::index::Line(l)];
+            row.into_iter().map(|cell| cell.c).collect()
+        };
+        assert_eq!(
+            [line(0).trim(), line(1).trim(), line(2).trim()],
+            ["one", "two", "three"]
+        );
+        assert!(
+            grid[alacritty_terminal::index::Line(2)]
+                .into_iter()
+                .all(|cell| cell.flags.is_empty())
+        );
+    }
 }
