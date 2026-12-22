@@ -1,0 +1,28 @@
+[package]
+name = "yapp-terminal"
+version = "0.0.1"
+description = "A shared terminal's screen updates, a viewer's copy of it, and the local channel between yapp-term and the app."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-width = "0.2"
+
+# The local channel; Windows gets its own (a named pipe) in slice 9 of the plan.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "net", "process"] }
+
+# Who is at the other end of a socket, which rustix answers only on Linux.
+[target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
