@@ -32,3 +32,8 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'app_paused', 'app_resumed',
     'ai_tools_enabled', 'ai_tools_disabled', 'ai_token_created', 'ai_token_revoked',
     'room_settings_changed', 'room_ended'));
+
+-- Ending a room deletes its messages and files. Without these, each message would read
+-- every reminder there is, and the room every file.
+CREATE INDEX message_reminders_message ON message_reminders (message_id);
+CREATE INDEX attachments_channel ON attachments (channel_id);

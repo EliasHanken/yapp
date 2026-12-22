@@ -1,8 +1,8 @@
 //! Who is in a private channel (M1 slice 4c). Anyone in a private channel may add people
 //! from its workspace; the owner and admins (when in the channel) may remove them, and so
-//! may a temporary room's maker ([`crate::rooms`]); anyone may leave. While timed out you may only leave. Public channels include the whole
-//! workspace, and a direct-message conversation's people are fixed (another set of people
-//! is another conversation).
+//! may a temporary room's maker ([`crate::rooms`]); anyone may leave. While timed out you
+//! may only leave. Public channels include the whole workspace, and a direct-message
+//! conversation's people are fixed (another set of people is another conversation).
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -110,7 +110,8 @@ pub async fn remove(
     Ok(target)
 }
 
-/// The workspace of `channel`, if it is a private channel `actor` is in.
+/// The workspace of `channel`, if it is a private channel `actor` is in; it stays until
+/// the transaction ends.
 async fn private_channel(
     conn: &mut PgConnection,
     actor: UserId,
@@ -119,11 +120,13 @@ async fn private_channel(
     if !authz::can_read(conn, actor, channel).await? {
         return Err(AppError::NotFound);
     }
-    let (workspace, kind): (Option<Uuid>, String) =
-        sqlx::query_as("SELECT workspace_id, kind FROM channels WHERE id = $1")
+    let found: Option<(Option<Uuid>, String)> =
+        sqlx::query_as("SELECT workspace_id, kind FROM channels WHERE id = $1 FOR KEY SHARE")
             .bind(channel.as_uuid())
-            .fetch_one(conn)
+            .fetch_optional(conn)
             .await?;
+    // A temporary room may have ended since.
+    let (workspace, kind) = found.ok_or(AppError::NotFound)?;
     match (kind.as_str(), workspace) {
         ("private", Some(ws)) => Ok(WorkspaceId::from_uuid(ws)),
         ("public", _) => Err(AppError::InvalidRequest(

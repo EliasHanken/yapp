@@ -12,6 +12,7 @@ use yapp_protocol::http::AuditAction;
 use yapp_protocol::peace::{HeldDto, HeldForReviewDto};
 
 use crate::authz::readable_predicate;
+use crate::db;
 use crate::error::AppError;
 use crate::messaging::{self, Content, PostOutcome, Posted};
 use crate::moderation::record_in_channel;
@@ -182,6 +183,18 @@ struct Found {
 }
 
 async fn find(tx: &mut PgConnection, actor: UserId, id: HeldMessageId) -> Result<Found, AppError> {
+    // Its channel before itself: releasing it posts there, and an ending room deletes it.
+    let channel: Option<Uuid> =
+        sqlx::query_scalar("SELECT channel_id FROM held_messages WHERE id = $1")
+            .bind(id.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let channel = channel
+        .map(ChannelId::from_uuid)
+        .ok_or(AppError::NotFound)?;
+    if !db::lock_channel(&mut *tx, channel).await? {
+        return Err(AppError::NotFound);
+    }
     type Row = (
         Uuid,
         Uuid,

@@ -180,7 +180,7 @@ pub(crate) async fn set_name(
     channel: ChannelId,
     name: &ChannelName,
 ) -> Result<(), AppError> {
-    sqlx::query("UPDATE channels SET name = $2 WHERE id = $1")
+    let done = sqlx::query("UPDATE channels SET name = $2 WHERE id = $1")
         .bind(channel.as_uuid())
         .bind(name.as_str())
         .execute(conn)
@@ -189,7 +189,10 @@ pub(crate) async fn set_name(
             true => AppError::NameTaken,
             false => e.into(),
         })?;
-    Ok(())
+    match done.rows_affected() {
+        0 => Err(AppError::NotFound),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

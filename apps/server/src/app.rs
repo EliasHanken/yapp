@@ -52,8 +52,8 @@ pub struct Config {
     /// Frames buffered per gateway connection before it is evicted as slow.
     pub gateway_queue: usize,
     /// Small changes one account may make in a window, of every kind together: blocking,
-    /// pinning, reminders, invite links, new channels and workspaces. Far more than anyone
-    /// does by hand.
+    /// pinning, reminders, invite links, new channels and workspaces, who is in a private
+    /// channel. Far more than anyone does by hand.
     pub changes: (usize, Duration),
     /// Gateway connections one account may have at once, across its devices: a new one
     /// past that is refused, and those open stay. Closing the oldest instead would have
@@ -99,6 +99,9 @@ pub struct Config {
     pub rooms_every: Duration,
     /// Rooms one person may make or rename: each redraws everyone's channel list.
     pub rooms_per_user: (usize, Duration),
+    /// Times one person may add the same other person to a room or take them out of one:
+    /// each time out makes that person's apps connect again.
+    pub room_moves_per_person: (usize, Duration),
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
     /// come without a way to connect audio.
     pub media: Option<Arc<dyn MediaBackend>>,
@@ -226,6 +229,7 @@ impl Default for Config {
             room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
             rooms_every: crate::rooms::LOOK_EVERY,
             rooms_per_user: (10, Duration::from_secs(10 * 60)),
+            room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
             gifs: None,
@@ -305,6 +309,7 @@ pub struct AppState {
     /// Small changes per account ([`Config::changes`]).
     pub change_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
+    pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
     /// Crash reports kept from each account, and from every account together, over a
     /// rolling day; and which crashes each account sent today.
@@ -435,6 +440,10 @@ impl AppState {
             room_limiter: Arc::new(LoginLimiter::new(
                 config.rooms_per_user.0,
                 config.rooms_per_user.1,
+            )),
+            room_people_limiter: Arc::new(LoginLimiter::new(
+                config.room_moves_per_person.0,
+                config.room_moves_per_person.1,
             )),
             crash_report_limiter: Arc::new(LoginLimiter::new(
                 config.crash_reports_per_user.0,

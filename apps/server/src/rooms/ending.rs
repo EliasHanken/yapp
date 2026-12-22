@@ -18,6 +18,7 @@ use super::{Room, ensure_runs, find};
 use crate::app::AppState;
 use crate::attachments;
 use crate::channel_settings;
+use crate::db;
 use crate::error::AppError;
 use crate::moderation;
 
@@ -47,6 +48,10 @@ pub(crate) async fn end(
     let mut tx = state.pool.begin().await?;
     let room = find(&mut tx, actor, channel).await?;
     ensure_runs(&mut tx, actor, &room, Power::EndRooms).await?;
+    // Before the audit entry, which names the channel: two endings at once take turns.
+    if !db::lock_channel(&mut tx, channel).await? {
+        return Err(AppError::NotFound);
+    }
     if room.made_by != Some(actor) {
         record(&mut tx, actor, channel, &room).await?;
     }

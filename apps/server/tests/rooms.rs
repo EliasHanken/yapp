@@ -16,7 +16,8 @@ use support::{Ctx, Ws, error_code, next_matching};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    AuditAction, AuditLogResponse, ChannelDto, ListWorkspacesResponse, WorkspaceDto,
+    AuditAction, AuditLogResponse, ChannelDto, CreateChannelResponse, ListWorkspacesResponse,
+    WorkspaceDto,
 };
 use yapp_protocol::rooms::{RoomSettingsDto, StartRoomResponse};
 use yapp_server::app::Config;
@@ -106,6 +107,23 @@ impl Ctx {
     async fn add_to(&self, token: &str, channel: ChannelId, user: UserId) -> StatusCode {
         let path = format!("/v1/channels/{channel}/members/{user}");
         self.call(token, Method::PUT, &path, None).await.status()
+    }
+
+    async fn upload(
+        &self,
+        token: &str,
+        channel: ChannelId,
+        name: &str,
+        bytes: &'static str,
+    ) -> Response {
+        self.http
+            .post(self.url(&format!("/v1/channels/{channel}/attachments")))
+            .query(&[("name", name)])
+            .bearer_auth(token)
+            .body(bytes)
+            .send()
+            .await
+            .unwrap()
     }
 
     async fn audit_of(&self, token: &str, ws: WorkspaceId) -> Vec<(AuditAction, String)> {
@@ -242,8 +260,75 @@ async fn nobody_is_added_to_a_room_across_a_block(pool: PgPool) {
     let path = format!("/v1/account/blocks/{}", c.s.bob);
     let r = c.call(&dan, Method::PUT, &path, None).await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
-    assert_eq!(c.add_to(&bob, room.id, dan_id).await, StatusCode::FORBIDDEN);
+    assert_eq!(c.add_to(&bob, room.id, dan_id).await, StatusCode::NOT_FOUND);
+    // Nor by someone they never blocked, into the room of someone they did, whichever of
+    // the two did it. The answer is the one for a person who isn't in the workspace.
+    let (eve_id, eve) = c.joined("eve", ws, "member").await;
+    assert_eq!(
+        c.add_to(&bob, room.id, eve_id).await,
+        StatusCode::NO_CONTENT
+    );
+    let add = async |who: UserId| {
+        let path = format!("/v1/channels/{}/members/{who}", room.id);
+        c.call(&eve, Method::PUT, &path, None).await
+    };
+    let (refused, stranger) = (add(dan_id).await, add(c.s.carol).await);
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    assert_eq!(refused.status(), stranger.status());
+    assert_eq!(
+        refused.text().await.unwrap(),
+        stranger.text().await.unwrap()
+    );
+    let (fay_id, _) = c.joined("fay", ws, "member").await;
+    let path = format!("/v1/account/blocks/{fay_id}");
+    let r = c.call(&bob, Method::PUT, &path, None).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(add(fay_id).await.status(), StatusCode::NOT_FOUND);
     assert!(!c.sees(&dan, room.id).await);
+}
+
+/// Being taken out of a channel makes every app of yours connect again, so nobody may do
+/// it to someone over and over.
+#[sqlx::test(migrations = "./migrations")]
+async fn moving_someone_in_and_out_is_slowed_down(pool: PgPool) {
+    let config = Config {
+        // Making a private channel is one.
+        changes: (15, LONG),
+        ..emptying(LONG)
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let (dan_id, _) = c.joined("dan", ws, "member").await;
+    let (eve_id, _) = c.joined("eve", ws, "member").await;
+    let people = |channel: ChannelId| format!("/v1/channels/{channel}/members");
+    // How many of twenty changes to `who`'s place in `channel` are allowed.
+    let allowed = async |token: &str, channel: ChannelId, who: UserId| {
+        for n in 0..20 {
+            let method = match n % 2 {
+                0 => Method::PUT,
+                _ => Method::DELETE,
+            };
+            let path = format!("{}/{who}", people(channel));
+            let r = c.call(token, method, &path, None).await;
+            if r.status() == StatusCode::TOO_MANY_REQUESTS {
+                return n;
+            }
+            assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        }
+        20
+    };
+    let room = c.room(&bob, ws, true).await.id;
+    assert_eq!(allowed(&bob, room, dan_id).await, 4, "soon, in a room");
+    let r = c.add_to(&bob, room, eve_id).await;
+    assert_eq!(r, StatusCode::NO_CONTENT, "someone else still comes in");
+
+    let path = format!("/v1/workspaces/{ws}/channels");
+    let body = json!({ "name": "plans", "kind": "private" });
+    let r = c.post_json(&alice, &path, &body).await;
+    assert!(r.status().is_success(), "{}", r.status());
+    let plans = r.json::<CreateChannelResponse>().await.unwrap().channel;
+    assert_eq!(allowed(&alice, plans.id, dan_id).await, 14, "and anywhere");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -256,15 +341,7 @@ async fn it_ends_after_the_last_person_leaves_with_everything_in_it(pool: PgPool
     let room = c.room(&bob, ws, false).await;
     assert_eq!(c.join(&bob, room.id).await, StatusCode::OK);
     let sent = c.said(&bob, room.id, "only here").await;
-    let r = c
-        .http
-        .post(c.url(&format!("/v1/channels/{}/attachments", room.id)))
-        .query(&[("name", "cat.txt")])
-        .bearer_auth(&bob)
-        .body("meow")
-        .send()
-        .await
-        .unwrap();
+    let r = c.upload(&bob, room.id, "cat.txt", "meow").await;
     assert!(r.status().is_success(), "{}", r.status());
     let file: Value = r.json().await.unwrap();
     let file = file["id"].as_str().unwrap().to_owned();
@@ -414,6 +491,14 @@ async fn time_outs_lockdowns_and_rules_hold_here_too(pool: PgPool) {
     let r = c.start(&dan, ws, false).await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN, "joined just before it");
     c.lift_lockdown(&alice, ws).await;
+    let dans = c.room(&dan, ws, false).await.id;
+    c.lock_down(&alice, ws).await;
+    let r = c.name(&dan, dans, "raided").await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "nor renames one");
+    let r = c.name(&alice, dans, "calm").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT, "moderators do");
+    assert_eq!(c.end(&dan, dans).await, StatusCode::NO_CONTENT);
+    c.lift_lockdown(&alice, ws).await;
     sqlx::query("UPDATE workspaces SET rules = 'be kind', rules_version = 1 WHERE id = $1")
         .bind(ws.as_uuid())
         .execute(&c.pool)
@@ -557,6 +642,181 @@ async fn sending_later_into_a_room_is_refused(pool: PgPool) {
     };
     assert_eq!(later(room).await, StatusCode::BAD_REQUEST);
     assert_eq!(later(c.s.a_general).await, StatusCode::CREATED);
+}
+
+impl Ctx {
+    /// What `request` answers when `room` ends after it was let in but before it's done:
+    /// the room's row is held, as ending does, until `request` waits for it.
+    async fn as_it_ends(
+        &self,
+        room: ChannelId,
+        request: impl Future<Output = Response>,
+    ) -> Response {
+        let held = tokio::sync::Notify::new();
+        let ended = std::cell::Cell::new(false);
+        let ending = async {
+            let mut tx = self.pool.begin().await.unwrap();
+            sqlx::query("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
+                .bind(room.as_uuid())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            // Only now may the request go on.
+            held.notify_one();
+            self.someone_waits().await;
+            sqlx::query("DELETE FROM channels WHERE id = $1")
+                .bind(room.as_uuid())
+                .execute(&mut *tx)
+                .await
+                .expect("ending waits for nobody who waits for it");
+            ended.set(true);
+            tx.commit().await.unwrap();
+        };
+        let request = async {
+            held.notified().await;
+            let answer = request.await;
+            assert!(ended.get(), "it waits, but: {}", answer.status());
+            answer
+        };
+        tokio::join!(ending, request).1
+    }
+
+    /// Wait until a query waits for a row another holds.
+    async fn someone_waits(&self) {
+        for _ in 0..200 {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("nothing waits for the room");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_reaches_a_room_as_it_ends_finds_it_gone(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let (dan_id, _) = c.joined("dan", ws, "member").await;
+
+    let room = c.room(&bob, ws, false).await.id;
+    let r = c
+        .as_it_ends(room, c.say(&bob, room, "one more thing"))
+        .await;
+    assert_eq!(error_code(r).await, "not_found", "a message");
+
+    let room = c.room(&bob, ws, false).await.id;
+    let message = c.said(&bob, room, "typo").await;
+    let r = c
+        .as_it_ends(room, c.edit(&bob, room, message, "fixed"))
+        .await;
+    assert_eq!(error_code(r).await, "not_found", "an edit");
+
+    let room = c.room(&bob, ws, false).await.id;
+    let message = c.said(&bob, room, "keep this").await;
+    let path = format!("/v1/channels/{room}/messages/{message}/pin");
+    let pin = c.call(&alice, Method::PUT, &path, None);
+    let r = c.as_it_ends(room, pin).await;
+    assert_eq!(error_code(r).await, "not_found", "a pin");
+
+    let room = c.room(&bob, ws, false).await.id;
+    let r = c
+        .as_it_ends(room, c.upload(&bob, room, "cat.txt", "meow"))
+        .await;
+    assert_eq!(error_code(r).await, "not_found", "a file");
+
+    let room = c.room(&bob, ws, true).await.id;
+    let path = format!("/v1/channels/{room}/members/{dan_id}");
+    let r = c
+        .as_it_ends(room, c.call(&bob, Method::PUT, &path, None))
+        .await;
+    assert_eq!(error_code(r).await, "not_found", "a person");
+
+    let room = c.room(&bob, ws, false).await.id;
+    let r = c.as_it_ends(room, c.name(&bob, room, "late")).await;
+    assert_eq!(error_code(r).await, "not_found", "a name");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn releasing_a_held_message_doesnt_hold_up_the_end(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let path = format!("/v1/workspaces/{ws}/word-filter");
+    let body = json!({ "pattern": "darn", "action": "hold" });
+    let r = c.post_json(&alice, &path, &body).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    for (method, done) in [(Method::POST, "/release"), (Method::DELETE, "")] {
+        let room = c.room(&bob, ws, false).await.id;
+        c.say(&bob, room, "darn").await;
+        let held: uuid::Uuid = sqlx::query_scalar("SELECT id FROM held_messages")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+        let path = format!("/v1/held/{held}{done}");
+        let r = c
+            .as_it_ends(room, c.call(&alice, method, &path, None))
+            .await;
+        assert_eq!(error_code(r).await, "not_found");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn resolving_a_report_doesnt_hold_up_the_end(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let (_, dan) = c.joined("dan", ws, "member").await;
+    // The message went with the room, so it can't be deleted; the report can be closed.
+    for (action, answer) in [
+        ("delete_message", StatusCode::BAD_REQUEST),
+        ("dismiss", StatusCode::NO_CONTENT),
+    ] {
+        let room = c.room(&bob, ws, false).await.id;
+        let message = c.said(&bob, room, "rude").await;
+        let body = json!({
+            "message": { "channel_id": room, "message_id": message },
+            "reason": "harassment",
+        });
+        let r = c.post_json(&dan, "/v1/reports", &body).await;
+        assert!(r.status().is_success(), "{}", r.status());
+        let report: uuid::Uuid =
+            sqlx::query_scalar("SELECT id FROM reports ORDER BY created_at DESC LIMIT 1")
+                .fetch_one(&c.pool)
+                .await
+                .unwrap();
+        let path = format!("/v1/reports/{report}/resolve");
+        let body = Some(json!({ "action": action }));
+        let r = c.as_it_ends(room, c.call(&alice, Method::POST, &path, body));
+        assert_eq!(r.await.status(), answer, "{action}");
+    }
+}
+
+/// Ending a room deletes its messages, and with each what names it: without an index,
+/// every message would read a whole table. Files are found by channel.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_goes_with_a_room_is_found_by_index(pool: PgPool) {
+    let missing: Vec<String> = sqlx::query_scalar(
+        "SELECT f.conrelid::regclass || '.' || a.attname FROM pg_constraint f \
+         JOIN pg_attribute a ON a.attrelid = f.conrelid AND a.attnum = f.conkey[1] \
+         WHERE f.contype = 'f' AND (f.confrelid = 'messages'::regclass \
+          OR f.confrelid = 'channels'::regclass AND f.conrelid = 'attachments'::regclass) \
+         AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = f.conrelid \
+                         AND i.indkey[0] = f.conkey[1]) \
+         ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(missing, Vec::<String>::new());
 }
 
 #[test]

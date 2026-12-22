@@ -13,7 +13,7 @@ and `authz.rs` stays the only rule for who reads it. New code: `rooms/` in the s
 
 | | |
 |---|---|
-| **Making one** | *Start a voice room* under the workspace's channels, or in ⌘J. It's made and you're in it. If you have one already, the same press takes you back to it |
+| **Making one** | *Start a voice room* under the workspace's channels, or in ⌘J. It's made and you're in it. If you have one already, the same press takes you back to it; asking for the other kind joins nothing, and offers to go to the one you have or to end it |
 | **Name** | `adas-room`, from your display name, then `adas-room-2` if that's taken. Channel names have no apostrophes or capitals, and rooms follow them so links, search and older apps need nothing new. Its maker, and those who manage channels, can rename it |
 | **Where, and who sees it** | Last among the channels, for everyone in the workspace. Nobody is notified |
 | **Limiting who joins** | *Start a private voice room* instead: only people added see it, as in any private channel. Anyone in it adds people, and its maker can also take them out. Open or private is chosen when it's made and never changes, so nothing written in private becomes public |
@@ -35,7 +35,9 @@ A room ends when **nobody has been in voice in it for 3 minutes**. One rule for 
 
 One task looks every 15 s at the open rooms and the seats. No timers are kept per room, and
 nothing is added to joining or leaving. A room is ended in one transaction that gives up if
-someone just joined; someone who joins in the last instant is told the room is gone.
+someone just joined; someone who joins in the last instant is told the room is gone, and so
+is whatever else arrives late. Everything that changes something in a channel locks the
+channel first (`db::lock_channel`), so it and an ending room can't wait for each other.
 
 ## What goes with it
 
@@ -50,6 +52,11 @@ download it.
   owner see them, as for a channel no moderator can read.
 - Sending later into a room is refused: the message could be lost without a word.
 - Devices drop their copies when they next hear from the server.
+- **If you're looking at it**, the page says that it ended, and that your call did if you
+  were in it. You stay in the workspace, with no message box to go on typing into by
+  mistake, and what you hadn't sent is there to copy. Any channel that goes while you're in
+  it does the same, in words that fit. Someone taken out of a private room isn't told more
+  than that it ended or they were taken out: their app can't know which.
 
 ## Limits
 
@@ -58,10 +65,13 @@ download it.
 - 10 rooms made or renamed per person in 10 minutes, since each one redraws everyone's list.
 - Admins choose who may make one: **everyone** (the start), **moderators and admins**, or
   **nobody**.
-- Making one goes through `peace::Gate`: not while timed out, not in a lockdown for those who
+- Adding someone to a room or taking them out: 4 times in 10 minutes for the same two
+  people, since being taken out makes a person's apps connect again.
+- Making or renaming one goes through `peace::Gate`: not while timed out, not in a lockdown for those who
   joined in the hour before, not before agreeing to the rules. The word filter reads names.
 - **Blocked people**: an open room is like any voice channel, both may be in it. Nobody can
-  add someone to a private room when either has blocked the other.
+  add someone to a private room when there's a block, either way, between them and the one
+  adding or the room's maker. The answer is the one for a person who isn't there.
 - **Audit log**: changing the setting, and ending someone else's room (its name and maker).
   Making one isn't recorded: it isn't moderation, as with leaving.
 

@@ -543,8 +543,10 @@ async fn post_within(
     let (last_seq, last_rev, medium): (i64, i64, String) =
         sqlx::query_as("SELECT last_seq, last_rev, medium FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            // A temporary room may have ended since.
+            .ok_or(PostError::App(AppError::NotFound))?;
     let forum = medium == ChannelMedium::Forum.as_str();
     check_forum_rules(forum, content).map_err(PostError::App)?;
 
@@ -962,8 +964,10 @@ async fn lock_message(
     let (last_rev, workspace): (i64, Option<Uuid>) =
         sqlx::query_as("SELECT last_rev, workspace_id FROM channels WHERE id = $1 FOR UPDATE")
             .bind(channel.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await?
+            // A temporary room may have ended since.
+            .ok_or(AppError::NotFound)?;
     let found: Option<(Uuid, bool, bool, bool, Option<Uuid>, bool)> = sqlx::query_as(
         "SELECT author_id, deleted_at IS NOT NULL, call IS NOT NULL, seq IS NULL, thread_root, \
          forwarded IS NOT NULL FROM messages WHERE id = $1 AND channel_id = $2",

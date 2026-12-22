@@ -54,7 +54,7 @@ use crate::profiles::{self, ProfileImage};
 use crate::stickers::Collection;
 use crate::{
     attachments, blocks, calls, channel_members, custom_emoji, direct, moderation, reactions,
-    reading, search, standing, stickers, voice, workspaces,
+    reading, rooms, search, standing, stickers, voice, workspaces,
 };
 
 impl FromRequestParts<AppState> for AuthedSession {
@@ -948,6 +948,7 @@ pub async fn add_channel_member(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let target = parse_id::<UserId>(&user)?;
+    rooms::limit_moving(&state, session.user.id, channel, target).await?;
     // Taken before the change: the hub won't let it undo a loss of access after it.
     let as_of = std::time::Instant::now();
     let changed = channel_members::add(&state.pool, session.user.id, channel, target).await?;
@@ -962,6 +963,7 @@ pub async fn remove_channel_member(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let target = parse_id::<UserId>(&user)?;
+    rooms::limit_moving(&state, session.user.id, channel, target).await?;
     let changed = channel_members::remove(&state.pool, session.user.id, channel, target).await?;
     state.access_changed(&[changed]).await;
     Ok(StatusCode::NO_CONTENT)

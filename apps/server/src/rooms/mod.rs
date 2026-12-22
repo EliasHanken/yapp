@@ -18,6 +18,7 @@ use yapp_domain::{
 use yapp_protocol::http::{AuditAction, ChannelDto};
 use yapp_protocol::rooms::{EMPTY_FOR_MINUTES, MAX_MAX_OPEN, RoomDto, RoomSettingsDto};
 
+use crate::app::AppState;
 use crate::authz;
 use crate::blocks;
 use crate::channel_settings;
@@ -158,12 +159,16 @@ async fn open_already(
     let Some(id) = id.map(ChannelId::from_uuid) else {
         return Ok(None);
     };
-    let (name, stored, topic, last_seq, slow): (String, String, String, i64, i32) = sqlx::query_as(
+    let row: Option<(String, String, String, i64, i32)> = sqlx::query_as(
         "SELECT name, kind, topic, last_seq, slow_mode_s FROM channels WHERE id = $1",
     )
     .bind(id.as_uuid())
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+    // It ended since the line before.
+    let Some((name, stored, topic, last_seq, slow)) = row else {
+        return Ok(None);
+    };
     // They may have left it, or been taken out, while others stayed.
     if !authz::can_read(tx, maker, id).await? {
         return Err(AppError::Conflict(
@@ -261,6 +266,8 @@ pub(crate) async fn rename(
     let mut tx = pool.begin().await?;
     let room = find(&mut tx, actor, channel).await?;
     ensure_runs(&mut tx, actor, &room, Power::ManageChannels).await?;
+    // A name is something everyone reads, so it stops when posting does.
+    peace::ensure_may_act(&mut tx, actor, channel).await?;
     word_filter::screen_name(&mut tx, actor, room.workspace, &[&words(name)]).await?;
     channel_settings::set_name(&mut tx, channel, name).await?;
     let can_see = channel_settings::audience(&mut tx, channel, room.workspace, room.public).await?;
@@ -294,19 +301,62 @@ pub(crate) async fn is_theirs(
 }
 
 /// `actor` may add `target` to the private `channel`: always, unless it's a room and
-/// either has blocked the other. Anyone makes a room, so adding someone to one mustn't be
-/// a way to reach a person who blocked you.
+/// there's a block, either way, between `target` and `actor` or the room's maker. Anyone
+/// makes a room, so adding someone to one mustn't be a way to reach a person who blocked
+/// you. `NotFound`, as for someone who isn't in the workspace: not that there's a block.
 pub(crate) async fn ensure_may_add(
     conn: &mut PgConnection,
     actor: UserId,
     channel: ChannelId,
     target: UserId,
 ) -> Result<(), AppError> {
-    if is_room(&mut *conn, channel).await?
-        && blocks::any_between(conn, actor, &[target.as_uuid()]).await?
-    {
-        return Err(AppError::Forbidden);
+    let maker: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT made_by FROM temporary_rooms WHERE channel_id = $1")
+            .bind(channel.as_uuid())
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(maker) = maker else {
+        return Ok(());
+    };
+    let hosts: Vec<Uuid> = maker.into_iter().chain([actor.as_uuid()]).collect();
+    match blocks::any_between(conn, target, &hosts).await? {
+        true => Err(AppError::NotFound),
+        false => Ok(()),
     }
+}
+
+/// Count `actor` moving `target` in or out of the private `channel` against the limits.
+/// Leaving a channel makes a person's apps connect again, and anyone may make a room, so
+/// there one may do it to the same person only a few times.
+pub(crate) async fn limit_moving(
+    state: &AppState,
+    actor: UserId,
+    channel: ChannelId,
+    target: UserId,
+) -> Result<(), AppError> {
+    state.limit_change(actor)?;
+    let mut conn = state.pool.acquire().await?;
+    if target == actor || !is_room(&mut conn, channel).await? {
+        return Ok(());
+    }
+    let pair = format!("{actor}:{target}");
+    (state.room_people_limiter.check(&pair)).map_err(|r| AppError::RateLimited {
+        retry_after_s: r.0,
+        limit: None,
+    })
+}
+
+/// Hold every room open in `user`'s workspaces until the transaction ends, for a change
+/// that takes them out of all of them: before anything in one ([`crate::db::lock_channel`]).
+pub(crate) async fn lock_around(conn: &mut PgConnection, user: UserId) -> Result<(), AppError> {
+    sqlx::query(
+        "SELECT 1 FROM channels c JOIN temporary_rooms r ON r.channel_id = c.id \
+         JOIN memberships m ON m.workspace_id = r.workspace_id \
+         WHERE m.user_id = $1 ORDER BY c.id FOR UPDATE OF c",
+    )
+    .bind(user.as_uuid())
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

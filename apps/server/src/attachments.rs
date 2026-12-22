@@ -23,6 +23,7 @@ use yapp_protocol::http::{AttachmentDto, ImageInfo};
 
 use crate::app::AppState;
 use crate::authz::{self, readable_predicate};
+use crate::db;
 use crate::error::AppError;
 use crate::frames::frame_count;
 use crate::storage::{PutError, PutLimits};
@@ -178,7 +179,11 @@ pub(crate) async fn record_upload(
     .await;
     if let Err(e) = stored {
         let _ = state.objects.delete(&key).await;
-        return Err(e.into());
+        // The channel went meanwhile: a temporary room that ended.
+        return Err(match db::is_foreign_key_violation(&e) {
+            true => AppError::NotFound,
+            false => e.into(),
+        });
     }
     Ok(AttachmentDto {
         id,

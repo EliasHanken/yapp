@@ -1,8 +1,9 @@
 use std::time::Duration;
 
-use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgConnection, PgPool};
+use yapp_domain::ChannelId;
 
 /// Embedded, forward-only schema migrations.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -33,6 +34,28 @@ pub async fn pending_migrations(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> 
         .map(|m| m.version)
         .filter(|v| !applied.contains(v))
         .collect())
+}
+
+/// Hold `channel`'s row until the transaction ends; false if there's no such channel.
+///
+/// A temporary room's row goes with everything in it, so what changes something in a
+/// channel takes the channel first and the rest after: taken the other way round, it and
+/// an ending room would wait for each other.
+pub(crate) async fn lock_channel(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+) -> Result<bool, sqlx::Error> {
+    let there: Option<i32> = sqlx::query_scalar("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
+        .bind(channel.as_uuid())
+        .fetch_optional(conn)
+        .await?;
+    Ok(there.is_some())
+}
+
+/// True if the error is a row naming another that's gone.
+pub(crate) fn is_foreign_key_violation(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .is_some_and(|d| d.is_foreign_key_violation())
 }
 
 /// True if the error is a unique-constraint violation.
