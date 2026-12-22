@@ -2218,7 +2218,11 @@ impl Shell {
                     .border_color(if active { c.accent } else { c.rail })
                     .focus_visible(|s| s.border_color(c.focus_ring))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.switch_workspace(i, cx)))
+                    .on_click(cx.listener(move |this, press, window, cx| {
+                        this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                            this.switch_workspace(i, cx)
+                        })
+                    }))
                     .child(initials);
                 // Unread: a dot on the tile's corner; mentions: their count there instead.
                 let marker = match attention {
@@ -2616,6 +2620,7 @@ impl Shell {
             }
             Lead::Avatar(avatar) => avatar,
         };
+        let selector = format!("row-{label}");
         let mut row = Row::new(id, label)
             .lead(lead)
             .selected(active)
@@ -2634,9 +2639,14 @@ impl Shell {
             row = row.end(badge);
         }
         row.build(&t)
+            .debug_selector(|| selector)
             .role(Role::ListItem)
             .aria_label(SharedString::from(aria))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_channel(channel, cx)))
+            .on_click(cx.listener(move |this, press, window, cx| {
+                this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                    this.select_channel(channel, cx)
+                })
+            }))
             .when_some(person, |row, person| {
                 // The other person's menu: a right-click, or the Menu key or ⇧F10.
                 let for_keys = person.clone();
@@ -2973,13 +2983,21 @@ impl Render for Shell {
                     this.step_control(false, window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &NextChannel, _, cx| this.step_channel(1, cx)))
-            .on_action(cx.listener(|this, _: &PrevChannel, _, cx| this.step_channel(-1, cx)))
-            .on_action(cx.listener(|this, _: &NextUnread, _, cx| this.step_unread(true, cx)))
-            .on_action(cx.listener(|this, _: &PrevUnread, _, cx| this.step_unread(false, cx)))
-            .on_action(
-                cx.listener(|this, a: &SwitchWorkspace, _, cx| this.switch_workspace(a.index, cx)),
-            )
+            .on_action(cx.listener(|this, _: &NextChannel, window, cx| {
+                this.go_and_write(window, cx, |this, cx| this.step_channel(1, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PrevChannel, window, cx| {
+                this.go_and_write(window, cx, |this, cx| this.step_channel(-1, cx))
+            }))
+            .on_action(cx.listener(|this, _: &NextUnread, window, cx| {
+                this.go_and_write(window, cx, |this, cx| this.step_unread(true, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PrevUnread, window, cx| {
+                this.go_and_write(window, cx, |this, cx| this.step_unread(false, cx))
+            }))
+            .on_action(cx.listener(|this, a: &SwitchWorkspace, window, cx| {
+                this.go_and_write(window, cx, |this, cx| this.switch_workspace(a.index, cx))
+            }))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_details(cx)))
             .on_action(
                 cx.listener(|this, _: &crate::catching_up::MarkOpenRead, _, cx| {

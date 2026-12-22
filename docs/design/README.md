@@ -103,6 +103,8 @@ mockup's colour keeps its other jobs:
 ## Interaction rules
 
 - Every interactive element is reachable by keyboard and has a visible focus ring.
+- Going to a channel leaves the keys in the message box, from a page too. Enter on its row
+  keeps them on the row: a second Enter must never send what was already written.
 - `⌘K` / `Ctrl+K` finds everything the app can do, by its name or the other words people
   use for it. Before you type it shows where you were last and what fits right now.
   `⌘J` / `Ctrl+J` is the same list over the composer, starting at the composer's part.

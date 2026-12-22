@@ -2,7 +2,7 @@
 //! (`form::trap_focus`, which keeps them to itself). A message box takes them first: Tab
 //! for its suggestions, ⇧Tab to go to the messages.
 
-use gpui::{App, Context, KeyBinding, Window, actions};
+use gpui::{App, ClickEvent, Context, KeyBinding, Window, actions};
 
 use crate::escape::Layer;
 use crate::shell::Shell;
@@ -35,6 +35,36 @@ impl Shell {
         }
     }
 
+    /// Go somewhere with `open`. When that puts a page away (Activity, Requests, Friends),
+    /// the keys go to the message box, where they stay going from channel to channel.
+    pub(crate) fn go_and_write(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        let from_page = self.page_open();
+        open(self, cx);
+        if from_page && !self.page_open() {
+            self.focus_composer(window, cx);
+        }
+    }
+
+    /// The same for a row that was pressed. Not with Enter: the keys stay on the row, as
+    /// a second Enter in the message box would send what's already written there.
+    pub(crate) fn go_and_write_unless_keyed(
+        &mut self,
+        pressed: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        match pressed.is_keyboard() {
+            true => open(self, cx),
+            false => self.go_and_write(window, cx, open),
+        }
+    }
+
     /// What had the keys is gone from the window: a button that did its job, a row whose
     /// people left. They go to what held it, or to the window itself, so Tab, ⌘K and
     /// push-to-talk still work. Not to the message box, where a second Enter would send
@@ -53,12 +83,13 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{FocusHandle, Focusable as _, TestAppContext};
+    use gpui::{Context, FocusHandle, Focusable as _, Modifiers, TestAppContext, Window};
     use yapp_domain::Role;
 
     use crate::a11y_tree;
     use crate::composer::ComposeTarget;
     use crate::gallery::testing::image;
+    use crate::shell::Shell;
     use crate::shell_fixture::{COVERS, Opened, message, open, person, workspace};
 
     fn focused(o: &mut Opened<'_>) -> Option<String> {
@@ -101,6 +132,74 @@ mod tests {
         let before = focused(&mut o);
         o.shell(|s, window, cx| s.step_control(true, window, cx));
         assert_eq!(focused(&mut o), before);
+    }
+
+    /// Home's #general with "half a thought" unsent in it, under each page in turn.
+    fn under_each_page(cx: &mut TestAppContext, mut then: impl FnMut(&mut Opened<'_>, &str)) {
+        let home = workspace("Home", Role::Member, &["general", "plans"]);
+        let mut o = open(cx, vec![home], vec![]);
+        let client = o.shell(|s, _, _| s.client.clone());
+        client.pretend_server_has(true, true);
+        o.rt.block_on(client.pretend_inbox(Some(Vec::new())))
+            .expect("an empty list kept");
+        o.shell(|s, window, cx| {
+            s.show_friends(true, crate::friends::no_lists(), cx);
+            s.focus_composer(window, cx);
+        });
+        o.cx.simulate_input("half a thought");
+        type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+        let pages: [(&str, Page); 3] = [
+            ("Activity", |s, window, cx| s.open_activity(window, cx)),
+            ("Requests", |s, window, cx| s.open_requests(window, cx)),
+            ("Friends", |s, window, cx| s.open_friends(window, cx)),
+        ];
+        for (page, open) in pages {
+            o.shell(open);
+            assert!(o.shell(|s, _, _| s.page_open()), "{page}");
+            then(&mut o, page);
+            assert!(!o.shell(|s, _, _| s.page_open()), "{page} gave way");
+        }
+    }
+
+    fn draft(o: &mut Opened<'_>) -> String {
+        o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned())
+    }
+
+    /// Going from channel to channel leaves the keys in the message box, and so does
+    /// coming from a page.
+    #[gpui::test]
+    fn a_click_on_a_channel_after_a_page_lets_you_type(cx: &mut TestAppContext) {
+        under_each_page(cx, |o, page| {
+            let row = o.cx.debug_bounds("row-general").expect("in the sidebar");
+            o.cx.simulate_click(row.center(), Modifiers::none());
+            let before = draft(o);
+            o.cx.simulate_input("!");
+            assert_eq!(draft(o), before + "!", "after {page}");
+        });
+    }
+
+    #[gpui::test]
+    fn so_does_stepping_to_a_channel(cx: &mut TestAppContext) {
+        under_each_page(cx, |o, page| {
+            o.cx.simulate_keystrokes("alt-down");
+            let before = draft(o);
+            o.cx.simulate_input("!");
+            assert_eq!(draft(o), before + "!", "after {page}");
+        });
+    }
+
+    /// Enter pressed twice on a row opens the channel, and sends nothing written there.
+    #[gpui::test]
+    fn a_channel_opened_with_enter_keeps_the_keys_on_its_row(cx: &mut TestAppContext) {
+        under_each_page(cx, |o, page| {
+            // Activity keeps Tab to itself; from the window it goes round the sidebar.
+            o.shell(|s, window, cx| window.focus(&s.focus, cx));
+            o.tab_to("Channel general");
+            o.press("enter");
+            assert_eq!(focused(o).as_deref(), Some("Channel general"), "{page}");
+            o.press("enter");
+            assert_eq!(draft(o), "half a thought", "after {page}");
+        });
     }
 
     /// Where Tab (or `key`) goes in `presses`, from where the keys are now.

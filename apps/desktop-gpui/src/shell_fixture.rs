@@ -47,15 +47,18 @@ impl Opened<'_> {
 
     /// Tab to the control called `label`.
     pub fn tab_to(&mut self, label: &str) {
+        let mut passed = Vec::new();
         for _ in 0..80 {
             self.cx.simulate_keystrokes("tab");
             let tree = crate::a11y_tree::tree(self.cx);
             let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
-            if on.any(|n| n.label.as_deref() == Some(label)) {
+            let on = on.next().and_then(|n| n.label.clone());
+            if on.as_deref() == Some(label) {
                 return;
             }
+            passed.extend(on);
         }
-        panic!("Tab never reached {label}");
+        panic!("Tab never reached {label}, only {passed:?}");
     }
 
     /// Run the shell's jobs until `done` says so; whether it did.
