@@ -28,6 +28,7 @@ mod catching_up;
 mod channel_editor;
 mod channel_menu;
 mod codes_step;
+mod coming_back;
 mod command_chip;
 mod command_form;
 mod command_options;

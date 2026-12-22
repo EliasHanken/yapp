@@ -178,6 +178,7 @@ impl Shell {
         match click {
             Click::Open(channel) => {
                 if self.notice_place(channel).is_some() {
+                    self.forget_place(channel);
                     self.select_channel(channel, cx);
                 }
             }

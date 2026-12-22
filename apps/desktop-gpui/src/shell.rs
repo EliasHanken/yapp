@@ -358,7 +358,11 @@ pub struct Shell {
     pub(crate) open_select: Option<(yapp_domain::MessageId, String)>,
     modal: Option<Modal>,
     pub(crate) connection: ConnectionState,
-    inspector: bool,
+    /// Where you left off, kept on this device: each workspace's channel and the details
+    /// panel (`coming_back.rs`).
+    pub(crate) left_at: yapp_client_core::LeftAt,
+    /// The places you were reading at in the channels you're not in.
+    pub(crate) places: HashMap<ChannelId, crate::coming_back::Place>,
     focus: FocusHandle,
     pub(crate) list_focus: FocusHandle,
     /// The summary under the message whose thread was opened last, which takes focus
@@ -418,6 +422,11 @@ impl Shell {
         let gif_images = cx.new(|_| crate::gif_images::GifImages::new(client.clone(), rt.clone()));
         let gif_library =
             cx.new(|_| crate::gif_library::GifLibrary::new(client.clone(), rt.clone()));
+        // A fixture starts the same every time.
+        let left_at = match fixture {
+            true => Default::default(),
+            false => client.left_at(),
+        };
         let mut subs = vec![
             cx.observe(&gif_images, |_, _, cx| cx.notify()),
             cx.observe(&gif_library, |_, _, cx| cx.notify()),
@@ -596,7 +605,8 @@ impl Shell {
             modal: None,
             crash_offer: None,
             crash_asked: false,
-            inspector: true,
+            left_at,
+            places: HashMap::new(),
             focus: cx.focus_handle(),
             list_focus,
             thread_return: crate::thread_panel::ThreadReturn::new(cx.focus_handle()),
@@ -1028,8 +1038,12 @@ impl Shell {
         }
     }
 
-    /// Benchmarks and fixtures open `general`; otherwise the first channel.
-    fn initial_channel(&self) -> Option<(usize, ChannelId)> {
+    /// Where you left off; the first time (and in benchmarks and fixtures) `general`,
+    /// or the first channel.
+    pub(crate) fn initial_channel(&self) -> Option<(usize, ChannelId)> {
+        if let Some(left) = self.left_in() {
+            return Some(left);
+        }
         let all = || {
             self.workspaces
                 .iter()
@@ -1078,6 +1092,10 @@ impl Shell {
             self.person_menu.dismiss();
             self.row_cursor = None;
         }
+        if self.channel != Some(channel) {
+            self.keep_place();
+        }
+        self.note_left_at(channel);
         let client = &self.client;
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
         if let (Some(prev), Some(list)) = (self.channel, self.list.take()) {
@@ -1111,6 +1129,7 @@ impl Shell {
                     ));
                 self.list = Some(list);
                 self.list_error = None;
+                self.return_to_place(channel);
                 self.note_new_after(channel);
                 self.mark_seen_if_watching(cx);
             }
@@ -1217,11 +1236,11 @@ impl Shell {
         }
     }
 
-    fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.workspaces.len() && index != self.ws_ix {
             self.ws_ix = index;
-            if let Some(first) = self.channels_in_workspace().first().map(|c| c.id) {
-                self.select_channel(first, cx);
+            if let Some(channel) = self.channel_left_in(index) {
+                self.select_channel(channel, cx);
             }
         }
     }
@@ -2554,12 +2573,9 @@ impl Shell {
                         d.child(
                             IconButton::new("toggle-details", Icon::Details, "Details panel")
                                 .shortcut("mod-i")
-                                .toggled(self.inspector)
+                                .toggled(self.left_at.details_open)
                                 .build(&t)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.inspector = !this.inspector;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                         )
                     }),
             )
@@ -2680,10 +2696,7 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, a: &SwitchWorkspace, _, cx| this.switch_workspace(a.index, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| {
-                this.inspector = !this.inspector;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_details(cx)))
             .on_action(
                 cx.listener(|this, _: &crate::catching_up::MarkOpenRead, _, cx| {
                     this.mark_open_channel_read(cx)
@@ -2798,9 +2811,9 @@ impl Render for Shell {
                         d.map(|d| match self.render_thread_panel(window, cx) {
                             // The thread takes the details panel's place while open.
                             Some(thread) => d.child(thread),
-                            None => {
-                                d.when(self.inspector && wide, |d| d.child(self.render_details(cx)))
-                            }
+                            None => d.when(self.left_at.details_open && wide, |d| {
+                                d.child(self.render_details(cx))
+                            }),
                         })
                     })
             }
