@@ -56,6 +56,7 @@ scripts/sandbox.sh up                                   # or: a throwaway copy, 
 | [`apps/server`](apps/server) | The server: HTTP API, realtime gateway, auth, storage. A modular monolith. |
 | [`apps/desktop-gpui`](apps/desktop-gpui) | The desktop app on GPUI. |
 | [`apps/cli`](apps/cli) | A headless client for scripts, demos and debugging. |
+| [`apps/term`](apps/term), [`crates/terminal`](crates/terminal) | `yapp-term`, which shares a terminal in a call, and what it and the app say to each other. |
 | [`crates/client-core`](crates/client-core) | Portable client core: sync engine, SQLite cache and outbox. UIs build on it. |
 | [`crates/protocol`](crates/protocol) | Wire protocol v1: HTTP types and gateway frames, frozen by golden tests. |
 | [`crates/domain`](crates/domain) | Domain types and rules: identifiers, entities, validation. No I/O. |

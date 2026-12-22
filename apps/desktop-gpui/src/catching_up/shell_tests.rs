@@ -55,7 +55,7 @@ fn unread(o: &mut Opened<'_>, channel: ChannelId) -> u32 {
 /// here: nothing listens for the client's).
 fn settle(o: &mut Opened<'_>, channel: ChannelId) {
     for _ in 0..3 {
-        o.until(|_| false);
+        o.run_jobs();
         o.shell(|s, _, cx| {
             s.refresh_unread(channel);
             cx.notify();

@@ -66,6 +66,8 @@ pub async fn set(state: &AppState, me: UserId, target: UserId, on: bool) -> Resu
     // Only a real change reaches the hub: an id you never blocked stays untouched.
     if let Some(share) = share {
         state.hub.block_changed(me, target, on, share);
+        // Their messages left my Activity, or came back.
+        crate::inbox::announce(state, &[me]);
     }
     friends.announce(state);
     Ok(())

@@ -124,28 +124,51 @@ None of those pages describes a "suggest, and the owner runs it" mode.
 3. YAPP asks: "Share this terminal with the 3 people in Game night?", with **Share** and
    Cancel. Nothing is sent before that yes.
 4. `exit`, closing the window, **Stop sharing**, or leaving the call ends the share. After
-   Stop sharing the shell stays open, now private; `yapp-term share` starts again.
+   Stop sharing the shell stays open, now private; **Share again** in YAPP starts again.
+   (`yapp-term share` and `pause` need a way to the helper from inside; slice 6 brings one.)
 
 A shell that's already running can't be adopted; its pty belongs to the terminal app.
 Starting inside it, or tmux, is the honest answer, and the dialog says so.
 
 ## The helper
 
-- **Pass-through comes first.** The thread moving bytes does nothing else and never waits
-  for the grid, the socket or YAPP. If YAPP quits or our reading of the screen fails, the
-  share ends and the shell carries on. The grid runs under `catch_unwind`.
+- **Pass-through comes first.** Keys have a thread that does nothing else. Output is written
+  to the window before anything else is done with it. A flood waits for the grid only while
+  4 MB are unread, and no longer than a second in all until the grid has caught up: then the
+  share ends, not the shell. If
+  YAPP quits or our reading of the screen fails, the share ends and the shell carries on.
+  The grid runs under `catch_unwind`. A key takes about 0.06 ms longer to
+  show ([measured](../benchmarks/terminal.md)), with or without the hiding.
 - **SSH, tmux, vim, htop, colours**: their output goes through unchanged, and the grid
   follows the alternate screen, 256 colours and truecolour. SSH needs nothing on the server.
 - **Queries**: programs ask the terminal things (cursor position, colours) and it answers by
   typing. Only the sharer's real terminal answers; our grid's answers are thrown away.
+- **Text-carrying sequences** (OSC, DCS and the like) are cut out before the grid, and the
+  grid is handed only calls that write, move or clear. An OSC that never ends takes no
+  memory, and a cell keeps four combining marks however many are printed.
+- **Clearing counts for viewers too.** `clear` and `reset` empty their scrollback, and a
+  cleared screen doesn't slip into it.
+- **Unfinished drawings**: programs can ask for a screen to be shown only once it's drawn. The
+  grid still gets every byte at once, so nothing waits in the parser past a yes; only the
+  update waits, 150 ms at most.
+- **Pause and Stop count from the key press.** What was printed but not yet sent stays here,
+  also packets waiting for a slow app. The helper answers every Pause, Stop and Hide, and
+  the app's end of the channel (`Terminal`) blanks viewers at once and drops whatever was
+  sent before the answer.
 - **Resize**: the helper follows its window (SIGWINCH, or the console's size) and sizes the
   pty the same. Viewers get a full screen at the new size, once it has been still for 100 ms.
+  A larger window doesn't bring lines from before the yes back for them.
 - **Windows**: ConPTY, which needs Windows 10 1809 or later *(from memory)*. ConPTY redraws
   output itself, so pass-through isn't byte for byte there. Input modes, mouse and speed
   must be tried on a real Windows machine *(unverified)*, so Windows has its own slice.
 - **Nested shares** are refused (an environment variable marks a shared shell).
-- **Leaving**: the terminal's settings are put back on exit and on a panic. A `kill -9`
-  can't be handled; `reset` fixes the window.
+- **Leaving**: two processes. The outer one only remembers how the terminal was and waits;
+  the inner one does the work. So the terminal is put back after a crash or a `kill -9` of
+  the inner one too. If the outer one is killed, the shell it was started from puts the
+  terminal back, as after any program *(from memory)*, and the inner one ends. Killing both
+  at once leaves a raw terminal: `reset` fixes it.
+- **No copies left behind**: a panic keeps its place in the source, never its message. On
+  Linux the inner process can't be dumped or read by other programs. Nothing is logged.
 
 ## What is sent
 
@@ -155,21 +178,24 @@ vim re-sends every row and reached the 64 KB/s limit in slice 0, so slice 3 firs
 sending "these rows moved".
 
 ```json
-{"t":"screen","epoch":3,"n":0,"cols":120,"rows":32,"cursor":[14,31],"part":[1,3],
- "lines":[{"row":0,"runs":[["$ cargo test",{"fg":2}]],"wrap":false}]}
-{"t":"rows","epoch":3,"n":41,"cursor":[0,31],"scrolled":[ … ],"skipped":0,"lines":[ … ]}
-{"t":"paused"}   {"t":"cut","lines":12}   {"t":"ended"}
+{"t":"screen","epoch":3,"n":40,"part":[1,3],"size":[120,32],"cursor":[14,31],
+ "lines":[[0,{"r":["$ ",["cargo test",2,null,0]]}]],"past":[ … ]}
+{"t":"rows","epoch":3,"n":41,"part":[1,1],"cursor":[0,31],"shift":2,"scrolled":[ … ],"lines":[ … ]}
+{"t":"paused"}   {"t":"ended"}
 ```
 
+- A run is `"text"` or `["text", colour, background, attributes]`. One attribute says that
+  its cells are two columns wide, so viewers never guess widths. (`crates/terminal`.)
 - **`screen`** is everything; **`rows`** is what changed since `n - 1`, with the lines that
   scrolled off the top. `epoch` changes with a resize, a pause and a hide.
 - **Pace**: at most 20 updates a second, and only when something changed. Under load we
   send the newest state, not each step, so `yes` or a huge `cat` costs the same as any busy
   screen. More than 200 scrolled lines at once becomes "1,240 lines skipped".
 - **Joining late**: a `screen` plus the last 200 lines from this share. Lines from before a
-  pause or a hide are never included.
-- **Scrollback**: the helper keeps 2,000 lines; a viewer keeps 5,000 from when they began
-  watching. The sharer's own scrollback from before the share is never read.
+  pause or a hide are never included. During a pause it's an empty screen and "paused": the
+  helper can't know whether anyone got the last one.
+- **Scrollback**: the helper keeps the 200 lines a late viewer gets; a viewer keeps 5,000
+  from when they began watching. The sharer's own scrollback from before the share is never read.
 - **Sizes**: the sharer's size rules. A viewer's text shrinks to fit down to 9 px, then the
   view scrolls sideways; **Actual size** is one click. Viewers never resize the sharer.
 - **Loss**: LiveKit's reliable packets hold 15 KiB, aren't buffered for someone who is
@@ -337,19 +363,62 @@ and history are.
 
 - **Before**: the Share dialog says "Everyone watching sees what appears here, including
   keys and tokens."
-- **Pause** freezes viewers on the last screen and sends nothing until Resume, which starts
-  a new `epoch` with an empty history. Also `yapp-term pause`, for when the keyboard is there.
-- **Hide last lines** takes the last 20 lines (or a selection) off every viewer's screen and
-  scrollback and out of late joins. The button says what it can't do: "People may already
+- **Pause** blanks viewers' screens at once and sends nothing until Resume, which starts a
+  new `epoch` with an empty history. Also `yapp-term pause`, for when the keyboard is there.
+- **Hide last lines** takes the last 20 lines off every viewer's screen and out of late
+  joins, together with everything above the screen. The helper forgets their text too. It
+  counts at once, like Pause, and also while paused. A full-screen program is hidden whole,
+  and shows again what it draws again. The button says what it can't do: "People may already
   have read or copied this."
+- **The app blanks viewers by itself** on Hide, Pause and Stop, and when the helper dies. It
+  doesn't wait for the helper, which may still have megabytes of output to read. Only a shell
+  that ended by itself leaves its last screen. This is `Terminal::next` in
+  `yapp_terminal::local`: it returns the blank screen first, then nothing old.
 - **Hiding things that look like keys**, on by default, in the helper before anything is
   sent: private key blocks, well-known token shapes (AWS, GitHub, Slack, Stripe, JWT),
-  `user:password@` in addresses, and values of names ending in `_TOKEN`, `_SECRET`, `_KEY`
-  or `PASSWORD`. Viewers see `•••• hidden`. It reads joined-up wrapped lines, so a key split
-  over two rows is still seen.
-- **Honest words** in Settings: "Hides things that look like keys. It can't recognise every
-  secret, so pause before showing one." It misses unknown shapes, short passwords, secrets
-  printed piece by piece and anything in a picture or a table. We never show "protected".
+  passwords in addresses (up to the last `@` of the word), a line that is one long word of
+  mixed base64, and the values of names like `MY_TOKEN`, `aws_secret_access_key`,
+  `SecretAccessKey`, `client-secret` or `password`, as shells, ini, JSON and YAML write them.
+  Viewers see `•••• hidden`, however long it is.
+- **Wrapped keys.** Wrapped rows are read as one line. Beside line numbers or a border (vim,
+  bat, less, split tmux) the word that goes on below a cut key is hidden too, if it stands
+  in the same part of the window and not further right than the text above it.
+- **What was found stays hidden** when the program edits, scrolls or wraps the line, or writes
+  over a part of it. **Not** when it draws the rest of a key again without its beginning: a
+  split `tmux` draws every row anew when a pane scrolls, so the rest of a wrapped key shows
+  once its first row has scrolled off, and an editor does when it scrolls sideways.
+- **What viewers see before a key is known.** Most shapes are known by their beginning, so
+  while a key is typed they see that (`ghp_`, `MY_TOKEN=`) and then `•••• hidden` from the
+  next letter on. Later than that: after `ASIA` three letters; after `://name:` five digits,
+  which are mostly a port, or everything up to the `@` if the password begins with `$`, `{`,
+  `*` or `/` or the name has an `@`; a line of base64 up to its 40th character; a private key
+  of which only the end is printed, line by line until its last line.
+- **What still shows**: how many rows a key takes, and that there is one. Text one blank
+  after it moves up to it. Text after two blanks or more keeps its column, as
+  tables and borders need: where a program puts it at a distance from the key and not in a
+  fixed column, that tells the length. A background goes on to the edge.
+
+**The words for people** (Share dialog and Settings, slice 4): "YAPP hides the keys and
+passwords it recognises, and misses others, especially in split panes and editors. Pause
+first. Hide can't undo what people saw." We never show "protected".
+
+**What it misses**, so that nobody promises more:
+
+- Shapes it doesn't know, passwords after a command's option (`-p`), a secret in a picture or
+  with something between its letters.
+- Values that look like a program's: without quotes and with a name in small letters, a word
+  such as `secret` or `none`, a call that ends with its bracket, or letters only and a `,`
+  or `;` after them. Names in capitals have no such exception.
+- In a sentence, a password of letters only ("the password: whatever").
+- `http://name:22/x@host`: digits and a slash are taken for a port.
+- In split panes and editors: what is left of a key whose first row scrolled off (above); a
+  key cut within a row or two of its first four letters in a very narrow pane; a border made of other characters than lines or `|`; a sign
+  at the beginning of wrapped rows (vim's `showbreak`); rows that go on further right than
+  the text above; the rest of a quoted value after its first blank; a private key's header
+  that is itself cut.
+- Quoted or not, a value with blanks or punctuation other than `. _ ~ + / = - %` is followed for
+  400 characters before the cursor; what a program prints after that shows.
+- Lone base64 of fewer than 40 characters, and about one in a hundred of just 40.
 
 ## Live typing (next, not first)
 
@@ -436,6 +505,49 @@ small, and each needs a rule checked.
 **Fork 5: when it appears.** *A. After one key (recommended).* *B. By itself.* It can land
 under an Enter already on its way.
 
+**Fork 6: when something that looks like a key is hidden** (slice 5).
+- *A. As soon as its beginning is there, for as long as it is on the screen (chosen).* No
+  delay for anyone, and typing looks normal up to the key. Weak spot: a word that only begins
+  like a key is hidden too, and the beginning shows.
+- *B. Once it is long enough to be sure.* Fewer false alarms, but typed letter by letter
+  half of it is out by then.
+- *C. Hold back every word until it is finished.* Shows least, but viewers would see each
+  command only word by word, and a key that a program prints slowly still ends somewhere.
+- Look again when people report hidden words that weren't keys.
+
+**Fork 7: where the hiding is kept** (slice 5).
+- *A. As a mark on the cells of the helper's grid (chosen).* It moves with the text, so what
+  is left of a key stays hidden without anyone remembering where it was. The line with the
+  cursor is looked through before the cursor leaves it, 400 characters each way. Weak spot:
+  a program that goes back and forth in a long wrapped line is read at 0.1 MB/s
+  ([measured](../benchmarks/terminal.md)), so a few MB of that end the share, not the shell.
+- *B. Look through the finished picture before each update.* Simpler, but the rest of a key
+  whose beginning was written over or scrolled away would show.
+
+**Fork 8: how viewers hear of hidden lines** (slice 5).
+- *A. A full screen without them, in a new `epoch` (chosen).* That exists, empties every
+  viewer's past, and needs no new message. Weak spot: they also lose lines above the screen
+  that nobody meant to hide.
+- *B. A message of its own (`cut`).* Keeps those, but both ends must agree on which lines
+  are meant while more is printed, and a mistake there shows a secret.
+
+**Fork 9: who blanks viewers' screens** (slice 5).
+- *A. The app, before the helper answers (chosen).* Works when the helper is slow or dead.
+  Weak spot: everyone sees a short blank after a hide, and a pause no longer leaves the
+  last screen up.
+- *B. The helper alone.* No blank, but its answer waits behind output it hasn't read.
+
+**Fork 10: names in small letters** (slice 5).
+- *A. Hide their values, unless they look like a program's (chosen).* In this repository's
+  360,911 lines it hid something in 326, about half of them made-up passwords in tests;
+  in Python 3.9's library in 130 of 571,761, besides 2,954 lines of certificates. Weak spot: the
+  exceptions above.
+- *B. Always hide.* Misses less, and hides half of any code about tokens.
+- Look again when people report either.
+
+**Not built: a switch.** Hiding is always on. Settings can get one in slice 4 with a new
+word from the app to the helper; look again when someone needs it.
+
 ## Crates
 
 The founder said yes to the first row and what it brings (Answered, 1).
@@ -456,10 +568,12 @@ compression or encryption. `cargo deny` passes with the first row added (slice 0
 | Limit | Value |
 |---|---|
 | Shared terminals | 1 per person, 4 per call |
-| Grid | 500×200; bigger is cropped, and the sharer is told |
+| Grid | 500×200; in a bigger window programs get that much of it |
 | Updates | 20 a second, 64 KB/s, 15 KiB a packet |
 | Late join | The screen and 200 lines |
-| Scrollback | 2,000 lines in the helper, 5,000 at a viewer |
+| Scrollback | 200 lines in the helper, 5,000 at a viewer |
+| Output not yet read into the grid | 4 MB; the shell waits for it at most 1 s in all, until it is read |
+| App not answering | 2 s |
 | Fresh screen | 1 per viewer every 2 s |
 | Suggestions | 500 characters, 10 a minute, 1 waiting per person, 5 in all |
 | Live typing | 1 person, 10 minutes, 20 messages a second of 1 KB |
@@ -487,15 +601,26 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 |---|---|---|
 | 0 | **Done, go.** `spike(terminal)`: LiveKit's live data permission and addressing on our version, the helper's size and cost, Ctrl+Y in zsh. bash 4+ and fish move to slice 6, PowerShell and ConPTY to slice 9 | S–M |
 | 1 | `feat(server): who shares a terminal and who watches` (`terminal.v1`, `share_terminal`, seat state, watch list, `allow_data`, the data right in `reconcile`, rechecks, goldens) | M |
-| 2 | `feat(term): yapp-term on macOS and Linux` (pty, pass-through, grid, updates, local socket) | M |
+| 2 | **Built.** `feat(term): yapp-term on macOS and Linux` (`apps/term`, `crates/terminal`: pty, pass-through, grid, updates, local socket) | M |
 | 3 | `feat(client-core): send and watch a terminal` (LiveKit data, catching up, measured bandwidth) | M |
 | 4 | `feat(desktop): terminals in a call` (tile, view, copying, start and stop, **Pause**, keyboard, screen readers), walked on screen | M |
-| 5 | `feat(term): hide lines and things that look like keys` | S |
+| 5 | **Helper built** (`Tell::Hide`, keys, blanking); the button and Settings text come with slice 4. `feat(term): hide lines and things that look like keys` | S |
 | 6 | `feat: suggest a command` (the text check, route, card, shell integrations, the never-reaches-the-pty tests; bash 4+ and fish on Linux, and a shell whose tests don't pass gets Copy) | M |
 | — | **First version ships here, on macOS and Linux.** Nothing goes to people before 5 | |
 | 7 | `docs(adr): live typing` with its threat row, the key exchange written down and reviewed | S |
 | 8 | `feat: live typing` (grant, two words, strip, stop key, log), walked between two computers | L |
 | 9 | `feat(term): Windows` (ConPTY, PowerShell) and **Open a shared terminal**. Can go before 7 | M |
+
+**Musts for slices 1 to 4, or Hide doesn't hold:**
+
+- Everything for viewers comes from `Terminal::next`, in its order. Nothing is kept beside it
+  and sent later: no queue in the app or in LiveKit's sending that a blank screen waits behind.
+- The app goes on calling it after Stop until it returns nothing, and passes on the blank
+  screen and "ended" when the helper dies, before it takes the data right away (slices 1, 3).
+- Hide on a share that has ended calls it again: a last screen stays up otherwise.
+- If the app itself closes or loses the network, viewers blank the screen when the server
+  says that the share is over (slices 1, 3, 4).
+- Late viewers get only what the helper sends for them, never a copy the app kept.
 
 ## Answered
 

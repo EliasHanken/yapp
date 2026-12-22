@@ -961,6 +961,7 @@ async fn post(
         reply_to: None,
         gif: None,
         thread_root: None,
+        thread_read_seq: None,
         also_in_channel: false,
         poll: None,
         silent: false,

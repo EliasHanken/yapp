@@ -373,3 +373,19 @@ fn direct_call_choices_and_offers_from_a_newer_server_are_unknown() {
         }
     ));
 }
+
+#[test]
+fn an_inbox_kind_from_a_newer_server_is_unknown() {
+    use yapp_protocol::inbox::{InboxKind, InboxResponse};
+    let list: InboxResponse = decode(golden_with(
+        "inbox_response",
+        "/items/0/kind",
+        "reaction".into(),
+    ));
+    let kinds: Vec<InboxKind> = list.items.iter().map(|i| i.kind).collect();
+    assert_eq!(
+        kinds,
+        [InboxKind::Unknown, InboxKind::Reply],
+        "the rest reads on"
+    );
+}

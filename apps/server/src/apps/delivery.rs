@@ -308,6 +308,7 @@ impl Sender {
         let shutdown = self.state.shutdown.clone();
         loop {
             tokio::select! {
+                biased;
                 () = shutdown.cancelled() => return,
                 () = self.state.events_waiting.notified() => {}
                 () = tokio::time::sleep(self.state.config.delivery.poll) => {}
@@ -329,6 +330,10 @@ impl Sender {
             .await?;
         queue::expire_interactions(&self.state.pool).await?;
         let heads: Vec<Head> = sqlx::query_as(HEADS).fetch_all(&self.state.pool).await?;
+        // The server stopped meanwhile: what waits is for the next one to send.
+        if self.state.shutdown.is_cancelled() {
+            return Ok(());
+        }
         let now = Instant::now();
         let paused: HashSet<Uuid> = self
             .breakers

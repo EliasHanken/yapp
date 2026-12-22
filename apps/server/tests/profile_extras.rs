@@ -207,6 +207,10 @@ async fn extras_that_dont_fit_are_refused_with_a_reason(pool: PgPool) {
             json!({ "status_text": "late", "status_clear_at": rfc3339(soon(-60)) }),
             "future",
         ),
+        (
+            json!({ "status_text": "late", "status_clear_at": "9999-12-31T23:59:00-01:00" }),
+            "status_clear_at",
+        ),
         (json!({ "status_clear_at": rfc3339(soon(60)) }), "no status"),
         (json!({ "local_time": true }), "utc_offset_minutes"),
         (
