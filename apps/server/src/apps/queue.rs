@@ -168,6 +168,59 @@ macro_rules! lane {
 }
 pub(crate) use lane;
 
+/// Each lane's first waiting event, as the SQL query `heads` (a `WITH` clause) with the
+/// `app_events` columns choosing one takes; `$only` narrows which events `e` count.
+///
+/// It goes from one lane to the next by the index `app_events_heads`, so its cost is the
+/// number of lanes, not of events. `DISTINCT ON` would read the whole queue each time.
+macro_rules! heads {
+    ($only:literal) => {
+        concat!(
+            "WITH RECURSIVE heads AS ((",
+            $crate::apps::queue::next_head!($only),
+            ") UNION ALL SELECT n.* FROM heads h CROSS JOIN LATERAL (",
+            $crate::apps::queue::next_head!(
+                $only,
+                " AND (e.installation_id, ",
+                $crate::apps::queue::lane_key!(),
+                ") > (h.installation_id, h.lane_key)"
+            ),
+            ") n) "
+        )
+    };
+}
+pub(crate) use heads;
+
+/// The first event of the first lane, of those meeting the conditions.
+macro_rules! next_head {
+    ($($condition:expr),*) => {
+        concat!(
+            "SELECT e.id, e.installation_id, e.app_id, e.channel_id, e.type, \
+             e.next_attempt_at, ",
+            $crate::apps::queue::lane_key!(),
+            " AS lane_key FROM app_events e WHERE e.dead_at IS NULL",
+            $($condition,)*
+            " ORDER BY e.installation_id, ",
+            $crate::apps::queue::lane_key!(),
+            ", e.ord LIMIT 1"
+        )
+    };
+}
+pub(crate) use next_head;
+
+/// [`lane`] with the nil id for no channel, as `app_events_heads` has it: a missing value
+/// can't be compared.
+macro_rules! lane_key {
+    () => {
+        concat!(
+            "coalesce(",
+            $crate::apps::queue::lane!(),
+            ", '00000000-0000-0000-0000-000000000000'::uuid)"
+        )
+    };
+}
+pub(crate) use lane_key;
+
 /// What [`take`] found.
 pub enum Taken {
     /// Send it.

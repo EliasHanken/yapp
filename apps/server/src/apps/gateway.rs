@@ -127,15 +127,13 @@ struct Head {
     urgent: bool,
 }
 
+/// Each of installation `$1`'s lanes' first waiting event.
 const HEADS: &str = concat!(
-    "SELECT DISTINCT ON (",
-    queue::lane!(),
-    ") e.id, ",
+    queue::heads!(" AND e.installation_id = $1"),
+    "SELECT e.id, ",
     queue::lane!(),
     " AS lane, e.next_attempt_at <= now() AS due, e.type = 'interaction' AS urgent \
-     FROM app_events e WHERE e.installation_id = $1 AND e.dead_at IS NULL ORDER BY ",
-    queue::lane!(),
-    ", e.ord"
+     FROM heads e"
 );
 
 /// Serve one connection of `principal`, by `token`; the close code to end it with.

@@ -1,10 +1,13 @@
 //! Exporting your data (beta slice 7, decision 20). Asking needs your password and is
 //! allowed once a day (a failed export doesn't count). One builder task builds exports
-//! in turn, so many at once can't starve the database; the zip is kept in the exports
+//! in turn, so many at once can't starve the database, and writes each as it reads it,
+//! so a big one can't fill the memory. One that ended the server [`MAX_ATTEMPTS`] times
+//! fails instead of being started again. The zip is kept in the exports
 //! folder as `<id>.zip`, downloaded only with its owner's session, and deleted with its
 //! row after [`KEEP_DAYS`]. Asking again replaces the last one at once.
 //!
-//! What's in it: [`build`]. How it's written: [`zipfile`]. Entry names: [`names`].
+//! What's in it: [`build`]. How it's written: [`zipfile`], stored files: [`files`]. Entry
+//! names: [`names`].
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -25,12 +28,16 @@ use crate::error::AppError;
 use crate::hub::Audience;
 
 mod build;
+mod files;
 pub mod http;
 mod names;
 mod zipfile;
 
 /// Days a finished export can be downloaded.
 pub const KEEP_DAYS: i32 = 7;
+
+/// How many times one export is started: again after a restart ended it, but not for ever.
+const MAX_ATTEMPTS: i16 = 3;
 
 /// Hours between one export asked for and the next.
 pub const HOURS_BETWEEN: i32 = 24;
@@ -134,7 +141,7 @@ pub async fn request(
     let row: Row = sqlx::query_as(concat!(
         "INSERT INTO account_exports (id, user_id) VALUES ($1, $2) \
          ON CONFLICT (user_id) DO UPDATE SET id = EXCLUDED.id, requested_at = now(), \
-             state = 'building', size = NULL, ready_at = NULL, expires_at = NULL \
+             state = 'building', attempts = 0, size = NULL, ready_at = NULL, expires_at = NULL \
          RETURNING ",
         columns!(),
         ""
@@ -262,31 +269,36 @@ pub fn spawn_job(state: AppState) {
 /// Build every export waiting, oldest first.
 async fn build_waiting(state: &AppState) -> Result<(), AppError> {
     loop {
-        let next: Option<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT id, user_id FROM account_exports WHERE state = 'building' \
-             ORDER BY requested_at LIMIT 1",
+        // Counted before it starts: a build that ends the server can't say so after.
+        let next: Option<(Uuid, Uuid, i16)> = sqlx::query_as(
+            "UPDATE account_exports SET attempts = attempts + 1 WHERE id = \
+             (SELECT id FROM account_exports WHERE state = 'building' \
+              ORDER BY requested_at LIMIT 1) RETURNING id, user_id, attempts",
         )
         .fetch_optional(&state.pool)
         .await?;
-        let Some((id, user)) = next else {
+        let Some((id, user, attempt)) = next else {
             return Ok(());
         };
-        build_one(state, id, UserId::from_uuid(user)).await?;
+        let user = UserId::from_uuid(user);
+        let built = match attempt <= MAX_ATTEMPTS {
+            true => build::build(state, id, user).await,
+            false => Err(AppError::Internal(anyhow::anyhow!(
+                "started {MAX_ATTEMPTS} times and never finished"
+            ))),
+        };
+        finish(state, id, user, built).await?;
     }
 }
 
-async fn build_one(state: &AppState, id: Uuid, user: UserId) -> Result<(), AppError> {
-    let config = &state.config.exports;
-    let built = async {
-        let plan = build::plan(&state.pool, user, config.files_cap).await?;
-        let dir = config.dir.clone();
-        let objects = state.objects.clone();
-        tokio::task::spawn_blocking(move || zipfile::write(&dir, id, plan, &objects))
-            .await
-            .map_err(|e| AppError::Internal(e.into()))?
-            .map_err(|e| AppError::Internal(e.into()))
-    }
-    .await;
+/// Record how building export `id` went (its zip's size, if it was `built`), and tell
+/// `user`'s devices.
+async fn finish(
+    state: &AppState,
+    id: Uuid,
+    user: UserId,
+    built: Result<u64, AppError>,
+) -> Result<(), AppError> {
     let row: Option<Row> = match &built {
         Ok(size) => {
             sqlx::query_as(concat!(
@@ -317,7 +329,7 @@ async fn build_one(state: &AppState, id: Uuid, user: UserId) -> Result<(), AppEr
     };
     let Some(row) = row else {
         // Replaced or removed while it was built: its file is no one's.
-        remove_file(&config.dir, id).await;
+        remove_file(&state.config.exports.dir, id).await;
         return Ok(());
     };
     if built.is_ok() {
@@ -369,7 +381,7 @@ async fn sweep(state: &AppState) -> Result<(), AppError> {
         };
         let keep = ext == "zip" && ready.contains(&id);
         if !keep
-            && matches!(ext, "zip" | "part")
+            && matches!(ext, "zip" | "part" | "files")
             && let Err(e) = tokio::fs::remove_file(entry.path()).await
         {
             tracing::warn!(error = %e, export = %id, "removing an export's file failed");
