@@ -2906,7 +2906,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(this.writing_in(), cx)),
             )
             .on_action(
-                cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_on_last(window, cx)),
+                cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_key(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &crate::message_row::FocusRows, window, cx| {

@@ -176,15 +176,20 @@ impl Shell {
         self.client.latest_thread(self.channel?).ok().flatten()
     }
 
-    /// ⇧⌘T: a thread under the newest message here, with the caret in its reply. Only
-    /// from the channel's composer with nothing over it.
-    pub(crate) fn thread_on_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether ⇧⌘T does something now: only from the channel's composer with nothing
+    /// over it.
+    pub(crate) fn may_use_thread_key(&self) -> bool {
         let over_it = self.has_modal()
             || self.actions.is_some()
             || self.editing.is_some()
             || self.confirming.is_some();
         let from_channel = self.writing_in == ComposeTarget::Channel;
-        if !crate::thread_summary::thread_key_allowed(from_channel, over_it) {
+        crate::thread_summary::thread_key_allowed(from_channel, over_it)
+    }
+
+    /// A thread under the newest message here, with the caret in its reply.
+    pub(crate) fn thread_on_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_use_thread_key() {
             return;
         }
         if let Some(row) = self.newest_threadable() {

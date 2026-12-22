@@ -311,6 +311,13 @@ impl Drafts {
         self.change(timeline, |draft| forget_files(draft, paths));
     }
 
+    /// `chip` is `timeline`'s draft's again, unless it has another: what it was sent with
+    /// was taken back while you were elsewhere.
+    pub fn put_back_chip(&mut self, timeline: Timeline, chip: Chip) {
+        let draft = self.by_timeline.entry(timeline).or_default();
+        draft.chip.get_or_insert(chip);
+    }
+
     /// The chip of `timeline`'s draft was sent while you were elsewhere.
     pub fn forget_chip(&mut self, timeline: Timeline) {
         self.change(timeline, |draft| draft.chip = None);
@@ -349,7 +356,7 @@ mod tests {
     use super::*;
     use crate::composer::sources::People;
     use crate::composer::sources::testing::in_channel;
-    use crate::composer::{Action, ChipMessage, Section, Session, Trigger, Visual};
+    use crate::composer::{Action, Answer, ChipMessage, Section, Session, Trigger, Visual};
     use yapp_domain::{ChannelId, MessageId, UserId};
     use yapp_protocol::http::UserDto;
 
@@ -453,11 +460,11 @@ mod tests {
     }
 
     fn reply_to(author: &str) -> Chip {
-        Chip::Reply(ChipMessage {
+        Chip::Reply(Answer::here(ChipMessage {
             id: MessageId::new(),
             author: author.into(),
             snippet: "flags show in colour now".into(),
-        })
+        }))
     }
 
     fn file(name: &str) -> Attachment {

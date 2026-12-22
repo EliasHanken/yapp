@@ -213,7 +213,7 @@ mod tests {
         let mut editing = in_channel();
         editing.chip = Some(Chip::Edit(message()));
         let mut replying = in_channel();
-        replying.chip = Some(Chip::Reply(message()));
+        replying.chip = Some(Chip::Reply(crate::composer::Answer::here(message())));
         let found = |cx: &ActionContext| {
             registry
                 .suggest(query, cx, &Recents::default(), Scope::All)
