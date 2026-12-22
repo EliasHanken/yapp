@@ -17,8 +17,9 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::{Env, eventually};
 use yapp_client_core::call::{
-    AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
-    CallEvents, CallState, CameraError, CameraStop, CameraView, CaptureEnd, Connected, DeviceKind,
+    AudioDeviceLists, BlurStrength, BoxFuture, BuiltinBackground, Call, CallControls, CallEnd,
+    CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect, CameraEffectFallback,
+    CameraError, CameraLook, CameraStop, CameraView, CaptureEnd, Connected, DeviceKind,
     DeviceSelection, MeasuredStats, MediaPass, Picture, ShareFrame, ShareFrames, TileSize,
     YourCamera,
 };
@@ -73,6 +74,8 @@ struct Placed {
     /// The cameras it receives now, by identity, at what size.
     watching: HashMap<String, (TileSize, ShareFrames)>,
     events: Option<CallEvents>,
+    /// What the call was told to do to the camera's frames, in order.
+    looks: Vec<CameraLook>,
 }
 
 /// Connects every call at once, has a camera, and records what each call is asked.
@@ -173,6 +176,10 @@ impl Call for FakeCall {
 
     fn unwatch_camera(&self, identity: &str) {
         self.with(|c| c.watching.remove(identity));
+    }
+
+    fn set_camera_look(&self, look: CameraLook) {
+        self.with(|c| c.looks.push(look));
     }
 }
 
@@ -439,4 +446,88 @@ async fn others_cameras_come_without_a_click_but_only_while_drawn(pool: PgPool) 
     alice.stop_camera().await;
     let gone = || async { on_bob.receives(0, env.s.alice).is_none() };
     assert!(eventually(T, gone).await, "turned off: no longer received");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_camera_effect_is_strong_blur_until_changed_applied_during_a_call_and_kept(
+    pool: PgPool,
+) {
+    let env = env(pool, 12).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, "alice", &engine).await;
+    assert_eq!(alice.camera_effect(), CameraEffect::StrongBlur);
+    let room = lounge(&env, &alice).await;
+    join(&alice, room).await;
+    let last_look = |want: fn(&CameraLook) -> bool| {
+        let engine = engine.clone();
+        async move {
+            let told = || async { engine.with(0, |c| c.looks.last().is_some_and(want)) };
+            eventually(T, told).await
+        }
+    };
+    assert!(
+        last_look(|l| *l == CameraLook::Blur(BlurStrength::Strong)).await,
+        "the call hears the effect before any camera"
+    );
+
+    // Changed while the camera is on: it stays on.
+    alice.start_camera().await.unwrap();
+    let mut events = alice.events();
+    alice.set_camera_effect(CameraEffect::Background(BuiltinBackground::Dusk));
+    assert_eq!(
+        alice.camera_effect(),
+        CameraEffect::Background(BuiltinBackground::Dusk)
+    );
+    let told = async { while events.recv().await.unwrap() != ClientEvent::CameraEffectChanged {} };
+    tokio::time::timeout(T, told).await.expect("said");
+    assert!(
+        last_look(|l| matches!(l, CameraLook::Image(p) if (p.width(), p.height()) == (1280, 720)))
+            .await
+    );
+    assert_eq!(alice.camera(), YourCamera::On);
+
+    // The engine's word on why it isn't running as chosen, until the camera is off.
+    engine.report(
+        0,
+        CallEvent::CameraEffect(Some(CameraEffectFallback::TooSlow)),
+    );
+    let slow = || async { alice.camera_effect_fallback() == Some(CameraEffectFallback::TooSlow) };
+    assert!(eventually(T, slow).await);
+    engine.report(0, CallEvent::CameraEffect(None));
+    assert!(eventually(T, || async { alice.camera_effect_fallback().is_none() }).await);
+    engine.report(
+        0,
+        CallEvent::CameraEffect(Some(CameraEffectFallback::Reduced)),
+    );
+    let reduced = || async { alice.camera_effect_fallback().is_some() };
+    assert!(eventually(T, reduced).await);
+    alice.stop_camera().await;
+    assert_eq!(
+        alice.camera_effect_fallback(),
+        None,
+        "no camera, nothing to say"
+    );
+
+    // Your own picture: prepared, chosen, sent to the call as 1280×720.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("holiday.png");
+    image::RgbImage::from_pixel(300, 400, image::Rgb([10, 200, 30]))
+        .save(&file)
+        .unwrap();
+    alice.import_camera_background(&file).await.unwrap();
+    assert_eq!(alice.camera_effect(), CameraEffect::YourImage);
+    assert!(
+        last_look(|l| matches!(l, CameraLook::Image(p) if p.rgb()[..3] == [10, 200, 30])).await,
+        "the picture, cropped to fill"
+    );
+    alice.set_camera_effect(CameraEffect::LightBlur);
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert_eq!(alice.camera_effect(), CameraEffect::LightBlur, "remembered");
 }

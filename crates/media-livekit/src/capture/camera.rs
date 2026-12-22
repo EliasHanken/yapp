@@ -293,6 +293,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::camera::effects::Effects;
     use crate::camera::stage::Stage;
     use crate::capture::Preview;
 
@@ -422,7 +423,7 @@ mod tests {
             width: 64,
             height: 36,
         };
-        let (stage, _track) = Stage::new(size, Preview::default());
+        let (stage, _track) = Stage::new(size, Preview::default(), Effects::none());
         let ended = Arc::new(Mutex::new(Vec::new()));
         let heard = ended.clone();
         let into = stage.input(30, move |why| heard.lock().unwrap().push(why));

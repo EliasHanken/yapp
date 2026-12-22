@@ -11,6 +11,7 @@ use super::{Driver, FromCall, Live, SHARE_STOP_TIMEOUT, answer_of};
 use crate::api::ApiError;
 use crate::call::announce::Refusal;
 use crate::call::camera::to_receive;
+use crate::call::effects;
 use crate::call::{
     BoxFuture, CallError, CameraError, CameraStop, ShareFrames, ShareStop, YourCamera,
 };
@@ -296,6 +297,9 @@ pub(super) fn forget(sh: &Shared, live: &mut Live) -> bool {
 
 /// Your camera is `camera` now.
 pub(super) fn set(sh: &Shared, camera: YourCamera) {
+    if camera != YourCamera::On {
+        effects::set_fallback(sh, None);
+    }
     if sh.calls.set_camera(camera) {
         let _ = sh.events.send(ClientEvent::CameraChanged);
     }

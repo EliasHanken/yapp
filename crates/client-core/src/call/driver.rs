@@ -29,7 +29,7 @@ use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
     CallState, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, NoiseSuppressionState,
     PICK_WAIT, PreviewSize, ScreenShare, ShareError, ShareFrames, ShareStarted, ShareStop,
-    ShareTarget, Speaker, delay, devices, noise, share, stats,
+    ShareTarget, Speaker, delay, devices, effects, noise, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -96,6 +96,8 @@ struct Live {
     cameras: HashMap<UserId, (u64, TileSize)>,
     /// How it draws your own camera for you, if it does.
     camera_previewing: Option<PreviewSize>,
+    /// The revision of your camera effect it was last given ([`effects::revision`]).
+    look_rev: Option<u64>,
 }
 
 /// Your share in a call that is up.
@@ -240,6 +242,11 @@ impl Driver {
                         live.call.apply(controls);
                         live.controls = controls;
                     }
+                    let look_rev = effects::revision(sh);
+                    if live.look_rev != Some(look_rev) {
+                        live.call.set_camera_look(effects::look(sh));
+                        live.look_rev = Some(look_rev);
+                    }
                     hush(sh, live);
                     if live.switching.is_none() {
                         start_switch(live, devices::selection(sh));
@@ -335,7 +342,11 @@ impl Driver {
                         delay::refresh(&self.sh);
                         return Next::Continue;
                     }
-                    Ok(ClientEvent::AudioDevicesChanged | ClientEvent::NoiseSuppressionChanged) => {
+                    Ok(
+                        ClientEvent::AudioDevicesChanged
+                        | ClientEvent::NoiseSuppressionChanged
+                        | ClientEvent::CameraEffectChanged,
+                    ) => {
                         return Next::Continue;
                     }
                     // Messages and the like: nothing for the call.
@@ -429,6 +440,19 @@ impl Driver {
                         Some(CallEvent::ShareEnded(end)) => {
                             tracing::info!(?end, "the share ended by itself");
                             self.stop_share(end.into()).await;
+                        }
+                        Some(CallEvent::CameraEffect(fallback)) => {
+                            // From the camera up or coming up; a late word from one
+                            // turned off is no news.
+                            let camera_up = self.live.as_ref().is_some_and(|l| {
+                                matches!(
+                                    l.camera,
+                                    camera::LiveCamera::On | camera::LiveCamera::Starting { .. }
+                                )
+                            });
+                            if camera_up {
+                                effects::set_fallback(&self.sh, fallback);
+                            }
                         }
                         Some(CallEvent::CameraEnded(end)) => {
                             tracing::info!(?end, "the camera ended by itself");
@@ -759,6 +783,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
                 camera: camera::LiveCamera::Off,
                 cameras: HashMap::new(),
                 camera_previewing: None,
+                look_rev: None,
             })
         }
         Ok(Err(e @ CallError::Devices(_))) => {

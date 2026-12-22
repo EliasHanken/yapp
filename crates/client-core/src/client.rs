@@ -267,6 +267,9 @@ pub enum ClientEvent {
     },
     /// Your own camera turned on, off or is starting (see [`ClientHandle::camera`]).
     CameraChanged,
+    /// Your camera effect changed, or why it isn't running as chosen (see
+    /// [`ClientHandle::camera_effect`] and [`ClientHandle::camera_effect_fallback`]).
+    CameraEffectChanged,
     /// Whose cameras are received changed: someone turned theirs on or off, or the
     /// [bounded](crate::call::MAX_CAMERAS) choice moved (see
     /// [`ClientHandle::received_cameras`]).
