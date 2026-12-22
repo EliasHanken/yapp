@@ -28,8 +28,8 @@ AI tools over a read-only MCP server); Friends; half of Fast voice (the rig, a s
 jitter buffer, voice pings, the server half of direct calls); CI's stalled tests (#357).
 
 **Being built:** the camera with blur and backgrounds ([plan](plans/2026-12-21-camera.md)):
-the server, receiving, publishing and macOS capture are merged; blur, the desktop UI and
-Windows capture are next.
+the server, publishing, blur and capture on macOS and Windows are merged. The camera button
+(#372) and the preview wait for a check on screen.
 
 **Next, in order** (founder 2026-12-22):
 
@@ -53,7 +53,7 @@ The beta has **two gates**, so friends can test long before strangers arrive:
 | | # | Slice | Status |
 |---|---|---|---|
 | ✅ | 0 | Threat-model review for a public server, ADR-0017, Settings › About | Merged (#214) |
-| ✅ | 1 | The Hetzner server as reviewable files (provision, deploy, backups, playbook) | Merged (#215). **Live 2026-12-21**: `yapp-1` (CX23, Helsinki) runs server-v0.0.2 at a temporary `sslip.io` address with HTTPS, the team's data copied from the Mac server, and a Windows download page. Nightly encrypted backups go to a Storage Box; a restore is still to be rehearsed. **Founder:** the domain, the switch from the Mac server |
+| ✅ | 1 | The Hetzner server as reviewable files (provision, deploy, backups, playbook) | Merged (#215). **Live 2026-12-21**: `yapp-1` (CX23, Helsinki) runs server-v0.0.3 (since 2026-12-22) at a temporary `sslip.io` address with HTTPS, the team's data copied from the Mac server, and a Windows download page. Nightly encrypted backups go to a Storage Box; a restore is still to be rehearsed. **Founder:** the domain, the switch from the Mac server |
 | ✅ | 2 | Signed builds: notarized macOS, Windows and Linux releases, size gate | Merged (#222). **Founder:** `notarytool` credentials |
 | ✅ | 3 | Auto-updater, stable and beta | Merged (#231–#236). **Founder:** the update signing keys |
 | ✅ | 4 | Invite links that work for a newcomer | Merged (#239, #242, #244, #247, #250); the single-instance hand-over (#259) |
@@ -115,7 +115,7 @@ and are added with one click.
 | First | **Quick capture** | A shortcut anywhere on the computer: drag over part of the screen, pick a chat, send. Drawing on it, clips and text notes come later | M |
 | First | **Terminal sharing** | A terminal in a call as live text: sharp, light, and you can copy from it. A viewer can suggest a command that only the sharer's Enter runs; live typing comes after, for one allowed person at a time | M + M |
 | First | **Temporary rooms** | Any member makes a room for tonight, and it goes away once empty. Admins can limit it | S |
-| First | **Roles and permissions** | Who may see, join and speak in each channel, channel bans, and moving people between voice rooms by drag and drop | L |
+| First | **[Roles and permissions](plans/2026-12-22-roles-and-permissions.md)** | Who may see, join and speak in each channel, channel bans, and moving people between voice rooms by drag and drop | L |
 | First | **[Who's in?](plans/2026-12-22-official-bots.md)** (bot) | "Valorant at 21, need 5": friends tap to join, everyone is pinged when it's full, and a voice room opens. Opening a room needs a new app permission | S–M |
 | Then | **[Activity inbox](plans/2026-12-22-activity-inbox.md)**, **[voice messages](plans/2026-12-22-voice-messages.md)** | One list of what needs you; hold to record | M + M |
 | Then | **[Live GitHub cards](plans/2026-12-22-github-cards.md)** (built in) | A PR link shows checks and merge state as they change | S–M |
