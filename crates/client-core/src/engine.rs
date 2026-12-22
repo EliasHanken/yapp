@@ -27,6 +27,7 @@ use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
+use crate::fetching::fetch_until_held;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
 use crate::session::SessionStorage;
@@ -615,21 +616,17 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             // Nor were follows and read marks changed on other devices.
             if follows {
-                let follows_sh = sh.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = follows_sh.refresh_followed().await {
-                        tracing::debug!(error = %e, "fetching followed threads after connecting failed");
-                    }
+                fetch_until_held(sh, "followed threads", |sh| async move {
+                    sh.refresh_followed().await
                 });
             }
             // Nor were reminders set, cleared or come due meanwhile.
             if reminders {
-                let reminders_sh = sh.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = reminders_sh.refresh_reminders().await {
-                        tracing::debug!(error = %e, "fetching reminders after connecting failed");
-                    }
-                });
+                fetch_until_held(
+                    sh,
+                    "reminders",
+                    |sh| async move { sh.refresh_reminders().await },
+                );
             } else {
                 sh.forget_reminders();
             }
@@ -641,22 +638,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 }
             });
             // Blocks aren't pushed (another device may have changed them): fetch them.
-            let blocks_sh = sh.clone();
-            tokio::spawn(async move {
-                match blocks_sh.api.blocks().await {
-                    Ok(users) => {
-                        if blocks_sh
-                            .blocks
-                            .replace(users.iter().map(|u| u.id).collect())
-                        {
-                            let _ = blocks_sh.events.send(ClientEvent::BlocksChanged);
-                        }
-                    }
-                    Err(e) => {
-                        tracing::debug!(error = %e, "fetching blocks after connecting failed")
-                    }
-                }
-            });
+            fetch_until_held(sh, "blocks", |sh| async move { sh.refresh_blocks().await });
             if let Err(e) = sh.cache.make_outbox_due(now_ms()).await {
                 tracing::warn!(error = %e, "rescheduling outbox failed");
             }
@@ -880,12 +862,11 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::DmRequestsChanged => crate::dm_requests::changed(sh),
         ServerFrame::FriendsChanged => crate::friends::changed(sh),
         ServerFrame::RemindersChanged => {
-            let sh = sh.clone();
-            tokio::spawn(async move {
-                if let Err(e) = sh.refresh_reminders().await {
-                    tracing::debug!(error = %e, "fetching reminders after a change failed");
-                }
-            });
+            fetch_until_held(
+                sh,
+                "reminders",
+                |sh| async move { sh.refresh_reminders().await },
+            );
         }
         ServerFrame::VoiceSnapshot { states } => {
             crate::voice::learn_unknown(sh, states.iter().map(|s| s.user_id));

@@ -22,6 +22,7 @@ use crate::api::Page;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
+use crate::fetching::fetch_until_held;
 
 /// Your message requests as last heard, newest first.
 #[derive(Default)]
@@ -76,21 +77,13 @@ pub(crate) fn connected(sh: &std::sync::Arc<Shared>, has: bool) {
         sh.forget_dm_requests();
         return;
     }
-    let sh = sh.clone();
-    tokio::spawn(async move {
-        if let Err(e) = sh.refresh_dm_requests().await {
-            tracing::debug!(error = %e, "fetching message requests after connecting failed");
-        }
-    });
+    changed(sh);
 }
 
 /// The server said your requests changed: read them again in the background.
 pub(crate) fn changed(sh: &std::sync::Arc<Shared>) {
-    let sh = sh.clone();
-    tokio::spawn(async move {
-        if let Err(e) = sh.refresh_dm_requests().await {
-            tracing::debug!(error = %e, "fetching message requests after a change failed");
-        }
+    fetch_until_held(sh, "message requests", |sh| async move {
+        sh.refresh_dm_requests().await
     });
 }
 

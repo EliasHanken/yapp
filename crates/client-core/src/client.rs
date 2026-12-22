@@ -714,6 +714,7 @@ impl ClientHandle {
         let (state, _) = watch::channel(initial);
         let friends = crate::friends::Friends::restored(&cache);
         let inbox = crate::inbox::InboxState::restored(&cache);
+        let blocks = crate::moderation::Blocks::restored(&cache);
         Arc::new(Shared {
             api,
             cache,
@@ -731,7 +732,7 @@ impl ClientHandle {
             storage,
             offline,
             presence: Default::default(),
-            blocks: Default::default(),
+            blocks,
             peace: Default::default(),
             welcome: Default::default(),
             scheduled: Default::default(),

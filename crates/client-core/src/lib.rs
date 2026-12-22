@@ -24,6 +24,7 @@ pub mod emoji;
 mod engine;
 pub mod error;
 mod export;
+mod fetching;
 mod follows;
 pub mod format;
 mod forums;

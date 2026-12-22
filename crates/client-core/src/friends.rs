@@ -26,6 +26,7 @@ use crate::cache::Cache;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
+use crate::fetching::fetch_until_held;
 
 /// What every refused request says, whatever the reason (no such name, a bot, a deleted
 /// account, or they don't take requests from you): the app can't tell them apart, and
@@ -169,14 +170,10 @@ impl Shared {
 /// the background (changes made while away weren't heard), or forget them.
 pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
     sh.server_friends.store(has, Ordering::Relaxed);
-    let sh = sh.clone();
-    tokio::spawn(async move {
-        let done = match has {
+    fetch_until_held(sh, "friends", move |sh| async move {
+        match has {
             true => sh.refresh_friends().await,
             false => sh.forget_friends().await,
-        };
-        if let Err(e) = done {
-            tracing::debug!(error = %e, "updating friends after connecting failed");
         }
     });
 }

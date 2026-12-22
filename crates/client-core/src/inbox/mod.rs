@@ -294,6 +294,7 @@ impl ClientHandle {
         self.need_inbox()?;
         let sh = &self.shared;
         sh.read_inbox().await?;
+        sh.refresh_blocks().await?;
         if self.server_has_dm_requests() {
             sh.refresh_dm_requests().await?;
         }
