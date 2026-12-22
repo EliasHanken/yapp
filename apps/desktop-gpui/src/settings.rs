@@ -56,6 +56,7 @@ mod webhooks;
 mod your_data;
 
 use find::Findable as _;
+pub(crate) use voice::devices::device_to_open;
 
 /// The keys of Settings: of the finder, and of the two-step setup key.
 pub(crate) fn bind_keys(cx: &mut App) {

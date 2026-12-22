@@ -5,6 +5,9 @@ pub enum UploadKind {
     File,
     /// An image added as a sticker: [`yapp_domain::MAX_STICKER_BYTES`].
     Sticker,
+    /// A voice message: [`yapp_protocol::voice_messages::MAX_BYTES`], or the server's
+    /// limit on files if that's less.
+    VoiceMessage,
 }
 
 /// "files can be up to 25 MB"; without a known limit, that it was too large.
@@ -12,12 +15,16 @@ fn too_large(what: UploadKind, max_bytes: Option<u64>) -> String {
     let things = match what {
         UploadKind::File => "files",
         UploadKind::Sticker => "stickers",
+        UploadKind::VoiceMessage => "voice messages",
     };
     match max_bytes {
         Some(max) => format!("{things} can be up to {}", size_text(max)),
         None => match what {
             UploadKind::File => "that file is larger than the server accepts".to_owned(),
             UploadKind::Sticker => "that image is larger than a sticker may be".to_owned(),
+            UploadKind::VoiceMessage => {
+                "that recording is larger than the server accepts".to_owned()
+            }
         },
     }
 }

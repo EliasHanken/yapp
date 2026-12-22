@@ -1,6 +1,6 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
 //! press (someone being dragged, a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
-//! suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
+//! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
 //!
@@ -34,6 +34,8 @@ pub(crate) enum Layer {
     EnlargedShare,
     Edit,
     QuickReactions,
+    /// A voice message being recorded: stopped, not deleted.
+    Recording,
     Suggestions,
     /// A command's form (`/poll`): back to plain text.
     CommandForm,
@@ -67,6 +69,7 @@ impl Layer {
         Layer::EnlargedShare,
         Layer::Edit,
         Layer::QuickReactions,
+        Layer::Recording,
         Layer::Suggestions,
         Layer::CommandForm,
         Layer::Command,
@@ -84,7 +87,8 @@ impl Layer {
     pub(crate) fn in_composer(self) -> bool {
         matches!(
             self,
-            Layer::Suggestions
+            Layer::Recording
+                | Layer::Suggestions
                 | Layer::CommandForm
                 | Layer::Command
                 | Layer::DraftGif
@@ -173,6 +177,7 @@ impl Shell {
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),
+            Layer::Recording => self.stop_voice_message(cx),
             Layer::Suggestions => {
                 let writing_in = self.writing_in();
                 if let Some(composer) = self.composer_mut(writing_in) {
@@ -223,6 +228,7 @@ mod tests {
     #[test]
     fn the_composer_s_layers_are_what_it_holds() {
         let composer = [
+            Layer::Recording,
             Layer::Suggestions,
             Layer::CommandForm,
             Layer::Command,

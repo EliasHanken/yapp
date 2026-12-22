@@ -41,8 +41,9 @@ Longest 5 minutes, 1.2 MB. Xiph's page has [24 kbit/s reaching full band for spe
 so 32 leaves room.
 
 **Every OS should play it with what's in the tree**, since YAPP decodes it itself. The codec was
-seen in the macOS library; Windows and Linux use the same prebuilt release, **to verify** first
-thing in slice 1. Saved to disk it's an ordinary `.ogg`.
+seen in the macOS library. For Windows and Linux, how the same release is built says it is there
+too ([third_party/README.md](../../third_party/README.md), Platforms); the build stops if it
+isn't, and CI runs the codec's tests on both. Saved to disk it's an ordinary `.ogg`.
 
 | Way | Verdict |
 |---|---|
@@ -56,21 +57,25 @@ thing in slice 1. Saved to disk it's an ordinary `.ogg`.
 - **`crates/ogg-opus`** (new, no codec inside): writes and reads the container
   ([RFC 7845][ogg]), adding up the packets' real length. Server and app both use it.
   It reads strangers' files, so it's bounded and fuzzed.
-- **`media-livekit/src/clips/`**: `recorder` (the monitor's chain into Opus, on its own
-  thread) and `player` (decodes 20 ms at a time; seeking restarts 80 ms early, as the RFC
-  advises).
+- **`media-livekit/src/clips/`**: `recorder` (the monitor's chain into Opus) and `player`
+  (decodes a little ahead of the speakers; for slice 4, seeking restarts 80 ms early, as the
+  RFC advises). Neither opens a device or has a thread: the desktop app's `voice_message/` does.
 - **Protocol, `voice_messages.v1`:** the upload takes `voice=<64 levels>`; `AttachmentDto` gains
-  `voice: {duration_ms, waveform}`. The server works out the duration and refuses anything that
-  isn't one Opus stream of at most 5 minutes. The waveform is the sender's word, and only a
-  drawing. An older app shows a file it can save; on an older server the button is hidden.
+  `voice: {duration_ms, waveform}`. The levels go as 64 hex digits, 0 to f. The server works out
+  the duration and refuses anything that isn't one mono Opus stream of at most 5 minutes and
+  1.5 MB. The waveform is the sender's word, and only a drawing. An older app shows
+  "Voice message.ogg", a file it can save; on an older server the button is hidden.
 - **Who may:** whoever may post there, by the same `can_post` and gate as any file, so time-outs,
   slow mode, lockdowns, blocks and message requests hold without new rules. One per message.
 
 ## Privacy, limits and the other states
 
-- **The microphone** opens on your press and closes at Stop or 5 minutes. The recording stays in
-  memory. Quitting or signing out asks first, then drops it.
-- **In a call**, recording turns your microphone in the call off, and the bar says so. Playing in
+- **The microphone** opens on your press and closes at Stop or 5 minutes. It's open only while
+  you can see the recording in a window that shows: a dialog or page over it, closing, hiding or
+  minimizing the window, a screen lock, sleep and another user's turn all stop it and keep what
+  was said. The recording stays in memory. Quitting or signing out asks first, then drops it.
+- **In a call**, while you record, the call can't hear you and is silent for you too, and the bar
+  says so: nobody's voice ends up in a recording they didn't agree to. Playing in
   a call must go through the call's own mixer, or your microphone picks it up (shared piece B).
 - **Offline:** you can record and listen; Send waits for you, and nothing sends itself later.
 - **Abuse:** the word filter can't hear. A report keeps only a file's name and size today
@@ -94,6 +99,34 @@ thing in slice 1. Saved to disk it's an ordinary `.ogg`.
 | 6 | The copy in reports; before strangers join | half a day |
 
 Tests feed the recorder generated sound; none opens a microphone.
+
+**Slice 3 as built, where the plan left it open:**
+- One voice message at a time in the whole app. It belongs to the channel or thread it was begun
+  in: going elsewhere stops the recording and keeps it there.
+- Undo Send holds it in the app's memory, before any upload, rather than in the outbox as text.
+  Whatever goes wrong brings it back to the composer with its caption, to try again.
+- It goes without files or a GIF, and can't be scheduled.
+- A call is kept quiet on this device only (client-core's `call/quiet.rs`): your own mute and
+  deafen aren't touched and nothing goes to the server, so others don't see you as muted or
+  deafened. What you change meanwhile, or another room you join or are moved to, counts once
+  it's over. Listening to your own recording turns only your microphone off. In a call the
+  microphone opens 150 ms after your press, while the call's last sound fades.
+- The missed call sound is the price, with headphones too. Look again when people ask for it, or
+  when the recorder can cancel echo.
+- A window wholly behind another app's counts as out of sight. Where the system doesn't say that
+  a window is covered, or that the screen locks (Linux), only the other rules hold.
+- When a recording ends by itself, Play has the keyboard, so an Enter meant for Stop sends
+  nothing. One left in another channel, or in one you lost, can be deleted from anywhere:
+  recording again asks.
+- A microphone that gives nothing at all for 5 seconds, not even silence, is closed.
+- What the system ends (Quit in the Dock's menu, shutting down) can't ask first.
+
+**For slice 4, from the review of slices 1 and 2:**
+- The player plays a packet that fails to decode as silence of the length it states, so what
+  follows stays in step with the waveform. (`clips/player.rs` does since slice 3.)
+- A voice message received by an app that didn't know them stays a plain file after that app
+  updates: the cache dropped `voice`, and replaces a message's files only for a newer `rev`
+  (`cache/mod.rs`). Refresh when the copy held lacks `voice`.
 
 ## What the three plans share, and the order
 
