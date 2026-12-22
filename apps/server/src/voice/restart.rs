@@ -11,11 +11,12 @@
 
 use std::time::Duration;
 
+use time::OffsetDateTime;
 use tokio::sync::{RwLock, RwLockReadGuard};
 use tokio::time::Instant;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, SessionId, UserId};
-use yapp_protocol::http::{JoinVoiceRequest, JoinVoiceResponse};
+use yapp_protocol::http::{JoinVoiceResponse, ReclaimVoiceRequest};
 
 use super::{Room, refused, rights, room_if_readable};
 use crate::app::AppState;
@@ -76,14 +77,14 @@ impl Restart {
 }
 
 /// Give `user` back the seat in `channel` that `session` held when the server stopped, as
-/// muted and deafened as their app says. `NotFound` for anyone else: the moment is over,
+/// muted and deafened as their app says, and sharing what it still shares. `NotFound` for anyone else: the moment is over,
 /// the media server doesn't have them in that room, or they may not be there any more.
 pub async fn reclaim(
     state: &AppState,
     user: UserId,
     session: SessionId,
     channel: ChannelId,
-    req: JoinVoiceRequest,
+    req: ReclaimVoiceRequest,
 ) -> Result<JoinVoiceResponse, AppError> {
     let _moment = (state.voice_restart.open().await).ok_or(AppError::NotFound)?;
     let media = state.media.as_ref().ok_or(AppError::NotFound)?;
@@ -113,6 +114,11 @@ pub async fn reclaim(
     if let Err(e) = rights::refresh(state, user, channel).await {
         state.hub.leave_voice_in(user, channel);
         return Err(e);
+    }
+    if let Some(share) = req.sharing {
+        // The same share as before, so with the time it began; as far as they may share.
+        let since = share.since.min(OffsetDateTime::now_utc());
+        (state.hub).start_sharing(user, session, channel, share.kind, since);
     }
     Ok(JoinVoiceResponse {
         states: state.hub.voice_states(&[channel]),

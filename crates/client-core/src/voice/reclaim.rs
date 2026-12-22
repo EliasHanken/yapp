@@ -1,6 +1,6 @@
 //! Your call outlives a restart of the server (`voice.reclaim.v1`, ADR-0013). The media
 //! server lets it go on, but the server forgot who sits where, so back online this
-//! device asks for its seat again, as muted and deafened as you are. Meanwhile the call
+//! device asks for its seat again, as muted and deafened as you are, and with your share. Meanwhile the call
 //! stays as it is.
 //!
 //! Only a call that never stopped goes on like this. If it did stop, or the server
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use yapp_domain::ChannelId;
-use yapp_protocol::http::JoinVoiceRequest;
+use yapp_protocol::http::ReclaimVoiceRequest;
 
 use super::{JoinTicket, Joining, Voices, expire_echoes_later, learn_unknown, tell, voice_changed};
 use crate::api::ApiError;
@@ -206,9 +206,10 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
             channel,
             ticket,
         };
-        let req = JoinVoiceRequest {
+        let req = ReclaimVoiceRequest {
             self_mute: ticket.telling.sent.self_mute,
             self_deaf: ticket.telling.sent.self_deaf,
+            sharing: sh.calls.share_going_on(),
         };
         match sh.api.reclaim_voice(channel, &req).await {
             Ok(back) => {

@@ -27,10 +27,10 @@ use yapp_protocol::http::{
     ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
     MediaGrantDto, MemberDto, MessageDto, NewRecoveryCodesRequest, OpenDirectRequest,
     OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
-    RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest,
-    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
-    StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
-    WorkspaceDto,
+    RateLimitKind, ReactionsResponse, ReclaimVoiceRequest, RecoverRequest, RecoveryCodesResponse,
+    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
+    UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::version::{FEATURES_HEADER, app_features};
@@ -755,7 +755,7 @@ impl Api {
     pub(crate) async fn reclaim_voice(
         &self,
         channel: ChannelId,
-        req: &JoinVoiceRequest,
+        req: &ReclaimVoiceRequest,
     ) -> Result<JoinVoiceResponse, ApiError> {
         let path = format!("/v1/channels/{channel}/voice/reclaim");
         let resp = self.send_json(reqwest::Method::PUT, &path, req).await?;

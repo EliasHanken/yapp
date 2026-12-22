@@ -1446,6 +1446,17 @@ fn voice_types() {
             self_deaf: false,
         },
     );
+    check(
+        "reclaim_voice_request",
+        &ReclaimVoiceRequest {
+            self_mute: true,
+            self_deaf: false,
+            sharing: Some(yapp_protocol::share::ShareDto {
+                kind: Some(yapp_protocol::share::ShareKind::Window),
+                since: datetime!(2026-12-22 18:00:00 UTC),
+            }),
+        },
+    );
     let muted = VoiceStateDto {
         user_id: alice,
         channel_id: lounge,

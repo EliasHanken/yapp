@@ -23,11 +23,12 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, next_matching};
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use voice::state_where;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{CallRecordDto, JoinVoiceResponse, MediaGrantDto, OpenDirectResponse};
-use yapp_protocol::share::MediaSource;
+use yapp_protocol::share::{MediaSource, ShareDto, ShareKind};
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::voice::restart::MOMENT;
 
@@ -291,6 +292,41 @@ async fn a_time_out_or_a_mute_holds_through_the_restart(pool: PgPool) {
     night.media.leave(bob, room);
     assert!(night.media.enter(&pass));
     assert!(before_long(|| night.bob_may_send(room) != Some(ALL.to_vec())).await);
+}
+
+/// A share that went on comes back as the same one, since when it began, so those watching
+/// it still are; not for someone who may not share any more.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_that_went_on_keeps_its_time(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let began = OffsetDateTime::now_utc() - Duration::from_secs(600);
+    let sharing = ShareDto {
+        kind: Some(ShareKind::Window),
+        since: began,
+    };
+    let night = night.restarts(LONG, &[]).await;
+    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    let back = night.reclaim(&night.bob, room, json!({ "sharing": sharing }));
+    let back: JoinVoiceResponse = back.await.json().await.unwrap();
+    assert_eq!(back.states[0].sharing, Some(sharing));
+    // Said again as any app sharing does, it stays that.
+    assert_eq!(
+        night.c.share(&night.bob).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let now = night.c.srv.state().hub.voice_states(&[room]);
+    assert_eq!(now[0].sharing.map(|s| s.since), Some(began));
+
+    let night = night.restarts(LONG, &[TIMED_OUT]).await;
+    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    let ahead = OffsetDateTime::now_utc() + Duration::from_secs(600);
+    let sharing = json!({ "sharing": { "since": ahead.format(&Rfc3339).unwrap() } });
+    let back: JoinVoiceResponse = (night.reclaim(&night.bob, room, sharing).await.json())
+        .await
+        .unwrap();
+    assert_eq!(back.states[0].sharing, None);
 }
 
 /// Whoever isn't in the room has nothing to take back: they were disconnected or moved

@@ -207,7 +207,7 @@ pub const VOICE_MESSAGES: &str = "voice_messages.v1";
 /// Keeping a call through a restart of the server (ADR-0013), which forgets who sits
 /// where while the media server lets the call go on. `run` in `ready` names the server's
 /// run, so an app back online sees that it restarted, and with its call still up asks for
-/// its seat again: `PUT /v1/channels/{id}/voice/reclaim` ([`crate::http::JoinVoiceRequest`],
+/// its seat again: `PUT /v1/channels/{id}/voice/reclaim` ([`crate::http::ReclaimVoiceRequest`],
 /// answered as a join, without a pass). It gives the seat back only within a moment after
 /// the server's start, to someone the media server has in that room, who may be there;
 /// anything else is not found. It never starts a call or rings anyone. A server without

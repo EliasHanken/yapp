@@ -621,12 +621,9 @@ impl Driver {
         }
         let room = sh.voice.here().map(|room| sh.voice.in_channel(room));
         let room = room.as_deref().unwrap_or(&[]);
-        // Whoever shares says so again once they're back in their seat.
         let coming_back = sh.voice.others_coming_back(std::time::Instant::now());
         let watchable = sh.calls.update_watching(|watching| {
-            if !coming_back {
-                *watching = share::still_watchable(watching, room, sh.user.id);
-            }
+            *watching = share::still_watchable(watching, room, sh.user.id, coming_back);
             watching.clone()
         });
         let Some(live) = self.live.as_mut() else {
@@ -694,7 +691,12 @@ impl Driver {
         // Only the device holding the seat knows what the server shows of its share.
         let server = (sh.voice.here().is_some() && sh.voice.seats_known()).then(|| {
             match sh.voice.of(sh.user.id).and_then(|seat| seat.sharing) {
-                Some(share) => Claim::Sharing(share.kind),
+                Some(share) => {
+                    if matches!(want, Claim::Sharing(_)) {
+                        sh.calls.share_seen_since(share.since);
+                    }
+                    Claim::Sharing(share.kind)
+                }
                 None => Claim::NotSharing,
             }
         });

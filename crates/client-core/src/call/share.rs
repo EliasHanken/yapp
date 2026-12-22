@@ -332,16 +332,20 @@ impl FrameSlots {
 
 /// Of the shares you asked to watch, those still there to watch: the sharer is in your
 /// call's `room` (everyone in it) and sharing. The rest are forgotten, so a share that
-/// ends isn't received again when its sharer shares next; you open that one yourself.
+/// ends isn't received again when its sharer shares next; you open that one yourself. While
+/// others are `coming_back` after a restart of the server, one that isn't seen may go on.
 pub(crate) fn still_watchable(
     wanted: &HashSet<UserId>,
     room: &[VoiceStateDto],
     me: UserId,
+    coming_back: bool,
 ) -> HashSet<UserId> {
-    room.iter()
-        .filter(|s| s.user_id != me && s.sharing.is_some() && wanted.contains(&s.user_id))
-        .map(|s| s.user_id)
-        .collect()
+    let shares = |user| {
+        room.iter()
+            .any(|s| s.user_id == user && s.sharing.is_some())
+    };
+    let still = |user: &UserId| *user != me && (coming_back || shares(*user));
+    wanted.iter().copied().filter(still).collect()
 }
 
 #[cfg(test)]
@@ -437,11 +441,14 @@ mod tests {
             &wanted,
             &[seat(me, true), seat(ada, true), seat(bob, false)],
             me,
+            false,
         );
         assert_eq!(
             watchable,
             HashSet::from([ada]),
             "bob stopped, cy isn't in the call, and you don't watch yourself"
         );
+        let after_a_restart = still_watchable(&wanted, &[seat(ada, true)], me, true);
+        assert_eq!(after_a_restart, HashSet::from([ada, bob, cy]));
     }
 }

@@ -7,7 +7,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use yapp_domain::{ChannelId, UserId, WorkspaceId};
-use yapp_protocol::http::{JoinVoiceRequest, JoinVoiceResponse, RateLimitKind};
+use yapp_protocol::http::{JoinVoiceResponse, RateLimitKind, ReclaimVoiceRequest};
 use yapp_protocol::voice_host::{
     MovePeopleRequest, MovePeopleResponse, VoiceMuteRequest, VoiceSettingsRequest,
 };
@@ -34,7 +34,7 @@ pub async fn reclaim(
     session: AuthedSession,
     features: ClientFeatures,
     Path(channel): Path<String>,
-    body: Result<Json<JoinVoiceRequest>, JsonRejection>,
+    body: Result<Json<ReclaimVoiceRequest>, JsonRejection>,
 ) -> Result<Json<JoinVoiceResponse>, AppError> {
     if !features.voice_reclaim {
         return Err(AppError::UnknownEndpoint);

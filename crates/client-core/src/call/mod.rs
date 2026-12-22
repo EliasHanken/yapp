@@ -49,9 +49,11 @@ use std::fmt;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::MediaEngine;
+use yapp_protocol::share::ShareDto;
 
 pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
@@ -523,6 +525,8 @@ struct CallsInner {
     even_voices: Option<bool>,
     /// Your own share.
     share: ScreenShare,
+    /// Since when others see it on; `None` until the server said so.
+    share_since: Option<OffsetDateTime>,
     /// Whose shares you asked to watch (see [`share::still_watchable`]).
     watching: HashSet<UserId>,
     /// How the app shows your own share now; `None` while it doesn't.
@@ -672,9 +676,25 @@ impl Calls {
         let mut inner = self.lock();
         let shows_us = matches!(share, ScreenShare::On(_)) && started.shows_this_app;
         let changed = inner.share != share || inner.share_shows_us != shows_us;
+        if share.target().is_none() {
+            inner.share_since = None;
+        }
         inner.share = share;
         inner.share_shows_us = shows_us;
         changed
+    }
+
+    /// Others see your share on since then.
+    pub(crate) fn share_seen_since(&self, since: OffsetDateTime) {
+        self.lock().share_since = Some(since);
+    }
+
+    /// Your share as others saw it last, if it's still the same one: switching to another
+    /// window doesn't make it a new one, stopping and starting does.
+    pub(crate) fn share_going_on(&self) -> Option<ShareDto> {
+        let inner = self.lock();
+        let kind = inner.share.target()?.kind();
+        inner.share_since.map(|since| ShareDto { kind, since })
     }
 
     pub(crate) fn share_shows_us(&self) -> bool {

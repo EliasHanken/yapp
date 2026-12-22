@@ -163,11 +163,16 @@ Until now the new server knew of no seats and took everyone out at once.
 - **What a restart keeps.** In the database: time-outs, mutes for everyone, lockdowns,
   bans, membership, private channels, blocks. Lost: seats, whether someone is muted or
   deafened, that they share or have a camera on, rings, rate limits, and which passes still
-  out say more than their holder may do. The app says the first four again as it returns;
+  out say more than their holder may do. The app says the first ones again as it returns;
   a pass from before is treated as if it said everything.
 - **The microphone.** The app asks with the mute and deafen it has, and the call isn't
   touched. If the call stopped, or the answer is no, the app is out, says that the call
   ended because the server restarted, and joining again takes a press.
+- **A share** goes on too. The app says it with its claim, with the time it began as others
+  last saw it, so whoever watches it still does. Only the sharer's app knows whether it's
+  the same share: one stopped and started again meanwhile gets a new time, and is opened
+  anew. The server takes no time ahead of its own clock, and no share from someone who may
+  not share.
 - **Conversations.** A call someone had answered is kept over a graceful stop
   (`calls_kept`) and goes on as the same call, with one record from its real start; nobody
   is rung again. If nobody asks for a seat, it's recorded as ended when the server stopped.
