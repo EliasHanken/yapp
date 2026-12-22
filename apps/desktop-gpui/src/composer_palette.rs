@@ -1,8 +1,9 @@
-//! The ⌘J palette over the composer (#165 step b): everything the composer can do,
-//! searched by name. What's offered, the order, the scopes and the preview are the
-//! engine's (`yapp_client_core::composer::Palette`); this view builds its sources from
-//! what the shell holds, routes keys, runs the action picked and draws the card above
-//! the composer. Esc or a press outside closes it and the caret goes back.
+//! The ⌘J palette over the composer (#165 step b): everything the composer can do and,
+//! after it, everything the rest of the app can (`palette`), searched by name. What's
+//! offered, the order, the scopes and the preview are the engine's
+//! (`yapp_client_core::composer::Palette`); this view builds its sources from what the
+//! shell holds, routes keys, runs the action picked and draws the card above the
+//! composer. Esc or a press outside closes it and the caret goes back.
 
 use gpui::{
     AnyElement, AppContext as _, BoxShadow, ClickEvent, Context, Entity, Focusable as _,
@@ -26,6 +27,7 @@ use crate::composer::ComposeTarget;
 use crate::emoji_picker::EmojiTarget;
 use crate::icons::{Icon, icon};
 use crate::message_actions::last_editable;
+use crate::palette::{AppWide, Command, Here};
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
@@ -48,6 +50,9 @@ pub(crate) const CONTEXT: &str = "ComposerPalette";
 /// How far back "Edit your last message" looks, as ↑ does.
 const LOOKBACK: usize = 50;
 
+/// The most it lists: room for all of the app's own actions and a workspace's apps'.
+const MOST: usize = 120;
+
 /// The open palette.
 pub(crate) struct ActionsPalette {
     model: Palette,
@@ -56,6 +61,8 @@ pub(crate) struct ActionsPalette {
     pub(crate) target: ComposeTarget,
     /// The app's own actions that work here, decided when it opened.
     offered: Vec<Builtin>,
+    /// What decides which of the rest of the app's actions work, as it opened.
+    here: Here,
     /// The list's scroll, so the highlighted action stays in view.
     scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
@@ -77,6 +84,7 @@ impl Shell {
             return;
         }
         let offered = self.builtins_here(target);
+        let here = self.here(&[], cx);
         let theme = self.theme;
         let input = cx.new(|cx| {
             let mut input = TextInput::new("Search actions and commands", input_colors(&theme), cx);
@@ -100,7 +108,7 @@ impl Shell {
             }),
         ];
         let model = {
-            let registry = self.actions_registry(&offered);
+            let registry = self.actions_registry(&offered, &here);
             let Some(action_cx) = self.action_context(target) else {
                 return;
             };
@@ -112,6 +120,7 @@ impl Shell {
             input,
             target,
             offered,
+            here,
             scroll: gpui::ScrollHandle::new(),
             _subs: subs,
         });
@@ -128,7 +137,7 @@ impl Shell {
 
     /// The app's own actions that work in `target`'s composer now. Sending later and
     /// silently are the channel composer's, as its Send ▾ menu is; so are stickers.
-    fn builtins_here(&mut self, target: ComposeTarget) -> Vec<Builtin> {
+    pub(crate) fn builtins_here(&mut self, target: ComposeTarget) -> Vec<Builtin> {
         let mut offered = vec![CREATE_POLL, ATTACH, INSERT_EMOJI, GIF];
         if target == ComposeTarget::Channel {
             offered.push(STICKER);
@@ -222,9 +231,12 @@ impl Shell {
             .find(|r| r.id.is_some())
     }
 
-    /// The palette's sources: `offered` and, in a channel, its apps' commands.
-    fn actions_registry<'a>(&'a self, offered: &'a [Builtin]) -> Registry<'a> {
-        let mut registry = Registry::new().limit(40).with(Builtins::new(offered));
+    /// The palette's sources: `offered`, in a channel its apps' commands, and the rest of
+    /// the app.
+    fn actions_registry<'a>(&'a self, offered: &'a [Builtin], here: &'a Here) -> Registry<'a> {
+        let mut registry = (Registry::new().limit(MOST))
+            .with(Builtins::new(offered))
+            .with(AppWide { here });
         if let Some(commands) = self.commands_here() {
             registry = registry.with(AppCommands::new(commands));
         }
@@ -245,7 +257,7 @@ impl Shell {
             return;
         };
         if let Some(action_cx) = self.action_context(open.target) {
-            let registry = self.actions_registry(&open.offered);
+            let registry = self.actions_registry(&open.offered, &open.here);
             f(
                 &mut open.model,
                 &registry,
@@ -321,12 +333,14 @@ impl Shell {
             Effect::Run => {
                 if let Some(builtin) = offered.iter().find(|b| b.key() == action.key) {
                     self.run_builtin(target, *builtin, window, cx);
+                } else if let Some(command) = Command::of(&action.key) {
+                    self.run_command(command, window, cx);
                 }
             }
         }
     }
 
-    fn run_builtin(
+    pub(crate) fn run_builtin(
         &mut self,
         target: ComposeTarget,
         builtin: Builtin,
@@ -446,8 +460,10 @@ impl Shell {
         let chip = self.composer(target).and_then(|c| c.model().chip());
         let context = context_label(&place, chip, target == ComposeTarget::Thread);
         let preview = (self.action_context(target)).and_then(|action_cx| {
-            open.model
-                .preview(&self.actions_registry(&open.offered), &action_cx)
+            open.model.preview(
+                &self.actions_registry(&open.offered, &open.here),
+                &action_cx,
+            )
         });
         let card = div()
             .id("actions-palette")
@@ -699,7 +715,12 @@ impl Shell {
                 let outcome = open.model.pick(i, &mut this.suggestion_recents);
                 this.actions_outcome(outcome, window, cx);
             }))
-            .child(action_visual(&action.visual, t))
+            .child(match Command::of(&action.key) {
+                Some(command) => icon(command.icon(), 14.0, c.soft)
+                    .flex_none()
+                    .into_any_element(),
+                None => action_visual(&action.visual, t),
+            })
             .child(
                 div()
                     .flex_none()
@@ -768,7 +789,7 @@ pub(crate) fn action_visual(visual: &Visual, t: &Theme) -> AnyElement {
     icon(glyph, 14.0, c.soft).flex_none().into_any_element()
 }
 
-fn symbol_icon(symbol: Symbol) -> Icon {
+pub(crate) fn symbol_icon(symbol: Symbol) -> Icon {
     match symbol {
         Symbol::Attach => Icon::Attach,
         Symbol::Emoji => Icon::Emoji,

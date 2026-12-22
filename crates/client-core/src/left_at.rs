@@ -1,8 +1,9 @@
 //! Where you were when you left, on this device: the workspace, each one's channel and
 //! whether the details panel was open. Kept with the device's other preferences.
 //!
-//! Only channels: a conversation is never kept, so the app doesn't open onto someone's
-//! direct messages with others around.
+//! The app opens only onto channels, never a conversation, so it doesn't show someone's
+//! direct messages with others around. The last few places you were, conversations too,
+//! are kept only for the list ⌘K shows once you ask for it.
 
 use std::collections::BTreeMap;
 
@@ -14,6 +15,9 @@ use crate::error::ClientError;
 
 const KEY: &str = "left_at";
 
+/// How many places are remembered.
+const PLACES: usize = 8;
+
 /// Where you left the app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,6 +27,8 @@ pub struct LeftAt {
     /// The channel you had open last in each workspace.
     channels: BTreeMap<WorkspaceId, ChannelId>,
     pub details_open: bool,
+    /// The channels and conversations you had open last, newest first.
+    been: Vec<ChannelId>,
 }
 
 impl Default for LeftAt {
@@ -31,6 +37,7 @@ impl Default for LeftAt {
             workspace: None,
             channels: BTreeMap::new(),
             details_open: true,
+            been: Vec::new(),
         }
     }
 }
@@ -45,6 +52,22 @@ impl LeftAt {
     pub fn opened(&mut self, workspace: WorkspaceId, channel: ChannelId) -> bool {
         let moved = self.workspace.replace(workspace) != Some(workspace);
         self.channels.insert(workspace, channel) != Some(channel) || moved
+    }
+
+    /// The channels and conversations you had open last, newest first.
+    pub fn been(&self) -> &[ChannelId] {
+        &self.been
+    }
+
+    /// You're in `channel` now; whether that's news.
+    pub fn went_to(&mut self, channel: ChannelId) -> bool {
+        if self.been.first() == Some(&channel) {
+            return false;
+        }
+        self.been.retain(|c| *c != channel);
+        self.been.insert(0, channel);
+        self.been.truncate(PLACES);
+        true
     }
 
     /// As stored; anything unreadable starts afresh.
@@ -90,6 +113,21 @@ mod tests {
         assert_eq!(back, left);
         assert_eq!(back.workspace, Some(home));
         assert_eq!(back.channel(work), Some(b));
+    }
+
+    #[test]
+    fn the_last_places_are_newest_first_each_once_and_only_a_few() {
+        let places: Vec<ChannelId> = (0..PLACES + 2).map(|_| ChannelId::new()).collect();
+        let mut left = LeftAt::default();
+        for place in &places {
+            assert!(left.went_to(*place));
+        }
+        assert!(!left.went_to(places[PLACES + 1]), "you're there");
+        assert!(left.went_to(places[PLACES]));
+        assert_eq!(left.been().len(), PLACES);
+        assert_eq!(left.been()[..2], [places[PLACES], places[PLACES + 1]]);
+        let stored = serde_json::to_string(&left).unwrap();
+        assert_eq!(LeftAt::parse(Some(&stored)).been(), left.been());
     }
 
     #[test]

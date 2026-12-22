@@ -271,7 +271,11 @@ mod tests {
         palette.key(ListKey::Down, &mut Recents::default());
         palette.set_query("re", &registry, &in_channel(), &recents);
         assert_eq!(palette.query(), "re");
-        assert_eq!(labels(palette.suggestions()), ["Reply to the last message"]);
+        // Its name says it; the others only through other words people use.
+        assert_eq!(
+            labels(palette.suggestions()),
+            ["Reply to the last message", "Insert emoji"]
+        );
         assert_eq!(palette.highlighted(), Some(0));
         palette.set_query("zzz", &registry, &in_channel(), &recents);
         assert!(palette.suggestions().is_empty());

@@ -10,6 +10,9 @@ pub enum MatchKind {
     WordStart,
     /// It's somewhere inside the term (`ll` in `poll`).
     Substring,
+    /// Only the other words people use for it begin so (`screenshot` for "Send part of
+    /// your screen").
+    Also,
 }
 
 /// How `query` matches `term`, if at all.
@@ -36,6 +39,21 @@ pub fn best_match<S: AsRef<str>>(query: &str, terms: &[S]) -> Option<MatchKind> 
         .iter()
         .filter_map(|t| match_kind(query, t.as_ref()))
         .min()
+}
+
+/// [`best_match`], and after it the other words people use for an action (`also`): every
+/// word typed begins one of them, or of its names.
+pub fn action_match<S: AsRef<str>>(query: &str, terms: &[S], also: &str) -> Option<MatchKind> {
+    best_match(query, terms).or_else(|| {
+        let query = query.to_lowercase();
+        let known: Vec<String> = (terms.iter().map(AsRef::as_ref).chain([also]))
+            .flat_map(|t| t.split(|c: char| !c.is_alphanumeric()))
+            .map(str::to_lowercase)
+            .collect();
+        let begins = |typed: &str| known.iter().any(|word| word.starts_with(typed));
+        let mut typed = query.split_whitespace();
+        (!also.is_empty() && typed.all(begins)).then_some(MatchKind::Also)
+    })
 }
 
 /// How much of `term`'s start `query` typed, in bytes of `term` (case ignored), to show
@@ -78,6 +96,17 @@ mod tests {
         assert_eq!(match_kind("x", "poll"), None);
         assert!(MatchKind::Prefix < MatchKind::WordStart);
         assert!(MatchKind::WordStart < MatchKind::Substring);
+    }
+
+    #[test]
+    fn other_words_come_after_any_name_and_only_from_their_start() {
+        let how = |query| action_match(query, &["Sign out"], "log logout switch account");
+        assert_eq!(how("sig"), Some(MatchKind::Prefix));
+        assert_eq!(how("log out"), Some(MatchKind::Also), "one of each");
+        assert_eq!(how("LOGO"), Some(MatchKind::Also));
+        assert_eq!(how("witch"), None, "not inside a word");
+        assert_eq!(action_match("x", &["poll"], ""), None);
+        assert!(MatchKind::Substring < MatchKind::Also);
     }
 
     #[test]

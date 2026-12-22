@@ -184,19 +184,21 @@ impl Shell {
         };
         match action {
             Action::MarkRead => self.mark_workspace_read(cx),
-            Action::InvitePeople => {
-                // The next link opens in the open channel, if anyone may read it.
-                let landing = self.current_channel().filter(|ch| {
-                    ch.kind == ChannelKind::Public && ch.medium == ChannelMedium::Text
-                });
-                let landing = landing.map(|ch| ch.id);
-                self.open_members_with(ix, None, landing, window, cx);
-            }
+            Action::InvitePeople => self.invite_people(ix, window, cx),
             Action::NewChannel => self.new_channel(window, cx),
             Action::Members => self.open_members_with(ix, None, None, window, cx),
             Action::Welcome => self.open_welcome(window, cx),
             Action::Leave => self.ask_to_leave_workspace(id, ix, window, cx),
         }
+    }
+
+    /// Make an invite link to the workspace at `ix`. It opens in the open channel, if
+    /// anyone may read that.
+    pub(crate) fn invite_people(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let landing = (self.current_channel())
+            .filter(|ch| ch.kind == ChannelKind::Public && ch.medium == ChannelMedium::Text);
+        let landing = landing.map(|ch| ch.id);
+        self.open_members_with(ix, None, landing, window, cx);
     }
 
     /// Leave workspace `id` (at `ix`), once you've said yes.

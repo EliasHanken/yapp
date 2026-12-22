@@ -443,6 +443,7 @@ mod tests {
             spoken: "Send later".into(),
             keys: None,
             terms: vec!["Send later".into()],
+            also: "",
             effect: Effect::Run,
         };
         let session = Session {

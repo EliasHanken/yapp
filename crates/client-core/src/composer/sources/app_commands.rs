@@ -98,6 +98,7 @@ pub fn app_command_action(command: &CommandDto) -> Action {
         visual: Visual::App(command.bot.display_name.clone()),
         heading: Some(command.bot.display_name.clone()),
         terms: vec![command.name.clone()],
+        also: "",
         effect: Effect::UseCommand(PickedCommand::of(command)),
     }
 }
