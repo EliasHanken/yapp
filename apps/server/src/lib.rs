@@ -41,8 +41,10 @@ pub mod media;
 pub mod messaging;
 pub mod moderation;
 pub mod mutes;
+pub mod password_slots;
 pub mod peace;
 pub mod pins;
+pub mod places;
 pub mod polls;
 pub mod ports;
 pub mod presence;
@@ -59,6 +61,7 @@ pub mod search;
 pub mod seed;
 pub mod server_keys;
 pub mod sign_up_ceiling;
+mod standing;
 pub mod stickers;
 pub mod storage;
 #[cfg(feature = "testing")]

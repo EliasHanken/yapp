@@ -1773,7 +1773,6 @@ impl ClientHandle {
         Ok(self.shared.api.revoke_session(id).await?)
     }
 
-    /// Change the password. Every other session is signed out; this one stays.
     /// Ten new recovery codes; needs the password. They work, and the earlier ones end,
     /// once [`Self::confirm_recovery_codes`] says they're saved.
     pub async fn new_recovery_codes(&self, password: &str) -> Result<RecoveryCodes> {
@@ -1904,6 +1903,9 @@ impl ClientHandle {
         Ok(resp.delete_at)
     }
 
+    /// Change the password. Every other session is signed out; this one stays. The
+    /// server ends unused recovery codes too: [`Self::recovery_codes_needed`] then says
+    /// whether to make new ones.
     pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {
         let new =
             NewPassword::parse(new).map_err(|e| ClientError::InvalidPassword(e.to_string()))?;

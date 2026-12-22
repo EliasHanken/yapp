@@ -16,6 +16,7 @@ use yapp_protocol::reports::{
 use crate::authz;
 use crate::error::AppError;
 use crate::moderation::{self, maybe_user};
+use crate::standing::{self, Standing};
 use crate::workspaces::role_of;
 
 /// How long a snapshot is kept once its report closes.
@@ -317,7 +318,7 @@ pub async fn ensure_works(
 ) -> Result<Worker, AppError> {
     match queue {
         Queue::Workspace(ws) => {
-            let role = moderation::ensure_may(db, actor, ws, Power::WorkReports).await?;
+            let role = standing::ensure_may_view(db, actor, ws, Power::WorkReports).await?;
             Ok(worker(actor, role))
         }
         Queue::Instance => {
@@ -583,7 +584,7 @@ pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, 
         .map_err(|_| AppError::NotFound)?;
     // A moderator who is timed out reads the queue, but doesn't act on it (beta slice 5b).
     if let Queue::Workspace(ws) = queue {
-        moderation::ensure_not_timed_out(&mut tx, actor, ws).await?;
+        Standing::of(&mut tx, actor, ws).await?.may_act()?;
     }
     if !shown(&mut tx, worker, id).await? {
         return Err(AppError::NotFound);

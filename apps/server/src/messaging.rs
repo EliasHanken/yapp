@@ -26,6 +26,7 @@ use crate::moderation;
 use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
 use crate::reactions;
+use crate::standing::Standing;
 use crate::threads;
 use crate::workspaces;
 
@@ -1145,22 +1146,13 @@ pub(crate) async fn delete_message_in(
         ));
     }
     if found.author != actor {
-        let moderates = match found.workspace {
-            Some(ws) => {
-                let role = workspaces::role_of(&mut *tx, actor, ws).await?;
-                let author_role = workspaces::role_of(&mut *tx, found.author, ws).await?;
-                role.is_some_and(|r| r.may_on(Power::DeleteOthersMessages, author_role))
-            }
-            None => false, // a conversation's messages are their authors' alone
-        };
-        if !moderates {
-            return Err(AppError::Forbidden);
-        }
-        // A moderator who is timed out reads, but doesn't act (beta slice 5b).
-        if let Some(ws) = found.workspace {
-            moderation::ensure_not_timed_out(&mut *tx, actor, ws).await?;
-        }
-        if let (Some(ws), false) = (found.workspace, found.deleted) {
+        // A conversation's messages are their authors' alone.
+        let ws = found.workspace.ok_or(AppError::Forbidden)?;
+        let author_role = workspaces::role_of(&mut *tx, found.author, ws).await?;
+        Standing::of(&mut *tx, actor, ws)
+            .await?
+            .may_on(Power::DeleteOthersMessages, author_role)?;
+        if !found.deleted {
             let name: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
                 .bind(channel.as_uuid())
                 .fetch_one(&mut *tx)
@@ -1294,9 +1286,32 @@ pub async fn last_rev(pool: &PgPool, channel: ChannelId) -> Result<u64, AppError
     Ok(rev.max(0) as u64)
 }
 
+/// The revision of the `count`th message changed in `channel` after revision `after`, if
+/// more changed after that one.
+pub async fn changes_end(
+    pool: &PgPool,
+    channel: ChannelId,
+    after: u64,
+    count: i64,
+) -> Result<Option<u64>, AppError> {
+    let revs: Vec<i64> = sqlx::query_scalar(
+        "SELECT rev FROM messages WHERE channel_id = $1 AND rev > $2 \
+         ORDER BY rev OFFSET $3 LIMIT 2",
+    )
+    .bind(channel.as_uuid())
+    .bind(after as i64)
+    .bind(count.max(1) - 1)
+    .fetch_all(pool)
+    .await?;
+    Ok(match revs[..] {
+        [last, _] => Some(last.max(0) as u64),
+        _ => None,
+    })
+}
+
 /// Messages changed in `channel` with a revision in `(after, up_to]`, by revision, at
-/// most `limit`, with reactions as `viewer` sees them; and whether more remain. The
-/// caller has checked read access.
+/// most `limit`, with reactions as `viewer` sees them; and whether more remain. Not found
+/// if `viewer` can't read it, as for [`history`].
 pub async fn changes(
     pool: &PgPool,
     viewer: UserId,
@@ -1306,6 +1321,10 @@ pub async fn changes(
     limit: u16,
 ) -> Result<(Vec<MessageDto>, bool), AppError> {
     let limit = i64::from(limit.clamp(1, MAX_PAGE));
+    let mut conn = pool.acquire().await?;
+    if !authz::can_read_history(&mut conn, viewer, channel).await? {
+        return Err(AppError::NotFound);
+    }
     let mut rows: Vec<MessageRow> = sqlx::query_as(concat!(
         select_messages!(),
         "WHERE m.channel_id = $1 AND m.rev > $2 AND m.rev <= $3 ORDER BY m.rev LIMIT $4"
@@ -1314,7 +1333,7 @@ pub async fn changes(
     .bind(after as i64)
     .bind(up_to as i64)
     .bind(limit + 1)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
@@ -1322,7 +1341,6 @@ pub async fn changes(
         .into_iter()
         .map(MessageRow::into_dto)
         .collect::<Result<Vec<_>, _>>()?;
-    let mut conn = pool.acquire().await?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
     polls::attach_mine(&mut conn, viewer, &mut messages).await?;
     Ok((messages, more))

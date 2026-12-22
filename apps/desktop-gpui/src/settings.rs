@@ -809,25 +809,29 @@ impl SettingsPanel {
         self.changing = true;
         self.password_result = None;
         let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.change_password(&current, &new).await });
+        let job = self.rt.spawn(async move {
+            client.change_password(&current, &new).await?;
+            // The server ended the codes the old password could have made.
+            Ok(client.recovery_codes_needed().await)
+        });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            let result = match job.await {
-                Ok(r) => r.map_err(|e| errors::user_message(&e, "the server")),
+            let result: Result<Option<bool>, String> = match job.await {
+                Ok(r) => r.map_err(|e: yapp_client_core::ClientError| {
+                    errors::user_message(&e, "the server")
+                }),
                 Err(e) => Err(e.to_string()),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.changing = false;
                 match result {
-                    Ok(()) => {
+                    Ok(codes_needed) => {
                         for f in this.fields() {
                             f.update(cx, |f, cx| f.clear(window, cx));
                         }
-                        this.password_result = Some(Ok(
-                            "Password changed. Your other devices were signed out.".into(),
-                        ));
+                        this.password_result =
+                            Some(Ok(recovery::password_changed_note(codes_needed)));
                         this.load_sessions(cx);
+                        this.password_changed_codes(codes_needed, cx);
                     }
                     Err(e) => this.password_result = Some(Err(e)),
                 }

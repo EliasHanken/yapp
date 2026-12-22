@@ -13,8 +13,9 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelName, ClientMessageId, CustomEmojiId, DisplayName, InviteId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, ProfileImageId,
-    ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, Power,
+    ProfileImageId, ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId,
+    WorkspaceName,
 };
 use yapp_protocol::account::{DeleteAccountRequest, DeleteAccountResponse};
 use yapp_protocol::forum::{CreatePostRequest, ForumPageResponse, ForumSort, MAX_FORUM_PAGE};
@@ -53,7 +54,7 @@ use crate::profiles::{self, ProfileImage};
 use crate::stickers::Collection;
 use crate::{
     attachments, blocks, calls, channel_members, custom_emoji, direct, moderation, reactions,
-    reading, search, stickers, voice, workspaces,
+    reading, search, standing, stickers, voice, workspaces,
 };
 
 impl FromRequestParts<AppState> for AuthedSession {
@@ -158,6 +159,13 @@ pub async fn login(
                 return Err(AppError::TwoFactorRequired {
                     update_app: !features.two_factor,
                 });
+            }
+            // Too busy to check the password: not a guess either.
+            Err(e @ AppError::RateLimited { .. }) => {
+                if !standing.trusted {
+                    state.login_backoff.take_back(subject, Instant::now());
+                }
+                return Err(e);
             }
             Err(e) => return Err(e),
         };
@@ -370,7 +378,14 @@ pub async fn create_workspace_invite(
 ) -> Result<Json<CreateInviteResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
-    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    state.limit_change(session.user.id)?;
+    let role = standing::ensure_may(
+        &mut *state.pool.acquire().await?,
+        session.user.id,
+        workspace,
+        Power::ManageInvites,
+    )
+    .await?;
     // The new fields are heard only from apps that name them.
     let (creates_accounts, landing) = match features.onboarding {
         true => (req.creates_accounts, req.landing_channel_id),
@@ -380,9 +395,7 @@ pub async fn create_workspace_invite(
         if !state.config.workspace_sign_up {
             return Err(AppError::SignUpOff);
         }
-        let mut conn = state.pool.acquire().await?;
-        let role = workspaces::role_of(&mut conn, session.user.id, workspace).await?;
-        if role != Some(Role::Owner) {
+        if role != Role::Owner {
             return Err(AppError::Forbidden);
         }
         // Anyone may make a workspace and own it: an instance admin decides which may
@@ -411,7 +424,13 @@ pub async fn list_workspace_invites(
     Path(workspace): Path<String>,
 ) -> Result<Json<ListInvitesResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    standing::ensure_may_view(
+        &mut *state.pool.acquire().await?,
+        session.user.id,
+        workspace,
+        Power::ManageInvites,
+    )
+    .await?;
     let invites = invites::list_for_workspace(&state.pool, workspace).await?;
     let invites = invites
         .into_iter()
@@ -427,7 +446,13 @@ pub async fn revoke_workspace_invite(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let id = parse_id::<InviteId>(&id)?;
-    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    standing::ensure_may(
+        &mut *state.pool.acquire().await?,
+        session.user.id,
+        workspace,
+        Power::ManageInvites,
+    )
+    .await?;
     invites::revoke(&state.pool, session.user.id, id, Some(workspace)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -551,12 +576,13 @@ pub async fn recover(
     // Not per username alone: anyone could then lock someone out of recovering by
     // sending wrong codes for their name. Codes are 80 random bits, so the address's
     // limit is what bounds guessing.
-    let username = req.username.trim().to_lowercase();
-    let keys = login_limit_keys(client.limit_key(), &username);
     state
         .login_ip_limiter
-        .check(&format!("recover:{}", keys[0]))
+        .check(&format!("recover:ip:{}", client.limit_key()))
         .map_err(limited)?;
+    // A name no account can have never becomes a key: it may be as long as a request.
+    let username = Username::parse(req.username.trim()).map_err(|_| AppError::InvalidRecovery)?;
+    let keys = login_limit_keys(client.limit_key(), username.as_str());
     state
         .login_limiter
         .check(&format!("recover:{}", keys[1]))
@@ -679,6 +705,7 @@ pub async fn block_user(
     Path(user): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
+    state.limit_change(session.user.id)?;
     blocks::set(&state, session.user.id, target, true).await?;
     // Their requests to you go with the block (DM safety), for good.
     if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
@@ -694,6 +721,7 @@ pub async fn unblock_user(
     Path(user): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
+    state.limit_change(session.user.id)?;
     blocks::set(&state, session.user.id, target, false).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -745,6 +773,7 @@ pub async fn create_workspace(
     let Json(req) = body.map_err(json_error)?;
     let name =
         WorkspaceName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state.limit_change(session.user.id)?;
     let me = session.user.id;
     let template = req.template.unwrap_or_default().template();
     let id = workspaces::create_workspace(&state.pool, me, &name, template).await?;
@@ -768,6 +797,7 @@ pub async fn create_channel(
     let Json(req) = body.map_err(json_error)?;
     let name =
         ChannelName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state.limit_change(session.user.id)?;
     // Taken before the change: the hub won't let it undo a loss of access after it.
     let as_of = std::time::Instant::now();
     let (channel, can_see) = workspaces::create_channel(
@@ -1015,6 +1045,7 @@ pub async fn pin_message(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let message = parse_id::<MessageId>(&message)?;
+    state.limit_change(session.user.id)?;
     crate::pins::set(&state.pool, session.user.id, channel, message, true).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1026,6 +1057,7 @@ pub async fn unpin_message(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let message = parse_id::<MessageId>(&message)?;
+    state.limit_change(session.user.id)?;
     crate::pins::set(&state.pool, session.user.id, channel, message, false).await?;
     Ok(StatusCode::NO_CONTENT)
 }

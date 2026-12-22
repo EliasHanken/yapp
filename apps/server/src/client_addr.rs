@@ -158,7 +158,7 @@ impl PerAddressIpv6 {
 /// The rate-limit identity of a client: an IPv4 address (IPv4-mapped IPv6 unwrapped), or
 /// an IPv6 /64, which one subscriber typically controls entirely, unless the address is
 /// in a [`PerAddressIpv6`] range. Never used for trust (see [`Client::network`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClientKey(String);
 
 impl ClientKey {

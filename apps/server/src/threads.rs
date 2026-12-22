@@ -151,12 +151,17 @@ pub async fn summary(
 /// (ADR-0015), replayed before `channel.revised` as edits are.
 pub async fn changed(
     pool: &PgPool,
+    viewer: UserId,
     channel: ChannelId,
     after: u64,
     up_to: u64,
     limit: u16,
 ) -> Result<(Vec<ThreadDto>, bool), AppError> {
     let limit = i64::from(limit.clamp(1, MAX_PAGE));
+    let mut conn = pool.acquire().await?;
+    if !authz::can_read_history(&mut conn, viewer, channel).await? {
+        return Err(AppError::NotFound);
+    }
     let mut rows: Vec<SummaryRow> = sqlx::query_as(concat!(
         "SELECT ",
         summary_columns!(),
@@ -167,7 +172,7 @@ pub async fn changed(
     .bind(after as i64)
     .bind(up_to as i64)
     .bind(limit + 1)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);

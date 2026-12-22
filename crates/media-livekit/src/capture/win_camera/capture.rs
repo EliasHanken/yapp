@@ -647,10 +647,11 @@ mod tests {
     async fn by_hand_the_first_camera_sends_pictures_then_unplug_it() {
         use std::time::Instant;
 
+        use crate::camera::effects::Effects;
         use crate::camera::stage::Stage;
         use crate::capture::Preview;
 
-        let (stage, _track) = Stage::new(crate::camera::SIZE, Preview::default());
+        let (stage, _track) = Stage::new(crate::camera::SIZE, Preview::default(), Effects::none());
         let ended = Arc::new(Mutex::new(Vec::new()));
         let heard_end = ended.clone();
         let into = stage.input(crate::camera::FPS, move |why| {

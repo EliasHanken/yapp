@@ -20,7 +20,8 @@ use yapp_protocol::peace::{
 };
 
 use crate::error::AppError;
-use crate::moderation::{ensure_may, record};
+use crate::moderation::record;
+use crate::standing;
 use matcher::Pattern;
 
 pub use matcher::{normalize, skeleton};
@@ -101,7 +102,7 @@ pub async fn list(
     actor: UserId,
     workspace: WorkspaceId,
 ) -> Result<WordFilterResponse, AppError> {
-    ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
+    standing::ensure_may_view(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     let entries = entries(&mut *conn, workspace).await?;
     let note: String = sqlx::query_scalar("SELECT filter_note FROM workspaces WHERE id = $1")
         .bind(workspace.as_uuid())
@@ -156,7 +157,7 @@ pub async fn add(
     if action == FilterAction::Unknown {
         return Err(AppError::InvalidRequest("block or hold".into()));
     }
-    ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
+    standing::ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     // One change at a time per workspace, so the count and duplicates hold.
     sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
         .bind(workspace.as_uuid())
@@ -211,7 +212,7 @@ pub async fn remove(
     workspace: WorkspaceId,
     entry: WordFilterEntryId,
 ) -> Result<(), AppError> {
-    ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
+    standing::ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     let removed: Option<String> = sqlx::query_scalar(
         "DELETE FROM word_filters WHERE id = $1 AND workspace_id = $2 RETURNING pattern",
     )
@@ -246,7 +247,7 @@ pub async fn set_note(
             "a note is at most {MAX_FILTER_NOTE_CHARS} characters"
         )));
     }
-    ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
+    standing::ensure_may(&mut *conn, actor, workspace, Power::ManageWordFilter).await?;
     sqlx::query("UPDATE workspaces SET filter_note = $2 WHERE id = $1")
         .bind(workspace.as_uuid())
         .bind(note)

@@ -14,11 +14,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::apps::http as apps;
 use crate::auth::{LoginBackoff, LoginLimiter};
+use crate::client_addr::ClientKey;
 use crate::error::AppError;
 pub use crate::gifs::GifProvider;
 use crate::http;
 use crate::hub::Hub;
 pub use crate::media::MediaBackend;
+use crate::places::Places;
 use crate::storage::ObjectStore;
 
 /// Maximum request body size.
@@ -49,6 +51,16 @@ pub struct Config {
     pub new_conversations_per_user: (usize, Duration),
     /// Frames buffered per gateway connection before it is evicted as slow.
     pub gateway_queue: usize,
+    /// Small changes one account may make in a window, of every kind together: blocking,
+    /// pinning, reminders, invite links, new channels and workspaces. Far more than anyone
+    /// does by hand.
+    pub changes: (usize, Duration),
+    /// Gateway connections one account may have at once, across its devices: a new one
+    /// past that is refused, and those open stay. Closing the oldest instead would have
+    /// it reconnect and close the next, without end.
+    pub gateways_per_account: usize,
+    /// Gateway connections one address (or IPv6 /64) may have that haven't signed in yet.
+    pub gateways_waiting_per_address: usize,
     pub hello_timeout: Duration,
     pub ping_interval: Duration,
     pub idle_timeout: Duration,
@@ -187,6 +199,11 @@ impl Default for Config {
             sends_per_user: (20, Duration::from_secs(10)),
             new_conversations_per_user: (20, Duration::from_secs(60 * 60)),
             gateway_queue: GATEWAY_QUEUE,
+            changes: (60, Duration::from_secs(60)),
+            gateways_per_account: 20,
+            // Everyone behind one address may reconnect at once after a restart; each
+            // waits only a moment.
+            gateways_waiting_per_address: 64,
             hello_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(20),
             idle_timeout: Duration::from_secs(60),
@@ -276,6 +293,8 @@ pub struct AppState {
     pub forum_post_limiter: Arc<LoginLimiter>,
     pub report_limiter: Arc<LoginLimiter>,
     pub friend_request_limiter: Arc<LoginLimiter>,
+    /// Small changes per account ([`Config::changes`]).
+    pub change_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
     /// Crash reports kept from each account, and from every account together, over a
     /// rolling day; and which crashes each account sent today.
@@ -304,6 +323,11 @@ pub struct AppState {
     pub shutdown: CancellationToken,
     /// Gateway socket tasks currently alive (registered or not).
     pub gateway_tasks: Arc<std::sync::atomic::AtomicUsize>,
+    /// Gateway connections of each account ([`Config::gateways_per_account`]).
+    pub gateway_places: Arc<Places<yapp_domain::UserId>>,
+    /// Gateway connections of each address not signed in yet
+    /// ([`Config::gateways_waiting_per_address`]).
+    pub gateway_waiting: Arc<Places<ClientKey>>,
     /// Who was last announced typing where (`typing.v1`).
     pub typing: Arc<crate::typing::Throttle>,
     /// When each workspace was last suggested a lockdown (beta slice 5b).
@@ -339,6 +363,8 @@ impl AppState {
         Self {
             pool,
             hub: Arc::new(Hub::new(config.gateway_queue)),
+            gateway_places: Places::new(config.gateways_per_account),
+            gateway_waiting: Places::new(config.gateways_waiting_per_address),
             login_limiter: Arc::new(LoginLimiter::new(
                 config.login_attempts.0,
                 config.login_attempts.1,
@@ -391,6 +417,7 @@ impl AppState {
                 config.reports_per_user.0,
                 config.reports_per_user.1,
             )),
+            change_limiter: Arc::new(LoginLimiter::new(config.changes.0, config.changes.1)),
             friend_request_limiter: Arc::new(LoginLimiter::new(
                 config.friend_requests_per_user.0,
                 config.friend_requests_per_user.1,
@@ -503,6 +530,16 @@ impl AppState {
             crate::error::AppError::RateLimited {
                 retry_after_s: r.0,
                 limit: Some(kind),
+            }
+        })
+    }
+
+    /// Count one small change by `user` ([`Config::changes`]), or refuse it.
+    pub fn limit_change(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        self.change_limiter.check(&user.to_string()).map_err(|r| {
+            crate::error::AppError::RateLimited {
+                retry_after_s: r.0,
+                limit: None,
             }
         })
     }
@@ -1161,6 +1198,9 @@ async fn spawn_inner(
              developer rotate its secret"
         );
     }
+    tokio::task::spawn_blocking(crate::auth::dummy_hash)
+        .await
+        .context("the hash unknown names are checked against")?;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("bind {addr}"))?;

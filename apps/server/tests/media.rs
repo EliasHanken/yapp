@@ -34,6 +34,8 @@ struct Recording {
     present: Mutex<Vec<Occupant>>,
     /// Of those present, who publishes a camera.
     cameras: Mutex<Vec<Occupant>>,
+    /// Taking these out fails.
+    stuck: Mutex<Vec<Occupant>>,
 }
 
 impl Recording {
@@ -69,6 +71,7 @@ impl MediaBackend for Recording {
 
     fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
+            anyhow::ensure!(!self.stuck.lock().unwrap().contains(who), "stuck");
             self.present.lock().unwrap().retain(|p| p != who);
             self.evicted.lock().unwrap().push(who.clone());
             Ok(())
@@ -291,6 +294,26 @@ async fn anyone_in_a_room_without_a_seat_there_is_taken_out(pool: PgPool) {
         !backend.evicted().contains(&Occupant::of(c.s.alice, room)),
         "the seated stay"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_who_cannot_be_taken_out_does_not_keep_the_next_in(pool: PgPool) {
+    let backend = Arc::new(Recording::default());
+    let config = Config {
+        media_reconcile: Duration::from_millis(100),
+        ..with_backend(&backend)
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (stuck, next) = (
+        Occupant::of(c.s.alice, c.s.a_general),
+        Occupant::of(c.s.bob, c.s.a_general),
+    );
+    *backend.stuck.lock().unwrap() = vec![stuck.clone()];
+    *backend.present.lock().unwrap() = vec![stuck.clone(), next.clone()];
+    assert!(eventually(|| backend.evicted().contains(&next)).await);
+    // And it's tried again every time.
+    backend.stuck.lock().unwrap().clear();
+    assert!(eventually(|| backend.evicted().contains(&stuck)).await);
 }
 
 #[sqlx::test(migrations = "./migrations")]

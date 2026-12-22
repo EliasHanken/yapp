@@ -6,16 +6,17 @@
 //! New codes, at sign-up or later, are one batch that waits [`PENDING`] for the app to
 //! confirm the person saved them; only the latest batch waits. Confirming makes them work
 //! and ends the earlier unused ones, so an account never swaps codes it has for ones
-//! nobody kept. A wrong, used or unknown code
-//! and an unknown user all get the same `InvalidRecovery`. Codes never reach a log; a use
-//! is logged with the account only, and the code's row keeps when and from where.
+//! nobody kept. Changing the password ends every unused code, waiting or not: whoever had
+//! the old one may have made them. The app says so, and that new ones are needed. A wrong,
+//! used or unknown code and an unknown user all get the same `InvalidRecovery`. Codes
+//! never reach a log; a use is logged with the account only, and the code's row keeps
+//! when and from where.
 //!
 //! Why SHA-256 and not argon2: a code is 80 uniformly random bits, so a slow hash adds
 //! nothing against guessing (that's for low-entropy passwords) but would cost a password
 //! hash for each of up to ten codes per attempt; with a plain hash a code is found by an
 //! index, and the one password hash is paid only after a code matched.
 
-use anyhow::Context as _;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{NewPassword, RecoveryBatchId, SessionId, UserId};
@@ -70,19 +71,9 @@ pub(crate) async fn make_pending(
 
 /// Ten new codes for `user`, waiting to be confirmed, if `password` is theirs.
 pub async fn renew(pool: &PgPool, user: UserId, password: &str) -> Result<NewCodes, AppError> {
+    let checked = crate::account::check_password(pool, user, password).await?;
     let mut tx = pool.begin().await?;
-    let (phc,): (String,) =
-        sqlx::query_as("SELECT password_hash FROM users WHERE id = $1 FOR UPDATE")
-            .bind(user.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
-    let password = password.to_owned();
-    let ok = tokio::task::spawn_blocking(move || auth::verify_password(&password, &phc))
-        .await
-        .context("password verification task")?;
-    if !ok {
-        return Err(AppError::WrongPassword);
-    }
+    checked.lock(&mut tx).await?;
     let codes = make_pending(&mut tx, user).await?;
     tx.commit().await?;
     tracing::info!(user = %user, "new recovery codes made, waiting to be saved");
@@ -129,6 +120,16 @@ pub async fn confirm(pool: &PgPool, user: UserId, batch: RecoveryBatchId) -> Res
         .await?;
     tx.commit().await?;
     tracing::info!(user = %user, "recovery codes saved and in use");
+    Ok(())
+}
+
+/// End `user`'s unused codes, those waiting to be confirmed too; used ones keep their
+/// record. In the caller's transaction, which holds the lock on `user`'s row.
+pub(crate) async fn end_unused(conn: &mut PgConnection, user: UserId) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL")
+        .bind(user.as_uuid())
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -182,11 +183,15 @@ pub async fn recover(
         return Err(AppError::InvalidRecovery);
     };
     let password = new.as_str().to_owned();
-    let phc = tokio::task::spawn_blocking(move || auth::hash_password(&password))
-        .await
-        .context("password hashing task")??;
+    let phc = crate::password_slots::run(move || auth::hash_password(&password)).await??;
 
     let mut tx = pool.begin().await?;
+    // The account before its code, the order everything else takes them in: a password
+    // change going on finishes first, and ends the code.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
     // Used once: of two at the same time, one finds it already used.
     let claimed = sqlx::query(
         "UPDATE recovery_codes SET used_at = now(), used_from = $2 \

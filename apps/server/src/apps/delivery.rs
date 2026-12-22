@@ -295,17 +295,12 @@ fn next_to_start(waiting: &[Head], in_flight: &InFlight, config: &DeliveryConfig
 
 /// Each lane's first waiting event, for apps with a webhook address.
 const HEADS: &str = concat!(
-    "SELECT DISTINCT ON (e.installation_id, ",
-    queue::lane!(),
-    ") e.id, e.installation_id, e.app_id, a.developer_id, ",
+    queue::heads!(""),
+    "SELECT e.id, e.installation_id, e.app_id, a.developer_id, ",
     queue::lane!(),
     " AS lane, e.next_attempt_at <= now() AS due, e.next_attempt_at AS due_at, \
      e.type = 'interaction' AS urgent \
-     FROM app_events e JOIN apps a ON a.id = e.app_id \
-     WHERE e.dead_at IS NULL AND a.webhook_url IS NOT NULL \
-     ORDER BY e.installation_id, ",
-    queue::lane!(),
-    ", e.ord"
+     FROM heads e JOIN apps a ON a.id = e.app_id WHERE a.webhook_url IS NOT NULL"
 );
 
 impl Sender {
@@ -561,6 +556,67 @@ mod tests {
         assert_eq!(mid(6), Duration::from_secs(3600));
         assert_eq!(mid(7), Duration::from_secs(3600), "then hourly");
         assert_eq!(mid(1_000), Duration::from_secs(3600));
+    }
+
+    /// A long queue costs no more to look at than a short one: only its lanes count.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn finding_what_to_send_reads_only_each_lanes_first_event(pool: sqlx::PgPool) {
+        let s = crate::testing::seed_basic(&pool).await;
+        let app = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO apps (id, manifest_id, developer_id, webhook_url, webhook_secret) \
+             VALUES ($1, 'com.example.busy', $2, 'https://example.com/', 'unused')",
+        )
+        .bind(app)
+        .bind(s.alice.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Three installations, each with 10,000 events over four lanes (three channels
+        // and none), and an interaction.
+        sqlx::query(
+            "INSERT INTO app_events (id, installation_id, app_id, workspace_id, channel_id, type, data) \
+             SELECT gen_random_uuid(), ('00000000-0000-0000-0000-00000000000' || i)::uuid, $1, $2, \
+                    CASE WHEN n % 4 > 0 THEN ('10000000-0000-0000-0000-00000000000' || n % 4)::uuid END, \
+                    CASE WHEN n = 5000 THEN 'interaction' ELSE 'message.created' END, \
+                    jsonb_build_object('text', repeat('x', 200)) \
+             FROM generate_series(1, 10000) n, generate_series(1, 3) i",
+        )
+        .bind(app)
+        .bind(s.ws_a.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("ANALYZE app_events")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let heads: Vec<Head> = sqlx::query_as(HEADS).fetch_all(&pool).await.unwrap();
+        assert_eq!(heads.len(), 3 * 5);
+        assert_eq!(heads.iter().filter(|h| h.urgent).count(), 3);
+        assert_eq!(heads.iter().filter(|h| h.lane.is_none()).count(), 3);
+        let firsts: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT e.id FROM app_events e WHERE NOT EXISTS (SELECT 1 FROM app_events o \
+             WHERE o.installation_id = e.installation_id AND o.ord < e.ord \
+             AND o.type = e.type AND o.channel_id IS NOT DISTINCT FROM e.channel_id)",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let found: HashSet<Uuid> = heads.iter().map(|h| h.id).collect();
+        assert_eq!(found, firsts.into_iter().map(|(id,)| id).collect());
+
+        let plan: (serde_json::Value,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {HEADS}"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let plan = &plan.0[0]["Plan"];
+        let pages = plan["Shared Hit Blocks"].as_u64().unwrap()
+            + plan["Shared Read Blocks"].as_u64().unwrap();
+        assert!(pages < 200, "read {pages} pages for 15 lanes");
     }
 
     fn lane(installation: u128, channel: Option<u128>) -> Lane {

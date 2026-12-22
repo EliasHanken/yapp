@@ -153,8 +153,8 @@ pub async fn gone_offline(clients: &[&ClientHandle]) {
     assert!(eventually(Duration::from_secs(10), all).await, "offline");
 }
 
-/// Wait until every one of `clients` is connected again after `Env::start_server`.
-/// Only meaningful once they noticed the server was gone ([`gone_offline`]).
+/// Wait until every one of `clients` is connected: after signing in, or again after
+/// `Env::start_server`, once they noticed the server was gone ([`gone_offline`]).
 pub async fn back_online(clients: &[&ClientHandle]) {
     let all = || async {
         clients

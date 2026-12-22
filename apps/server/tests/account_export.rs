@@ -683,3 +683,122 @@ async fn an_export_holds_your_ai_tokens_but_never_one_itself(pool: sqlx::PgPool)
     );
     assert!(!text.contains("token_hash"));
 }
+
+/// Write down that an export was started this many times and never finished.
+async fn died(c: &Ctx, times: i16) {
+    sqlx::query("INSERT INTO account_exports (id, user_id, attempts) VALUES ($1, $2, $3)")
+        .bind(uuid::Uuid::now_v7())
+        .bind(c.s.bob.as_uuid())
+        .bind(times)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+}
+
+/// Wait until bob's export is no longer being built.
+async fn ended(c: &Ctx, token: &str) -> ExportDto {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match c.export_state(token).await {
+            Some(ExportDto::Building { .. }) => {}
+            Some(e) => return e,
+            None => panic!("no export"),
+        }
+        assert!(tokio::time::Instant::now() < deadline, "still building");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_export_that_keeps_dying_fails_instead_of_starting_again(pool: sqlx::PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, config(dir.path())).await;
+    let bob = c.login("bob").await;
+    died(&c, 3).await;
+    assert!(matches!(ended(&c, &bob).await, ExportDto::Failed { .. }));
+    // Asked for anew, it starts from nothing.
+    assert_eq!(c.ask_export(&bob, PW).await.status(), StatusCode::ACCEPTED);
+    assert!(matches!(ended(&c, &bob).await, ExportDto::Ready { .. }));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_export_a_restart_ended_is_built_again(pool: sqlx::PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, config(dir.path())).await;
+    let bob = c.login("bob").await;
+    died(&c, 1).await;
+    assert!(matches!(ended(&c, &bob).await, ExportDto::Ready { .. }));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_build_is_counted_before_it_starts(pool: sqlx::PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, config(dir.path())).await;
+    let bob = c.login("bob").await;
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    assert_eq!(c.ask_export(&bob, PW).await.status(), StatusCode::ACCEPTED);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let started: i16 = sqlx::query_scalar("SELECT attempts FROM account_exports")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+        if started == 1 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not counted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    held.rollback().await.unwrap();
+    assert!(matches!(ended(&c, &bob).await, ExportDto::Ready { .. }));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_long_conversation_is_whole_and_in_order(pool: sqlx::PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, config(dir.path())).await;
+    let bob = c.login("bob").await;
+    sqlx::query(
+        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body, created_at) \
+         SELECT gen_random_uuid(), $1, n, $2, gen_random_uuid(), 'said ' || n, \
+             now() - make_interval(secs => 1000 - n) FROM generate_series(1, 437) n",
+    )
+    .bind(c.s.a_general.as_uuid())
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO message_reactions (message_id, user_id, emoji) SELECT id, $1, '👍' FROM messages",
+    )
+    .bind(c.s.alice.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let zip = c.exported(&bob).await;
+    let messages = json_of(&zip, "messages.json");
+    assert_eq!(messages["format"], "yapp-export-1");
+    assert!(messages["made_at"].is_string());
+    let conversations = messages["conversations"].as_array().unwrap();
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0]["kind"], "channel");
+    let said = conversations[0]["messages"].as_array().unwrap();
+    assert_eq!(said.len(), 437);
+    for (i, m) in said.iter().enumerate() {
+        assert_eq!(m["body"], format!("said {}", i + 1));
+        assert_eq!(m["reactions"][0]["emoji"], "👍");
+    }
+    let md = zip
+        .iter()
+        .find(|(n, _)| n.starts_with("markdown/"))
+        .unwrap()
+        .1;
+    let md = String::from_utf8(md.clone()).unwrap();
+    let lines: Vec<&str> = md.lines().filter(|l| l.starts_with("said ")).collect();
+    assert_eq!(lines.len(), 437);
+    assert_eq!(lines[436], "said 437");
+}

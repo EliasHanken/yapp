@@ -21,6 +21,7 @@ use yapp_protocol::http::{AuditAction, ChannelDto, MemberDto};
 use crate::error::AppError;
 use crate::moderation;
 use crate::profiles::user_dto;
+use crate::standing::{self, Standing};
 
 /// Workspaces one user may own.
 pub const MAX_OWNED_WORKSPACES: i64 = 50;
@@ -104,11 +105,7 @@ pub async fn create_channel(
         ));
     }
     let mut tx = pool.begin().await?;
-    match role_of(&mut tx, actor, workspace).await? {
-        None => return Err(AppError::NotFound),
-        Some(role) if !role.manages_channels() => return Err(AppError::Forbidden),
-        Some(_) => {}
-    }
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageChannels).await?;
     // Serialize channel creation per workspace so the cap holds under concurrency.
     sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
         .bind(workspace.as_uuid())
@@ -209,32 +206,9 @@ pub async fn members(
         .collect()
 }
 
-/// Succeeds if `actor` is the owner or an admin of `workspace`: `NotFound` to outsiders,
-/// `Forbidden` to members.
-pub async fn ensure_manager(
-    pool: &PgPool,
-    actor: UserId,
-    workspace: WorkspaceId,
-) -> Result<(), AppError> {
-    let mut conn = pool.acquire().await?;
-    ensure_manager_in(&mut conn, actor, workspace).await
-}
-
-/// [`ensure_manager`] on `db`, such as inside a transaction.
-pub(crate) async fn ensure_manager_in(
-    db: &mut PgConnection,
-    actor: UserId,
-    workspace: WorkspaceId,
-) -> Result<(), AppError> {
-    match role_of(db, actor, workspace).await? {
-        None => Err(AppError::NotFound),
-        Some(r) if r.manages_channels() => Ok(()),
-        Some(_) => Err(AppError::Forbidden),
-    }
-}
-
 /// Make `target` an admin or a member of `workspace`. Only the owner may, and the owner's
-/// own role never changes. Returns the user whose view changed.
+/// own role never changes. The change, its audit entry and the end of the links they may
+/// no longer make commit together. Returns the user whose view changed.
 pub async fn set_role(
     pool: &PgPool,
     actor: UserId,
@@ -242,12 +216,8 @@ pub async fn set_role(
     target: UserId,
     role: Role,
 ) -> Result<UserId, AppError> {
-    let mut conn = pool.acquire().await?;
-    match role_of(&mut conn, actor, workspace).await? {
-        None => return Err(AppError::NotFound),
-        Some(Role::Owner) => {}
-        Some(_) => return Err(AppError::Forbidden),
-    }
+    let mut tx = pool.begin().await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageRoles).await?;
     if role == Role::Owner {
         return Err(AppError::InvalidRequest("a workspace has one owner".into()));
     }
@@ -256,7 +226,7 @@ pub async fn set_role(
             "the owner's role can't change".into(),
         ));
     }
-    if crate::apps::is_bot(&mut conn, target).await? {
+    if crate::apps::is_bot(&mut tx, target).await? {
         return Err(AppError::UninstallApp);
     }
     let done =
@@ -264,13 +234,13 @@ pub async fn set_role(
             .bind(workspace.as_uuid())
             .bind(target.as_uuid())
             .bind(role.as_str())
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await?;
     if done.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
     moderation::record(
-        &mut conn,
+        &mut tx,
         workspace,
         actor,
         AuditAction::RoleChanged,
@@ -278,9 +248,10 @@ pub async fn set_role(
         role.as_str(),
     )
     .await?;
-    if !role.manages_channels() {
-        revoke_links_by(&mut conn, workspace, target, actor, "demoted").await?;
+    if !role.may(Power::ManageInvites) {
+        revoke_links_by(&mut tx, workspace, target, actor, "demoted").await?;
     }
+    tx.commit().await?;
     Ok(target)
 }
 
@@ -316,7 +287,8 @@ async fn revoke_links_by(
     Ok(())
 }
 
-/// Remove `target` from `workspace`, or leave it when `target` is `actor`. Their access to
+/// Remove `target` from `workspace`, or leave it when `target` is `actor` (a time-out
+/// keeps nobody from leaving). Their access to
 /// the workspace's private channels ends too, so rejoining later starts afresh. Returns
 /// the user whose view changed.
 pub async fn remove_member(
@@ -338,11 +310,9 @@ pub(crate) async fn remove_member_in(
     workspace: WorkspaceId,
     target: UserId,
 ) -> Result<UserId, AppError> {
-    let actor_role = role_of(&mut *tx, actor, workspace)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let actor_standing = Standing::of(&mut *tx, actor, workspace).await?;
     if target == actor {
-        if actor_role == Role::Owner {
+        if actor_standing.role() == Role::Owner {
             return Err(AppError::InvalidRequest(
                 "the owner can't leave their workspace".into(),
             ));
@@ -351,9 +321,7 @@ pub(crate) async fn remove_member_in(
         let target_role = role_of(&mut *tx, target, workspace)
             .await?
             .ok_or(AppError::NotFound)?;
-        if !actor_role.may_on(Power::RemoveMember, Some(target_role)) {
-            return Err(AppError::Forbidden);
-        }
+        actor_standing.may_on(Power::RemoveMember, Some(target_role))?;
         if crate::apps::is_bot(&mut *tx, target).await? {
             return Err(AppError::UninstallApp);
         }
