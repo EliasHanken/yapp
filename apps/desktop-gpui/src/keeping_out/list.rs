@@ -20,6 +20,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 
 pub(super) enum KeptOutEvent {
     Dismiss,
@@ -175,14 +176,7 @@ impl Render for KeptOutList {
         };
         let body = match &self.bans {
             Remote::Loading => vec![quiet("Loading…")],
-            Remote::Failed(e) => vec![
-                div()
-                    .id("kept-out-failed")
-                    .role(Role::Alert)
-                    .text_color(c.danger)
-                    .child(e.clone())
-                    .into_any_element(),
-            ],
+            Remote::Failed(e) => vec![problem(e.clone(), &t).into_any_element()],
             Remote::Loaded(bans) if bans.is_empty() => vec![quiet(
                 "Nobody is kept out. To keep someone out, right-click their name in the channel.",
             )],
@@ -209,15 +203,7 @@ impl Render for KeptOutList {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(KeptOutEvent::Dismiss))),
                 &t,
             ))
-            .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("kept-out-error")
-                        .role(Role::Alert)
-                        .text_color(c.danger)
-                        .child(e),
-                )
-            })
+            .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
             .child(
                 div()
                     .id("kept-out-list")

@@ -19,6 +19,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 
 pub(super) enum KeepOutEvent {
     Dismiss,
@@ -177,14 +178,7 @@ impl Render for KeepOutDialog {
                  see both. Bots and webhooks they set up lose the channel too.",
             ))
             .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("keep-out-error")
-                        .role(Role::Alert)
-                        .text_color(c.danger)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(e),
-                )
+                d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
             .child(
                 div()
