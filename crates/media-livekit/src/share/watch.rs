@@ -2,8 +2,10 @@
 //! to save bandwidth and CPU for people who aren't looking).
 //!
 //! LiveKit can only stop subscribing to everything at once (`auto_subscribe`), so the
-//! room subscribes to nothing by itself and this does it instead: everyone's audio as it
-//! is published, as before, and a screen share once it is watched.
+//! room subscribes to nothing by itself and this does it instead: everyone's voice as it
+//! is published, as before, and a screen share once it is watched. Nothing else: a track
+//! that isn't one of these, or isn't what it says it is ([`as_it_says`]), is never asked
+//! for.
 //!
 //! Unwatched, a share stays subscribed but paused: the media server sends none of it,
 //! and watching it again resumes it (with a keyframe) instead of subscribing anew.
@@ -47,6 +49,7 @@ use super::repairs::Repairs;
 use super::stall::{self, Stall, Totals};
 use crate::capture::preview::next_due;
 use crate::capture::{FrameSize, fit_within};
+use crate::even::is_voice;
 use crate::receiving;
 
 /// The repair packets asked of the media server with a watched share while it loses
@@ -187,11 +190,12 @@ impl Watchers {
         key(identity, source).is_some_and(|key| self.lock().contains_key(&key))
     }
 
-    /// Someone published a track: audio is always heard, video only when watched.
+    /// Someone published a track: a voice is always heard, video received only when
+    /// watched.
     pub(crate) fn published(&self, publication: &RemoteTrackPublication, by: &RemoteParticipant) {
-        if publication.kind() == TrackKind::Audio
-            || self.watches(by.identity().as_str(), publication.source())
-        {
+        let (kind, source) = (publication.kind(), publication.source());
+        let watched = || as_it_says(kind, source) && self.watches(by.identity().as_str(), source);
+        if always_heard(publication) || watched() {
             publication.set_subscribed(true);
         }
     }
@@ -243,11 +247,27 @@ impl Watchers {
     }
 }
 
+/// Whether a track of `kind` is what its `source` says: sound from a microphone or of a
+/// share, a picture from a camera or of a share. Both are up to whoever sends it.
+fn as_it_says(kind: TrackKind, source: TrackSource) -> bool {
+    match source {
+        TrackSource::Microphone | TrackSource::ScreenshareAudio => kind == TrackKind::Audio,
+        TrackSource::Camera | TrackSource::Screenshare => kind == TrackKind::Video,
+        TrackSource::Unknown => false,
+    }
+}
+
+/// Whether `publication` is one you hear without asking: a voice.
+pub(crate) fn always_heard(publication: &RemoteTrackPublication) -> bool {
+    let source = publication.source();
+    is_voice(source) && as_it_says(publication.kind(), source)
+}
+
 /// Hear everyone in `room` now (the room subscribes to nothing by itself).
 pub(crate) fn hear_everyone(room: &Room) {
     for person in room.remote_participants().values() {
         for publication in person.track_publications().values() {
-            if publication.kind() == TrackKind::Audio {
+            if always_heard(publication) {
                 publication.set_subscribed(true);
             }
         }
@@ -269,13 +289,13 @@ pub(crate) fn ask_again(room: &Room) {
     }
 }
 
-/// `identity`'s tracks from `source` in `room`.
+/// `identity`'s tracks from `source` in `room`, if they are what that says.
 fn tracks_of(room: &Room, identity: &str, source: TrackSource) -> Vec<RemoteTrackPublication> {
     room.remote_participants()
         .values()
         .filter(|p| p.identity().as_str() == identity)
         .flat_map(|p| p.track_publications().into_values())
-        .filter(|p| p.source() == source)
+        .filter(|p| p.source() == source && as_it_says(p.kind(), source))
         .collect()
 }
 
@@ -596,6 +616,17 @@ mod tests {
             frame_metadata: None,
             buffer: Box::new(buffer),
         }
+    }
+
+    #[test]
+    fn a_track_is_what_it_says_only_as_the_right_kind() {
+        use TrackSource::{Camera, Microphone, Screenshare, ScreenshareAudio, Unknown};
+        let of = |kind| {
+            let all = [Microphone, ScreenshareAudio, Camera, Screenshare, Unknown];
+            all.map(|source| as_it_says(kind, source))
+        };
+        assert_eq!(of(TrackKind::Audio), [true, true, false, false, false]);
+        assert_eq!(of(TrackKind::Video), [false, false, true, true, false]);
     }
 
     #[test]

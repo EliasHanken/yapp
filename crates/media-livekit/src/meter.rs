@@ -38,11 +38,15 @@ const STALLED: Duration = Duration::from_millis(200);
 /// below.
 const SPEAKING: f32 = 0.0316;
 
-/// Reports [`CallEvent::YouSpeaking`] for `track` whenever it changes, until aborted.
+/// Reports [`CallEvent::YouSpeaking`] for what's your `track` by then whenever it changes,
+/// until aborted.
 /// A muted track isn't measured: it never speaks.
-pub(crate) fn watch(track: LocalAudioTrack, events: CallEvents) -> JoinHandle<()> {
+pub(crate) fn watch(
+    track: impl Fn() -> LocalAudioTrack + Send + 'static,
+    events: CallEvents,
+) -> JoinHandle<()> {
     let read = move || {
-        let track = track.clone();
+        let track = track();
         async move {
             if track.is_muted() {
                 return None;

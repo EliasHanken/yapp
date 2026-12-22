@@ -72,6 +72,13 @@ impl ClientHandle {
         let watch = frames.open(user);
         frames.put(user, watch, frame);
     }
+
+    /// The next picture of `user`'s share is `frame`.
+    pub fn pretend_share_frame(&self, user: UserId, frame: ShareFrame) {
+        let frames = &self.shared.calls.frames;
+        let watch = frames.open(user);
+        frames.put(user, watch, frame);
+    }
 }
 
 /// Stands in for the driver of a call: it does what the app asked for its camera, but only

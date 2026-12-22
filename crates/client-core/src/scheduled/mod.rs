@@ -79,6 +79,12 @@ impl ClientHandle {
         self.shared.scheduled.lock().clone()
     }
 
+    /// Pretend these are waiting, as `scheduled.changed` would say.
+    #[cfg(feature = "testing")]
+    pub fn pretend_scheduled(&self, list: Vec<ScheduledMessageDto>) {
+        self.shared.scheduled_now(list);
+    }
+
     /// Schedule `text` to be sent in `channel` at `send_at`, with `options` (a reply,
     /// in a thread, silently). Text only: files and GIFs are sent at once.
     pub async fn schedule_message(

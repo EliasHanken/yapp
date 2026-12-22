@@ -2,18 +2,17 @@
 //! are in `ui::button`.
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div,
+    AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
 
-use yapp_client_core::composer::ListKey;
 use yapp_domain::NewPassword;
 
 use crate::errors;
 use crate::icons::{Icon, icon};
-use crate::text_input::{Navigate, TextInput};
+use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 
@@ -64,7 +63,8 @@ const MAX_TAB_STOPS: usize = 512;
 
 /// Make `dialog` a dialog whose root tracks `scope`: Tab and Shift+Tab walk through its
 /// controls and wrap round inside it (see [`step_focus_within`]). Focus `scope` when it
-/// opens so the keys reach it.
+/// opens so the keys reach it. For what covers the window: on a page among the rest of it
+/// (Activity, Friends), whoever goes by the keyboard would be caught.
 ///
 /// Only controls with a focus handle are tab stops: a [`TextInput`], an element with
 /// `track_focus`, or one with an id made [`reachable`] (or `.focusable()`).
@@ -78,23 +78,6 @@ pub fn trap_focus(dialog: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
         .on_action(move |_: &FocusPrevField, window, cx| {
             step_focus_within(&prev, false, window, cx)
         })
-}
-
-/// Let Tab move on from the multi-line `input`, which otherwise keeps Tab for a
-/// suggestion list (it has none here): to the next control of its form. Keep the
-/// subscription as long as the input.
-pub fn tab_moves_on_from<V: 'static>(
-    input: &Entity<TextInput>,
-    window: &Window,
-    cx: &mut Context<V>,
-) -> Subscription {
-    cx.subscribe_in(input, window, |_, input, key: &Navigate, window, cx| {
-        if key.0 == ListKey::Tab {
-            input
-                .focus_handle(cx)
-                .dispatch_action(&FocusNextField, window, cx);
-        }
-    })
 }
 
 /// A labelled text field. The label also names the input for assistive technology.
@@ -388,6 +371,12 @@ pub(crate) mod testing {
         (rt, client, dir)
     }
 
+    /// Tab as the shell takes it, for a page tested without the shell around it.
+    pub(crate) fn step(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+    }
+
     /// Press Tab `presses` times and say what had focus after each, checking that focus
     /// never leaves `dialog`.
     pub(crate) fn tab_stops(
@@ -647,7 +636,6 @@ mod tests {
         menu: FocusHandle,
         name: Entity<TextInput>,
         bio: Entity<TextInput>,
-        _sub: gpui::Subscription,
     }
 
     impl Render for Dialog {
@@ -702,17 +690,15 @@ mod tests {
             bind_keys(cx);
             crate::text_input::bind_keys(cx);
         });
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, cx) = cx.add_window_view(|_, cx| {
             let colors = crate::shell::input_colors(&Theme::load(true));
             let name = cx.new(|cx| TextInput::new("Name", colors, cx));
             let bio = cx.new(|cx| TextInput::new("Bio", colors, cx).multiline(4));
-            let sub = tab_moves_on_from(&bio, window, cx);
             Dialog {
                 scope: cx.focus_handle(),
                 menu: cx.focus_handle().tab_stop(true),
                 name,
                 bio,
-                _sub: sub,
             }
         });
         cx.run_until_parked();

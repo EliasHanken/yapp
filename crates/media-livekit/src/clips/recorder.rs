@@ -93,6 +93,22 @@ impl Recorder {
         Ok(())
     }
 
+    /// As if `length` had been recorded already, all of it silence, for an app's tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pretend_recorded(&mut self, length: Duration) -> Result<(), String> {
+        let mut packet = [0; PACKET_BYTES];
+        let size = (self.encoder)
+            .encode(&[0; FRAME], &mut packet)
+            .map_err(|e| e.to_string())?;
+        let samples = length.as_secs() * u64::from(RATE);
+        for _ in 0..samples / FRAME as u64 {
+            self.loudness.push(0.0);
+            self.file.push(&packet[..size]).map_err(|e| e.to_string())?;
+            self.encoded += FRAME as u64;
+        }
+        Ok(())
+    }
+
     /// How long it is so far.
     pub fn length(&self) -> Duration {
         Duration::from_micros(self.samples() * 1_000_000 / u64::from(RATE))

@@ -22,6 +22,7 @@ use crate::status_sentence::{self, StatusEnd};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::problem;
 
 /// The editor's width.
 pub const WIDTH: f32 = 320.0;
@@ -255,14 +256,9 @@ impl Render for StatusEditor {
             )
             .when_some(self.error.clone(), |d, why| {
                 d.child(
-                    div()
-                        .id("status-editor-error")
-                        .role(Role::Alert)
-                        .aria_label(SharedString::from(why.clone()))
+                    problem(why, &t)
                         .whitespace_normal()
-                        .text_color(c.danger)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(why),
+                        .font_weight(FontWeight::MEDIUM),
                 )
             })
             .child(

@@ -4,7 +4,37 @@
 
 /// `keys` in words for this platform.
 pub fn label(keys: &str) -> String {
-    label_for(keys, cfg!(target_os = "macos"))
+    label_for(keys, names_are_mac())
+}
+
+#[cfg(not(test))]
+fn names_are_mac() -> bool {
+    cfg!(target_os = "macos")
+}
+
+#[cfg(test)]
+fn names_are_mac() -> bool {
+    testing::MAC.get()
+}
+
+/// Test support: a layout must hold with both kinds of names, as "Ctrl+J" takes more room
+/// than "⌘J".
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static MAC: Cell<bool> = const { Cell::new(cfg!(target_os = "macos")) };
+    }
+
+    /// Do `test` with keys named as on macOS, then as on Windows and Linux.
+    pub(crate) fn with_both_names<T>(cx: &mut T, test: impl Fn(&mut T)) {
+        for mac in [true, false] {
+            MAC.set(mac);
+            test(cx);
+        }
+        MAC.set(cfg!(target_os = "macos"));
+    }
 }
 
 /// `keys` in words for macOS (`mac`) or for Windows and Linux.

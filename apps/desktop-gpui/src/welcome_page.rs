@@ -25,6 +25,7 @@ use crate::remote::Remote;
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::problem::problem;
 
 /// What the sheet asks of the shell.
 pub(crate) enum WelcomeEvent {
@@ -262,12 +263,7 @@ impl Render for WelcomeSheet {
                     .into_any_element(),
             ],
             Remote::Failed(why) => {
-                vec![
-                    div()
-                        .text_color(c.danger)
-                        .child(why.clone())
-                        .into_any_element(),
-                ]
+                vec![problem(why.clone(), &t).into_any_element()]
             }
             Remote::Loaded(page) => render_page(page, &t, |channel| {
                 let entity = entity.clone();
@@ -312,15 +308,7 @@ impl Render for WelcomeSheet {
                     .overflow_y_scroll()
                     .children(body),
             )
-            .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("welcome-error")
-                        .role(Role::Alert)
-                        .text_color(c.danger)
-                        .child(e),
-                )
-            })
+            .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
             .child(
                 div()
                     .flex()

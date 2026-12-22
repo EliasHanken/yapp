@@ -8,6 +8,8 @@
 //!   docs/research/screen-capture.md, sections 4 and 9.
 //! - [`TestPattern`]: generated frames, for bots and tests; nothing on screen is read.
 //!   Each carries the time it was made ([`stamp`]), to measure delay.
+//! - [`TestScreens`]: drawn screens and a window to pick from, to walk the app without
+//!   sharing anything real.
 //!
 //! Each frame sent is also offered to the app, which draws your own share from it
 //! ([`preview`]).
@@ -33,6 +35,7 @@ mod pattern;
 pub(crate) mod preview;
 pub mod stamp;
 pub mod still;
+mod test_screens;
 // Its plain-data parts are tested on every platform.
 #[cfg(any(target_os = "windows", test))]
 mod win_camera;
@@ -49,6 +52,7 @@ use yapp_client_core::call::{CaptureEnd, ShareSource, ShareSupport, ShareTarget}
 pub use camera::{CameraIn, CameraInfo, CameraPermission, CameraSource, TestCamera};
 pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
+pub use test_screens::TestScreens;
 
 /// A picture's size in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

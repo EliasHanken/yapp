@@ -22,6 +22,7 @@ use crate::errors::sentence;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
+use crate::ui::problem::problem;
 
 /// A choice's little picture, in points.
 const ART_WIDTH: f32 = 86.0;
@@ -296,7 +297,6 @@ fn room(effect: CameraEffect, t: &Theme) -> AnyElement {
 impl Render for EffectsPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let c = t.colors;
         let now = self.client.camera_effect();
         // Chosen but not read yet, or gone: it still shows as the choice.
         let your_image = self.yours.is_some() || now == CameraEffect::YourImage;
@@ -328,15 +328,11 @@ impl Render for EffectsPicker {
                         .on_click(cx.listener(|this, _, _, cx| this.choose_image(cx))),
                 ),
             )
-            .children(self.problem.clone().map(|why| {
-                div()
-                    .id("camera-image-problem")
-                    .role(Role::Status)
-                    .aria_label(why.clone())
-                    .text_size(px(t.size.caption))
-                    .text_color(c.danger)
-                    .child(why)
-            }))
+            .children(
+                self.problem
+                    .clone()
+                    .map(|why| problem(why, &t).text_size(px(t.size.caption))),
+            )
     }
 }
 
@@ -427,7 +423,7 @@ mod tests {
         }));
         assert_eq!(open.client.camera_effect(), CameraEffect::StrongBlur);
         let tree = a11y_tree::tree(open.cx);
-        let said = tree.one("Status").label.clone().unwrap();
+        let said = tree.one("Alert").label.clone().unwrap();
         assert!(said.starts_with("That isn't a picture"), "{said}");
         assert_eq!(tree.with_role("RadioButton").len(), 7);
     }
