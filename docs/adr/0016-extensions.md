@@ -61,7 +61,7 @@ details later slices build on, so they can be built in parallel without guessing
 6. **Its membership is an ordinary `member` row** in the one workspace, never `owner` or
    `admin`: the server refuses to give a bot a built-in role. So the bot reads by the same
    rule as a member (public channels, plus private channels someone adds it to), and
-   nothing else. *Amended 2026-12-22 (custom roles, T90):* a bot may be given a custom
+   nothing else. *Amended 2026-12-22 (custom roles, T105):* a bot may be given a custom
    role, to let it into the channels that list one (roles slice 7). What the role turns on
    counts for nothing on a bot, unless the switch is on a short list for bots **and** the
    app has the matching scope. That list is empty: no scope covers anything a switch does. A bot can't be in a direct or group conversation in M3: starting one with a bot,

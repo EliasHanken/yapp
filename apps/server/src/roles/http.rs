@@ -84,6 +84,7 @@ pub async fn edit(
     let Json(req) = body.map_err(json_error)?;
     let me = session.user.id;
     let edit = Edit {
+        from: req.from,
         name: req.name.as_deref().map(name).transpose()?,
         icon: req.icon,
         colour: req.colour,
@@ -163,9 +164,9 @@ async fn hand(
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
         let changed = super::take(&state.pool, me, workspace, user, role).await?;
-        let went = changed.went.clone();
+        let (went, still) = (changed.went.clone(), changed.still.clone());
         take_hold(&state, workspace, changed, as_of).await;
-        Ok(Json(RolesWentResponse { went }).into_response())
+        Ok(Json(RolesWentResponse { went, still }).into_response())
     })
     .await
 }

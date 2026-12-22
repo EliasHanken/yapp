@@ -672,9 +672,18 @@ pub struct MemberDto {
     /// their roles turn on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<yapp_domain::Level>,
+    /// Those of `roles` that you gave them, which are yours to take back even once they're
+    /// level with you. Only to those who may manage roles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given_by_you: Vec<yapp_domain::RoleId>,
 }
 
-/// `GET /v1/workspaces/{id}/members` (members).
+/// The most people `GET /v1/workspaces/{id}/members?of=` may name.
+pub const MAX_MEMBERS_NAMED: usize = 100;
+
+/// `GET /v1/workspaces/{id}/members` (members). With `?of=`, their ids with commas between
+/// (at most [`MAX_MEMBERS_NAMED`]), only those of them who are members; a server from before
+/// that answers with everyone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListMembersResponse {
     pub members: Vec<MemberDto>,

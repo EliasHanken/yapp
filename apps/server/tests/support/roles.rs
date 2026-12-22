@@ -66,11 +66,17 @@ impl Ctx {
         role.expect("every workspace has it").id
     }
 
+    /// `ws_a`'s members as `token`'s app sees them, asked with `query`.
+    pub async fn members(&self, token: &str, query: &str) -> Vec<MemberDto> {
+        let path = format!("/v1/workspaces/{}/members{query}", self.s.ws_a);
+        let r = self.ask(token, Method::GET, &path, &json!({})).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<ListMembersResponse>().await.unwrap().members
+    }
+
     /// `user` among `ws_a`'s members, as `token`'s app sees them.
     pub async fn member(&self, token: &str, user: UserId) -> MemberDto {
-        let path = format!("/v1/workspaces/{}/members", self.s.ws_a);
-        let r = self.ask(token, Method::GET, &path, &json!({})).await;
-        let members = r.json::<ListMembersResponse>().await.unwrap().members;
+        let members = self.members(token, "").await;
         let found = members.into_iter().find(|m| m.user.id == user);
         found.expect("a member")
     }

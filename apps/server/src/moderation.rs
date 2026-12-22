@@ -23,7 +23,7 @@ pub const MAX_REASON_CHARS: usize = 200;
 /// Most audit entries in a page.
 pub const MAX_AUDIT_PAGE: u16 = 100;
 
-fn action_name(action: AuditAction) -> &'static str {
+pub(crate) fn action_name(action: AuditAction) -> &'static str {
     match action {
         AuditAction::MemberRemoved => "member_removed",
         AuditAction::MemberBanned => "member_banned",

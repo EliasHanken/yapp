@@ -239,25 +239,80 @@ pub(crate) async fn level_of(
     Ok(look_up(db, user, workspace).await?.map(|s| s.level()))
 }
 
+/// Someone given a role, but for whoever asks.
+pub(crate) struct Given {
+    pub level: Level,
+    /// Whoever asks gave it to them.
+    pub yours: bool,
+}
+
+/// Those in `workspace` who were given the custom `role`, `asking` aside.
+pub(crate) async fn others_given(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    role: Uuid,
+    asking: UserId,
+) -> Result<Vec<Given>, AppError> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        yours: bool,
+        #[sqlx(flatten)]
+        row: StandingRow,
+    }
+    let rows: Vec<Row> = sqlx::query_as(concat!(
+        "SELECT COALESCE(g.given_by = $3, false) AS yours, ",
+        standing_columns!("m"),
+        "FROM member_roles g JOIN memberships m \
+         ON m.workspace_id = g.workspace_id AND m.user_id = g.user_id",
+        join_standing!("m"),
+        "WHERE g.workspace_id = $1 AND g.role_id = $2 AND g.user_id <> $3"
+    ))
+    .bind(workspace.as_uuid())
+    .bind(role)
+    .bind(asking.as_uuid())
+    .fetch_all(db)
+    .await?;
+    let given = |r: Row| Given {
+        level: r.row.standing().map_or(Level::Unknown, |s| s.level()),
+        yours: r.yours,
+    };
+    Ok(rows.into_iter().map(given).collect())
+}
+
 /// Everyone in `workspace`, and their standing, timed out or not.
 pub(crate) async fn everyone_in(
     db: &mut PgConnection,
     workspace: WorkspaceId,
+) -> Result<HashMap<UserId, yapp_domain::Standing>, AppError> {
+    those_in(db, workspace, None).await
+}
+
+/// [`everyone_in`], or only those `of` it.
+pub(crate) async fn those_in(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    of: Option<&[UserId]>,
 ) -> Result<HashMap<UserId, yapp_domain::Standing>, AppError> {
     let rows: Vec<PersonRow> = sqlx::query_as(concat!(
         "SELECT m.user_id AS id, ",
         standing_columns!("m"),
         "FROM memberships m",
         join_standing!("m"),
-        "WHERE m.workspace_id = $1"
+        "WHERE m.workspace_id = $1 AND ($2::uuid[] IS NULL OR m.user_id = ANY($2))"
     ))
     .bind(workspace.as_uuid())
+    .bind(of.map(ids))
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
         .filter_map(|r| Some((UserId::from_uuid(r.id), r.row.standing()?)))
         .collect())
+}
+
+/// `people` as a query takes them.
+pub(crate) fn ids(people: &[UserId]) -> Vec<Uuid> {
+    people.iter().map(|p| p.as_uuid()).collect()
 }
 
 /// Every member of `workspace` who has `power`, timed out or not, and their standing.

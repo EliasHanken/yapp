@@ -216,46 +216,76 @@ pub(crate) async fn member_ids(
     Ok(ids.into_iter().map(UserId::from_uuid).collect())
 }
 
-/// The members of `workspace`, owner first, then admins, then members, by username. With
-/// `with_roles`, also the custom roles each holds and, for staff, how high each stands.
+/// Who holds which custom roles in a workspace, and which of them one person gave.
+#[derive(Default)]
+struct Held {
+    roles: HashMap<UserId, Vec<RoleId>>,
+    given: HashMap<UserId, Vec<RoleId>>,
+}
+
+/// The custom roles held in `workspace`, by everyone or those `of` it, by name, and which of
+/// them `giver` gave.
+async fn held_roles(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    of: Option<&[UserId]>,
+    giver: Option<UserId>,
+) -> Result<Held, AppError> {
+    let rows: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
+        "SELECT mr.user_id, mr.role_id, COALESCE(mr.given_by = $2, false) FROM member_roles mr \
+         JOIN workspace_roles r ON r.id = mr.role_id \
+         WHERE mr.workspace_id = $1 AND ($3::uuid[] IS NULL OR mr.user_id = ANY($3)) \
+         ORDER BY lower(r.name)",
+    )
+    .bind(workspace.as_uuid())
+    .bind(giver.map(|g| g.as_uuid()))
+    .bind(of.map(standing::ids))
+    .fetch_all(db)
+    .await?;
+    let mut held = Held::default();
+    for (user, role, given) in rows {
+        let (user, role) = (UserId::from_uuid(user), RoleId::from_uuid(role));
+        held.roles.entry(user).or_default().push(role);
+        if given {
+            held.given.entry(user).or_default().push(role);
+        }
+    }
+    Ok(held)
+}
+
+/// The members of `workspace`, or those `of` it who are, owner first, then admins, then
+/// members, by username. With
+/// `with_roles`, also the custom roles each holds, for staff how high each stands, and for
+/// those who may manage roles which ones they gave themselves.
 pub async fn members(
     pool: &PgPool,
     viewer: UserId,
     workspace: WorkspaceId,
+    of: Option<&[UserId]>,
     with_roles: bool,
 ) -> Result<Vec<MemberDto>, AppError> {
     let mut conn = pool.acquire().await?;
-    let viewer = standing::level_of(&mut conn, viewer, workspace)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let mut held: HashMap<UserId, Vec<RoleId>> = HashMap::new();
+    let theirs = Standing::of(&mut conn, viewer, workspace).await?;
+    let mut held = Held::default();
     let mut standings = HashMap::new();
     if with_roles {
-        let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT mr.user_id, mr.role_id FROM member_roles mr \
-             JOIN workspace_roles r ON r.id = mr.role_id \
-             WHERE mr.workspace_id = $1 ORDER BY lower(r.name)",
-        )
-        .bind(workspace.as_uuid())
-        .fetch_all(&mut *conn)
-        .await?;
-        for (user, role) in rows {
-            let roles = held.entry(UserId::from_uuid(user)).or_default();
-            roles.push(RoleId::from_uuid(role));
-        }
+        let giver = theirs.may(Power::ManageRoles).is_ok().then_some(viewer);
+        held = held_roles(&mut conn, workspace, of, giver).await?;
         // How high someone stands tells what their roles turn on, which is staff's to know.
-        if viewer.is_at_least(Level::Staff) {
-            standings = standing::everyone_in(&mut conn, workspace).await?;
+        if theirs.level().is_at_least(Level::Staff) {
+            standings = standing::those_in(&mut conn, workspace, of).await?;
         }
     }
     let rows: Vec<(Uuid, String, String, Option<Uuid>, bool, String)> = sqlx::query_as(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot', m.role \
          FROM memberships m \
-         JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 \
+         JOIN users u ON u.id = m.user_id \
+         WHERE m.workspace_id = $1 AND ($2::uuid[] IS NULL OR m.user_id = ANY($2)) \
          ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, \
                   lower(u.username)",
     )
     .bind(workspace.as_uuid())
+    .bind(of.map(standing::ids))
     .fetch_all(&mut *conn)
     .await?;
     rows.into_iter()
@@ -264,8 +294,9 @@ pub async fn members(
             Ok(MemberDto {
                 user: user_dto(id, username, display_name, avatar, bot),
                 role: parse_role(&role)?,
-                roles: held.remove(&user).unwrap_or_default(),
+                roles: held.roles.remove(&user).unwrap_or_default(),
                 level: standings.get(&user).map(|s| s.level()),
+                given_by_you: held.given.remove(&user).unwrap_or_default(),
             })
         })
         .collect()
@@ -326,62 +357,34 @@ pub async fn set_role(
     Ok(changed)
 }
 
-/// Revoke the join links of those of `makers` who may no longer invite people to
-/// `workspace`, as `actor`'s doing: their roles changed.
+/// Revoke the join links of those of `makers` who may not invite people to `workspace` (any
+/// more), as `actor`'s doing. Recorded for each of them, with `why`, unless they did it to
+/// themselves. One query however many they are: it may be everyone.
 pub(crate) async fn revoke_dead_links(
     db: &mut PgConnection,
     workspace: WorkspaceId,
     actor: UserId,
     makers: &[UserId],
-) -> Result<(), AppError> {
-    let ids: Vec<Uuid> = makers.iter().map(|u| u.as_uuid()).collect();
-    let lost: Vec<Uuid> = sqlx::query_scalar(concat!(
-        "SELECT DISTINCT i.created_by FROM invites i WHERE i.workspace_id = $1 \
-         AND i.created_by = ANY($2) AND NOT i.creates_accounts AND i.revoked_at IS NULL \
-         AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = $1 \
-             AND m.user_id = i.created_by AND ",
-        standing::holds!("m", "'invite_people'"),
-        ")"
-    ))
-    .bind(workspace.as_uuid())
-    .bind(ids)
-    .fetch_all(&mut *db)
-    .await?;
-    for maker in lost {
-        revoke_links_by(db, workspace, UserId::from_uuid(maker), actor, "demoted").await?;
-    }
-    Ok(())
-}
-
-/// Revoke the join links `user` made for `workspace` (they may no longer invite), and
-/// record it as `actor`'s doing, `why`, unless they did it to themselves.
-async fn revoke_links_by(
-    db: &mut PgConnection,
-    workspace: WorkspaceId,
-    user: UserId,
-    actor: UserId,
     why: &str,
 ) -> Result<(), AppError> {
-    let revoked = sqlx::query(
-        "UPDATE invites SET revoked_at = now() WHERE workspace_id = $1 AND created_by = $2 \
-         AND NOT creates_accounts AND revoked_at IS NULL",
-    )
+    sqlx::query(concat!(
+        "WITH ended AS (UPDATE invites i SET revoked_at = now() WHERE i.workspace_id = $1 \
+           AND i.created_by = ANY($2) AND NOT i.creates_accounts AND i.revoked_at IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = $1 \
+             AND m.user_id = i.created_by AND ",
+        standing::holds!("m", "'invite_people'"),
+        ") RETURNING i.created_by) \
+         INSERT INTO audit_log (workspace_id, actor_id, action, target_user_id, detail) \
+         SELECT DISTINCT $1::uuid, $3::uuid, $4, created_by, $5 FROM ended \
+         WHERE created_by <> $3"
+    ))
     .bind(workspace.as_uuid())
-    .bind(user.as_uuid())
-    .execute(&mut *db)
-    .await?
-    .rows_affected();
-    if revoked > 0 && actor != user {
-        moderation::record(
-            db,
-            workspace,
-            actor,
-            AuditAction::InviteRevoked,
-            Some(user),
-            why,
-        )
-        .await?;
-    }
+    .bind(standing::ids(makers))
+    .bind(actor.as_uuid())
+    .bind(moderation::action_name(AuditAction::InviteRevoked))
+    .bind(why)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -474,5 +477,5 @@ pub(crate) async fn remove_in(
     // Leaving, removal and bans all come here: their AI tokens for it end with the
     // membership, and rejoining starts without them.
     crate::ai_tokens::revoke_in_workspace(&mut *tx, workspace, target).await?;
-    revoke_links_by(tx, workspace, target, actor, "removed").await
+    revoke_dead_links(tx, workspace, actor, &[target], "removed").await
 }

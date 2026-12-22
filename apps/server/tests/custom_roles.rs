@@ -1,4 +1,4 @@
-//! Custom roles (`roles.v1`, T90, docs/plans/2026-12-22-roles-and-permissions.md): nobody
+//! Custom roles (`roles.v1`, T105, docs/plans/2026-12-22-roles-and-permissions.md): nobody
 //! gives what they don't have themselves, whichever way round; nobody changes someone who
 //! isn't below them; no role opens a private channel; taking one counts at once; every
 //! change is audited; and an app from before them is answered as it was.
@@ -27,9 +27,10 @@ use yapp_domain::{
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::AuditAction;
-use yapp_protocol::roles::BuiltInRole;
+use yapp_protocol::roles::{BuiltInRole, RolesWentResponse};
 use yapp_server::app::Config;
 use yapp_server::db::MIGRATOR;
+use yapp_server::roles::Edit;
 use yapp_server::testing::{add_member, insert_channel, insert_workspace};
 
 const DONE: StatusCode = StatusCode::NO_CONTENT;
@@ -559,7 +560,7 @@ async fn a_role_of_someone_not_below_keeps_its_name_and_look(pool: PgPool) {
     }
 }
 
-/// A workspace made by a server from before roles, started again on this database.
+/// A workspace made by a server from before roles that still ran while this one took over.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_workspace_without_the_built_in_roles_gets_them(pool: PgPool) {
     let crew = Crew::new(pool).await;
@@ -828,6 +829,219 @@ async fn members_see_who_holds_a_role_but_not_what_it_does(pool: PgPool) {
     let path = format!("/v1/workspaces/{}/roles", c.s.ws_a);
     let r = c.ask(&carol, Method::GET, &path, &json!({})).await;
     assert_eq!(r.status(), GONE);
+}
+
+/// Adding to a role you have from someone else would be giving yourself more than they did,
+/// for good: it isn't among those you gave yourself, which go when you stop managing roles.
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_turns_more_on_in_a_role_someone_else_gave_them(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, erin) = (&crew.c, &crew.alice, &crew.bob, &crew.erin);
+    let host = c.role(&alice.token, "Host", &[Switch::MovePeople]).await;
+    let mine = c.role(&bob.token, "Mine", &[]).await;
+    assert_eq!(c.give(&alice.token, bob.id, host).await, DONE);
+    assert_eq!(c.give(&bob.token, bob.id, mine).await, DONE);
+
+    let more = || just(&[Switch::MovePeople, Switch::TimeOut]);
+    assert_eq!(c.edit_role(&bob.token, host, more()).await, NO);
+    let named = json!({ "name": "Hosts", "colour": "teal" });
+    assert_eq!(c.edit_role(&bob.token, host, named).await, DONE);
+    assert_eq!(c.edit_role(&bob.token, host, just(&[])).await, DONE, "off");
+    assert_eq!(c.edit_role(&bob.token, mine, more()).await, DONE, "his own");
+    assert_eq!(c.edit_role(&erin.token, host, just(&[])).await, DONE);
+
+    // Without the role that let him manage them he keeps nothing of it.
+    assert_eq!(c.take(&alice.token, bob.id, crew.lead).await, TAKEN);
+    assert_eq!(crew.may(bob).await, Switches::NONE);
+    assert_eq!(crew.holds(bob).await, [host]);
+    // An admin has everything already, and may add to one they were given.
+    assert_eq!(c.give(&alice.token, erin.id, host).await, DONE);
+    assert_eq!(c.edit_role(&alice.token, host, more()).await, DONE);
+}
+
+/// Someone who still manages roles keeps what they gave themselves, so whoever takes a role
+/// from them hears which of those do the same.
+#[sqlx::test(migrations = "./migrations")]
+async fn taking_a_role_says_which_others_still_do_it(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob) = (&crew.c, &crew.alice, &crew.bob);
+    let both = [Switch::TimeOut, Switch::MovePeople];
+    let timer = c.role(&alice.token, "Timer", &both).await;
+    let bouncer = c.role(&bob.token, "Bouncer", &[Switch::TimeOut]).await;
+    let group = c.role(&bob.token, "Group", &[]).await;
+    assert_eq!(c.give(&alice.token, bob.id, timer).await, DONE);
+    for own in [bouncer, group] {
+        assert_eq!(c.give(&bob.token, bob.id, own).await, DONE);
+    }
+    let take = async |by: &Person, role: RoleId| {
+        let ws = c.s.ws_a;
+        let path = format!("/v1/workspaces/{ws}/members/{}/roles/{role}", bob.id);
+        let r = c.ask(&by.token, Method::DELETE, &path, &json!({})).await;
+        r.json::<RolesWentResponse>().await.unwrap()
+    };
+    let said = take(alice, timer).await;
+    assert_eq!(said.went, []);
+    let [still] = &said.still[..] else {
+        panic!("{said:?}")
+    };
+    assert_eq!((still.id, &*still.name), (bouncer, "Bouncer"));
+    assert_eq!(still.switches, [Switch::TimeOut]);
+    assert_eq!(take(alice, bouncer).await, RolesWentResponse::default());
+    // Putting one down himself, he knows.
+    assert_eq!(c.give(&bob.token, bob.id, bouncer).await, DONE);
+    assert_eq!(c.give(&alice.token, bob.id, timer).await, DONE);
+    assert_eq!(take(bob, timer).await, RolesWentResponse::default());
+}
+
+/// A change says which version it was made on, and undoes nothing someone else did since.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_change_made_on_an_older_role_undoes_nothing(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, erin) = (&crew.c, &crew.alice, &crew.erin);
+    let role = c.role(&alice.token, "Helper", &[]).await;
+    let now = async || {
+        let roles = c.roles(&alice.token).await;
+        roles.into_iter().find(|r| r.id == role).unwrap()
+    };
+    let seen = now().await.version;
+    let on = |from: i32, switches: &[Switch]| json!({ "from": from, "switches": switches });
+    let first = c.edit_role(&alice.token, role, on(seen, &[Switch::TimeOut]));
+    assert_eq!(first.await, DONE);
+    let path = format!("/v1/workspaces/{}/roles/{role}", c.s.ws_a);
+    let late = on(seen, &[Switch::MovePeople]);
+    let r = c.ask(&erin.token, Method::PATCH, &path, &late).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(error_code(r).await, "conflict");
+    let after = now().await;
+    assert_eq!(after.switches, Some(vec![Switch::TimeOut]), "still");
+
+    let both = [Switch::TimeOut, Switch::MovePeople];
+    let again = c.edit_role(&erin.token, role, on(after.version, &both));
+    assert_eq!(again.await, DONE);
+    // One that changes nothing makes no version, and one that names none is taken as it is.
+    let version = now().await.version;
+    let same = c.edit_role(&erin.token, role, on(version, &both)).await;
+    assert_eq!((same, now().await.version), (DONE, version));
+    let any = c.edit_role(&erin.token, role, json!({ "name": "Helpers" }));
+    assert_eq!(any.await, DONE);
+    assert_eq!(now().await.version, version + 1);
+}
+
+/// What a helper gave can put someone level with them, and stays theirs to change.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_role_only_you_gave_is_yours_to_change(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, kim, dave) = (&crew.c, &crew.alice, &crew.bob, &crew.kim, &crew.dave);
+    let quiet = c.role(&bob.token, "Quiet", &[Switch::TimeOut]).await;
+    assert_eq!(c.give(&bob.token, kim.id, quiet).await, DONE);
+    let level = c.member(&bob.token, kim.id).await.level;
+    assert_eq!(level, Some(Level::Staff));
+    let rename = |name: &str| json!({ "name": name });
+    assert_eq!(c.edit_role(&bob.token, quiet, rename("Calm")).await, DONE);
+    assert_eq!(c.edit_role(&bob.token, quiet, just(&[])).await, DONE);
+    let back = just(&[Switch::TimeOut]);
+    assert_eq!(c.edit_role(&bob.token, quiet, back).await, DONE);
+
+    // Not once someone level with him has it from another.
+    assert_eq!(c.give(&alice.token, dave.id, quiet).await, DONE);
+    assert_eq!(c.edit_role(&bob.token, quiet, rename("Hush")).await, NO);
+    assert_eq!(c.delete_role(&bob.token, quiet).await, NO);
+    assert_eq!(c.take(&alice.token, dave.id, quiet).await, TAKEN);
+    assert_eq!(c.delete_role(&bob.token, quiet).await, DONE);
+    assert_eq!(crew.may(kim).await, Switches::NONE);
+}
+
+/// A workspace may have thousands of members: how Everyone looks isn't news to each.
+#[sqlx::test(migrations = "./migrations")]
+async fn how_everyone_looks_is_told_to_nobody(pool: PgPool) {
+    let crew = Crew::new(pool.clone()).await;
+    let (c, ws, alice) = (&crew.c, crew.c.s.ws_a, &crew.alice);
+    let everyone = c.built_in(&alice.token, BuiltInRole::Everyone).await;
+    let told = async |edit: Edit| {
+        let changed = yapp_server::roles::edit(&pool, alice.id, ws, everyone, edit).await;
+        changed.unwrap().people.len()
+    };
+    let look = Edit {
+        icon: Some(RoleIcon::Smile),
+        colour: Some(Some(ProfileColour::Teal)),
+        ..Edit::default()
+    };
+    assert_eq!(told(look).await, 0);
+    let more = Edit {
+        switches: Some(Switches::of(&[Switch::InvitePeople])),
+        ..Edit::default()
+    };
+    assert_eq!(told(more).await, c.members(&alice.token, "").await.len());
+}
+
+/// An app asks for the few it needs, such as those in a call.
+#[sqlx::test(migrations = "./migrations")]
+async fn some_of_the_members_can_be_asked_for(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, kim) = (&crew.c, &crew.alice, &crew.bob, &crew.kim);
+    let stranger = UserId::new();
+    let query = format!("?of={},{},{stranger}", kim.id, bob.id);
+    let some = c.members(&alice.token, &query).await;
+    let ids: Vec<UserId> = some.iter().map(|m| m.user.id).collect();
+    assert_eq!(ids, [bob.id, kim.id], "by name, and only members");
+    assert_eq!(some[0], c.member(&alice.token, bob.id).await);
+    assert_eq!(some[0].roles, [crew.lead]);
+    let path = format!("/v1/workspaces/{}/members", c.s.ws_a);
+    let many = vec![stranger.to_string(); 101].join(",");
+    for bad in ["?of=", "?of=nobody", &format!("?of={many}")] {
+        let path = format!("{path}{bad}");
+        let r = c.ask(&alice.token, Method::GET, &path, &json!({})).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+/// Turning "Invite people" off for everyone ends the links of all who made one.
+#[sqlx::test(migrations = "./migrations")]
+async fn everyones_links_end_together_and_each_is_recorded(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, kim) = (&crew.c, &crew.alice, &crew.bob, &crew.kim);
+    let everyone = c.built_in(&alice.token, BuiltInRole::Everyone).await;
+    let invites = just(&[Switch::InvitePeople]);
+    assert_eq!(c.edit_role(&alice.token, everyone, invites).await, DONE);
+    for maker in [alice, bob, kim, kim] {
+        crew.join_link(maker).await;
+    }
+    assert_eq!(c.edit_role(&alice.token, everyone, just(&[])).await, DONE);
+    assert_eq!(crew.live_links(bob).await + crew.live_links(kim).await, 0);
+    assert_eq!(crew.live_links(alice).await, 1, "the owner still may");
+    let log = c.audit(&alice.token, c.s.ws_a).await;
+    let ended = log.iter().filter(|(a, _)| *a == AuditAction::InviteRevoked);
+    assert_eq!(ended.count(), 2, "one for each person");
+}
+
+/// Whoever may manage roles sees which ones they gave, to take one back from someone it
+/// made level with them. Nobody else is told, and nobody learns who gave the others.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_manages_roles_sees_which_ones_they_gave(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob, kim) = (&crew.c, &crew.alice, &crew.bob, &crew.kim);
+    let timers = c.role(&bob.token, "Timers", &[Switch::TimeOut]).await;
+    let group = c.role(&alice.token, "Group", &[]).await;
+    assert_eq!(c.give(&bob.token, kim.id, timers).await, DONE);
+    assert_eq!(c.give(&alice.token, kim.id, group).await, DONE);
+
+    let hers = c.member(&bob.token, kim.id).await;
+    assert_eq!(hers.roles, [group, timers]);
+    assert_eq!(hers.level, Some(Level::Staff), "level with bob now");
+    assert_eq!(hers.given_by_you, [timers]);
+    assert_eq!(c.member(&alice.token, kim.id).await.given_by_you, [group]);
+    for other in [&crew.erin, &crew.dave, kim] {
+        let told = c.member(&other.token, kim.id).await.given_by_you;
+        assert_eq!(told, [], "they gave none");
+    }
+
+    // Without "Manage roles" it isn't his to know any more, nor to take back.
+    assert_eq!(c.take(&alice.token, bob.id, crew.lead).await, TAKEN);
+    assert_eq!(c.member(&bob.token, kim.id).await.given_by_you, []);
+    assert_eq!(c.give(&alice.token, bob.id, crew.lead).await, DONE);
+    assert_eq!(c.member(&bob.token, kim.id).await.given_by_you, [timers]);
+    assert_eq!(c.take(&bob.token, kim.id, timers).await, TAKEN);
+    assert_eq!(c.member(&bob.token, kim.id).await.given_by_you, []);
 }
 
 /// An app's bot may be handed a role, for the channels that list one. It gets nothing else

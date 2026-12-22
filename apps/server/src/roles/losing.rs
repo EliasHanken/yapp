@@ -4,9 +4,9 @@
 
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
-use yapp_domain::{RoleId, Switches, UserId, WorkspaceId};
+use yapp_domain::{RoleId, Switch, Switches, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
-use yapp_protocol::roles::WentRoleDto;
+use yapp_protocol::roles::{StillRoleDto, WentRoleDto};
 
 use crate::error::AppError;
 use crate::moderation::record;
@@ -71,7 +71,7 @@ pub(super) async fn settle(
     people: &[UserId],
 ) -> Result<Vec<Went>, AppError> {
     let went = self_given(&mut *tx, actor, workspace, people).await?;
-    revoke_dead_links(tx, workspace, actor, people).await?;
+    revoke_dead_links(tx, workspace, actor, people, "demoted").await?;
     Ok(went)
 }
 
@@ -106,6 +106,34 @@ async fn self_given(
     .await?;
     audit(tx, actor, workspace, &went).await?;
     Ok(went)
+}
+
+/// The roles `user` gave themselves in `workspace` that still turn on some of `taken`. They
+/// keep them while they may manage roles, so whoever took the other one is told.
+pub(super) async fn still(
+    tx: &mut PgConnection,
+    workspace: WorkspaceId,
+    user: UserId,
+    taken: Switches,
+) -> Result<Vec<StillRoleDto>, AppError> {
+    let taken: Vec<&str> = taken.iter().map(Switch::as_str).collect();
+    let rows: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
+        "SELECT r.id, r.name, ARRAY(SELECT unnest(r.switches) INTERSECT SELECT unnest($3)) \
+         FROM member_roles mr JOIN workspace_roles r ON r.id = mr.role_id \
+         WHERE mr.workspace_id = $1 AND mr.user_id = $2 AND mr.given_by = mr.user_id \
+           AND r.switches && $3 ORDER BY lower(r.name)",
+    )
+    .bind(workspace.as_uuid())
+    .bind(user.as_uuid())
+    .bind(taken)
+    .fetch_all(tx)
+    .await?;
+    let role = |(id, name, switches): (Uuid, String, Vec<String>)| StillRoleDto {
+        id: RoleId::from_uuid(id),
+        name,
+        switches: Switches::from_names(&switches).iter().collect(),
+    };
+    Ok(rows.into_iter().map(role).collect())
 }
 
 async fn audit(

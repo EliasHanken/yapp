@@ -831,15 +831,35 @@ pub async fn create_channel(
     Ok(Json(CreateChannelResponse { channel }))
 }
 
+/// The query of `GET /v1/workspaces/{id}/members`.
+#[derive(serde::Deserialize)]
+pub struct MembersQuery {
+    of: Option<String>,
+}
+
+/// The people named in `of`, by id with commas between.
+fn some_members(of: &str) -> Result<Vec<UserId>, AppError> {
+    if of.split(',').count() > yapp_protocol::http::MAX_MEMBERS_NAMED {
+        return Err(AppError::InvalidRequest(
+            "that names too many people".into(),
+        ));
+    }
+    let unread = |_| AppError::InvalidRequest("of takes people's ids".into());
+    let ids = of.split(',').map(parse_id::<UserId>);
+    ids.map(|id| id.map_err(unread)).collect()
+}
+
 pub async fn list_members(
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
     Path(workspace): Path<String>,
+    Query(which): Query<MembersQuery>,
 ) -> Result<Json<ListMembersResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    let members =
-        workspaces::members(&state.pool, session.user.id, workspace, features.roles).await?;
+    let of = which.of.as_deref().map(some_members).transpose()?;
+    let (of, me) = (of.as_deref(), session.user.id);
+    let members = workspaces::members(&state.pool, me, workspace, of, features.roles).await?;
     Ok(Json(ListMembersResponse { members }))
 }
 
@@ -862,7 +882,10 @@ pub async fn set_role(
         crate::roles::http::take_hold(&state, workspace, changed, as_of).await;
         // An app from before custom roles is answered as it was.
         Ok(match features.roles {
-            true => Json(RolesWentResponse { went }).into_response(),
+            true => {
+                let still = Vec::new();
+                Json(RolesWentResponse { went, still }).into_response()
+            }
             false => StatusCode::NO_CONTENT.into_response(),
         })
     })

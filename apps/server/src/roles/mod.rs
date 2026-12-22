@@ -1,10 +1,13 @@
-//! A workspace's roles (`roles.v1`, docs/plans/2026-12-22-roles-and-permissions.md, T90):
+//! A workspace's roles (`roles.v1`, docs/plans/2026-12-22-roles-and-permissions.md, T105):
 //! making and changing them, and giving and taking the custom ones. What they come to for a
 //! person is [`crate::standing`]'s. The rules here:
 //! - changing roles needs [`Power::ManageRoles`], and nobody gives, takes or changes a role
 //!   that turns on something they don't have, before the change or after it;
 //! - nobody gives to or takes from someone who isn't below them, themselves aside, nor
-//!   changes what such a person has by changing a role they hold;
+//!   changes what such a person has by changing a role they hold; but what they gave stays
+//!   theirs to change and take from someone it made level with them;
+//! - nobody but an admin turns more on in a role they have from someone else: that would be
+//!   giving it to themselves, and would stay when they may no longer manage roles;
 //! - only admins and the owner say who manages roles, and what everyone and moderators may
 //!   do;
 //! - whoever loses a role keeps nothing by one they gave themselves ([`losing`]);
@@ -22,7 +25,7 @@ use yapp_domain::{
     RoleName, Switch, Switches, UserId, WorkspaceId,
 };
 use yapp_protocol::http::AuditAction;
-use yapp_protocol::roles::{BuiltInRole, RoleDto, WentRoleDto};
+use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto, WentRoleDto};
 
 use crate::error::AppError;
 use crate::moderation::record;
@@ -42,6 +45,8 @@ pub struct New {
 /// What to change about a role: what's `None` stays.
 #[derive(Debug, Clone, Default)]
 pub struct Edit {
+    /// The version it was made on: `Conflict` when the role is another by now.
+    pub from: Option<i32>,
     pub name: Option<RoleName>,
     pub icon: Option<RoleIcon>,
     pub colour: Option<Option<ProfileColour>>,
@@ -58,6 +63,8 @@ pub struct Changed {
     pub reports: bool,
     /// Custom roles that went with it, from the person it was about.
     pub went: Vec<WentRoleDto>,
+    /// Roles they gave themselves that still do some of what was taken from them.
+    pub still: Vec<StillRoleDto>,
     /// Someone was lowered and lost roles by it: their connections start over, as when
     /// someone is removed.
     pub lowered: bool,
@@ -94,12 +101,13 @@ struct RoleRow {
     icon: String,
     colour: Option<String>,
     mentionable: bool,
+    version: i32,
     switches: Vec<String>,
 }
 
 macro_rules! role_columns {
     () => {
-        "id, builtin, name, handle, icon, colour, mentionable, switches"
+        "id, builtin, name, handle, icon, colour, mentionable, version, switches"
     };
 }
 
@@ -128,6 +136,7 @@ impl RoleRow {
             colour: (self.colour.as_deref())
                 .map(|c| ProfileColour::parse(c).unwrap_or(ProfileColour::Unknown)),
             mentionable: self.mentionable,
+            version: self.version,
             switches: to_staff.then(|| self.turns_on().iter().collect()),
             name: self.name,
         }
@@ -174,9 +183,9 @@ pub(crate) async fn make_built_in(
     Ok(())
 }
 
-/// Give every workspace the built-in roles it lacks: a server from before roles, started
-/// again on this database, makes workspaces without them. Returns how many lacked any. Run
-/// at every start, before anyone is served.
+/// Give every workspace the built-in roles it lacks: a server from before roles, still
+/// running while this one takes over, makes workspaces without them. Returns how many lacked
+/// any. Run at every start, before anyone is served.
 pub async fn fill_in_built_in(pool: &PgPool) -> Result<usize, AppError> {
     let lacking: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM workspaces w WHERE (SELECT count(*) FROM workspace_roles r \
@@ -346,26 +355,78 @@ async fn holders(
     Ok(ids.into_iter().map(UserId::from_uuid).collect())
 }
 
-/// Every one of `people` whom the change would reach stands below `actor`, themselves aside.
+/// Everyone else with the custom `role` is someone whose it is `actor`'s to change
+/// ([`may_undo`]).
 /// What a role turns on is nothing to admins and the owner, who have it all: unless
 /// `admins_too`, they aren't looked at.
 async fn ensure_above(
     tx: &mut PgConnection,
     (actor, standing): (UserId, &Standing),
     workspace: WorkspaceId,
-    people: &[UserId],
+    role: &RoleRow,
     admins_too: bool,
 ) -> Result<(), AppError> {
-    let everyone = standing::everyone_in(tx, workspace).await?;
-    let in_the_way = people.iter().filter(|p| **p != actor).any(|p| {
-        let level = everyone.get(p).map(|s| s.level());
-        let untouched = level.is_some_and(|l| l.is_at_least(Level::Admin)) && !admins_too;
-        !untouched && !standing.level().outranks(level)
+    let me = standing.level();
+    // Admins are above everyone but admins: so nobody is looked up for a built-in role, which
+    // is theirs to change and may be everyone's.
+    if me.is_at_least(Level::Admin) && !admins_too {
+        return Ok(());
+    }
+    let others = standing::others_given(tx, workspace, role.id, actor).await?;
+    let in_the_way = others.iter().any(|other| {
+        let untouched = other.level.is_at_least(Level::Admin) && !admins_too;
+        !untouched && !may_undo(me, other.level, other.yours)
     });
     match in_the_way {
         true => Err(AppError::Forbidden),
         false => Ok(()),
     }
+}
+
+/// Whether someone at `me` may take or change what someone else at `level` has: from those
+/// below them, and what they gave (`yours`) also from someone level with them. Giving a role
+/// that makes its holder staff could otherwise not be undone by who did it.
+fn may_undo(me: Level, level: Level, yours: bool) -> bool {
+    me.outranks(Some(level)) || (yours && me.is_at_least(level))
+}
+
+/// `actor` may turn on `newly` in `role`: unless they're an admin, not if they have it from
+/// someone else. They'd have it by a role that isn't their own giving, so it would stay with
+/// them once they may no longer manage roles ([`losing`]).
+async fn ensure_not_for_themselves(
+    tx: &mut PgConnection,
+    (actor, standing): (UserId, &Standing),
+    workspace: WorkspaceId,
+    role: &RoleRow,
+    newly: Switches,
+) -> Result<(), AppError> {
+    if newly.is_empty() || standing.level().is_at_least(Level::Admin) {
+        return Ok(());
+    }
+    match given_by(tx, workspace, actor, role).await? {
+        Some(giver) if giver != Some(actor) => Err(AppError::Forbidden),
+        _ => Ok(()),
+    }
+}
+
+/// Who gave `user` the custom `role`: `None` if they don't have it, and `Some(None)` if who
+/// did is gone.
+async fn given_by(
+    tx: &mut PgConnection,
+    workspace: WorkspaceId,
+    user: UserId,
+    role: &RoleRow,
+) -> Result<Option<Option<UserId>>, AppError> {
+    let given_by: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT given_by FROM member_roles \
+         WHERE workspace_id = $1 AND user_id = $2 AND role_id = $3",
+    )
+    .bind(workspace.as_uuid())
+    .bind(user.as_uuid())
+    .bind(role.id)
+    .fetch_optional(tx)
+    .await?;
+    Ok(given_by.map(|giver| giver.map(UserId::from_uuid)))
 }
 
 /// Another role in `workspace` than `id` has the name, or is mentioned as it is.
@@ -420,6 +481,7 @@ pub async fn create(
         icon: new.icon.as_str().to_owned(),
         colour: new.colour.map(|c| c.as_str().to_owned()),
         mentionable: new.mentionable,
+        version: 1,
         switches: names(new.switches).into_iter().map(str::to_owned).collect(),
     };
     ensure_free(&mut tx, workspace, row.id, &new.name).await?;
@@ -442,7 +504,7 @@ async fn store(tx: &mut PgConnection, role: &RoleRow) -> Result<(), AppError> {
     let staff = role.turns_on().make_staff() || role.built_in() == Some(BuiltInRole::Moderator);
     sqlx::query(
         "UPDATE workspace_roles SET name = $2, handle = $3, icon = $4, colour = $5, \
-         mentionable = $6, switches = $7, staff = $8 WHERE id = $1",
+         mentionable = $6, switches = $7, staff = $8, version = $9 WHERE id = $1",
     )
     .bind(role.id)
     .bind(&role.name)
@@ -452,6 +514,7 @@ async fn store(tx: &mut PgConnection, role: &RoleRow) -> Result<(), AppError> {
     .bind(role.mentionable)
     .bind(&role.switches)
     .bind(staff)
+    .bind(role.version)
     .execute(tx)
     .await?;
     Ok(())
@@ -505,9 +568,16 @@ pub async fn edit(
     };
     let action = AuditAction::RoleEdited;
     record(&mut tx, workspace, actor, action, None, &detail).await?;
-    let went = losing::settle(&mut tx, actor, workspace, &changed.people).await?;
+    let went = losing::settle(&mut tx, actor, workspace, &changed.lost).await?;
     tx.commit().await?;
-    Ok(changed.taking_along(went, None))
+    Ok(changed.told.taking_along(went, None))
+}
+
+/// What an edit did.
+struct Edited {
+    told: Changed,
+    /// Those who have less by it.
+    lost: Vec<UserId>,
 }
 
 /// [`edit`] in the caller's transaction, whose turn it is: what it did, and how the audit log
@@ -518,7 +588,12 @@ async fn edit_in(
     workspace: WorkspaceId,
     role: &RoleRow,
     edit: Edit,
-) -> Result<Option<(Changed, String)>, AppError> {
+) -> Result<Option<(Edited, String)>, AppError> {
+    if edit.from.is_some_and(|from| from != role.version) {
+        return Err(AppError::Conflict(
+            "someone else changed this role meanwhile: look at it again first",
+        ));
+    }
     let now = role.turns_on();
     if let Some(built_in) = role.built_in() {
         ensure_may_edit_built_in(standing, built_in, &edit)?;
@@ -527,6 +602,8 @@ async fn edit_in(
     let unknown = now.less(now.iter().collect());
     let then = edit.switches.map_or(now, |s| s.and(unknown));
     ensure_may_turn(standing, now, then)?;
+    let (newly, lost) = (then.less(now), now.less(then));
+    ensure_not_for_themselves(&mut *tx, (actor, standing), workspace, role, newly).await?;
     let mut after = role.clone();
     if let Some(name) = &edit.name {
         ensure_free(&mut *tx, workspace, role.id, name).await?;
@@ -548,7 +625,6 @@ async fn edit_in(
     if after == *role {
         return Ok(None);
     }
-    let people = holders(&mut *tx, workspace, role).await?;
     // How a role looks shows on whoever has it, an admin too. The built-in ones are an
     // admin's to change, whoever has them.
     let looks_new = RoleRow {
@@ -556,10 +632,22 @@ async fn edit_in(
         ..after.clone()
     } != *role;
     let admins_too = looks_new && role.built_in().is_none();
-    ensure_above(&mut *tx, (actor, standing), workspace, &people, admins_too).await?;
+    ensure_above(&mut *tx, (actor, standing), workspace, role, admins_too).await?;
+    after.version += 1;
     store(&mut *tx, &after).await?;
-    let turned = then.less(now).and(now.less(then));
-    Ok(Some((Changed::by(people, turned), changes(role, &after))))
+    let turned = newly.and(lost);
+    // How Everyone looks changes nothing for all those who have it, so they aren't told.
+    let nobody = turned.is_empty() && role.built_in() == Some(BuiltInRole::Everyone);
+    let people = match nobody {
+        true => Vec::new(),
+        false => holders(&mut *tx, workspace, role).await?,
+    };
+    let lost = match lost.is_empty() {
+        true => Vec::new(),
+        false => people.clone(),
+    };
+    let told = Changed::by(people, turned);
+    Ok(Some((Edited { told, lost }, changes(role, &after))))
 }
 
 /// Admins and the owner change what everyone and moderators may do, and how those roles
@@ -614,9 +702,9 @@ pub(crate) async fn let_everyone_move(
     };
     let action = AuditAction::VoiceSettingsChanged;
     record(&mut tx, workspace, actor, action, None, detail).await?;
-    losing::settle(&mut tx, actor, workspace, &changed.people).await?;
+    losing::settle(&mut tx, actor, workspace, &changed.lost).await?;
     tx.commit().await?;
-    Ok(changed.people)
+    Ok(changed.told.people)
 }
 
 /// Delete the custom role `id`: whoever has it loses it.
@@ -631,7 +719,7 @@ pub async fn delete(
     let role = custom_role(&mut tx, workspace, id).await?;
     ensure_covers(&standing, role.turns_on())?;
     let people = holders(&mut tx, workspace, &role).await?;
-    ensure_above(&mut tx, (actor, &standing), workspace, &people, true).await?;
+    ensure_above(&mut tx, (actor, &standing), workspace, &role, true).await?;
     sqlx::query("DELETE FROM workspace_roles WHERE id = $1")
         .bind(role.id)
         .execute(&mut *tx)
@@ -691,8 +779,7 @@ pub async fn give(
 }
 
 /// Take the custom role `id` from `target`, and what goes with it ([`losing`]). From someone
-/// level with you only if you gave it to them: giving a role that makes its holder staff
-/// could otherwise not be undone by who did it.
+/// level with you only if you gave it to them ([`may_undo`]).
 pub async fn take(
     pool: &PgPool,
     actor: UserId,
@@ -705,21 +792,11 @@ pub async fn take(
     let role = custom_role(&mut tx, workspace, id).await?;
     ensure_covers(&standing, role.turns_on())?;
     let level = member(&mut tx, workspace, target).await?;
-    let given_by: Option<Option<Uuid>> = sqlx::query_scalar(
-        "SELECT given_by FROM member_roles \
-         WHERE workspace_id = $1 AND user_id = $2 AND role_id = $3",
-    )
-    .bind(workspace.as_uuid())
-    .bind(target.as_uuid())
-    .bind(role.id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let theirs_to_undo =
-        given_by == Some(Some(actor.as_uuid())) && standing.level().is_at_least(level);
-    if target != actor && !standing.level().outranks(Some(level)) && !theirs_to_undo {
+    let giver = given_by(&mut tx, workspace, target, &role).await?;
+    if target != actor && !may_undo(standing.level(), level, giver == Some(Some(actor))) {
         return Err(AppError::Forbidden);
     }
-    if given_by.is_none() {
+    if giver.is_none() {
         return Ok(Changed::default());
     }
     sqlx::query(
@@ -733,8 +810,17 @@ pub async fn take(
     let action = AuditAction::RoleTaken;
     record(&mut tx, workspace, actor, action, Some(target), &role.name).await?;
     let went = losing::settle(&mut tx, actor, workspace, &[target]).await?;
+    // Someone who puts a role down themselves knows what they gave themselves.
+    let still = match target == actor {
+        true => Vec::new(),
+        false => losing::still(&mut tx, workspace, target, role.turns_on()).await?,
+    };
     tx.commit().await?;
-    Ok(Changed::by(vec![target], role.turns_on()).taking_along(went, Some(target)))
+    let changed = Changed {
+        still,
+        ..Changed::by(vec![target], role.turns_on())
+    };
+    Ok(changed.taking_along(went, Some(target)))
 }
 
 /// A workspace someone is in, and the roles they hold there, by name.

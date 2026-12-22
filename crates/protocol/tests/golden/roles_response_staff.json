@@ -6,7 +6,8 @@
       "id": "01900000-0000-7000-8000-000000000001",
       "mentionable": false,
       "name": "Everyone",
-      "switches": []
+      "switches": [],
+      "version": 3
     },
     {
       "colour": "teal",
@@ -17,7 +18,8 @@
       "switches": [
         "delete_messages",
         "handle_reports"
-      ]
+      ],
+      "version": 3
     }
   ]
 }

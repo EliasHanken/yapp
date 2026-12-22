@@ -834,6 +834,7 @@ fn workspace_management_types() {
                 role: Role::Admin,
                 roles: Vec::new(),
                 level: None,
+                given_by_you: Vec::new(),
             }],
         },
     );
@@ -3859,7 +3860,7 @@ fn golden_roles() {
     use yapp_domain::{Level, RoleIcon, RoleId, Switch};
     use yapp_protocol::roles::{
         BuiltInRole, CreateRoleRequest, EditRoleRequest, ListRolesResponse, RoleDto,
-        RolesWentResponse, StandingDto, WentRoleDto,
+        RolesWentResponse, StandingDto, StillRoleDto, WentRoleDto,
     };
     use yapp_protocol::version::{FEATURES, ROLES};
     assert_eq!(ROLES, "roles.v1");
@@ -3871,6 +3872,7 @@ fn golden_roles() {
         icon: RoleIcon::Smile,
         colour: built_in.is_none().then_some(ProfileColour::Teal),
         mentionable: built_in.is_none(),
+        version: 3,
         switches,
     };
     let helper = Some(vec![Switch::DeleteMessages, Switch::HandleReports]);
@@ -3902,6 +3904,7 @@ fn golden_roles() {
     check(
         "edit_role_request",
         &EditRoleRequest {
+            from: Some(3),
             colour: Some(None),
             switches: Some(vec![]),
             ..EditRoleRequest::default()
@@ -3913,6 +3916,11 @@ fn golden_roles() {
             went: vec![WentRoleDto {
                 id: RoleId::from_uuid(uid(2)),
                 name: "Helper".into(),
+            }],
+            still: vec![StillRoleDto {
+                id: RoleId::from_uuid(uid(3)),
+                name: "Bouncer".into(),
+                switches: vec![Switch::TimeOut],
             }],
         },
     );
@@ -3931,6 +3939,7 @@ fn golden_roles() {
             role: Role::Member,
             roles: vec![RoleId::from_uuid(uid(2))],
             level: Some(Level::Staff),
+            given_by_you: vec![RoleId::from_uuid(uid(2))],
         },
     );
     check(
@@ -3970,7 +3979,7 @@ fn what_nobody_knows_is_refused_when_asked_and_read_as_unknown() {
     assert!(plain.mentionable);
     let read = serde_json::json!({
         "id": uid(1), "name": "Pilot", "icon": "volcano", "colour": "ultraviolet",
-        "mentionable": true, "switches": ["fly"],
+        "mentionable": true, "version": 1, "switches": ["fly"],
     });
     let read: RoleDto = serde_json::from_value(read).unwrap();
     assert_eq!(read.switches, Some(vec![Switch::Unknown]));

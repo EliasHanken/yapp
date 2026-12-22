@@ -1,4 +1,4 @@
--- Custom roles (docs/plans/2026-12-22-roles-and-permissions.md, T90): a role is a name and
+-- Custom roles (docs/plans/2026-12-22-roles-and-permissions.md, T105): a role is a name and
 -- a list of switches (yapp_domain::Switch), and only ever turns things on.
 
 -- What a membership's own role stays: owner, admin, moderator or member. The built-in
@@ -25,6 +25,8 @@ CREATE TABLE workspace_roles (
     -- The membership roles that hold it without a row in member_roles: none for a custom
     -- role.
     held_by      text[] NOT NULL DEFAULT '{}',
+    -- Goes up with every change, so nobody saves over what they haven't seen.
+    version      integer NOT NULL DEFAULT 1,
     created_at   timestamptz NOT NULL DEFAULT now(),
     UNIQUE (workspace_id, id),
     CHECK ((builtin IS NULL) = (held_by = '{}')),
@@ -70,8 +72,10 @@ FROM workspaces w CROSS JOIN (VALUES
     ('admin', 'Admin', 'shield', '{}'::text[], true, '{admin,owner}'::text[])
 ) AS r (builtin, name, icon, switches, staff, held_by);
 
--- One place says it now: workspaces.everyone_moves isn't read or written any more. It stays
--- for a while, so that the server from before this can be started again if it has to be.
+-- One place says it now: workspaces.everyone_moves isn't written any more. It stays for the
+-- server from before this, which may still be running while this one takes over. That one
+-- doesn't start again on a database with a migration it doesn't know: going back to it
+-- means restoring the backup made before the update.
 
 -- What's done with roles is audited: the list from 0070_link_cards.sql, plus five.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
