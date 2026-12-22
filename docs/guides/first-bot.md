@@ -243,6 +243,13 @@ workspace. Real events are never recorded to replay later.
   own messages, react, read history (`messages:read`) and list members
   (`members:read`). Events other than interactions (a message posted, someone joining)
   arrive at `Bot::on_event` once the manifest lists them in `events`.
+- **Remembering things between runs**: `client.store("game", &value)`, `client.stored("game")`
+  and `client.forget("game")` keep anything serde can write, on the server, for this
+  installation alone. No scope is needed. There's room for 500 keys, 16 KB a value and
+  1 MB in all, changed at most 60 times a minute; uninstalling the app deletes it.
+- **The limits**: 30 writes a minute and one a second in each channel (a message, an edit,
+  a reaction, a widget). Acknowledging a button with no message (`interaction.ack()`)
+  costs none, so `interaction.update(…)` costs one.
 
 ## In TypeScript or Python
 

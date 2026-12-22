@@ -1251,6 +1251,9 @@ pub enum ErrorCode {
     /// Unmuting while a moderator's mute holds (`voice.host.v1`); the message says until
     /// when.
     VoiceMuted,
+    /// A bot keeps as many keys, or as much, as one installation may
+    /// ([`crate::bot_storage`]): it must delete some first. `409`.
+    StorageFull,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

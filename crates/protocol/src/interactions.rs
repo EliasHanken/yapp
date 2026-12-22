@@ -357,6 +357,13 @@ pub struct BotAnswerRequest {
     pub ephemeral: bool,
 }
 
+impl BotAnswerRequest {
+    /// Whether it only acknowledges: no message, to anyone.
+    pub fn is_bare(&self) -> bool {
+        *self == BotAnswerRequest::default()
+    }
+}
+
 /// The answer to [`BotAnswerRequest`]: the message posted in the channel, if it was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotAnswerResponse {

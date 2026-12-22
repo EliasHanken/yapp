@@ -83,6 +83,7 @@ mod tests {
                 })
                 .collect(),
             scopes: vec![],
+            official: false,
         }
     }
 

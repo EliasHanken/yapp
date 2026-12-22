@@ -10534,6 +10534,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
+ "unicode-normalization",
  "yapp-domain",
 ]
 
@@ -10625,6 +10626,7 @@ dependencies = [
  "reqwest 0.13.5",
  "ring",
  "rusqlite",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "serde",
@@ -10837,6 +10839,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-official-bots"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "yapp-app-manifest",
+ "yapp-bot",
+ "yapp-domain",
+ "yapp-protocol",
+]
+
+[[package]]
 name = "yapp-ogg-opus"
 version = "0.0.1"
 dependencies = [
@@ -10901,6 +10920,7 @@ dependencies = [
  "yapp-bot",
  "yapp-crash",
  "yapp-domain",
+ "yapp-official-bots",
  "yapp-ogg-opus",
  "yapp-protocol",
  "yapp-server",
