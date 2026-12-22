@@ -7,7 +7,7 @@
 
 mod support;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 use support::{Person, Stack, eventually, goes_quiet, heard_eventually, livekit};
@@ -58,12 +58,14 @@ async fn someone_muted_for_you_is_neither_heard_nor_received_by_you_alone(pool: 
     let back = Instant::now();
     alice.client.set_self_deaf(false).await.unwrap();
     assert!(eventually(|| async { alice.ear.loud_since(dave.id, back) }).await);
-    assert!(
-        !alice.ear.loud_since(bob.id, back),
-        "not brought back by it"
-    );
+    // Bob would have come back with dave, give or take a moment.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let brought_back = alice.ear.loud_since(bob.id, back);
+    assert!(!brought_back, "not brought back by it");
 
-    // bob leaves and comes back, as a new track: quiet from its start.
+    // bob leaves and comes back, as a new track. These ears get what arrives, before it is
+    // turned to nothing for you, so they hear bob until the pause reaches the media server.
+    // That you don't, from the first sample, is tested in src/even/tests.rs.
     bob.client.leave_voice().await.unwrap();
     assert!(eventually(|| async { alice.client.voice_in(lounge).len() == 2 }).await);
     let again = Instant::now();
@@ -75,5 +77,15 @@ async fn someone_muted_for_you_is_neither_heard_nor_received_by_you_alone(pool: 
     alice.client.set_person_volume(bob.id, usual);
     assert!(eventually(|| async { alice.ear.loud_since(bob.id, unmuted) }).await);
     assert!(eventually(|| async { alice.client.is_speaking(bob.id) }).await);
+
+    // Down to nothing and back up, over and over, around when the pause is sent.
+    for _ in 0..10 {
+        alice.client.set_person_volume(bob.id, PersonVolume::new(0));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        alice.client.set_person_volume(bob.id, usual);
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let settled = Instant::now();
+    assert!(eventually(|| async { alice.ear.loud_since(bob.id, settled) }).await);
     stack.shutdown(people).await;
 }

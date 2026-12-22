@@ -164,3 +164,30 @@ fn someone_you_blocked_is_muted_the_sign_says_why_and_you_can_hear_them_again(
     assert_eq!(r.kims_volume(), PersonVolume::default());
     assert_eq!(r.kims_row(), "Kim");
 }
+
+#[gpui::test]
+fn enter_on_someone_muted_only_unmutes_them(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    let quiet = PersonVolume::new(80);
+    r.client.set_person_volume(r.kim, quiet.muted(true));
+    r.open_kims_menu();
+    r.cx.simulate_keystrokes("end up enter");
+    r.cx.run_until_parked();
+    assert_eq!(r.kims_volume(), quiet);
+    assert!(r.menu_is_open());
+    r.cx.simulate_keystrokes("enter");
+    assert_eq!(r.kims_volume(), PersonVolume::default(), "then the usual");
+}
+
+#[gpui::test]
+fn the_menu_closes_when_they_leave_and_gives_the_keys_back(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    let before = r.cx.update(|window, cx| window.focused(cx));
+    r.open_kims_menu();
+    assert_ne!(r.cx.update(|window, cx| window.focused(cx)), before);
+    r.client.pretend_voice(Vec::new());
+    r.shell.update(r.cx, |_, cx| cx.notify());
+    r.cx.run_until_parked();
+    assert!(!r.menu_is_open());
+    assert_eq!(r.cx.update(|window, cx| window.focused(cx)), before);
+}

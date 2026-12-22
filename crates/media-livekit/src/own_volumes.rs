@@ -23,6 +23,10 @@ use crate::share::watch::always_heard;
 /// is, which clicks: by now they've faded out (10 ms, once the next frame is played).
 const FADED: Duration = Duration::from_millis(100);
 
+/// How long after someone was paused or resumed the media server is told again
+/// ([`receiving::say_again`]).
+const SETTLED: Duration = Duration::from_millis(500);
+
 #[derive(Debug)]
 pub(crate) struct OwnVolumes {
     /// Held while a track is brought in line with it too, so that of two changes at once
@@ -79,11 +83,9 @@ impl State {
 
     /// Receives or pauses the voice of `person`, as it should be.
     fn follow(&self, person: &RemoteParticipant) {
-        let identity = person.identity();
-        for publication in person.track_publications().values() {
-            if always_heard(publication) {
-                receiving::set(publication, self.hears(identity.as_str()));
-            }
+        let hears = self.hears(person.identity().as_str());
+        for voice in voices_of(person) {
+            receiving::set(&voice, hears);
         }
     }
 }
@@ -111,18 +113,34 @@ impl OwnVolumes {
 
     /// How loud the voice of `identity` plays, now and later in this call.
     pub(crate) fn set(self: &Arc<Self>, room: &Arc<Room>, identity: &str, volume: PersonVolume) {
-        self.lock().person(identity).set(volume);
-        if !volume.is_silent() {
-            self.follow(room, identity);
+        let mut state = self.lock();
+        let person = state.person(identity);
+        let was_silent = person.volume.is_silent();
+        person.set(volume);
+        drop(state);
+        let silent = volume.is_silent();
+        if silent == was_silent {
             return;
+        }
+        if !silent {
+            self.follow(room, identity);
         }
         let (volumes, room) = (Arc::downgrade(self), Arc::downgrade(room));
         let identity = identity.to_owned();
         tokio::spawn(async move {
-            tokio::time::sleep(FADED).await;
-            // As they are by then: heard again, perhaps.
-            if let (Some(volumes), Some(room)) = (volumes.upgrade(), room.upgrade()) {
-                volumes.follow(&room, &identity);
+            if silent {
+                tokio::time::sleep(FADED).await;
+                // As they are by then: heard again, perhaps.
+                if let (Some(volumes), Some(room)) = (volumes.upgrade(), room.upgrade()) {
+                    volumes.follow(&room, &identity);
+                }
+            }
+            tokio::time::sleep(SETTLED).await;
+            if let Some(room) = room.upgrade() {
+                let person = named(&room, &identity);
+                for voice in person.iter().flat_map(voices_of) {
+                    receiving::say_again(&voice);
+                }
             }
         });
     }
@@ -143,15 +161,25 @@ impl OwnVolumes {
 
     fn follow(&self, room: &Room, identity: &str) {
         let state = self.lock();
-        let identity = ParticipantIdentity::from(identity.to_owned());
-        if let Some(person) = room.remote_participants().get(&identity) {
-            state.follow(person);
+        if let Some(person) = named(room, identity) {
+            state.follow(&person);
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
+}
+
+fn named(room: &Room, identity: &str) -> Option<RemoteParticipant> {
+    let identity = ParticipantIdentity::from(identity.to_owned());
+    room.remote_participants().remove(&identity)
+}
+
+/// What `person` publishes that is a voice.
+fn voices_of(person: &RemoteParticipant) -> impl Iterator<Item = RemoteTrackPublication> {
+    let published = person.track_publications().into_values();
+    published.filter(always_heard)
 }
 
 #[cfg(test)]

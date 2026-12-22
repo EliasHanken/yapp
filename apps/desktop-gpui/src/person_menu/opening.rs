@@ -244,6 +244,21 @@ impl Shell {
         self.focus_composer_of(target, window, cx);
     }
 
+    /// Whether the open menu hangs from a sidebar row that has gone: they left voice or
+    /// this workspace's rooms, or the conversation did.
+    pub(crate) fn person_menu_lost_its_row(&self) -> bool {
+        match self.person_menu.target().map(|target| target.place) {
+            None | Some(MenuPlace::Window) => false,
+            Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
+            Some(MenuPlace::VoiceList(user)) => {
+                let room = self.client.voice_channel_of(user);
+                let shown = self.workspaces.get(self.ws_ix);
+                let mut rooms = shown.into_iter().flat_map(|w| &w.channels);
+                !rooms.any(|c| Some(c.id) == room)
+            }
+        }
+    }
+
     /// Whether `target`'s menu has how loud they are for you: for anyone else in voice,
     /// a room you aren't in too (you may be about to join). Their card is about more than
     /// voice, so More has it only while you share a call.

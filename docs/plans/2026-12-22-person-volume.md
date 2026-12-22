@@ -24,6 +24,11 @@ media server knows whose voice it doesn't send you, as it does when you deafen.)
 | Someone you've blocked is muted for you, until you choose otherwise | Their messages are folded and their camera hidden, so hearing them was the odd one out. The sign says "Blocked: muted for you". What you choose while they're blocked is kept apart, so unblocking brings back what they had before. The list of blocks is your account's; the choice is this device's, as every volume is. Weak spot: it isn't a ban. They still hear you, and aren't told |
 | It's about their voice only | The sound of a share gets a slider of its own under this one, in the same group of the menu |
 
+**When a share's sound joins** (`feat/share-sound`): `apply` in `call.rs` no longer has the
+`if was != controls.deafened` block, and `share_sounds.deafen(…)` sits inside it there. Keep
+that call, beside `own_volumes.deafen(…)`. `OwnVolumes` touches voices only (`always_heard`), so
+moving someone's volume must never resume a share sound of theirs that is paused.
+
 ## Slice 2: Deafen for everyone (not built)
 
 **What it's for.** Someone mustn't hear for a while: the guesser in a round of a party game, or

@@ -73,6 +73,8 @@ pub struct MenuSlider<A> {
     at: u8,
     said: SharedString,
     action: Rc<dyn Fn(u8) -> A>,
+    /// What Enter does, if not going back to the usual.
+    enter: Option<A>,
 }
 
 impl<A> MenuSlider<A> {
@@ -90,6 +92,7 @@ impl<A> MenuSlider<A> {
             at,
             said: format!("{at} %").into(),
             action: Rc::new(action),
+            enter: None,
         }
     }
 
@@ -99,9 +102,19 @@ impl<A> MenuSlider<A> {
         self
     }
 
-    /// What Enter does: back to the usual.
-    pub(super) fn usual(&self) -> A {
-        (self.action)(self.scale.usual)
+    /// Enter does this first, instead of going back to the usual.
+    pub fn on_enter(mut self, action: A) -> Self {
+        self.enter = Some(action);
+        self
+    }
+
+    /// What Enter does.
+    pub(super) fn entered(&self) -> A
+    where
+        A: Clone,
+    {
+        let enter = self.enter.clone();
+        enter.unwrap_or_else(|| (self.action)(self.scale.usual))
     }
 
     /// What it becomes when moved from where it is.
@@ -146,6 +159,7 @@ pub(super) fn row<V: 'static, A: 'static>(
         at,
         said,
         action,
+        enter: _,
     } = slider;
     let to = {
         let (set, action) = (set.clone(), action.clone());

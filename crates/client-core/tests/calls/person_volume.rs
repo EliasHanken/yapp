@@ -1,5 +1,7 @@
 //! How loud each person is for you, and muting someone for yourself.
 
+use yapp_client_core::paths::cache_path;
+
 use super::*;
 
 /// Alice in the lounge on `engine`, connected.
@@ -196,4 +198,29 @@ async fn someone_blocked_before_is_muted_from_a_calls_start(pool: PgPool) {
     assert!(state_becomes(&alice, CallState::Connected).await);
     assert!(alice.is_blocked(env.s.bob), "known once connected");
     assert!(eventually(T, || async { engine.volumes(1) == muted }).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn choices_that_cant_be_read_arent_written_over(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let config = env.config(env.origin(), "alice");
+    alice.shutdown().await;
+    let path = cache_path(&config.data_dir, &env.origin(), env.s.alice);
+    let kept = || rusqlite::Connection::open(&path).unwrap();
+    let write = "INSERT OR REPLACE INTO prefs (key, value) VALUES ('voice.person_volumes', ?1)";
+    kept().execute(write, ["[a newer app's]"]).unwrap();
+
+    let alice = ClientHandle::restore(config.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    let quiet = PersonVolume::new(40);
+    alice.set_person_volume(env.s.bob, quiet);
+    assert_eq!(alice.person_volume(env.s.bob), quiet, "for this run");
+    alice.shutdown().await;
+    let read = "SELECT value FROM prefs WHERE key = 'voice.person_volumes'";
+    let value: String = kept().query_row(read, [], |r| r.get(0)).unwrap();
+    assert_eq!(value, "[a newer app's]");
 }

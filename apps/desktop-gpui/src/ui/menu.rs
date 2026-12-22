@@ -269,7 +269,7 @@ impl<A: Clone + 'static> Menu<A> {
             .iter()
             .map(|e| match e {
                 Entry::Item(item) => Some(item.action.clone()),
-                Entry::Slider(slider) => Some(slider.usual()),
+                Entry::Slider(slider) => Some(slider.entered()),
                 Entry::Separator | Entry::Note(..) => None,
             })
             .collect();

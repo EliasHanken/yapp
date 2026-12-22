@@ -31,7 +31,8 @@ pub struct PersonVolume {
 /// It as kept.
 #[derive(Serialize, Deserialize)]
 struct Kept {
-    percent: u8,
+    /// Wider than ours: a newer app may go further, which is the most here.
+    percent: u64,
     #[serde(default)]
     muted: bool,
 }
@@ -40,7 +41,7 @@ impl From<Kept> for PersonVolume {
     fn from(kept: Kept) -> Self {
         PersonVolume {
             muted: kept.muted,
-            ..PersonVolume::new(kept.percent)
+            ..PersonVolume::new(kept.percent.min(Self::MOST.into()) as u8)
         }
     }
 }
@@ -48,7 +49,7 @@ impl From<Kept> for PersonVolume {
 impl From<PersonVolume> for Kept {
     fn from(volume: PersonVolume) -> Self {
         Kept {
-            percent: volume.percent,
+            percent: volume.percent.into(),
             muted: volume.muted,
         }
     }
@@ -101,13 +102,51 @@ pub(crate) type PersonVolumes = BTreeMap<UserId, PersonVolume>;
 
 /// What you chose, as kept.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "KeptChoices")]
 pub(crate) struct Choices {
     /// For whoever isn't as loud as usual.
     own: PersonVolumes,
     /// For people while you have them blocked, who are muted until you choose otherwise.
     /// Apart, so that unblocking someone brings back how loud they were.
     while_blocked: PersonVolumes,
+    /// What's kept couldn't be read. These hold for this run only, and what's kept stays
+    /// as it is: a version of the app that can read it may come.
+    #[serde(skip)]
+    unread: bool,
+}
+
+/// [`Choices`] as kept, each entry still to be read.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KeptChoices {
+    own: BTreeMap<String, serde_json::Value>,
+    while_blocked: BTreeMap<String, serde_json::Value>,
+}
+
+impl From<KeptChoices> for Choices {
+    fn from(kept: KeptChoices) -> Self {
+        Choices {
+            own: readable(kept.own),
+            while_blocked: readable(kept.while_blocked),
+            unread: false,
+        }
+    }
+}
+
+/// The entries that can be read: one that can't costs only itself.
+fn readable(kept: BTreeMap<String, serde_json::Value>) -> PersonVolumes {
+    let all = kept.len();
+    let read: PersonVolumes = kept
+        .into_iter()
+        .filter_map(|(user, volume)| {
+            Some((user.parse().ok()?, serde_json::from_value(volume).ok()?))
+        })
+        .collect();
+    if read.len() < all {
+        let lost = all - read.len();
+        tracing::warn!(lost, "couldn't read how loud some people are");
+    }
+    read
 }
 
 impl Choices {
@@ -191,7 +230,7 @@ fn change(sh: &Shared, change: impl FnOnce(&mut Choices) -> bool) {
     chosen(sh);
     // Queued before letting go, so the cache gets changes in the order made.
     let kept = sh.calls.change_person_volumes(|choices| {
-        if !change(choices) {
+        if !change(choices) || choices.unread {
             return Ok(());
         }
         let json = serde_json::to_string(choices).map_err(|e| e.to_string())?;
@@ -207,10 +246,19 @@ fn chosen(sh: &Shared) -> Arc<Choices> {
     if let Some(choices) = sh.calls.person_volumes() {
         return choices;
     }
-    let stored = sh.cache.pref(PREF).ok().flatten();
-    let choices = stored.and_then(|json| serde_json::from_str(&json).ok());
-    sh.calls
-        .remember_person_volumes(Arc::new(choices.unwrap_or_default()))
+    let stored = sh.cache.pref(PREF).map_err(|e| e.to_string());
+    let read = stored.and_then(|kept| match kept {
+        Some(json) => serde_json::from_str(&json).map_err(|e| e.to_string()),
+        None => Ok(Choices::default()),
+    });
+    let choices = read.unwrap_or_else(|error| {
+        tracing::warn!(error, "couldn't read how loud people are");
+        Choices {
+            unread: true,
+            ..Choices::default()
+        }
+    });
+    sh.calls.remember_person_volumes(Arc::new(choices))
 }
 
 #[cfg(test)]
@@ -238,6 +286,26 @@ mod tests {
         choices.set(ann, usual, true);
         assert_eq!(choices.of(ann, true), usual, "the usual is a choice too");
         assert_eq!(choices.of(ann, false), quiet);
+    }
+
+    #[test]
+    fn an_entry_that_cant_be_read_costs_only_itself() {
+        let [ann, bob, eve] = [UserId::new(), UserId::new(), UserId::new()];
+        let kept = format!(
+            r#"{{"own":{{"{ann}":{{"percent":300}},"{bob}":{{"loud":true}},"x":{{"percent":5}},
+            "{eve}":{{"percent":80,"muted":true,"since":"a newer app"}}}},"rooms":[]}}"#
+        );
+        let choices: Choices = serde_json::from_str(&kept).unwrap();
+        assert_eq!(
+            choices.of(ann, false),
+            PersonVolume::new(200),
+            "the most here"
+        );
+        assert_eq!(choices.of(bob, false), PersonVolume::default());
+        assert_eq!(choices.of(eve, false), PersonVolume::new(80).muted(true));
+        let again: Choices =
+            serde_json::from_str(&serde_json::to_string(&choices).unwrap()).unwrap();
+        assert_eq!(again, choices);
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub(crate) fn volume_actions(volume: PersonVolume) -> [PersonAction; 2] {
 }
 
 /// The slider, at `volume`. Moving it unmutes them: you want to hear the difference.
+/// Enter unmutes them too, as loud as they were.
 pub(crate) fn slider(volume: PersonVolume) -> MenuSlider<PersonAction> {
     let slider = MenuSlider::new(
         "Volume",
@@ -42,7 +43,9 @@ pub(crate) fn slider(volume: PersonVolume) -> MenuSlider<PersonAction> {
         |percent| PersonAction::Volume(PersonVolume::new(percent)),
     );
     match volume.is_muted() {
-        true => slider.said("Muted"),
+        true => slider
+            .said("Muted")
+            .on_enter(PersonAction::Volume(volume.muted(false))),
         false => slider,
     }
 }
