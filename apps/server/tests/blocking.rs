@@ -291,12 +291,14 @@ async fn a_block_takes_away_what_you_may_send_in_a_one_to_one_call(pool: PgPool)
         speak: true,
         share_screen: true,
         camera: true,
+        until: None,
     };
     let none = MediaRights {
         join: false,
         speak: false,
         share_screen: false,
         camera: false,
+        until: None,
     };
     let rights = async |who| {
         media_rights(&mut pool.acquire().await.unwrap(), who, ch)

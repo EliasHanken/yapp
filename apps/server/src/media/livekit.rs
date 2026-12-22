@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::MediaSource;
 
-use super::{BoxFuture, Credential, MediaBackend, Occupant, Pass, Present};
+use super::{BoxFuture, Connection, Credential, MediaBackend, Occupant, Pass, Present};
 
 /// How long the server's own token for one call to LiveKit lasts.
 const ADMIN_TTL: Duration = Duration::from_secs(60);
@@ -106,16 +106,32 @@ impl LiveKit {
         Ok(tracks)
     }
 
-    /// Take `who` out of their room and void the tokens they hold as of now, so neither
-    /// our pass nor the token LiveKit refreshed for them gets them back in. `None` if
-    /// they weren't there.
+    /// Take `who` out of their room and void the tokens they hold, so neither our pass nor
+    /// the token LiveKit renewed for them gets them back in. `None` if they weren't there.
+    ///
+    /// LiveKit voids tokens from before the second it's given, and renews someone's within
+    /// moments of their connecting. So it's given the next second: a pass we make in what's
+    /// left of this one is refused too, and their app gets in with another after that.
     async fn remove(&self, who: &Occupant) -> anyhow::Result<Option<Value>> {
-        let body = json!({
-            "room": who.room,
-            "identity": who.identity,
-            "revokeTokenTs": OffsetDateTime::now_utc().unix_timestamp(),
-        });
-        self.call("RemoveParticipant", Some(&who.room), &body).await
+        let second = || OffsetDateTime::now_utc().unix_timestamp();
+        let mut removed = None;
+        // Once more if that took into the next second: it may have renewed one in it.
+        for _ in 0..2 {
+            let void_before = second() + 1;
+            let body = json!({
+                "room": who.room,
+                "identity": who.identity,
+                "revokeTokenTs": void_before,
+            });
+            let there = self
+                .call("RemoveParticipant", Some(&who.room), &body)
+                .await?;
+            removed = removed.or(there);
+            if second() < void_before {
+                break;
+            }
+        }
+        Ok(removed)
     }
 
     /// Call `method` of LiveKit's room service, as an admin of `room` (or able to list
@@ -193,30 +209,51 @@ impl MediaBackend for LiveKit {
             let listed = self.call("ListRooms", None, &json!({})).await?;
             let mut everyone = Vec::new();
             for room in names(listed.as_ref(), "rooms", "name") {
-                let body = json!({ "room": room });
-                let present = self.call("ListParticipants", Some(&room), &body).await?;
-                let participants = present
-                    .as_ref()
-                    .and_then(|p| p["participants"].as_array())
-                    .into_iter()
-                    .flatten();
-                everyone.extend(participants.filter_map(|person| {
-                    let identity = person["identity"].as_str()?.to_owned();
-                    let camera = person["tracks"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|track| track["source"].as_str() == Some("CAMERA"));
-                    Some(Present {
-                        who: Occupant {
-                            room: room.clone(),
-                            identity,
-                        },
-                        camera,
-                    })
-                }));
+                everyone.extend(self.in_room(&room).await?);
             }
             Ok(everyone)
+        })
+    }
+
+    fn in_room<'a>(&'a self, room: &'a str) -> BoxFuture<'a, anyhow::Result<Vec<Present>>> {
+        Box::pin(async move {
+            let body = json!({ "room": room });
+            let present = self.call("ListParticipants", Some(room), &body).await?;
+            let participants = present
+                .as_ref()
+                .and_then(|p| p["participants"].as_array())
+                .into_iter()
+                .flatten();
+            Ok(participants.filter_map(|p| person_in(room, p)).collect())
+        })
+    }
+
+    fn restrict<'a>(
+        &'a self,
+        who: &'a Occupant,
+        sources: &'a [MediaSource],
+    ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
+        Box::pin(async move {
+            let sources: Vec<String> = sources
+                .iter()
+                .filter_map(|s| track_source(*s))
+                .map(str::to_uppercase)
+                .collect();
+            let body = json!({
+                "room": who.room,
+                "identity": who.identity,
+                "permission": {
+                    "canSubscribe": true,
+                    // An empty list of sources would allow them all.
+                    "canPublish": !sources.is_empty(),
+                    "canPublishData": false,
+                    "canPublishSources": sources,
+                },
+            });
+            let updated = self
+                .call("UpdateParticipant", Some(&who.room), &body)
+                .await?;
+            Ok(updated.as_ref().map(connection))
         })
     }
 
@@ -226,6 +263,57 @@ impl MediaBackend for LiveKit {
             Ok(())
         })
     }
+}
+
+/// `person` of a `ListParticipants` reply about `room`; `None` without a name.
+fn person_in(room: &str, person: &Value) -> Option<Present> {
+    let sends = person["tracks"].as_array().into_iter().flatten();
+    Some(Present {
+        who: Occupant {
+            room: room.to_owned(),
+            identity: person["identity"].as_str()?.to_owned(),
+        },
+        connection: connection(person),
+        may_send: may_send(&person["permission"]),
+        sends: sends
+            .filter_map(|track| media_source(track["source"].as_str()?))
+            .collect(),
+    })
+}
+
+/// LiveKit's id for the connection `person` has: a new one each time they connect.
+fn connection(person: &Value) -> Connection {
+    Connection(person["sid"].as_str().unwrap_or_default().to_owned())
+}
+
+/// What a participant's `permission` lets them publish; `None` if LiveKit doesn't say.
+fn may_send(permission: &Value) -> Option<Vec<MediaSource>> {
+    let permission = permission.as_object()?;
+    let may = |what: &str| permission.get(what).and_then(Value::as_bool) == Some(true);
+    // Everyone we let in may listen: without that, this isn't written as we read it, and
+    // a wrong guess would take people out.
+    if !may("can_subscribe") {
+        return None;
+    }
+    // Protobuf's JSON leaves out a field at its default: false, or an empty list.
+    if !may("can_publish") {
+        return Some(Vec::new());
+    }
+    let listed = permission
+        .get("can_publish_sources")
+        .and_then(Value::as_array);
+    let Some(listed) = listed.filter(|l| !l.is_empty()) else {
+        // To LiveKit, no list means everything.
+        return Some(super::SOURCES.map(|(source, _)| source).to_vec());
+    };
+    let names = listed.iter().filter_map(Value::as_str);
+    Some(names.filter_map(media_source).collect())
+}
+
+/// The source LiveKit calls `name` in its replies: [`track_source`]'s, in capitals.
+fn media_source(name: &str) -> Option<MediaSource> {
+    let named = |s: &MediaSource| track_source(*s).is_some_and(|n| n.eq_ignore_ascii_case(name));
+    super::SOURCES.iter().map(|(s, _)| *s).find(named)
 }
 
 /// LiveKit's name for `source` in a token's `canPublishSources`, if it has one.
@@ -275,6 +363,11 @@ mod tests {
     /// A LiveKit room service that answers `RemoveParticipant` with `status` and keeps
     /// the bodies it was sent.
     async fn fake_livekit(status: StatusCode) -> (LiveKit, Arc<Mutex<Vec<Value>>>) {
+        slow_livekit(status, Duration::ZERO).await
+    }
+
+    /// The same, taking `slow` for its first answer.
+    async fn slow_livekit(status: StatusCode, slow: Duration) -> (LiveKit, Arc<Mutex<Vec<Value>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         let app = axum::Router::new().route(
@@ -282,7 +375,14 @@ mod tests {
             post(move |Json(body): Json<Value>| {
                 let log = log.clone();
                 async move {
-                    log.lock().unwrap_or_else(|e| e.into_inner()).push(body);
+                    let before = {
+                        let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
+                        log.push(body);
+                        log.len() - 1
+                    };
+                    if before == 0 {
+                        tokio::time::sleep(slow).await;
+                    }
                     (status, Json(json!({})))
                 }
             }),
@@ -309,13 +409,31 @@ mod tests {
         let before = OffsetDateTime::now_utc().unix_timestamp();
         livekit.evict(&who).await.unwrap();
         let after = OffsetDateTime::now_utc().unix_timestamp();
+        // LiveKit refuses tokens from before the second it's given: those of this one too.
+        let this_second = before + 1..=after + 1;
         let body = seen.lock().unwrap()[0].clone();
         assert_eq!(body["room"], "room");
         assert_eq!(body["identity"], "someone");
         let revoked = body["revokeTokenTs"]
             .as_i64()
             .expect("revokeTokenTs is sent");
-        assert!((before..=after).contains(&revoked), "revoked as of now");
+        assert!(this_second.contains(&revoked), "{revoked} {this_second:?}");
+    }
+
+    /// A slow LiveKit may have renewed a token in the next second before it took them out.
+    #[tokio::test]
+    async fn a_removal_that_took_into_the_next_second_voids_that_ones_tokens_too() {
+        let (livekit, seen) = slow_livekit(StatusCode::OK, Duration::from_millis(1100)).await;
+        let who = Occupant {
+            room: "room".into(),
+            identity: "someone".into(),
+        };
+        livekit.evict(&who).await.unwrap();
+        let revoked: Vec<_> = (seen.lock().unwrap().iter())
+            .map(|body| body["revokeTokenTs"].as_i64().unwrap())
+            .collect();
+        assert_eq!(revoked.len(), 2, "once more, not for ever");
+        assert!(revoked[1] > revoked[0], "{revoked:?}");
     }
 
     #[tokio::test]

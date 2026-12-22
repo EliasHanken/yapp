@@ -98,6 +98,9 @@ pub struct Config {
     pub media: Option<Arc<dyn MediaBackend>>,
     /// How often the media server's rooms are checked against the seats.
     pub media_reconcile: Duration,
+    /// How often what everyone in a call may do is read again, whatever has or hasn't
+    /// told us of a change ([`crate::voice::rights`]).
+    pub voice_recheck: Duration,
     /// The GIF search provider (M1.5 slice 6); without one, there's no GIF search.
     pub gifs: Option<Arc<dyn GifProvider>>,
     /// GIF searches and trending pages per user: each costs a call to the provider.
@@ -219,6 +222,7 @@ impl Default for Config {
             voice_grace: crate::voice::DEFAULT_GRACE,
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
+            voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
             gifs: None,
             gif_searches_per_user: (30, Duration::from_secs(60)),
             // Five in five minutes: retrying someone who doesn't pick up a few times
@@ -1216,7 +1220,8 @@ async fn spawn_inner(
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
     crate::inbox::spawn_sweeper(state.clone());
-    crate::media::spawn_revoker(state.clone());
+    crate::media::spawn_follower(state.clone());
+    crate::voice::rights::spawn_clock(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());

@@ -42,7 +42,7 @@ pub type EncodedFrame = Utf8Bytes;
 
 pub use blocks::Blocks;
 pub use calls::CallEnded;
-pub use voice::{CameraRefused, JoinRefused, PingReported};
+pub use voice::{CameraRefused, JoinRefused, PingReported, SeatChange, SeatChanges, VoiceUpdated};
 
 /// Why the hub cancelled a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,8 +431,10 @@ pub struct Hub {
     queue_capacity: usize,
     next_id: AtomicU64,
     inner: RwLock<Inner>,
-    /// Told of every voice seat that ends, (who, where), when someone listens.
-    seat_ends: std::sync::Mutex<Option<mpsc::UnboundedSender<(UserId, ChannelId)>>>,
+    /// See [`Hub::rights_turn`].
+    next_rights_turn: AtomicU64,
+    /// Told of every voice seat the media server must follow, when someone listens.
+    seat_changes: std::sync::Mutex<Option<SeatChanges>>,
     /// Told of every call in a conversation that ends, when someone listens.
     call_ends: std::sync::Mutex<Option<mpsc::UnboundedSender<CallEnded>>>,
 }
@@ -443,7 +445,8 @@ impl Hub {
             queue_capacity: queue_capacity.max(1),
             next_id: AtomicU64::new(1),
             inner: RwLock::new(Inner::default()),
-            seat_ends: Default::default(),
+            next_rights_turn: AtomicU64::new(1),
+            seat_changes: Default::default(),
             call_ends: Default::default(),
         }
     }

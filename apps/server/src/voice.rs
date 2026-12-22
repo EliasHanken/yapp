@@ -1,6 +1,9 @@
 //! Voice channels (M2a slice 1): who may join which room, and keeping the hub's seats in
-//! step with access. The seats themselves live in the hub ([`crate::hub`]).
+//! step with access and with what each person may send ([`rights`]). The seats
+//! themselves live in the hub ([`crate::hub`]).
 //! A direct or group conversation's room is its call ([`crate::calls`]).
+
+pub mod rights;
 
 use std::time::Duration;
 
@@ -17,7 +20,7 @@ use crate::calls;
 use crate::direct_calls;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
-use crate::hub::{CameraRefused, JoinRefused, PingReported};
+use crate::hub::{CameraRefused, JoinRefused, PingReported, VoiceUpdated};
 
 /// How long a seat is held after its device's last connection drops.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
@@ -43,35 +46,44 @@ pub async fn join(
 ) -> Result<JoinVoiceResponse, AppError> {
     let room = room_if_readable(state, user, channel).await?;
     let conversation = matches!(room, Some(Room::Conversation));
-    let states = match room {
+    match room {
         None => {
             let mut conn = state.pool.acquire().await?;
             return Err(authz::refusal(&mut conn, user, channel).await);
         }
-        Some(Room::Conversation) => calls::join(state, user, session, channel, req).await?,
+        Some(Room::Conversation) => {
+            calls::join(state, user, session, channel, req).await?;
+        }
         Some(Room::None) => {
             return Err(AppError::InvalidRequest(
                 "that channel has no voice room".into(),
             ));
         }
-        Some(Room::Voice) => state
-            .hub
-            .join_voice(user, session, channel, req.self_mute, req.self_deaf)
-            .map_err(refused)?,
-    };
-    // Access may have gone between the check and taking the seat, with the recheck that
-    // follows a change running before the seat existed. Looking again closes that gap,
-    // and says what the pass may send.
-    let rights = media_rights(state, user, channel).await?;
-    if !rights.join {
-        state.hub.leave_voice_in(user, channel);
-        return Err(AppError::NotFound);
+        Some(Room::Voice) => {
+            state
+                .hub
+                .join_voice(user, session, channel, req.self_mute, req.self_deaf)
+                .map_err(refused)?;
+        }
     }
+    // Access, or what they may send, may have changed between the check and taking the
+    // seat, with the recheck that follows a change running before the seat existed.
+    // Looking again closes that gap, and says what the pass may send.
+    let rights = match rights::refresh(state, user, channel).await {
+        Err(AppError::NotFound) => {
+            state.hub.leave_voice_in(user, channel);
+            return Err(AppError::NotFound);
+        }
+        looked => looked?,
+    };
+    let states = state.hub.voice_states(&[channel]);
     let now = OffsetDateTime::now_utc();
+    // No pass for a seat that's elsewhere already (taken from another device meanwhile).
     let media = state
         .media
         .as_ref()
-        .map(|m| crate::media::grant(m.as_ref(), user, channel, rights, now));
+        .zip(rights)
+        .map(|(m, rights)| crate::media::grant(m.as_ref(), user, channel, rights, now));
     // Last, with the seat standing: an offer is only ever made between two seats.
     let direct = if conversation && features.direct_calls {
         direct_calls::offer(state, user, session, channel).await
@@ -112,10 +124,7 @@ pub async fn media_grant(
         .hub
         .voice_seat_here(user, session)
         .ok_or(AppError::NotFound)?;
-    let rights = media_rights(state, user, channel).await?;
-    if !rights.join {
-        return Err(AppError::NotFound);
-    }
+    let rights = rights::seated(state, user, channel).await?;
     let now = OffsetDateTime::now_utc();
     Ok(crate::media::grant(
         media.as_ref(),
@@ -141,7 +150,7 @@ pub async fn start_share(
         .hub
         .voice_seat_here(user, session)
         .ok_or(AppError::NotFound)?;
-    if !media_rights(state, user, channel).await?.share_screen {
+    if !rights::seated(state, user, channel).await?.share_screen {
         return Err(AppError::Forbidden);
     }
     let now = OffsetDateTime::now_utc();
@@ -171,7 +180,7 @@ pub async fn start_camera(
         .hub
         .voice_seat_here(user, session)
         .ok_or(AppError::NotFound)?;
-    if !media_rights(state, user, channel).await?.camera {
+    if !rights::seated(state, user, channel).await?.camera {
         return Err(AppError::Forbidden);
     }
     let max = state.config.voice_max_cameras;
@@ -224,38 +233,84 @@ pub fn stop_share(state: &AppState, user: UserId, session: SessionId) {
     state.hub.stop_sharing(user, session);
 }
 
-/// Change mute or deafen. Not found if `user` isn't in voice.
+/// Change mute or deafen. Not found if `user` isn't in voice; unmuting is refused, with
+/// the reason, where they may not speak now.
 /// Unmuting or undeafening shows you louder to everyone in the channel, so it counts
 /// against a limit; muting and deafening never do.
-pub fn update(state: &AppState, user: UserId, req: UpdateVoiceRequest) -> Result<(), AppError> {
+pub async fn update(
+    state: &AppState,
+    user: UserId,
+    req: UpdateVoiceRequest,
+) -> Result<(), AppError> {
     if req.self_mute == Some(false) || req.self_deaf == Some(false) {
         state.limit(RateLimitKind::Voice, user)?;
     }
-    if state.hub.update_voice(user, req.self_mute, req.self_deaf) {
-        Ok(())
-    } else {
-        Err(AppError::NotFound)
+    let change = || state.hub.update_voice(user, req.self_mute, req.self_deaf);
+    let mut changed = change();
+    let channel = state.hub.voice_channel_of(user);
+    if let (VoiceUpdated::MayNotSpeak, Some(channel)) = (changed, channel) {
+        // It may be over since it was last looked at.
+        hold_to_rights(state, user, channel).await?;
+        changed = change();
+    }
+    match (changed, state.hub.voice_channel_of(user)) {
+        (VoiceUpdated::Done, _) => Ok(()),
+        (VoiceUpdated::MayNotSpeak, Some(channel)) => {
+            Err(rights::why_silent(state, user, channel).await)
+        }
+        (VoiceUpdated::MayNotSpeak, None) | (VoiceUpdated::NotSeated, _) => Err(AppError::NotFound),
     }
 }
 
-/// What `users` can read changed: anyone of them in a voice channel they can no longer
-/// read leaves it now, and a call they can't join any more stops ringing them (their
-/// devices also reconnect, see [`crate::hub::Hub::access_changed`]).
+/// What `users` can read, or may do, changed: anyone of them in a voice channel they can
+/// no longer read leaves it now, anyone who may send something else than before is held
+/// to that in the call they're in, and a call they can't join any more stops ringing
+/// them (on a loss of access their devices also reconnect, see
+/// [`crate::hub::Hub::access_changed`]). `users` may be a whole workspace: nothing is
+/// read for those neither in a call nor rung by one.
 pub async fn recheck(state: &AppState, users: &[UserId]) {
+    let users = &state.hub.in_or_rung(users)[..];
     calls::recheck_rings(state, users).await;
     for user in users {
         let Some(channel) = state.hub.voice_channel_of(*user) else {
             continue;
         };
-        match can_read(state, *user, channel).await {
-            Ok(true) => {}
-            Ok(false) => state.hub.leave_voice_in(*user, channel),
-            Err(e) => {
-                // Failing closed: someone we can't vouch for leaves.
-                tracing::warn!(error = %e, "voice access recheck failed");
-                state.hub.leave_voice_in(*user, channel);
-            }
+        if let Err(e) = hold_to_rights(state, *user, channel).await {
+            // Failing closed: someone we can't vouch for leaves.
+            tracing::warn!(error = %e, "voice access recheck failed");
+            state.hub.leave_voice_in(*user, channel);
         }
+    }
+}
+
+/// `users` may do more again: give it back to them in the calls they're in. Nothing was
+/// taken from them now, so if that can't be read they stay as they are; it's read again soon
+/// ([`rights::spawn_clock`]).
+pub async fn give_back(state: &AppState, users: &[UserId]) {
+    for user in users {
+        let Some(channel) = state.hub.voice_channel_of(*user) else {
+            continue;
+        };
+        if let Err(e) = hold_to_rights(state, *user, channel).await {
+            tracing::warn!(error = %e, %user, "reading what someone in a call may do again failed");
+        }
+    }
+}
+
+/// Hold `user`'s seat in `channel` to what they may do there now; it ends if they may not
+/// be there. An error if that can't be read, and nothing changed.
+async fn hold_to_rights(
+    state: &AppState,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    match rights::refresh(state, user, channel).await {
+        Ok(_) => Ok(()),
+        Err(AppError::NotFound) => {
+            state.hub.leave_voice_in(user, channel);
+            Ok(())
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -311,16 +366,6 @@ async fn room_if_readable(
             "unknown medium {medium:?}"
         ))),
     }
-}
-
-/// [`authz::media_rights`], on a connection from the pool.
-async fn media_rights(
-    state: &AppState,
-    user: UserId,
-    channel: ChannelId,
-) -> Result<authz::MediaRights, AppError> {
-    let mut conn = state.pool.acquire().await?;
-    authz::media_rights(&mut conn, user, channel).await
 }
 
 pub(crate) async fn can_read(

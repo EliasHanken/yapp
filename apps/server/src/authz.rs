@@ -8,6 +8,7 @@
 //! may read its history to decide ([`can_read_history`]).
 
 use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
 use yapp_domain::{ChannelId, DmRequest, Seq, UserId, WorkspaceId};
 
 use crate::error::AppError;
@@ -176,6 +177,8 @@ pub struct MediaRights {
     pub share_screen: bool,
     /// Send their camera (`camera.v1`).
     pub camera: bool,
+    /// When this changes by itself (a time-out ends), if it does.
+    pub until: Option<OffsetDateTime>,
 }
 
 /// What `user` may do in `channel`'s voice room. Joining needs read access and, in a
@@ -187,19 +190,59 @@ pub async fn media_rights(
     user: UserId,
     channel: ChannelId,
 ) -> Result<MediaRights, AppError> {
-    let join = can_read(conn, user, channel).await?
-        && !crate::blocks::blocks_direct(conn, user, channel).await?;
-    // Timed out (beta slice 5b): they may listen, not be heard or seen.
-    let may_act = join
-        && crate::peace::ensure_may_act(conn, user, channel)
-            .await
-            .is_ok();
-    Ok(MediaRights {
-        join,
-        speak: may_act,
-        share_screen: may_act,
-        camera: may_act,
-    })
+    let rights = media_rights_of_each(conn, &[(user, channel)]).await?;
+    rights.into_iter().next().ok_or(AppError::NotFound)
+}
+
+/// [`media_rights`] for each of `who`, in their order: as many queries for a whole
+/// server's calls as for one person.
+pub async fn media_rights_of_each(
+    conn: &mut PgConnection,
+    who: &[(UserId, ChannelId)],
+) -> Result<Vec<MediaRights>, AppError> {
+    const MAY_JOIN: &str = concat!(
+        "SELECT c.id IS NOT NULL AND ",
+        readable_predicate!("s.user_id"),
+        " AND NOT ",
+        crate::blocks::blocks_direct_predicate!("s.user_id"),
+        " FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS s(user_id, channel_id, n) ",
+        "LEFT JOIN channels c ON c.id = s.channel_id ORDER BY s.n"
+    );
+    let (users, channels): (Vec<_>, Vec<_>) =
+        (who.iter().map(|(u, c)| (u.as_uuid(), c.as_uuid()))).unzip();
+    let may_join: Vec<Option<bool>> = sqlx::query_scalar(MAY_JOIN)
+        .bind(users)
+        .bind(channels)
+        .fetch_all(&mut *conn)
+        .await?;
+    // The gate is read here, so an answer that didn't come isn't taken for "they may not".
+    let gates = crate::peace::Gate::of_each(conn, who).await?;
+    let each = may_join.into_iter().zip(gates);
+    Ok(each
+        .map(|(join, gate)| MediaRights::of(join == Some(true), &gate))
+        .collect())
+}
+
+impl MediaRights {
+    /// For someone who may `join`, or not, held back by `gate`: timed out, say, they may
+    /// listen, not be heard or seen (beta slice 5b).
+    fn of(join: bool, gate: &crate::peace::Gate) -> MediaRights {
+        let held_back = match join {
+            true => gate.may_act().err(),
+            false => Some(AppError::NotFound),
+        };
+        let may_act = held_back.is_none();
+        MediaRights {
+            join,
+            speak: may_act,
+            share_screen: may_act,
+            camera: may_act,
+            until: match held_back {
+                Some(AppError::TimedOut(until)) => Some(until),
+                _ => None,
+            },
+        }
+    }
 }
 
 /// Every channel `user` may read, with its latest sequence number.

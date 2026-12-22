@@ -52,37 +52,37 @@ impl Gate {
         user: UserId,
         channel: ChannelId,
     ) -> Result<Gate, AppError> {
-        let row: Option<GateRow> = sqlx::query_as(
-            "SELECT m.role, u.kind = 'bot' AS bot, t.until, l.started_at, m.created_at, \
-             c.slow_mode_s, \
-             CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
+        let gates = Gate::of_each(conn, &[(user, channel)]).await?;
+        Ok(gates.into_iter().next().unwrap_or_default())
+    }
+
+    /// [`Self::of`] for each of `who`, in their order, in one query.
+    pub async fn of_each(
+        conn: &mut PgConnection,
+        who: &[(UserId, ChannelId)],
+    ) -> Result<Vec<Gate>, AppError> {
+        let (users, channels): (Vec<_>, Vec<_>) =
+            (who.iter().map(|(u, c)| (u.as_uuid(), c.as_uuid()))).unzip();
+        let rows: Vec<GateRow> = sqlx::query_as(
+            "SELECT m.role, coalesce(c.id IS NOT NULL AND u.kind = 'bot', false) AS bot, t.until, l.started_at, \
+             m.created_at, coalesce(c.slow_mode_s, 0) AS slow_mode_s, \
+             CASE WHEN w.rules <> '' THEN w.rules_version ELSE 0 END AS rules_version, \
              coalesce(m.rules_accepted_version, 0) AS rules_accepted \
-             FROM channels c \
-             JOIN workspaces w ON w.id = c.workspace_id \
-             JOIN users u ON u.id = $2 \
-             LEFT JOIN memberships m ON m.workspace_id = c.workspace_id AND m.user_id = $2 \
+             FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS s(user_id, channel_id, n) \
+             LEFT JOIN users u ON u.id = s.user_id \
+             LEFT JOIN channels c ON c.id = s.channel_id AND c.workspace_id IS NOT NULL \
+             LEFT JOIN workspaces w ON w.id = c.workspace_id \
+             LEFT JOIN memberships m ON m.workspace_id = c.workspace_id AND m.user_id = s.user_id \
              LEFT JOIN member_timeouts t ON t.workspace_id = c.workspace_id \
-                 AND t.user_id = $2 AND t.until > now() \
+                 AND t.user_id = s.user_id AND t.until > now() \
              LEFT JOIN workspace_lockdowns l ON l.workspace_id = c.workspace_id \
-             WHERE c.id = $1 AND c.workspace_id IS NOT NULL",
+             ORDER BY s.n",
         )
-        .bind(channel.as_uuid())
-        .bind(user.as_uuid())
-        .fetch_optional(conn)
+        .bind(users)
+        .bind(channels)
+        .fetch_all(conn)
         .await?;
-        let Some(row) = row else {
-            return Ok(Gate::default());
-        };
-        Ok(Gate {
-            role: row.role.as_deref().and_then(Role::parse),
-            bot: row.bot,
-            timed_out_until: row.until,
-            lockdown_since: row.started_at,
-            joined_at: row.created_at,
-            slow_mode_s: u32::try_from(row.slow_mode_s).unwrap_or(0),
-            rules_version: u32::try_from(row.rules_version).unwrap_or(0),
-            rules_accepted: u32::try_from(row.rules_accepted).unwrap_or(0),
-        })
+        Ok(rows.into_iter().map(Gate::from).collect())
     }
 
     /// Whether they may act at all: `TimedOut` while timed out; `Forbidden` for someone
@@ -139,6 +139,21 @@ struct GateRow {
     slow_mode_s: i32,
     rules_version: i32,
     rules_accepted: i32,
+}
+
+impl From<GateRow> for Gate {
+    fn from(row: GateRow) -> Gate {
+        Gate {
+            role: row.role.as_deref().and_then(Role::parse),
+            bot: row.bot,
+            timed_out_until: row.until,
+            lockdown_since: row.started_at,
+            joined_at: row.created_at,
+            slow_mode_s: u32::try_from(row.slow_mode_s).unwrap_or(0),
+            rules_version: u32::try_from(row.rules_version).unwrap_or(0),
+            rules_accepted: u32::try_from(row.rules_accepted).unwrap_or(0),
+        }
+    }
 }
 
 /// [`Gate::may_act`] for `user` in `channel`, for actions other than posting.

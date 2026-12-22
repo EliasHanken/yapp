@@ -58,6 +58,15 @@ impl MediaBackend for FakeMediaServer {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    fn restrict<'a>(
+        &'a self,
+        _: &'a Occupant,
+        _: &'a [yapp_protocol::share::MediaSource],
+    ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+
     fn evict<'a>(
         &'a self,
         _: &'a Occupant,
