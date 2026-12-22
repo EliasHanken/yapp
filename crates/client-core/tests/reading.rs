@@ -10,6 +10,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, PW, eventually};
+use tokio::sync::broadcast;
 use url::Url;
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, Seq};
@@ -237,6 +238,18 @@ async fn sent_seq(alice: &ClientHandle, key: yapp_domain::ClientMessageId) -> ya
     seq().unwrap()
 }
 
+/// Whether the next change of a read mark that `events` tell of was Mark unread.
+async fn said_marked_unread(events: &mut broadcast::Receiver<ClientEvent>) -> bool {
+    let told = tokio::time::timeout(T, async {
+        loop {
+            if let ClientEvent::ReadChanged { marked_unread, .. } = events.recv().await.unwrap() {
+                return marked_unread;
+            }
+        }
+    });
+    told.await.expect("told of it")
+}
+
 /// Mark unread (`read.unread.v1`) from a message on: unread at once where you chose it,
 /// live on your other devices, and for a device that signs in later.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -252,25 +265,23 @@ async fn marking_unread_on_one_device_moves_the_mark_back_on_all(pool: PgPool) {
     alice.send_message(ch, "three").await.unwrap();
     let from = sent_seq(&alice, two).await;
     assert!(eventually(T, || async { unread(&laptop, ch) == Some(3) }).await);
+    // Listening from before the read: it's said a moment after the count is down.
+    let mut on_phone = phone.events();
     laptop.mark_read(ch).await.unwrap();
-    assert!(eventually(T, || async { unread(&phone, ch) == Some(0) }).await);
+    assert!(!said_marked_unread(&mut on_phone).await, "read");
+    assert_eq!(unread(&phone, ch), Some(0));
     assert!(laptop.server_has_mark_unread());
 
-    let mut on_phone = phone.events();
     laptop.mark_unread(ch, from).await.unwrap();
     assert_eq!(unread(&laptop, ch), Some(2), "two and three, at once");
     assert!(
         eventually(T, || async { unread(&phone, ch) == Some(2) }).await,
         "live on your other devices"
     );
-    let told = tokio::time::timeout(T, async {
-        loop {
-            if let ClientEvent::ReadChanged { marked_unread, .. } = on_phone.recv().await.unwrap() {
-                return marked_unread;
-            }
-        }
-    });
-    assert!(told.await.unwrap(), "said to be marked unread, not read");
+    assert!(
+        said_marked_unread(&mut on_phone).await,
+        "said to be marked unread, not read"
+    );
     let tablet = device(&env, env.origin(), "bob", "tablet").await;
     assert!(
         eventually(T, || async { unread(&tablet, ch) == Some(2) }).await,
