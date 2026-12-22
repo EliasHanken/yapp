@@ -1291,6 +1291,15 @@ impl ClientHandle {
         self.shared.cache.unread(channel, self.shared.user.id)
     }
 
+    /// How many of `channel`'s unread messages mention you, less those you finished in
+    /// Activity: its red count.
+    pub fn unread_mentions(&self, channel: ChannelId) -> Result<u32> {
+        let me = &self.shared.user;
+        self.shared
+            .cache
+            .unread_mentions(channel, me.id, &me.username)
+    }
+
     /// Where you have read `channel` up to: later messages from others are new.
     pub fn read_up_to(&self, channel: ChannelId) -> Result<Seq> {
         self.shared.cache.read_up_to(channel, self.shared.user.id)

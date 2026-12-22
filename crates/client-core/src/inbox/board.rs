@@ -65,6 +65,22 @@ impl Look {
         }
     }
 
+    pub(super) fn reminders() -> Look {
+        Look {
+            reminders: true,
+            ..Look::default()
+        }
+    }
+
+    /// `channel`'s messages or read mark; its threads' too if `threads`.
+    pub(super) fn channel(channel: ChannelId, threads: bool) -> Look {
+        Look {
+            channels: HashSet::from([channel]),
+            threads,
+            ..Look::default()
+        }
+    }
+
     /// `event` happened. Everything that changes a source says so with one.
     pub(super) fn note(&mut self, event: &ClientEvent) {
         match event {
