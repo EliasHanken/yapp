@@ -27,11 +27,15 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use voice::{VOICE_APP, state_where};
-use yapp_domain::{ChannelId, TerminalId, UserId};
+use yapp_domain::{ChannelId, SessionId, TerminalId, UserId};
 use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::ListSessionsResponse;
 use yapp_protocol::terminal::{MAX_TERMINALS, TerminalShareDto};
 use yapp_protocol::version::FEATURES_HEADER;
 use yapp_server::app::Config;
+use yapp_server::authz::MediaRights;
+use yapp_server::hub::TerminalRefused;
+use yapp_server::media::{Suspects, reconcile};
 
 const APP: &[&str] = &[
     "resume.v1",
@@ -114,13 +118,19 @@ impl Call {
     }
 
     async fn checked_every(pool: PgPool, reconcile: Duration) -> Call {
+        Call::with(pool, reconcile, |_| {}).await
+    }
+
+    /// With a server set up as `change` says.
+    async fn with(pool: PgPool, reconcile: Duration, change: impl FnOnce(&mut Config)) -> Call {
         let media = FakeMedia::new();
-        let config = Config {
+        let mut config = Config {
             voice_recheck: NEVER,
             voice_changes_per_user: (1000, Duration::from_secs(10)),
             login_attempts: (1000, Duration::from_secs(60)),
             ..media.config(reconcile)
         };
+        change(&mut config);
         let c = Ctx::with_config(pool, config).await;
         let ws = c.s.ws_a;
         let alice = Person::new(&c, c.s.alice, c.login("alice").await).await;
@@ -170,6 +180,19 @@ impl Call {
         let r = self.ask(person, Method::PUT, TERMINAL).await;
         assert_eq!(r.status(), StatusCode::OK);
         r.json().await.unwrap()
+    }
+
+    /// The session `person`'s device signed in with.
+    async fn session(&self, person: &Person) -> SessionId {
+        let r = self.ask(person, Method::GET, "/v1/sessions").await;
+        let sessions = r.json::<ListSessionsResponse>().await.unwrap().sessions;
+        sessions.iter().find(|s| s.current).unwrap().id
+    }
+
+    async fn rename(&self, table: &str, to: &str) {
+        let sql = format!("ALTER TABLE {table} RENAME TO {to}");
+        let renamed = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&self.c.pool);
+        renamed.await.unwrap();
     }
 
     async fn stop(&self, person: &Person) {
@@ -368,6 +391,84 @@ async fn a_request_given_up_on_leaves_no_right_to_send(pool: PgPool) {
     // As long as the media server may take to answer.
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert!(call.sends_nothing(&call.alice).await);
+}
+
+/// She asks to confirm a share that goes on, and is refused before the media server is
+/// asked: her app reads any error as "send nothing", so nobody may be left thinking that
+/// she shares.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_ends_when_confirming_it_again_is_refused(pool: PgPool) {
+    let call = Call::with(pool, NEVER, |config| {
+        config.voice_changes_per_user = (3, Duration::from_secs(60));
+    })
+    .await;
+    for _ in 0..3 {
+        call.share(&call.alice).await;
+    }
+    let r = call.ask(&call.alice, Method::PUT, TERMINAL).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let said: Value = r.json().await.unwrap();
+    assert_eq!(said["error"]["limit"], "voice", "{said}");
+    assert_eq!(call.shown(&call.alice), None, "too often");
+    assert!(call.sends_nothing(&call.alice).await);
+
+    call.share(&call.bob).await;
+    call.rename("member_timeouts", "elsewhere").await;
+    let r = call.ask(&call.bob, Method::PUT, TERMINAL).await;
+    call.rename("elsewhere", "member_timeouts").await;
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(call.shown(&call.bob), None, "nobody could say if he may");
+    assert!(call.sends_nothing(&call.bob).await);
+}
+
+/// The media server is slow to answer her first request, and quick with the next: that
+/// the first came to nothing doesn't end what the second got.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_late_failure_doesnt_end_what_a_later_request_got(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.media.next_takes_ms.store(60_000, Ordering::SeqCst);
+    let slow = call.ask(&call.alice, Method::PUT, TERMINAL);
+    let again = async {
+        tokio::time::sleep(QUIET).await;
+        call.share(&call.alice).await
+    };
+    let (slow, share) = tokio::join!(slow, again);
+    assert_eq!(slow.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(call.shown(&call.alice), Some(share.id));
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(call.may_send_data(&call.alice), Some(true));
+}
+
+/// He leaves while he shares and is back before the media server heard of it: his app
+/// kept its connection there, and with it the right to send.
+#[sqlx::test(migrations = "./migrations")]
+async fn leaving_and_coming_back_at_once_keeps_no_right_to_send(pool: PgPool) {
+    let call = Call::start(pool).await;
+    // What follows of bob's waits behind this.
+    call.share(&call.bob).await;
+    let after = &call.media.next_answers_after_ms;
+    after.store(1500, Ordering::SeqCst);
+    call.stop(&call.bob).await;
+    assert!(eventually(|| after.load(Ordering::SeqCst) == 0).await);
+    call.share(&call.bob).await;
+
+    let r = call.ask(&call.bob, Method::DELETE, "/v1/voice").await;
+    assert!(r.status().is_success());
+    // He sits again, and it takes a while to read what he may do.
+    let mut held = call.c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE voice_mutes IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let back = call.c.sit(&call.bob.token, call.room);
+    let read = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(call.c.seat(call.room, call.bob.id).is_some());
+        held.rollback().await.unwrap();
+    };
+    tokio::join!(back, read);
+    assert!(call.sends_nothing(&call.bob).await);
+    assert!(call.may_send_data(&call.bob).is_some(), "he's still there");
 }
 
 /// Ways for bob not to be there, or not to be allowed, any more.
@@ -640,6 +741,124 @@ async fn only_someone_in_the_room_on_that_device_watches(pool: PgPool) {
     assert_eq!(other_device.status(), StatusCode::NOT_FOUND);
 }
 
+/// Alice shares and bob watches; both have another device, signed in and connected, that
+/// isn't in the call. Neither changes anything about it.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_devices_in_the_call_change_who_shares_and_watches(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let id = call.share(&call.alice).await.id;
+    call.watch(&call.bob, &call.alice).await;
+    while call.alice.listed().await.watchers.is_empty() {}
+    let alices = Person::new(&call.c, call.alice.id, call.c.login("alice").await).await;
+    let bobs = Person::new(&call.c, call.bob.id, call.c.login("bob").await).await;
+
+    call.stop(&alices).await;
+    let r = call.ask(&alices, Method::PUT, TERMINAL).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let path = format!("{TERMINAL}/watchers/{}", call.bob.id);
+    let r = call.ask(&alices, Method::DELETE, &path).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // Also when the call went to the other device since that was looked up.
+    let other = call.session(&alices).await;
+    let hub = &call.c.srv.state().hub;
+    assert!(!hub.remove_watcher(call.alice.id, other, call.bob.id));
+    call.unwatch(&bobs, &call.alice).await;
+
+    assert_eq!(call.shown(&call.alice), Some(id));
+    assert_eq!(call.may_send_data(&call.alice), Some(true));
+    call.watch(&call.kim, &call.alice).await;
+    let mut both = vec![call.bob.id, call.kim.id];
+    both.sort();
+    let listed = call.alice.listed().await;
+    assert_eq!((listed.id, listed.watchers), (id, both), "bob never left");
+}
+
+/// Taking someone off is remembered for the share, so only for people who could watch it,
+/// and it's limited like other small changes. So is watching.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_people_of_the_room_are_taken_off_and_not_without_end(pool: PgPool) {
+    let call = Call::with(pool, NEVER, |config| {
+        config.changes = (10, Duration::from_secs(60));
+    })
+    .await;
+    call.share(&call.bob).await;
+    let (id, token) = call.c.joined("max", call.c.s.ws_a, "member").await;
+    let max = Person::new(&call.c, id, token).await;
+    let off = async |who: UserId| {
+        let path = format!("{TERMINAL}/watchers/{who}");
+        call.ask(&call.bob, Method::DELETE, &path).await
+    };
+    for (who, why) in [(UserId::new(), "nobody"), (max.id, "not in the room")] {
+        assert_eq!(off(who).await.status(), StatusCode::NOT_FOUND, "{why}");
+    }
+    call.let_in(&max).await;
+    call.sit(&max).await;
+    let watching = call.watch(&max, &call.bob).await;
+    assert_eq!(watching.status(), StatusCode::NO_CONTENT);
+    assert_eq!(off(max.id).await.status(), StatusCode::NO_CONTENT);
+    let limited = |r: &Response| {
+        let wait = r.headers().get("retry-after");
+        let wait = wait.map_or(0, |w| w.to_str().unwrap().parse().unwrap());
+        // More than waiting for a fresh screen takes.
+        r.status() == StatusCode::TOO_MANY_REQUESTS && wait > 2
+    };
+    let mut refused = 0;
+    for _ in 0..10 {
+        refused += u32::from(limited(&off(max.id).await));
+    }
+    assert_eq!(refused, 3, "ten in all");
+    let mut refused = 0;
+    for _ in 0..11 {
+        refused += u32::from(limited(&call.watch(&call.kim, &call.bob).await));
+    }
+    assert_eq!(refused, 1, "ten of kim's");
+}
+
+/// What he may do was looked up, and he's timed out before his share begins.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_begins_only_with_the_right_as_it_is_then(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let session = call.session(&call.bob).await;
+    let hub = &call.c.srv.state().hub;
+    let now = time::OffsetDateTime::now_utc();
+    let begin = || hub.begin_terminal(call.bob.id, session, call.room, hub.terminal_turn(), now);
+
+    let share = begin().unwrap();
+    hub.end_terminal(call.bob.id, share.id);
+    let rights = MediaRights {
+        share_terminal: false,
+        ..MediaRights::ALL
+    };
+    hub.hold_to(call.bob.id, call.room, hub.rights_turn(), rights);
+    assert_eq!(begin(), Err(TerminalRefused::NotSeated));
+}
+
+/// A share the media server hasn't confirmed takes up a place already.
+#[sqlx::test(migrations = "./migrations")]
+async fn four_terminals_count_from_the_moment_theyre_asked_for(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let (id, token) = call.c.joined("max", call.c.s.ws_a, "member").await;
+    let max = Person::new(&call.c, id, token).await;
+    call.let_in(&max).await;
+    call.sit(&max).await;
+    for person in [&call.alice, &call.mira, &call.bob] {
+        call.share(person).await;
+    }
+    call.media
+        .next_answers_after_ms
+        .store(1000, Ordering::SeqCst);
+    let fourth = call.ask(&call.kim, Method::PUT, TERMINAL);
+    let fifth = async {
+        tokio::time::sleep(QUIET).await;
+        call.ask(&max, Method::PUT, TERMINAL).await.status()
+    };
+    let (fourth, fifth) = tokio::join!(fourth, fifth);
+    assert_eq!(
+        (fourth.status(), fifth),
+        (StatusCode::OK, StatusCode::CONFLICT)
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn four_terminals_at_most_in_a_call(pool: PgPool) {
     let call = Call::start(pool).await;
@@ -723,6 +942,27 @@ async fn the_check_of_the_rooms_takes_back_a_right_to_send(pool: PgPool) {
     assert!(call.media.enter(&pass.json().await.unwrap()));
     assert_eq!(call.may_send_data(&call.alice), Some(false));
     assert!(eventually(|| call.may_send_data(&call.alice) == Some(true)).await);
+}
+
+/// He stops sharing while the media server is being asked who may send what: its answer is
+/// from before, twice, and that's nothing he did.
+#[sqlx::test(migrations = "./migrations")]
+async fn stopping_during_a_check_of_the_rooms_takes_nobody_out(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let hub = &call.c.srv.state().hub;
+    let mut suspects = Suspects::default();
+    call.media.lists_after_ms.store(500, Ordering::SeqCst);
+    for _ in 0..3 {
+        call.share(&call.bob).await;
+        let check = reconcile(call.media.as_ref(), hub, &mut suspects);
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            call.stop(&call.bob).await;
+        };
+        let (checked, ()) = tokio::join!(check, stop);
+        checked.unwrap();
+        assert_eq!(call.may_send_data(&call.bob), Some(false), "he's in it");
+    }
 }
 
 /// A device whose connection was replaced before the old one was given up on: the new one

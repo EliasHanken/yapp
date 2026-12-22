@@ -14,6 +14,7 @@ use yapp_protocol::terminal::{MAX_TERMINALS, TerminalShareDto};
 
 use super::rights;
 use crate::app::AppState;
+use crate::authz;
 use crate::error::AppError;
 use crate::hub::{TerminalRefused, WatchRefused};
 
@@ -27,11 +28,27 @@ fn not_listening() -> AppError {
 /// `session`'s device shares a terminal in the call it's in, or goes on sharing it after
 /// connecting to the media server anew. Not found without a seat on this device or a
 /// media service; forbidden where `user` may not share one. Unless the media server says
-/// that they may send, there is no share: also one that went on is over.
+/// that they may send, there is no share. Whatever the error, one that went on is over,
+/// as the app takes it to mean that it may send nothing.
 pub(super) async fn share(
     state: &AppState,
     user: UserId,
     session: SessionId,
+) -> Result<TerminalShareDto, AppError> {
+    let turn = state.hub.terminal_turn();
+    let shared = begin(state, user, session, turn).await;
+    if shared.is_err() {
+        state.hub.terminal_refused(user, session, turn);
+    }
+    shared
+}
+
+/// [`share`], asked for in `turn`. What an error leaves behind is the caller's to end.
+async fn begin(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    turn: u64,
 ) -> Result<TerminalShareDto, AppError> {
     state.limit(RateLimitKind::Voice, user)?;
     let media = state.media.as_ref().ok_or(AppError::NotFound)?;
@@ -43,7 +60,7 @@ pub(super) async fn share(
         return Err(AppError::Forbidden);
     }
     let now = OffsetDateTime::now_utc();
-    let share = match hub.begin_terminal(user, session, channel, now) {
+    let share = match hub.begin_terminal(user, session, channel, turn, now) {
         Ok(share) => share,
         // The seat may have moved or ended while the rights were looked up.
         Err(TerminalRefused::NotSeated) => return Err(AppError::NotFound),
@@ -55,24 +72,22 @@ pub(super) async fn share(
         }
     };
     let telling = crate::media::tell(media.as_ref(), hub, user, channel);
-    let refused = match tokio::time::timeout(CONFIRMED_WITHIN, telling).await {
-        Ok(Ok(Some(_))) if hub.terminal_confirmed(user, share.id) => return Ok(share),
+    match tokio::time::timeout(CONFIRMED_WITHIN, telling).await {
+        Ok(Ok(Some(_))) if hub.terminal_confirmed(user, share.id) => Ok(share),
         // It was stopped, or its seat ended, meanwhile.
-        Ok(Ok(Some(_))) => AppError::NotFound,
-        Ok(Ok(None)) => {
-            AppError::Conflict("your app isn't connected to the call yet: try again in a moment")
-        }
+        Ok(Ok(Some(_))) => Err(AppError::NotFound),
+        Ok(Ok(None)) => Err(AppError::Conflict(
+            "your app isn't connected to the call yet: try again in a moment",
+        )),
         Ok(Err(e)) => {
             tracing::warn!(error = %e, %user, %channel, "letting someone share a terminal failed");
-            unanswered()
+            Err(unanswered())
         }
         Err(_) => {
             tracing::warn!(%user, %channel, "the media server didn't say in time that someone may share a terminal");
-            unanswered()
+            Err(unanswered())
         }
-    };
-    hub.end_terminal(user, share.id);
-    Err(refused)
+    }
 }
 
 fn unanswered() -> AppError {
@@ -115,15 +130,24 @@ pub(super) async fn watch(
     })
 }
 
-/// `session`'s device no longer shows its terminal to `watcher`. Not found if it shares
-/// none.
-pub(super) fn remove_watcher(
+/// `session`'s device no longer shows its terminal to `watcher`, who is remembered as long
+/// as it's shared: so only someone of the room, who could watch it. Not found otherwise,
+/// or if it shares none.
+pub(super) async fn remove_watcher(
     state: &AppState,
     user: UserId,
     session: SessionId,
     watcher: UserId,
 ) -> Result<(), AppError> {
-    match state.hub.remove_watcher(user, session, watcher) {
+    state.limit_change(user)?;
+    let hub = &state.hub;
+    let channel = hub
+        .voice_seat_here(user, session)
+        .ok_or(AppError::NotFound)?;
+    let mut conn = state.pool.acquire().await?;
+    let of_the_room = authz::can_read(&mut conn, watcher, channel).await?;
+    drop(conn);
+    match of_the_room && hub.remove_watcher(user, session, watcher) {
         true => Ok(()),
         false => Err(AppError::NotFound),
     }

@@ -444,6 +444,8 @@ pub struct Hub {
     inner: RwLock<Inner>,
     /// See [`Hub::rights_turn`].
     next_rights_turn: AtomicU64,
+    /// See [`Hub::terminal_turn`].
+    next_terminal_turn: AtomicU64,
     /// Told of every voice seat the media server must follow, when someone listens.
     seat_changes: std::sync::Mutex<Option<SeatChanges>>,
     /// Told of every call in a conversation that ends, when someone listens.
@@ -457,6 +459,7 @@ impl Hub {
             next_id: AtomicU64::new(1),
             inner: RwLock::new(Inner::default()),
             next_rights_turn: AtomicU64::new(1),
+            next_terminal_turn: AtomicU64::new(1),
             seat_changes: Default::default(),
             call_ends: Default::default(),
         }

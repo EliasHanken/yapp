@@ -52,6 +52,8 @@ pub struct FakeMedia {
     /// The next change to what someone may send is made, and it's this many milliseconds
     /// until the answer.
     pub next_answers_after_ms: AtomicU64,
+    /// Who is in its rooms was so this many milliseconds before each answer to that.
+    pub lists_after_ms: AtomicU64,
 }
 
 impl FakeMedia {
@@ -151,17 +153,16 @@ impl MediaBackend for FakeMedia {
     fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
         Box::pin(async move {
             self.answers().await?;
-            let rooms = self.rooms();
-            let present = rooms
-                .present
-                .iter()
-                .map(|(who, (connection, may))| Present {
-                    who: who.clone(),
-                    connection: connection.clone(),
-                    may_send: Some(may.clone()),
-                    sends: Vec::new(),
-                });
-            Ok(present.collect())
+            let present = |(who, (connection, may)): (&Occupant, &(Connection, MaySend))| Present {
+                who: who.clone(),
+                connection: connection.clone(),
+                may_send: Some(may.clone()),
+                sends: Vec::new(),
+            };
+            let present = self.rooms().present.iter().map(present).collect();
+            let after = self.lists_after_ms.load(Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(after)).await;
+            Ok(present)
         })
     }
 

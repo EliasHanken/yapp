@@ -6,6 +6,7 @@
 //! to stop sending to in the order it was decided.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
@@ -25,6 +26,9 @@ pub(super) struct Shared {
     /// The media server said that they may send. Until then nobody sees the share, and
     /// nobody can watch it.
     pub(super) confirmed: bool,
+    /// The turn of the last request for it ([`Hub::terminal_turn`]), which decides what
+    /// becomes of it.
+    asked: u64,
 }
 
 /// Every share going on.
@@ -185,15 +189,23 @@ impl Hub {
         done
     }
 
-    /// `user`'s device `session` wants to share a terminal in `channel`, from `now`. Nobody
-    /// is told yet: the media server has to say that they may send first
-    /// ([`Self::terminal_confirmed`]), or it is taken back ([`Self::end_terminal`]). One
-    /// they share already goes on as it was.
+    /// A turn for asking to share a terminal, taken as the request comes in: when several
+    /// cross, one that failed ends nothing that a later one asked for
+    /// ([`Self::terminal_refused`]).
+    pub fn terminal_turn(&self) -> u64 {
+        self.next_terminal_turn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// `user`'s device `session` wants to share a terminal in `channel`, from `now`, asked
+    /// for in `turn`. Nobody is told yet: the media server has to say that they may send
+    /// first ([`Self::terminal_confirmed`]), or it is taken back
+    /// ([`Self::terminal_refused`]). One they share already goes on as it was.
     pub fn begin_terminal(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
+        turn: u64,
         now: OffsetDateTime,
     ) -> Result<TerminalShareDto, TerminalRefused> {
         self.with_terminals(|inner, _| {
@@ -207,7 +219,8 @@ impl Hub {
             if !listening {
                 return Err(TerminalRefused::NotConnected);
             }
-            if let Some(shared) = seat.terminal {
+            if let Some(shared) = &mut seat.terminal {
+                shared.asked = shared.asked.max(turn);
                 return Ok(shared.share);
             }
             if going_on >= MAX_TERMINALS {
@@ -220,6 +233,7 @@ impl Hub {
             seat.terminal = Some(Shared {
                 share,
                 confirmed: false,
+                asked: turn,
             });
             let audience = Audience {
                 sharer: user,
@@ -259,6 +273,22 @@ impl Hub {
         })
     }
 
+    /// What `user`'s device `session` asked for in `turn` was refused: the terminal it
+    /// shares is over, unless it asked again since.
+    pub fn terminal_refused(&self, user: UserId, session: SessionId, turn: u64) {
+        self.with_terminals(|inner, out| {
+            let seat = inner.seats.by_user.get(&user);
+            let shared = seat.filter(|s| s.session == session);
+            let shared = shared.and_then(|s| s.terminal).filter(|t| t.asked <= turn);
+            let Some(id) = shared.map(|t| t.share.id) else {
+                return;
+            };
+            if let Some(audience) = inner.seats.terminals.remove(&id) {
+                inner.terminal_over(&audience, id, out);
+            }
+        });
+    }
+
     /// `user`'s share `id` is over, if it still goes on.
     pub fn end_terminal(&self, user: UserId, id: TerminalId) {
         self.with_terminals(|inner, out| {
@@ -267,6 +297,13 @@ impl Hub {
                 inner.terminal_over(&audience, id, out);
             }
         });
+    }
+
+    /// Who shares a terminal now, and in which room.
+    pub fn terminals_shared(&self) -> HashSet<(UserId, ChannelId)> {
+        let inner = self.read();
+        let shared = inner.seats.terminals.values();
+        shared.map(|a| (a.sharer, a.channel)).collect()
     }
 
     /// The terminal `user`'s device `session` shares.

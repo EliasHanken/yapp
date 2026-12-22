@@ -84,6 +84,6 @@ pub async fn remove_watcher(
 ) -> Result<StatusCode, AppError> {
     known_to(features)?;
     let watcher = parse_id::<UserId>(&watcher)?;
-    super::remove_watcher(&state, session.user.id, session.session_id, watcher)?;
+    super::remove_watcher(&state, session.user.id, session.session_id, watcher).await?;
     Ok(StatusCode::NO_CONTENT)
 }
