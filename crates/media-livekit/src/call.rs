@@ -30,6 +30,7 @@ use crate::even::{EvenVoices, is_voice};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
 use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
+use crate::sent::Sent;
 use crate::share::Sharer;
 use crate::share::watch::{Watchers, hear_everyone};
 use crate::stats::{self, Totals};
@@ -220,25 +221,29 @@ impl LiveKitCall {
         });
         let meter = meter::watch(track, events.clone());
         let events_for_share = events.clone();
+        let sharer = Sharer::new(screens, events_for_share.clone());
         let follower = tokio::spawn(follow(
             room.clone(),
             room_events,
             events,
-            deafened.clone(),
-            hear.map(|hear| Ears {
-                hear,
-                listening: ears.clone(),
-            }),
+            Hearing {
+                deafened: deafened.clone(),
+                ears: hear.map(|hear| Ears {
+                    hear,
+                    listening: ears.clone(),
+                }),
+                voices: voices.clone(),
+            },
             watchers.clone(),
-            voices.clone(),
+            vec![sharer.sent.clone()],
         ));
         let (platform, at_start) = match devices {
             Some(opened) => (Some(opened.platform), opened.at_start),
             None => (None, (Ok(()), Ok(()))),
         };
         let call = LiveKitCall {
-            camera: cameras.map(|cameras| CameraSender::new(cameras, events_for_share.clone())),
-            sharer: Sharer::new(screens, events_for_share),
+            camera: cameras.map(|cameras| CameraSender::new(cameras, events_for_share)),
+            sharer,
             watchers,
             voices,
             room,
@@ -552,6 +557,13 @@ fn hear_or_not(publication: &RemoteTrackPublication, deafened: bool) {
     }
 }
 
+/// What happens to the audio others send, as it arrives.
+struct Hearing {
+    deafened: Arc<AtomicBool>,
+    ears: Option<Ears>,
+    voices: Arc<EvenVoices>,
+}
+
 /// Headless only: hands what each person says to the call's `hear`.
 struct Ears {
     hear: Hear,
@@ -574,10 +586,9 @@ async fn follow(
     room: Arc<Room>,
     mut room_events: mpsc::UnboundedReceiver<RoomEvent>,
     events: CallEvents,
-    deafened: Arc<AtomicBool>,
-    ears: Option<Ears>,
+    hearing: Hearing,
     watchers: Arc<Watchers>,
-    voices: Arc<EvenVoices>,
+    sent: Vec<Sent>,
 ) {
     while let Some(event) = room_events.recv().await {
         match event {
@@ -600,15 +611,20 @@ async fn follow(
                 participant,
             } => {
                 watchers.subscribed(&track, &publication, &participant);
-                hear_or_not(&publication, deafened.load(Ordering::SeqCst));
+                hear_or_not(&publication, hearing.deafened.load(Ordering::SeqCst));
                 if let RemoteTrack::Audio(track) = track {
                     let identity = participant.identity().to_string();
                     if is_voice(publication.source()) {
-                        voices.follow(&identity, &track);
+                        hearing.voices.follow(&identity, &track);
                     }
-                    if let Some(ears) = &ears {
+                    if let Some(ears) = &hearing.ears {
                         ears.listen(&track, identity);
                     }
+                }
+            }
+            RoomEvent::LocalTrackRepublished { publication, .. } => {
+                for sent in &sent {
+                    sent.republished(&room, &publication).await;
                 }
             }
             RoomEvent::ActiveSpeakersChanged { .. } => {
@@ -744,6 +760,9 @@ fn without(message: &str, secret: &str) -> String {
     }
     message.replace(secret, "<redacted>")
 }
+
+#[cfg(test)]
+mod reconnect_tests;
 
 #[cfg(test)]
 mod tests {
