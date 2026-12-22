@@ -19,9 +19,9 @@ use crate::icons::Icon;
 use crate::lifecycle::PutAway;
 use crate::watching::SHARE_TILE_WIDTH;
 
-/// Whether the camera button shows: only in dev builds run with the test camera
-/// (`dev_camera.rs`), until the first-time preview comes (camera slice 7). So no app opens
-/// a real camera yet.
+/// Whether this app offers a camera of yours: the button, the preview, the effects and
+/// Settings › Video. Shipped apps do where [`shipped_on`] says; dev builds only with the
+/// test camera (`dev_camera.rs`), so walking one never opens a real camera.
 pub(crate) fn camera_shown() -> bool {
     #[cfg(debug_assertions)]
     {
@@ -29,8 +29,15 @@ pub(crate) fn camera_shown() -> bool {
     }
     #[cfg(not(debug_assertions))]
     {
-        false
+        shipped_on(std::env::consts::OS)
     }
+}
+
+/// The systems whose shipped apps offer the camera (`std::env::consts::OS`). Linux has no
+/// way to open one yet.
+#[cfg(any(test, not(debug_assertions)))]
+fn shipped_on(os: &str) -> bool {
+    matches!(os, "macos" | "windows")
 }
 
 /// What to say when your camera turned off because the app went `away`: nothing would
@@ -312,6 +319,15 @@ mod tests {
     use super::*;
 
     const ON: YourCamera = YourCamera::On;
+
+    #[test]
+    fn shipped_apps_offer_the_camera_on_macos_and_windows_only() {
+        assert!(shipped_on("macos") && shipped_on("windows"));
+        assert!(!shipped_on("linux") && !shipped_on("freebsd"));
+        if cfg!(not(debug_assertions)) {
+            assert_eq!(camera_shown(), shipped_on(std::env::consts::OS));
+        }
+    }
 
     #[test]
     fn the_button_turns_the_camera_on_and_off_and_keeps_its_name() {
