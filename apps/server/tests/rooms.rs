@@ -13,11 +13,11 @@ use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     AuditAction, AuditLogResponse, ChannelDto, CreateChannelResponse, ListWorkspacesResponse,
-    UserDto, WorkspaceDto,
+    MessageDto, UserDto, WorkspaceDto,
 };
 use yapp_protocol::rooms::{RoomSettingsDto, StartRoomResponse};
 use yapp_server::app::Config;
@@ -151,6 +151,28 @@ impl Ctx {
         let log: AuditLogResponse = r.json().await.unwrap();
         let said = |e: yapp_protocol::http::AuditEntryDto| (e.action, e.detail);
         log.entries.into_iter().map(said).collect()
+    }
+
+    /// `author` says in `channel` what's held, twice, and more; `moderator` releases the
+    /// first, drops the second, and deletes a message and a reply.
+    async fn moderated(&self, author: &str, moderator: &str, channel: ChannelId) {
+        for (method, done) in [(Method::POST, "/release"), (Method::DELETE, "")] {
+            self.say(author, channel, "darn").await;
+            let held: uuid::Uuid = sqlx::query_scalar("SELECT id FROM held_messages")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+            let path = format!("/v1/held/{held}{done}");
+            let r = self.call(moderator, method, &path, None).await;
+            assert!(r.status().is_success(), "{path}: {}", r.status());
+        }
+        let root = self.said(author, channel, "rude").await;
+        let reply = self.reply(author, channel, root).await;
+        for message in [root, reply] {
+            let path = format!("/v1/channels/{channel}/messages/{message}");
+            let r = self.call(moderator, Method::DELETE, &path, None).await;
+            assert!(r.status().is_success(), "{path}: {}", r.status());
+        }
     }
 
     /// Wait until `token` no longer sees `channel`.
@@ -514,6 +536,45 @@ async fn the_audit_log_doesnt_name_a_private_one(pool: PgPool) {
     assert_eq!(who(&entry.target), Some(c.s.bob));
 }
 
+/// Nor for what the word filter held there, or a message a moderator deleted.
+#[sqlx::test(migrations = "./migrations")]
+async fn moderating_a_private_one_doesnt_name_it_either(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let (mona_id, mona) = c.joined("mona", ws, "moderator").await;
+    let path = format!("/v1/workspaces/{ws}/word-filter");
+    let body = json!({ "pattern": "darn", "action": "hold" });
+    let r = c.post_json(&alice, &path, &body).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+
+    let private = c.room(&bob, ws, true).await.id;
+    let r = c.name(&bob, private, "surprise-for-adam").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let added = c.add_to(&bob, private, mona_id).await;
+    assert_eq!(added, StatusCode::NO_CONTENT);
+    c.moderated(&bob, &mona, private).await;
+    assert_eq!(c.end(&bob, private).await, StatusCode::NO_CONTENT);
+    let open = c.room(&bob, ws, false).await.id;
+    c.moderated(&bob, &mona, open).await;
+
+    let log = c.audit_of(&alice, ws).await;
+    let said: Vec<&str> = (log.iter().map(|(_, detail)| detail.as_str()))
+        .filter(|detail| detail.contains("room"))
+        .collect();
+    let of = |name: &str| {
+        [
+            format!("{name}, in a thread"),
+            name.to_owned(),
+            format!("{name} (held for review)"),
+            format!("{name}: “darn”"),
+            name.to_owned(),
+            format!("{name}: “darn”"),
+        ]
+    };
+    assert_eq!(said, [of("#bobs-room"), of("a private room")].concat());
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn its_maker_and_admins_rename_it(pool: PgPool) {
     let c = Ctx::with_config(pool, emptying(LONG)).await;
@@ -629,9 +690,12 @@ async fn admins_choose_who_makes_them_and_how_many(pool: PgPool) {
         StatusCode::OK
     );
     told_to_refetch(&mut bobs).await;
-    let room = c.room(&mod_, ws, false).await;
+    // A private one counts, so nobody is told to join what they may not see.
+    let room = c.room(&mod_, ws, true).await;
     let full = c.start(&bob, ws, false).await;
     assert_eq!(full.status(), StatusCode::CONFLICT);
+    let said = full.text().await.unwrap();
+    assert!(!said.contains("join"), "{said}");
     c.end(&mod_, room.id).await;
 
     c.set_rooms(&alice, ws, "moderators", 5).await;
@@ -782,7 +846,7 @@ impl Ctx {
         tokio::join!(ending, request).1
     }
 
-    async fn reply(&self, token: &str, room: ChannelId, root: yapp_domain::MessageId) {
+    async fn reply(&self, token: &str, room: ChannelId, root: MessageId) -> MessageId {
         let body = json!({
             "client_message_id": yapp_domain::ClientMessageId::new(),
             "body": "me too",
@@ -791,6 +855,7 @@ impl Ctx {
         let path = format!("/v1/channels/{room}/messages");
         let r = self.post_json(token, &path, &body).await;
         assert!(r.status().is_success(), "{}", r.status());
+        r.json::<MessageDto>().await.unwrap().id
     }
 
     /// `request` waits for its workspace, held as a change to its settings does, without

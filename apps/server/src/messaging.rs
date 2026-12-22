@@ -1245,17 +1245,14 @@ pub(crate) async fn delete_message_in(
             .await?
             .may_on(Power::DeleteOthersMessages, author_role)?;
         if !found.deleted {
-            let name: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
-                .bind(channel.as_uuid())
-                .fetch_one(&mut *tx)
-                .await?;
+            let place = moderation::name_in_log(&mut *tx, channel).await?;
             moderation::record_in_channel(
                 &mut *tx,
                 ws,
                 actor,
                 AuditAction::MessageDeleted,
                 Some(found.author),
-                &moderated_where(&name, found.thread_only),
+                &moderated_where(place, found.thread_only),
                 channel,
             )
             .await?;
@@ -1352,12 +1349,12 @@ async fn erase(
     })
 }
 
-/// Where a moderator deleted a message, for the audit log: the channel, and whether it
-/// was a reply only in a thread (never its text).
-fn moderated_where(channel_name: &str, thread_only: bool) -> String {
+/// Where a moderator deleted a message, for the audit log: the channel, as it's called
+/// there, and whether it was a reply only in a thread (never its text).
+fn moderated_where(channel: String, thread_only: bool) -> String {
     match thread_only {
-        true => format!("#{channel_name}, in a thread"),
-        false => format!("#{channel_name}"),
+        true => format!("{channel}, in a thread"),
+        false => channel,
     }
 }
 

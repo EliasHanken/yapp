@@ -127,7 +127,7 @@ pub(crate) async fn start(
             .await?;
     if open >= i64::from(settings.max_open) {
         return Err(AppError::Conflict(
-            "this workspace has as many rooms open as it may: join one, or wait until one ends",
+            "this workspace has as many rooms open as it may: wait until one ends",
         ));
     }
     let started = open_room(&mut tx, me, workspace, kind).await?;
@@ -375,7 +375,9 @@ async fn settings_of(
     lock: bool,
 ) -> Result<RoomSettingsDto, AppError> {
     let sql = match lock {
-        true => "SELECT room_makers, max_open_rooms FROM workspaces WHERE id = $1 FOR NO KEY UPDATE",
+        true => {
+            "SELECT room_makers, max_open_rooms FROM workspaces WHERE id = $1 FOR NO KEY UPDATE"
+        }
         false => "SELECT room_makers, max_open_rooms FROM workspaces WHERE id = $1",
     };
     let (who, max_open): (String, i32) = sqlx::query_as(sql)
