@@ -30,6 +30,7 @@ use crate::even::{EvenVoices, is_voice};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
 use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
+use crate::receiving;
 use crate::sent::Sent;
 use crate::share::Sharer;
 use crate::share::watch::{Watchers, hear_everyone};
@@ -542,7 +543,7 @@ fn others_speaking(room: &Room) -> Vec<HeardSpeaker> {
 /// Deafened: the media server stops sending us that track, and it isn't played.
 fn hear_or_not(publication: &RemoteTrackPublication, deafened: bool) {
     if publication.kind() == TrackKind::Audio {
-        publication.set_enabled(!deafened);
+        receiving::set(publication, !deafened);
     }
 }
 
@@ -601,7 +602,10 @@ async fn follow(
                 participant,
             } => {
                 watchers.subscribed(&track, &publication, &participant);
-                hear_or_not(&publication, hearing.deafened.load(Ordering::SeqCst));
+                // Only then: a track is heard as it arrives.
+                if hearing.deafened.load(Ordering::SeqCst) {
+                    hear_or_not(&publication, true);
+                }
                 if let RemoteTrack::Audio(track) = track {
                     let identity = participant.identity().to_string();
                     if is_voice(publication.source()) {
