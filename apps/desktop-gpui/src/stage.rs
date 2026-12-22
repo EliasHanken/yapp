@@ -267,9 +267,9 @@ impl Shell {
     }
 
     /// Someone on the stage, or a stand-in until their profile arrives.
-    fn stage_person(&self, state: &VoiceStateDto) -> UserDto {
-        self.client.known_user(state.user_id).unwrap_or(UserDto {
-            id: state.user_id,
+    pub(crate) fn person_in_call(&self, user: UserId) -> UserDto {
+        self.client.known_user(user).unwrap_or(UserDto {
+            id: user,
             username: String::new(),
             display_name: crate::calls::person_name(None),
             avatar: None,
@@ -322,7 +322,7 @@ impl Shell {
             .collect();
         let cameras = self.drawn_cameras();
         for state in people {
-            let person = self.stage_person(state);
+            let person = self.person_in_call(state.user_id);
             let level = self.speaking_level(state.user_id, cx);
             let caption = tile_caption(state, level.is_some());
             let label = match level.is_some() {
@@ -453,7 +453,7 @@ impl Shell {
         let faces: Vec<AnyElement> = people
             .iter()
             .map(|state| {
-                let person = self.stage_person(state);
+                let person = self.person_in_call(state.user_id);
                 let level = self.speaking_level(state.user_id, cx);
                 let ring = self.voice_ring(state.user_id);
                 let picture = self.render_avatar(&person, 28.0, cx);

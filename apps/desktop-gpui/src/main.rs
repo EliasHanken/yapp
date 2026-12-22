@@ -85,6 +85,7 @@ mod link_card;
 mod links;
 mod list_scroll;
 mod lit_faces;
+mod live_call;
 mod local_time;
 mod member_roles;
 mod members;

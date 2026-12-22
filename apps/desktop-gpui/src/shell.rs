@@ -424,6 +424,10 @@ pub struct Shell {
     pub(crate) enlarged_camera: Option<UserId>,
     /// What had the keys before something was enlarged over it (`escape.rs`).
     pub(crate) keys_before_enlarged: Option<FocusHandle>,
+    /// The card of your call (`live_call.rs`) shows only its faces, and when its picture
+    /// was last a new one.
+    pub(crate) call_card_folded: bool,
+    pub(crate) call_card_pictured: Option<Instant>,
     /// The rail, the sidebar, the messages and what's beside them, each drawn again only
     /// when something changed (see `sections.rs`).
     pub(crate) sections: crate::sections::Sections,
@@ -696,6 +700,8 @@ impl Shell {
             camera_videos: Default::default(),
             enlarged_camera: None,
             keys_before_enlarged: None,
+            call_card_folded: false,
+            call_card_pictured: None,
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
@@ -2233,11 +2239,16 @@ impl Shell {
             })
     }
 
-    pub(crate) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_sidebar(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
         self.lit_faces.begin();
         let card = self.render_user_card(cx);
+        let live_call = self.render_live_call(window, cx);
         let voice_bar = self.render_voice_bar(cx);
         let mut rosters = self.voice_rosters(cx);
         let landings = self.landings();
@@ -2442,6 +2453,7 @@ impl Shell {
                             .children(directs),
                     ),
             )
+            .children(live_call)
             .children(voice_bar)
             .child(card)
     }

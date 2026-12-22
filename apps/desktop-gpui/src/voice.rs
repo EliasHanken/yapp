@@ -451,6 +451,7 @@ impl Shell {
                         .into_any_element(),
                 )
             }
+            Face::OnCard(user) => self.render_lit_card_face(user, cx),
             Face::Yours => self.render_my_lit_face(cx),
         }
     }

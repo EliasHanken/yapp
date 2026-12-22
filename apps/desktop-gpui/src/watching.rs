@@ -165,8 +165,9 @@ pub(crate) fn share_name(name: &str, kind: Option<ShareKind>) -> String {
     format!("{name}'s {what}")
 }
 
-/// Whether `user`'s share is on screen: the conversation `open` is your call on this
-/// device (`here`), and its stage isn't `folded` away, or the share is `enlarged`.
+/// Whether `user`'s share is on the call's own screen: the conversation `open` is your
+/// call on this device (`here`), and its stage isn't `folded` away, or the share is
+/// `enlarged`.
 pub(crate) fn in_view(
     user: UserId,
     open: Option<ChannelId>,
@@ -333,7 +334,12 @@ impl Shell {
             self.stage_folded,
             self.enlarged_share,
         );
-        let Some(frame) = in_view.then(|| self.client.share_frame(user)).flatten() else {
+        let frame = match in_view {
+            true => self.client.share_frame(user),
+            // The card of your call takes one now and then while you look elsewhere.
+            false => self.picture_for_card(user, cx),
+        };
+        let Some(frame) = frame else {
             return false;
         };
         self.share_videos.put(user, frame, cx)
