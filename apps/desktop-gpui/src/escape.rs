@@ -119,9 +119,13 @@ impl Shell {
     }
 
     /// Whether the open channel's messages are out of sight: behind any of those, under a
-    /// page, or with something enlarged in their place. Nothing there is read meanwhile.
+    /// page, or with something enlarged or a thread in their place. Nothing there is read
+    /// meanwhile.
     pub(crate) fn channel_covered(&self, cx: &gpui::App) -> bool {
-        self.window_covered() || self.page_open() || self.is_open(Layer::EnlargedShare, cx)
+        self.window_covered()
+            || self.page_open()
+            || self.thread_covers_the_chat()
+            || self.is_open(Layer::EnlargedShare, cx)
     }
 
     /// Give the keys back to what had them before a share or camera was enlarged, once

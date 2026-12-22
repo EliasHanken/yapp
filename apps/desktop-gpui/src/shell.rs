@@ -440,6 +440,8 @@ pub struct Shell {
     /// (`watch_and_talk.rs`).
     pub(crate) only_picture: bool,
     pub(crate) chat_beside: bool,
+    /// The window is wide enough for the chat and a thread beside it (`thread_panel.rs`).
+    pub(crate) room_for_both: bool,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
@@ -733,6 +735,7 @@ impl Shell {
             keys_before_enlarged: None,
             only_picture: false,
             chat_beside: false,
+            room_for_both: true,
             stepped_in: Default::default(),
             side_panel: Default::default(),
             call_card_folded: false,
@@ -3137,7 +3140,7 @@ impl Render for Shell {
                     }
                     Some(_) => (None, None),
                     // No room for both: the thread is where the chat was.
-                    None if self.thread_covers_the_chat(window) => {
+                    None if self.thread_covers_the_chat() => {
                         let style = StyleRefinement::default().flex_1().w_full().min_h_0();
                         (Some(vec![place(&sections.side, style, window)]), None)
                     }
