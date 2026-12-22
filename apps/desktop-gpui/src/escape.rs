@@ -3,6 +3,9 @@
 //! suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
+//!
+//! Escape and every other shortcut reach the shell through what has the keys. When that
+//! leaves the screen (the composer, under an enlarged camera), the shell takes them.
 
 use gpui::{Context, Window};
 
@@ -25,6 +28,7 @@ pub(crate) enum Layer {
     /// The composer's Aa menu.
     FormatMenu,
     CallDetails,
+    /// A share or a camera filling the main area.
     EnlargedShare,
     Edit,
     QuickReactions,
@@ -106,6 +110,19 @@ impl Shell {
         self.window_covered() || self.page_open() || self.is_open(Layer::EnlargedShare, cx)
     }
 
+    /// Give the keys back to what had them before a share or camera was enlarged, once
+    /// none is, unless something else took them meanwhile.
+    pub(crate) fn return_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keys_before_enlarged.is_none() || self.is_open(Layer::EnlargedShare, cx) {
+            return;
+        }
+        if let Some(before) = self.keys_before_enlarged.take()
+            && self.focus.is_focused(window)
+        {
+            cx.defer_in(window, move |_, window, cx| window.focus(&before, cx));
+        }
+    }
+
     /// Escape away from the composer (on a message list): close the topmost open thing
     /// that isn't the composer's, which is kept (#270). Returns whether something closed.
     pub(crate) fn escape_outside_composer(
@@ -144,7 +161,10 @@ impl Shell {
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
-            Layer::EnlargedShare => self.enlarged_share = None,
+            Layer::EnlargedShare => {
+                self.enlarged_share = None;
+                self.enlarged_camera = None;
+            }
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,
             Layer::Confirm => self.answered(crate::confirm::Answer::No, window, cx),

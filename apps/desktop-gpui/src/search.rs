@@ -403,9 +403,12 @@ impl SearchOverlay {
             .collect();
         let me = self.client.user_id();
         // Asked each time: you may join or leave voice while the palette is open.
-        let in_voice = self.client.my_voice_channel().is_some();
+        let offer = palette::Offers {
+            voice: self.client.my_voice_channel().is_some(),
+            camera: crate::camera::camera_shown() && self.client.has_camera(),
+        };
         hits.extend(
-            palette::commands(&query, in_voice)
+            palette::commands(&query, offer)
                 .into_iter()
                 .filter(|c| {
                     *c != palette::Command::CaptureScreen || crate::quick_capture::available(cx)
@@ -413,7 +416,7 @@ impl SearchOverlay {
                 .map(Hit::Command),
         );
         let settings = find::matching(&query, &self.settings_pages, |tab, name| {
-            find::available(&self.client, tab, name)
+            find::offered(&self.client, tab, name, cx)
         });
         hits.extend(settings.into_iter().take(MAX_SETTINGS).map(Hit::Setting));
         hits.extend(

@@ -20,8 +20,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    CameraLook, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass,
-    NoiseFrames, PreviewSize, ShareFrames, ShareStarted, ShareTarget, TileSize,
+    CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
+    MeasuredStats, MediaPass, NoiseFrames, PreviewSize, SelfView, ShareFrames, ShareStarted,
+    ShareTarget, TileSize,
 };
 
 use crate::camera::CameraSender;
@@ -223,6 +224,8 @@ impl LiveKitCall {
         let keeper = tokio::spawn(microphone.clone().keep(room.clone(), events.clone()));
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
+        let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
+        let sent = [Some(&sharer.sent), camera.as_ref().map(|c| &c.sent)];
         let follower = tokio::spawn(follow(
             room.clone(),
             room_events,
@@ -237,14 +240,14 @@ impl LiveKitCall {
             },
             watchers.clone(),
             microphone.clone(),
-            vec![sharer.sent.clone()],
+            sent.into_iter().flatten().cloned().collect(),
         ));
         let (platform, at_start) = match devices {
             Some(opened) => (Some(opened.platform), opened.at_start),
             None => (None, (Ok(()), Ok(()))),
         };
         let call = LiveKitCall {
-            camera: cameras.map(|cameras| CameraSender::new(cameras, events_for_share)),
+            camera,
             sharer,
             watchers,
             voices,
@@ -406,14 +409,19 @@ impl Call for LiveKitCall {
     }
 
     fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+        let as_captured = |size| SelfView {
+            size,
+            mirrored: false,
+        };
+        let preview = preview.map(|(size, frames)| (as_captured(size), frames));
         self.sharer.preview.set(preview);
     }
 
-    fn start_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+    fn start_camera(&self, setup: CameraSetup) -> BoxFuture<'static, Result<(), CallError>> {
         let Some(camera) = &self.camera else {
             return Box::pin(async { Err(CallError::Camera("this app has no camera".into())) });
         };
-        Box::pin(camera.start(self.room.clone()))
+        Box::pin(camera.start(self.room.clone(), setup))
     }
 
     fn stop_camera(&self) -> BoxFuture<'static, ()> {
@@ -440,7 +448,7 @@ impl Call for LiveKitCall {
             .unwatch(&self.room, identity, TrackSource::Camera);
     }
 
-    fn camera_preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+    fn camera_preview(&self, preview: Option<(SelfView, ShareFrames)>) {
         if let Some(camera) = &self.camera {
             camera.preview.set(preview);
         }
@@ -640,6 +648,12 @@ async fn follow(
                 // First, so the call is never said to be back with you in it when you aren't.
                 microphone.reconnected(&room, &events);
                 events.send(CallEvent::Reconnected);
+                for sent in sent.iter().filter(|sent| sent.is_lost(&room)) {
+                    tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");
+                    if let Some(ended) = ended_by_reconnect(sent.source()) {
+                        events.send(ended);
+                    }
+                }
             }
             RoomEvent::Disconnected { reason } => {
                 events.send(CallEvent::Ended(end_of(reason.into())));
@@ -649,6 +663,17 @@ async fn follow(
         }
     }
     events.send(CallEvent::Ended(CallEnd::Lost));
+}
+
+/// What to say of a video from `source` that a reconnect left out of the room.
+fn ended_by_reconnect(source: TrackSource) -> Option<CallEvent> {
+    let why = "it couldn't be sent again after the connection dropped";
+    let end = CaptureEnd::Failed(why.into());
+    match source {
+        TrackSource::Screenshare => Some(CallEvent::ShareEnded(end)),
+        TrackSource::Camera => Some(CallEvent::CameraEnded(end)),
+        _ => None,
+    }
 }
 
 fn end_of(reason: DisconnectReason) -> CallEnd {

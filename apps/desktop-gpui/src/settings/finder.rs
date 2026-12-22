@@ -66,7 +66,7 @@ impl Finder {
 
 impl SettingsPanel {
     /// The pages in the menu now.
-    fn pages(&self, cx: &App) -> Vec<SettingsTab> {
+    pub(super) fn pages(&self, cx: &App) -> Vec<SettingsTab> {
         let groups = self.menu(cx).into_iter();
         groups.flat_map(|group| group.tabs).collect()
     }
@@ -74,7 +74,7 @@ impl SettingsPanel {
     pub(super) fn found(&self, cx: &App) -> Vec<Found> {
         let typed = self.finder.input.read(cx).text();
         find::matching(typed, &self.pages(cx), |tab, name| {
-            find::available(&self.client, tab, name)
+            find::offered(&self.client, tab, name, cx)
         })
     }
 

@@ -105,6 +105,8 @@ icons! {
     NoiseSuppression => "audio-lines",
     Share => "screen-share",
     StopSharing => "screen-share-off",
+    Camera => "video",
+    CameraOff => "video-off",
     Enlarge => "maximize-2",
     Shrink => "minimize-2",
     StopWatching => "eye-off",

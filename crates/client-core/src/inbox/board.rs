@@ -70,7 +70,7 @@ impl Look {
         match event {
             ClientEvent::ChannelsChanged => self.directory = true,
             ClientEvent::MessagesChanged { channel_id }
-            | ClientEvent::ReadChanged { channel_id } => {
+            | ClientEvent::ReadChanged { channel_id, .. } => {
                 self.channels.insert(*channel_id);
             }
             ClientEvent::ThreadChanged { channel_id, .. } => {

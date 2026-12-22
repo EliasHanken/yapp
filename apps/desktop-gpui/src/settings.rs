@@ -48,6 +48,7 @@ mod safety;
 mod sharing;
 mod sounds;
 mod two_factor;
+mod video;
 mod voice;
 mod webhooks;
 mod your_data;
@@ -73,6 +74,7 @@ pub enum SettingsTab {
     Appearance,
     Messages,
     Voice,
+    Video,
     Sharing,
     Sounds,
     Notifications,
@@ -102,6 +104,7 @@ impl SettingsTab {
         instance_admin: bool,
         ai_tools: bool,
         developer: bool,
+        camera: bool,
         workspace: Vec<SettingsTab>,
     ) -> Vec<TabGroup> {
         let mut you = vec![
@@ -116,6 +119,21 @@ impl SettingsTab {
         if developer {
             you.push(SettingsTab::Developer);
         }
+        let mut device = vec![
+            SettingsTab::Appearance,
+            SettingsTab::Messages,
+            SettingsTab::Voice,
+        ];
+        if camera {
+            device.push(SettingsTab::Video);
+        }
+        device.extend([
+            SettingsTab::Sharing,
+            SettingsTab::Sounds,
+            SettingsTab::Notifications,
+            SettingsTab::Privacy,
+            SettingsTab::About,
+        ]);
         let groups = [
             TabGroup {
                 title: "You",
@@ -123,16 +141,7 @@ impl SettingsTab {
             },
             TabGroup {
                 title: "This device",
-                tabs: vec![
-                    SettingsTab::Appearance,
-                    SettingsTab::Messages,
-                    SettingsTab::Voice,
-                    SettingsTab::Sharing,
-                    SettingsTab::Sounds,
-                    SettingsTab::Notifications,
-                    SettingsTab::Privacy,
-                    SettingsTab::About,
-                ],
+                tabs: device,
             },
             TabGroup {
                 title: "This workspace",
@@ -161,6 +170,7 @@ impl SettingsTab {
             SettingsTab::Appearance => Icon::Appearance,
             SettingsTab::Messages => Icon::Message,
             SettingsTab::Voice => Icon::Mic,
+            SettingsTab::Video => Icon::Camera,
             SettingsTab::Sharing => Icon::Share,
             SettingsTab::Sounds => Icon::Voice,
             SettingsTab::Notifications => Icon::Bell,
@@ -187,6 +197,7 @@ impl SettingsTab {
             SettingsTab::Appearance => "How YAPP looks on this device.",
             SettingsTab::Messages => "How your messages go from this device.",
             SettingsTab::Voice => "Your microphone and speakers, and how you talk in calls.",
+            SettingsTab::Video => "Your camera, what's behind you, and others' cameras.",
             SettingsTab::Sharing => "What sharing your screen can do on this device.",
             SettingsTab::Sounds => "Which sounds play on this device, and how loud.",
             SettingsTab::Notifications => "What notifies you on this device, and what it shows.",
@@ -211,6 +222,7 @@ impl SettingsTab {
             SettingsTab::Appearance => "Appearance",
             SettingsTab::Messages => "Messages",
             SettingsTab::Voice => "Voice",
+            SettingsTab::Video => "Video",
             SettingsTab::Sharing => "Sharing",
             SettingsTab::Sounds => "Sounds",
             SettingsTab::Notifications => "Notifications",
@@ -285,6 +297,7 @@ pub struct SettingsPanel {
     delete_account: delete_account::DeleteSection,
     voice: voice::VoicePage,
     capture: capture::CaptureSection,
+    video: Entity<video::VideoPage>,
     /// Why the last sound setting didn't save.
     sounds_result: Option<String>,
     /// Why the last notification setting didn't save.
@@ -504,6 +517,7 @@ impl SettingsPanel {
             ));
         }
         let voice = voice::VoicePage::new(theme, cx);
+        let video = cx.new(|cx| video::VideoPage::new(rt.clone(), client.clone(), theme, cx));
         let recovery = recovery::RecoveryCodesState::new(&theme, cx);
         subs.push(cx.subscribe_in(
             &recovery.password,
@@ -572,6 +586,7 @@ impl SettingsPanel {
             delete_account,
             voice,
             capture: capture::CaptureSection::new(cx),
+            video,
             sounds_result: None,
             notifications_result: None,
             appearance_result: None,
@@ -629,6 +644,7 @@ impl SettingsPanel {
         }
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
+        self.video.update(cx, |p, cx| p.set_theme(theme, cx));
         if let Some(developer) = &self.developer {
             developer.update(cx, |d, cx| d.set_theme(theme, cx));
         }
@@ -1155,7 +1171,6 @@ impl SettingsPanel {
             )
     }
 
-    /// The open workspace's pages this person manages, in the menu's order.
     /// The menu: the pages there are for you now, in their groups.
     fn menu(&self, cx: &App) -> Vec<TabGroup> {
         let ai_tools = self.ai_tools.as_ref().is_some_and(|p| p.read(cx).offered());
@@ -1163,10 +1178,12 @@ impl SettingsPanel {
             self.invites.is_some(),
             ai_tools,
             self.developer.is_some(),
+            crate::camera::camera_shown(),
             self.workspace_tabs(cx),
         )
     }
 
+    /// The open workspace's pages this person manages, in the menu's order.
     fn workspace_tabs(&self, cx: &App) -> Vec<SettingsTab> {
         let mut tabs = Vec::new();
         if self.apps.is_some() {
@@ -1196,13 +1213,24 @@ impl SettingsPanel {
         self.select_tab(SettingsTab::Apps, cx);
     }
 
+    /// Let go of the camera the Video page's preview holds, if any.
+    pub(crate) fn close_camera_preview(&mut self, cx: &mut Context<Self>) {
+        self.video.update(cx, |page, cx| page.left(cx));
+    }
+
+    /// Start preview, on the Video page.
+    #[cfg(test)]
+    pub(crate) fn start_camera_preview(&mut self, cx: &mut Context<Self>) {
+        self.video.update(cx, |page, cx| page.start_preview(cx));
+    }
+
     /// A page picked in the menu: nothing is being shown any more.
     fn go_to(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         find::forget(cx);
         self.select_tab(tab, cx);
     }
 
-    fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+    pub(crate) fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if tab == self.tab {
             return;
         }
@@ -1211,6 +1239,7 @@ impl SettingsPanel {
         }
         // Another page's keys are its own.
         self.stop_picking_capture_keys(cx);
+        self.close_camera_preview(cx);
         // Leaving AI tools forgets a token on screen and what was typed.
         if let (SettingsTab::AiTools, Some(page)) = (self.tab, &self.ai_tools) {
             page.update(cx, |p, cx| p.left(cx));
@@ -1226,6 +1255,9 @@ impl SettingsPanel {
         self.page_scroll.set_offset(Default::default());
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
+        }
+        if tab == SettingsTab::Video {
+            self.video.update(cx, |p, cx| p.opened(cx));
         }
         if tab == SettingsTab::Privacy {
             self.privacy.reload();
@@ -1278,6 +1310,7 @@ impl SettingsPanel {
             | SettingsTab::Appearance
             | SettingsTab::Messages
             | SettingsTab::Voice
+            | SettingsTab::Video
             | SettingsTab::Sharing
             | SettingsTab::Sounds
             | SettingsTab::Notifications
@@ -1476,6 +1509,7 @@ impl Render for SettingsPanel {
             SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsTab::Messages => self.render_messages(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
+            SettingsTab::Video => self.video.clone().into_any_element(),
             SettingsTab::Sharing => div()
                 .flex()
                 .flex_col()
@@ -1606,7 +1640,7 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
 
-    pub(super) const ALL_TABS: [SettingsTab; 19] = [
+    pub(super) const ALL_TABS: [SettingsTab; 20] = [
         SettingsTab::Profile,
         SettingsTab::Account,
         SettingsTab::Devices,
@@ -1616,6 +1650,7 @@ mod tests {
         SettingsTab::Appearance,
         SettingsTab::Messages,
         SettingsTab::Voice,
+        SettingsTab::Video,
         SettingsTab::Sharing,
         SettingsTab::Sounds,
         SettingsTab::Notifications,
@@ -1905,15 +1940,36 @@ mod tests {
     pub(super) fn everything_on(
         view: &Entity<SettingsPanel>,
         cx: &mut VisualTestContext,
+        rt: &tokio::runtime::Runtime,
         client: &ClientHandle,
     ) {
-        server_has(view, cx, client, find::tests::Has::ALL);
+        server_has(view, cx, rt, client, find::tests::Has::ALL);
+    }
+
+    /// Quick capture is there, taking made-up pictures. Returns the keys it registers.
+    fn pretend_capture(
+        client: &ClientHandle,
+        rt: &tokio::runtime::Runtime,
+        cx: &mut App,
+    ) -> yapp_global_keys::FakeKeys {
+        use yapp_media_livekit::capture::still::TestStills;
+
+        let keys = yapp_global_keys::FakeKeys::default();
+        let ports = crate::quick_capture::Ports {
+            stills: std::sync::Arc::new(TestStills::default()),
+            keys: Some(std::rc::Rc::new(keys.clone())),
+            float: |_| None,
+        };
+        crate::quick_capture::install(ports, cx);
+        crate::quick_capture::begin(client.clone(), rt.handle().clone(), cx).unwrap();
+        keys
     }
 
     /// Your profile loaded, and what `has` says on the server and this computer.
     pub(super) fn server_has(
         view: &Entity<SettingsPanel>,
         cx: &mut VisualTestContext,
+        rt: &tokio::runtime::Runtime,
         client: &ClientHandle,
         has: find::tests::Has,
     ) {
@@ -1921,6 +1977,11 @@ mod tests {
         client.pretend_server_has_two_factor(has.two_factor);
         client.pretend_server_has_profile_extras(has.profile_extras);
         client.pretend_audio_devices(has.devices());
+        has.pretend_camera(client, cx);
+        cx.update(|_, cx| match has.capture {
+            true => drop(pretend_capture(client, rt, cx)),
+            false => crate::quick_capture::end(cx),
+        });
         let me = ProfileDto::default_for(client.user());
         cx.update(|_, cx| {
             view.update(cx, |p, cx| {
@@ -2164,21 +2225,10 @@ mod tests {
 
     #[gpui::test]
     fn the_capture_shortcut_is_turned_on_and_its_keys_changed_here(cx: &mut TestAppContext) {
-        use yapp_media_livekit::capture::still::TestStills;
-
         let (view, cx, rt, client) = panel(cx, SettingsTab::Sharing);
         let group = "Send part of your screen";
         assert!(!has_card(cx, group), "no such shortcut here");
-        let keys = yapp_global_keys::FakeKeys::default();
-        cx.update(|_, cx| {
-            let ports = crate::quick_capture::Ports {
-                stills: std::sync::Arc::new(TestStills::default()),
-                keys: Some(std::rc::Rc::new(keys.clone())),
-                float: |_| None,
-            };
-            crate::quick_capture::install(ports, cx);
-            crate::quick_capture::begin(client.clone(), rt.handle().clone(), cx).unwrap();
-        });
+        let keys = cx.update(|_, cx| pretend_capture(&client, &rt, cx));
         redraw(&view, cx);
         assert!(has_card(cx, group));
         assert!(keys.registered().is_empty(), "off");
@@ -2251,19 +2301,19 @@ mod tests {
             tabs: vec![Invites, RateLimits],
         };
         assert_eq!(
-            SettingsTab::groups(false, false, false, vec![]),
+            SettingsTab::groups(false, false, false, false, vec![]),
             vec![you.clone(), device.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(false, false, false, vec![Apps, Webhooks]),
+            SettingsTab::groups(false, false, false, false, vec![Apps, Webhooks]),
             vec![you.clone(), device.clone(), workspace.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true, false, false, vec![]),
+            SettingsTab::groups(true, false, false, false, vec![]),
             vec![you.clone(), device.clone(), server.clone()]
         );
         assert_eq!(
-            SettingsTab::groups(true, false, false, vec![Apps, Webhooks]),
+            SettingsTab::groups(true, false, false, false, vec![Apps, Webhooks]),
             vec![you.clone(), device.clone(), workspace, server]
         );
         let you_with_ai = TabGroup {
@@ -2275,14 +2325,23 @@ mod tests {
             tabs: vec![Apps, Webhooks, WorkspaceAiTools],
         };
         assert_eq!(
-            SettingsTab::groups(false, true, false, vec![Apps, Webhooks, WorkspaceAiTools]),
+            SettingsTab::groups(
+                false,
+                true,
+                false,
+                false,
+                vec![Apps, Webhooks, WorkspaceAiTools]
+            ),
             vec![you_with_ai, device.clone(), workspace_with_ai]
         );
+        // Video comes after Voice, where this app offers the camera.
+        let with_video = SettingsTab::groups(false, false, false, true, vec![]);
+        assert_eq!(with_video[1].tabs[2..5], [Voice, Video, Sharing]);
         // Developer is the last of "You", where the server has it.
         let mut you_making = you;
         you_making.tabs.push(Developer);
         assert_eq!(
-            SettingsTab::groups(false, false, true, vec![]),
+            SettingsTab::groups(false, false, true, false, vec![]),
             vec![you_making, device]
         );
     }
@@ -2326,7 +2385,7 @@ mod tests {
     }
 
     fn server_groups(invites: &Option<Remote<Vec<InviteDto>>>) -> usize {
-        SettingsTab::groups(invites.is_some(), false, false, vec![])
+        SettingsTab::groups(invites.is_some(), false, false, false, vec![])
             .iter()
             .filter(|g| g.title == "This server")
             .count()

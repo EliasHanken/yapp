@@ -751,15 +751,24 @@ impl StreamDelegate {
     }
 }
 
-/// Holds App Nap off while it lives.
+/// Holds App Nap off while it lives, or the screen on ([`KeepAwake::screen`]).
 pub(crate) struct KeepAwake(Retained<ProtocolObject<dyn NSObjectProtocol>>);
 
 impl KeepAwake {
     pub(crate) fn new(reason: &str) -> Self {
-        let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-            NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical,
-            &NSString::from_str(reason),
-        );
+        let options = NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical;
+        Self::begin(options, reason)
+    }
+
+    /// The screen doesn't go off, nor the screen saver come on, for want of a key or the
+    /// mouse. The person can still lock it.
+    pub(crate) fn screen(reason: &str) -> Self {
+        Self::begin(NSActivityOptions::IdleDisplaySleepDisabled, reason)
+    }
+
+    fn begin(options: NSActivityOptions, reason: &str) -> Self {
+        let activity = NSProcessInfo::processInfo()
+            .beginActivityWithOptions_reason(options, &NSString::from_str(reason));
         KeepAwake(activity)
     }
 }

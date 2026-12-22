@@ -214,7 +214,8 @@ impl ClientHandle {
 
     /// Make the picture at `path` your camera's background and choose it: decoded here,
     /// cropped to fill 1280×720, kept as our own copy in the app's data folder (the
-    /// original isn't kept or watched; its name, path and metadata go nowhere). At most
+    /// original isn't kept or watched; its name, path and metadata go nowhere), in place
+    /// of the last one. At most
     /// 20 MB and 8192 pixels a side. On an error your choice stays as it was.
     pub async fn import_camera_background(&self, path: &Path) -> Result<(), BackgroundError> {
         let (from, to) = (
@@ -226,6 +227,18 @@ impl ClientHandle {
             .map_err(|e| BackgroundError::Unreadable(format!("importing stopped: {e}")))??;
         self.set_camera_effect(CameraEffect::YourImage);
         Ok(())
+    }
+
+    /// Your own background as kept on this device, if you imported one, small: cropped to
+    /// fill `width`×`height`, for choosing it by.
+    pub async fn your_background_thumbnail(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Option<BackgroundPicture> {
+        let kept = backgrounds::yours_path(&self.shared.cache_path);
+        let small = move || backgrounds::thumbnail(&kept, (width.max(1), height.max(1)));
+        tokio::task::spawn_blocking(small).await.ok().flatten()
     }
 
     /// Why your camera's effect isn't running as chosen, while it isn't; `None` while it

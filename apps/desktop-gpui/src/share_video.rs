@@ -1,19 +1,23 @@
-//! The newest picture of each share you watch, ready to draw (M2b slice 3).
+//! The newest picture of each share or camera you watch, ready to draw (M2b slice 3).
 //!
 //! On macOS a frame is the decoder's own `CVPixelBuffer`, which GPUI's `surface` draws
 //! as it is: no copy, no conversion. Elsewhere the engine hands over BGRA, converted
 //! off this thread, and its bytes become a GPUI image as they are, uploaded to the GPU
-//! once drawn. Each replaced
-//! image has to be given back to GPUI (`drop_image`), or the GPU keeps it: [`put`] and
-//! [`keep_only`] return those for the caller to drop.
+//! once drawn. Each replaced image is given back to GPUI (`drop_image`), or the GPU
+//! keeps it.
 //!
-//! [`put`]: ShareVideos::put
-//! [`keep_only`]: ShareVideos::keep_only
+//! Each is a view of its own ([`Video`]): a picture comes up to 30 times a second from
+//! each of nine cameras, and draws that video, not the app around it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui::RenderImage;
+use gpui::{
+    App, AppContext as _, Context, Entity, IntoElement, ObjectFit, Render, RenderImage,
+    Styled as _, StyledImage as _, Window, img,
+};
+#[cfg(target_os = "macos")]
+use gpui::{div, surface};
 use yapp_client_core::call::{Picture, ShareFrame};
 use yapp_domain::UserId;
 
@@ -60,56 +64,119 @@ pub(crate) fn drawable(frame: ShareFrame) -> Option<Shown> {
     Some(shown(Drawable::Image(Arc::new(image))))
 }
 
-/// The newest picture of each share watched.
-#[derive(Default)]
-pub(crate) struct ShareVideos {
-    shown: HashMap<UserId, Shown>,
+/// One share's or camera's video: a view of its own, so a new picture redraws it and not
+/// the shell around it (`sections.rs`).
+pub(crate) struct Video {
+    shown: Shown,
+    /// How it fills the place it's drawn in, set by whoever draws it there.
+    fit: Fit,
 }
 
-impl ShareVideos {
-    /// Show `frame` for `user`'s share. Returns the image it replaces, for the caller to
-    /// give back to GPUI.
-    pub(crate) fn put(&mut self, user: UserId, frame: ShareFrame) -> Option<Arc<RenderImage>> {
-        let shown = drawable(frame)?;
-        self.shown.insert(user, shown).and_then(image_of)
+/// How a video fills the place it's drawn in, its shape kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fit {
+    /// All of it, with bars beside it if the shapes differ.
+    Whole,
+    /// All of the place, the video's edges cut off if the shapes differ.
+    Filled,
+}
+
+impl Render for Video {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let fit = match self.fit {
+            Fit::Whole => ObjectFit::Contain,
+            Fit::Filled => ObjectFit::Cover,
+        };
+        match &self.shown.picture {
+            #[cfg(target_os = "macos")]
+            Drawable::Surface(frame) => match yapp_media_livekit::pixel_buffer(frame) {
+                Some(buffer) => surface(buffer)
+                    .size_full()
+                    .object_fit(fit)
+                    .into_any_element(),
+                None => div().size_full().into_any_element(),
+            },
+            Drawable::Image(image) => img(image.clone())
+                .size_full()
+                .object_fit(fit)
+                .into_any_element(),
+        }
+    }
+}
+
+/// The video of each share or camera drawn, by whose it is.
+#[derive(Default)]
+pub(crate) struct Videos(HashMap<UserId, Entity<Video>>);
+
+impl Videos {
+    /// Show `frame` as `user`'s newest picture, in place of the last one. Returns
+    /// whether it's their first: until then nothing is drawn that would show it, so
+    /// whoever draws it must be told.
+    pub(crate) fn put(&mut self, user: UserId, frame: ShareFrame, cx: &mut App) -> bool {
+        let Some(shown) = drawable(frame) else {
+            return false;
+        };
+        let Some(video) = self.0.get(&user) else {
+            let fit = Fit::Whole;
+            self.0.insert(user, cx.new(|_| Video { shown, fit }));
+            return true;
+        };
+        let replaced = video.update(cx, |video, cx| {
+            cx.notify();
+            std::mem::replace(&mut video.shown, shown)
+        });
+        drop_picture(&replaced, cx);
+        false
     }
 
-    /// The newest picture of `user`'s share, if one came.
-    pub(crate) fn get(&self, user: UserId) -> Option<&Shown> {
-        self.shown.get(&user)
+    /// `user`'s video, filling its place as `fit` says, if a picture came.
+    pub(crate) fn draw(&self, user: UserId, fit: Fit, cx: &mut App) -> Option<Entity<Video>> {
+        let video = self.0.get(&user)?.clone();
+        // Drawn right after, by the caller: no need to say so.
+        video.update(cx, |video, _| video.fit = fit);
+        Some(video)
     }
 
-    /// Forget the picture of `user`'s share, so a share opened again starts afresh
-    /// instead of showing the last one's. Returns its image, for the caller to give back
-    /// to GPUI.
-    pub(crate) fn forget(&mut self, user: UserId) -> Option<Arc<RenderImage>> {
-        self.shown.remove(&user).and_then(image_of)
+    /// The size of `user`'s newest picture, in pixels.
+    pub(crate) fn size(&self, user: UserId, cx: &App) -> Option<(u32, u32)> {
+        let shown = &self.0.get(&user)?.read(cx).shown;
+        Some((shown.width, shown.height))
     }
 
-    /// Forget the pictures of shares no longer watched. Returns their images, for the
-    /// caller to give back to GPUI.
-    pub(crate) fn keep_only(&mut self, watched: &HashSet<UserId>) -> Vec<Arc<RenderImage>> {
-        let gone: Vec<UserId> = (self.shown.keys())
-            .filter(|user| !watched.contains(user))
+    /// Forget `user`'s video, so one opened again starts afresh instead of showing the
+    /// last one's picture.
+    pub(crate) fn forget(&mut self, user: UserId, cx: &mut App) {
+        if let Some(video) = self.0.remove(&user) {
+            let shown = video.read(cx).shown.clone();
+            drop_picture(&shown, cx);
+        }
+    }
+
+    /// Forget the videos of everyone not in `drawn`.
+    pub(crate) fn keep_only(&mut self, drawn: &HashSet<UserId>, cx: &mut App) {
+        let gone: Vec<UserId> = (self.0.keys())
+            .filter(|user| !drawn.contains(user))
             .copied()
             .collect();
-        gone.into_iter()
-            .filter_map(|user| self.shown.remove(&user).and_then(image_of))
-            .collect()
+        for user in gone {
+            self.forget(user, cx);
+        }
     }
 }
 
-/// The GPU image behind `shown`, if it has one.
-fn image_of(shown: Shown) -> Option<Arc<RenderImage>> {
-    match shown.picture {
-        Drawable::Image(image) => Some(image),
+/// Give the image of a picture no longer drawn back to GPUI, or the GPU keeps it.
+fn drop_picture(shown: &Shown, cx: &mut App) {
+    match &shown.picture {
+        Drawable::Image(image) => cx.drop_image(image.clone(), None),
         #[cfg(target_os = "macos")]
-        Drawable::Surface(_) => None,
+        Drawable::Surface(_) => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
 
     fn frame(width: u32, height: u32, fill: u8) -> ShareFrame {
@@ -173,42 +240,48 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_replaced_or_forgotten_picture_is_handed_back_for_gpui_to_drop() {
-        let (ada, bob) = (UserId::new(), UserId::new());
-        let mut videos = ShareVideos::default();
-        assert!(videos.put(ada, frame(2, 2, 1)).is_none(), "the first");
-        let first = image(videos.get(ada));
-        let replaced = videos.put(ada, frame(2, 2, 2)).expect("the old one back");
-        assert_eq!(replaced.id, first.id);
-        assert_ne!(image(videos.get(ada)).id, first.id, "the new one shows");
-
-        videos.put(bob, frame(2, 2, 3));
-        let bobs = image(videos.get(bob));
-        let gone = videos.keep_only(&HashSet::from([ada]));
-        assert_eq!(gone.iter().map(|i| i.id).collect::<Vec<_>>(), [bobs.id]);
-        assert!(videos.get(bob).is_none());
-        assert!(videos.get(ada).is_some());
-
-        let adas = image(videos.get(ada));
-        let forgotten = videos.forget(ada).expect("ada's back");
-        assert_eq!(forgotten.id, adas.id);
-        assert!(videos.get(ada).is_none());
-        assert!(videos.forget(ada).is_none(), "nothing left");
+    /// The image `videos` shows for `user`.
+    fn shows(videos: &Videos, user: UserId, cx: &App) -> Option<gpui::ImageId> {
+        let video = videos.0.get(&user)?;
+        Some(image(Some(&video.read(cx).shown)).id)
     }
 
-    #[test]
-    fn a_frame_that_cant_be_drawn_keeps_the_last_picture() {
+    #[gpui::test]
+    fn a_first_picture_is_news_and_the_next_ones_only_to_the_video(cx: &mut TestAppContext) {
+        let (ada, bob) = (UserId::new(), UserId::new());
+        let mut videos = Videos::default();
+        cx.update(|cx| {
+            assert!(videos.put(ada, frame(2, 2, 1), cx), "the first");
+            let first = shows(&videos, ada, cx);
+            assert!(!videos.put(ada, frame(4, 2, 2), cx));
+            assert_ne!(shows(&videos, ada, cx), first, "the new one shows");
+            assert_eq!(videos.size(ada, cx), Some((4, 2)));
+
+            assert!(videos.put(bob, frame(2, 2, 3), cx));
+            videos.keep_only(&HashSet::from([ada]), cx);
+            assert!(shows(&videos, bob, cx).is_none());
+            assert!(shows(&videos, ada, cx).is_some());
+
+            videos.forget(ada, cx);
+            assert!(shows(&videos, ada, cx).is_none());
+            assert!(videos.put(ada, frame(2, 2, 1), cx), "afresh");
+        });
+    }
+
+    #[gpui::test]
+    fn a_frame_that_cant_be_drawn_keeps_the_last_picture(cx: &mut TestAppContext) {
         let ada = UserId::new();
-        let mut videos = ShareVideos::default();
-        videos.put(ada, frame(2, 2, 1));
-        let shown = image(videos.get(ada));
+        let mut videos = Videos::default();
         let broken = ShareFrame {
             width: 2,
             height: 2,
             picture: Picture::Bgra(Arc::new(vec![0u8; 3])),
         };
-        assert!(videos.put(ada, broken).is_none());
-        assert_eq!(image(videos.get(ada)).id, shown.id);
+        cx.update(|cx| {
+            videos.put(ada, frame(2, 2, 1), cx);
+            let shown = shows(&videos, ada, cx);
+            assert!(!videos.put(ada, broken, cx));
+            assert_eq!(shows(&videos, ada, cx), shown);
+        });
     }
 }

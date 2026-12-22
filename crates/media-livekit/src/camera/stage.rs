@@ -20,11 +20,13 @@ use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use yapp_client_core::call::CaptureEnd;
 
 use super::effects::{Applied, Effects};
+use super::turn::Wanted;
 use crate::capture::{FrameSize, Preview};
 
 /// Where a camera's frames go before the track.
 pub(crate) struct Stage {
-    source: NativeVideoSource,
+    /// The track's; `None` for a preview, which has no track to send on.
+    source: Option<NativeVideoSource>,
     size: FrameSize,
     /// Where your own camera is drawn for you, from what is sent.
     preview: Preview,
@@ -48,12 +50,22 @@ impl Stage {
         let track =
             LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source.clone()));
         let stage = Arc::new(Stage {
-            source,
+            source: Some(source),
             size,
             preview,
             effects: Mutex::new(effects),
         });
         (stage, track)
+    }
+
+    /// A stage that sends nothing: its frames go through `effects` to `preview` alone.
+    pub(crate) fn unsent(size: FrameSize, preview: Preview, effects: Effects) -> Arc<Stage> {
+        Arc::new(Stage {
+            source: None,
+            size,
+            preview,
+            effects: Mutex::new(effects),
+        })
     }
 
     /// The handle a camera sends into, asked for `fps` frames a second; `ended` hears
@@ -66,26 +78,32 @@ impl Stage {
         CameraIn {
             stage: self.clone(),
             fps,
+            wanted: Wanted::default(),
             ended: Arc::new(ended),
             said_ended: Arc::new(AtomicBool::new(false)),
         }
     }
 
+    /// Do `change` between two frames: none is on its way from the effects to your own
+    /// view meanwhile, so a frame is either wholly before it or wholly after.
+    pub(crate) fn between_frames(&self, change: impl FnOnce()) {
+        let _none_under_way = self.effects.lock().unwrap_or_else(|p| p.into_inner());
+        change();
+    }
+
     /// One frame, captured now, through the effects on its way to the track and your
-    /// own view.
-    fn push<T: AsRef<dyn VideoBuffer>>(&self, buffer: T) {
+    /// own view, unless the camera is no longer `wanted` by the time it gets there.
+    fn push<T: AsRef<dyn VideoBuffer>>(&self, buffer: T, wanted: &Wanted) {
+        if !wanted.still() {
+            return;
+        }
+        // Held until the frame is through (see `between_frames`); only the camera's own
+        // thread is ever kept waiting for it.
         let mut effects = self.effects.lock().unwrap_or_else(|p| p.into_inner());
         match effects.apply(buffer.as_ref(), Instant::now()) {
-            Applied::AsCaptured => {
-                drop(effects);
-                self.send(buffer);
-            }
-            Applied::Made(frame) => {
-                let out = frame.to_buffer();
-                drop(effects);
-                self.send(out);
-            }
-            Applied::Nothing => {}
+            Applied::AsCaptured if wanted.still() => self.send(buffer),
+            Applied::Made(frame) if wanted.still() => self.send(frame.to_buffer()),
+            Applied::AsCaptured | Applied::Made(_) | Applied::Nothing => {}
         }
     }
 
@@ -97,7 +115,9 @@ impl Stage {
             frame_metadata: None,
             buffer,
         };
-        self.source.capture_frame(&frame);
+        if let Some(source) = &self.source {
+            source.capture_frame(&frame);
+        }
         // After it is on its way to the encoder, so drawing it never delays that.
         self.preview.offer(frame.buffer.as_ref());
     }
@@ -108,6 +128,7 @@ impl Stage {
 pub struct CameraIn {
     stage: Arc<Stage>,
     fps: u32,
+    wanted: Wanted,
     ended: Arc<dyn Fn(CaptureEnd) + Send + Sync>,
     said_ended: Arc<AtomicBool>,
 }
@@ -124,9 +145,20 @@ impl CameraIn {
         self.fps
     }
 
-    /// Send one frame, captured now.
+    /// Takes frames only as long as the camera is `wanted`.
+    pub(super) fn while_wanted(mut self, wanted: Wanted) -> Self {
+        self.wanted = wanted;
+        self
+    }
+
+    /// Whether the camera is still wanted: one called off while it opens goes no further.
+    pub fn wanted(&self) -> bool {
+        self.wanted.still()
+    }
+
+    /// Send one frame, captured now. Goes nowhere once the camera is called off.
     pub fn frame<T: AsRef<dyn VideoBuffer>>(&self, buffer: T) {
-        self.stage.push(buffer);
+        self.stage.push(buffer, &self.wanted);
     }
 
     /// The camera stopped by itself. Said once, however often called.
@@ -143,5 +175,52 @@ impl fmt::Debug for CameraIn {
             .field("size", &self.stage.size)
             .field("fps", &self.fps)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use livekit::webrtc::prelude::I420Buffer;
+    use yapp_client_core::call::{PreviewSize, SelfView, ShareFrames};
+
+    use super::*;
+
+    /// What is drawn for you is offered after the frame went to the track, so it counts
+    /// what is sent.
+    #[test]
+    fn nothing_is_sent_once_its_called_off() {
+        let size = FrameSize {
+            width: 64,
+            height: 36,
+        };
+        let sent = Arc::new(Mutex::new(0));
+        let count = sent.clone();
+        let preview = Preview::default();
+        let stage = Stage::unsent(size, preview.clone(), Effects::none());
+        let wanted = Wanted::default();
+        let into = stage.input(30, |_| {}).while_wanted(wanted.clone());
+        let send = || {
+            let count = count.clone();
+            let view = SelfView {
+                size: PreviewSize {
+                    width: 64,
+                    height: 36,
+                    fps: 30,
+                },
+                mirrored: false,
+            };
+            // Set anew, so each frame is due.
+            preview.set(Some((
+                view,
+                ShareFrames::new(move |_| *count.lock().unwrap() += 1),
+            )));
+            into.frame(I420Buffer::new(64, 36));
+        };
+        send();
+        assert_eq!(*sent.lock().unwrap(), 1);
+        wanted.call_off();
+        assert!(!into.wanted());
+        send();
+        assert_eq!(*sent.lock().unwrap(), 1, "no longer wanted");
     }
 }

@@ -26,10 +26,11 @@ pub enum Command {
     ToggleDeafen,
     LeaveVoice,
     CaptureScreen,
+    Camera,
 }
 
 impl Command {
-    const ALL: [Command; 17] = [
+    const ALL: [Command; 18] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -47,6 +48,7 @@ impl Command {
         Command::ToggleDeafen,
         Command::LeaveVoice,
         Command::CaptureScreen,
+        Command::Camera,
     ];
 
     /// What it does, in words: shown in the palette and matched against the query.
@@ -69,6 +71,7 @@ impl Command {
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",
             Command::CaptureScreen => "Send part of your screen",
+            Command::Camera => "Camera preview and effects…",
         }
     }
 
@@ -100,6 +103,7 @@ impl Command {
             Command::ToggleDeafen => Icon::Deafen,
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::CaptureScreen => crate::quick_capture::ICON,
+            Command::Camera => Icon::Camera,
         }
     }
 
@@ -112,6 +116,15 @@ impl Command {
     }
 }
 
+/// What there is now that some actions need.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Offers {
+    /// You're in voice.
+    pub voice: bool,
+    /// This app offers a camera of yours.
+    pub camera: bool,
+}
+
 /// Whether every word of `query` (lower case) appears in `name`.
 fn matches(name: &str, query: &str) -> bool {
     let name = name.to_lowercase();
@@ -119,11 +132,13 @@ fn matches(name: &str, query: &str) -> bool {
     words.peek().is_some() && words.all(|w| name.contains(&w.to_lowercase()))
 }
 
-/// The commands for `query`; none for an empty one.
-pub fn commands(query: &str, in_voice: bool) -> Vec<Command> {
+/// The commands for `query`, of those that make sense with what's on `offer`; none for an
+/// empty one.
+pub fn commands(query: &str, offer: Offers) -> Vec<Command> {
     Command::ALL
         .into_iter()
-        .filter(|c| in_voice || !c.needs_voice())
+        .filter(|c| offer.voice || !c.needs_voice())
+        .filter(|c| offer.camera || *c != Command::Camera)
         .filter(|c| matches(c.label(), query))
         .collect()
 }
@@ -146,6 +161,11 @@ pub fn people<'a>(query: &str, everyone: &'a [UserDto], me: UserId) -> Vec<&'a U
 mod tests {
     use super::*;
 
+    const IN_VOICE: Offers = Offers {
+        voice: true,
+        camera: false,
+    };
+
     fn person(username: &str, display: &str) -> UserDto {
         UserDto {
             id: UserId::new(),
@@ -158,10 +178,10 @@ mod tests {
 
     #[test]
     fn every_word_typed_must_appear() {
-        assert_eq!(commands("new ch", false), [Command::NewChannel]);
-        assert_eq!(commands("SETT", false), [Command::Settings]);
+        assert_eq!(commands("new ch", Offers::default()), [Command::NewChannel]);
+        assert_eq!(commands("SETT", Offers::default()), [Command::Settings]);
         assert_eq!(
-            commands("new", false),
+            commands("new", Offers::default()),
             [
                 Command::NewChannel,
                 Command::NewConversation,
@@ -169,26 +189,37 @@ mod tests {
             ]
         );
         assert!(
-            commands("", false).is_empty(),
+            commands("", Offers::default()).is_empty(),
             "the plain list stays channels"
         );
-        assert!(commands("zzz", false).is_empty());
+        assert!(commands("zzz", Offers::default()).is_empty());
+    }
+
+    #[test]
+    fn the_camera_is_offered_where_there_is_one_in_voice_or_not() {
+        let with = Offers {
+            camera: true,
+            ..Offers::default()
+        };
+        assert_eq!(commands("camera", with), [Command::Camera]);
+        assert_eq!(commands("effects", with), [Command::Camera]);
+        assert!(commands("camera", Offers::default()).is_empty());
     }
 
     #[test]
     fn voice_commands_only_in_voice() {
-        assert!(commands("microphone", false).is_empty());
-        assert_eq!(commands("microphone", true), [Command::ToggleMute]);
+        assert!(commands("microphone", Offers::default()).is_empty());
+        assert_eq!(commands("microphone", IN_VOICE), [Command::ToggleMute]);
         assert_eq!(
-            commands("mute", false),
+            commands("mute", Offers::default()),
             [Command::ToggleMuted],
             "the channel's"
         );
         assert_eq!(
-            commands("mute", true),
+            commands("mute", IN_VOICE),
             [Command::ToggleMuted, Command::ToggleMute]
         );
-        assert_eq!(commands("leave", true), [Command::LeaveVoice]);
+        assert_eq!(commands("leave", IN_VOICE), [Command::LeaveVoice]);
     }
 
     #[test]

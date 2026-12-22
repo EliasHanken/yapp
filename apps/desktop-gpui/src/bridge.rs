@@ -47,8 +47,30 @@ pub fn source_from_env() -> Result<Source, String> {
     config.token_store = token_store();
     // Voice audio through the microphone and speakers (M2a slice 3a): client-core
     // connects it while this device holds a voice seat.
-    config.call_engine = Some(Arc::new(LiveKitEngine::devices()));
+    config.call_engine = Some(Arc::new(call_engine()?));
     Ok(Source::Live { config })
+}
+
+/// Calls through this machine's devices. A dev build with `YAPP_TEST_CAMERA` set opens
+/// the test camera instead of a real one (`dev_camera.rs`), so the app can be walked
+/// without any camera opening.
+fn call_engine() -> Result<LiveKitEngine, String> {
+    #[cfg(debug_assertions)]
+    {
+        let wanted = std::env::var(crate::dev_camera::VAR).ok();
+        if let Some(mode) = crate::dev_camera::mode(wanted.as_deref())? {
+            // A walk with the test camera opens no device at all: silence is said, nothing
+            // is played, and shares send a test pattern.
+            let silent = yapp_media_livekit::Headless {
+                say: Arc::new(|_, frame: &mut [i16]| frame.fill(0)),
+                hear: None,
+                pace: Default::default(),
+            };
+            let camera = crate::dev_camera::DevCamera::new(mode);
+            return Ok(LiveKitEngine::headless(silent).with_cameras(Arc::new(camera)));
+        }
+    }
+    Ok(LiveKitEngine::devices())
 }
 
 /// Where this device keeps the app's data: `YAPP_DATA_DIR`, else the platform's.
