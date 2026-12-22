@@ -24,6 +24,11 @@ mod bridge;
 mod call_controls;
 mod call_details;
 mod calls;
+mod camera;
+mod camera_choice;
+mod camera_dialog;
+mod camera_pane;
+mod camera_view;
 mod catching_up;
 mod channel_editor;
 mod channel_menu;
@@ -43,12 +48,15 @@ mod crash_offer;
 mod crash_sheet;
 mod custom_emoji;
 mod details;
+#[cfg(debug_assertions)]
+mod dev_camera;
 mod dm_requests;
 mod draft_gif;
 mod drafts;
 mod dropdown;
 mod edit_gif;
 mod editing;
+mod effects_picker;
 mod emoji_picker;
 mod errors;
 mod escape;
@@ -113,6 +121,7 @@ mod room_row;
 mod root;
 mod saved;
 mod scheduling;
+mod screen_lock;
 mod search;
 mod sections;
 mod segmented;
@@ -272,6 +281,7 @@ fn main() {
         if let Err(e) = lifecycle::display_found(cx) {
             lifecycle::no_window(&e);
         }
+        screen_lock::watch(cx);
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {

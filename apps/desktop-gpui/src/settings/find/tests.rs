@@ -1,7 +1,13 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use yapp_client_core::call::{AudioDevice, AudioDeviceId, AudioDeviceLists};
+use yapp_client_core::call::{
+    AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError,
+    CallEvents, Connected, DeviceSelection, MediaPass,
+};
+use yapp_protocol::http::MediaEngine;
 
 use super::super::tests::{ALL_TABS, everything_on, panel, server_has};
 use super::*;
@@ -19,7 +25,7 @@ pub(super) fn drew(name: &'static str, cx: &mut App) {
 }
 
 /// Not settings: what a page says of itself, or what only a developer's build has.
-const NOT_SETTINGS: [&str; 1] = ["Crash now (dev)"];
+const NOT_SETTINGS: [&str; 3] = ["Crash now (dev)", "On this device", "Video"];
 
 /// Something to choose, or a named card of it.
 fn is_setting(node: &A11yNode) -> bool {
@@ -59,7 +65,7 @@ fn unlisted(tree: &A11yTree, listed: &[&str]) -> Vec<String> {
 /// [`settings_on`], or is listed and not marked with [`Findable::findable`].
 #[gpui::test]
 fn every_setting_can_be_found(cx: &mut TestAppContext) {
-    let (view, cx, _rt, client) = panel(cx, SettingsTab::Profile);
+    let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
     let mut wrong = Vec::new();
     for tab in ALL_TABS {
         cx.update(|_, cx| {
@@ -69,7 +75,7 @@ fn every_setting_can_be_found(cx: &mut TestAppContext) {
                 p.voice.show_advanced();
             })
         });
-        everything_on(&view, cx, &client);
+        everything_on(&view, cx, &rt, &client);
         let listed: Vec<&str> = settings_on(tab).iter().map(|s| s.0).collect();
         for node in unlisted(&a11y_tree::tree(cx), &listed) {
             wrong.push(format!("{tab:?}: {node} is not in settings_on"));
@@ -84,6 +90,36 @@ fn every_setting_can_be_found(cx: &mut TestAppContext) {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// An engine that has a camera or not, as it's told.
+#[derive(Debug, Clone, Default)]
+struct MaybeCamera(Arc<AtomicBool>);
+
+impl Global for MaybeCamera {}
+
+impl CallEngine for MaybeCamera {
+    fn kind(&self) -> MediaEngine {
+        MediaEngine::LiveKit
+    }
+
+    fn audio_devices(&self) -> BoxFuture<'_, Result<AudioDeviceLists, CallError>> {
+        Box::pin(async { Ok(AudioDeviceLists::default()) })
+    }
+
+    fn has_camera(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn connect(
+        &self,
+        _: MediaPass,
+        _: CallControls,
+        _: DeviceSelection,
+        _: CallEvents,
+    ) -> BoxFuture<'_, Result<Connected, CallError>> {
+        Box::pin(async { Err(CallError::Camera("no calls here".into())) })
+    }
+}
+
 /// What a server or this computer may lack, and so its settings.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::settings) struct Has {
@@ -92,6 +128,8 @@ pub(in crate::settings) struct Has {
     pub two_factor: bool,
     pub profile_extras: bool,
     pub devices: bool,
+    pub camera: bool,
+    pub capture: bool,
 }
 
 impl Has {
@@ -101,6 +139,8 @@ impl Has {
         two_factor: true,
         profile_extras: true,
         devices: true,
+        camera: true,
+        capture: true,
     };
     const NONE: Has = Has {
         friends: false,
@@ -108,6 +148,8 @@ impl Has {
         two_factor: false,
         profile_extras: false,
         devices: false,
+        camera: false,
+        capture: false,
     };
 
     /// A microphone and speakers, as an engine would list them.
@@ -126,8 +168,15 @@ impl Has {
         }
     }
 
+    /// A camera, or none, as an engine would say. The engine is set once and asks again.
+    pub fn pretend_camera(self, client: &ClientHandle, cx: &mut VisualTestContext) {
+        let engine = cx.update(|_, cx| cx.default_global::<MaybeCamera>().clone());
+        engine.0.store(self.camera, Ordering::Relaxed);
+        client.pretend_engine(Arc::new(engine));
+    }
+
     /// Each of them missing by itself, then all, then none.
-    fn each_way() -> [Has; 7] {
+    fn each_way() -> [Has; 9] {
         let all = Has::ALL;
         [
             Has {
@@ -150,6 +199,14 @@ impl Has {
                 devices: false,
                 ..all
             },
+            Has {
+                camera: false,
+                ..all
+            },
+            Has {
+                capture: false,
+                ..all
+            },
             Has::NONE,
             all,
         ]
@@ -160,11 +217,11 @@ impl Has {
 /// this computer have.
 #[gpui::test]
 fn only_settings_that_are_there_are_offered(cx: &mut TestAppContext) {
-    let (view, cx, _rt, client) = panel(cx, SettingsTab::About);
+    let (view, cx, rt, client) = panel(cx, SettingsTab::About);
     let mut wrong = Vec::new();
     for has in Has::each_way() {
         for tab in ALL_TABS {
-            server_has(&view, cx, &client, has);
+            server_has(&view, cx, &rt, &client, has);
             cx.update(|_, cx| {
                 cx.set_global(Drawn::default());
                 view.update(cx, |p, cx| {
@@ -172,14 +229,18 @@ fn only_settings_that_are_there_are_offered(cx: &mut TestAppContext) {
                     p.voice.show_advanced();
                 })
             });
-            server_has(&view, cx, &client, has);
+            server_has(&view, cx, &rt, &client, has);
             cx.run_until_parked();
             let drawn = cx.update(|_, cx| cx.global::<Drawn>().0.clone());
             for &(name, _) in settings_on(tab) {
                 let offered = cx.update(|_, cx| {
                     view.update(cx, |p, cx| {
                         p.finder.input.update(cx, |i, cx| i.set_text(name, cx));
-                        let offered = p.found(cx).contains(&Found { tab, name });
+                        let offered = match p.pages(cx).contains(&tab) {
+                            true => p.found(cx).contains(&Found { tab, name }),
+                            // Video isn't in a test's menu: no real camera there.
+                            false => offered(&p.client, tab, name, cx),
+                        };
                         p.finder.input.update(cx, |i, cx| i.set_text("", cx));
                         offered
                     })
@@ -220,6 +281,9 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("who can dm", Privacy, "Who can message me"),
         ("log out", Devices, "Signed-in devices"),
         ("nickname", Profile, "Your card"),
+        ("blur", Video, "Effect"),
+        ("mirror", Video, "Mirror my view"),
+        ("screenshot", Sharing, QUICK_CAPTURE),
     ] {
         let first = found(query).first().copied();
         assert_eq!(first, Some(Found { tab, name }), "{query}");
@@ -274,8 +338,8 @@ fn is_marked(name: &str, cx: &mut VisualTestContext) -> bool {
 
 #[gpui::test]
 fn typing_lists_what_is_found_and_enter_shows_it_marked_for_a_moment(cx: &mut TestAppContext) {
-    let (view, cx, _rt, client) = panel(cx, SettingsTab::About);
-    everything_on(&view, cx, &client);
+    let (view, cx, rt, client) = panel(cx, SettingsTab::About);
+    everything_on(&view, cx, &rt, &client);
     type_in(&view, cx, "loud");
     assert_eq!(
         listed(cx),
@@ -309,8 +373,8 @@ fn chosen_again_it_is_marked_as_long_again(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_setting_further_down_is_brought_into_view(cx: &mut TestAppContext) {
-    let (view, cx, _rt, client) = panel(cx, SettingsTab::About);
-    everything_on(&view, cx, &client);
+    let (view, cx, rt, client) = panel(cx, SettingsTab::About);
+    everything_on(&view, cx, &rt, &client);
     type_in(&view, cx, "delete account");
     let row = cx.debug_bounds("settings-found-0").expect("found").center();
     cx.simulate_click(row, Modifiers::none());

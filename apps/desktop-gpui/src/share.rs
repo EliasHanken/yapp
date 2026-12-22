@@ -6,8 +6,8 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget};
 
@@ -97,6 +97,12 @@ pub(crate) fn sharing_bar(
             };
             (line, "Cancel")
         }
+        ScreenShare::Stopping => {
+            return Some(SharingBar {
+                line: "Stopping your share…".to_owned(),
+                stop: None,
+            });
+        }
         ScreenShare::Off | ScreenShare::Stopped(_) => return None,
     };
     Some(SharingBar {
@@ -142,6 +148,10 @@ pub(crate) struct YourShare {
 impl YourShare {
     /// Your share is `now`: say why if it stopped by itself or couldn't start.
     pub(crate) fn changed(&mut self, now: ScreenShare) {
+        if now == ScreenShare::Stopping {
+            // Why is said once it has stopped, and by what it was before this.
+            return;
+        }
         match share_note(&self.seen, &now) {
             Some(note) => self.note = Some(note),
             None if now.target().is_some() => self.note = None,
@@ -159,7 +169,9 @@ impl YourShare {
 pub(crate) fn start_error(e: &ShareError) -> Option<String> {
     match e {
         ShareError::NotInCall => Some("You can share once the call is connected.".to_owned()),
-        ShareError::Busy => Some("A share is already starting.".to_owned()),
+        ShareError::Busy => {
+            Some("A share is still starting or stopping. Try again in a moment.".to_owned())
+        }
         ShareError::Cancelled | ShareError::Stopped | ShareError::Failed(_) => None,
     }
 }
@@ -316,20 +328,48 @@ impl Shell {
             return Some(element.into_any_element());
         }
         let note = self.your_share.note.clone()?;
-        let element = row
+        Some(self.render_note_bar("sharing-note", note, cx, |this| this.your_share.note = None))
+    }
+
+    /// At the top of the main area: why something of yours in the call (a share, your
+    /// camera) stopped or couldn't start, with Close, which calls `close`.
+    pub(crate) fn render_note_bar(
+        &self,
+        id: &'static str,
+        note: String,
+        cx: &mut Context<Self>,
+        close: impl Fn(&mut Self) + 'static,
+    ) -> AnyElement {
+        let t = self.theme;
+        let c = t.colors;
+        div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .px(Theme::space(4))
+            .py(Theme::space(2))
+            .border_b_1()
+            .border_color(c.line)
+            .text_size(px(t.size.small))
             .role(Role::Status)
             .aria_label(note.clone())
             .child(icon(Icon::Failed, 16.0, c.warning))
             .child(div().flex_1().min_w_0().text_color(c.text).child(note))
             .child(
-                icon_button("sharing-note-close", Icon::Close, "Close", &t).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.your_share.note = None;
-                        cx.notify();
-                    },
-                )),
-            );
-        Some(element.into_any_element())
+                icon_button(
+                    SharedString::from(format!("{id}-close")),
+                    Icon::Close,
+                    "Close",
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    close(this);
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
     }
 }
 
@@ -436,6 +476,13 @@ mod tests {
                 stop: Some("Cancel"),
             })
         );
+        assert_eq!(
+            bar(ScreenShare::Stopping, Some("Notes")),
+            Some(SharingBar {
+                line: "Stopping your share…".into(),
+                stop: None,
+            })
+        );
         assert_eq!(bar(ScreenShare::Off, None), None);
         assert_eq!(
             bar(ScreenShare::Stopped(ShareStop::You), Some("Notes")),
@@ -515,7 +562,7 @@ mod tests {
         );
         assert_eq!(
             start_error(&ShareError::Busy).as_deref(),
-            Some("A share is already starting.")
+            Some("A share is still starting or stopping. Try again in a moment.")
         );
         assert_eq!(
             start_error(&ShareError::Failed("this app can't share a screen".into())),

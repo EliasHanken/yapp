@@ -1,5 +1,5 @@
 //! Your call's controls (#169): mute and deafen with their shortcuts (⌘⇧M, ⌘⇧D, or
-//! Ctrl elsewhere), share, fold and Leave, as a dock under the stage. The same toggles
+//! Ctrl elsewhere), share, camera (`camera_view.rs`), fold and Leave, as a dock under the stage. The same toggles
 //! serve the voice bar, the ⌘J palette and the keys, so they all do the same thing.
 
 use gpui::{
@@ -173,6 +173,7 @@ impl Shell {
                         .bg(c.panel)
                         .children(self.render_mic_and_ears("stage-voice", cx))
                         .children(share)
+                        .children(self.render_camera_button(cx))
                         .when(!empty, |d| d.child(divider()).child(fold));
                     row.child(dock).child(
                         danger_button("stage-leave", "Leave", &t)

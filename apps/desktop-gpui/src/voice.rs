@@ -105,14 +105,17 @@ pub(crate) fn speaking_ring(
         .into_any_element()
 }
 
-/// How someone in voice is read out: their name, muted or deafened, and what they
-/// share.
+/// How someone in voice is read out: their name, muted or deafened, their camera, and
+/// what they share.
 pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
-    let heard = match (state.self_deaf, state.self_mute) {
+    let mut heard = match (state.self_deaf, state.self_mute) {
         (true, _) => format!("{name}, deafened"),
         (false, true) => format!("{name}, muted"),
         (false, false) => name.to_owned(),
     };
+    if state.camera {
+        heard.push_str(", camera on");
+    }
     let Some(share) = state.sharing else {
         return heard;
     };
@@ -131,6 +134,15 @@ fn stranger(id: UserId) -> UserDto {
         display_name: "…".into(),
         avatar: None,
         bot: false,
+    }
+}
+
+/// The mark beside someone in voice who can't hear or isn't heard: deafened, else muted.
+pub(crate) fn mute_mark(state: &VoiceStateDto) -> Option<Icon> {
+    match (state.self_deaf, state.self_mute) {
+        (true, _) => Some(Icon::Deafen),
+        (false, true) => Some(Icon::Muted),
+        (false, false) => None,
     }
 }
 
@@ -336,11 +348,7 @@ impl Shell {
             true => format!("{}, speaking", describe(&person.display_name, state)),
             false => describe(&person.display_name, state),
         };
-        let marker = match (state.self_deaf, state.self_mute) {
-            (true, _) => Some(Icon::Deafen),
-            (false, true) => Some(Icon::Muted),
-            (false, false) => None,
-        };
+        let marker = mute_mark(state);
         div()
             .id(SharedString::from(format!("in-voice-{}", state.user_id)))
             .role(Role::ListItem)
@@ -362,6 +370,7 @@ impl Shell {
             .when(state.sharing.is_some(), |d| {
                 d.child(icon(Icon::Share, 13.0, c.accent_text))
             })
+            .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
             .children(marker.map(|m| icon(m, 13.0, c.muted)))
             .into_any_element()
     }
@@ -471,6 +480,9 @@ impl Shell {
         // A call that isn't going well says why in full: its lines wrap instead of being
         // cut short in the narrow sidebar.
         let explain = matches!(tone, Tone::Warn | Tone::Bad);
+        // With the camera's button too, the buttons sit closer, to leave room for the words.
+        let camera = self.render_voice_bar_camera(cx);
+        let gap = Theme::space(if camera.is_some() { 1 } else { 2 });
         Some(
             div()
                 .id("voice-bar")
@@ -479,7 +491,7 @@ impl Shell {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(Theme::space(2))
+                .gap(gap)
                 .px(Theme::space(3))
                 .py(Theme::space(2))
                 .border_t_1()
@@ -512,6 +524,7 @@ impl Shell {
                         }),
                 )
                 .children(quality.map(|q| self.render_signal(signal(q), cx)))
+                .children(camera)
                 .children(self.render_mic_and_ears("voice-bar", cx))
                 .child(
                     danger_icon_button("voice-leave", Icon::LeaveVoice, "Leave voice", &t)
@@ -912,5 +925,17 @@ mod tests {
             "Ada, muted, sharing their screen"
         );
         assert_eq!(describe("Ada", &sharing(false, None)), "Ada, sharing");
+        let camera = |state: VoiceStateDto| VoiceStateDto {
+            camera: true,
+            ..state
+        };
+        assert_eq!(
+            describe("Ada", &camera(state(true, false))),
+            "Ada, muted, camera on"
+        );
+        assert_eq!(
+            describe("Ada", &camera(sharing(false, Some(ShareKind::Screen)))),
+            "Ada, camera on, sharing their screen"
+        );
     }
 }

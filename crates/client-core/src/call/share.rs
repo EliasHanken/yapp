@@ -119,6 +119,8 @@ pub enum ScreenShare {
     Starting(ShareTarget),
     /// Captured and sent to the call.
     On(ShareTarget),
+    /// Being stopped, and perhaps still captured. [`Self::Stopped`] follows.
+    Stopping,
 }
 
 impl ScreenShare {
@@ -126,7 +128,7 @@ impl ScreenShare {
     pub fn target(&self) -> Option<ShareTarget> {
         match self {
             ScreenShare::Starting(target) | ScreenShare::On(target) => Some(*target),
-            ScreenShare::Off | ScreenShare::Stopped(_) => None,
+            ScreenShare::Off | ScreenShare::Stopped(_) | ScreenShare::Stopping => None,
         }
     }
 }
@@ -155,8 +157,8 @@ pub enum ShareError {
     /// There's no call up on this device to share into.
     #[error("you're not in a call on this device")]
     NotInCall,
-    /// Another share is still starting.
-    #[error("a share is already starting")]
+    /// Another share is still starting, or the last one stopping.
+    #[error("a share is still starting or stopping")]
     Busy,
     /// Nothing was picked: the person closed the system's picker. Not a failure.
     #[error("nothing was picked to share")]

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use yapp_client_core::call::CaptureEnd;
+use yapp_client_core::call::{CameraHold, CaptureEnd};
 
 use super::pattern::{Painting, StopOnDrop, paint};
 use super::{Capture, CaptureError, FrameSize, fit_within};
@@ -35,7 +35,7 @@ pub struct CameraInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraPermission {
     Granted,
-    /// Not asked yet: the first open asks (macOS), from the person's click only.
+    /// Not asked yet: [`CameraSource::ask`] does (macOS), from the person's click only.
     NotAsked,
     /// Refused, in the system's settings.
     Denied,
@@ -62,8 +62,19 @@ pub trait CameraSource: Send + Sync + fmt::Debug {
     /// Open `camera` (`None`: the system's default) at about [`CameraIn::size`] and
     /// [`CameraIn::fps`], never scaled up, and send its frames into `into` until the
     /// [`Capture`] is dropped. If it stops by itself (unplugged), say so with
-    /// [`CameraIn::ended`]. May block.
-    fn start(&self, camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError>;
+    /// [`CameraIn::ended`]. May block, but never asks the person: not allowed yet is
+    /// [`CaptureError::NotPermitted`], as a no is.
+    ///
+    /// `hold` is kept until the camera is closed, whichever way it ends and also when it
+    /// never sent anything: until then the app says it's turning off, not that it's off.
+    /// Called off on its way ([`CameraIn::wanted`]), it gives up at its next step
+    /// ([`CaptureError::Cancelled`]).
+    fn start(
+        &self,
+        camera: Option<&str>,
+        into: CameraIn,
+        hold: CameraHold,
+    ) -> Result<Capture, CaptureError>;
 }
 
 /// Said when a camera can't be had because another app has it.
@@ -266,7 +277,12 @@ impl CameraSource for TestCamera {
         CameraPermission::Granted
     }
 
-    fn start(&self, camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
+    fn start(
+        &self,
+        camera: Option<&str>,
+        into: CameraIn,
+        hold: CameraHold,
+    ) -> Result<Capture, CaptureError> {
         if camera.is_some_and(|id| id != TEST_CAMERA) {
             return Err(CaptureError::NotFound);
         }
@@ -285,7 +301,7 @@ impl CameraSource for TestCamera {
         std::thread::Builder::new()
             .name("yapp-test-camera".into())
             .spawn(move || {
-                let _painting = painting;
+                let _held = (painting, hold);
                 let size: FrameSize = into.size();
                 paint(|| size, every, &until, |frame| into.frame(frame));
             })
@@ -435,15 +451,17 @@ mod tests {
         let into = stage.input(30, move |why| heard.lock().unwrap().push(why));
         let camera = TestCamera::default();
         assert_eq!(
-            camera.start(Some("a real one"), into.clone()).err(),
+            camera
+                .start(Some("a real one"), into.clone(), CameraHold::new())
+                .err(),
             Some(CaptureError::NotFound)
         );
-        let capture = camera.start(None, into.clone()).unwrap();
+        let capture = camera.start(None, into.clone(), CameraHold::new()).unwrap();
         assert_eq!(camera.painting(), 1);
         drop(capture);
         assert!(stops_painting(&camera), "dropped: its thread ends");
 
-        let _capture = camera.start(None, into).unwrap();
+        let _capture = camera.start(None, into, CameraHold::new()).unwrap();
         camera.unplug();
         assert!(stops_painting(&camera), "unplugged: its thread ends");
         assert_eq!(*ended.lock().unwrap(), [CaptureEnd::SourceClosed]);

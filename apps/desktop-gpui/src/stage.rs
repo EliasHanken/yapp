@@ -4,7 +4,8 @@
 //! in the conversation who isn't in the call yet (`ringing`), and the call's controls
 //! under them (`call_controls.rs`); before you join, who's in it and Join. It folds down
 //! to a strip of faces. In your call, others' screen shares come first as tiles of their
-//! own (`watching.rs`). The voice bar by your card stays as the small marker for when
+//! own (`watching.rs`), and a person with their camera on has it in their tile in place
+//! of their face (`camera_view.rs`). The voice bar by your card stays as the small marker for when
 //! you're looking elsewhere.
 
 use gpui::{
@@ -318,6 +319,7 @@ impl Shell {
             .into_iter()
             .map(|tile| self.render_share_tile(tile, cx))
             .collect();
+        let cameras = self.drawn_cameras();
         for state in people {
             let person = self.stage_person(state);
             let level = self.speaking_level(state.user_id, cx);
@@ -326,6 +328,10 @@ impl Shell {
                 true => format!("{}, speaking", describe(&person.display_name, state)),
                 false => describe(&person.display_name, state),
             };
+            if cameras.contains(&state.user_id) {
+                tiles.push(self.render_camera_tile(person, state, level, label, cx));
+                continue;
+            }
             let tile = Tile {
                 person,
                 level,
@@ -357,6 +363,8 @@ impl Shell {
             .flex()
             .flex_wrap()
             .content_center()
+            // A camera's tile is lower than a face's.
+            .items_center()
             .justify_center()
             .gap(Theme::space(3))
             .children(tiles)

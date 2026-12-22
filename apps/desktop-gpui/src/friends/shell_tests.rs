@@ -11,7 +11,7 @@ use yapp_domain::ChannelId;
 use super::tests::{incoming, lists, person};
 use super::{FriendAction, OFFLINE};
 use crate::a11y_tree;
-use crate::form::testing::{offline_client_with, run_jobs_until};
+use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
 use crate::shell::{ModalKind, Shell};
 use yapp_client_core::friends::FriendState;
 use yapp_protocol::friends::FriendsResponse;
@@ -58,6 +58,24 @@ fn open_page(o: &mut Opened<'_>) {
     let shell = o.shell.clone();
     o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_friends(window, cx)));
     o.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn shortcuts_still_work_when_what_had_the_keys_is_gone(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    open_page(&mut o);
+    // Away without passing the keys on, as when a camera is enlarged over the composer.
+    let shell = o.shell.clone();
+    o.cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.friends = None;
+            cx.notify();
+        })
+    });
+    o.cx.run_until_parked();
+    o.cx.dispatch_action(crate::shell::ToggleSearch);
+    o.cx.run_until_parked();
+    assert!(o.cx.update(|_, cx| shell.read(cx).modal_is(ModalKind::Search)));
 }
 
 fn focused_label(cx: &mut VisualTestContext) -> Option<String> {
@@ -241,11 +259,11 @@ fn remove_friend_asks_first_and_sends_nothing_before_yes(cx: &mut TestAppContext
         tree.labelled("Remove Mira as a friend?").role,
         "AlertDialog"
     );
-    let _ = run_jobs_until(&o.rt, o.cx, |_| false);
+    run_jobs(&o.rt, o.cx);
     assert_eq!(toast(&mut o), None, "nothing sent");
     // No: still nothing.
     o.cx.simulate_keystrokes("escape");
-    let _ = run_jobs_until(&o.rt, o.cx, |_| false);
+    run_jobs(&o.rt, o.cx);
     assert_eq!(toast(&mut o), None);
 }
 

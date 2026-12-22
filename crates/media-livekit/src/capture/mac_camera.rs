@@ -8,8 +8,8 @@
 //! never scaled up; one that lists only bigger pictures is scaled down by the output.
 //!
 //! Permission: [`MacCamera::permission`] reads `authorizationStatus`, which never asks.
-//! Only [`MacCamera::ask`] and a [`MacCamera::start`] while not asked yet bring up the
-//! system's prompt, and both come only from the person's click. Without
+//! Only [`MacCamera::ask`] brings up the system's prompt, and it comes only from the
+//! person's click, before anything else is done about their camera. Without
 //! `NSCameraUsageDescription` in Info.plist (and, under the hardened runtime, the
 //! `com.apple.security.device.camera` entitlement) macOS ends the app on that prompt:
 //! both are in `packaging/macos/`.
@@ -50,7 +50,7 @@ use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNotification, NSNotificationCenter, NSNumber, NSObject,
     NSObjectProtocol, NSString,
 };
-use yapp_client_core::call::CaptureEnd;
+use yapp_client_core::call::{CameraHold, CaptureEnd};
 
 use super::camera::{
     CameraFormat, CameraIn, CameraInfo, CameraPermission, CameraSource, FrameRate, IN_USE,
@@ -124,18 +124,19 @@ impl CameraSource for MacCamera {
         }
     }
 
-    fn start(&self, camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
+    fn start(
+        &self,
+        camera: Option<&str>,
+        into: CameraIn,
+        hold: CameraHold,
+    ) -> Result<Capture, CaptureError> {
         match self.permission() {
-            CameraPermission::Granted => {}
-            CameraPermission::Denied => return Err(CaptureError::NotPermitted),
-            // `start` comes only from the person's click: the prompt is theirs.
-            CameraPermission::NotAsked => {
-                if self.ask() != CameraPermission::Granted {
-                    return Err(CaptureError::NotPermitted);
-                }
+            CameraPermission::Granted => open(camera, into, hold),
+            // Not asked: `ask` comes first, on its own (see CameraSource::start).
+            CameraPermission::Denied | CameraPermission::NotAsked => {
+                Err(CaptureError::NotPermitted)
             }
         }
-        open(camera, into)
     }
 }
 
@@ -270,8 +271,9 @@ fn failed(error: &NSError) -> String {
     error.localizedDescription().to_string()
 }
 
-/// Open `camera` (or the default) and send its frames `into` the stage.
-fn open(camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
+/// Open `camera` (or the default) and send its frames `into` the stage. `hold` is let go
+/// of once its session has stopped.
+fn open(camera: Option<&str>, into: CameraIn, hold: CameraHold) -> Result<Capture, CaptureError> {
     let video = video()?;
     // SAFETY: standard AVFoundation capture set-up with valid objects, as Apple's
     // guides do it; each value passed is one the API lists as valid (the format is one
@@ -359,6 +361,11 @@ fn open(camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
             unlock();
             return Err(e);
         }
+        // From here its light is on.
+        if !into.wanted() {
+            unlock();
+            return Err(CaptureError::Cancelled);
+        }
         session.startRunning();
         unlock();
         let started = session.isRunning();
@@ -375,6 +382,7 @@ fn open(camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
                 _input: input,
                 _output: output,
                 _delegate: delegate,
+                _hold: hold,
             }),
             queue,
             _awake: KeepAwake::new("A camera in a call"),
@@ -501,6 +509,8 @@ struct Stopping {
     _input: Retained<AVCaptureDeviceInput>,
     _output: Retained<AVCaptureVideoDataOutput>,
     _delegate: Retained<CameraOutput>,
+    /// The camera is closed once this goes.
+    _hold: CameraHold,
 }
 
 // SAFETY: an AVCaptureSession is meant to be driven from a queue other than the main
@@ -716,7 +726,7 @@ mod tests {
         use crate::capture::Preview;
 
         let (stage, _track) = Stage::new(
-            crate::camera::SIZE,
+            crate::camera::Sending::of(Default::default()).size(),
             Preview::default(),
             crate::camera::effects::Effects::none(),
         );
@@ -725,10 +735,11 @@ mod tests {
         let into = stage.input(crate::camera::FPS, move |why| {
             heard_end.lock().unwrap().push(why)
         });
-        let capture = tokio::task::spawn_blocking(move || MacCamera.start(None, into))
-            .await
-            .unwrap()
-            .expect("the default camera opens");
+        let capture =
+            tokio::task::spawn_blocking(move || MacCamera.start(None, into, CameraHold::new()))
+                .await
+                .unwrap()
+                .expect("the default camera opens");
         println!("on: unplug the camera within 15 s to see it end (or wait)");
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until && ended.lock().unwrap().is_empty() {
