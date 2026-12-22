@@ -10,6 +10,9 @@ use gpui::{WindowBounds, WindowKind, WindowOptions};
 use yapp_global_keys::GlobalKeys;
 use yapp_media_livekit::capture::still::StillSource;
 
+/// Spreads a window over its whole display.
+pub type Spread = Box<dyn FnOnce()>;
+
 /// Where stills come from, who hears the shortcut, and how a window shows over everything.
 #[derive(Clone)]
 pub(crate) struct Ports {
@@ -19,6 +22,9 @@ pub(crate) struct Ports {
     /// Show this window even while YAPP is hidden (on macOS, its window closed). Answers
     /// with the system's number for it, as [`StillSource::stills`] leaves windows out by.
     pub float: fn(&Window) -> Option<u64>,
+    /// What spreads this window over its whole display, if the system needs asking. Run
+    /// it outside of any window's update.
+    pub cover: fn(&Window) -> Option<Spread>,
 }
 
 impl Global for Ports {}

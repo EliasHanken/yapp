@@ -492,7 +492,7 @@ impl Card {
                     .items_center()
                     .gap(Theme::space(2))
                     .child(icon(to.icon(), 16.0, c.muted))
-                    .child(div().flex_1().min_w_0().child(to.in_full()))
+                    .child(div().flex_1().min_w_0().child(to.beside_icon()))
                     .child(
                         ghost_button("capture-change", "Change", &t)
                             .aria_label("Change where it goes")

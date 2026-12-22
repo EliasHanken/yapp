@@ -77,9 +77,17 @@ impl Place {
         }
     }
 
-    /// All of it, as the Send button says it: "# design in Acme", "Bob, only the two of
+    /// All of it, as the Send button says it: "#design in Acme", "Bob, only the two of
     /// you", "Bob, Eve and 2 others".
     pub(crate) fn in_full(&self) -> String {
+        match &self.kind {
+            Kind::Channel { .. } => format!("#{}", self.beside_icon()),
+            Kind::Conversation(_) => self.beside_icon(),
+        }
+    }
+
+    /// The same beside [`icon`](Place::icon), which is a channel's "#" already.
+    pub(crate) fn beside_icon(&self) -> String {
         match &self.kind {
             Kind::Channel {
                 name,
@@ -87,7 +95,7 @@ impl Place {
                 private,
             } => {
                 let private = if *private { ", a private channel" } else { "" };
-                format!("# {name} in {workspace}{private}")
+                format!("{name} in {workspace}{private}")
             }
             Kind::Conversation(others) => {
                 let names: Vec<_> = others.iter().map(|u| u.display_name.as_str()).collect();
@@ -121,16 +129,39 @@ impl Place {
             .cloned()
     }
 
-    fn matches(&self, words: &[String]) -> bool {
-        let mut text = format!("{} {}", self.name(), self.context());
+    /// How well `words` find it, `None` if they don't. The place's own name comes before
+    /// its workspace's: Enter takes the first, and "dev" means #development, not #general
+    /// in Dev Club.
+    fn found(&self, words: &[String]) -> Option<Found> {
+        let mut names = self.name();
         if let Kind::Conversation(others) = &self.kind {
             for other in others {
-                text.push_str(&format!(" @{}", other.username));
+                names.push_str(&format!(" @{}", other.username));
             }
         }
-        let text = text.to_lowercase();
-        words.iter().all(|w| text.contains(w.as_str()))
+        let names = names.to_lowercase();
+        let all = format!("{names} {}", self.context().to_lowercase());
+        let within = |text: &str| words.iter().all(|w| text.contains(w.as_str()));
+        match () {
+            () if !within(&all) => None,
+            () if !within(&names) => Some(Found::Beside),
+            () if words.first().is_some_and(|w| names.starts_with(w.as_str())) => {
+                Some(Found::NameBegins)
+            }
+            () => Some(Found::InName),
+        }
     }
+}
+
+/// Where what was typed was found in a [`Place`], the best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Found {
+    /// The name begins with the first word.
+    NameBegins,
+    /// Elsewhere in the name, or in a username.
+    InName,
+    /// In what stands beside it, such as the workspace.
+    Beside,
 }
 
 /// Everywhere a picture can go: channels with a running chat, conversations, and
@@ -179,13 +210,15 @@ pub(crate) fn recent(places: &[Place], last: &[ChannelId]) -> Vec<Place> {
         .collect()
 }
 
-/// The `places` with every word of `query` in them, whatever its case.
+/// The `places` with every word of `query` in them, whatever its case, the best first.
 pub(crate) fn matching(places: &[Place], query: &str) -> Vec<Place> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    (places.iter())
-        .filter(|p| p.matches(&words))
-        .cloned()
-        .collect()
+    let mut found: Vec<(Found, &Place)> = (places.iter())
+        .filter_map(|p| Some((p.found(&words)?, p)))
+        .collect();
+    // Stable: places found equally well keep their order.
+    found.sort_by_key(|(how, _)| *how);
+    found.into_iter().map(|(_, p)| p.clone()).collect()
 }
 
 #[cfg(test)]
@@ -269,9 +302,9 @@ mod tests {
         assert_eq!(
             in_full(&some()),
             [
-                "# general in Acme",
-                "# plans in Acme, a private channel",
-                "# general in Club",
+                "#general in Acme",
+                "#plans in Acme, a private channel",
+                "#general in Club",
                 "Bob, only the two of you",
                 "Bob, Eve and 2 others",
                 "Zoe, only the two of you",
@@ -316,7 +349,7 @@ mod tests {
         let last = [id(&places[3]), ChannelId::new(), id(&places[0])];
         assert_eq!(
             in_full(&recent(&places, &last)),
-            ["Bob, only the two of you", "# general in Acme"]
+            ["Bob, only the two of you", "#general in Acme"]
         );
     }
 
@@ -338,10 +371,27 @@ mod tests {
     fn typing_finds_by_name_workspace_and_username() {
         let places = some();
         let found = |q: &str| in_full(&matching(&places, q));
-        assert_eq!(found("GENERAL club"), ["# general in Club"]);
+        assert_eq!(found("GENERAL club"), ["#general in Club"]);
         assert_eq!(found("@zoe"), ["Zoe, only the two of you"]);
         assert_eq!(found("mia"), ["Bob, Eve and 2 others"]);
         assert_eq!(found("nowhere"), Vec::<String>::new());
+    }
+
+    /// Enter takes the first, and sending to the wrong place is the worst mistake here.
+    #[test]
+    fn a_places_own_name_comes_before_its_workspaces() {
+        let text = ChannelMedium::Text;
+        let names = ["general", "devices", "old-dev"];
+        let club = names.map(|n| channel(n, ChannelKind::Public, text));
+        let places = all(&[workspace("Dev Club", club.to_vec())], &[], &[]);
+        assert_eq!(
+            in_full(&matching(&places, "dev")),
+            [
+                "#devices in Dev Club",
+                "#old-dev in Dev Club",
+                "#general in Dev Club"
+            ]
+        );
     }
 
     #[test]

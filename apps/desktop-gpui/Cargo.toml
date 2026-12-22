@@ -77,7 +77,8 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 # Quick capture's windows show while the app is hidden (src/quick_capture/mac.rs): the
 # window behind GPUI's handle, and the one setting GPUI lacks. Already in the tree
 # through GPUI.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
 raw-window-handle = "0.6"
 
 [features]

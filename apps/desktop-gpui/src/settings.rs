@@ -2175,6 +2175,7 @@ mod tests {
                 stills: std::sync::Arc::new(TestStills::default()),
                 keys: Some(std::rc::Rc::new(keys.clone())),
                 float: |_| None,
+                cover: |_| None,
             };
             crate::quick_capture::install(ports, cx);
             crate::quick_capture::begin(client.clone(), rt.handle().clone(), cx).unwrap();

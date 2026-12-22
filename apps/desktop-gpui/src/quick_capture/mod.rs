@@ -478,6 +478,7 @@ impl QuickCapture {
             .collect();
         // The last one opened gets the keyboard.
         opening.sort_by_key(|(_, display, ..)| Some(*display) == main);
+        let cover = self.ports.cover;
         let floating = self.floating.clone();
         cx.spawn(async move |this, cx| {
             let mut shots = Vec::new();
@@ -506,11 +507,17 @@ impl QuickCapture {
                     )
                 });
                 match window.await {
-                    Ok(window) => shots.push(Shot {
-                        window: window.into(),
-                        display,
-                        image,
-                    }),
+                    Ok(window) => {
+                        let spread = window.update(cx, |_, window, _| cover(window));
+                        if let Ok(Some(spread)) = spread {
+                            spread();
+                        }
+                        shots.push(Shot {
+                            window: window.into(),
+                            display,
+                            image,
+                        })
+                    }
                     Err(e) => log::error!("a quick capture overlay didn't open: {e:#}"),
                 }
             }

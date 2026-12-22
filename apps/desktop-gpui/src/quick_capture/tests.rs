@@ -119,6 +119,7 @@ impl App {
             stills: Arc::new(stills.clone()),
             keys: Some(Rc::new(keys.clone())),
             float: |window| Some(window.window_handle().window_id().as_u64()),
+            cover: |_| None,
         };
         let shown: Rc<RefCell<Vec<ChannelId>>> = Rc::default();
         let capture = cx.update(|cx| {
@@ -293,7 +294,7 @@ fn from_the_press_to_the_note_and_nothing_has_left_yet(cx: &mut TestAppContext) 
     app.type_in(cx, "design");
     app.keys(cx, "enter");
     let tree = a11y_tree::tree(&mut app.front(cx));
-    assert_eq!(tree.labelled("Send to # design in Acme").role, "Button");
+    assert_eq!(tree.labelled("Send to #design in Acme").role, "Button");
     assert_eq!(app.sending(cx), 0, "the first Enter only picks");
 
     app.type_in(cx, "look here");
@@ -301,7 +302,7 @@ fn from_the_press_to_the_note_and_nothing_has_left_yet(cx: &mut TestAppContext) 
     app.keys_then_idle(cx, "enter");
     assert_eq!(app.state(cx), State::Held);
     let tree = a11y_tree::tree(&mut app.corner(cx));
-    tree.labelled("Sending to # design in Acme");
+    tree.labelled("Sending to #design in Acme");
     assert_eq!(tree.labelled("Undo").role, "Button");
 }
 
@@ -312,7 +313,7 @@ fn enter_held_down_or_pressed_twice_at_once_never_sends(cx: &mut TestAppContext)
     app.type_in(cx, "design");
     app.keys(cx, "enter enter enter");
     assert_eq!(app.sending(cx), 0);
-    a11y_tree::tree(&mut app.front(cx)).labelled("Send to # design in Acme");
+    a11y_tree::tree(&mut app.front(cx)).labelled("Send to #design in Acme");
     // Still held, a good while later.
     for _ in 0..20 {
         cx.executor().advance_clock(Duration::from_millis(100));
@@ -352,7 +353,7 @@ fn the_place_highlighted_stays_the_same_one_when_the_list_changes(cx: &mut TestA
     let desk = ChannelId::new();
     app.now_in(cx, &[(desk, "desk"), (app.design, "design")]);
     app.keys(cx, "enter");
-    a11y_tree::tree(&mut app.front(cx)).labelled("Send to # design in Acme");
+    a11y_tree::tree(&mut app.front(cx)).labelled("Send to #design in Acme");
     app.keys(cx, "escape");
     // Gone: nothing is highlighted in its stead, so Enter picks nothing.
     app.now_in(cx, &[(desk, "desk")]);
@@ -400,7 +401,7 @@ fn without_an_answer_the_note_doesnt_say_sent_or_not_sent(cx: &mut TestAppContex
     cx.executor().advance_clock(Duration::from_secs(600));
     cx.run_until_parked();
     push(&mut app.corner(cx), "Open the picture again");
-    a11y_tree::tree(&mut app.front(cx)).labelled("Send to # design in Acme");
+    a11y_tree::tree(&mut app.front(cx)).labelled("Send to #design in Acme");
 }
 
 #[gpui::test]
@@ -425,12 +426,12 @@ fn the_last_place_is_offered_but_never_chosen_for_you(cx: &mut TestAppContext) {
     let offered = a11y_tree::tree(&mut app.front(cx));
     assert_eq!(
         offered.one("ListItem").label.as_deref(),
-        Some("# design in Acme")
+        Some("#design in Acme")
     );
     app.keys(cx, "enter");
     a11y_tree::tree(&mut app.front(cx)).labelled("Where to");
     app.keys(cx, "down enter");
-    a11y_tree::tree(&mut app.front(cx)).labelled("Send to # design in Acme");
+    a11y_tree::tree(&mut app.front(cx)).labelled("Send to #design in Acme");
 }
 
 #[gpui::test]
@@ -442,7 +443,7 @@ fn undo_brings_the_card_back_as_it_was(cx: &mut TestAppContext) {
     push(&mut app.corner(cx), "Undo");
     assert_eq!((app.sending(cx), windows(cx)), (0, 1));
     let tree = a11y_tree::tree(&mut app.front(cx));
-    tree.labelled("Send to # design in Acme");
+    tree.labelled("Send to #design in Acme");
     let caption = tree.labelled("Caption (optional)");
     assert_eq!(caption.value.as_deref(), Some("look here"));
 }
@@ -456,7 +457,7 @@ fn undo_by_keyboard_is_the_shortcut_and_command_z(cx: &mut TestAppContext) {
     assert_eq!(windows(cx), 2, "a new capture may begin meanwhile");
     app.keys(cx, "secondary-z");
     assert_eq!((app.sending(cx), windows(cx)), (0, 1));
-    a11y_tree::tree(&mut app.front(cx)).labelled("Send to # design in Acme");
+    a11y_tree::tree(&mut app.front(cx)).labelled("Send to #design in Acme");
 }
 
 #[gpui::test]
@@ -486,7 +487,7 @@ fn a_send_that_fails_keeps_the_picture(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(app.sending(cx), 1, "it doesn't go away by itself");
     push(&mut app.corner(cx), "Open the picture again");
-    a11y_tree::tree(&mut app.front(cx)).labelled("Send to # design in Acme");
+    a11y_tree::tree(&mut app.front(cx)).labelled("Send to #design in Acme");
 }
 
 #[gpui::test]
@@ -634,11 +635,11 @@ fn offline_it_stays_until_youre_back(cx: &mut TestAppContext) {
     let says = "You're offline. The picture stays here until you're back.";
     a11y_tree::tree(&mut app.front(cx)).labelled(says);
     app.keys(cx, "enter");
-    push(&mut app.front(cx), "Send to # design in Acme");
+    push(&mut app.front(cx), "Send to #design in Acme");
     assert_eq!(app.sending(cx), 0);
     app.client.pretend_connection(ConnectionState::Online);
     cx.run_until_parked();
-    push(&mut app.front(cx), "Send to # design in Acme");
+    push(&mut app.front(cx), "Send to #design in Acme");
     assert_eq!(app.sending(cx), 1);
 }
 
@@ -652,7 +653,7 @@ fn a_place_lost_after_picking_it_is_said_and_picked_again(cx: &mut TestAppContex
     app.keys(cx, "enter");
     assert_eq!(app.sending(cx), 0);
     let tree = a11y_tree::tree(&mut app.front(cx));
-    let says = "You can't send to # design in Acme any more. Pick another place.";
+    let says = "You can't send to #design in Acme any more. Pick another place.";
     assert_eq!(tree.labelled(says).role, "Alert");
     tree.labelled("Where to");
     tree.labelled("Your picture, 3840 by 2160 pixels");

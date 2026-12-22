@@ -314,9 +314,9 @@ fn install_quick_capture(cx: &mut App) {
     #[cfg(not(debug_assertions))]
     let stills = platform_stills();
     #[cfg(target_os = "macos")]
-    let float = quick_capture::mac::float;
+    let (float, cover) = (quick_capture::mac::float, quick_capture::mac::cover);
     #[cfg(not(target_os = "macos"))]
-    let float = |_: &gpui::Window| None;
+    let (float, cover) = (|_: &gpui::Window| None, |_: &gpui::Window| None);
     if let Some(stills) = stills {
         let keys = yapp_global_keys::platform();
         quick_capture::install(
@@ -324,6 +324,7 @@ fn install_quick_capture(cx: &mut App) {
                 stills,
                 keys,
                 float,
+                cover,
             },
             cx,
         );
