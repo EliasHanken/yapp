@@ -25,3 +25,17 @@ cat 100 MB, sharing: [41, 65, 77] MB/s
 a quiet shell for 10 s, both processes: [(2.08, 0.01), (2.44, 0.00)] (MB, s)
 after a log of 20,000 lines: [(2.08, 0.01), (5.03, 0.06)] (MB, s)
 after 100 MB: [(2.08, 0.01), (9.36, 2.31)] (MB, s)
+
+Third run, after the fixes from the security review (the table's numbers). 1,000 keys.
+key to screen, without: median 64 us, 95th 99 us, 99th 291 us, most 39432 us
+key to screen, sharing: median 93 us, 95th 137 us, 99th 291 us, most 7633 us
+key to the app:         median 4643 us, 95th 4737 us, 99th 5358 us, most 49509 us
+typing 1,000 keys, both processes: [(1.1, 0.0), (2.0, 0.1)] (MB, s)
+cat 100 MB, without: [121, 101, 102] MB/s
+cat 100 MB, not shared: [56, 47, 53] MB/s
+cat 100 MB, sharing: [49, 58, 52] MB/s
+a quiet shell for 10 s, both processes: [(1.05, 0.01), (1.38, 0.00)] (MB, s)
+after a log of 20,000 lines: [(1.05, 0.01), (4.34, 0.08)] (MB, s)
+after 100 MB: [(1.05, 0.01), (8.66, 2.92)] (MB, s)
+1 GB more: 42 MB/s, still shared: true
+The grid alone, 100 MB: 20x4 52 MB/s, 80x24 47 MB/s, 250x70 35 MB/s

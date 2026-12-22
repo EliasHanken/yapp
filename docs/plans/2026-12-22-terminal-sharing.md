@@ -134,9 +134,10 @@ Starting inside it, or tmux, is the honest answer, and the dialog says so.
 
 - **Pass-through comes first.** Keys have a thread that does nothing else. Output is written
   to the window before anything else is done with it. A flood waits for the grid only while
-  4 MB are unread, and never longer than a second: then the share ends, not the shell. If
+  4 MB are unread, and no longer than a second in all until the grid has caught up: then the
+  share ends, not the shell. If
   YAPP quits or our reading of the screen fails, the share ends and the shell carries on.
-  The grid runs under `catch_unwind`. A key takes 0.025 ms longer to show
+  The grid runs under `catch_unwind`. A key takes 0.03 ms longer to show
   ([measured](../benchmarks/terminal.md)).
 - **SSH, tmux, vim, htop, colours**: their output goes through unchanged, and the grid
   follows the alternate screen, 256 colours and truecolour. SSH needs nothing on the server.
@@ -147,8 +148,15 @@ Starting inside it, or tmux, is the honest answer, and the dialog says so.
   memory, and a cell keeps four combining marks however many are printed.
 - **Clearing counts for viewers too.** `clear` and `reset` empty their scrollback, and a
   cleared screen doesn't slip into it.
+- **Unfinished drawings**: programs can ask for a screen to be shown only once it's drawn. The
+  grid still gets every byte at once, so nothing waits in the parser past a yes; only the
+  update waits, 150 ms at most.
+- **Pause and Stop count from the key press.** What was printed but not yet sent stays here,
+  also packets waiting for a slow app. The app drops what still arrives until it hears that
+  the share is paused or over.
 - **Resize**: the helper follows its window (SIGWINCH, or the console's size) and sizes the
   pty the same. Viewers get a full screen at the new size, once it has been still for 100 ms.
+  A larger window doesn't bring lines from before the yes back for them.
 - **Windows**: ConPTY, which needs Windows 10 1809 or later *(from memory)*. ConPTY redraws
   output itself, so pass-through isn't byte for byte there. Input modes, mouse and speed
   must be tried on a real Windows machine *(unverified)*, so Windows has its own slice.
@@ -477,7 +485,7 @@ compression or encryption. `cargo deny` passes with the first row added (slice 0
 | Updates | 20 a second, 64 KB/s, 15 KiB a packet |
 | Late join | The screen and 200 lines |
 | Scrollback | 200 lines in the helper, 5,000 at a viewer |
-| Output not yet read into the grid | 4 MB; the shell waits for it at most 1 s, once |
+| Output not yet read into the grid | 4 MB; the shell waits for it at most 1 s in all, until it is read |
 | App not answering | 2 s |
 | Fresh screen | 1 per viewer every 2 s |
 | Suggestions | 500 characters, 10 a minute, 1 waiting per person, 5 in all |
