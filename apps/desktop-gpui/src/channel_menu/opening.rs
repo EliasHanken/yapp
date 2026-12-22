@@ -142,12 +142,7 @@ impl Shell {
         match action {
             ChannelAction::MarkRead => self.mark_channel_read(channel, cx),
             ChannelAction::JoinVoice => self.join_voice(channel, cx),
-            ChannelAction::JoinMuted => {
-                // Muted in the new call only: the call you're leaving isn't muted on the
-                // way, and a join that fails leaves no mute behind.
-                let client = self.client.clone();
-                self.voice_job(async move { client.join_voice_muted(channel).await }, cx);
-            }
+            ChannelAction::JoinMuted => self.join_voice_muted(channel, cx),
             ChannelAction::LeaveVoice => self.leave_call(cx),
             // Only where the server mutes on and off: otherwise Mute opens a page.
             ChannelAction::Mute => self.mute_channel(channel, MuteFor::Unmuted, cx),

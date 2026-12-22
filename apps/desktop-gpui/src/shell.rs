@@ -184,6 +184,8 @@ pub struct Shell {
     pub(crate) person_menu: crate::ui::menu::ContextMenu<crate::person_menu::PersonMenuTarget>,
     /// Channels a first hello is on its way to (`first_moves`).
     pub(crate) saying_hello: HashSet<ChannelId>,
+    /// The voice room the pointer is on, and how long its Join has shown there.
+    pub(crate) pointed_room: Option<(ChannelId, crate::ui::steady::Steady)>,
     /// Whose + or Aa menu is open: the channel's composer's, or the thread's.
     pub(crate) tools_for: ComposeTarget,
     /// A person's profile card, when one is open (#145).
@@ -528,6 +530,7 @@ impl Shell {
             format_menu_keys: crate::ui::menu::MenuState::new(cx),
             person_menu: crate::ui::menu::ContextMenu::new(cx),
             saying_hello: HashSet::new(),
+            pointed_room: None,
             tools_for: ComposeTarget::Channel,
             profile_card: Default::default(),
             poll_menu: None,
@@ -2108,7 +2111,21 @@ impl Shell {
                     cx,
                 );
                 let channel = ch.id;
+                let name = ch.name.clone();
                 div()
+                    // By channel: a card or a press must not pass to the room that takes
+                    // this one's place.
+                    .id(SharedString::from(format!("room-{channel}")))
+                    .debug_selector(move || format!("room-{name}"))
+                    .group(crate::room_row::ROOM)
+                    .when(ch.medium == ChannelMedium::Voice, |d| {
+                        d.on_hover(cx.listener(move |this, over: &bool, _, _| {
+                            this.point_at_room(channel, *over)
+                        }))
+                    })
+                    .when(self.has_room_card(channel), |d| {
+                        d.hoverable_tooltip(self.room_card(channel, cx))
+                    })
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
@@ -2132,6 +2149,7 @@ impl Shell {
                                 this.channel_keyed(channel, window, cx)
                             }))
                             .child(row)
+                            .children(self.render_room_join(channel, cx))
                             .children(self.render_channel_menu(channel, Place::Sidebar, cx)),
                     )
                     .children(rosters.remove(&ch.id))

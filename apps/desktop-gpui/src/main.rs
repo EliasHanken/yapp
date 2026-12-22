@@ -108,6 +108,7 @@ mod replies;
 mod report_sheet;
 mod reporting;
 mod rich_text;
+mod room_row;
 mod root;
 mod saved;
 mod scheduling;

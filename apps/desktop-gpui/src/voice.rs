@@ -22,6 +22,7 @@ use crate::form;
 use crate::icons::{Icon, icon};
 use crate::lit_faces::Face;
 use crate::popover;
+use crate::room_row;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -283,10 +284,14 @@ impl Shell {
             if states.is_empty() {
                 continue;
             }
-            let rows: Vec<AnyElement> = states
+            let (listed, more) = room_row::listed(states);
+            let mut rows: Vec<AnyElement> = listed
                 .iter()
                 .map(|state| self.render_voice_person(state, cx))
                 .collect();
+            if more > 0 {
+                rows.push(self.render_more_in_room(channel, more, cx));
+            }
             let roster = div()
                 .id(SharedString::from(format!("voice-roster-{channel}")))
                 .role(Role::List)
@@ -339,6 +344,9 @@ impl Shell {
                     .truncate()
                     .child(person.display_name),
             )
+            .when(state.sharing.is_some(), |d| {
+                d.child(icon(Icon::Share, 13.0, c.accent_text))
+            })
             .children(marker.map(|m| icon(m, 13.0, c.muted)))
             .into_any_element()
     }
@@ -617,6 +625,8 @@ impl Shell {
     }
 
     pub(crate) fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        crate::room_row::tests::asked_to_join(channel, false, cx);
         let client = self.client.clone();
         self.voice_job(async move { client.join_voice(channel).await }, cx);
     }
