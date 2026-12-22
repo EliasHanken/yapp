@@ -98,6 +98,49 @@ async fn a_photo_sent_here_arrives_elsewhere_and_downloads_intact(pool: PgPool) 
     );
 }
 
+/// Whether the system knows `path` was downloaded.
+#[cfg(target_os = "macos")]
+fn marked_as_downloaded(path: &std::path::Path) -> bool {
+    rustix::fs::getxattr(path, "com.apple.quarantine", &mut [0u8; 256]).is_ok()
+}
+
+#[cfg(windows)]
+fn marked_as_downloaded(path: &std::path::Path) -> bool {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    std::fs::read_to_string(stream).is_ok_and(|mark| mark.contains("ZoneId=3"))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn files_from_others_are_marked_as_downloaded_kept_and_saved(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    let ch = env.s.a_general;
+    let own = file(&env, "cat.png", PNG);
+    let photo = alice.upload_attachment(ch, &own).await.unwrap();
+    alice
+        .send_message_with(ch, "look", vec![photo.clone()])
+        .await
+        .unwrap();
+    assert!(
+        eventually(T, || async { bob.attachment_file(&photo).await.is_ok() }).await,
+        "sent"
+    );
+
+    let kept = bob.attachment_file(&photo).await.unwrap();
+    assert!(marked_as_downloaded(&kept), "what the image viewer opens");
+    let saved = env.dir.path().join("saved.png");
+    bob.save_attachment(&photo, saved.clone()).await.unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), PNG);
+    assert!(marked_as_downloaded(&saved), "what was saved");
+    assert!(
+        !marked_as_downloaded(&own),
+        "the file it was sent from is left alone"
+    );
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_file_alone_is_a_message_but_nothing_at_all_is_not(pool: PgPool) {
     let env = Env::new(pool).await;

@@ -28,6 +28,7 @@ use crate::cache::{
     Cache, DirectView, MessageView, SearchHit, Timeline, TimelineView, WorkspaceView,
 };
 use crate::call::CallEngine;
+use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
@@ -1135,6 +1136,16 @@ impl ClientHandle {
         }
         let bytes = self.shared.api.download_attachment(file.id).await?;
         self.keep_attachment(file, bytes).await
+    }
+
+    /// Save `file` where the person chose, `dest`, replacing a file that's there. It's
+    /// marked as downloaded, like every file from somebody else.
+    pub async fn save_attachment(&self, file: &AttachmentDto, dest: PathBuf) -> Result<()> {
+        let kept = self.attachment_file(file).await?;
+        let saving = tokio::task::spawn_blocking(move || {
+            downloaded::write(&dest, std::fs::File::open(kept)?)
+        });
+        Ok(saving.await.map_err(std::io::Error::other)??)
     }
 
     /// Where `file` is kept: by id, with an extension for images so viewers recognize
