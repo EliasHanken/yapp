@@ -1,0 +1,466 @@
+//! Screens and a window that are drawn, for walking the app without sharing anything
+//! real: nothing on screen is listed or read, and no permission is needed.
+//!
+//! Each is a test card ([`Card`]) with its own number, size and rate. What stays the same
+//! shows how the picture came through: an edge one pixel wide (is it cut off?), a circle
+//! (is it stretched?), a line every 100 pixels, stripes 1, 2, 4 and 8 pixels wide (is it
+//! sharp?) and colours. What moves shows that it runs: the time since the share began, the
+//! number of the frame, and a bar that crosses once a second. Drawn at its own size and
+//! then scaled down to what is sent, as a real capture is.
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use livekit::webrtc::prelude::{I420Buffer, VideoBuffer as _};
+use yapp_client_core::call::{SharePicking, ShareSource, ShareSupport, ShareTarget};
+
+use super::pattern::{StopOnDrop, at_pace};
+use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
+
+/// The drawn screens and window. None of them is this machine's.
+#[derive(Debug, Clone, Default)]
+pub struct TestScreens {
+    fails: Option<CaptureError>,
+}
+
+/// One of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Drawn {
+    target: ShareTarget,
+    name: &'static str,
+    size: FrameSize,
+    fps: u32,
+}
+
+/// A screen larger than what is sent, one that stands upright, and a small window.
+const ALL: [Drawn; 3] = [
+    Drawn {
+        target: ShareTarget::Screen(1),
+        name: "Test display 1",
+        size: FrameSize {
+            width: 2560,
+            height: 1440,
+        },
+        fps: 60,
+    },
+    Drawn {
+        target: ShareTarget::Screen(2),
+        name: "Test display 2, upright",
+        size: FrameSize {
+            width: 1080,
+            height: 1920,
+        },
+        fps: 30,
+    },
+    Drawn {
+        target: ShareTarget::Window(3),
+        name: "Test window",
+        size: FrameSize {
+            width: 960,
+            height: 640,
+        },
+        fps: 30,
+    },
+];
+
+impl TestScreens {
+    /// Every share of one fails with `error`.
+    pub fn failing(error: CaptureError) -> Self {
+        TestScreens { fails: Some(error) }
+    }
+}
+
+impl ScreenSource for TestScreens {
+    /// Picked from the app's own list on every system: the system's picker would offer
+    /// what is really there.
+    fn support(&self) -> ShareSupport {
+        ShareSupport {
+            picking: SharePicking::List,
+            system_audio: false,
+            picker_closes: true,
+        }
+    }
+
+    fn sources(&self) -> Result<Vec<ShareSource>, CaptureError> {
+        let offered = |drawn: &Drawn| ShareSource {
+            target: drawn.target,
+            title: drawn.name.into(),
+        };
+        Ok(ALL.iter().map(offered).collect())
+    }
+
+    fn open(
+        &self,
+        target: ShareTarget,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
+        if let Some(error) = &self.fails {
+            return Err(error.clone());
+        }
+        let drawn = ALL.iter().find(|drawn| drawn.target == target);
+        Ok(Box::new(*drawn.ok_or(CaptureError::NotFound)?))
+    }
+}
+
+impl OpenSource for Drawn {
+    fn size(&self) -> FrameSize {
+        self.size
+    }
+
+    /// Drawn, not captured.
+    fn shows_this_app(&self) -> bool {
+        false
+    }
+
+    fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let until = stop.clone();
+        std::thread::Builder::new()
+            .name("yapp-test-screen".into())
+            .spawn(move || {
+                let card = Card::new(&self);
+                let sent = fit_within(self.size, out.size());
+                let began = Instant::now();
+                let every = Duration::from_secs(1) / self.fps;
+                at_pace(every, &until, |n| {
+                    out.frame(card.frame(n, began.elapsed(), sent));
+                });
+            })
+            .map_err(|e| CaptureError::Failed(format!("couldn't start drawing: {e}")))?;
+        Ok(Capture::new(StopOnDrop(stop)))
+    }
+}
+
+/// Brightness, and the two parts of the colour (128 is none).
+type Colour = [u8; 3];
+
+const BLACK: Colour = [16, 128, 128];
+const GREY: Colour = [60, 128, 128];
+const LINE: Colour = [90, 128, 128];
+const WHITE: Colour = [235, 128, 128];
+/// Yellow, cyan, green, magenta, red and blue.
+const COLOURS: [Colour; 6] = [
+    [162, 44, 142],
+    [131, 156, 44],
+    [112, 72, 58],
+    [84, 184, 198],
+    [65, 100, 212],
+    [35, 212, 114],
+];
+
+/// A picture being drawn: full brightness, and colour for each two by two pixels. Its
+/// sides are even.
+#[derive(Clone)]
+struct Canvas {
+    width: usize,
+    height: usize,
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+
+impl Canvas {
+    fn new(size: FrameSize, colour: Colour) -> Self {
+        let (width, height) = (size.width as usize & !1, size.height as usize & !1);
+        let [y, u, v] = colour;
+        Canvas {
+            width,
+            height,
+            y: vec![y; width * height],
+            u: vec![u; width * height / 4],
+            v: vec![v; width * height / 4],
+        }
+    }
+
+    /// Fills the rectangle `w` × `h` at `x`, `y`, as far as it's in the picture.
+    fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, colour: Colour) {
+        let (right, bottom) = ((x + w).min(self.width), (y + h).min(self.height));
+        if x >= right || y >= bottom {
+            return;
+        }
+        for row in y..bottom {
+            self.y[row * self.width + x..row * self.width + right].fill(colour[0]);
+        }
+        let half = self.width / 2;
+        for row in y / 2..bottom.div_ceil(2) {
+            let across = row * half + x / 2..row * half + right.div_ceil(2);
+            self.u[across.clone()].fill(colour[1]);
+            self.v[across].fill(colour[2]);
+        }
+    }
+
+    /// Writes `text` (digits, `:` and `.`) at `x`, `y`, `tall` pixels tall; returns how
+    /// wide it came out.
+    fn write(&mut self, text: &str, x: usize, y: usize, tall: usize, colour: Colour) -> usize {
+        let thick = (tall / 8).max(2);
+        let wide = tall / 2;
+        let mut at = x;
+        for c in text.chars() {
+            let Some(digit) = c.to_digit(10) else {
+                let dots: &[usize] = if c == ':' {
+                    &[tall / 3, tall * 2 / 3]
+                } else {
+                    &[tall - thick]
+                };
+                for dot in dots {
+                    self.fill(at, y + dot, thick, thick, colour);
+                }
+                at += thick * 2;
+                continue;
+            };
+            let half = tall / 2;
+            // Top, top left, top right, middle, bottom left, bottom right, bottom.
+            let strokes = [
+                (at, y, wide, thick),
+                (at, y, thick, half),
+                (at + wide - thick, y, thick, half),
+                (at, y + half - thick / 2, wide, thick),
+                (at, y + half, thick, tall - half),
+                (at + wide - thick, y + half, thick, tall - half),
+                (at, y + tall - thick, wide, thick),
+            ];
+            for (n, (x, y, w, h)) in strokes.into_iter().enumerate() {
+                if DIGITS[digit as usize] >> n & 1 == 1 {
+                    self.fill(x, y, w, h, colour);
+                }
+            }
+            at += wide + thick;
+        }
+        at - x
+    }
+
+    fn buffer(&self) -> I420Buffer {
+        let mut buffer = I420Buffer::new(self.width as u32, self.height as u32);
+        let strides = buffer.strides();
+        let (y, u, v) = buffer.data_mut();
+        let half = self.width / 2;
+        for (to, stride, from, width) in [
+            (y, strides.0, &self.y, self.width),
+            (u, strides.1, &self.u, half),
+            (v, strides.2, &self.v, half),
+        ] {
+            for (to, from) in to.chunks_mut(stride as usize).zip(from.chunks(width)) {
+                to[..width].copy_from_slice(from);
+            }
+        }
+        buffer
+    }
+}
+
+/// Which strokes each digit has, the first in the lowest bit.
+const DIGITS: [u8; 10] = [
+    0b111_0111, 0b010_0100, 0b101_1101, 0b110_1101, 0b010_1110, 0b110_1011, 0b111_1011, 0b010_0101,
+    0b111_1111, 0b110_1111,
+];
+
+/// What one drawn screen or window shows.
+struct Card {
+    /// All that stays the same.
+    still: Canvas,
+    /// How tall what's written is.
+    tall: usize,
+    /// The line the time is written on, and the one for the frame's number.
+    lines: [usize; 2],
+}
+
+impl Card {
+    fn new(drawn: &Drawn) -> Self {
+        let mut still = Canvas::new(drawn.size, GREY);
+        let (width, height) = (still.width, still.height);
+        for x in (0..width).step_by(100) {
+            still.fill(x, 0, 1, height, LINE);
+        }
+        for y in (0..height).step_by(100) {
+            still.fill(0, y, width, 1, LINE);
+        }
+        circle(&mut still);
+        edge(&mut still);
+
+        let tall = width.min(height) / 12;
+        let (ShareTarget::Window(number) | ShareTarget::Screen(number)) = drawn.target else {
+            unreachable!("only screens and windows are drawn");
+        };
+        still.write(&number.to_string(), tall, tall, tall * 2, WHITE);
+        // Stripes along the bottom, and the colours above them.
+        let (left, across) = (tall, width - tall * 2);
+        let stripes = height - tall * 2;
+        for (n, wide) in [1, 2, 4, 8].into_iter().enumerate() {
+            let from = left + across * n / 4;
+            let to = from + across / 4 - tall / 2;
+            still.fill(from, stripes, to - from, tall, BLACK);
+            for x in (from..to).step_by(wide * 2) {
+                still.fill(x, stripes, wide.min(to - x), tall, WHITE);
+            }
+        }
+        for (n, colour) in COLOURS.into_iter().enumerate() {
+            let from = left + across * n / COLOURS.len();
+            let next = left + across * (n + 1) / COLOURS.len();
+            still.fill(from, stripes - tall * 3 / 2, next - from, tall, colour);
+        }
+        let middle = height / 2;
+        Card {
+            still,
+            tall,
+            lines: [middle - tall * 3 / 2, middle + tall / 2],
+        }
+    }
+
+    /// Frame `n`, drawn `into` the share, `sent` big.
+    fn frame(&self, n: u64, into: Duration, sent: FrameSize) -> I420Buffer {
+        let mut drawn = self.drawn(n, into).buffer();
+        let as_it_is = (drawn.width(), drawn.height()) == (sent.width, sent.height);
+        match (
+            as_it_is,
+            i32::try_from(sent.width),
+            i32::try_from(sent.height),
+        ) {
+            (false, Ok(width), Ok(height)) => drawn.scale(width, height),
+            _ => drawn,
+        }
+    }
+
+    fn drawn(&self, n: u64, into: Duration) -> Canvas {
+        let mut canvas = self.still.clone();
+        let (width, tall) = (canvas.width, self.tall);
+        let millis = usize::try_from(into.as_millis() % 1_000).unwrap_or(0);
+        let bar = tall / 2;
+        canvas.fill((width - bar) * millis / 1_000, 0, bar, tall / 2, WHITE);
+
+        let seconds = into.as_secs();
+        let time = format!("{:02}:{:02}.{millis:03}", seconds / 60 % 100, seconds % 60);
+        for (text, line) in [time, format!("{n:06}")].iter().zip(self.lines) {
+            canvas.write(text, width / 2 - tall * 5 / 2, line, tall, WHITE);
+        }
+        canvas
+    }
+}
+
+/// The edge of the picture, one pixel wide.
+fn edge(canvas: &mut Canvas) {
+    let (width, height) = (canvas.width, canvas.height);
+    canvas.fill(0, 0, width, 1, WHITE);
+    canvas.fill(0, height - 1, width, 1, WHITE);
+    canvas.fill(0, 0, 1, height, WHITE);
+    canvas.fill(width - 1, 0, 1, height, WHITE);
+}
+
+/// A circle in the middle, as large as fits between the edges.
+fn circle(canvas: &mut Canvas) {
+    let radius = canvas.width.min(canvas.height) as f32 * 0.45;
+    let middle = (canvas.width as f32 / 2.0, canvas.height as f32 / 2.0);
+    let steps = (radius * 8.0) as usize;
+    for step in 0..steps {
+        let (sin, cos) = (std::f32::consts::TAU * step as f32 / steps as f32).sin_cos();
+        let (x, y) = (middle.0 + radius * cos, middle.1 + radius * sin);
+        canvas.fill(x as usize, y as usize, 3, 3, WHITE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use livekit::webrtc::video_source::VideoResolution;
+    use livekit::webrtc::video_source::native::NativeVideoSource;
+    use yapp_client_core::call::{PreviewSize, SelfView, ShareFrames};
+
+    use super::*;
+    use crate::capture::Preview;
+
+    #[test]
+    fn only_what_is_drawn_is_offered_and_opened() {
+        let screens = TestScreens::default();
+        assert_eq!(screens.support().picking, SharePicking::List);
+        let offered = screens.sources().unwrap();
+        assert_eq!(offered.len(), ALL.len());
+        for (source, drawn) in offered.iter().zip(ALL) {
+            assert!(source.title.starts_with("Test "), "{}", source.title);
+            let open = screens.open(source.target, &|| true).unwrap();
+            assert_eq!(open.size(), drawn.size);
+            assert!(!open.shows_this_app());
+        }
+        for real in [
+            ShareTarget::SystemPicker,
+            ShareTarget::Screen(3),
+            ShareTarget::Window(1),
+        ] {
+            let opened = screens.open(real, &|| true);
+            assert_eq!(opened.err(), Some(CaptureError::NotFound), "{real:?}");
+        }
+    }
+
+    #[test]
+    fn one_that_fails_says_why() {
+        let screens = TestScreens::failing(CaptureError::NotPermitted);
+        assert_eq!(screens.sources().unwrap().len(), ALL.len());
+        let opened = screens.open(ALL[0].target, &|| true);
+        assert_eq!(opened.err(), Some(CaptureError::NotPermitted));
+    }
+
+    #[test]
+    fn every_frame_differs_and_what_shows_sharpness_stays() {
+        for drawn in ALL {
+            let card = Card::new(&drawn);
+            let every = Duration::from_secs(1) / drawn.fps;
+            let (first, second) = (card.drawn(0, Duration::ZERO), card.drawn(1, every));
+            assert!(first.y != second.y, "{}", drawn.name);
+            // The finest stripes: every other pixel, black and white.
+            let (tall, width) = (card.tall, first.width);
+            let row = (first.height - tall * 3 / 2) * width;
+            let stripes = &second.y[row + tall..row + tall + 20];
+            let finest = [WHITE[0], BLACK[0]].repeat(10);
+            assert_eq!(stripes, finest, "{}", drawn.name);
+            // And the edge, all the way round.
+            let (last, corner) = (first.y.len() - 1, WHITE[0]);
+            assert_eq!([second.y[last], second.y[last - width + 1]], [corner; 2]);
+        }
+    }
+
+    #[test]
+    fn a_frame_is_scaled_to_what_is_sent() {
+        let sent = FrameSize {
+            width: 640,
+            height: 360,
+        };
+        let frame = Card::new(&ALL[0]).frame(7, Duration::from_secs(1), sent);
+        assert_eq!((frame.width(), frame.height()), (640, 360));
+    }
+
+    // A video source needs a runtime to be made in.
+    #[tokio::test]
+    async fn it_runs_until_dropped() {
+        let window = ALL[2];
+        let resolution = VideoResolution {
+            width: window.size.width,
+            height: window.size.height,
+        };
+        let seen = Arc::new(Mutex::new(0));
+        let preview = Preview::default();
+        let count = seen.clone();
+        let view = SelfView {
+            size: PreviewSize {
+                width: 64,
+                height: 64,
+                fps: 60,
+            },
+            mirrored: false,
+        };
+        let frames = ShareFrames::new(move |_| *count.lock().unwrap() += 1);
+        preview.set(Some((view, frames)));
+        let source = NativeVideoSource::new(resolution, true);
+        let out = FrameOut::new(source, window.size, |_| {}).with_preview(preview);
+        let capture = Box::new(window).start(out).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while *seen.lock().unwrap() < 5 {
+            assert!(Instant::now() < until, "no frames");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(capture);
+        // One may be on its way.
+        std::thread::sleep(Duration::from_millis(300));
+        let then = *seen.lock().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(*seen.lock().unwrap(), then, "drawn on after it was stopped");
+    }
+}
