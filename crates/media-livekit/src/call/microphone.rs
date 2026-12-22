@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use livekit::prelude::*;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
 
 use super::microphone_publish_options;
@@ -26,6 +27,10 @@ const WAITS: [Duration; 4] = [
     Duration::from_secs(2),
     Duration::from_secs(4),
 ];
+
+/// No new try after this long: one the server doesn't answer takes the SDK 10 s alone, and
+/// you should soon hear that it's no use, and can try again yourself.
+const TRYING: Duration = Duration::from_secs(10);
 
 /// Cheap to clone.
 #[derive(Clone)]
@@ -48,6 +53,11 @@ impl Microphone {
         };
         microphone.send(send);
         microphone
+    }
+
+    #[cfg(test)]
+    pub(super) fn track(&self) -> &LocalAudioTrack {
+        &self.track
     }
 
     pub(super) fn send(&self, send: bool) {
@@ -164,14 +174,16 @@ fn may_speak(can_publish: bool, sources: impl Iterator<Item = TrackSource>) -> b
 }
 
 /// Publish the microphone until `standing` finds it in the room or there's no use, a try
-/// after each of [`WAITS`], and `say` how it goes.
+/// after each of [`WAITS`] for as long as [`TRYING`], and `say` how it goes.
 async fn bring_back<P: Future<Output = ()>>(
     standing: impl Fn() -> Standing,
     publish: impl Fn() -> P,
     say: impl Fn(MicrophoneState),
 ) {
+    let started = Instant::now();
     let mut waits = WAITS.into_iter();
     while standing() == Standing::Missing
+        && started.elapsed() < TRYING
         && let Some(wait) = waits.next()
     {
         say(MicrophoneState::GettingBack);
@@ -227,6 +239,23 @@ mod tests {
         let never = |_| Standing::Missing;
         assert_eq!(goes(never).await, (vec![GettingBack, Lost], WAITS.len()));
         assert_eq!(goes(|_| Standing::InTheRoom).await, (vec![InTheCall], 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_doesnt_answer_isnt_waited_for_long() {
+        let (from, said) = (Instant::now(), RefCell::new(Vec::new()));
+        bring_back(
+            || Standing::Missing,
+            || tokio::time::sleep(Duration::from_secs(10)),
+            |state| said.borrow_mut().push(state),
+        )
+        .await;
+        assert_eq!(said.into_inner().last(), Some(&MicrophoneState::Lost));
+        assert!(
+            from.elapsed() <= Duration::from_secs(20),
+            "{:?}",
+            from.elapsed()
+        );
     }
 
     #[tokio::test(start_paused = true)]

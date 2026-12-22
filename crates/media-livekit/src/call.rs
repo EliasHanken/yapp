@@ -37,6 +37,7 @@ use crate::share::watch::{Watchers, hear_everyone};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
+mod leaving;
 mod microphone;
 
 use microphone::Microphone;
@@ -454,9 +455,7 @@ impl Call for LiveKitCall {
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             self.stop_tasks();
-            if let Err(e) = self.room.close().await {
-                tracing::debug!(error = %e, "closing the call's room");
-            }
+            leaving::leave(&self.room).await;
             // Our processor out of the device module's capture (its model's thread stops).
             drop(self.hook.take());
             // The room is gone; now the device module may close the microphone, which

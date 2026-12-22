@@ -259,6 +259,32 @@ async fn a_microphone_isnt_brought_back_into_a_call_you_left() {
     Box::new(heard.listener.call).hang_up().await;
 }
 
+/// Connections dropping in a row can leave the call with a microphone whose sender is gone
+/// already, and the SDK panics when it takes that one out of the room. Here another room
+/// had the same track, and gave its sender up as it closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_whose_sender_is_gone_doesnt_keep_you_in_the_call() {
+    let Some(heard) = heard().await else {
+        return;
+    };
+    let you = heard.you;
+    let elsewhere = pass(&you.media, ChannelId::new(), &[MediaSource::Microphone]);
+    let mut options = room_options();
+    let track = LocalTrack::Audio(you.call.microphone.track().clone());
+    options.publish_tracks = vec![(track, microphone_publish_options())];
+    let (other, _events) = Room::connect(&elsewhere.url, &elsewhere.token, options)
+        .await
+        .unwrap();
+    other.close().await.unwrap();
+
+    let room = you.call.room.clone();
+    Box::new(you.call).hang_up().await;
+    assert_eq!(room.connection_state(), ConnectionState::Disconnected);
+    let tracks = you.media.published(&you.channel).await.unwrap();
+    assert_eq!(tracks.len(), 1, "the listener's own: {tracks:?}");
+    Box::new(heard.listener.call).hang_up().await;
+}
+
 /// As LiveKit itself says what you may send.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_right_to_speak_the_microphone_isnt_missing() {
