@@ -13,7 +13,7 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 use yapp_domain::{HeldMessageId, Power, Standing, UserId, WordFilterEntryId, WorkspaceId};
-use yapp_protocol::http::UserDto;
+use yapp_protocol::http::{MemberDto, UserDto};
 use yapp_protocol::peace::{FilterAction, HeldForReviewDto, TimeoutDto, WordFilterResponse};
 
 use super::{After, MembersPanel, section};
@@ -57,6 +57,9 @@ pub(super) struct PeaceState {
     timing_out: Option<(UserDto, u32)>,
     timeout_reason: Entity<TextInput>,
 }
+
+/// Said of a held message by someone who isn't below you, or your own.
+const NOT_YOURS_TO_DECIDE: &str = "Someone above its author decides about this one.";
 
 /// What you may do here, and whether the server has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -247,6 +250,17 @@ impl MembersPanel {
             After::Stay,
             cx,
         );
+    }
+
+    /// Whether what `author` wrote is yours to release or delete: not your own, nor that of
+    /// someone who isn't below you. `None` until it's known where they stand.
+    fn may_decide(&self, author: UserId) -> Option<bool> {
+        let Remote::Loaded(members) = &self.members else {
+            return None;
+        };
+        let theirs = members.iter().find(|m| m.user.id == author);
+        let level = theirs.map(MemberDto::stands_at);
+        Some(author != self.me && self.target.standing.level().outranks(level))
     }
 
     fn release(&mut self, id: HeldMessageId, cx: &mut Context<Self>) {
@@ -463,6 +477,7 @@ impl MembersPanel {
                 Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(3)).children(
                     list.iter().enumerate().map(|(i, (h, channel))| {
                         let (id, author) = (h.id, h.author.clone());
+                        let yours = self.may_decide(author.id);
                         let when = moment_label(h.held_at.unix_timestamp() * 1000, &self.tz);
                         div()
                             .flex()
@@ -479,7 +494,11 @@ impl MembersPanel {
                                     .text_color(c.muted)
                                     .child(format!("Matched “{}”, {when}", h.matched)),
                             )
-                            .child(
+                            .children(
+                                (yours == Some(false))
+                                    .then(|| div().text_color(c.muted).child(NOT_YOURS_TO_DECIDE)),
+                            )
+                            .children((yours == Some(true)).then(|| {
                                 div()
                                     .flex()
                                     .gap(Theme::space(2))
@@ -498,8 +517,8 @@ impl MembersPanel {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.delete_held(id, &author, cx)
                                             })),
-                                    ),
-                            )
+                                    )
+                            }))
                     }),
                 ),
             };
@@ -643,5 +662,60 @@ mod tests {
             "darn* (holds for review)"
         );
         assert_eq!(filter_line("heck", FilterAction::Block), "heck (blocks)");
+    }
+
+    /// The panel of a moderator, with a message held from each of a member, another
+    /// moderator and someone who left.
+    #[gpui::test]
+    fn a_held_message_is_offered_only_to_those_above_its_author(cx: &mut gpui::TestAppContext) {
+        use crate::role_look::tests::a_member;
+        use yapp_domain::{ChannelId, Role};
+        cx.update(crate::text_input::bind_keys);
+        let (rt, client, _dir) = crate::form::testing::offline_client();
+        let target = super::super::MembersTarget {
+            workspace: WorkspaceId::new(),
+            workspace_name: "Gamers".into(),
+            standing: Standing::built_in(Role::Moderator),
+            private_channel: None,
+            landing: None,
+        };
+        let handle = rt.handle().clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            MembersPanel::new(handle, client, Theme::load(false), target, cx)
+        });
+        let [tom, mo, gone] = [
+            a_member("Tom", Role::Member, &[]),
+            a_member("Mo", Role::Moderator, &[]),
+            a_member("Gone", Role::Member, &[]),
+        ];
+        let held = [&tom, &mo, &gone].map(|m| {
+            let held = HeldForReviewDto {
+                id: HeldMessageId::new(),
+                channel_id: ChannelId::new(),
+                author: m.user.clone(),
+                body: "oh heck".into(),
+                thread_root: None,
+                matched: "heck".into(),
+                held_at: time::OffsetDateTime::UNIX_EPOCH,
+            };
+            (held, "#general".to_owned())
+        });
+        let shown = |cx: &mut gpui::VisualTestContext, members: Remote<Vec<MemberDto>>| {
+            view.update(cx, |p, cx| {
+                p._tasks.clear();
+                p.members = members;
+                p.peace.held = Some(Remote::Loaded(held.to_vec()));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tree = crate::a11y_tree::tree(cx);
+            let buttons = tree.with_role("Button").into_iter();
+            let release = |n: &&crate::a11y_tree::A11yNode| n.label.as_deref() == Some("Release");
+            buttons.filter(release).count()
+        };
+        assert_eq!(shown(cx, Remote::Loading), 0, "not known yet");
+        assert_eq!(shown(cx, Remote::Loaded(vec![tom.clone(), mo.clone()])), 2);
+        let mos = view.read_with(cx, |p, _| p.may_decide(mo.user.id));
+        assert_eq!(mos, Some(false));
     }
 }

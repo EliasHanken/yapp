@@ -8,10 +8,10 @@ use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, MouseDownEvent, Windo
 use yapp_domain::UserId;
 use yapp_protocol::http::MemberDto;
 
-use super::roles_of::may_set_roles;
 use super::{MembersEvent, MembersPanel};
 use crate::errors;
 use crate::person_menu::{PersonAction, person_actions, person_menu, with_roles};
+use crate::person_roles::may_set_roles;
 use crate::report_sheet::ReportSubject;
 use crate::ui::menu::MenuEvent;
 
@@ -80,7 +80,7 @@ impl MembersPanel {
                 name: crate::blocking::shown_name(&user).to_owned(),
             })),
             PersonAction::SetRole(role) => self.set_role(&user, role, cx),
-            PersonAction::Roles => self.show_roles_of(user.id, cx),
+            PersonAction::Roles => self.show_roles_of(user.id, None, cx),
             PersonAction::TimeOut => self.start_time_out(user, cx),
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),

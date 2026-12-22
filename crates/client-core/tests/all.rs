@@ -48,6 +48,7 @@ mod recovery;
 mod reminders;
 mod replies;
 mod reports;
+mod role_rules;
 mod roles;
 mod rooms;
 mod saved;

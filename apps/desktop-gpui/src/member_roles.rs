@@ -1,9 +1,12 @@
-//! How high everyone stands in the open channel's workspace, for those who delete others'
-//! messages there: that needs being above the author (the server checks it too), so
-//! Delete waits until that's known (#274 review). With it the roles each has, for their
-//! profile card.
+//! How high people stand in the workspace on screen, for acting on them: deleting others'
+//! messages needs being above their author (the server checks it too), so Delete waits
+//! until that's known (#274 review), and so does hosting voice. With it the roles each has,
+//! for their profile card.
+//!
+//! A workspace may have thousands of members, so only Delete, which may be about anyone
+//! who ever wrote there, fetches them all. A card and a voice room ask about those in them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::Context;
 use yapp_client_core::ClientError;
@@ -26,93 +29,133 @@ pub enum LevelHere {
     Known(Option<Level>),
 }
 
-/// Everyone in a workspace, as far as roles go.
+/// Someone, as far as roles go.
 #[derive(Default)]
-struct People {
-    levels: HashMap<UserId, Level>,
-    /// The roles of those who have more than every member has.
-    roles: HashMap<UserId, Vec<RoleLook>>,
+struct Person {
+    /// `None`: not in the workspace.
+    level: Option<Level>,
+    /// The roles they have beyond every member's.
+    looks: Vec<RoleLook>,
 }
 
-impl People {
-    fn of(members: &[MemberDto], roles: &[RoleDto]) -> People {
-        let held = members.iter().map(|m| (m.user.id, held(m, roles)));
-        People {
-            levels: (members.iter().map(|m| (m.user.id, m.stands_at()))).collect(),
-            roles: held.filter(|(_, looks)| !looks.is_empty()).collect(),
-        }
-    }
+/// The people asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Who {
+    Everyone,
+    These(Vec<UserId>),
 }
 
-/// One workspace's people, fetched once and forgotten when channels or roles change.
+/// Those of one workspace's people that were needed, forgotten when channels or roles
+/// change.
 #[derive(Default)]
 pub struct MemberRoles {
     workspace: Option<WorkspaceId>,
-    people: Option<People>,
+    people: HashMap<UserId, Person>,
+    /// Everyone is among `people`: who isn't there isn't in the workspace.
+    all_here: bool,
+    all_asked: bool,
+    asked: HashSet<UserId>,
+    /// Counts the times this started over, so an answer from before is dropped.
+    round: u64,
 }
 
 impl MemberRoles {
-    /// How high `user` stands in `workspace`, if its people are here.
+    /// How high `user` stands in `workspace`, if that's here.
     pub fn level_here(&self, workspace: WorkspaceId, user: UserId) -> LevelHere {
-        match self.people_of(workspace) {
-            Some(people) => LevelHere::Known(people.levels.get(&user).copied()),
+        if self.workspace != Some(workspace) {
+            return LevelHere::Unknown;
+        }
+        match self.people.get(&user) {
+            Some(person) => LevelHere::Known(person.level),
+            None if self.all_here => LevelHere::Known(None),
             None => LevelHere::Unknown,
         }
     }
 
     /// The roles `user` has in `workspace` beyond every member's; none until they're here.
     pub(crate) fn roles_of(&self, workspace: WorkspaceId, user: UserId) -> &[RoleLook] {
-        self.people_of(workspace)
-            .and_then(|people| people.roles.get(&user))
-            .map_or(&[], Vec::as_slice)
-    }
-
-    fn people_of(&self, workspace: WorkspaceId) -> Option<&People> {
-        self.people
-            .as_ref()
-            .filter(|_| self.workspace == Some(workspace))
+        let here = self.workspace == Some(workspace);
+        let person = self.people.get(&user).filter(|_| here);
+        person.map_or(&[], |person| &person.looks)
     }
 
     pub fn forget(&mut self) {
-        *self = MemberRoles::default();
+        *self = MemberRoles {
+            round: self.round + 1,
+            ..MemberRoles::default()
+        };
     }
 
-    /// Start asking for `workspace`'s roles. Returns false if they're here or on their
-    /// way already.
-    fn ask(&mut self, workspace: WorkspaceId) -> bool {
-        if self.workspace == Some(workspace) {
+    fn turn_to(&mut self, workspace: WorkspaceId) {
+        if self.workspace != Some(workspace) {
+            self.forget();
+            self.workspace = Some(workspace);
+        }
+    }
+
+    /// Start asking for everyone in `workspace`. False if they're here or on their way.
+    fn ask_all(&mut self, workspace: WorkspaceId) -> bool {
+        self.turn_to(workspace);
+        !std::mem::replace(&mut self.all_asked, true)
+    }
+
+    /// Start asking for those of `users` in `workspace` who aren't here or on their way.
+    fn ask(&mut self, workspace: WorkspaceId, users: &[UserId]) -> Vec<UserId> {
+        self.turn_to(workspace);
+        if self.all_here {
+            return Vec::new();
+        }
+        let missing = |u: &&UserId| !self.people.contains_key(u) && !self.asked.contains(u);
+        let missing: Vec<UserId> = users.iter().filter(missing).copied().collect();
+        self.asked.extend(&missing);
+        missing
+    }
+
+    /// The answer to asking for `who` in `round`, or `None`: it failed, so the next ask
+    /// tries again. Kept only if nothing started over since. Returns whether anything
+    /// changed.
+    fn arrived(
+        &mut self,
+        round: u64,
+        who: &Who,
+        answer: Option<(Vec<MemberDto>, Vec<RoleDto>)>,
+    ) -> bool {
+        if self.round != round {
             return false;
         }
-        *self = MemberRoles {
-            workspace: Some(workspace),
-            people: None,
+        match who {
+            Who::Everyone => self.all_asked = answer.is_some(),
+            Who::These(users) => self.asked.retain(|u| !users.contains(u)),
+        }
+        let Some((members, roles)) = answer else {
+            return false;
         };
+        match who {
+            Who::Everyone => (self.people, self.all_here) = (HashMap::new(), true),
+            Who::These(users) => {
+                let gone = users.iter().map(|u| (*u, Person::default()));
+                self.people.extend(gone);
+            }
+        }
+        let person = |m: &MemberDto| Person {
+            level: Some(m.stands_at()),
+            looks: held(m, &roles),
+        };
+        self.people
+            .extend(members.iter().map(|m| (m.user.id, person(m))));
         true
     }
 
-    /// As if `workspace`'s roles had just arrived.
+    /// As if everyone in `workspace` had just arrived.
     #[cfg(test)]
     pub(crate) fn arrived_for_tests(&mut self, workspace: WorkspaceId, levels: &[(UserId, Level)]) {
-        self.ask(workspace);
-        let people = People {
-            levels: levels.iter().copied().collect(),
-            ..People::default()
+        self.turn_to(workspace);
+        (self.all_asked, self.all_here) = (true, true);
+        let person = |level| Person {
+            level: Some(level),
+            looks: Vec::new(),
         };
-        self.arrived(workspace, Some(people));
-    }
-
-    /// `workspace`'s roles arrived, or `None`: fetching them failed, so the next ask
-    /// tries again. Kept only if no newer ask (another workspace, or after a change)
-    /// owns the cache. Returns whether anything changed.
-    fn arrived(&mut self, workspace: WorkspaceId, people: Option<People>) -> bool {
-        if self.workspace != Some(workspace) {
-            return false;
-        }
-        match people {
-            Some(people) => self.people = Some(people),
-            None => self.forget(),
-        }
-        true
+        self.people = levels.iter().map(|(u, l)| (*u, person(*l))).collect();
     }
 }
 
@@ -139,30 +182,58 @@ impl Shell {
             return;
         };
         let (ws, standing) = (workspace.id, workspace.standing);
-        if standing.may(Power::DeleteOthersMessages) {
-            self.load_roles_of(ws, cx);
+        if standing.may(Power::DeleteOthersMessages)
+            && !self.fixture
+            && self.member_roles.ask_all(ws)
+        {
+            self.fetch_people(ws, Who::Everyone, cx);
         }
     }
 
-    /// Fetch the roles in `ws`, if they aren't here or on their way.
-    pub(crate) fn load_roles_of(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
-        if self.fixture || !self.member_roles.ask(ws) {
+    /// Fetch how high `users` stand in `ws` and their roles, those who aren't here or on
+    /// their way.
+    pub(crate) fn load_roles_of(
+        &mut self,
+        ws: WorkspaceId,
+        users: &[UserId],
+        cx: &mut Context<Self>,
+    ) {
+        if self.fixture {
             return;
         }
-        let client = self.client.clone();
+        let missing = self.member_roles.ask(ws, users);
+        if !missing.is_empty() {
+            self.fetch_people(ws, Who::These(missing), cx);
+        }
+    }
+
+    /// [`Self::load_roles_of`] one person on whom you're about to look or act, though they
+    /// may be here: nobody is told when someone else's roles change.
+    pub(crate) fn look_again_at(&mut self, ws: WorkspaceId, user: UserId, cx: &mut Context<Self>) {
+        if !self.fixture {
+            self.member_roles.turn_to(ws);
+            self.fetch_people(ws, Who::These(vec![user]), cx);
+        }
+    }
+
+    fn fetch_people(&mut self, ws: WorkspaceId, who: Who, cx: &mut Context<Self>) {
+        let round = self.member_roles.round;
+        let (client, asked) = (self.client.clone(), who.clone());
         let job = self.rt.spawn(async move {
-            let members = client.members(ws).await?;
+            let members = match &asked {
+                Who::Everyone => client.members(ws).await?,
+                Who::These(users) => client.members_among(ws, users).await?,
+            };
             let roles = match client.server_has_roles() {
                 true => client.roles(ws).await?,
                 false => Vec::new(),
             };
-            Ok::<_, ClientError>(People::of(&members, &roles))
+            Ok::<_, ClientError>((members, roles))
         });
         cx.spawn(async move |this, cx| {
-            let result = job.await;
-            let people = match result {
-                Ok(Ok(people)) => Some(people),
-                // Delete stays hidden on others' messages until the next switch asks again.
+            let answer = match job.await {
+                Ok(Ok(answer)) => Some(answer),
+                // What needs it stays hidden until the next ask.
                 Ok(Err(e)) => {
                     log::warn!("loading the workspace's roles: {e}");
                     None
@@ -173,7 +244,7 @@ impl Shell {
                 }
             };
             let _ = this.update(cx, |this, cx| {
-                if this.member_roles.arrived(ws, people) {
+                if this.member_roles.arrived(round, &who, answer) {
                     cx.notify();
                 }
             });
@@ -187,35 +258,22 @@ mod tests {
     use super::*;
     use crate::role_look::tests::{a_member, a_role, built_ins};
 
-    fn one(user: UserId, level: Level) -> People {
-        People {
-            levels: HashMap::from([(user, level)]),
-            ..People::default()
-        }
+    fn is(level: Level) -> LevelHere {
+        LevelHere::Known(Some(level))
     }
 
     #[test]
     fn a_level_is_known_only_for_the_workspace_fetched() {
         let (ws, other) = (WorkspaceId::new(), WorkspaceId::new());
-        let (admin, gone) = (UserId::new(), UserId::new());
+        let ina = a_member("Ina", yapp_domain::Role::Admin, &[]);
+        let (admin, gone) = (ina.user.id, UserId::new());
         let mut roles = MemberRoles::default();
         assert_eq!(roles.level_here(ws, admin), LevelHere::Unknown);
-        roles.workspace = Some(ws);
-        assert_eq!(
-            roles.level_here(ws, admin),
-            LevelHere::Unknown,
-            "still loading"
-        );
-        roles.people = Some(one(admin, Level::Admin));
-        assert_eq!(
-            roles.level_here(ws, admin),
-            LevelHere::Known(Some(Level::Admin))
-        );
-        assert_eq!(
-            roles.level_here(ws, gone),
-            LevelHere::Known(None),
-            "not a member"
-        );
+        assert!(roles.ask_all(ws));
+        assert_eq!(roles.level_here(ws, admin), LevelHere::Unknown, "loading");
+        roles.arrived(roles.round, &Who::Everyone, Some((vec![ina], Vec::new())));
+        assert_eq!(roles.level_here(ws, admin), is(Level::Admin));
+        assert_eq!(roles.level_here(ws, gone), LevelHere::Known(None));
         assert_eq!(roles.level_here(other, admin), LevelHere::Unknown);
         roles.forget();
         assert_eq!(roles.level_here(ws, admin), LevelHere::Unknown);
@@ -224,28 +282,47 @@ mod tests {
     /// #274 re-review: a failed fetch is forgotten, so the next switch asks again
     /// rather than leaving Delete hidden until channels change.
     #[test]
-    fn a_failed_fetch_is_asked_again() {
-        let (ws, other) = (WorkspaceId::new(), WorkspaceId::new());
-        let admin = UserId::new();
+    fn a_failed_fetch_is_asked_again_and_an_old_answer_dropped() {
+        let ws = WorkspaceId::new();
         let mut roles = MemberRoles::default();
-        assert!(roles.ask(ws));
-        assert!(!roles.ask(ws), "on its way");
-        assert!(roles.arrived(ws, None));
-        assert!(roles.ask(ws), "failed: asked again");
-        assert!(
-            !roles.arrived(other, None),
-            "another workspace's answer is dropped"
-        );
-        assert!(roles.arrived(ws, Some(one(admin, Level::Admin))));
-        assert_eq!(
-            roles.level_here(ws, admin),
-            LevelHere::Known(Some(Level::Admin))
-        );
-        assert!(!roles.ask(ws), "here");
+        assert!(roles.ask_all(ws));
+        assert!(!roles.ask_all(ws), "on its way");
+        let old = roles.round;
+        assert!(!roles.arrived(old, &Who::Everyone, None));
+        assert!(roles.ask_all(ws), "failed: asked again");
+        roles.forget();
+        assert!(roles.ask_all(ws));
+        let nobody = || Some((Vec::new(), Vec::new()));
+        assert!(!roles.arrived(old, &Who::Everyone, nobody()), "from before");
+        assert!(roles.arrived(roles.round, &Who::Everyone, nobody()));
+        assert!(!roles.ask_all(ws), "here");
+    }
+
+    /// Someone in a voice room is asked about by themselves, once, and nobody else is.
+    #[test]
+    fn a_few_are_asked_for_by_themselves() {
+        let ws = WorkspaceId::new();
+        let kim = a_member("Kim", yapp_domain::Role::Moderator, &[]);
+        let (user, gone, other) = (kim.user.id, UserId::new(), UserId::new());
+        let mut roles = MemberRoles::default();
+        assert_eq!(roles.ask(ws, &[user, gone]), [user, gone]);
+        assert!(roles.ask(ws, &[user]).is_empty(), "on their way");
+        let who = Who::These(vec![user, gone]);
+        roles.arrived(roles.round, &who, Some((vec![kim], Vec::new())));
+        assert_eq!(roles.level_here(ws, user), is(Level::Staff));
+        assert_eq!(roles.level_here(ws, gone), LevelHere::Known(None));
+        assert_eq!(roles.level_here(ws, other), LevelHere::Unknown);
+        assert_eq!(roles.ask(ws, &[user, gone, other]), [other]);
+        roles.arrived(roles.round, &Who::These(vec![other]), None);
+        assert_eq!(roles.ask(ws, &[other]), [other], "failed: asked again");
+        assert!(roles.ask_all(ws), "for Delete everyone is still needed");
+        let nobody = Some((Vec::new(), Vec::new()));
+        roles.arrived(roles.round, &Who::Everyone, nobody);
+        assert!(roles.ask(ws, &[UserId::new()]).is_empty());
     }
 
     #[test]
-    fn someones_roles_are_here_with_the_rest_of_their_workspace() {
+    fn someones_roles_come_with_their_level() {
         let mut roles = built_ins();
         let host = a_role("Host", &[]);
         roles.push(host.clone());
@@ -253,9 +330,10 @@ mod tests {
         let tom = a_member("Tom", yapp_domain::Role::Member, &[]);
         let ws = WorkspaceId::new();
         let mut here = MemberRoles::default();
-        assert!(here.ask(ws));
+        let who = Who::These(here.ask(ws, &[kim.user.id, tom.user.id]));
         assert!(here.roles_of(ws, kim.user.id).is_empty(), "on their way");
-        here.arrived(ws, Some(People::of(&[kim.clone(), tom.clone()], &roles)));
+        let answer = Some((vec![kim.clone(), tom.clone()], roles));
+        here.arrived(here.round, &who, answer);
         let names = |user| -> Vec<_> {
             let looks = here.roles_of(ws, user).iter();
             looks.map(|l| l.name.to_string()).collect()

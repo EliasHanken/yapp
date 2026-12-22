@@ -1699,6 +1699,20 @@ impl ClientHandle {
         Ok(self.shared.api.members(workspace).await?)
     }
 
+    /// Those of `people` who are members of `workspace`, asking for no more than them.
+    pub async fn members_among(
+        &self,
+        workspace: WorkspaceId,
+        people: &[UserId],
+    ) -> Result<Vec<MemberDto>> {
+        let mut found = Vec::new();
+        for some in people.chunks(yapp_protocol::http::MAX_MEMBERS_NAMED) {
+            let members = self.shared.api.members_among(workspace, some).await?;
+            found.extend(members.into_iter().filter(|m| some.contains(&m.user.id)));
+        }
+        Ok(found)
+    }
+
     /// Give a member another built-in role. Answers which of their custom roles went with
     /// it: someone made less than they were keeps none that turns anything on.
     pub async fn set_role(
@@ -1707,7 +1721,7 @@ impl ClientHandle {
         user: UserId,
         role: Role,
     ) -> Result<Vec<WentRoleDto>> {
-        Ok(self.shared.api.set_role(workspace, user, role).await?)
+        Ok(self.shared.api.set_role(workspace, user, role).await?.went)
     }
 
     /// Remove someone from a workspace, or leave it by naming yourself. Their devices

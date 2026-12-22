@@ -9,7 +9,6 @@
 //! who is banned and the moderation log (`moderation`). Apps' bots are listed apart, after the people, with no status
 //! and no role or remove buttons: an app is managed in Settings → Apps.
 
-use std::collections::HashSet;
 use std::future::Future;
 
 use gpui::{
@@ -20,7 +19,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{ChannelId, Level, Power, Role, RoleId, Standing, Status, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Level, Power, Role, Standing, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
 use yapp_protocol::reports::ReportGroupDto;
 use yapp_protocol::roles::RoleDto;
@@ -33,6 +32,7 @@ use crate::errors;
 use crate::form;
 use crate::icons::Icon;
 use crate::message_list::now_ms;
+use crate::person_roles::{PersonRoles, lowered_line};
 use crate::remote::Remote;
 use crate::role_look::{self, held};
 use crate::status;
@@ -106,11 +106,7 @@ pub struct MembersPanel {
     /// The workspace's roles, on a server that has custom ones.
     roles: Vec<RoleDto>,
     /// Whose roles are being set, in a card of its own.
-    roles_of: Option<UserId>,
-    /// Roles you gave to whom here: yours to take back, whatever they made them.
-    gave: HashSet<(RoleId, UserId)>,
-    /// What came of changing someone's roles, when there's more to it.
-    roles_note: Option<String>,
+    roles_of: Option<gpui::Entity<PersonRoles>>,
     /// Open join links, for those who invite people.
     invites: Option<Remote<Vec<InviteDto>>>,
     /// What happened to the last link made or revoked.
@@ -256,8 +252,6 @@ impl MembersPanel {
             members: Remote::Loading,
             roles: Vec::new(),
             roles_of: None,
-            gave: HashSet::new(),
-            roles_note: None,
             busy: false,
             error: None,
             images: ProfileImages::default(),
@@ -364,6 +358,7 @@ impl MembersPanel {
                     Ok((members, roles, in_channel, invites, emoji, sign_up)) => {
                         this.roles = roles;
                         this.members = Remote::from_result(Ok(members));
+                        this.refresh_roles_of(cx);
                         this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
                         this.invite_form.set_allowed(sign_up);
                         this.invites = invites.map(|r| Remote::from_result(Ok(r)));
@@ -437,9 +432,8 @@ impl MembersPanel {
         self.act_then(
             async move { client.set_role(ws, id, role).await },
             move |this, went, cx| {
-                if let Some(said) = roles_of::lowered_line(&who, role, &went) {
-                    this.show_roles_of(id, cx);
-                    this.roles_note = Some(said);
+                if let Some(said) = lowered_line(&who, role, &went) {
+                    this.show_roles_of(id, Some(said), cx);
                 }
                 this.load(cx);
             },
@@ -760,7 +754,7 @@ impl MembersPanel {
             .flex_col()
             .gap(Theme::space(2))
             .child(row)
-            .children(self.render_roles_of(m, cx))
+            .children(self.render_roles_of(id, cx))
             .into_any_element()
     }
 
@@ -1254,6 +1248,7 @@ mod tests {
             role,
             roles: Vec::new(),
             level: None,
+            given_by_you: Vec::new(),
         }
     }
 

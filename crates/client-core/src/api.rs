@@ -32,7 +32,7 @@ use yapp_protocol::http::{
     StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
     WorkspaceDto,
 };
-use yapp_protocol::roles::{RolesWentResponse, WentRoleDto};
+use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::version::{FEATURES_HEADER, app_features};
 use yapp_protocol::voice_messages::{self, Waveform};
@@ -212,12 +212,11 @@ const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3 * 3
 
 /// Which roles went with a change to someone's: an older server answers without saying,
 /// and nothing goes there.
-async fn roles_that_went(answer: Response) -> Result<Vec<WentRoleDto>, ApiError> {
+async fn roles_that_went(answer: Response) -> Result<RolesWentResponse, ApiError> {
     if answer.status() == reqwest::StatusCode::NO_CONTENT {
-        return Ok(Vec::new());
+        return Ok(RolesWentResponse::default());
     }
-    let said: RolesWentResponse = answer.json().await.map_err(transport)?;
-    Ok(said.went)
+    answer.json().await.map_err(transport)
 }
 
 async fn check(resp: Response) -> Result<Response, ApiError> {
@@ -898,12 +897,26 @@ impl Api {
         Ok(body.members)
     }
 
+    /// Those of `people` who are members of `workspace`: few enough for one request
+    /// ([`yapp_protocol::http::MAX_MEMBERS_NAMED`]). An older server answers with everyone.
+    pub(crate) async fn members_among(
+        &self,
+        workspace: WorkspaceId,
+        people: &[UserId],
+    ) -> Result<Vec<MemberDto>, ApiError> {
+        let ids: Vec<String> = people.iter().map(UserId::to_string).collect();
+        let path = format!("/v1/workspaces/{workspace}/members");
+        let body: ListMembersResponse =
+            self.get_json_query(&path, &[("of", ids.join(","))]).await?;
+        Ok(body.members)
+    }
+
     pub(crate) async fn set_role(
         &self,
         workspace: WorkspaceId,
         user: UserId,
         role: Role,
-    ) -> Result<Vec<WentRoleDto>, ApiError> {
+    ) -> Result<RolesWentResponse, ApiError> {
         let path = format!("/v1/workspaces/{workspace}/members/{user}/role");
         let answer = self
             .send_json(reqwest::Method::PUT, &path, &SetRoleRequest { role })
@@ -911,14 +924,14 @@ impl Api {
         roles_that_went(answer).await
     }
 
-    /// Give `user` the custom role `role` (`held`), or take it: which others went with it.
+    /// Give `user` the custom role `role` (`held`), or take it: what else that did.
     pub(crate) async fn set_role_held(
         &self,
         workspace: WorkspaceId,
         user: UserId,
         role: RoleId,
         held: bool,
-    ) -> Result<Vec<WentRoleDto>, ApiError> {
+    ) -> Result<RolesWentResponse, ApiError> {
         let path = format!("/v1/workspaces/{workspace}/members/{user}/roles/{role}");
         let method = match held {
             true => reqwest::Method::PUT,

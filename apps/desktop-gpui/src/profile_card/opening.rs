@@ -157,7 +157,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (focus, return_focus) = self.take_keys_for_card(window, cx);
-        let yours = user.id == self.client.user_id();
+        let (shown, yours) = (user.id, user.id == self.client.user_id());
         self.profile_card.open = Some(OpenCard {
             opener,
             at,
@@ -173,15 +173,18 @@ impl Shell {
         if !yours {
             self.fetch_in_common(user, cx);
         }
-        self.load_card_roles(cx);
+        if let Some(ws) = self.workspaces.get(self.ws_ix).map(|w| w.id) {
+            self.look_again_at(ws, shown, cx);
+        }
         cx.notify();
     }
 
     /// Fetch the roles in the workspace on screen, for the open card, if they aren't here.
     pub(crate) fn load_card_roles(&mut self, cx: &mut Context<Self>) {
         let workspace = self.workspaces.get(self.ws_ix).map(|w| w.id);
-        if let (Some(workspace), true) = (workspace, self.profile_card.open.is_some()) {
-            self.load_roles_of(workspace, cx);
+        let user = self.profile_card.open.as_ref().map(|card| card.user.id);
+        if let (Some(workspace), Some(user)) = (workspace, user) {
+            self.load_roles_of(workspace, &[user], cx);
         }
     }
 

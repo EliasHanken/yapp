@@ -219,6 +219,7 @@ pub(crate) mod tests {
             icon: RoleIcon::Smile,
             colour: Some(ProfileColour::Rose),
             mentionable: true,
+            version: 1,
             switches: Some(switches.to_vec()),
         }
     }
@@ -260,6 +261,7 @@ pub(crate) mod tests {
             role,
             roles,
             level: Some(level),
+            given_by_you: Vec::new(),
         }
     }
 

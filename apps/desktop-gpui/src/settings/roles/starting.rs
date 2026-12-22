@@ -1,10 +1,9 @@
 //! Starting points for a new role: what it's for, in a name and a sentence. Everything can
 //! be changed after.
 
+use yapp_client_core::role_rules::turns_on;
 use yapp_domain::{RoleIcon, RoleName, Standing, Switch, Switches};
 use yapp_protocol::roles::{CreateRoleRequest, RoleDto};
-
-use super::draft::turns_on;
 
 /// A starting point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

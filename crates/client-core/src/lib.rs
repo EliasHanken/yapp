@@ -55,6 +55,7 @@ mod recovery_codes;
 pub mod reminders;
 mod reports;
 mod rings;
+pub mod role_rules;
 mod roles;
 mod rooms;
 pub mod scheduled;

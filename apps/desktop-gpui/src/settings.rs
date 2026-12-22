@@ -30,7 +30,7 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::section_label::section_label;
 
 mod about;
-mod ai_tools;
+pub(crate) mod ai_tools;
 mod appearance;
 mod apps;
 mod capture;

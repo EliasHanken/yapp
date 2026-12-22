@@ -259,6 +259,7 @@ mod tests {
             role,
             roles: Vec::new(),
             level: None,
+            given_by_you: Vec::new(),
         }
     }
 

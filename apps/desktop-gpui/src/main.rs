@@ -107,6 +107,7 @@ mod palette;
 mod peace;
 mod people;
 mod person_menu;
+mod person_roles;
 mod pins;
 mod poll_card;
 mod popover;

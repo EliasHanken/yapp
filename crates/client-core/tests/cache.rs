@@ -963,7 +963,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 35);
+    assert_eq!(version, 36);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1799,9 +1799,28 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
         "ALTER TABLE workspaces DROP COLUMN standing;
-         PRAGMA user_version = 34;",
+         PRAGMA user_version = 35;",
     )
     .unwrap();
+    drop(c);
+    let cache = open();
+    assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
+    drop(cache);
+
+    // A row that can't be read keeps nobody from their messages: neither while the cache
+    // is brought up to date nor after.
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "ALTER TABLE workspaces DROP COLUMN standing;
+         UPDATE workspaces SET role = 'emperor';
+         PRAGMA user_version = 35;",
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(kept(&open()), Standing::before_roles(Role::Member));
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch("UPDATE workspaces SET standing = '{\"level\"', role = 'moderator';")
+        .unwrap();
     drop(c);
     let cache = open();
     assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));

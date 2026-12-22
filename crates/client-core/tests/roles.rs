@@ -10,8 +10,10 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::{Env, eventually};
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
-use yapp_domain::{Level, Power, ProfileColour, Role, RoleIcon, Standing, Switch, WorkspaceId};
-use yapp_protocol::roles::{BuiltInRole, CreateRoleRequest, EditRoleRequest};
+use yapp_domain::{
+    Level, Power, ProfileColour, Role, RoleIcon, Standing, Switch, UserId, WorkspaceId,
+};
+use yapp_protocol::roles::{BuiltInRole, CreateRoleRequest, EditRoleRequest, RolesWentResponse};
 
 const T: Duration = Duration::from_secs(5);
 
@@ -134,8 +136,8 @@ async fn roles_that_go_along_are_told_to_who_changed_it(pool: PgPool) {
     online(&bob).await;
     let (ws, bobs) = (env.s.ws_a, env.s.bob);
     let role = alice.create_role(ws, &helper()).await.unwrap();
-    let went = alice.set_role_held(ws, bobs, role.id, true).await.unwrap();
-    assert!(went.is_empty());
+    let given = alice.set_role_held(ws, bobs, role.id, true).await.unwrap();
+    assert_eq!(given, RolesWentResponse::default());
     let raised = alice.set_role(ws, bobs, Role::Moderator).await.unwrap();
     assert!(raised.is_empty(), "{raised:?}");
 
@@ -144,7 +146,40 @@ async fn roles_that_go_along_are_told_to_who_changed_it(pool: PgPool) {
     assert_eq!(names, [(role.id, "Helper")]);
     comes_to_may(&bob, ws, Power::TimeOut, false).await;
 
-    let back = alice.set_role_held(ws, bobs, role.id, true).await.unwrap();
-    assert!(back.is_empty());
+    alice.set_role_held(ws, bobs, role.id, true).await.unwrap();
     comes_to_may(&bob, ws, Power::TimeOut, true).await;
+}
+
+/// Saved from an older view of a role, a change is refused in words that say what to do.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_change_on_an_older_role_is_refused_in_words(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let ws = env.s.ws_a;
+    let role = alice.create_role(ws, &helper()).await.unwrap();
+    let to = |name: &str| EditRoleRequest {
+        from: Some(role.version),
+        name: Some(name.into()),
+        ..Default::default()
+    };
+    alice.edit_role(ws, role.id, &to("Host")).await.unwrap();
+    let late = alice.edit_role(ws, role.id, &to("Guard")).await;
+    let Err(ClientError::Refused(why)) = late else {
+        panic!("{late:?}")
+    };
+    assert!(why.starts_with("Someone else changed this role"), "{why}");
+}
+
+/// The few people in a call are asked for by themselves, in as many requests as it takes.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_few_members_are_asked_for_by_themselves(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let mut asked: Vec<UserId> = (0..130).map(|_| UserId::new()).collect();
+    asked.push(env.s.bob);
+    let found = alice.members_among(env.s.ws_a, &asked).await.unwrap();
+    let ids: Vec<UserId> = found.iter().map(|m| m.user.id).collect();
+    assert_eq!(ids, [env.s.bob]);
+    assert_eq!(alice.members_among(env.s.ws_a, &[]).await.unwrap(), []);
 }

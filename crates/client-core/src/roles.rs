@@ -9,7 +9,7 @@ use reqwest::Method;
 use yapp_domain::{RoleId, UserId, WorkspaceId};
 use yapp_protocol::http::ErrorCode;
 use yapp_protocol::roles::{
-    CreateRoleRequest, EditRoleRequest, ListRolesResponse, RoleDto, WentRoleDto,
+    CreateRoleRequest, EditRoleRequest, ListRolesResponse, RoleDto, RolesWentResponse,
 };
 
 use crate::api::ApiError;
@@ -18,6 +18,10 @@ use crate::error::{ClientError, Result};
 
 /// Roles are told apart by their name, and by how they'd be mentioned.
 const NAME_TAKEN: &str = "Another role here has that name, or one that reads the same.";
+
+/// What was changed was made on an older version of the role.
+const CHANGED_SINCE: &str = "Someone else changed this role meanwhile. What you changed is on \
+     top of theirs now: look at it, then save again.";
 
 /// A refusal in words about roles.
 fn refused(e: ApiError) -> ClientError {
@@ -68,7 +72,8 @@ impl ClientHandle {
             .map_err(refused)
     }
 
-    /// Change `role`: what `change` leaves out stays as it is. Whoever has it hears it as
+    /// Change `role`: what `change` leaves out stays as it is. If it says which version it
+    /// was made on, it's refused once someone else changed that. Whoever has it hears it as
     /// any change to their workspaces, you too.
     pub async fn edit_role(
         &self,
@@ -79,9 +84,14 @@ impl ClientHandle {
         self.need_roles()?;
         let path = format!("/v1/workspaces/{workspace}/roles/{role}");
         let api = &self.shared.api;
-        api.send_json(Method::PATCH, &path, change)
-            .await
-            .map_err(refused)?;
+        let done = api.send_json(Method::PATCH, &path, change).await;
+        done.map_err(|e| match e {
+            ApiError::Status {
+                code: ErrorCode::Conflict,
+                ..
+            } => ClientError::Refused(CHANGED_SINCE.into()),
+            e => refused(e),
+        })?;
         Ok(())
     }
 
@@ -93,14 +103,15 @@ impl ClientHandle {
     }
 
     /// Give `user` the custom role `role` (`held`), or take it from them. Answers which
-    /// others went with it: those they gave themselves, when they may no longer manage roles.
+    /// others went with it: those they gave themselves, when they may no longer manage
+    /// roles; and which of those they kept still do what it did.
     pub async fn set_role_held(
         &self,
         workspace: WorkspaceId,
         user: UserId,
         role: RoleId,
         held: bool,
-    ) -> Result<Vec<WentRoleDto>> {
+    ) -> Result<RolesWentResponse> {
         self.need_roles()?;
         let api = &self.shared.api;
         Ok(api.set_role_held(workspace, user, role, held).await?)

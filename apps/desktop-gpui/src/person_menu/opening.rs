@@ -69,6 +69,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_in_voice(user.id, cx);
         let target = PersonMenuTarget::new(user, place);
         self.person_menu.right_clicked(target, press, window, cx);
         cx.notify();
@@ -83,6 +84,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_in_voice(user.id, cx);
         let target = PersonMenuTarget::new(user, MenuPlace::Window);
         self.person_menu.open_at(target, at, window, cx);
         cx.notify();
@@ -96,6 +98,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_in_voice(user.id, cx);
         let target = PersonMenuTarget {
             from_card: true,
             ..PersonMenuTarget::new(user, MenuPlace::Window)
@@ -112,6 +115,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.look_again_in_voice(user.id, cx);
         let target = PersonMenuTarget::new(user, place);
         self.person_menu.keyed(target, window, cx);
         cx.notify();

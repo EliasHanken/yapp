@@ -7,17 +7,18 @@ use gpui::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{ProfileColour, RoleIcon, Switch, Switches};
+use yapp_client_core::role_rules::{self, CantTurn, MayChange, Obstacle};
+use yapp_domain::{ProfileColour, RoleIcon, Switch};
 use yapp_protocol::http::MemberDto;
-use yapp_protocol::roles::{BuiltInRole, CreateRoleRequest, RoleDto};
+use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 
 use super::catalog::{self, Category};
 use super::draft::{self, Draft};
-use super::rules::{self, Changes};
 use super::{Open, RolesPage, categories, preview, starting};
 use crate::avatar::{Paint, colour_name};
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
+use crate::person_roles::still_row;
 use crate::remote::Remote;
 use crate::role_look::{self, COLOURS, RoleLook, glyph, tile};
 use crate::settings::ai_tools::notice_line;
@@ -56,6 +57,7 @@ impl Render for RolesPage {
             },
         };
         div()
+            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .gap(Theme::space(4))
@@ -273,26 +275,62 @@ impl RolesPage {
     fn render_role(&self, role: &RoleDto, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let draft = self.draft_of(role);
-        let may = rules::may_change((self.me, self.standing), role, self.people());
+        let may = role_rules::may_change((self.me, self.standing), role, self.people());
         let everyone = role.built_in == Some(BuiltInRole::Everyone);
         let fixed = role.built_in == Some(BuiltInRole::Admin);
         page()
             .child(self.back(cx))
             .child(self.render_head(role, &draft, may, cx))
             .children(notice_line("roles-notice", self.notice.clone(), &t))
+            .children(self.render_still(cx))
             .children((self.picking_look && may.look).then(|| self.render_look(&draft, cx)))
             .children((!everyone && !fixed).then(|| {
                 let name = match draft.name.trim() {
                     "" => role.name.as_str(),
                     name => name,
                 };
-                preview::preview(name, draft.switches, draft::turns_on(role), &t)
+                preview::preview(name, draft.switches, role_rules::turns_on(role), &t)
             }))
-            .children(may.why.map(|why| helper_text(why, &t)))
+            .children(self.why_not(role, may).map(|why| helper_text(why, &t)))
             .child(self.render_find(cx))
             .children(self.render_permissions(role, &draft, may, cx))
             .children((!everyone).then(|| self.render_holders(role, cx)))
             .child(self.render_doing(role, may, cx))
+    }
+
+    /// Why you can't change all of `role`, if there's something to say for the whole of it.
+    pub(super) fn why_not(&self, role: &RoleDto, may: MayChange) -> Option<&'static str> {
+        let given = || {
+            let turns = |s: &Switch| self.may_turn(role, *s) == Err(CantTurn::GivenToYou);
+            Switch::ALL.iter().any(turns).then_some(GIVEN_TO_YOU)
+        };
+        match may.why {
+            Some(why) => Some(obstacle(why)),
+            None => given(),
+        }
+    }
+
+    fn may_turn(&self, role: &RoleDto, switch: Switch) -> Result<(), CantTurn> {
+        role_rules::may_turn((self.me, self.standing), role, self.people(), switch)
+    }
+
+    /// What still lets someone do what the role just taken from them did.
+    fn render_still(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let Some((user, still)) = &self.still else {
+            return Vec::new();
+        };
+        let Some(person) = self.people().iter().find(|m| m.user.id == *user) else {
+            return Vec::new();
+        };
+        let row = |still: &StillRoleDto| {
+            let (id, person_) = (still.id, person.clone());
+            let role = self.roles().iter().find(|r| r.id == id);
+            let may = role.is_some_and(|r| role_rules::may_take(self.me, self.standing, r, person));
+            let take =
+                may.then(|| cx.listener(move |this, _, _, cx| this.give(id, &person_, false, cx)));
+            still_row(shown_name(&person.user), still, take, &self.theme)
+        };
+        still.iter().map(row).collect()
     }
 
     /// The role's icon, its name (a field, if you may change it), how many have it, and
@@ -301,7 +339,7 @@ impl RolesPage {
         &self,
         role: &RoleDto,
         draft: &Draft,
-        may: Changes,
+        may: MayChange,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
@@ -456,7 +494,7 @@ impl RolesPage {
         &self,
         role: &RoleDto,
         draft: &Draft,
-        may: Changes,
+        may: MayChange,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = self.theme;
@@ -486,7 +524,7 @@ impl RolesPage {
         category: Category,
         role: &RoleDto,
         draft: &Draft,
-        may: Changes,
+        may: MayChange,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -557,20 +595,18 @@ impl RolesPage {
         switches: &[Switch],
         role: &RoleDto,
         draft: &Draft,
-        may: Changes,
+        may: MayChange,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = self.theme;
         let rows = switches.iter().map(|&switch| {
             let about = catalog::about(switch);
-            let turns = may.switches && rules::may_turn(self.standing, role, switch);
+            let can = self.may_turn(role, switch);
+            let turns = may.switches && can.is_ok();
             // Why this one can't be, where the page doesn't say it for the whole role.
-            let detail = match may.switches && !turns {
-                true => Some(match self.standing.covers(Switches::of(&[switch])) {
-                    true => "Only an admin can turn this on",
-                    false => "You don't have this yourself",
-                }),
-                false => about.detail,
+            let detail = match can {
+                Err(why) if may.switches => Some(cant_turn(why)),
+                _ => about.detail,
             };
             switch_row(
                 SharedString::from(format!("role-switch-{}", switch.as_str())),
@@ -595,10 +631,7 @@ impl RolesPage {
         let t = self.theme;
         let holders: Vec<&MemberDto> = self.holders(role).collect();
         let more = holders.len().saturating_sub(SHOWN_HOLDERS);
-        let takes = |m: &MemberDto| {
-            let gave = self.gave.contains(&(role.id, m.user.id));
-            rules::may_take(self.me, self.standing, role, m, gave)
-        };
+        let takes = |m: &MemberDto| role_rules::may_take(self.me, self.standing, role, m);
         let pills: Vec<_> = holders
             .iter()
             .take(SHOWN_HOLDERS)
@@ -606,8 +639,11 @@ impl RolesPage {
                 let who = shown_name(&m.user).to_owned();
                 let take = takes(m).then(|| {
                     let (person, label) = ((*m).clone(), format!("Take {} from {who}", role.name));
+                    let id = role.id;
                     small_button(format!("role-take-{}", m.user.id), label, &t)
-                        .on_click(cx.listener(move |this, _, _, cx| this.give(&person, false, cx)))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.give(id, &person, false, cx)),
+                        )
                         .child(icon(Icon::Close, 12.0, t.colors.muted))
                 });
                 person_pill(who, take, &t)
@@ -640,8 +676,8 @@ impl RolesPage {
             typed.is_empty() || names.iter().any(|n| n.contains(&typed))
         };
         let choices: Vec<&MemberDto> = (self.people().iter())
-            .filter(|m| !rules::holds(m, role))
-            .filter(|m| rules::may_give(self.me, self.standing, role, m))
+            .filter(|m| !role_rules::holds(m, role))
+            .filter(|m| role_rules::may_give(self.me, self.standing, role, m))
             .filter(named)
             .collect();
         let more = choices.len().saturating_sub(SHOWN_CHOICES);
@@ -652,6 +688,7 @@ impl RolesPage {
             .take(SHOWN_CHOICES)
             .map(|m| {
                 let (person, who) = (m.clone(), shown_name(&m.user).to_owned());
+                let id = role.id;
                 let label = format!("Give {} to {who}", role.name);
                 small_button(format!("role-give-{}", m.user.id), label, &t)
                     .px(px(8.0))
@@ -659,7 +696,7 @@ impl RolesPage {
                     .border_1()
                     .border_dashed()
                     .border_color(t.colors.line)
-                    .on_click(cx.listener(move |this, _, _, cx| this.give(&person, true, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.give(id, &person, true, cx)))
                     .child(icon(Icon::Add, 12.0, t.colors.muted))
                     .child(who)
             })
@@ -675,12 +712,11 @@ impl RolesPage {
     }
 
     /// Make a copy, and for your own ones Delete.
-    fn render_doing(&self, role: &RoleDto, may: Changes, cx: &mut Context<Self>) -> Div {
+    fn render_doing(&self, role: &RoleDto, may: MayChange, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         // Everyone's permissions are everyone's already, and a copy can't have more than you.
         let copies = role.built_in != Some(BuiltInRole::Everyone)
-            && self.standing.covers(draft::turns_on(role))
-            && self.may_make(&starting::copy_of(role, self.roles()));
+            && role_rules::may_make(self.standing, role_rules::turns_on(role));
         let request = starting::copy_of(role, self.roles());
         wrapped()
             .children(copies.then(|| {
@@ -693,24 +729,57 @@ impl RolesPage {
             }))
     }
 
-    /// Whether you may make a role as `request` asks: "Manage roles" is an admin's to turn on.
-    fn may_make(&self, request: &CreateRoleRequest) -> bool {
-        !request.switches.contains(&Switch::ManageRoles)
-            || self.standing.level().is_at_least(yapp_domain::Level::Admin)
-    }
-
     /// The save bar while the open role is changed, for Settings to pin under the page.
     pub(crate) fn save_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let role = self.open_role()?;
-        let changes = self.draft_of(role).changes(role);
+        let changes = self.drafts.get(&role.id)?.count();
         let summary = draft::summary(changes, self.holders(role).count())?;
         let ids = SaveBarIds {
             undo: "role-undo",
             save: "role-save",
         };
-        let undo = cx.listener(|this, _, _, cx| this.undo(cx));
-        let save = cx.listener(|this, _, _, cx| this.save(cx));
+        let undo = cx.listener(|this, _, window, cx| {
+            this.undo(cx);
+            this.keep_keys(window, cx);
+        });
+        let save = cx.listener(|this, _, window, cx| {
+            this.save(cx);
+            this.keep_keys(window, cx);
+        });
         Some(save_bar(ids, summary, self.busy, undo, save, &self.theme).into_any_element())
+    }
+}
+
+// ---- why not ---------------------------------------------------------------------------
+
+const GIVEN_TO_YOU: &str = "Someone else gave you this role, so you can take from it but not add \
+     to it: you would be giving yourself more than they did. An admin can.";
+
+fn obstacle(why: Obstacle) -> &'static str {
+    match why {
+        Obstacle::Fixed => "These can't be changed, so nobody can lock themselves out.",
+        Obstacle::BuiltIn => {
+            "Only admins and the owner change what everyone and moderators may do."
+        }
+        Obstacle::MoreThanYou => {
+            "It turns on something you don't have yourself, so you can't change it."
+        }
+        Obstacle::SomeoneNotBelow => {
+            "Someone who isn't below you has it, so you can't change all of it."
+        }
+        Obstacle::Newer => {
+            "It turns on something this version of YAPP doesn't know. Update YAPP to change what \
+             it may do."
+        }
+    }
+}
+
+fn cant_turn(why: CantTurn) -> &'static str {
+    match why {
+        CantTurn::NotYours => "You don't have this yourself",
+        CantTurn::NotForEveryone => "Not for everyone: it makes people staff",
+        CantTurn::OnlyAdmins => "Only an admin can turn this on",
+        CantTurn::GivenToYou => "Someone else gave you this role",
     }
 }
 

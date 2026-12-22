@@ -48,7 +48,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 35;
+const SCHEMA_VERSION: i64 = 36;
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
@@ -438,15 +438,21 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
-        34 => {
-            // v35: where you stand in each workspace, custom roles included (roles, slice
-            // 8). Until the next list, your built-in role says.
+        35 => {
+            // v36: where you stand in each workspace, custom roles included (roles, slice
+            // 8). Until the next list, your built-in role says. No row is read here, so
+            // none can keep the cache from opening.
             conn.execute_batch(
                 "BEGIN;
                  ALTER TABLE workspaces ADD COLUMN standing TEXT;
-                 PRAGMA user_version = 35;
+                 PRAGMA user_version = 36;
                  COMMIT;",
             )?;
+            Ok(())
+        }
+        34 => {
+            // v35 is the voice message player's, which brings its own step here.
+            conn.pragma_update(None, "user_version", 35)?;
             Ok(())
         }
         33 => {

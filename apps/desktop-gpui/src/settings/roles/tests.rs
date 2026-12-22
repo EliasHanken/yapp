@@ -2,12 +2,13 @@
 //! its cards, its preview and who has it, and that it offers nothing the server refuses.
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use yapp_client_core::ClientHandle;
-use yapp_domain::{Level, Role, RoleId, Standing, Switch, Switches, UserId, WorkspaceId};
+use yapp_client_core::{ClientHandle, role_rules};
+use yapp_domain::{Level, Role, RoleIcon, RoleId, Standing, Switch, Switches, UserId, WorkspaceId};
 use yapp_protocol::http::MemberDto;
-use yapp_protocol::roles::{BuiltInRole, RoleDto, WentRoleDto};
+use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 
-use super::{Open, RolesPage, listed, taken_line};
+use super::catalog::Category;
+use super::{Open, RolesPage};
 use crate::a11y_tree::{self, A11yTree};
 use crate::remote::Remote;
 use crate::role_look::tests::{a_member, a_role, built_ins};
@@ -131,7 +132,7 @@ fn a_role_opens_with_its_cards_folded_but_the_first_two_with_something_on(cx: &m
     let switches = labels(&tree, "Switch");
     assert_eq!(switches.len(), 7, "Messages and People: {switches:?}");
 
-    page.update(|p, cx| p.fold(super::Category::People, cx));
+    page.update(|p, cx| p.fold(Category::People, cx));
     let cards = labels(&page.tree(), "Button");
     let folded = "People, 1 of 3. Time people out";
     assert!(cards.iter().any(|b| b == folded), "{cards:?}");
@@ -232,15 +233,7 @@ fn someone_who_manages_roles_is_offered_only_what_they_have(cx: &mut TestAppCont
         cx.notify();
     });
     let tree = page.tree();
-    let switch = |name: &str| {
-        let all = tree.with_role("Switch").into_iter();
-        let mut named = all.filter(|s| s.label.as_deref().is_some_and(|l| l.starts_with(name)));
-        named
-            .next()
-            .unwrap_or_else(|| panic!("{name}"))
-            .accepts("Click")
-    };
-    assert!(switch("Time people out") && !switch("Lift bans"));
+    assert!(turns(&tree, "Time people out") && !turns(&tree, "Lift bans"));
 }
 
 #[gpui::test]
@@ -262,20 +255,194 @@ fn a_new_role_starts_from_what_its_for(cx: &mut TestAppContext) {
     }
 }
 
-#[test]
-fn what_went_along_is_named() {
-    let went = |names: &[&str]| -> Vec<WentRoleDto> {
-        let named = names.iter().map(|n| WentRoleDto {
-            id: RoleId::new(),
-            name: (*n).into(),
-        });
-        named.collect()
-    };
-    assert_eq!(taken_line("Kim", "Lead", &[]), "Kim no longer has Lead.");
-    let two = went(&["Copy", "Host"]);
-    let line = taken_line("Kim", "Lead", &two);
-    assert_eq!(line, "Kim no longer has Lead, nor Copy and Host.");
-    assert_eq!(listed(&went(&["A", "B", "C"])), "A, B and C");
+/// Whether each switch on the page can be turned, by the start of its label.
+fn turns(tree: &A11yTree, name: &str) -> bool {
+    let all = tree.with_role("Switch").into_iter();
+    let mut named = all.filter(|s| s.label.as_deref().is_some_and(|l| l.starts_with(name)));
+    let found = named.next();
+    found.unwrap_or_else(|| panic!("{name}")).accepts("Click")
+}
+
+/// Saving takes a moment, and the page stays usable meanwhile.
+#[gpui::test]
+fn what_you_change_while_its_saved_isnt_lost(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    let helper = page.helper;
+    page.open(Open::Role(helper));
+    page.update(|p, cx| {
+        p.flip(Switch::MovePeople, cx);
+        p.pick_icon(RoleIcon::Bell, cx);
+        let sent = p.drafts[&helper].clone();
+        // On its way: one taken back, one more, and another name.
+        p.flip(Switch::MovePeople, cx);
+        p.flip(Switch::DeleteMessages, cx);
+        p.saved(helper, &sent);
+        cx.notify();
+    });
+    page.page.read_with(page.cx, |p, _| {
+        let role = p.open_role().unwrap();
+        let saved = role_rules::turns_on(role);
+        assert!(saved.has(Switch::MovePeople) && !saved.has(Switch::DeleteMessages));
+        assert_eq!(role.icon, RoleIcon::Bell);
+        let left = &p.drafts[&helper];
+        assert_eq!(left.count(), 2);
+        let wanted = left.over(role).switches;
+        assert!(!wanted.has(Switch::MovePeople) && wanted.has(Switch::DeleteMessages));
+    });
+    let said = labels(&page.tree(), "Status");
+    assert!(said[0].starts_with("Saved, but for"), "{said:?}");
+
+    page.update(|p, cx| {
+        let sent = p.drafts[&helper].clone();
+        p.saved(helper, &sent);
+        cx.notify();
+    });
+    let said = labels(&page.tree(), "Status");
+    assert_eq!(said[0], "Saved. It counts from now on.");
+    assert!(page.page.read_with(page.cx, |p, _| p.drafts.is_empty()));
+}
+
+/// The list comes again with what someone else did, and yours is on top of it.
+#[gpui::test]
+fn what_someone_else_saved_shows_under_what_you_changed(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    let helper = page.helper;
+    page.open(Open::Role(helper));
+    page.update(|p, cx| {
+        p.flip(Switch::TimeOut, cx);
+        let (mut roles, people) = (p.roles().to_vec(), p.people().to_vec());
+        let role = roles.iter_mut().find(|r| r.id == helper).unwrap();
+        role.switches = Some(vec![Switch::TimeOut, Switch::MovePeople]);
+        (role.name, role.version) = ("Host".into(), 5);
+        p.arrived(roles, people, cx);
+        cx.notify();
+    });
+    page.page.read_with(page.cx, |p, cx| {
+        let role = p.open_role().unwrap();
+        let sent = p.drafts[&helper].request(role);
+        assert_eq!(sent.from, Some(5));
+        assert_eq!(sent.switches, Some(vec![Switch::MovePeople]));
+        assert_eq!(p.name.read(cx).text(), "Host");
+    });
+}
+
+#[gpui::test]
+fn a_role_someone_gave_you_says_why_it_takes_no_more(cx: &mut TestAppContext) {
+    let has = [Switch::ManageRoles, Switch::TimeOut, Switch::HandleReports];
+    let has = Switches::of(&has).and(Switches::of(&[Switch::MovePeople]));
+    let mut page = shown(cx, Standing::said(Role::Member, Level::Staff, has));
+    let helper = page.helper;
+    page.update(|p, cx| {
+        let mut you = a_member("You", Role::Member, &[helper]);
+        you.user.id = p.me;
+        let roles = p.roles().to_vec();
+        p.arrived(roles, vec![you], cx);
+    });
+    page.open(Open::Role(helper));
+    page.update(|p, cx| {
+        p.unfolded = Category::ALL.into_iter().map(Category::title).collect();
+        cx.notify();
+    });
+    let tree = page.tree();
+    assert!(turns(&tree, "Time people out"), "off again");
+    assert!(!turns(&tree, "Move people between rooms"));
+    let why = page.page.read_with(page.cx, |p, _| {
+        let role = p.open_role().unwrap();
+        let may = role_rules::may_change((p.me, p.standing), role, p.people());
+        p.why_not(role, may)
+    });
+    assert!(why.is_some_and(|w| w.starts_with("Someone else gave you this role")));
+
+    page.update(|p, cx| {
+        let mut people = p.people().to_vec();
+        people[0].given_by_you = vec![helper];
+        let roles = p.roles().to_vec();
+        p.arrived(roles, people, cx);
+        cx.notify();
+    });
+    let tree = page.tree();
+    assert!(turns(&tree, "Move people between rooms"), "your own giving");
+}
+
+#[gpui::test]
+fn a_helper_takes_back_what_they_gave_after_coming_back(cx: &mut TestAppContext) {
+    let has = Switches::of(&[Switch::ManageRoles, Switch::TimeOut, Switch::HandleReports]);
+    let mut page = shown(cx, Standing::said(Role::Member, Level::Staff, has));
+    let helper = page.helper;
+    page.update(|p, cx| {
+        let (roles, mut people) = (p.roles().to_vec(), p.people().to_vec());
+        let kim = people.iter_mut().find(|m| m.user.username == "kim");
+        kim.unwrap().given_by_you = vec![helper];
+        p.arrived(roles, people, cx);
+    });
+    let buttons = labels(&page.open(Open::Role(helper)), "Button");
+    assert!(buttons.iter().any(|b| b == "Take Helper from Kim"));
+    assert!(!buttons.iter().any(|b| b == "Take Helper from Per"));
+}
+
+#[gpui::test]
+fn a_role_that_still_does_the_same_can_be_taken_too(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    let helper = page.helper;
+    page.open(Open::Role(helper));
+    page.update(|p, cx| {
+        let kim = p.people().iter().find(|m| m.user.username == "kim");
+        let still = StillRoleDto {
+            id: helper,
+            name: "Helper".into(),
+            switches: vec![Switch::TimeOut, Switch::HandleReports],
+        };
+        p.still = Some((kim.unwrap().user.id, vec![still]));
+        cx.notify();
+    });
+    let tree = page.tree();
+    let said = labels(&tree, "Status");
+    let line = "Kim can still time people out and handle reports, through Helper.";
+    assert!(said.iter().any(|s| s == line), "{said:?}");
+    let buttons = labels(&tree, "Button");
+    assert!(buttons.iter().any(|b| b == "Take Helper from Kim too"));
+}
+
+/// The page with its save bar under it, as Settings shows them.
+struct WithBar(Entity<RolesPage>);
+
+impl gpui::Render for WithBar {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::ParentElement as _;
+        let bar = self.0.update(cx, |page, cx| page.save_bar(cx));
+        gpui::div().child(self.0.clone()).children(bar)
+    }
+}
+
+#[gpui::test]
+fn the_keys_stay_on_the_page_when_the_save_bar_goes(cx: &mut TestAppContext) {
+    let page = shown(cx, admin());
+    let (entity, helper) = (page.page.clone(), page.helper);
+    let (_rt, _dir) = (page._rt, page._dir);
+    let cx = page.cx;
+    entity.update(cx, |p, cx| {
+        p.open_a_role(Open::Role(helper), cx);
+        p.flip(Switch::MovePeople, cx);
+        // Folded, so that the bar is in the window.
+        p.unfolded.clear();
+    });
+    cx.update(|window, cx| {
+        let page = entity.clone();
+        window.replace_root(cx, |_, _| WithBar(page));
+    });
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(2400.0)));
+    cx.run_until_parked();
+    let undo = cx.debug_bounds("role-undo").expect("the bar is there");
+    cx.simulate_click(undo.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("role-undo").is_none(), "gone");
+    let keys = cx.update(|window, cx| entity.read(cx).focus.is_focused(window));
+    assert!(keys);
 }
 
 /// Roles as the tests above have them are what the server sends to staff.
@@ -285,5 +452,5 @@ fn a_role_without_its_switches_turns_nothing_on() {
         switches: None,
         ..a_role("Group", &[])
     };
-    assert!(super::turns_on(&role).is_empty());
+    assert!(role_rules::turns_on(&role).is_empty());
 }
