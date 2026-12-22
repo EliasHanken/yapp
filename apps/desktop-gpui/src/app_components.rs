@@ -17,10 +17,11 @@ use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto, SelectDto};
 use yapp_protocol::widgets::WidgetNode;
 
-use crate::app_nodes::Place;
+use crate::app_nodes::{CARD_HEIGHT, Place, cut_off};
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::{Theme, ThemeColors};
+use crate::ui::button::ghost_button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
@@ -96,7 +97,8 @@ impl Shell {
         )
     }
 
-    /// A bot's card under its text: one group to a screen reader, which says all of it.
+    /// A bot's card under its text: one group to a screen reader, which says all of it. One
+    /// that's too high is cut off, with a button to see the rest.
     fn render_card(
         &mut self,
         on: &On,
@@ -110,6 +112,44 @@ impl Shell {
         };
         let nodes = self.render_nodes(on.channel, place, &mut 0, content, cx);
         let said = self.node_reader(on.channel).spoken(content);
+        let message = on.local_id;
+        let tall = self.nodes.tall.contains(&message);
+        let whole = self.nodes.whole.contains(&message);
+        let shell = cx.weak_entity();
+        let nodes = cut_off(nodes, whole, move |height, cx| {
+            if (height > px(CARD_HEIGHT)) == tall {
+                return;
+            }
+            // The next frame draws the button, or no longer does.
+            let shell = shell.clone();
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |s, cx| {
+                    match tall {
+                        true => s.nodes.tall.remove(&message),
+                        false => s.nodes.tall.insert(message),
+                    };
+                    cx.notify();
+                });
+            });
+        });
+        let more = tall.then(|| {
+            let label = if whole { "Show less" } else { "Show all" };
+            let id = SharedString::from(format!("{}-more", place.key()));
+            div()
+                .flex()
+                .child(
+                    ghost_button(id, label, &t)
+                        .aria_expanded(whole)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // Not the row's own click.
+                            cx.stop_propagation();
+                            if !this.nodes.whole.remove(&message) {
+                                this.nodes.whole.insert(message);
+                            }
+                            cx.notify();
+                        })),
+                )
+        });
         div()
             .id(SharedString::from(place.key()))
             .role(Role::Group)
@@ -125,7 +165,8 @@ impl Shell {
             .border_color(c.line)
             .bg(c.panel)
             .text_size(px(t.size.small))
-            .children(nodes)
+            .child(nodes)
+            .children(more)
             .into_any_element()
     }
 

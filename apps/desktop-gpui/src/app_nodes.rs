@@ -4,19 +4,20 @@
 //! what's drawn for them is only what this app already holds for its reader
 //! ([`yapp_client_core::cards::Reader`]).
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px, relative,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 use time::OffsetDateTime;
 use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::cards::{self, NO_CHANNEL, Reader};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::UserDto;
-use yapp_protocol::widgets::{WidgetDto, WidgetNode};
+use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 
 use crate::icons::icon;
 use crate::shell::Shell;
@@ -27,6 +28,8 @@ use crate::ui::focus::reachable;
 const PICTURE: f32 = 18.0;
 /// The longest a name gets there before it's cut.
 const NAME_WIDTH: f32 = 140.0;
+/// The highest a card gets before the rest waits behind "Show all".
+pub(crate) const CARD_HEIGHT: f32 = 400.0;
 /// How wide the labels before a time or people are at least, so they line up.
 const LABEL_WIDTH: f32 = 48.0;
 
@@ -52,6 +55,10 @@ impl Place<'_> {
 /// What drawing nodes keeps between frames.
 #[derive(Default)]
 pub(crate) struct NodeState {
+    /// Messages, by local id, whose card is higher than [`CARD_HEIGHT`] as last drawn.
+    pub(crate) tall: HashSet<i64>,
+    /// Those whose card the reader wants to see whole.
+    pub(crate) whole: HashSet<i64>,
     /// A `time` was drawn since the clock last ticked.
     time_drawn: bool,
     clock_runs: bool,
@@ -113,19 +120,7 @@ impl Shell {
                         }))
                         .into_any_element()
                 }
-                WidgetNode::KeyValue { rows } => div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .children(rows.iter().map(|row| {
-                        div()
-                            .flex()
-                            .justify_between()
-                            .gap(Theme::space(2))
-                            .child(div().text_color(c.muted).child(row.key.clone()))
-                            .child(div().min_w_0().child(row.value.clone()))
-                    }))
-                    .into_any_element(),
+                WidgetNode::KeyValue { rows } => key_value(rows, &t),
                 WidgetNode::Progress { label, value, max } => {
                     progress(label.clone().unwrap_or_default(), *value, *max, &t)
                 }
@@ -286,6 +281,46 @@ fn labelled(label: Option<&str>, what: gpui::Div, t: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// Rows of a name, at most half the width, and its value in what's left.
+fn key_value(rows: &[KeyValueRow], t: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .children(rows.iter().map(|row| {
+            div()
+                .flex()
+                .justify_between()
+                .gap(Theme::space(2))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(relative(0.5))
+                        .text_color(t.colors.muted)
+                        .child(row.key.clone()),
+                )
+                .child(div().min_w_0().child(row.value.clone()))
+        }))
+        .into_any_element()
+}
+
+/// `nodes` one under another, cut off at [`CARD_HEIGHT`] unless `whole`. `measured` hears
+/// how high they are altogether each time they're laid out.
+pub(crate) fn cut_off(
+    nodes: Vec<AnyElement>,
+    whole: bool,
+    measured: impl Fn(Pixels, &mut App) + 'static,
+) -> gpui::Div {
+    div()
+        .when(!whole, |d| d.max_h(px(CARD_HEIGHT)).overflow_hidden())
+        .on_children_prepainted(move |bounds, _, cx| {
+            if let Some(all) = bounds.first() {
+                measured(all.size.height, cx);
+            }
+        })
+        .child(div().flex().flex_col().gap(Theme::space(2)).children(nodes))
+}
+
 /// A bar as far as `value` of `max`, its label and both numbers above it.
 fn progress(label: String, value: u32, max: u32, t: &Theme) -> AnyElement {
     let c = t.colors;
@@ -302,9 +337,15 @@ fn progress(label: String, value: u32, max: u32, t: &Theme) -> AnyElement {
             div()
                 .flex()
                 .justify_between()
+                .gap(Theme::space(2))
                 .text_color(c.muted)
-                .child(label)
-                .child(format!("{value} / {max}")),
+                .child(div().min_w_0().child(label))
+                .child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "progress-numbers".to_owned())
+                        .child(format!("{value} / {max}")),
+                ),
         )
         .child(
             div()
@@ -346,4 +387,118 @@ fn way_in(id: SharedString, channel: &ChannelSummary, t: &Theme) -> gpui::Statef
         .focus_visible(|s| s.border_color(c.focus_ring))
         .child(icon(crate::voice::channel_icon(channel), 14.0, c.muted))
         .child(div().min_w_0().truncate().child(channel.name.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+    use gpui::{Render, TestAppContext, Window};
+
+    /// Inside a card in the channel, and in a narrow thread panel.
+    const WIDTHS: [f32; 2] = [394.0, 220.0];
+    /// About the height of a line of small text, with room to spare.
+    const LINE: f32 = 24.0;
+
+    type Build = Box<dyn Fn(&Theme) -> AnyElement>;
+
+    /// Something laid out this wide.
+    struct Sheet {
+        width: f32,
+        build: Build,
+    }
+
+    impl Render for Sheet {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(true);
+            div().child(
+                div()
+                    .w(px(self.width))
+                    .text_size(px(t.size.small))
+                    .debug_selector(|| "sheet".to_owned())
+                    .child((self.build)(&t)),
+            )
+        }
+    }
+
+    /// How high `build` is at `width`, and whether `part` of it stays within that width.
+    fn lay_out(
+        cx: &mut TestAppContext,
+        width: f32,
+        part: Option<&'static str>,
+        build: Build,
+    ) -> (f32, bool) {
+        let (_, cx) = cx.add_window_view(|_, _| Sheet { width, build });
+        cx.run_until_parked();
+        let sheet = cx.debug_bounds("sheet").expect("drawn");
+        let inside = part.is_none_or(|part| {
+            let part = cx.debug_bounds(part).expect("drawn");
+            part.size.width > px(0.) && part.right() <= sheet.right()
+        });
+        (f32::from(sheet.size.height), inside)
+    }
+
+    fn longest_rows(n: usize) -> Vec<KeyValueRow> {
+        let row = KeyValueRow {
+            key: "k".repeat(80),
+            value: "v".repeat(200),
+        };
+        vec![row; n]
+    }
+
+    #[gpui::test]
+    fn a_long_name_leaves_its_value_room(cx: &mut TestAppContext) {
+        for width in WIDTHS {
+            let (height, _) = lay_out(
+                cx,
+                width,
+                None,
+                Box::new(|t| key_value(&longest_rows(1), t)),
+            );
+            // Half the width each: the value takes as many lines as it needs there.
+            let lines = (200.0 / (width / 2.0 / 13.0)).ceil();
+            assert!(height <= lines * LINE, "{height} px at {width}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_label_leaves_the_bars_numbers_in_view(cx: &mut TestAppContext) {
+        for width in WIDTHS {
+            let bar: Build = Box::new(|t| progress("l".repeat(80), 999_999, 1_000_000, t));
+            let (_, inside) = lay_out(cx, width, Some("progress-numbers"), bar);
+            assert!(inside, "at {width}");
+        }
+    }
+
+    /// Whatever a server lets through, a card takes no more than its share.
+    #[gpui::test]
+    fn a_card_is_cut_off_until_shown_whole(cx: &mut TestAppContext) {
+        for width in WIDTHS {
+            let all = Rc::new(Cell::new(0.0));
+            let card = |whole: bool| -> Build {
+                let all = all.clone();
+                Box::new(move |t| {
+                    let all = all.clone();
+                    let nodes = vec![key_value(&longest_rows(40), t)];
+                    cut_off(nodes, whole, move |h, _| all.set(f32::from(h))).into_any_element()
+                })
+            };
+            let (cut, _) = lay_out(cx, width, None, card(false));
+            assert_eq!(cut, CARD_HEIGHT, "at {width}");
+            assert!(all.get() > CARD_HEIGHT, "knows there is more");
+            let (whole, _) = lay_out(cx, width, None, card(true));
+            assert_eq!(whole, all.get());
+        }
+    }
+
+    #[gpui::test]
+    fn a_small_card_is_as_high_as_what_it_says(cx: &mut TestAppContext) {
+        let small: Build = Box::new(|t| {
+            cut_off(vec![progress("Players".into(), 3, 5, t)], false, |_, _| ()).into_any_element()
+        });
+        let (height, _) = lay_out(cx, WIDTHS[0], None, small);
+        assert!(height > 0.0 && height < 3.0 * LINE, "{height}");
+    }
 }
