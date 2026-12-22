@@ -396,6 +396,8 @@ pub struct Shell {
     /// The rail, the sidebar, the messages and what's beside them, each drawn again only
     /// when something changed (see `sections.rs`).
     pub(crate) sections: crate::sections::Sections,
+    /// Over the sidebar, the rings of whoever is speaking (see `lit_faces.rs`).
+    pub(crate) lit_faces: crate::lit_faces::LitFaces,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// You hid your own share's tile; kept on this device.
@@ -638,6 +640,7 @@ impl Shell {
             share_videos: Default::default(),
             enlarged_share: None,
             sections: crate::sections::Sections::new(cx),
+            lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
             your_share_hidden,
             _subs: {
@@ -882,9 +885,11 @@ impl Shell {
                 self.observe_sounds(cx);
                 self.forget_unwatched_videos(cx);
             }
-            // The call's state (voice bar) and who is speaking (rings) are read while
-            // rendering; a call that ends closes its details (below).
-            Some(ClientEvent::CallChanged | ClientEvent::SpeakingChanged) => {
+            // Many times a second: the rings alone are drawn again.
+            Some(ClientEvent::SpeakingChanged) => return self.speaking_changed(cx),
+            // The call's state (voice bar) is read while rendering; a call that ends
+            // closes its details (below).
+            Some(ClientEvent::CallChanged) => {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
@@ -2066,6 +2071,7 @@ impl Shell {
     pub(crate) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
+        self.lit_faces.begin();
         let card = self.render_user_card(cx);
         let voice_bar = self.render_voice_bar(cx);
         let mut rosters = self.voice_rosters(cx);
@@ -2805,6 +2811,7 @@ impl Render for Shell {
                         column(t.layout.sidebar_width),
                         window,
                     ))
+                    .child(self.lit_faces.light.clone())
                     .child(
                         div()
                             .id("main")

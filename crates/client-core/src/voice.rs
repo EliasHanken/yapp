@@ -67,6 +67,25 @@ impl ClientHandle {
         self.shared.voice.in_channel(channel)
     }
 
+    /// Pretend these people are in voice, and nobody else, for an app's tests with an
+    /// offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_voice(&self, seats: Vec<VoiceStateDto>) {
+        self.shared.voice.replace(self.shared.user.id, seats);
+    }
+
+    /// Pretend you're in `channel`'s call on this device, connected, with those in
+    /// `seats` (yours among them), for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_in_voice(&self, channel: ChannelId, seats: Vec<VoiceStateDto>) {
+        let ticket = self.shared.voice.begin_join_as(channel, false);
+        let me = self.shared.user.id;
+        (self.shared.voice).joined_room(me, channel, seats, None, ticket);
+        self.shared
+            .calls
+            .set_state(crate::call::CallState::Connected);
+    }
+
     /// The voice channel you're in (from any of your devices), if known.
     pub fn my_voice_channel(&self) -> Option<ChannelId> {
         self.voice_channel_of(self.shared.user.id)

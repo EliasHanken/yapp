@@ -324,7 +324,9 @@ impl Shell {
             .iter()
             .enumerate()
             .map(|(ix, u)| {
-                let level = my_call_here.then(|| self.speaking_level(u.id)).flatten();
+                let level = my_call_here
+                    .then(|| self.speaking_level(u.id, cx))
+                    .flatten();
                 let picture = crate::voice::speaking_ring(
                     self.render_avatar(u, size.px(), cx).into_any_element(),
                     size.px(),

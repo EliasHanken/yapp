@@ -72,6 +72,7 @@ mod leaving;
 mod lifecycle;
 mod links;
 mod list_scroll;
+mod lit_faces;
 mod local_time;
 mod member_roles;
 mod members;
