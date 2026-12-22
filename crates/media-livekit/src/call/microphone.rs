@@ -9,7 +9,12 @@
 //! nobody hears you. [`Microphone::keep`] then brings it back, and says how that goes
 //! ([`CallEvent::Microphone`]). If you may not speak any more, it isn't lost: there's
 //! nothing to try.
+//!
+//! A track can also be in the room as far as the SDK knows, and not as far as the media
+//! server does. So after each reconnect, [`reception`] looks whether the server receives
+//! it; one that isn't goes out, and is brought back the same way.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +24,7 @@ use tokio::time::Instant;
 use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
 
 use super::microphone_publish_options;
+use super::reception::{self, Numbers, Reception};
 use crate::taking_out::take_out;
 
 /// The waits before each try to bring the microphone back.
@@ -42,6 +48,13 @@ pub(super) struct Microphone {
     sending: Arc<Mutex<bool>>,
     /// Asks [`Microphone::keep`] to look whether it's still in the room.
     look: Arc<Notify>,
+    /// Muted when it was looked at, so whether the server receives it is still to be seen.
+    unseen: Arc<AtomicBool>,
+    /// See [`reception::watch`].
+    unanswered: Arc<AtomicU32>,
+    /// The server was sent it without being told of it, and still holds what came: see
+    /// [`Microphone::publish`].
+    held: Arc<AtomicBool>,
 }
 
 impl Microphone {
@@ -51,6 +64,9 @@ impl Microphone {
             track,
             sending: Arc::new(Mutex::new(send)),
             look: Arc::default(),
+            unseen: Arc::default(),
+            unanswered: Arc::default(),
+            held: Arc::default(),
         };
         microphone.send(send);
         microphone
@@ -66,6 +82,9 @@ impl Microphone {
             *sending = send;
             self.carry_out(send);
         });
+        if send && self.unseen.swap(false, Ordering::SeqCst) {
+            self.look();
+        }
     }
 
     /// Runs `f` with whether it should send, which doesn't change meanwhile.
@@ -110,7 +129,7 @@ impl Microphone {
         loop {
             self.look.notified().await;
             let found = bring_back(
-                || standing(&room),
+                || self.stands(&room),
                 || self.publish(&room),
                 |state| events.send(CallEvent::Microphone(state)),
             );
@@ -118,7 +137,57 @@ impl Microphone {
         }
     }
 
+    /// How it stands with `room`, going by what the server receives. One it doesn't is
+    /// taken out: then nobody hears you, as the app says, until it's published again.
+    async fn stands(&self, room: &Room) -> Standing {
+        if standing(room) != Standing::InTheRoom {
+            self.unanswered.store(0, Ordering::SeqCst);
+            return standing(room);
+        }
+        let sent = || async {
+            let stats = room.get_stats().await.ok()?;
+            let there = standing(room) == Standing::InTheRoom;
+            there.then(|| Numbers::of(&stats.publisher_stats))
+        };
+        match reception::watch(sent, &self.unanswered).await {
+            Reception::Received => {}
+            Reception::Unknown => self.unseen.store(true, Ordering::SeqCst),
+            Reception::NotReceived => {
+                tracing::warn!("the media server doesn't receive the microphone");
+                self.held.store(true, Ordering::SeqCst);
+                self.take_out(room).await;
+            }
+        }
+        standing(room)
+    }
+
+    async fn take_out(&self, room: &Room) {
+        let publications = room.local_participant().track_publications();
+        for (sid, publication) in &publications {
+            if publication.source() == TrackSource::Microphone {
+                take_out(room, sid).await;
+            }
+        }
+    }
+
+    /// Publish it. LiveKit keeps a stream it wasn't told of, and gives it to the next
+    /// track announced under the same name: that one is in the room and as silent as
+    /// before. So after such a stream, a first publication takes it and goes out with it.
     async fn publish(&self, room: &Room) {
+        if self.held.load(Ordering::SeqCst) {
+            self.publish_once(room).await;
+            if standing(room) != Standing::InTheRoom {
+                return;
+            }
+            self.held.store(false, Ordering::SeqCst);
+            self.take_out(room).await;
+        }
+        if standing(room) == Standing::Missing {
+            self.publish_once(room).await;
+        }
+    }
+
+    async fn publish_once(&self, room: &Room) {
         let me = room.local_participant();
         let session = me.sid();
         let track = LocalTrack::Audio(self.track.clone());
@@ -176,25 +245,28 @@ fn may_speak(can_publish: bool, sources: impl Iterator<Item = TrackSource>) -> b
 
 /// Publish the microphone until `standing` finds it in the room or there's no use, a try
 /// after each of [`WAITS`] for as long as [`TRYING`], and `say` how it goes.
-async fn bring_back<P: Future<Output = ()>>(
-    standing: impl Fn() -> Standing,
+async fn bring_back<S: Future<Output = Standing>, P: Future<Output = ()>>(
+    standing: impl Fn() -> S,
     publish: impl Fn() -> P,
     say: impl Fn(MicrophoneState),
 ) {
+    let mut found = standing().await;
     let started = Instant::now();
     let mut waits = WAITS.into_iter();
-    while standing() == Standing::Missing
+    while found == Standing::Missing
         && started.elapsed() < TRYING
         && let Some(wait) = waits.next()
     {
         say(MicrophoneState::GettingBack);
         tokio::time::sleep(wait).await;
         // Another reconnect, or a right to speak taken away, may have come meanwhile.
-        if standing() == Standing::Missing {
+        found = standing().await;
+        if found == Standing::Missing {
             publish().await;
+            found = standing().await;
         }
     }
-    match standing() {
+    match found {
         Standing::InTheRoom => say(MicrophoneState::InTheCall),
         Standing::NotAllowed => say(MicrophoneState::NotAllowed),
         Standing::Missing => say(MicrophoneState::Lost),
@@ -213,7 +285,7 @@ mod tests {
     async fn goes(standing: impl Fn(usize) -> Standing) -> (Vec<MicrophoneState>, usize) {
         let (tries, said) = (Cell::new(0), RefCell::new(Vec::new()));
         bring_back(
-            || standing(tries.get()),
+            || std::future::ready(standing(tries.get())),
             || {
                 tries.set(tries.get() + 1);
                 std::future::ready(())
@@ -246,7 +318,7 @@ mod tests {
     async fn a_server_that_doesnt_answer_isnt_waited_for_long() {
         let (from, said) = (Instant::now(), RefCell::new(Vec::new()));
         bring_back(
-            || Standing::Missing,
+            || std::future::ready(Standing::Missing),
             || tokio::time::sleep(Duration::from_secs(10)),
             |state| said.borrow_mut().push(state),
         )

@@ -40,6 +40,7 @@ use crate::{Audio, LiveKitEngine};
 
 mod leaving;
 mod microphone;
+mod reception;
 
 use microphone::Microphone;
 
@@ -635,6 +636,8 @@ async fn follow(
             RoomEvent::LocalTrackRepublished { publication, .. } => {
                 if publication.source() == TrackSource::Microphone {
                     microphone.republished();
+                    // This may come after the reconnect's end, and nothing after it.
+                    microphone.look();
                 }
                 for sent in &sent {
                     sent.republished(&room, &publication).await;
