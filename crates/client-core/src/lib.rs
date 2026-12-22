@@ -11,6 +11,7 @@ mod apps;
 mod backlog;
 pub mod cache;
 pub mod call;
+mod capture_prefs;
 mod client;
 pub mod commands;
 pub mod composer;
@@ -37,6 +38,7 @@ mod moderation;
 mod notification_prefs;
 pub mod paths;
 mod peace;
+mod pictures;
 pub mod polls;
 mod presence;
 pub mod profile_extras;
@@ -65,6 +67,7 @@ mod word_filter;
 
 pub use appearance::Appearance;
 pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+pub use capture_prefs::QuickCapturePrefs;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
     NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
@@ -73,6 +76,7 @@ pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use notification_prefs::NotificationPrefs;
+pub use pictures::{Picture, PictureHold, PictureSent, PictureTo};
 pub use profiles::ProfileImage;
 pub use recovery_codes::RecoveryCodes;
 pub use rings::IncomingCall;

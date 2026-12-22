@@ -173,7 +173,7 @@ impl Shared {
             .unwrap_or_else(|p| p.into_inner())
     }
 
-    fn set_state(&self, s: ConnectionState) {
+    pub(crate) fn set_state(&self, s: ConnectionState) {
         let old = self.state.send_replace(s.clone());
         if old != s {
             // Off the gateway, others' statuses are unknown; a reconnect sends a snapshot.

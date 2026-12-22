@@ -96,6 +96,7 @@ mod popover;
 mod profile_card;
 mod profile_editor;
 mod push_to_talk;
+mod quick_capture;
 mod reactions;
 mod recovery_sheet;
 mod reminders;
@@ -153,6 +154,7 @@ mod workspace_apps;
 
 use gpui::{App, AppContext as _, KeyBinding, WindowBounds, WindowOptions, px, size};
 
+use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
 
 use crate::app_links::Arrival;
@@ -249,6 +251,8 @@ fn main() {
         ui::menu::bind_keys(cx);
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
+        quick_capture::bind_keys(cx);
+        install_quick_capture(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
@@ -279,6 +283,32 @@ fn main() {
         cx.activate(true);
     });
     drop(rt);
+}
+
+/// Quick capture sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks
+/// for. Only here: nothing a test runs can reach the screen.
+fn install_quick_capture(cx: &mut App) {
+    #[cfg(debug_assertions)]
+    let stills = {
+        use quick_capture::dev;
+        match dev::stills(std::env::var(dev::VAR).ok().as_deref()) {
+            Ok(Some(test)) => Some(test),
+            Ok(None) => platform_stills(),
+            Err(e) => {
+                eprintln!("yapp-gpui: {e}");
+                std::process::exit(2);
+            }
+        }
+    };
+    #[cfg(not(debug_assertions))]
+    let stills = platform_stills();
+    #[cfg(target_os = "macos")]
+    let float = quick_capture::mac::float;
+    #[cfg(not(target_os = "macos"))]
+    let float = |_: &gpui::Window| {};
+    if let Some(stills) = stills {
+        quick_capture::install(quick_capture::Ports { stills, float }, cx);
+    }
 }
 
 /// Whether a start while YAPP runs hands over to it. Windows and Linux start the app

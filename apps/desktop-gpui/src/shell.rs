@@ -1781,6 +1781,7 @@ impl Shell {
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
             Command::LeaveVoice => self.leave_call(cx),
+            Command::CaptureScreen => crate::quick_capture::start(cx),
         }
     }
 

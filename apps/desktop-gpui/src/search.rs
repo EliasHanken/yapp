@@ -344,6 +344,9 @@ impl SearchOverlay {
         hits.extend(
             palette::commands(&query, in_voice)
                 .into_iter()
+                .filter(|c| {
+                    *c != palette::Command::CaptureScreen || crate::quick_capture::available(cx)
+                })
                 .map(Hit::Command),
         );
         hits.extend(

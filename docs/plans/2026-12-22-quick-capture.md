@@ -4,9 +4,19 @@ Founder decision 2026-12-22: a shortcut that works anywhere on the computer; dra
 part of the screen, pick a channel or friend, send, without opening YAPP's window. **The
 first version sends a part of the screen only.**
 
-This is a design only; nothing was built or run for it. Claims about our code and GPUI 0.3
-were read in the source. Claims about an OS come from the linked documentation, or are
-marked **to verify**.
+**Status:** slice 1a (macOS, from ⌘K) is built; what changed on the way is under "While
+building". Claims about our code and GPUI 0.3 were read in the source. Claims about an OS
+come from the linked documentation, or are marked **to verify**.
+
+## The founder's answers (2026-12-22)
+
+1. YAPP may ask for macOS's Screen Recording permission, only when quick capture is turned
+   on in Settings or first used.
+2. The shortcut is off until turned on, and ⇧⌘2 is suggested.
+3. macOS first, then Windows; Linux after its window fix.
+
+The `SCScreenshotManager` feature is agreed to for 1a; `windows` 0.62 as a direct
+dependency waits for slice 2.
 
 ## Today
 
@@ -178,11 +188,13 @@ picture.
   without a window.
 - `apps/desktop-gpui/src/quick_capture/`: `region` (pure geometry), `overlay`, `card`, `places`.
 
-**Dependencies: no new crates in the app.** Two manifest changes need the founder's yes:
+**Dependencies: no new crates in the app.** Two manifest changes:
 
-- `windows` 0.62 (MIT OR Apache-2.0) as a direct dependency on Windows. GPUI already brings
+- Slice 2: `windows` 0.62 (MIT OR Apache-2.0) as a direct dependency on Windows. GPUI already brings
   it in, so almost no added size.
-- The `SCScreenshotManager` feature of `objc2-screen-capture-kit`, which we already use.
+- Slice 1a: the `SCScreenshotManager` feature of `objc2-screen-capture-kit`, which we
+  already use, and `CGColorSpace` of `objc2-core-graphics`. The app also names
+  `objc2-app-kit` and `raw-window-handle`, both already in the tree through GPUI.
 
 *Alternative:* `global-hotkey` 0.11 (Apache-2.0 OR MIT, a 79 KB crate; size in the app not
 measured) covers macOS, Windows and X11, not Wayland. Our own is about 150 lines for one key,
@@ -219,10 +231,32 @@ numbered tiles, so a wrong crop is obvious.
 | 2 | Windows: still, shortcut, hiding from shares, checks on a real Windows computer | M |
 | Later | Linux: both portals | M |
 
-**Why Linux waits:** as our manifest stands, the Linux app looks unable to open a window.
-`gpui_platform` turns on neither its `x11` nor its `wayland` feature, we don't either, and
-`Cargo.lock` holds no `x11rb` or `wayland-client`, so GPUI falls back to running without a
-display. Read, not run; it belongs with the open Linux check (#26) and should be fixed first.
+**Linux** waits for its window fix: `gpui_platform` was built without its `x11` and
+`wayland` features, so the Linux app couldn't open a window.
+
+## While building
+
+- **YAPP's window closed:** GPUI's pop-up is an `NSPanel` that never says it can't be
+  hidden, and AppKit hides every window of a hidden app that can be. So each capture window
+  sets `canHide` to no and is ordered to the front (`quick_capture/mac.rs`). By Apple's
+  documentation that's enough; **to check on screen**. `bring_back` now raises only the main
+  window.
+- **After Send the card closes** and a small note in the corner of that display says
+  "Sending to … · Undo" without taking the keyboard, so you're back in your app at once.
+  When a capture can't be sent the note stays, with the picture, until it's opened or
+  discarded. Two notes stack.
+- **Undo by keyboard:** the shortcut, then ⌘Z on the overlay, brings the last one still held
+  (or not sent) back to its card.
+- **A second press** while something is open brings it to the front as it was. During the
+  undo time a new capture may begin.
+- **One Enter too many:** nothing is highlighted until you type or press an arrow key, and
+  Enter does nothing for 0.4 s after picking a place, so a key held down can't send.
+- **Letting go of a drag takes it**; the Enter in step 2 is for the keyboard's rectangle.
+- **Starting from ⌘K** waits 0.2 s, or the palette would be in the picture.
+- **The screen locking** isn't told to apps by GPUI; the computer going to sleep is, and
+  cancels choosing. A card already open stays.
+- **`YAPP_TEST_SCREEN`** puts drawn pictures in place of the screen in debug builds
+  (docs/running.md).
 
 [rhk]: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey
 [gs]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html

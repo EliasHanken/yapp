@@ -1,0 +1,67 @@
+//! What quick capture needs from the system. The real ones are put in place only by
+//! `main.rs`, so no test can see the screen or make macOS ask for permission: tests put
+//! their own in.
+
+use std::sync::Arc;
+
+use gpui::{App, Bounds, DisplayId, Global, Pixels, PlatformDisplay, Size, Window, point, px};
+use gpui::{WindowBounds, WindowKind, WindowOptions};
+use yapp_media_livekit::capture::still::StillSource;
+
+/// Where stills come from, and how a window shows over everything.
+#[derive(Clone)]
+pub(crate) struct Ports {
+    pub stills: Arc<dyn StillSource>,
+    /// Show this window even while YAPP is hidden (on macOS, its window closed).
+    pub float: fn(&Window),
+}
+
+impl Global for Ports {}
+
+/// Put `ports` in place, before the first window opens. Without them there is no quick
+/// capture: Windows and Linux for now.
+pub(crate) fn install(ports: Ports, cx: &mut App) {
+    cx.set_global(ports);
+}
+
+/// How far windows stay from the edge of a display, and from each other.
+const MARGIN: Pixels = px(16.0);
+
+/// A window over other apps and full-screen ones, on `display` at `bounds` (counted
+/// from the display's own top left). `focus`: it takes the keyboard, without bringing
+/// YAPP's own window to the front.
+pub(super) fn window_options(
+    display: DisplayId,
+    bounds: Bounds<Pixels>,
+    focus: bool,
+) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id: Some(display),
+        ..WindowOptions::default()
+    }
+}
+
+/// The bottom right of `display`, the `slot`th window up from it.
+pub(super) fn corner(
+    display: &dyn PlatformDisplay,
+    size: Size<Pixels>,
+    slot: usize,
+) -> Bounds<Pixels> {
+    let room = display.visible_bounds();
+    let up = (size.height + MARGIN) * (slot + 1) as f32;
+    Bounds::new(
+        point(
+            room.right() - size.width - MARGIN,
+            (room.bottom() - up).max(room.top()),
+        ),
+        size,
+    )
+}
