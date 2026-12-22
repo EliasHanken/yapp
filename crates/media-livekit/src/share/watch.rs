@@ -19,6 +19,10 @@
 //! wraps the bytes. (A frame replaced before it is drawn was converted for nothing; a
 //! share is converted only while watched.)
 //!
+//! How big a camera's pictures are, and how many come, is up to who sends them, and
+//! nothing says they use this app. So one is scaled down to about the size it's drawn at
+//! before it's converted, and no more are handed on than a camera sends ([`Drawn`]).
+//!
 //! On a lossy network a lost packet freezes the picture until the next keyframe, so a
 //! watched share that loses packets gets repair packets (FlexFEC, [`REPAIRS`]) that
 //! rebuild lost packets without asking again ([`super::repairs`]), and a picture that
@@ -28,6 +32,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use futures_util::StreamExt as _;
 use livekit::options::{FecProtection, FecProtectionLevel};
@@ -40,6 +45,8 @@ use yapp_client_core::call::{Picture, ShareFrame, ShareFrames};
 
 use super::repairs::Repairs;
 use super::stall::{self, Stall, Totals};
+use crate::capture::preview::next_due;
+use crate::capture::{FrameSize, fit_within};
 
 /// The repair packets asked of the media server with a watched share while it loses
 /// packets: a quarter of its packets at least, more when loss is high. Only that
@@ -86,9 +93,8 @@ fn key(identity: &str, source: TrackSource) -> Option<Key> {
 
 struct Watch {
     frames: ShareFrames,
-    /// The size it's drawn at, for the media server to pick a layer by; `None`: as
-    /// sent (a share, which has one layer).
-    size: Option<TrackDimension>,
+    /// How it's drawn; `None`: as sent (a share, which has one layer).
+    drawn: Option<Drawn>,
     /// Hands the share's frames on while it is received.
     reader: Option<Reader>,
 }
@@ -122,13 +128,13 @@ impl Watchers {
         let mut watched = self.lock();
         let mut watch = Watch {
             frames,
-            size,
+            drawn: size.map(Drawn::new),
             reader: None,
         };
         for share in tracks_of(room, identity, source) {
             match share.track() {
                 Some(RemoteTrack::Video(video)) => {
-                    watch.reader = Some(read(&video, &share, size, watch.frames.clone()));
+                    watch.reader = Some(read(&video, &share, &watch));
                 }
                 _ => share.set_subscribed(true),
             }
@@ -167,7 +173,9 @@ impl Watchers {
         let Some(watch) = watched.get_mut(&key) else {
             return;
         };
-        watch.size = Some(size);
+        if let Some(drawn) = &watch.drawn {
+            drawn.resize(size);
+        }
         for track in tracks_of(room, identity, source) {
             track.update_video_dimensions(size);
         }
@@ -203,8 +211,7 @@ impl Watchers {
         match watched.get_mut(&key) {
             // A track that replaces one being read drops (stops) the old reader.
             Some(watch) => {
-                let frames = watch.frames.clone();
-                watch.reader = Some(read(video, publication, watch.size, frames));
+                watch.reader = Some(read(video, publication, watch));
             }
             // Unwatched while it was on its way.
             None => publication.set_enabled(false),
@@ -260,30 +267,35 @@ fn tracks_of(room: &Room, identity: &str, source: TrackSource) -> Vec<RemoteTrac
 /// while it loses packets, and for a keyframe when its picture stalls. The stream keeps
 /// only the newest frame while this is busy, so a slow reader drops frames instead of
 /// falling behind.
-fn read(
-    track: &RemoteVideoTrack,
-    publication: &RemoteTrackPublication,
-    size: Option<TrackDimension>,
-    frames: ShareFrames,
-) -> Reader {
+fn read(track: &RemoteVideoTrack, publication: &RemoteTrackPublication, watch: &Watch) -> Reader {
+    let (frames, drawn) = (watch.frames.clone(), watch.drawn.clone());
     let mut stream = NativeVideoStream::new(track.rtc_track());
     let (track, publication) = (track.clone(), publication.clone());
     let watched = Arc::new(AtomicBool::new(true));
     let still_watched = watched.clone();
     let task = tokio::spawn(async move {
+        let mut next = None;
         let mut stall = Stall::default();
         // No repairs to start with (a setting kept from an earlier subscription
         // included), and received: unwatched before, or a pause an earlier reader left,
         // it is paused on the media server.
         let mut repairs = Repairs::default();
         publication.set_fec_protection(FecProtection::DISABLED);
-        receive(&publication, size);
+        receive(&publication, drawn.as_ref().map(Drawn::size));
         let mut check = tokio::time::interval(stall::CHECK_EVERY);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 frame = stream.next() => match frame {
-                    Some(frame) => frames.send(share_frame(&frame)),
+                    Some(frame) => {
+                        let picture = match &drawn {
+                            Some(drawn) => drawn.picture(&frame, &mut next, Instant::now()),
+                            None => Some(share_frame(&frame, None)),
+                        };
+                        if let Some(picture) = picture {
+                            frames.send(picture);
+                        }
+                    }
                     None => return,
                 },
                 _ = check.tick() => {
@@ -368,7 +380,65 @@ impl Drop for Paused<'_> {
     }
 }
 
-fn share_frame(frame: &BoxVideoFrame) -> ShareFrame {
+/// How a watched camera is drawn; clones are the same one's.
+#[derive(Clone)]
+struct Drawn(Arc<Mutex<TrackDimension>>);
+
+impl Drawn {
+    fn new(size: TrackDimension) -> Self {
+        Drawn(Arc::new(Mutex::new(size)))
+    }
+
+    /// The size it's drawn at, for the media server to pick a layer by.
+    fn size(&self) -> TrackDimension {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn resize(&self, size: TrackDimension) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = size;
+    }
+
+    /// `frame`, decoded `now`, to draw, or nothing if it's too soon after the last: `next`
+    /// is when one is due.
+    fn picture(
+        &self,
+        frame: &BoxVideoFrame,
+        next: &mut Option<Instant>,
+        now: Instant,
+    ) -> Option<ShareFrame> {
+        if next.is_some_and(|due| now < due) {
+            return None;
+        }
+        *next = Some(next_due(*next, now, crate::camera::FPS));
+        Some(share_frame(frame, Some(self.size())))
+    }
+}
+
+/// The size to scale a picture of `sent` to, to draw it over a tile of `drawn`: just big
+/// enough to fill it, and never scaled up. One of an odd shape, which would have to be
+/// far bigger than the tile for that, is no more than twice as long as it either way.
+fn to_draw(sent: FrameSize, TrackDimension(width, height): TrackDimension) -> FrameSize {
+    let fills = |drawn: u32, sent: u32| f64::from(drawn) / f64::from(sent.max(1));
+    let scale = (fills(width, sent.width))
+        .max(fills(height, sent.height))
+        .min(1.0);
+    let side = |sent: u32| (f64::from(sent) * scale).round() as u32;
+    let filling = FrameSize {
+        width: side(sent.width),
+        height: side(sent.height),
+    };
+    fit_within(
+        filling,
+        FrameSize {
+            width: width.saturating_mul(2),
+            height: height.saturating_mul(2),
+        },
+    )
+}
+
+/// `frame` as it was decoded, or scaled down to be `drawn` so big. The decoder's own
+/// buffer is handed on as it is whatever its size: the GPU scales it.
+fn share_frame(frame: &BoxVideoFrame, drawn: Option<TrackDimension>) -> ShareFrame {
     let buffer = &frame.buffer;
     let (width, height) = (buffer.width(), buffer.height());
     #[cfg(target_os = "macos")]
@@ -379,16 +449,27 @@ fn share_frame(frame: &BoxVideoFrame) -> ShareFrame {
             picture: Picture::Native(Arc::new(pixels)),
         };
     }
+    let sent = FrameSize { width, height };
+    let size = drawn.map_or(sent, |drawn| to_draw(sent, drawn));
     ShareFrame {
-        width,
-        height,
-        // A software decoder's frame is I420 already: `to_i420` takes a reference.
-        picture: Picture::Bgra(Arc::new(bgra(&buffer.to_i420()))),
+        width: size.width,
+        height: size.height,
+        picture: Picture::Bgra(Arc::new(bgra_at(buffer.as_ref(), size))),
+    }
+}
+
+/// `buffer`'s pixels as BGRA, scaled to `size` first.
+pub(crate) fn bgra_at(buffer: &dyn VideoBuffer, size: FrameSize) -> Vec<u8> {
+    // A software decoder's frame is I420 already: `to_i420` takes a reference.
+    let mut i420 = buffer.to_i420();
+    match (i420.width(), i420.height()) == (size.width, size.height) {
+        true => bgra(&i420),
+        false => bgra(&i420.scale(size.width as i32, size.height as i32)),
     }
 }
 
 /// `buffer`'s pixels as BGRA, rows of `width * 4` bytes, top first.
-pub(crate) fn bgra(buffer: &I420Buffer) -> Vec<u8> {
+fn bgra(buffer: &I420Buffer) -> Vec<u8> {
     let (width, height) = (buffer.width(), buffer.height());
     let stride = width * 4;
     let mut bgra = vec![0u8; stride as usize * height as usize];
@@ -506,7 +587,7 @@ mod tests {
         let watchers = Watchers::default();
         let watch = || Watch {
             frames: ShareFrames::new(|_| {}),
-            size: None,
+            drawn: None,
             reader: None,
         };
         let bob = "bob";
@@ -532,7 +613,7 @@ mod tests {
     #[test]
     fn a_decoded_frame_arrives_as_bgra_converted_off_the_ui_thread() {
         // Mid grey, then a full red: Y, U, V in BT.601 limited range.
-        let grey = share_frame(&decoded(126, 128, 128));
+        let grey = share_frame(&decoded(126, 128, 128), None);
         assert_eq!((grey.width, grey.height), (4, 2));
         let Picture::Bgra(pixels) = &grey.picture else {
             panic!("converted as it arrives, on the reader's task");
@@ -542,7 +623,7 @@ mod tests {
             assert!(px[0].abs_diff(128) <= 2 && px[1] == px[0] && px[2] == px[0]);
             assert_eq!(px[3], 255);
         }
-        let Picture::Bgra(red) = share_frame(&decoded(82, 90, 240)).picture else {
+        let Picture::Bgra(red) = share_frame(&decoded(82, 90, 240), None).picture else {
             panic!("bgra");
         };
         assert!(
@@ -550,5 +631,49 @@ mod tests {
             "{:?}",
             &red[..4]
         );
+    }
+
+    fn sent(width: u32, height: u32) -> BoxVideoFrame {
+        VideoFrame {
+            buffer: Box::new(I420Buffer::new(width, height)),
+            ..decoded(0, 128, 128)
+        }
+    }
+
+    #[test]
+    fn a_camera_bigger_than_its_drawn_is_scaled_down_before_its_converted() {
+        let drawn = Drawn::new(TrackDimension(320, 180));
+        let size = |frame: &BoxVideoFrame| {
+            let picture = drawn.picture(frame, &mut None, Instant::now()).unwrap();
+            if let Picture::Bgra(pixels) = &picture.picture {
+                assert_eq!(pixels.len() as u32, picture.width * picture.height * 4);
+            }
+            (picture.width, picture.height)
+        };
+        assert_eq!(size(&sent(3840, 2160)), (320, 180));
+        assert_eq!(size(&sent(1280, 960)), (320, 240), "fills it, cropped");
+        assert_eq!(size(&sent(160, 90)), (160, 90), "never scaled up");
+        let (width, height) = size(&sent(4000, 40));
+        assert!(
+            width <= 640 && height <= 360,
+            "an odd shape: {width}x{height}"
+        );
+        drawn.resize(TrackDimension(1280, 720));
+        assert_eq!(size(&sent(3840, 2160)), (1280, 720), "drawn bigger now");
+    }
+
+    #[test]
+    fn a_camera_sending_more_than_a_camera_does_is_drawn_no_more_often() {
+        let drawn = Drawn::new(TrackDimension(64, 36));
+        let (start, frame) = (Instant::now(), sent(64, 36));
+        let shown = |fps: u32| {
+            let mut next = None;
+            let at = |i| start + std::time::Duration::from_secs(1) * i / fps;
+            (0..fps)
+                .filter(|i| drawn.picture(&frame, &mut next, at(*i)).is_some())
+                .count()
+        };
+        assert_eq!(shown(240), 30);
+        assert!(shown(30) >= 29, "a camera as it is loses none");
     }
 }

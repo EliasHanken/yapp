@@ -16,7 +16,7 @@ use livekit::webrtc::prelude::VideoBuffer;
 use yapp_client_core::call::{Picture, SelfView, ShareFrame, ShareFrames};
 
 use super::{FrameSize, fit_within};
-use crate::share::watch::bgra;
+use crate::share::watch::bgra_at;
 
 /// Where a share's frames are drawn for you, and how; shared by the call and each
 /// capture in it. Cheap to clone.
@@ -73,7 +73,7 @@ impl Preview {
 /// unevenly and at their own rate, so a frame goes a little late, and counting from
 /// then would lose a frame now and then. One far behind (the screen was still) starts
 /// afresh.
-fn next_due(was_due: Option<Instant>, now: Instant, fps: u32) -> Instant {
+pub(crate) fn next_due(was_due: Option<Instant>, now: Instant, fps: u32) -> Instant {
     let every = Duration::from_secs(1) / fps.max(1);
     match was_due {
         Some(due) if now < due + every => due + every,
@@ -107,12 +107,7 @@ fn picture(buffer: &dyn VideoBuffer, view: SelfView) -> Option<ShareFrame> {
             height: size.height,
         },
     );
-    let mut i420 = buffer.to_i420();
-    let i420 = match fit == captured {
-        true => i420,
-        false => i420.scale(fit.width as i32, fit.height as i32),
-    };
-    let mut pixels = bgra(&i420);
+    let mut pixels = bgra_at(buffer, fit);
     if view.mirrored {
         mirror(&mut pixels, fit.width as usize);
     }
