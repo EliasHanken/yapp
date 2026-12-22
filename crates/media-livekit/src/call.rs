@@ -234,7 +234,11 @@ impl LiveKitCall {
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
-        let sent = [Some(&sharer.sent), camera.as_ref().map(|c| &c.sent)];
+        let sent = [
+            Some(&sharer.sent.picture),
+            Some(&sharer.sent.sound),
+            camera.as_ref().map(|c| &c.sent),
+        ];
         let follower = tokio::spawn(follow(
             room.clone(),
             room_events,
@@ -699,7 +703,8 @@ async fn follow(
     events.send(CallEvent::Ended(CallEnd::Lost));
 }
 
-/// What to say of a video from `source` that a reconnect left out of the room.
+/// What to say of a track from `source` that a reconnect left out of the room. Nothing of
+/// a share's sound: the picture goes on without.
 fn ended_by_reconnect(source: TrackSource) -> Option<CallEvent> {
     let why = "it couldn't be sent again after the connection dropped";
     let end = CaptureEnd::Failed(why.into());

@@ -52,6 +52,8 @@ use livekit::webrtc::prelude::{VideoBuffer, VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use yapp_client_core::call::{CaptureEnd, ShareSource, ShareSupport, ShareTarget};
 
+use crate::headless::Say;
+
 pub use camera::{CameraIn, CameraInfo, CameraPermission, CameraSource, TestCamera};
 pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
@@ -135,6 +137,12 @@ pub trait OpenSource: Send {
     /// they can't be left out, or a window of this app. Drawn in the app, such a share
     /// would show itself, smaller and smaller, so the app doesn't draw it.
     fn shows_this_app(&self) -> bool;
+
+    /// The sound that goes with it. `None`, as for every real screen and window so far:
+    /// it's shared without.
+    fn sound(&self) -> Option<Say> {
+        None
+    }
 
     /// Capture it into `out`, scaled to fit [`FrameOut::size`], until the [`Capture`] is
     /// dropped. If capture stops by itself (the window closed), say so with
