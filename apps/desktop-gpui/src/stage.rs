@@ -104,7 +104,7 @@ pub(crate) fn tile_caption(state: &VoiceStateDto, speaking: bool) -> Option<&'st
     match (
         state.self_deaf,
         state.self_mute,
-        state.sharing.is_some(),
+        state.sharing.is_some() || state.terminal.is_some(),
         speaking,
     ) {
         (true, ..) => Some("Deafened"),
@@ -150,6 +150,10 @@ impl Shell {
         // Others' shares are watched from inside the call only.
         let shares = match mode {
             StageMode::Live => self.share_tiles_in(&people),
+            StageMode::Preview => Vec::new(),
+        };
+        let terminals = match mode {
+            StageMode::Live => self.terminal_tiles_in(&people),
             StageMode::Preview => Vec::new(),
         };
         let t = self.theme;
@@ -256,7 +260,7 @@ impl Shell {
                 )
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
-                .child(self.render_stage_tiles(&people, shares, &ghosts, cx))
+                .child(self.render_stage_tiles(&people, shares, terminals, &ghosts, cx))
                 .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
                     self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx),
@@ -294,12 +298,13 @@ impl Shell {
         Some(element.into_any_element())
     }
 
-    /// The tiles, centred and wrapping: shares first, then who's in the call, then who
+    /// The tiles, centred and wrapping: shares first, then terminals, then who's in the call, then who
     /// isn't yet (`ghosts`). An empty room says so.
     fn render_stage_tiles(
         &mut self,
         people: &[VoiceStateDto],
         shares: Vec<ShareTile>,
+        terminals: Vec<UserId>,
         ghosts: &[(UserId, Ghost)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -320,6 +325,9 @@ impl Shell {
             .into_iter()
             .map(|tile| self.render_share_tile(tile, cx))
             .collect();
+        for user in terminals {
+            tiles.push(self.render_terminal_tile(user, cx));
+        }
         let cameras = self.drawn_cameras();
         for state in people {
             let person = self.stage_person(state);

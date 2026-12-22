@@ -119,8 +119,11 @@ impl Shell {
         if self.keys_before_enlarged.is_none() || self.is_open(Layer::EnlargedShare, cx) {
             return;
         }
+        // A terminal has them itself; what was drawn last still has it.
+        let in_terminal =
+            (self.terminals.keys.take()).is_some_and(|around| around.contains_focused(window, cx));
         if let Some(before) = self.keys_before_enlarged.take()
-            && self.focus.is_focused(window)
+            && (in_terminal || self.focus.is_focused(window))
         {
             cx.defer_in(window, move |_, window, cx| window.focus(&before, cx));
         }
@@ -168,6 +171,7 @@ impl Shell {
             Layer::EnlargedShare => {
                 self.enlarged_share = None;
                 self.enlarged_camera = None;
+                self.terminals.opened = None;
             }
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.reacting = None,

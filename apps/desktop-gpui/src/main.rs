@@ -147,6 +147,11 @@ mod sticker_shelves;
 mod sticker_suggestions;
 mod suggestions;
 mod tabbing;
+#[cfg(unix)]
+mod terminal_door;
+mod terminal_grid;
+mod terminal_screen;
+mod terminals;
 mod text_input;
 mod text_layout;
 mod text_model;
@@ -273,6 +278,7 @@ fn main() {
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
         tabbing::bind_keys(cx);
+        terminal_screen::bind_keys(cx);
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -284,6 +290,10 @@ fn main() {
             lifecycle::no_window(&e);
         }
         screen_lock::watch(cx);
+        #[cfg(unix)]
+        if let bridge::Source::Live { config } = &source {
+            terminal_door::open(config.data_dir.clone(), cx);
+        }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {

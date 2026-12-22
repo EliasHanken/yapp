@@ -124,6 +124,9 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
     if state.camera {
         heard.push_str(", camera on");
     }
+    if state.terminal.is_some() {
+        heard.push_str(", sharing a terminal");
+    }
     let Some(share) = state.sharing else {
         return heard;
     };
@@ -423,6 +426,9 @@ impl Shell {
             )
             .when(state.sharing.is_some(), |d| {
                 d.child(icon(Icon::Share, 13.0, c.accent_text))
+            })
+            .when(state.terminal.is_some(), |d| {
+                d.child(icon(Icon::Terminal, 13.0, c.accent_text))
             })
             .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
             .children(marker.map(|m| icon(m, 13.0, marker_color)))

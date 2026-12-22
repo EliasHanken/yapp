@@ -1,0 +1,566 @@
+//! The terminal of someone in your call that you watch, as its tile draws it (small, to
+//! see that something happens) and as it fills the main area (to read). A view of its own:
+//! up to twenty changes a second draw it, and not the app around it.
+//!
+//! Lines above the screen are there to scroll back to. The view stays at the end unless
+//! you scrolled away from it. Nothing new is read aloud by itself, as a build's log would
+//! never stop; a screen reader finds each line in view as text.
+
+use gpui::{
+    AnyElement, App, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, KeyBinding, ListHorizontalSizingBehavior, ParentElement as _, Pixels, Point,
+    Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    UniformListScrollHandle, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
+    size, uniform_list,
+};
+use yapp_client_core::ClientHandle;
+use yapp_client_core::call::TerminalWatch;
+use yapp_domain::UserId;
+use yapp_terminal::wire::Row;
+use yapp_terminal::{Past, State, View};
+
+use crate::icons::{Icon, icon};
+use crate::terminal_grid::{Cells, Grid, paint_row};
+use crate::theme::Theme;
+use crate::ui::icon_button::icon_button;
+
+actions!(
+    yapp_terminal,
+    [
+        LineUp,
+        LineDown,
+        PageUp,
+        PageDown,
+        ToStart,
+        ToEnd,
+        ColumnsLeft,
+        ColumnsRight
+    ]
+);
+
+const KEY_CONTEXT: &str = "TerminalScreen";
+
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("up", LineUp, context),
+        KeyBinding::new("down", LineDown, context),
+        KeyBinding::new("pageup", PageUp, context),
+        KeyBinding::new("pagedown", PageDown, context),
+        KeyBinding::new("home", ToStart, context),
+        KeyBinding::new("end", ToEnd, context),
+        KeyBinding::new("left", ColumnsLeft, context),
+        KeyBinding::new("right", ColumnsRight, context),
+    ]);
+}
+
+/// Text to read is no smaller than this; a wider terminal scrolls sideways.
+const READABLE: [f32; 2] = [9.0, 16.0];
+/// On a tile it only shows that something happens.
+const TINY: [f32; 2] = [1.0, 9.0];
+/// Columns the left and right keys move by.
+const COLUMNS: f32 = 8.0;
+
+/// Where it's drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Tile,
+    /// Filling the main area.
+    Open,
+}
+
+/// What was pressed in the opened view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalScreenEvent {
+    Back,
+    StopWatching,
+}
+
+/// A terminal by whose it is.
+pub(crate) fn terminal_name(name: &str) -> String {
+    format!("{name}'s terminal")
+}
+
+/// What is said about `name`'s terminal instead of its screen, or over it; none while the
+/// screen says it all.
+pub(crate) fn note(watch: &TerminalWatch, state: State, name: &str) -> Option<String> {
+    Some(match (watch, state) {
+        (TerminalWatch::Refused, _) => format!("{name} isn't showing you this terminal."),
+        (TerminalWatch::Unreadable, _) => {
+            format!("{} sent something YAPP can't show.", terminal_name(name))
+        }
+        (_, State::Ended) => format!("{name} stopped sharing."),
+        (TerminalWatch::Opening, _) => format!("Opening {}…", terminal_name(name)),
+        (_, State::Paused) => format!("{name} paused."),
+        (TerminalWatch::CatchingUp, _) => "Catching up…".to_owned(),
+        (TerminalWatch::Live, State::Live) => return None,
+    })
+}
+
+/// Whether there is a screen to draw, note or not.
+fn drawn(watch: &TerminalWatch, view: &View) -> bool {
+    matches!(watch, TerminalWatch::Live | TerminalWatch::CatchingUp)
+        && view.state() == State::Live
+        && view.size() != [0, 0]
+}
+
+/// How many lines went by too fast to send, said in their place.
+fn skipped(lines: u64) -> String {
+    match lines {
+        1 => "1 line skipped".to_owned(),
+        n => format!("{} lines skipped", grouped(n)),
+    }
+}
+
+/// `n` with commas: 1,240.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut said = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            said.push(',');
+        }
+        said.push(digit);
+    }
+    said
+}
+
+/// One line of the view: a row and where the cursor is in it, or how many were skipped.
+enum Line {
+    Row(Row, Option<usize>),
+    Skipped(u64),
+}
+
+/// Line `ix` of everything there is, counted from the oldest.
+fn line(view: &View, ix: usize) -> Option<Line> {
+    let past = view.past();
+    if let Some(line) = past.get(ix) {
+        return Some(match line {
+            Past::Line(row) => Line::Row(row.clone(), None),
+            Past::Skipped(lines) => Line::Skipped(*lines),
+        });
+    }
+    let row = ix - past.len();
+    let cursor = view
+        .cursor()
+        .filter(|[at, _]| usize::from(*at) == row)
+        .map(|[_, col]| usize::from(col));
+    Some(Line::Row(view.screen().get(row)?.clone(), cursor))
+}
+
+/// What the view reads of the terminal before it draws.
+struct Seen {
+    size: [u16; 2],
+    lines: usize,
+    note: Option<String>,
+    drawn: bool,
+}
+
+pub(crate) struct TerminalScreen {
+    client: ClientHandle,
+    user: UserId,
+    name: String,
+    place: Place,
+    pub(crate) focus: FocusHandle,
+    /// Around all of it when it's opened, its buttons too.
+    pub(crate) around: FocusHandle,
+    scroll: UniformListScrollHandle,
+    /// The room it had for its lines when last drawn, which decides the text's size.
+    area: Size<Pixels>,
+}
+
+impl EventEmitter<TerminalScreenEvent> for TerminalScreen {}
+
+impl TerminalScreen {
+    pub(crate) fn new(
+        client: ClientHandle,
+        user: UserId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        TerminalScreen {
+            client,
+            user,
+            name,
+            place: Place::Tile,
+            focus: cx.focus_handle().tab_stop(true),
+            around: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            area: size(px(0.0), px(0.0)),
+        }
+    }
+
+    /// Set by whoever draws it, right before: no need to say so.
+    pub(crate) fn drawn_in(&mut self, place: Place) {
+        if self.place != place {
+            self.place = place;
+            // Opened, it begins at the end, where things happen.
+            self.scroll = UniformListScrollHandle::new();
+        }
+    }
+
+    fn seen(&self) -> Option<Seen> {
+        let watch = self.client.terminal_watch(self.user)?;
+        self.client.with_terminal(self.user, |view| Seen {
+            size: view.size(),
+            lines: view.past().len() + view.screen().len(),
+            note: note(&watch, view.state(), &self.name),
+            drawn: drawn(&watch, view),
+        })
+    }
+
+    /// Scroll by some of the lines and columns in view.
+    fn scroll_by(&mut self, change: Point<Pixels>, cx: &mut Context<Self>) {
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let (at, most) = (handle.offset(), handle.max_offset());
+        let within = |to: Pixels, most: Pixels| to.min(px(0.0)).max(-most);
+        handle.set_offset(point(
+            within(at.x - change.x, most.x),
+            within(at.y - change.y, most.y),
+        ));
+        cx.notify();
+    }
+
+    fn page(&self) -> Pixels {
+        self.scroll.0.borrow().base_handle.bounds().size.height
+    }
+
+    /// Notes how much room there is for the lines, and draws again if that changed.
+    fn measure(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        canvas(
+            move |bounds, window, cx| {
+                let known = this.read_with(cx, |this, _| this.area == bounds.size);
+                if known.unwrap_or(true) {
+                    return;
+                }
+                // Afterwards: it is being drawn now.
+                let this = this.clone();
+                window.defer(cx, move |_, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.area = bounds.size;
+                        cx.notify();
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// The whole screen, as small as it takes.
+    fn render_small(&self, theme: Theme) -> AnyElement {
+        let (client, user) = (self.client.clone(), self.user);
+        canvas(
+            move |_, _, _| {
+                client.with_terminal(user, |v| (v.size(), v.cursor(), v.screen().to_vec()))
+            },
+            move |bounds, seen, window, cx| {
+                let Some((size, cursor, rows)) = seen else {
+                    return;
+                };
+                let grid = Grid {
+                    cols: usize::from(size[0]),
+                    cells: Cells::fitting(size, bounds.size, TINY, window),
+                    theme,
+                };
+                for (i, row) in rows.iter().enumerate() {
+                    let at = bounds.origin + point(px(0.0), grid.cells.height * i as f32);
+                    if at.y >= bounds.bottom() {
+                        break;
+                    }
+                    let cursor = cursor
+                        .filter(|[row, _]| usize::from(*row) == i)
+                        .map(|[_, col]| usize::from(col));
+                    paint_row(&grid, row, cursor, at, window, cx);
+                }
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
+
+    /// Every line, as large as fits and can be read, to scroll through.
+    fn render_lines(&self, seen: &Seen, grid: Grid) -> AnyElement {
+        // At the end it stays there. Said before the new lines are counted in.
+        if self.scroll.is_scrolled_to_end().unwrap_or(true) {
+            self.scroll.scroll_to_bottom();
+        }
+        let (client, user) = (self.client.clone(), self.user);
+        let width = grid.cells.width * grid.cols as f32;
+        uniform_list("terminal-lines", seen.lines, move |range, _, _| {
+            let lines: Vec<(usize, Option<Line>)> = client
+                .with_terminal(user, |view| range.map(|ix| (ix, line(view, ix))).collect())
+                .unwrap_or_default();
+            let lines = lines.into_iter().map(|(ix, line)| {
+                let place = div().id(("terminal-line", ix)).h(grid.cells.height);
+                let c = grid.theme.colors;
+                match line {
+                    Some(Line::Row(row, cursor)) => {
+                        let text = row.text();
+                        place
+                            .w(width)
+                            // An empty line is nothing to stop at.
+                            .when(!text.trim().is_empty(), |d| {
+                                d.role(Role::Paragraph).aria_label(SharedString::from(text))
+                            })
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |at, _, window, cx| {
+                                        paint_row(&grid, &row, cursor, at.origin, window, cx)
+                                    },
+                                )
+                                .size_full(),
+                            )
+                    }
+                    Some(Line::Skipped(lines)) => place
+                        .role(Role::Paragraph)
+                        .aria_label(skipped(lines))
+                        .text_size(grid.cells.text)
+                        .line_height(grid.cells.height)
+                        .text_color(c.muted)
+                        .child(format!("· {} ·", skipped(lines))),
+                    None => place,
+                }
+            });
+            lines.collect::<Vec<_>>()
+        })
+        .track_scroll(&self.scroll)
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .size_full()
+        .into_any_element()
+    }
+
+    fn render_note(&self, note: String, over: bool, t: &Theme) -> AnyElement {
+        let c = t.colors;
+        let words = div()
+            .id("terminal-note")
+            .role(Role::Status)
+            .aria_label(note.clone())
+            .text_size(px(t.size.small))
+            .text_color(c.muted)
+            .text_center()
+            .child(note);
+        match over {
+            true => words
+                .absolute()
+                .top(Theme::space(2))
+                .right(Theme::space(2))
+                .px(Theme::space(2))
+                .rounded(px(t.radius.sm))
+                .bg(c.panel)
+                .into_any_element(),
+            false => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(Theme::space(3))
+                .child(words)
+                .into_any_element(),
+        }
+    }
+
+    /// Whose it is, its size, the way back, and Stop watching.
+    fn render_header(
+        &self,
+        title: &str,
+        seen: Option<&Seen>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = *t;
+        let c = t.colors;
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .px(Theme::space(4))
+            .py(Theme::space(2))
+            .border_b_1()
+            .border_color(c.line)
+            .child(icon(Icon::Terminal, 16.0, c.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(t.size.small))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_owned()),
+            )
+            .children(seen.filter(|seen| seen.drawn).map(|seen| {
+                div()
+                    .flex_none()
+                    .text_size(px(t.size.caption))
+                    .text_color(c.muted)
+                    .child(format!("{} × {}", seen.size[0], seen.size[1]))
+            }))
+            .child(
+                icon_button("terminal-back", Icon::Shrink, "Back to the call (Esc)", &t)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalScreenEvent::Back))),
+            )
+            .child(
+                icon_button("terminal-close", Icon::StopWatching, "Stop watching", &t).on_click(
+                    cx.listener(|_, _, _, cx| cx.emit(TerminalScreenEvent::StopWatching)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_open(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = crate::appearance::theme(window, cx);
+        let c = t.colors;
+        let title = terminal_name(&self.name);
+        let seen = self.seen();
+        let shown = seen.as_ref().filter(|seen| seen.drawn);
+        let lines = shown.map(|seen| {
+            let grid = Grid {
+                cols: usize::from(seen.size[0]),
+                cells: Cells::fitting(seen.size, self.area, READABLE, window),
+                theme: t,
+            };
+            (self.render_lines(seen, grid), grid.cells)
+        });
+        let cells = lines.as_ref().map(|(_, cells)| *cells);
+        let (step, columns) = match cells {
+            Some(cells) => (cells.height, cells.width * COLUMNS),
+            None => (px(0.0), px(0.0)),
+        };
+        let note = (seen.as_ref()).and_then(|seen| seen.note.clone());
+        let over = lines.is_some();
+        // Both ends are further away than anything can be long.
+        let far = px(1.0e7);
+        div()
+            .id("opened-terminal")
+            .track_focus(&self.around)
+            .role(Role::Region)
+            .aria_label(SharedString::from(title.clone()))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c.sidebar)
+            .child(self.render_header(&title, seen.as_ref(), &t, cx))
+            .child(
+                div().flex_1().min_h_0().p(Theme::space(3)).child(
+                    div()
+                        .id("terminal-screen")
+                        .role(Role::Terminal)
+                        .aria_label(SharedString::from(title))
+                        .track_focus(&self.focus)
+                        .key_context(KEY_CONTEXT)
+                        .on_action(cx.listener(move |this, _: &LineUp, _, cx| {
+                            this.scroll_by(point(px(0.0), -step), cx)
+                        }))
+                        .on_action(cx.listener(move |this, _: &LineDown, _, cx| {
+                            this.scroll_by(point(px(0.0), step), cx)
+                        }))
+                        .on_action(cx.listener(|this, _: &PageUp, _, cx| {
+                            this.scroll_by(point(px(0.0), -this.page()), cx)
+                        }))
+                        .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+                            this.scroll_by(point(px(0.0), this.page()), cx)
+                        }))
+                        .on_action(cx.listener(move |this, _: &ToStart, _, cx| {
+                            this.scroll_by(point(px(0.0), -far), cx)
+                        }))
+                        .on_action(cx.listener(move |this, _: &ToEnd, _, cx| {
+                            this.scroll_by(point(px(0.0), far), cx)
+                        }))
+                        .on_action(cx.listener(move |this, _: &ColumnsLeft, _, cx| {
+                            this.scroll_by(point(-columns, px(0.0)), cx)
+                        }))
+                        .on_action(cx.listener(move |this, _: &ColumnsRight, _, cx| {
+                            this.scroll_by(point(columns, px(0.0)), cx)
+                        }))
+                        .relative()
+                        .size_full()
+                        .rounded(px(t.radius.md))
+                        .overflow_hidden()
+                        .p(Theme::space(2))
+                        .bg(c.bg)
+                        .border_1()
+                        .border_color(c.line)
+                        .focus_visible(|s| s.border_color(c.focus_ring))
+                        .child(
+                            div()
+                                .relative()
+                                .size_full()
+                                .child(self.measure(cx))
+                                .children(lines.map(|(lines, _)| lines)),
+                        )
+                        .children(note.map(|note| self.render_note(note, over, &t))),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_tile(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = crate::appearance::theme(window, cx);
+        let seen = self.seen();
+        let drawn = seen.as_ref().is_some_and(|seen| seen.drawn);
+        let note = seen.and_then(|seen| seen.note);
+        div()
+            .relative()
+            .size_full()
+            .p(Theme::space(1))
+            .bg(t.colors.bg)
+            .when(drawn, |d| d.child(self.render_small(t)))
+            .children(note.map(|note| self.render_note(note, drawn, &t)))
+            .into_any_element()
+    }
+}
+
+impl Render for TerminalScreen {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.place {
+            Place::Tile => self.render_tile(window, cx),
+            Place::Open => self.render_open(window, cx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_note_says_why_there_is_no_screen_or_an_old_one() {
+        let said = |watch, state| note(&watch, state, "Mira");
+        assert_eq!(said(TerminalWatch::Live, State::Live), None);
+        assert_eq!(
+            said(TerminalWatch::Opening, State::Live).as_deref(),
+            Some("Opening Mira's terminal…")
+        );
+        assert_eq!(
+            said(TerminalWatch::CatchingUp, State::Live).as_deref(),
+            Some("Catching up…")
+        );
+        assert_eq!(
+            said(TerminalWatch::Live, State::Paused).as_deref(),
+            Some("Mira paused.")
+        );
+        assert_eq!(
+            said(TerminalWatch::CatchingUp, State::Ended).as_deref(),
+            Some("Mira stopped sharing.")
+        );
+        assert_eq!(
+            said(TerminalWatch::Refused, State::Live).as_deref(),
+            Some("Mira isn't showing you this terminal.")
+        );
+        assert_eq!(
+            said(TerminalWatch::Unreadable, State::Live).as_deref(),
+            Some("Mira's terminal sent something YAPP can't show.")
+        );
+    }
+
+    #[test]
+    fn skipped_lines_are_counted_in_words() {
+        assert_eq!(skipped(1), "1 line skipped");
+        assert_eq!(skipped(240), "240 lines skipped");
+        assert_eq!(skipped(1_234_567), "1,234,567 lines skipped");
+    }
+}

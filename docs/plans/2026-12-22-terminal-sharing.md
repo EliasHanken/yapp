@@ -271,6 +271,49 @@ sending "these rows moved".
   output isn't read aloud unless **Read new lines** is on, then at most the last three. How
   VoiceOver and NVDA read it is *(unverified)*; the slice walks both.
 
+## The app, as built
+
+Slice 3 and the first half of slice 4: run `yapp-term` in a terminal, say yes in YAPP, others
+in the call see it live, and Stop ends it everywhere.
+
+- **The app listens for `yapp-term` as long as it runs** (`terminal_door.rs`), also outside a
+  call: whoever runs it then reads "Join a call in YAPP first" and not that YAPP isn't open.
+  One terminal is taken at a time, only in a call, and each is asked about.
+- **The question is a strip at the top of the app, not a dialog.** It comes up by itself,
+  perhaps while you're typing a message, so it takes no keys: only **Share** itself shares.
+- **While it is shared** the same strip says so wherever you are in the app, with everyone who
+  watches by name and **Stop sharing**.
+- **Sending** (`crates/client-core/src/call/terminals/sharing.rs`): one packet is under way at
+  a time and nothing waits behind it, so a blank screen is never late. One that LiveKit
+  doesn't take within 1.5 s is given up, and everyone gets a fresh screen instead. Stop
+  clears the viewers' screens for up to 2 s and then tells the server.
+- **Losing the connection to our server ends the share.** Nobody could say any more who may
+  see it, and it doesn't start again by itself.
+- **Watching** (`watching.rs` there): only packets from someone whose seat says they share are
+  read, and at most 256 KB/s of them. A gap, or 5 s without a first screen, asks for a fresh
+  one. The screen is forgotten when the share ends, when either leaves, and when our server
+  can't be reached.
+- **After Stop** the shell goes on, private. To share it again you leave it and run
+  `yapp-term` once more, as a shared shell can't hold another.
+
+**Not yet**, in the order it seems worth doing: `yapp-term` in the download and a place in the
+app that tells about it; **Pause** and **Hide last lines**; copying; **Share again** without
+leaving the shell; your own tile; taking a watcher off; Actual size, and half the area beside
+a screen share; **Read new lines**; the switch and words in Settings; "these rows moved" for
+scrolling in vim.
+
+**Fork 11: how it asks.** *A. A strip that takes no keys (chosen).* Weak spot: with YAPP behind
+other windows nothing shows but the line `yapp-term` prints. *B. The usual dialog.* It can't be
+missed, but there Enter means yes. Look again when people wait for a question they don't see.
+
+**Fork 12: when the app listens.** *A. Always (chosen).* Weak spot: a program of the same user
+can find out that YAPP runs, which it can anyway. *B. Only during a call.* Then `yapp-term`
+can't tell "no call" from "not open".
+
+**Fork 13: what a lost connection does.** *A. Ends the share (chosen).* Weak spot: a short drop
+means running `yapp-term` again. *B. Goes on for a while.* Someone who was just blocked or
+removed would go on watching. Look again with **Share again**.
+
 ## Suggest
 
 The viewer types a command under the terminal and presses **Suggest**. The sharer gets a
@@ -610,8 +653,8 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 | 0 | **Done, go.** `spike(terminal)`: LiveKit's live data permission and addressing on our version, the helper's size and cost, Ctrl+Y in zsh. bash 4+ and fish move to slice 6, PowerShell and ConPTY to slice 9 | S–M |
 | 1 | **Built.** `feat(server): who shares a terminal and who watches` (`terminal.v1`, `share_terminal`, seat state, watch list, `allow_data`, the data right in `reconcile`, rechecks, goldens) | M |
 | 2 | **Built.** `feat(term): yapp-term on macOS and Linux` (`apps/term`, `crates/terminal`: pty, pass-through, grid, updates, local socket) | M |
-| 3 | `feat(client-core): send and watch a terminal` (LiveKit data, catching up, measured bandwidth) | M |
-| 4 | `feat(desktop): terminals in a call` (tile, view, copying, start and stop, **Pause**, keyboard, screen readers), walked on screen | M |
+| 3 | **Built** ([the app](#the-app-as-built)). `feat(client-core): send and watch a terminal` (LiveKit data, catching up) | M |
+| 4 | **First half built** ([the app](#the-app-as-built)): the question, the bar, Stop, tiles, the opened view, keyboard, screen readers. Second half: what is listed there under "Not yet" | M |
 | 5 | **Helper built** (`Tell::Hide`, keys, blanking); the button and Settings text come with slice 4. `feat(term): hide lines and things that look like keys` | S |
 | 6 | `feat: suggest a command` (the text check, route, card, shell integrations, the never-reaches-the-pty tests; bash 4+ and fish on Linux, and a shell whose tests don't pass gets Copy) | M |
 | — | **First version ships here, on macOS and Linux.** Nothing goes to people before 5 | |

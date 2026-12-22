@@ -345,6 +345,7 @@ impl Shell {
         // One thing fills the main area at a time.
         if user.is_some() {
             self.enlarged_camera = None;
+            self.terminals.opened = None;
         }
         cx.notify();
     }

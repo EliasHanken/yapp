@@ -413,6 +413,8 @@ pub struct Shell {
     pub(crate) camera_videos: crate::share_video::Videos,
     /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
     pub(crate) enlarged_camera: Option<UserId>,
+    /// Terminals shared in your call, yours among them (see `terminals.rs`).
+    pub(crate) terminals: crate::terminals::Terminals,
     /// What had the keys before something was enlarged over it (`escape.rs`).
     pub(crate) keys_before_enlarged: Option<FocusHandle>,
     /// The rail, the sidebar, the messages and what's beside them, each drawn again only
@@ -681,6 +683,7 @@ impl Shell {
             your_camera: Default::default(),
             camera_videos: Default::default(),
             enlarged_camera: None,
+            terminals: Default::default(),
             keys_before_enlarged: None,
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
@@ -937,6 +940,7 @@ impl Shell {
                 self.tell_of_move(cx);
                 self.load_roles_in_voice(cx);
                 self.forget_unwatched_videos(cx);
+                self.forget_unwatched_terminals();
                 self.camera_dialog_follows_call(cx);
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
@@ -991,6 +995,16 @@ impl Shell {
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
+            }
+            // Who watches is read while rendering; one that stopped by itself says why.
+            Some(ClientEvent::TerminalChanged) => {
+                self.your_terminal_changed();
+                // About's "Restart to update" waits for it to end.
+                self.redraw_modal(cx);
+            }
+            // Many a second: draws that terminal alone.
+            Some(ClientEvent::TerminalScreen { user_id }) => {
+                return self.terminal_screen_came(user_id, cx);
             }
             // Your camera's button, tile and voice bar mark are read while rendering; one
             // that stopped by itself says why.
@@ -1066,8 +1080,10 @@ impl Shell {
                     }
                     self.your_share.changed(self.client.screen_share());
                     self.your_camera.changed(self.client.camera());
+                    self.your_terminal_changed();
                     self.camera_dialog_follows_call(cx);
                     self.forget_unwatched_videos(cx);
+                    self.forget_unwatched_terminals();
                 }
             }
         }
@@ -1359,7 +1375,9 @@ impl Shell {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
             Layer::EnlargedShare => {
-                self.enlarged_share_here().is_some() || self.enlarged_camera_here().is_some()
+                self.enlarged_share_here().is_some()
+                    || self.enlarged_camera_here().is_some()
+                    || self.opened_terminal_here().is_some()
             }
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
@@ -2902,18 +2920,21 @@ impl Render for Shell {
                 self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
+                let your_terminal = self.render_your_terminal(cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 self.catch_up_share_videos(cx);
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
                 self.follow_cameras(window);
-                // An enlarged share or camera takes the place of the stage, messages and
-                // composer.
-                let enlarged = match self.enlarged_share_here() {
-                    Some(tile) => Some(self.render_enlarged_share(tile, cx)),
-                    None => (self.enlarged_camera_here())
-                        .map(|user| self.render_enlarged_camera(user, cx)),
+                // An enlarged share, camera or terminal takes the place of the stage,
+                // messages and composer.
+                let enlarged = if let Some(tile) = self.enlarged_share_here() {
+                    Some(self.render_enlarged_share(tile, cx))
+                } else if let Some(user) = self.enlarged_camera_here() {
+                    Some(self.render_enlarged_camera(user, cx))
+                } else {
+                    (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
@@ -2969,6 +2990,7 @@ impl Render for Shell {
                             .h_full()
                             .flex()
                             .flex_col()
+                            .children(your_terminal)
                             .children(sharing_bar)
                             .children(camera_note)
                             .children(effect_note)

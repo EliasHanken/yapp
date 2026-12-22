@@ -104,6 +104,7 @@ icons! {
     Voice => "volume-2",
     NoiseSuppression => "audio-lines",
     Share => "screen-share",
+    Terminal => "terminal-window",
     StopSharing => "screen-share-off",
     Camera => "video",
     CameraOff => "video-off",
