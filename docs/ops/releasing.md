@@ -141,11 +141,11 @@ Each vendor fact is either cited or marked *to verify*.
    - builds `--profile dist` with the precompiled shaders (never a binary handed to it:
      `YAPP_RELEASE_BINARY` is for `--dry-run` only);
    - bundles `YAPP.app` (bundle id `dev.yapp.desktop`; the dev build is
-     `dev.yapp.desktop.dev`);
+     `dev.yapp.desktop.dev`), with `yapp-term` beside the app's binary in `Contents/MacOS`;
    - **fails over the size budget**;
    - signs under the hardened runtime with `packaging/macos/YAPP.entitlements` (the
      microphone only) and a secure timestamp, then runs
-     `codesign --verify --deep --strict`;
+     `codesign --verify --deep --strict`; `yapp-term` is signed first, without entitlements;
    - notarizes the app (`notarytool submit --keychain-profile yapp-notary --wait`, reading
      the verdict from its JSON), staples it, and runs `stapler validate` and
      `spctl --assess -vv`;
@@ -245,7 +245,9 @@ appimagetool from fetching the newest runtime unchecked, which it does by defaul
 ([its README](https://github.com/AppImage/appimagetool)).
 
 The AppDir holds:
-- `usr/bin/yapp`, with `AppRun` linking to it;
+- `usr/bin/yapp`, and `usr/bin/yapp-term`, which shares a terminal in a call;
+- `AppRun` (`packaging/linux/AppRun`): starts `yapp`, or `yapp-term` when that is the first
+  argument (`./YAPP-<version>-linux-x86_64.AppImage yapp-term`);
 - `packaging/linux/yapp.desktop`;
 - a placeholder icon (Lucide's `messages-square`) until the app has its own.
 

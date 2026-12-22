@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts YAPP from its AppImage. With `yapp-term` as the first argument it starts that
+# instead, which shares the terminal it runs in with a call: YAPP.AppImage yapp-term
+bin=$(dirname "$(readlink -f "$0")")/usr/bin
+if [ "${1:-}" = yapp-term ]; then
+    shift
+    exec "$bin/yapp-term" "$@"
+fi
+exec "$bin/yapp" "$@"
