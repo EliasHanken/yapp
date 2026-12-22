@@ -367,3 +367,4 @@ fn bind_keys(cx: &mut App) {
     keys.extend(composer_palette::bindings());
     cx.bind_keys(keys);
 }
+// Temporary: a pull request that changes one crate.
