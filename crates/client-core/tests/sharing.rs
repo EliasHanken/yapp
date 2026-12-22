@@ -20,14 +20,14 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
-use support::{Env, eventually};
+use support::{Env, back_online, cut_off, eventually};
 use tokio::sync::oneshot;
 use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
     CallEvents, CallState, CaptureEnd, Connected, DeviceKind, DeviceSelection, MeasuredStats,
     MediaPass, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
-    SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
+    SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget, ShareVolume,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -85,6 +85,9 @@ struct Placed {
     stops: u32,
     /// The shares it receives now, by identity.
     watching: HashMap<String, ShareFrames>,
+    /// Each volume set for a sharer, in percent, and whether before their share was
+    /// received.
+    volumes: Vec<(String, u8, bool)>,
     /// Where your own share is drawn, and how big, while the app shows it.
     preview: Option<(PreviewSize, ShareFrames)>,
     hung_up: bool,
@@ -242,6 +245,14 @@ impl Call for FakeCall {
 
     fn unwatch(&self, identity: &str) {
         self.with(|c| c.watching.remove(identity));
+    }
+
+    fn set_share_volume(&self, identity: &str, volume: ShareVolume) {
+        self.with(|c| {
+            let before = !c.watching.contains_key(identity);
+            c.volumes
+                .push((identity.to_owned(), volume.percent(), before));
+        });
     }
 
     fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
@@ -678,6 +689,85 @@ async fn a_share_is_received_only_once_watched_and_frames_wait_to_be_taken(pool:
     assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!on_bob.watches(0, a), "a new share waits to be opened");
+}
+
+/// Bob was away while alice stopped, and shares something else by the time he's back: he
+/// opened the first share, not this one. One that went on meanwhile stays open.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_begun_while_you_were_offline_isnt_the_one_you_opened(pool: PgPool) {
+    let env = env(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, via_proxy, "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    bob.watch_share(a);
+    assert!(eventually(T, || async { on_bob.watches(0, a) }).await);
+
+    cut_off(&proxy, &bob).await;
+    proxy.set_accepting(true);
+    back_online(&[&bob]).await;
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(on_bob.watches(0, a), "the same share: still open");
+
+    cut_off(&proxy, &bob).await;
+    alice.stop_screen_share().await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(on_bob.watches(0, a), "he can't know yet");
+    proxy.set_accepting(true);
+    back_online(&[&bob]).await;
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    let closed = || async { !on_bob.watches(0, a) && bob.watched_shares().is_empty() };
+    assert!(
+        eventually(T, closed).await,
+        "another share waits to be opened"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn how_loud_someones_shares_play_is_yours_to_say_and_kept_on_this_device(pool: PgPool) {
+    let env = env(pool).await;
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, env.origin(), "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    let said = || on_bob.with(0, |c| c.volumes.clone());
+    let to = |percent, before| (a.to_string(), percent, before);
+
+    assert_eq!(bob.share_volume(a), ShareVolume::default());
+    bob.watch_share(a);
+    assert!(eventually(T, || async { on_bob.watches(0, a) }).await);
+    assert_eq!(said(), [to(70, true)], "said before it's received");
+    bob.set_share_volume(a, ShareVolume::new(25));
+    assert!(eventually(T, || async { said().len() == 2 }).await);
+    assert_eq!(said()[1], to(25, false), "at once");
+    assert_eq!(bob.share_volume(env.s.bob), ShareVolume::default());
+
+    let config = ClientConfig {
+        call_engine: Some(on_bob.clone()),
+        ..env.config(env.origin(), "bob")
+    };
+    bob.shutdown().await;
+    let bob = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert_eq!(bob.share_volume(a), ShareVolume::new(25), "remembered");
 }
 
 const TILE: PreviewSize = PreviewSize {

@@ -30,8 +30,8 @@ use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
     CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
     MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
-    ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, Speaker, delay, devices,
-    effects, even_voices, microphone, noise, person_volume, share, stats,
+    ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, ShareVolume, Speaker, delay,
+    devices, effects, even_voices, microphone, noise, person_volume, share, share_volume, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -93,8 +93,8 @@ struct Live {
     speaking: Speaking,
     /// Your share in it.
     share: LiveShare,
-    /// Whose shares it receives, with each one's watch number ([`share::FrameSlots`]).
-    watching: HashMap<UserId, u64>,
+    /// Whose shares it receives, and how loud each one's sound was last to play.
+    watching: HashMap<UserId, ShareVolume>,
     /// How it draws your own share for you, if it does.
     previewing: Option<PreviewSize>,
     /// Your camera in it.
@@ -634,7 +634,7 @@ impl Driver {
         let gone: Vec<UserId> = live
             .watching
             .keys()
-            .filter(|user| !watchable.contains(user))
+            .filter(|user| !watchable.contains_key(user))
             .copied()
             .collect();
         for user in gone {
@@ -642,12 +642,16 @@ impl Driver {
             live.call.unwatch(&user.to_string());
             sh.calls.frames.close(user);
         }
-        for user in watchable {
-            if live.watching.contains_key(&user) {
+        for user in watchable.into_keys() {
+            let volume = share_volume::chosen(sh, user);
+            let before = live.watching.insert(user, volume);
+            if before != Some(volume) {
+                live.call.set_share_volume(&user.to_string(), volume);
+            }
+            if before.is_some() {
                 continue;
             }
             let watch = sh.calls.frames.open(user);
-            live.watching.insert(user, watch);
             let (slots, events) = (sh.calls.frames.clone(), sh.events.clone());
             let frames = ShareFrames::new(move |frame| {
                 if slots.put(user, watch, frame) {

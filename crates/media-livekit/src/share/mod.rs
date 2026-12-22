@@ -1,11 +1,12 @@
 //! Screen sharing in a LiveKit call (M2b slice 2): your share published as a
 //! `screen_share` track ([`Sharer`]), and others' received only while watched
-//! ([`watch`]).
+//! ([`watch`]), with their sound ([`sound`]). Yours is sent without sound.
 //!
 //! How a share is encoded, and why: [`encoding`].
 
 mod encoding;
 mod repairs;
+pub(crate) mod sound;
 mod stall;
 pub(crate) mod watch;
 

@@ -1,7 +1,8 @@
 //! One call: a LiveKit room with our microphone track published, and a screen share
 //! ([`crate::share`]) and a camera ([`crate::camera`]) when asked. The room subscribes
-//! to nothing by itself: audio is subscribed as it's published, others' shares and
-//! cameras once watched (received only while watched, see `crate::share::watch`).
+//! to nothing by itself: voices are subscribed to as they're published, others' shares
+//! (their sound too) and cameras once watched (received only while watched, see
+//! `crate::share::watch`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,7 +22,7 @@ use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
     MeasuredStats, MediaPass, NoiseFrames, PersonVolume, PreviewSize, SelfView, ShareFrames,
-    ShareStarted, ShareTarget, TileSize,
+    ShareStarted, ShareTarget, ShareVolume, TileSize,
 };
 
 use crate::camera::CameraSender;
@@ -33,6 +34,7 @@ use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::own_volumes::OwnVolumes;
 use crate::sent::Sent;
 use crate::share::Sharer;
+use crate::share::sound::{ShareSounds, is_share_sound};
 use crate::share::watch::{Watchers, ask_again, hear_everyone};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
@@ -82,6 +84,8 @@ pub(crate) struct LiveKitCall {
     sharer: Sharer,
     /// Others' shares and cameras you watch.
     watchers: Arc<Watchers>,
+    /// The sound of the shares you watch.
+    share_sounds: Arc<ShareSounds>,
     /// Makes everyone equally loud.
     voices: Arc<EvenVoices>,
     /// Whom you hear, and how loud each is for you.
@@ -114,6 +118,7 @@ impl LiveKitCall {
             screens,
             cameras,
             voices,
+            share_ear,
         } = engine;
         voices.set_on(controls.even_voices);
         // For the log line once connected: where a join's time goes on this device.
@@ -201,6 +206,7 @@ impl LiveKitCall {
         hear_everyone(&room);
         let watchers = Arc::new(Watchers::default());
         let own_volumes = Arc::new(OwnVolumes::new(controls.deafened));
+        let share_sounds = Arc::new(ShareSounds::new(controls.deafened, share_ear));
         let ears = Arc::new(Mutex::new(Vec::new()));
         let (mouth, hear) = match headless {
             Some((source, headless, processor)) => (
@@ -240,6 +246,7 @@ impl LiveKitCall {
                 }),
                 voices: voices.clone(),
                 own_volumes: own_volumes.clone(),
+                share_sounds: share_sounds.clone(),
             },
             watchers.clone(),
             microphone.clone(),
@@ -253,6 +260,7 @@ impl LiveKitCall {
             camera,
             sharer,
             watchers,
+            share_sounds,
             voices,
             own_volumes,
             room,
@@ -278,6 +286,7 @@ impl LiveKitCall {
             camera.drop_camera();
         }
         self.watchers.clear();
+        self.share_sounds.clear();
         self.follower.abort();
         self.keeper.abort();
         self.meter.abort();
@@ -302,6 +311,7 @@ impl Call for LiveKitCall {
         self.noise.apply(controls.noise_suppression);
         self.voices.set_on(controls.even_voices);
         self.own_volumes.deafen(&self.room, controls.deafened);
+        self.share_sounds.deafen(&self.room, controls.deafened);
     }
 
     fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
@@ -401,11 +411,17 @@ impl Call for LiveKitCall {
     fn watch(&self, identity: &str, frames: ShareFrames) {
         self.watchers
             .watch(&self.room, identity, TrackSource::Screenshare, None, frames);
+        self.share_sounds.open(&self.room, identity, true);
     }
 
     fn unwatch(&self, identity: &str) {
+        self.share_sounds.open(&self.room, identity, false);
         self.watchers
             .unwatch(&self.room, identity, TrackSource::Screenshare);
+    }
+
+    fn set_share_volume(&self, identity: &str, volume: ShareVolume) {
+        self.share_sounds.set_volume(&self.room, identity, volume);
     }
 
     fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
@@ -484,13 +500,15 @@ impl Drop for LiveKitCall {
 /// Who sends each remote track, audio or video, by the track's id (what libwebrtc's
 /// stats call its `trackIdentifier`). Shares only while watched: an unwatched one stays
 /// subscribed, paused (`crate::share::watch`), and isn't one you receive. Cameras not
-/// at all: the stats measure shares, and don't tell a camera from one yet.
+/// at all: the stats measure shares, and don't tell a camera from one yet. Nor a share's
+/// sound: how well you hear someone is about their voice.
 fn owners(room: &Room, watchers: &Watchers) -> HashMap<String, String> {
     let mut owners = HashMap::new();
     for person in room.remote_participants().values() {
         for publication in person.track_publications().values() {
             let source = publication.source();
             if source == TrackSource::Camera
+                || is_share_sound(source)
                 || source == TrackSource::Screenshare
                     && !watchers.watches(person.identity().as_str(), source)
             {
@@ -561,6 +579,7 @@ struct Hearing {
     ears: Option<Ears>,
     voices: Arc<EvenVoices>,
     own_volumes: Arc<OwnVolumes>,
+    share_sounds: Arc<ShareSounds>,
 }
 
 /// Headless only: hands what each person says to the call's `hear`.
@@ -595,6 +614,12 @@ async fn follow(
             RoomEvent::TrackPublished {
                 publication,
                 participant,
+            } if is_share_sound(publication.source()) => {
+                hearing.share_sounds.published(&publication, &participant);
+            }
+            RoomEvent::TrackPublished {
+                publication,
+                participant,
             } => watchers.published(&publication, &participant),
             RoomEvent::TrackUnsubscribed {
                 publication,
@@ -605,6 +630,14 @@ async fn follow(
                 publication,
                 participant,
             } => watchers.unsubscribed(&publication, &participant),
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Audio(track),
+                publication,
+                participant,
+            } if is_share_sound(publication.source()) => {
+                let sounds = &hearing.share_sounds;
+                sounds.subscribed(&track, &publication, &participant);
+            }
             RoomEvent::TrackSubscribed {
                 track,
                 publication,
@@ -804,6 +837,8 @@ mod microphone_tests;
 mod receiving_tests;
 #[cfg(test)]
 mod reconnect_tests;
+#[cfg(test)]
+mod share_sound_tests;
 #[cfg(test)]
 mod voices_tests;
 

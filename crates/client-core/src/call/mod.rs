@@ -42,10 +42,11 @@ mod pretend;
 mod quiet;
 mod report;
 mod share;
+mod share_volume;
 mod speaking;
 mod stats;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -88,6 +89,7 @@ pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
+pub use share_volume::ShareVolume;
 pub use stats::{
     CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
     Reception, ShareRecovery, ShareStats, ShareVideo,
@@ -230,7 +232,8 @@ pub trait Call: Send {
 
     /// Receive the screen share of `identity` (the media server's name for them), now
     /// or whenever they share during this call, and hand its frames to `frames` until
-    /// [`Call::unwatch`]. Others' shares are not received unless watched.
+    /// [`Call::unwatch`]. Its sound, if it has any, plays meanwhile, unless you're
+    /// deafened. Others' shares are not received unless watched, nor heard.
     fn watch(&self, identity: &str, frames: ShareFrames) {
         let _ = (identity, frames);
     }
@@ -245,6 +248,12 @@ pub trait Call: Send {
     /// would undo it otherwise. Silent, they aren't received either. The usual until
     /// told.
     fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
+        let _ = (identity, volume);
+    }
+
+    /// Play the sound of the shares of `identity` at `volume`, now and later in this
+    /// call. Said before they're watched, and as it changes.
+    fn set_share_volume(&self, identity: &str, volume: ShareVolume) {
         let _ = (identity, volume);
     }
 
@@ -534,8 +543,10 @@ struct CallsInner {
     person_volumes: Option<Arc<Choices>>,
     /// Your own share.
     share: ScreenShare,
-    /// Whose shares you asked to watch (see [`share::still_watchable`]).
-    watching: HashSet<UserId>,
+    /// The shares you asked to watch (see [`share::still_watchable`]).
+    watching: share::Watching,
+    /// How loud each person's shares play, once read or set.
+    share_volumes: HashMap<UserId, ShareVolume>,
     /// How the app shows your own share now; `None` while it doesn't.
     preview: Option<PreviewSize>,
     /// Your share, on, captures this app's own windows.
@@ -667,6 +678,20 @@ impl Calls {
         inner.person_volumes.get_or_insert(choices).clone()
     }
 
+    pub(crate) fn share_volume(&self, user: UserId) -> Option<ShareVolume> {
+        self.lock().share_volumes.get(&user).copied()
+    }
+
+    pub(crate) fn set_share_volume(&self, user: UserId, volume: ShareVolume) {
+        self.lock().share_volumes.insert(user, volume);
+    }
+
+    /// Keeps `volume` as read from the preferences, unless one was set meanwhile. Returns
+    /// the one that stands.
+    pub(crate) fn remember_share_volume(&self, user: UserId, volume: ShareVolume) -> ShareVolume {
+        *self.lock().share_volumes.entry(user).or_insert(volume)
+    }
+
     /// The engine, and where the driver hears about sharing from now on.
     pub(crate) fn set_engine(
         &self,
@@ -737,13 +762,13 @@ impl Calls {
     }
 
     pub(crate) fn watching(&self) -> HashSet<UserId> {
-        self.lock().watching.clone()
+        self.lock().watching.keys().copied().collect()
     }
 
     /// Change the shares you watch with `change`, the set locked throughout, so the app
     /// (a click) and the driver (pruning) can't undo each other. Returns what `change`
     /// returns.
-    pub(crate) fn update_watching<R>(&self, change: impl FnOnce(&mut HashSet<UserId>) -> R) -> R {
+    pub(crate) fn update_watching<R>(&self, change: impl FnOnce(&mut share::Watching) -> R) -> R {
         change(&mut self.lock().watching)
     }
 
@@ -849,16 +874,20 @@ impl ClientHandle {
         self.shared.calls.share()
     }
 
-    /// Receive `user`'s screen share in your call. Watched shares send their frames
-    /// ([`Self::share_frame`]); others aren't received at all. Forgotten when the share
-    /// ends or they leave your call.
+    /// Receive the share `user` has on now in your call. Watched shares send their frames
+    /// ([`Self::share_frame`]) and are heard ([`Self::share_volume`]); others aren't
+    /// received at all. Forgotten when the share ends or they leave your call: their next
+    /// one is another share, to open anew.
     pub fn watch_share(&self, user: UserId) {
-        if self
-            .shared
-            .calls
-            .update_watching(|watching| watching.insert(user))
-        {
-            self.shared.calls.command(CallCommand::Follow);
+        let sh = &self.shared;
+        let shown = sh.voice.here().and_then(|room| {
+            let people = sh.voice.in_channel(room);
+            people.into_iter().find(|seat| seat.user_id == user)
+        });
+        let since = shown.and_then(|seat| seat.sharing).map(|share| share.since);
+        let opened = |watching: &mut share::Watching| watching.insert(user, since) != Some(since);
+        if sh.calls.update_watching(opened) {
+            sh.calls.command(CallCommand::Follow);
         }
     }
 
@@ -867,7 +896,7 @@ impl ClientHandle {
         if self
             .shared
             .calls
-            .update_watching(|watching| watching.remove(&user))
+            .update_watching(|watching| watching.remove(&user).is_some())
         {
             self.shared.calls.command(CallCommand::Follow);
         }
@@ -1071,12 +1100,12 @@ mod tests {
             let (calls, done) = (calls.clone(), done.clone());
             std::thread::spawn(move || {
                 while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                    calls.update_watching(|watching| watching.retain(|_| true));
+                    calls.update_watching(|watching| watching.retain(|_, _| true));
                 }
             })
         };
         for user in &users {
-            calls.update_watching(|watching| watching.insert(*user));
+            calls.update_watching(|watching| watching.insert(*user, None));
         }
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         pruning.join().unwrap();

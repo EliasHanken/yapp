@@ -108,6 +108,8 @@ pub struct LiveKitEngine {
     /// Makes everyone equally loud. Here rather than in a call, so a call that connects
     /// again remembers how loud each person is.
     voices: Arc<EvenVoices>,
+    /// Gets the sound of others' shares as it's played, for tests.
+    share_ear: Option<Hear>,
 }
 
 /// Where a call's audio comes from and goes to.
@@ -128,6 +130,7 @@ impl LiveKitEngine {
             screens: capture::platform(),
             cameras: capture::cameras().map(Cameras::new),
             voices: Arc::default(),
+            share_ear: None,
         }
     }
 
@@ -139,6 +142,7 @@ impl LiveKitEngine {
             screens: Arc::new(TestPattern::default()),
             cameras: Some(Cameras::new(Arc::new(TestCamera::default()))),
             voices: Arc::default(),
+            share_ear: None,
         }
     }
 
@@ -146,6 +150,14 @@ impl LiveKitEngine {
     /// without hardware).
     pub fn with_cameras(mut self, cameras: Arc<dyn CameraSource>) -> Self {
         self.cameras = Some(Cameras::new(cameras));
+        self
+    }
+
+    /// `hear` gets the sound of others' shares as it's played, at your volume: silence
+    /// while it isn't to be heard, and nothing at all of a share not received. Apart from
+    /// [`Headless::hear`], which gets voices.
+    pub fn with_share_ear(mut self, hear: Hear) -> Self {
+        self.share_ear = Some(hear);
         self
     }
 

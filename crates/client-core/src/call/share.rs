@@ -22,12 +22,13 @@
 //! app draws it ([`PreviewSize`]), and only while the app shows it.
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use time::OffsetDateTime;
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
@@ -330,18 +331,22 @@ impl FrameSlots {
     }
 }
 
+/// The shares you asked to watch: whose, and since when it has been on (`None`: that
+/// wasn't known yet as you opened it).
+pub(crate) type Watching = HashMap<UserId, Option<OffsetDateTime>>;
+
 /// Of the shares you asked to watch, those still there to watch: the sharer is in your
-/// call's `room` (everyone in it) and sharing. The rest are forgotten, so a share that
-/// ends isn't received again when its sharer shares next; you open that one yourself.
-pub(crate) fn still_watchable(
-    wanted: &HashSet<UserId>,
-    room: &[VoiceStateDto],
-    me: UserId,
-) -> HashSet<UserId> {
-    room.iter()
-        .filter(|s| s.user_id != me && s.sharing.is_some() && wanted.contains(&s.user_id))
-        .map(|s| s.user_id)
-        .collect()
+/// call's `room` (everyone in it) and sharing the same share. The rest are forgotten, so a
+/// share that ends isn't received again when its sharer shares next, not even if you
+/// weren't told of the end (you were offline); you open that one yourself.
+pub(crate) fn still_watchable(wanted: &Watching, room: &[VoiceStateDto], me: UserId) -> Watching {
+    let still = |seat: &VoiceStateDto| {
+        let since = seat.sharing?.since;
+        let opened = wanted.get(&seat.user_id).copied()?;
+        let same = seat.user_id != me && opened.is_none_or(|opened| opened == since);
+        same.then_some((seat.user_id, Some(since)))
+    };
+    room.iter().filter_map(still).collect()
 }
 
 #[cfg(test)]
@@ -427,12 +432,13 @@ mod tests {
             self_deaf: false,
             sharing: sharing.then_some(ShareDto {
                 kind: Some(ShareKind::Window),
-                since: time::OffsetDateTime::UNIX_EPOCH,
+                since: OffsetDateTime::UNIX_EPOCH,
             }),
             camera: false,
             muted_by_staff: false,
         };
-        let wanted = HashSet::from([ada, bob, cy, me]);
+        let on = Some(OffsetDateTime::UNIX_EPOCH);
+        let wanted = Watching::from([(ada, on), (bob, on), (cy, on), (me, on)]);
         let watchable = still_watchable(
             &wanted,
             &[seat(me, true), seat(ada, true), seat(bob, false)],
@@ -440,8 +446,21 @@ mod tests {
         );
         assert_eq!(
             watchable,
-            HashSet::from([ada]),
+            Watching::from([(ada, on)]),
             "bob stopped, cy isn't in the call, and you don't watch yourself"
+        );
+
+        let earlier = Some(OffsetDateTime::UNIX_EPOCH - Duration::from_secs(60));
+        let of_ada =
+            |opened| still_watchable(&Watching::from([(ada, opened)]), &[seat(ada, true)], me);
+        assert!(
+            of_ada(earlier).is_empty(),
+            "ada's next share isn't the one you opened"
+        );
+        assert_eq!(
+            of_ada(None),
+            Watching::from([(ada, on)]),
+            "opened before that was known"
         );
     }
 }
