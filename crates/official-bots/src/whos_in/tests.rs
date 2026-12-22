@@ -48,6 +48,8 @@ struct State {
     lose_answer: bool,
     /// When the bot stored something, and wrote something: limited as the server does.
     stored: VecDeque<Instant>,
+    /// How often it was over the limit of storage.
+    not_stored: usize,
     writes: VecDeque<Instant>,
     /// The last write in each channel that wasn't an answer.
     last_in: HashMap<ChannelId, Instant>,
@@ -56,7 +58,10 @@ struct State {
 impl State {
     /// 60 changes of storage a minute.
     fn may_store(&mut self) -> Result<()> {
-        room(&mut self.stored, 60, MINUTE)?;
+        if let Err(e) = room(&mut self.stored, 60, MINUTE) {
+            self.not_stored += 1;
+            return Err(e);
+        }
         self.stored.push_back(Instant::now());
         Ok(())
     }
@@ -743,9 +748,15 @@ async fn a_crowd_pressing_on_for_hours_keeps_nobody_from_hearing() {
             let answer = [Answer::In, Answer::Cant][(round / 3) % 2];
             let (desk, who, on) = (Arc::clone(&bot.desk), who.clone(), busy[(n + round) % 3]);
             tokio::spawn(async move { desk.answer(on, who, answer).await });
+            // Never two at the same moment, which would be stored as one.
+            tokio::time::sleep(Duration::from_secs(10) / 15).await;
         }
         round += 1;
-        tokio::time::sleep(Duration::from_secs(10)).await;
     }
     assert!(server.posts()[1].starts_with("Valorant starts in 10 minutes"));
+    assert_eq!(
+        server.state().not_stored,
+        0,
+        "room was left for the messages"
+    );
 }
