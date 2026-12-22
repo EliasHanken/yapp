@@ -333,7 +333,8 @@ stored per device in the preferences beside the device picks.
 equally loud (`PlayoutProcessor`, third_party/README.md): a function per remote track,
 before the mixer. A volume per person should go there, after the evening out
 (`crates/media-livekit/src/even/`), not through `SetVolume`: that one applies first, and
-the evening out would undo it.
+the evening out would undo it. Built that way the same day
+(docs/plans/2026-12-22-person-volume.md).
 
 ## 11. Several people, bad networks, mouth-to-ear delay (slice 6)
 
