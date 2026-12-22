@@ -14,9 +14,16 @@ runs:
     - name: Rust toolchain (from rust-toolchain.toml)
       shell: bash
       run: rustup toolchain install
+    # rust-cache's key leaves these out, and an existing key is never saved again: after a
+    # change to a profile, main's cache would have stayed useless.
+    - name: The profiles crates are compiled with
+      id: profiles
+      shell: bash
+      run: echo "hash=$(awk '/^\[/ { on = /^\[profile\./ } on && !/^#/' Cargo.toml | tr -d '\r' | git hash-object --stdin | cut -c1-12)" >> "$GITHUB_OUTPUT"
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        key: profiles-${{ steps.profiles.outputs.hash }}
+        save-if: true
         # Keep the compiled dependencies even when a later step fails.
         cache-on-failure: true
     # rust-cache leaves out crates inside the repository, so libwebrtc's C++ bindings were

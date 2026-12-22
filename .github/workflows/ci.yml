@@ -183,8 +183,15 @@ jobs:
       - name: Run the tests
         shell: bash
         run: cargo test --workspace --no-fail-fast $TESTS
+      # `cargo build -p yapp-gpui` would compile most dependencies again, as it resolves
+      # their features differently. Naming any integration test beside it makes cargo count
+      # the dev-dependencies' features too, as the test build did.
+      - name: Build the desktop app
+        run: cargo build --locked --workspace --bin yapp-gpui --test hand_over
       - name: The desktop app opens its window (X11 and Wayland)
         uses: ./.github/actions/linux-window-smoke
+        with:
+          app: target/debug/yapp-gpui
       - name: Calls and screen shares over a bad network (prints what it measured)
         if: env.TESTS == '' || contains(env.TESTS, '--test impaired')
         env:
