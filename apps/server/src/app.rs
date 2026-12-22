@@ -112,6 +112,10 @@ pub struct Config {
     pub voice_recheck: Duration,
     /// The GIF search provider (M1.5 slice 6); without one, there's no GIF search.
     pub gifs: Option<Arc<dyn GifProvider>>,
+    /// Cards for links to GitHub (docs/plans/2026-12-22-github-cards.md); without it, links
+    /// are only links and nothing is asked of GitHub. `serve` has it unless
+    /// `--no-link-cards`; the default, for tests, doesn't.
+    pub link_cards: Option<Arc<crate::link_cards::LinkCards>>,
     /// GIF searches and trending pages per user: each costs a call to the provider.
     pub gif_searches_per_user: (usize, Duration),
     /// Calls a user may start in conversations (joining one going on doesn't count):
@@ -241,6 +245,7 @@ impl Default for Config {
             media_reconcile: crate::media::RECONCILE_EVERY,
             voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
             gifs: None,
+            link_cards: None,
             gif_searches_per_user: (30, Duration::from_secs(60)),
             // Five in five minutes: retrying someone who doesn't pick up a few times
             // stays free, while ringing anyone over and over is held to one a minute.
@@ -952,6 +957,18 @@ pub fn router(state: AppState) -> Router {
             get(crate::polls::poll_voters),
         )
         .route(
+            "/v1/channels/{id}/messages/{message_id}/link-cards/hidden",
+            put(crate::link_cards::hide),
+        )
+        .route(
+            "/v1/channels/{id}/link-cards/refresh",
+            post(crate::link_cards::refresh),
+        )
+        .route(
+            "/v1/workspaces/{id}/link-cards",
+            put(crate::link_cards::set_enabled),
+        )
+        .route(
             "/v1/channels/{id}/scheduled",
             post(crate::scheduled::schedule_message),
         )
@@ -1294,6 +1311,7 @@ async fn spawn_inner(
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
+    crate::link_cards::spawn(state.clone());
     let recorder_stop = CancellationToken::new();
     let recorder = crate::calls::spawn_recorder(state.clone(), recorder_stop.clone());
     let stop = async move { token.cancelled().await };

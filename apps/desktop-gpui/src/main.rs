@@ -80,6 +80,7 @@ mod image_zoom;
 mod invite_offer;
 mod leaving;
 mod lifecycle;
+mod link_card;
 mod links;
 mod list_scroll;
 mod lit_faces;

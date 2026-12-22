@@ -10,6 +10,7 @@ use yapp_domain::{
 
 use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
+use crate::link_cards::LinkCardsChange;
 use crate::polls::PollChange;
 use crate::profile::StatusTextDto;
 
@@ -197,6 +198,10 @@ pub enum ServerFrame {
     /// it only if `rev` is newer than the poll you hold; see [`PollChange`].
     #[serde(rename = "poll.changed")]
     PollChanged(PollChange),
+    /// The cards under a message's links changed (`link_cards.v1`). An app from before
+    /// them ignores it, as any unknown frame.
+    #[serde(rename = "link_card.changed")]
+    LinkCardChanged(LinkCardsChange),
     /// Your scheduled messages changed (#165): one was added, changed, removed, sent or
     /// couldn't be sent. The whole list, soonest first. Sent only to your own devices.
     #[serde(rename = "scheduled.changed")]
@@ -465,6 +470,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "directory.changed",
     "reaction.changed",
     "poll.changed",
+    "link_card.changed",
     "scheduled.changed",
     "reminders.changed",
     "dm_requests.changed",

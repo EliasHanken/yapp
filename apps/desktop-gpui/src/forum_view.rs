@@ -478,6 +478,7 @@ mod tests {
                 silent: false,
                 forwarded: None,
                 deleted: title.is_none(),
+                link_cards: Vec::new(),
             },
             title: title.map(str::to_owned),
             last_activity_ms: 0,

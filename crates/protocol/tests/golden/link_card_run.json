@@ -1,0 +1,11 @@
+{
+  "as_of": "2026-12-22T14:05:00Z",
+  "branch": "faster-login",
+  "kind": "run",
+  "number": 1201,
+  "repo": "acme/app",
+  "state": "timed_out",
+  "title": "Make the login faster",
+  "url": "https://github.com/acme/app/actions/runs/50963213819",
+  "workflow": "CI"
+}

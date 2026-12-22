@@ -186,6 +186,13 @@ pub const VOICE_HOST: &str = "voice.host.v1";
 /// ([`crate::apps::BotSelfDto::features`]).
 pub const MESSAGE_CARDS: &str = "message_cards.v1";
 
+/// Link cards ([`crate::link_cards`]): `link_cards` on `MessageDto`, the
+/// `link_card.changed` frame, and `link_cards_off` on `WorkspaceDto`. Listed only while
+/// the server makes them (an operator may run it with `--no-link-cards`); an app hides
+/// the cards it holds from a server that doesn't. Older apps ignore all of it and show the
+/// links.
+pub const LINK_CARDS: &str = "link_cards.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -222,6 +229,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_HOST,
     ROOMS,
     MESSAGE_CARDS,
+    LINK_CARDS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

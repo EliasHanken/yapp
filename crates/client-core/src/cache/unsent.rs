@@ -161,6 +161,7 @@ mod tests {
             rules_pending: false,
             may_start_rooms: false,
             everyone_moves: false,
+            link_cards_off: false,
         }
     }
 

@@ -420,3 +420,20 @@ fn a_newer_choice_of_who_makes_rooms_reads_as_unknown() {
         serde_json::from_str(r#"{ "who": "robots", "max_open": 3 }"#).unwrap();
     assert_eq!(settings.who, yapp_domain::RoomMakers::Unknown);
 }
+
+#[test]
+fn link_card_kinds_and_states_from_a_newer_server_are_unknown() {
+    use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
+    let card: LinkCardDto = decode(golden_with(
+        "link_card_pull_request",
+        "/kind",
+        "discussion".into(),
+    ));
+    assert_eq!(card.kind, LinkCardKind::Unknown);
+    let card: LinkCardDto = decode(golden_with(
+        "link_card_pull_request",
+        "/state",
+        "queued_to_merge".into(),
+    ));
+    assert_eq!(card.state, LinkCardState::Unknown);
+}

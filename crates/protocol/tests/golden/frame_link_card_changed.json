@@ -1,0 +1,19 @@
+{
+  "d": {
+    "cards": [
+      {
+        "as_of": "2026-12-22T14:05:00Z",
+        "kind": "pull_request",
+        "number": 412,
+        "repo": "acme/app",
+        "state": "open",
+        "title": "Make the login faster",
+        "url": "https://github.com/acme/app/pull/412"
+      }
+    ],
+    "channel_id": "01900000-0000-7000-8000-000000000003",
+    "message_id": "01900000-0000-7000-8000-000000000004",
+    "rev": 9
+  },
+  "t": "link_card.changed"
+}

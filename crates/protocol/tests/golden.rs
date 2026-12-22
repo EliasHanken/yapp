@@ -62,6 +62,7 @@ fn message() -> MessageDto {
         thread: None,
         poll: None,
         silent: false,
+        link_cards: None,
     }
 }
 
@@ -176,6 +177,7 @@ fn golden_workspaces() {
                 rules_pending: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                link_cards_off: false,
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -480,7 +482,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::MESSAGE_CARDS),
+        Some(&yapp_protocol::version::LINK_CARDS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -494,6 +496,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::CAMERA, "camera.v1");
     assert_eq!(yapp_protocol::version::ROOMS, "rooms.v1");
     assert_eq!(yapp_protocol::version::MESSAGE_CARDS, "message_cards.v1");
+    assert_eq!(yapp_protocol::version::LINK_CARDS, "link_cards.v1");
 }
 
 #[test]
@@ -786,6 +789,7 @@ fn workspace_management_types() {
                 rules_pending: false,
                 everyone_moves: false,
                 may_start_rooms: false,
+                link_cards_off: false,
             },
         },
     );
@@ -802,6 +806,7 @@ fn workspace_management_types() {
             rules_pending: false,
             everyone_moves: false,
             may_start_rooms: false,
+            link_cards_off: false,
         },
     );
     check(
@@ -2786,6 +2791,7 @@ fn keep_the_peace_types() {
             rules_pending: false,
             everyone_moves: false,
             may_start_rooms: false,
+            link_cards_off: false,
         },
     );
 }
@@ -2994,6 +3000,7 @@ fn golden_welcome() {
             rules_pending: true,
             everyone_moves: false,
             may_start_rooms: false,
+            link_cards_off: false,
         },
     );
     check(
@@ -3770,4 +3777,108 @@ fn room_types() {
     };
     assert_eq!(set("nobody").unwrap().who, RoomMakers::Nobody);
     assert!(set("robots").is_err());
+}
+
+fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
+    use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
+    LinkCardDto {
+        url: "https://github.com/acme/app/pull/412".into(),
+        kind: LinkCardKind::PullRequest,
+        repo: "acme/app".into(),
+        number: 412,
+        title: "Make the login faster".into(),
+        state: LinkCardState::Open,
+        assignees: Vec::new(),
+        workflow: None,
+        branch: None,
+        as_of: datetime!(2026-12-22 14:05:00 UTC),
+    }
+}
+
+#[test]
+fn golden_link_cards() {
+    use yapp_protocol::link_cards::{
+        LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange, SetLinkCardsRequest,
+    };
+    check("link_card_pull_request", &link_card());
+    check(
+        "link_card_issue",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/issues/7".into(),
+            kind: LinkCardKind::Issue,
+            number: 7,
+            title: "The login is slow".into(),
+            state: LinkCardState::NotPlanned,
+            assignees: vec!["ada".into(), "bo".into()],
+            ..link_card()
+        },
+    );
+    check(
+        "link_card_run",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/actions/runs/50963213819".into(),
+            kind: LinkCardKind::Run,
+            number: 1201,
+            state: LinkCardState::TimedOut,
+            workflow: Some("CI".into()),
+            branch: Some("faster-login".into()),
+            ..link_card()
+        },
+    );
+    check(
+        "frame_link_card_changed",
+        &ServerFrame::LinkCardChanged(LinkCardsChange {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            message_id: MessageId::from_uuid(uid(4)),
+            rev: 9,
+            cards: vec![link_card()],
+        }),
+    );
+    check(
+        "set_link_cards_request",
+        &SetLinkCardsRequest { enabled: false },
+    );
+    for (action, name) in [
+        (AuditAction::LinkCardsEnabled, "link_cards_enabled"),
+        (AuditAction::LinkCardsDisabled, "link_cards_disabled"),
+        (AuditAction::LinkCardsHidden, "link_cards_hidden"),
+    ] {
+        assert_eq!(serde_json::to_value(action).unwrap(), name);
+    }
+    assert!(
+        serde_json::from_str::<SetLinkCardsRequest>(r#"{"enabled":true,"x":1}"#).is_err(),
+        "requests are strict"
+    );
+}
+
+#[test]
+fn an_app_from_before_link_cards_skips_the_frame() {
+    let frame = ServerFrame::LinkCardChanged(yapp_protocol::link_cards::LinkCardsChange {
+        channel_id: ChannelId::from_uuid(uid(3)),
+        message_id: MessageId::from_uuid(uid(4)),
+        rev: 9,
+        cards: Vec::new(),
+    });
+    let text = serde_json::to_string(&frame).unwrap();
+    assert_eq!(
+        ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap(),
+        None
+    );
+    assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
+}
+
+/// Asked again and told the same is no news, though it's from later.
+#[test]
+fn a_card_says_the_same_whenever_it_was_looked_at() {
+    use yapp_protocol::link_cards::{LinkCardDto, LinkCardState};
+    let later = LinkCardDto {
+        as_of: datetime!(2026-12-22 16:05:00 UTC),
+        ..link_card()
+    };
+    assert!(link_card().says_the_same(&later));
+    let merged = LinkCardDto {
+        state: LinkCardState::Merged,
+        ..later
+    };
+    assert!(!link_card().says_the_same(&merged));
 }
