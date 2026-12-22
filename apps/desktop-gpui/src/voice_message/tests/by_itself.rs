@@ -83,3 +83,18 @@ fn what_it_says_wraps_inside_its_column(cx: &mut TestAppContext) {
     let height = |o: &mut Opened<'_>, line| o.cx.debug_bounds(line).expect(line).size.height;
     assert!(height(&mut o, "voice-warning") > height(&mut o, "voice-call"));
 }
+
+/// Half a second is short, not nothing: in the composer and in its message.
+#[gpui::test]
+fn a_very_short_one_is_a_second_long(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    o.recorded();
+    let length = o.update(
+        |s, _, _| match s.voice_messages.now.as_ref().map(|v| &v.stage) {
+            Some(Stage::Ready { recorded, .. }) => recorded.length,
+            _ => panic!("recorded"),
+        },
+    );
+    assert!(length < Duration::from_secs(1), "{length:?}");
+    assert!(o.cx.debug_bounds("time 0:01").is_some());
+}

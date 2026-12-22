@@ -34,6 +34,11 @@ pub(super) fn clock(length: Duration) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// How long a recording is, as `m:ss`: whatever can be sent is a second at least.
+pub(super) fn total(length: Duration) -> String {
+    clock(length.max(Duration::from_secs(1)))
+}
+
 /// `length` in words, for a screen reader.
 pub(super) fn in_words(length: Duration) -> String {
     let count = |n: u64, one: &str| match n {
@@ -68,13 +73,20 @@ pub(super) fn bar(level: f32, colour: Hsla) -> gpui::Div {
         .bg(colour)
 }
 
-pub(super) fn time(length: Duration, t: &Theme) -> gpui::Div {
+/// Beside a waveform: how far in it is while it plays or was stopped, else how long it is.
+pub(super) fn place_or_total(position: Option<Duration>, length: Duration) -> String {
+    position.map_or_else(|| total(length), clock)
+}
+
+pub(super) fn time(says: String, t: &Theme) -> gpui::Div {
+    let selector = format!("time {says}");
     div()
+        .debug_selector(|| selector)
         .flex_none()
         .w(px(34.0))
         .text_size(px(t.size.body))
         .font_weight(FontWeight::MEDIUM)
-        .child(clock(length))
+        .child(says)
 }
 
 impl Shell {
@@ -146,7 +158,7 @@ impl Shell {
                 .pl(px(14.0))
                 .pr(px(8.0))
                 .child(div().flex_none().size(px(8.0)).rounded_full().bg(c.danger))
-                .child(time(length, &t))
+                .child(time(clock(length), &t))
                 .child(
                     bars(levels.map(|level| (level, c.text)))
                         .flex_1()
@@ -220,7 +232,7 @@ impl Shell {
                             cx.listener(|this, _, window, cx| this.play_voice_message(window, cx)),
                         ),
                 )
-                .child(time(position.unwrap_or(recorded.length), &t))
+                .child(time(place_or_total(position, recorded.length), &t))
                 .child(bars(levels).flex_1().min_w_0())
                 .when(*silent, |d| {
                     d.child(
@@ -345,6 +357,8 @@ mod tests {
         let s = Duration::from_secs;
         assert_eq!(clock(s(7)), "0:07");
         assert_eq!(clock(s(300)), "5:00");
+        assert_eq!(total(Duration::from_millis(500)), "0:01");
+        assert_eq!(total(s(300)), "5:00");
         assert_eq!(in_words(Duration::from_millis(300)), "1 second");
         assert_eq!(in_words(s(24)), "24 seconds");
         assert_eq!(in_words(s(60)), "1 minute");

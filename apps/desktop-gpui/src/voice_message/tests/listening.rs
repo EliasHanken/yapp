@@ -15,9 +15,9 @@ use crate::lifecycle::PutAway;
 use crate::shell_fixture::{message, person};
 
 /// `seconds` of a tone, as a recording.
-fn sound(seconds: usize) -> Recorded {
+fn sound(seconds: f32) -> Recorded {
     let (mut recorder, mut feed) = recorder(NoiseSuppression::Off, 48_000).expect("a recorder");
-    for block in 0..seconds * 100 {
+    for block in 0..(seconds * 100.0) as usize {
         let tone = (0..480).map(|i| ((block * 480 + i) as f32 * 0.03).sin() * 0.3);
         feed.hear(&tone.collect::<Vec<_>>(), 1);
         recorder.take().expect("encoded");
@@ -51,7 +51,7 @@ pub(super) fn open(cx: &mut TestAppContext) -> Opened<'_> {
 
 /// [`open`], and `more` messages after them.
 fn open_after(cx: &mut TestAppContext, more: i64) -> Opened<'_> {
-    let (kim, sound) = (person("Kim"), sound(8));
+    let (kim, sound) = (person("Kim"), sound(8.0));
     let mut o = open_with(cx, true, |channel| {
         let voices = [1, 2].map(|n| said(channel, n, &kim, &sound));
         let texts = (3..3 + more).map(|n| message(channel, n, &kim, "And more"));
@@ -295,7 +295,7 @@ fn the_speed_holds_for_all_and_is_kept(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn one_that_isnt_here_loads_first_and_says_when_it_cant(cx: &mut TestAppContext) {
-    let (kim, sound) = (person("Kim"), sound(1));
+    let (kim, sound) = (person("Kim"), sound(1.0));
     let mut o = open_with(cx, true, |channel| vec![said(channel, 1, &kim, &sound)]);
     press(&mut o, 0);
     assert_eq!(standing(&mut o, 0), Standing::Fetching { slow: false });
@@ -321,7 +321,7 @@ fn one_that_isnt_here_loads_first_and_says_when_it_cant(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_damaged_one_says_so_and_can_be_saved(cx: &mut TestAppContext) {
     let mut o = open(cx);
-    let whole = sound(8).file;
+    let whole = sound(8.0).file;
     keep(&mut o, 0, whole[..whole.len() / 2].to_vec());
     press(&mut o, 0);
     o.wait_until("the end", |o| standing(o, 0) == Standing::Damaged);
@@ -429,7 +429,7 @@ fn it_stops_when_the_app_is_put_away_and_at_sign_out(cx: &mut TestAppContext) {
 #[gpui::test]
 fn it_stops_with_its_message(cx: &mut TestAppContext) {
     use yapp_client_core::ClientEvent;
-    let (kim, sound) = (person("Kim"), sound(8));
+    let (kim, sound) = (person("Kim"), sound(8.0));
     let mut sent = Vec::new();
     let mut o = open_with(cx, true, |channel| {
         sent = vec![
@@ -506,4 +506,14 @@ fn it_stops_when_you_lose_the_channel(cx: &mut TestAppContext) {
     removed.expect("removed");
     o.update(|s, _, cx| s.on_event(Some(ClientEvent::ChannelsChanged), cx));
     assert!(!is_playing(&mut o));
+}
+
+#[gpui::test]
+fn half_a_second_is_shown_as_a_second(cx: &mut TestAppContext) {
+    let (kim, sound) = (person("Kim"), sound(0.5));
+    let o = open_with(cx, true, |channel| vec![said(channel, 1, &kim, &sound)]);
+    let tree = a11y_tree::tree(o.cx);
+    let place = tree.labelled("Place in the voice message");
+    assert_eq!(place.value.as_deref(), Some("0:00 of 0:01"));
+    assert!(o.cx.debug_bounds("time 0:01").is_some());
 }

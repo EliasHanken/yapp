@@ -15,7 +15,7 @@ use yapp_client_core::cache::MessageView;
 use yapp_protocol::http::AttachmentDto;
 use yapp_protocol::voice_messages::{VoiceDto, Waveform};
 
-use super::bar::{BAR_HEIGHT, CALL_CANT_HEAR, bar, clock, in_words, time};
+use super::bar::{BAR_HEIGHT, CALL_CANT_HEAR, bar, clock, in_words, place_or_total, time, total};
 use super::listening::{Heard, Standing, bars_played, keyed_place};
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
@@ -83,7 +83,7 @@ impl Shell {
             .gap(Theme::space(2))
             .child(self.render_play_button("voice-play", &heard, cx))
             .child(self.render_waveform(&heard, pane, position.unwrap_or_default(), cx))
-            .child(time(position.unwrap_or(heard.length()), &t))
+            .child(time(place_or_total(position, heard.length()), &t))
             .child(self.render_speed_button("voice-speed", cx))
             .when(is_new, |d| {
                 d.child(
@@ -219,11 +219,11 @@ impl Shell {
             .aria_value(SharedString::from(format!(
                 "{} of {}",
                 clock(at),
-                clock(length)
+                total(length)
             )))
             .aria_numeric_value(at.as_secs() as f64)
             .aria_min_numeric_value(0.0)
-            .aria_max_numeric_value(length.as_secs() as f64)
+            .aria_max_numeric_value(length.as_secs().max(1) as f64)
             .debug_selector(|| "voice-place".into())
             .map(reachable)
             .relative()
@@ -328,7 +328,7 @@ impl Shell {
                 .child(div().flex_none().text_color(c.muted).child(format!(
                     "{} / {}",
                     clock(at),
-                    clock(heard.length())
+                    total(heard.length())
                 )))
                 .child(self.render_speed_button("voice-listening-speed", cx))
                 .child(
