@@ -35,7 +35,7 @@ use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 
 use leveller::Leveller;
 
-/// Whether audio from `source` is someone's voice, to be evened out.
+/// Whether audio from `source` is someone's voice: heard by everyone, and evened out.
 pub(crate) fn is_voice(source: TrackSource) -> bool {
     source == TrackSource::Microphone
 }
