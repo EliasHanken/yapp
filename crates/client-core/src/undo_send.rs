@@ -79,6 +79,7 @@ impl ClientHandle {
         let Some(taken) = self.shared.cache.take_back(message).await? else {
             return Ok(TakeBack::TooLate);
         };
+        self.shared.inbox.answer_settled();
         (self.shared).local_changed(taken.channel, taken.thread_root, taken.also_in_channel);
         Ok(TakeBack::Taken(taken.body))
     }

@@ -1,0 +1,690 @@
+//! The one list, from every source: a pure function of what's held of each.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
+use yapp_protocol::dm_requests::DmRequestDto;
+use yapp_protocol::friends::IncomingFriendRequestDto;
+use yapp_protocol::http::MessageDto;
+use yapp_protocol::inbox::{InboxItemDto, InboxKind};
+use yapp_protocol::reminders::ReminderDto;
+
+use super::rows::{Inbox, InboxAbout, InboxPlace, InboxRow};
+use crate::cache::{DirectView, MessageView, ThreadNews, UnreadNews};
+
+/// Requests shown one by one; more are one row.
+const MAX_REQUEST_ROWS: usize = 3;
+
+/// Whether reading a mention or reply where it was written finishes it: it leaves the
+/// list, instead of waiting under "Seen, not done". The founder's question 1 in
+/// docs/plans/2026-12-22-activity-inbox.md, not answered yet: this is the plan's pick,
+/// and all there is to turn.
+pub(super) const READING_FINISHES: bool = false;
+
+/// What's held of every source.
+#[derive(Default)]
+pub(super) struct Sources {
+    pub(super) me: Option<UserId>,
+    /// The mentions and replies that need you.
+    pub(super) items: HashMap<MessageId, Arc<InboxItemDto>>,
+    /// How far you've read the channels, and the threads, those items are in.
+    pub(super) channels_read: HashMap<ChannelId, Seq>,
+    pub(super) threads_read: HashMap<MessageId, Seq>,
+    /// Where things are. What's in a channel that isn't here (you lost it) isn't shown.
+    pub(super) places: HashMap<ChannelId, Arc<InboxPlace>>,
+    /// Your one-to-one conversations, muted ones too, and what's unread in them.
+    pub(super) conversations: HashMap<ChannelId, Conversation>,
+    pub(super) threads: Vec<ThreadNews>,
+    /// The messages `threads` are under, as far as they're held.
+    pub(super) roots: HashMap<MessageId, Arc<MessageView>>,
+    pub(super) reminders: Vec<Arc<ReminderDto>>,
+    pub(super) message_requests: Vec<DmRequestDto>,
+    pub(super) friend_requests: Vec<IncomingFriendRequestDto>,
+    /// Workspaces with reports waiting for you that you didn't hide.
+    pub(super) reports: Vec<(WorkspaceId, String, u32)>,
+    pub(super) blocked: HashSet<UserId>,
+}
+
+/// A one-to-one conversation.
+pub(super) struct Conversation {
+    pub(super) direct: DirectView,
+    pub(super) news: UnreadNews,
+    pub(super) latest: Option<Arc<MessageView>>,
+}
+
+impl Conversation {
+    /// Whether it's muted at `now`: a mute may end by itself.
+    pub(super) fn muted(&self, now: OffsetDateTime) -> bool {
+        self.direct.muted && self.direct.muted_until.is_none_or(|end| end > now)
+    }
+}
+
+/// The groups of `s` as of `now`. Each message has one row at most: a due reminder on a
+/// mention is one row, a mention isn't counted again by its thread's row, and one with a
+/// reminder still waiting is away until that comes due.
+pub(super) fn merge(s: &Sources, reading_finishes: bool, now: OffsetDateTime) -> Inbox {
+    let mut inbox = Inbox::default();
+    let reminded: HashSet<MessageId> = s.reminders.iter().map(|r| r.message.id).collect();
+    for item in s.items.values() {
+        if !reminded.contains(&item.message.id) {
+            s.item_row(item, reading_finishes, &mut inbox);
+        }
+    }
+    inbox.new.extend(s.reminder_rows());
+    inbox.new.extend(s.conversation_rows(now));
+    inbox.new.extend(s.request_rows());
+    inbox.new.extend(s.report_rows());
+    for (row, yours) in s.thread_rows() {
+        match yours {
+            true => inbox.new.push(row),
+            false => inbox.also_new.push(row),
+        }
+    }
+    for group in [&mut inbox.new, &mut inbox.seen, &mut inbox.also_new] {
+        // What has no time comes last; what came at once has a fixed order.
+        group.sort_unstable_by_key(|r| (std::cmp::Reverse(r.at), r.key()));
+    }
+    inbox
+}
+
+impl Sources {
+    fn shown_item(&self, item: &InboxItemDto) -> bool {
+        item.kind != InboxKind::Unknown && self.shown_message(&item.message)
+    }
+
+    /// Whether a row may be about `m`: it's there, where you can read it, and not by
+    /// someone you blocked.
+    fn shown_message(&self, m: &MessageDto) -> bool {
+        !m.deleted
+            && !self.blocked.contains(&m.author.id)
+            && self.places.contains_key(&m.channel_id)
+    }
+
+    /// `m` to show in a row, without the words of anyone you blocked: none of it if
+    /// they wrote it, and not what it quotes of them.
+    fn shown_words(&self, m: &Arc<MessageView>) -> Option<Arc<MessageView>> {
+        if self.blocked.contains(&m.author.id) {
+            return None;
+        }
+        let quoted = m.reply_to.as_ref().and_then(|q| q.held.as_ref());
+        if !quoted.is_some_and(|q| self.blocked.contains(&q.author.id)) {
+            return Some(m.clone());
+        }
+        let mut shown = MessageView::clone(m);
+        if let Some(quote) = &mut shown.reply_to {
+            quote.held = None;
+        }
+        Some(Arc::new(shown))
+    }
+
+    /// Whether you've read up to `item`, here or on another device. In a channel this
+    /// device's mark decides, as it may have moved back; the server's word is for a
+    /// thread it knows no mark of.
+    pub(super) fn seen(&self, item: &InboxItemDto) -> bool {
+        let m = &item.message;
+        let in_channel = (m.seq).is_some_and(|seq| {
+            (self.channels_read.get(&m.channel_id)).is_some_and(|read| seq <= *read)
+        });
+        let in_thread = m.thread_root.zip(m.thread_seq).is_some_and(|(root, seq)| {
+            (self.threads_read.get(&root)).is_some_and(|read| seq <= *read)
+        });
+        in_channel || in_thread || (m.seq.is_none() && item.seen)
+    }
+
+    fn item_row(&self, item: &Arc<InboxItemDto>, reading_finishes: bool, inbox: &mut Inbox) {
+        if !self.shown_item(item) {
+            return;
+        }
+        let row = |count| InboxRow {
+            about: InboxAbout::Message(item.clone()),
+            place: self.places.get(&item.message.channel_id).cloned(),
+            at: Some(item.since),
+            count,
+        };
+        if !self.seen(item) {
+            inbox.new.push(row(u32::from(!item.message.silent)));
+        } else if !reading_finishes {
+            inbox.seen.push(row(0));
+        }
+    }
+
+    fn reminder_rows(&self) -> impl Iterator<Item = InboxRow> {
+        let shown = |r: &&Arc<ReminderDto>| self.shown_message(&r.message);
+        (self.reminders.iter()).filter(shown).filter_map(|r| {
+            let at = Some(r.due_since?);
+            let item = self.items.get(&r.message.id);
+            Some(InboxRow {
+                about: InboxAbout::Reminder {
+                    reminder: r.clone(),
+                    item: item.filter(|i| self.shown_item(i)).cloned(),
+                },
+                place: self.places.get(&r.message.channel_id).cloned(),
+                at,
+                count: 1,
+            })
+        })
+    }
+
+    fn conversation_rows(&self, now: OffsetDateTime) -> impl Iterator<Item = InboxRow> {
+        (self.conversations.iter()).filter_map(move |(channel, c)| {
+            let with = c.direct.others.first()?;
+            if c.news.unread == 0 || c.muted(now) || self.blocked.contains(&with.id) {
+                return None;
+            }
+            Some(InboxRow {
+                about: InboxAbout::Conversation {
+                    channel: *channel,
+                    with: with.clone(),
+                    unread: c.news.unread,
+                    latest: c.latest.as_ref().and_then(|m| self.shown_words(m)),
+                },
+                place: self.places.get(channel).cloned(),
+                at: c.latest.as_ref().and_then(|m| at_ms(m.created_at_ms)),
+                count: u32::from(c.news.loud),
+            })
+        })
+    }
+
+    /// Message and friend requests; many are one row that counts them all, so one more
+    /// never makes the number smaller.
+    fn request_rows(&self) -> Vec<InboxRow> {
+        let row = |about, at| InboxRow {
+            about,
+            place: None,
+            at: Some(at),
+            count: 1,
+        };
+        let mut rows: Vec<InboxRow> = Vec::new();
+        for r in &self.message_requests {
+            let others = || r.members.iter().filter(|m| Some(m.id) != self.me);
+            let from = (others().find(|m| m.id == r.latest.author_id)).or_else(|| others().next());
+            let Some(from) = from.filter(|u| !self.blocked.contains(&u.id)) else {
+                continue;
+            };
+            let about = InboxAbout::MessageRequest {
+                channel: r.id,
+                from: from.clone(),
+            };
+            rows.push(row(about, r.latest.sent_at));
+        }
+        let wanted = |r: &&IncomingFriendRequestDto| !self.blocked.contains(&r.user.id);
+        for r in self.friend_requests.iter().filter(wanted) {
+            let about = InboxAbout::FriendRequest {
+                from: r.user.clone(),
+            };
+            rows.push(row(about, r.sent_at));
+        }
+        if rows.len() <= MAX_REQUEST_ROWS {
+            return rows;
+        }
+        let count = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+        vec![InboxRow {
+            about: InboxAbout::Requests { count },
+            place: None,
+            at: rows.iter().filter_map(|r| r.at).max(),
+            count,
+        }]
+    }
+
+    fn report_rows(&self) -> impl Iterator<Item = InboxRow> {
+        (self.reports.iter()).map(|(workspace, name, open)| InboxRow {
+            about: InboxAbout::Reports {
+                workspace: *workspace,
+                name: name.clone(),
+                open: *open,
+            },
+            place: None,
+            at: None,
+            count: 1,
+        })
+    }
+
+    /// A row for each followed thread with new replies, and whether you started it. In a
+    /// one-to-one conversation, a reply also sent there is in the conversation's row.
+    fn thread_rows(&self) -> Vec<(InboxRow, bool)> {
+        #[derive(Default)]
+        struct Sum {
+            replies: u32,
+            loud: u32,
+            last_at_ms: i64,
+        }
+        let mut threads: BTreeMap<(MessageId, ChannelId), Sum> = BTreeMap::new();
+        for t in &self.threads {
+            let told_there = t.in_channel && self.conversations.contains_key(&t.channel);
+            let lost = !self.places.contains_key(&t.channel);
+            if told_there || lost || self.blocked.contains(&t.author) {
+                continue;
+            }
+            let sum = threads.entry((t.root, t.channel)).or_default();
+            sum.replies += t.replies;
+            sum.loud += t.loud;
+            sum.last_at_ms = sum.last_at_ms.max(t.last_at_ms);
+        }
+        (threads.into_iter())
+            .map(|((root, channel), sum)| {
+                let about = self.roots.get(&root);
+                let yours = about.is_some_and(|m| Some(m.author.id) == self.me);
+                let row = InboxRow {
+                    about: InboxAbout::Thread {
+                        root,
+                        about: about.and_then(|m| self.shown_words(m)),
+                        replies: sum.replies,
+                        yours,
+                    },
+                    place: self.places.get(&channel).cloned(),
+                    at: at_ms(sum.last_at_ms),
+                    count: u32::from(yours && sum.loud > 0),
+                };
+                (row, yours)
+            })
+            .collect()
+    }
+}
+
+fn at_ms(ms: i64) -> Option<OffsetDateTime> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use yapp_protocol::dm_requests::DmRequestPreviewDto;
+    use yapp_protocol::http::UserDto;
+
+    use super::*;
+    use crate::inbox::rows::{InboxKey, InboxPlaceKind};
+    use crate::inbox::testing::{at, item, message, reply, seq, user};
+
+    struct Fx {
+        s: Sources,
+        channel: ChannelId,
+        bob: UserDto,
+        me: UserDto,
+    }
+
+    fn fixture() -> Fx {
+        let (channel, me) = (ChannelId::new(), user("me"));
+        let mut s = Sources {
+            me: Some(me.id),
+            ..Sources::default()
+        };
+        let place = InboxPlaceKind::Channel {
+            name: "design".into(),
+            workspace: WorkspaceId::new(),
+            workspace_name: "Acme".into(),
+        };
+        s.places.insert(
+            channel,
+            Arc::new(InboxPlace {
+                channel,
+                kind: place,
+            }),
+        );
+        Fx {
+            s,
+            channel,
+            bob: user("bob"),
+            me,
+        }
+    }
+
+    impl Fx {
+        fn add(&mut self, item: InboxItemDto) -> InboxKey {
+            let id = item.message.id;
+            self.s.items.insert(id, Arc::new(item));
+            InboxKey::Message(id)
+        }
+
+        fn mention(&mut self, n: i64) -> InboxKey {
+            let m = message(self.channel, &self.bob, n);
+            self.add(item(m))
+        }
+
+        fn remind(&mut self, key: InboxKey, due: Option<i64>) {
+            let InboxKey::Message(id) = key else { panic!() };
+            let message = match self.s.items.get(&id) {
+                Some(item) => item.message.clone(),
+                None => message(self.channel, &self.bob, 90),
+            };
+            self.s.reminders.push(Arc::new(ReminderDto {
+                message,
+                remind_at: at(50),
+                only_if_no_reply: false,
+                due_since: due.map(at),
+            }));
+        }
+
+        fn converse(&mut self, unread: u32, loud: bool) -> ChannelId {
+            let id = ChannelId::new();
+            let direct = DirectView {
+                id,
+                others: vec![self.bob.clone()],
+                latest_seq: seq(9),
+                unread,
+                muted: false,
+                muted_until: None,
+            };
+            let news = UnreadNews {
+                unread,
+                loud,
+                latest: None,
+            };
+            let conversation = Conversation {
+                direct,
+                news,
+                latest: None,
+            };
+            self.s.conversations.insert(id, conversation);
+            id
+        }
+
+        fn thread(&mut self, root: MessageId, author: UserId, replies: u32, loud: u32) {
+            self.s.threads.push(ThreadNews {
+                channel: self.channel,
+                root,
+                author,
+                in_channel: false,
+                replies,
+                loud,
+                last_at_ms: 5_000,
+            });
+        }
+
+        fn ask(&mut self, n: i64) {
+            let from = user("ola");
+            self.s.message_requests.push(DmRequestDto {
+                id: ChannelId::new(),
+                members: vec![self.me.clone(), from.clone()],
+                latest_seq: seq(1),
+                latest: DmRequestPreviewDto {
+                    author_id: from.id,
+                    text: "a stranger's words".into(),
+                    attachments: 0,
+                    sent_at: at(n),
+                },
+            });
+        }
+
+        fn merged(&self) -> Inbox {
+            merge(&self.s, false, at(100))
+        }
+    }
+
+    fn view(author: &UserDto) -> Arc<MessageView> {
+        Arc::new(MessageView {
+            local_id: 1,
+            id: None,
+            seq: None,
+            author: author.clone(),
+            body: "Release plan".into(),
+            created_at_ms: 0,
+            state: crate::cache::DeliveryState::Sent,
+            edited: false,
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+            reply_to: None,
+            gif: None,
+            call: None,
+            thread_root: None,
+            thread_seq: None,
+            thread: None,
+            components: Vec::new(),
+            poll: None,
+            silent: false,
+            deleted: false,
+            forwarded: None,
+        })
+    }
+
+    fn keys(rows: &[InboxRow]) -> Vec<InboxKey> {
+        rows.iter().map(InboxRow::key).collect()
+    }
+
+    #[test]
+    fn the_newest_is_first_and_silent_ones_are_listed_but_not_counted() {
+        let mut f = fixture();
+        let (first, second) = (f.mention(1), f.mention(2));
+        let mut quiet = item(message(f.channel, &f.bob, 3));
+        quiet.message.silent = true;
+        quiet.kind = InboxKind::Reply;
+        let quiet = f.add(quiet);
+        let inbox = f.merged();
+        assert_eq!(keys(&inbox.new), [quiet, second, first]);
+        assert_eq!(inbox.number(), 2);
+    }
+
+    #[test]
+    fn read_ones_wait_under_seen_until_the_founder_says_otherwise() {
+        let mut f = fixture();
+        let (read, new) = (f.mention(1), f.mention(2));
+        f.s.channels_read.insert(f.channel, seq(1));
+        let inbox = f.merged();
+        assert_eq!(
+            (keys(&inbox.new), keys(&inbox.seen)),
+            (vec![new], vec![read])
+        );
+        assert_eq!(inbox.number(), 1);
+        let inbox = merge(&f.s, true, at(100));
+        assert_eq!((keys(&inbox.new), keys(&inbox.seen)), (vec![new], vec![]));
+    }
+
+    #[test]
+    fn a_channel_marked_unread_here_makes_it_new_again_whatever_the_server_said() {
+        let mut f = fixture();
+        let mut listed = item(message(f.channel, &f.bob, 5));
+        listed.seen = true;
+        let key = f.add(listed);
+        f.s.channels_read.insert(f.channel, seq(4));
+        assert_eq!(keys(&f.merged().new), [key]);
+        // Only in a thread that has no mark here: the server knows.
+        let mut f = fixture();
+        let mut listed = item(reply(f.channel, &f.bob, MessageId::new(), 2));
+        listed.seen = true;
+        let key = f.add(listed);
+        assert_eq!(keys(&f.merged().seen), [key]);
+    }
+
+    #[test]
+    fn a_message_has_one_row_however_many_reasons() {
+        let mut f = fixture();
+        let (due, later, plain) = (f.mention(1), f.mention(2), f.mention(3));
+        f.remind(due, Some(60));
+        f.remind(later, None);
+        let inbox = f.merged();
+        assert_eq!(
+            keys(&inbox.new),
+            [due, plain],
+            "one waiting for its time is away"
+        );
+        let InboxAbout::Reminder { item: Some(_), .. } = &inbox.new[0].about else {
+            panic!("the reminder knows it finishes a mention too");
+        };
+        assert_eq!(inbox.number(), 2);
+        // A due reminder counts even on what you had seen, or on anything else.
+        f.s.channels_read.insert(f.channel, seq(3));
+        assert_eq!(keys(&f.merged().new), [due]);
+        let mut f = fixture();
+        f.remind(InboxKey::Message(MessageId::new()), Some(60));
+        assert_eq!(f.merged().number(), 1);
+    }
+
+    #[test]
+    fn what_you_lost_or_blocked_isnt_shown() {
+        let mut f = fixture();
+        f.mention(1);
+        let elsewhere = message(ChannelId::new(), &f.bob, 1);
+        f.add(item(elsewhere));
+        f.converse(2, true);
+        f.thread(MessageId::new(), f.bob.id, 2, 2);
+        assert_eq!(f.merged().rows().count(), 3);
+        f.s.blocked.insert(f.bob.id);
+        assert!(f.merged().is_empty());
+    }
+
+    #[test]
+    fn a_reminder_or_thread_you_lost_or_blocked_isnt_shown() {
+        let mut f = fixture();
+        f.remind(InboxKey::Message(MessageId::new()), Some(60));
+        f.thread(MessageId::new(), user("carol").id, 1, 1);
+        assert_eq!(f.merged().rows().count(), 2);
+        // The person who wrote the message to be reminded of is blocked.
+        f.s.blocked.insert(f.bob.id);
+        assert_eq!(f.merged().new.len(), 0);
+        assert_eq!(f.merged().also_new.len(), 1);
+        // The channel is lost.
+        f.s.blocked.clear();
+        f.s.places.clear();
+        assert!(f.merged().is_empty());
+        let mut f = fixture();
+        f.remind(InboxKey::Message(MessageId::new()), Some(60));
+        let reminder = Arc::make_mut(&mut f.s.reminders[0]);
+        reminder.message.deleted = true;
+        assert!(f.merged().is_empty(), "its message is deleted");
+    }
+
+    #[test]
+    fn no_row_has_the_words_of_someone_you_blocked() {
+        let mut f = fixture();
+        let (carol, root) = (user("carol"), MessageId::new());
+        f.s.roots.insert(root, view(&f.bob));
+        f.thread(root, carol.id, 1, 1);
+        let words = |inbox: &Inbox| match &inbox.also_new[0].about {
+            InboxAbout::Thread { about, .. } => about.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(words(&f.merged()).unwrap().body, "Release plan");
+        f.s.blocked.insert(f.bob.id);
+        assert_eq!(words(&f.merged()), None, "carol's reply is still told of");
+
+        // Nor what someone else's message quotes of them.
+        let mut quoting = MessageView::clone(&view(&carol));
+        quoting.reply_to = Some(crate::cache::Quote {
+            id: MessageId::new(),
+            seq: None,
+            held: Some(crate::cache::Quoted {
+                local_id: 2,
+                author: f.bob.clone(),
+                body: "bob's words".into(),
+                deleted: false,
+                files: 0,
+                gif: false,
+            }),
+        });
+        f.s.roots.insert(root, Arc::new(quoting));
+        let shown = words(&f.merged()).unwrap();
+        assert_eq!(shown.body, "Release plan");
+        assert_eq!(shown.reply_to.as_ref().unwrap().held, None);
+    }
+
+    #[test]
+    fn requests_from_people_you_blocked_arent_shown() {
+        let mut f = fixture();
+        f.ask(1);
+        f.s.friend_requests.push(IncomingFriendRequestDto {
+            user: f.bob.clone(),
+            sent_at: at(3),
+        });
+        assert_eq!(f.merged().number(), 2);
+        f.s.blocked.insert(f.bob.id);
+        f.s.blocked.insert(f.s.message_requests[0].latest.author_id);
+        assert!(f.merged().is_empty());
+    }
+
+    #[test]
+    fn a_conversation_is_one_row_unless_muted() {
+        let mut f = fixture();
+        let loud = f.converse(3, true);
+        let quiet = f.converse(1, false);
+        f.converse(0, false);
+        let muted = f.converse(4, true);
+        let conversation = f.s.conversations.get_mut(&muted).unwrap();
+        conversation.direct.muted = true;
+        let inbox = f.merged();
+        let mut rows = keys(&inbox.new);
+        rows.sort();
+        let mut expected = [loud, quiet].map(InboxKey::Conversation);
+        expected.sort();
+        assert_eq!(rows, expected);
+        assert_eq!(inbox.number(), 1, "all of the other was sent silently");
+        // Its mute ends by itself.
+        f.s.conversations
+            .get_mut(&muted)
+            .unwrap()
+            .direct
+            .muted_until = Some(at(100));
+        assert_eq!(f.merged().number(), 2);
+    }
+
+    #[test]
+    fn a_thread_you_started_counts_and_one_you_only_follow_doesnt() {
+        let mut f = fixture();
+        let (mine, theirs, quiet) = (MessageId::new(), MessageId::new(), MessageId::new());
+        f.s.roots.insert(mine, view(&f.me));
+        f.s.roots.insert(quiet, view(&f.me));
+        f.s.roots.insert(theirs, view(&f.bob));
+        let carol = user("carol");
+        for root in [mine, theirs] {
+            f.thread(root, f.bob.id, 2, 1);
+            f.thread(root, carol.id, 1, 1);
+        }
+        f.thread(quiet, carol.id, 1, 0);
+        let inbox = f.merged();
+        assert_eq!(inbox.new.len(), 2);
+        assert_eq!(keys(&inbox.also_new), [InboxKey::Thread(theirs)]);
+        assert_eq!(
+            inbox.number(),
+            1,
+            "one row, and silent replies aren't counted"
+        );
+        let row = inbox.row(InboxKey::Thread(mine)).unwrap();
+        assert!(matches!(
+            row.about,
+            InboxAbout::Thread {
+                replies: 3,
+                yours: true,
+                ..
+            }
+        ));
+        // In a one-to-one conversation, what was also sent there is in its row.
+        let direct = f.converse(1, true);
+        for t in &mut f.s.threads {
+            (t.channel, t.in_channel) = (direct, true);
+        }
+        assert_eq!(keys(&f.merged().new), [InboxKey::Conversation(direct)]);
+    }
+
+    #[test]
+    fn more_than_three_requests_are_one_row_that_counts_them() {
+        let mut f = fixture();
+        f.ask(1);
+        f.ask(2);
+        f.s.friend_requests.push(IncomingFriendRequestDto {
+            user: f.bob.clone(),
+            sent_at: at(3),
+        });
+        let inbox = f.merged();
+        assert_eq!(inbox.new.len(), 3);
+        assert_eq!(inbox.new[0].key(), InboxKey::FriendRequest(f.bob.id));
+        let InboxAbout::MessageRequest { from, .. } = &inbox.new[1].about else {
+            panic!("the message request");
+        };
+        assert_eq!(from.username, "ola");
+        f.ask(4);
+        let inbox = f.merged();
+        assert_eq!(keys(&inbox.new), [InboxKey::Requests]);
+        assert_eq!((inbox.number(), inbox.new[0].at), (4, Some(at(4))));
+    }
+
+    #[test]
+    fn reports_come_after_what_has_a_time() {
+        let mut f = fixture();
+        let ws = WorkspaceId::new();
+        f.s.reports.push((ws, "Board game club".into(), 2));
+        let mention = f.mention(1);
+        let inbox = f.merged();
+        assert_eq!(keys(&inbox.new), [mention, InboxKey::Reports(ws)]);
+        assert_eq!(inbox.number(), 2);
+    }
+}

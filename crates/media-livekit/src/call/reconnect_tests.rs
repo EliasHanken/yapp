@@ -17,6 +17,16 @@ use crate::{Headless, Pace};
 /// Longer than anything here takes on a busy machine.
 pub(super) const T: Duration = Duration::from_secs(20);
 
+/// A test's turn to have its calls on, while held. Each call encodes and decodes, which is
+/// much for a small machine to do several times over. A test takes one turn for all its
+/// calls: two would wait for each other.
+pub(super) async fn turn() -> Turn {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    TURN.lock().await
+}
+
+pub(super) type Turn = tokio::sync::MutexGuard<'static, ()>;
+
 /// One call through the LiveKit under test.
 pub(super) struct Placed {
     pub(super) call: LiveKitCall,
@@ -25,14 +35,15 @@ pub(super) struct Placed {
     pub(super) heard: mpsc::UnboundedReceiver<CallEvent>,
 }
 
-/// A headless call, if there is a LiveKit to place it through.
-async fn placed() -> Option<Placed> {
+/// A headless call and the turn for it, if there is a LiveKit to place it through.
+async fn placed() -> Option<(Turn, Placed)> {
+    let turn = turn().await;
     let silent = Headless {
         say: Arc::new(|_, samples| samples.fill(0)),
         hear: None,
         pace: Pace::default(),
     };
-    placed_in(ChannelId::new(), silent).await
+    Some((turn, placed_in(ChannelId::new(), silent).await?))
 }
 
 /// The LiveKit under test, if there is one.
@@ -164,7 +175,9 @@ const SCREEN: &str = "SCREEN_SHARE";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_share_stopped_after_a_full_reconnect_is_out_of_the_room() {
-    let Some(placed) = placed().await else { return };
+    let Some((_turn, placed)) = placed().await else {
+        return;
+    };
     placed.call.share(ShareTarget::Screen(1)).await.unwrap();
     assert!(placed.comes_to_carry(SCREEN, true).await);
     let before = placed.sids(TrackSource::Screenshare);
@@ -183,7 +196,9 @@ async fn a_share_stopped_after_a_full_reconnect_is_out_of_the_room() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_share_stopped_during_a_full_reconnect_doesnt_come_back() {
-    let Some(placed) = placed().await else { return };
+    let Some((_turn, placed)) = placed().await else {
+        return;
+    };
     placed.call.share(ShareTarget::Screen(1)).await.unwrap();
     assert!(placed.comes_to_carry(SCREEN, true).await);
 

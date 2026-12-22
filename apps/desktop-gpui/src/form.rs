@@ -367,7 +367,10 @@ pub(crate) mod testing {
         let dir = tempfile::tempdir().expect("a folder");
         let path = dir.path().join("cache.db");
         let cache = yapp_client_core::cache::Cache::open(&path).expect("a cache");
+        let last_time = cache.clone();
         rt.block_on(prepare(cache));
+        // Closed, not only dropped: SQLite may refuse to open what is still closing.
+        rt.block_on(last_time.close());
         let client = rt
             .block_on(ClientHandle::open_offline(&path, UserId::new()))
             .expect("an offline client");
