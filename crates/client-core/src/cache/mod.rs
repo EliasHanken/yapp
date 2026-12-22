@@ -2010,6 +2010,29 @@ impl Cache {
         })
     }
 
+    /// The channels and conversations `me` wrote in last, newest first, at most `limit`:
+    /// each by their newest message there. One without a seq (still waiting to go, or in
+    /// a thread) is looked for apart: two lookups in `messages_author` a channel.
+    pub fn last_written_in(&self, me: UserId, limit: usize) -> Result<Vec<ChannelId>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, max(
+                     coalesce((SELECT created_at_ms FROM messages
+                         WHERE channel_id = c.id AND author_id = ?1 AND seq IS NOT NULL
+                         AND NOT deleted ORDER BY seq DESC LIMIT 1), 0),
+                     coalesce((SELECT max(created_at_ms) FROM messages
+                         WHERE channel_id = c.id AND author_id = ?1 AND seq IS NULL
+                         AND NOT deleted), 0)) AS wrote
+                 FROM channels c WHERE wrote > 0 ORDER BY wrote DESC, id LIMIT ?2",
+            )?;
+            let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+            let found = stmt.query_map((blob(me.as_uuid()), limit), |r| uuid_at(r, 0))?;
+            found
+                .map(|id| Ok(ChannelId::from_uuid(id?)))
+                .collect::<Result<_>>()
+        })
+    }
+
     /// Messages from others that mention `username`, in channels and in threads (a
     /// thread reply's row says which: ADR-0015), newest first (in the same
     /// millisecond, by the server's id, which follows the order it took them in), at most

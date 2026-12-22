@@ -10716,6 +10716,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-global-keys"
+version = "0.0.1"
+dependencies = [
+ "objc2-core-foundation",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "yapp-gpui"
 version = "0.0.2"
 dependencies = [
@@ -10727,8 +10735,10 @@ dependencies = [
  "image",
  "jiff",
  "log",
+ "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
  "qrcode",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tempfile",
@@ -10743,6 +10753,7 @@ dependencies = [
  "yapp-client-core",
  "yapp-crash",
  "yapp-domain",
+ "yapp-global-keys",
  "yapp-marks",
  "yapp-media-livekit",
  "yapp-protocol",

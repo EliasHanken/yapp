@@ -738,6 +738,7 @@ impl ClientHandle {
             request_timeout,
             link_check,
             cache_path,
+            kept_files: Default::default(),
             storage,
             offline,
             presence: Default::default(),
@@ -1065,31 +1066,50 @@ impl ClientHandle {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // Refused here when the server said it would refuse it: sending it anyway can
-        // end in a reset connection instead of the server's answer (seen on Windows).
-        let limit = self.upload_limit();
-        let too_large = ClientError::FileTooLarge {
-            what: UploadKind::File,
-            max_bytes: limit,
-        };
-        if let Some(max) = limit
-            && tokio::fs::metadata(path).await?.len() > max
-        {
-            return Err(too_large);
-        }
+        // Before reading a file that's too large to send.
+        self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
         let bytes = tokio::fs::read(path).await?;
+        self.upload_bytes(channel, &name, bytes).await
+    }
+
+    /// Whether `size` bytes can be uploaded, as far as the server said. Refused here when
+    /// it said it would refuse it: sending it anyway can end in a reset connection instead
+    /// of the server's answer (seen on Windows).
+    pub(crate) fn check_upload_size(&self, size: u64) -> Result<()> {
+        match self.upload_limit() {
+            Some(max) if size > max => Err(self.file_too_large()),
+            _ => Ok(()),
+        }
+    }
+
+    fn file_too_large(&self) -> ClientError {
+        ClientError::FileTooLarge {
+            what: UploadKind::File,
+            max_bytes: self.upload_limit(),
+        }
+    }
+
+    /// Upload `bytes` as a file called `name` to send in `channel`: what
+    /// [`upload_attachment`](Self::upload_attachment) does with a file's contents.
+    pub(crate) async fn upload_bytes(
+        &self,
+        channel: ChannelId,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<AttachmentDto> {
+        self.check_upload_size(bytes.len() as u64)?;
         let uploaded = match self
             .shared
             .api
-            .upload_attachment(channel, &name, bytes.clone())
+            .upload_attachment(channel, name, bytes.clone())
             .await
             .map_err(ClientError::from)
         {
             // The server's answer has no limit in it; say the one it gave on connecting.
-            Err(ClientError::FileTooLarge { .. }) => return Err(too_large),
+            Err(ClientError::FileTooLarge { .. }) => return Err(self.file_too_large()),
             other => other?,
         };
-        self.keep_attachment(&uploaded, &bytes).await?;
+        self.keep_attachment(&uploaded, bytes).await?;
         Ok(uploaded)
     }
 
@@ -1100,7 +1120,7 @@ impl ClientHandle {
             return Ok(path);
         }
         let bytes = self.shared.api.download_attachment(file.id).await?;
-        self.keep_attachment(file, &bytes).await
+        self.keep_attachment(file, bytes).await
     }
 
     /// Where `file` is kept: by id, with an extension for images so viewers recognize
@@ -1117,14 +1137,9 @@ impl ClientHandle {
     }
 
     /// Write `bytes` as `file`'s local copy, whole or not at all.
-    async fn keep_attachment(&self, file: &AttachmentDto, bytes: &[u8]) -> Result<PathBuf> {
+    async fn keep_attachment(&self, file: &AttachmentDto, bytes: Vec<u8>) -> Result<PathBuf> {
         let path = self.attachment_path(file);
-        if let Some(dir) = path.parent() {
-            tokio::fs::create_dir_all(dir).await?;
-        }
-        let partial = path.with_extension(format!("part-{}", fastrand::u64(..)));
-        tokio::fs::write(&partial, bytes).await?;
-        tokio::fs::rename(&partial, &path).await?;
+        self.shared.kept_files.write(&path, bytes).await?;
         Ok(path)
     }
 
@@ -1998,6 +2013,8 @@ impl ClientHandle {
         let sh = &self.shared;
         let wiped = sh.cache.delete_all().await;
         sh.cache.close().await;
+        // A download or upload still going may end later than this.
+        sh.kept_files.end().await;
         if let Some(storage) = &sh.storage {
             storage.delete()?;
         }

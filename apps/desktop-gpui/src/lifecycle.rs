@@ -6,10 +6,16 @@
 //! The window opens centered on the main display, or on the one `YAPP_DISPLAY` names
 //! (for development: a spare screen to test on); the displays are logged at start.
 
-use gpui::{App, Bounds, DisplayId, Pixels, Size, Window};
+use gpui::{AnyWindowHandle, App, Bounds, DisplayId, Global, Pixels, Size, Window};
 
-/// Set up what closing `window`, the app's only window, does on this platform.
+/// The window with the app in it. Quick capture's come and go beside it.
+struct MainWindow(AnyWindowHandle);
+
+impl Global for MainWindow {}
+
+/// Set up what closing `window`, the app's main window, does on this platform.
 pub fn manage(window: &Window, cx: &mut App) {
+    cx.set_global(MainWindow(window.window_handle()));
     if cfg!(target_os = "macos") {
         hide_on_close(window, cx, |cx| cx.hide());
     } else {
@@ -30,11 +36,11 @@ pub(crate) fn hide_on_close(window: &Window, cx: &App, hide: impl Fn(&mut App) +
     });
 }
 
-/// The Dock icon was clicked with no window showing (say, all minimized): show them.
-/// Registered with the application at start.
+/// The Dock icon was clicked with no window showing (say, it's minimized): show the main
+/// one. Registered with the application at start.
 pub fn bring_back(cx: &mut App) {
-    for handle in cx.windows() {
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    if let Some(&MainWindow(main)) = cx.try_global::<MainWindow>() {
+        let _ = main.update(cx, |_, window, _| window.activate_window());
     }
     cx.activate(true);
 }

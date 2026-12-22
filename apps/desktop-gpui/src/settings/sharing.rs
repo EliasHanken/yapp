@@ -18,8 +18,9 @@ pub(super) fn support_lines(support: &ShareSupport, os: &str) -> Vec<(&'static s
         (SharePicking::Unavailable(why), _) => {
             return vec![("What you can share", why.clone())];
         }
-        (SharePicking::System, "macos") => "In macOS's own picker. YAPP needs no Screen \
-            Recording permission for it: only what you pick there is shared."
+        (SharePicking::System, "macos") => "In macOS's own picker. Sharing in a call needs no \
+            Screen Recording permission: only what you pick there is shared. Sending part of \
+            your screen to a chat does need it."
             .to_owned(),
         (SharePicking::System, "linux") => {
             "In your desktop's own picker (the screen sharing portal).".to_owned()

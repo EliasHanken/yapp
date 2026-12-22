@@ -119,6 +119,10 @@ pub enum ClientError {
     /// or queued, and they didn't go in time; it wasn't sent, so the order holds.
     #[error("an earlier message is still on its way; try again in a moment")]
     EarlierStillSending,
+    /// Something sent at once got no answer: it may be there or not. Sending it again is
+    /// safe, since it keeps its key.
+    #[error("the server didn't answer, so it may have been sent or not")]
+    MaybeSent,
     /// The server understood the request and won't do it; the reason is for people.
     #[error("{0}")]
     Refused(String),

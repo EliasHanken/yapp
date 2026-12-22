@@ -1,0 +1,20 @@
+[package]
+name = "yapp-global-keys"
+version = "0.0.1"
+description = "A key combination that works anywhere on the computer while the app runs."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = "2"
+
+# The current keyboard layout (src/mac.rs): the objc2 family's CoreFoundation, already in
+# the tree.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFString"] }
+
+[lints]
+workspace = true
