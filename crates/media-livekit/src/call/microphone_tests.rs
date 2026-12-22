@@ -8,7 +8,7 @@ use yapp_client_core::call::{MicrophoneState, NoiseSuppression};
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
-use super::microphone::{Standing, standing};
+use super::microphone::{Standing, allowed, standing};
 use super::reconnect_tests::{Placed, T, livekit, pass, placed_in, placed_with};
 use super::*;
 use crate::{Headless, Pace};
@@ -306,6 +306,66 @@ async fn a_right_to_speak_given_back_brings_the_microphone_back() {
     heard.send(true);
     assert!(heard.comes_through().await, "not heard once unmuted");
     heard.over().await;
+}
+
+/// Taken away and given back before the app hears of either: by the time it looks, you may
+/// speak, but the server dropped the track in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_taken_away_and_back_at_once_still_brings_the_microphone_back() {
+    let Some(heard) = heard().await else {
+        return;
+    };
+    let call = &heard.you.call;
+    call.follower.abort();
+    let me = call.room.local_participant();
+    let mut said = Vec::new();
+    for sources in [&[MediaSource::Camera][..], &[MediaSource::Microphone][..]] {
+        let before = me.permission();
+        heard.may_send(sources).await;
+        heard.you.wait(|_| me.permission() != before).await;
+        said.push(allowed(&me));
+    }
+    assert!(heard.silent_for(A_WHILE).await, "the server dropped it");
+    for may_speak in said {
+        call.microphone.rights_changed(&call.room, may_speak).await;
+    }
+    assert!(heard.comes_through().await, "not heard any more");
+    heard.over().await;
+}
+
+/// Taken away while the microphone is being published, whenever in between that is: a
+/// track the server dropped is never taken for one that's heard. Told of a track that no
+/// sound came for, LiveKit (1.14) takes it no more in that session, so given back, the
+/// microphone may be lost, which is said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_taken_away_while_publishing_leaves_no_dead_microphone() {
+    for after in [0, 5, 20, 80] {
+        let Some(mut heard) = heard().await else {
+            return;
+        };
+        for sid in heard.you.sids(TrackSource::Microphone) {
+            let me = heard.you.call.room.local_participant();
+            me.unpublish_track(&sid).await.unwrap();
+        }
+        heard.you.call.microphone.look();
+        tokio::time::sleep(Duration::from_millis(after)).await;
+        heard.may_send(&[MediaSource::Camera]).await;
+        heard.said_until(MicrophoneState::NotAllowed).await;
+        tokio::time::sleep(A_WHILE).await;
+        let left = heard.you.sids(TrackSource::Microphone);
+        assert!(left.is_empty(), "{after} ms into it: {left:?}");
+
+        heard.may_send(&[MediaSource::Microphone]).await;
+        let settled = |heard| match heard {
+            CallEvent::Microphone(MicrophoneState::InTheCall) => Some(true),
+            CallEvent::Microphone(MicrophoneState::Lost) => Some(false),
+            _ => None,
+        };
+        if heard.you.hears(settled).await {
+            assert!(heard.comes_through().await, "{after} ms into it");
+        }
+        heard.over().await;
+    }
 }
 
 /// Let in to listen only, as someone muted for everyone is, then allowed to speak.

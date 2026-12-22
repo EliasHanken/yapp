@@ -40,7 +40,7 @@ use crate::{Audio, LiveKitEngine};
 mod leaving;
 mod microphone;
 
-use microphone::Microphone;
+use microphone::{Microphone, may_speak};
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
@@ -638,8 +638,14 @@ async fn follow(
             }
             RoomEvent::ParticipantPermissionChanged {
                 participant: Participant::Local(_),
-                ..
-            } => microphone.rights_changed(&room).await,
+                permission,
+            } => {
+                let may = permission.is_none_or(|may| {
+                    let sources = may.can_publish_sources().map(TrackSource::from);
+                    may_speak(may.can_publish, sources)
+                });
+                microphone.rights_changed(&room, may).await;
+            }
             RoomEvent::ActiveSpeakersChanged { .. } => {
                 events.send(CallEvent::Speakers(others_speaking(&room)));
             }
