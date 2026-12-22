@@ -13,7 +13,6 @@
 //! still allow it, and a join link only while its maker is still owner or admin.
 
 use crate::apps::outbox;
-use anyhow::Context as _;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -149,6 +148,9 @@ pub struct NewInvite {
     pub expires_in_hours: Option<u32>,
 }
 
+/// Links a workspace may have made that still work, at once (the refusal says how many).
+const MAX_WORKSPACE_LINKS: i64 = 100;
+
 /// Create an invite; returns the code (shown once) and its listing.
 pub async fn create(
     pool: &PgPool,
@@ -177,13 +179,27 @@ pub async fn create(
     }
     let mut tx = pool.begin().await?;
     if let Some(ws) = req.workspace {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1)")
+        // Locked, so two at once can't both be the last link there's room for.
+        sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(ws.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        if workspace_issued {
+            const USABLE: &str = concat!(
+                "SELECT count(*) FROM invites i WHERE i.workspace_id = $1 \
+                 AND i.issued_as = 'workspace' AND ",
+                usable!()
+            );
+            let links: i64 = sqlx::query_scalar(USABLE)
                 .bind(ws.as_uuid())
                 .fetch_one(&mut *tx)
                 .await?;
-        if !exists {
-            return Err(AppError::NotFound);
+            if links >= MAX_WORKSPACE_LINKS {
+                return Err(AppError::Conflict(
+                    "this workspace has 100 invite links already; revoke one first",
+                ));
+            }
         }
         if let Some(landing) = req.landing {
             let public: bool = sqlx::query_scalar(
@@ -393,9 +409,7 @@ pub async fn register(
         }
     };
     let password = r.password.as_str().to_owned();
-    let phc = tokio::task::spawn_blocking(move || auth::hash_password(&password))
-        .await
-        .context("password hashing task")??;
+    let phc = crate::password_slots::run(move || auth::hash_password(&password)).await??;
 
     let mut tx = pool.begin().await?;
     const CLAIM: &str = concat!(

@@ -711,3 +711,14 @@ async fn recovery_codes_are_never_logged(pool: PgPool) {
     assert!(!logs.contains("ZZZZ"));
     assert!(!logs.contains(NEW_PW));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_name_nobody_can_have_is_answered_alike_and_not_remembered(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up("dana", true).await;
+    let kept = c.srv.state().login_limiter.keys();
+    let long = c.recover(&"n".repeat(20_000), &dana.codes[0], NEW_PW).await;
+    assert_eq!(long.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(support::error_code(long).await, "invalid_recovery");
+    assert_eq!(c.srv.state().login_limiter.keys(), kept);
+}
