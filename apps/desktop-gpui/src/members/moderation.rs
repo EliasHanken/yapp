@@ -396,6 +396,13 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AiToolsDisabled => {
             format!("{actor} turned AI tools off, ending every AI token here")
         }
+        // Link cards: the detail of one taken off is where the message is.
+        AuditAction::LinkCardsEnabled => format!("{actor} turned GitHub cards on"),
+        AuditAction::LinkCardsDisabled => format!("{actor} turned GitHub cards off"),
+        AuditAction::LinkCardsHidden => format!(
+            "{actor} took the card off a message by {target} in {}",
+            entry.detail
+        ),
         AuditAction::AiTokenCreated => format!("{actor} made the AI token “{}”", entry.detail),
         AuditAction::AiTokenRevoked if same => {
             format!("{actor} revoked their AI token “{}”", entry.detail)

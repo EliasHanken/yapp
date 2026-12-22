@@ -38,6 +38,7 @@ pub mod inbox;
 pub mod invite_page;
 pub mod invites;
 pub mod limits;
+pub mod link_cards;
 pub mod mcp;
 pub mod media;
 pub mod messaging;

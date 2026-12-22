@@ -161,6 +161,13 @@ pub const CAMERA: &str = "camera.v1";
 /// answered as on an unknown route, and never sent the frame.
 pub const INBOX: &str = "inbox.v1";
 
+/// Link cards ([`crate::link_cards`]): `link_cards` on `MessageDto`, the
+/// `link_card.changed` frame, and `link_cards_off` on `WorkspaceDto`. Listed only while
+/// the server makes them (an operator may run it with `--no-link-cards`); an app hides
+/// the cards it holds from a server that doesn't. Older apps ignore all of it and show the
+/// links.
+pub const LINK_CARDS: &str = "link_cards.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -194,6 +201,7 @@ pub const FEATURES: &[&str] = &[
     CALLS_DIRECT,
     CAMERA,
     INBOX,
+    LINK_CARDS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -201,7 +209,7 @@ pub const FEATURES: &[&str] = &[
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
 /// `inbox.v1` leaves it when the app keeps the list (Activity slice 3).
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, INBOX];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, INBOX, LINK_CARDS];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

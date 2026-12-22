@@ -465,6 +465,7 @@ pub(crate) mod tests {
             thread: None,
             poll: None,
             silent: false,
+            link_cards: None,
         }
     }
 

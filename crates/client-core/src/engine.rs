@@ -934,6 +934,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
         // Activity (`inbox.v1`): not named yet either, until its slice 3.
         ServerFrame::InboxChanged => {}
+        // Link cards: this app doesn't show them yet.
+        ServerFrame::LinkCardChanged(_) => {}
     }
     None
 }

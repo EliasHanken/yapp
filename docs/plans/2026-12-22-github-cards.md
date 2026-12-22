@@ -1,7 +1,8 @@
 # Live GitHub cards
 
 A pasted link to a pull request, issue or workflow run becomes a card that stays current.
-Builds on [incoming webhooks](2026-12-19-webhooks.md). **Status: plan.** Claims about our
+Builds on [incoming webhooks](2026-12-19-webhooks.md). **Status: slices 1 and 2 built
+(see [as built](#as-built-slices-1-and-2)), the rest a plan.** Claims about our
 code were read in it. Claims about GitHub are linked, or marked **tried** (requests without
 a token to a public repository, 2026-12-22) or **to verify**.
 
@@ -171,6 +172,38 @@ Slices 5 and 6 wait until slice 4 has been used and found too little.
 Built in, not a bot; no pictures from GitHub, since they'd need another host; REST for all
 of it, because it works with and without credentials and unchanged answers are free; no hint
 in the channel that a private repository could be connected.
+
+## As built: slices 1 and 2
+
+Where the code differs from the plan above, and why:
+
+- **`link_cards`, not `cards`,** on `MessageDto`, and `…/link-cards/hidden`: bots' messages
+  are getting cards of their own.
+- **A card's change takes the message's next `rev`,** as a poll's vote does, so an app that
+  was away gets it by the replay it has. Every message showing an item takes one; only the
+  newest 100 hear of it live, the others when an app next connects.
+- **Shares fit 60 an hour:** 15 looks an hour for a person and 30 for a workspace, not 20 in
+  ten minutes and 100, and every request counts, retries too. Opening channels has its own,
+  5 and 10, and never what's kept for new links. Raise them with credentials (slice 3).
+- **Each workspace has items of its own:** a shared answer would tell one workspace, by its
+  time or by being there at once, that another links to the item. It costs a request for each
+  workspace that links to the same thing.
+- **"Not found" is good for a day,** so dead links aren't asked about over and over. A
+  repository made public, or an item made after its link, gets its card up to a day later.
+- **A card shows only while its message's text has the link.** The two are compared whenever
+  cards are read, and an edit goes out with the cards that are left.
+- **Cards turned on again reach one channel after the other.** If that stops halfway, turning
+  them on once more finishes it.
+- **`POST /v1/channels/{id}/link-cards/refresh`** is new: an app opens a channel it holds
+  without asking the server for anything, so it says so, at most every 15 minutes.
+- **The card always says "As of 14:05",** never "Updated a minute ago": without credentials
+  it isn't live, and this is true whenever it's read.
+- **Bots' and webhooks' messages get none.** Our GitHub webhook already says the title and
+  state, and its links alone could use up the hour.
+- **Hiding is for good** for the links a message has then, also if an edit takes one out and
+  puts it back; another link added by an edit gets a card.
+- A public repository that goes private loses its cards at the next look, so not before
+  someone opens a channel that shows one an hour (a merged one: a day) after the last.
 
 ## Questions only the founder can answer
 

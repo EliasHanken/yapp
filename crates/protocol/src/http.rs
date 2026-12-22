@@ -518,6 +518,9 @@ pub struct WorkspaceDto {
     /// page and agree before you post. Only to apps with `welcome.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rules_pending: bool,
+    /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link_cards_off: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -827,6 +830,11 @@ pub struct MessageDto {
     /// frames included (there without `mine`); gone once deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<crate::polls::PollDto>,
+    /// The cards of its links (`link_cards.v1`), in the links' order; empty: it has none.
+    /// Left out means "this doesn't say", as for `reactions`: live frames for new and
+    /// edited messages leave it out, and `link_card.changed` follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_cards: Option<Vec<crate::link_cards::LinkCardDto>>,
     /// Sent without notifying (#165): don't ping or count it as a mention. It's still
     /// unread.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1308,6 +1316,12 @@ pub enum AuditAction {
     /// name. Never the token, and never what it was used for.
     AiTokenCreated,
     AiTokenRevoked,
+    /// A workspace's link cards were turned on or off (`link_cards.v1`).
+    LinkCardsEnabled,
+    LinkCardsDisabled,
+    /// A moderator left only the links on someone's message; `target` is its author,
+    /// `detail` the channel.
+    LinkCardsHidden,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

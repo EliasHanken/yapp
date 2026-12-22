@@ -101,6 +101,7 @@ fn bot_message() -> MessageDto {
         components: Vec::new(),
         poll: None,
         silent: false,
+        link_cards: None,
     }
 }
 

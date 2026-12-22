@@ -1607,7 +1607,7 @@ pub async fn history(
     let channel = parse_channel(&id)?;
     let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
     let page = q.page()?;
-    let (messages, has_more) = messaging::history(
+    let (mut messages, has_more) = messaging::history(
         &state.pool,
         session.user.id,
         channel,
@@ -1615,6 +1615,7 @@ pub async fn history(
         q.limit.unwrap_or(50),
     )
     .await?;
+    crate::link_cards::attach(&state, &mut messages).await?;
     Ok(Json(HistoryResponse { messages, has_more }))
 }
 
@@ -1692,7 +1693,7 @@ pub async fn thread_page(
     let root = parse_id::<MessageId>(&root)?;
     let Query(q) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
     let page = q.page()?;
-    let (root, messages, has_more) = crate::threads::page(
+    let (mut root, mut messages, has_more) = crate::threads::page(
         &state.pool,
         session.user.id,
         channel,
@@ -1701,6 +1702,8 @@ pub async fn thread_page(
         q.limit.unwrap_or(50),
     )
     .await?;
+    crate::link_cards::attach(&state, std::slice::from_mut(&mut root)).await?;
+    crate::link_cards::attach(&state, &mut messages).await?;
     Ok(Json(ThreadPageResponse {
         root,
         messages,

@@ -266,6 +266,7 @@ mod tests {
                     lockdown: None,
                     timed_out_until: None,
                     rules_pending: false,
+                    link_cards_off: false,
                 }],
                 vec![],
             )

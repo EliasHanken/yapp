@@ -46,6 +46,7 @@ async fn cache_with_channel() -> (tempfile::TempDir, Cache, ChannelId, UserDto) 
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                link_cards_off: false,
             }],
             vec![],
         )

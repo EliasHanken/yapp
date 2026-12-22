@@ -46,6 +46,7 @@ mod interactions;
 mod invite_page;
 mod invites;
 mod joining;
+mod link_cards;
 mod lockdown;
 mod manifest_fuzz;
 mod media;

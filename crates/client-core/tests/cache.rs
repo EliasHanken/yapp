@@ -61,6 +61,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         thread: None,
         poll: None,
         silent: false,
+        link_cards: None,
     }
 }
 
@@ -93,6 +94,7 @@ async fn fixture() -> Fx {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                link_cards_off: false,
             }],
             vec![],
         )
@@ -549,6 +551,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                link_cards_off: false,
             }],
             vec![],
         )
@@ -594,6 +597,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 timed_out_until: None,
                 rules_pending: false,
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
+                link_cards_off: false,
             }],
             vec![],
         )
@@ -1319,6 +1323,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         lockdown: None,
         timed_out_until: None,
         rules_pending: false,
+        link_cards_off: false,
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(

@@ -309,6 +309,7 @@ mod tests {
             }),
             timed_out_until: None,
             rules_pending: false,
+            link_cards_off: false,
         };
         let list = ListWorkspacesResponse {
             workspaces: vec![workspace],

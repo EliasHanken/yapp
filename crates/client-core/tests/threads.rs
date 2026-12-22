@@ -76,6 +76,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, text: &str) -> MessageDto {
         thread: None,
         poll: None,
         silent: false,
+        link_cards: None,
     }
 }
 
@@ -132,6 +133,7 @@ async fn fixture() -> Fx {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                link_cards_off: false,
             }],
             vec![],
         )

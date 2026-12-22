@@ -68,6 +68,7 @@ fn post(forum: ChannelId, n: i64, author: &UserDto, title: &str) -> MessageDto {
         poll: None,
         silent: false,
         forwarded: None,
+        link_cards: None,
     }
 }
 
@@ -112,6 +113,7 @@ async fn fixture() -> Fx {
                     muted_until: None,
                     slow_mode_s: 0,
                 }],
+                link_cards_off: false,
             }],
             vec![],
         )

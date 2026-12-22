@@ -389,3 +389,20 @@ fn an_inbox_kind_from_a_newer_server_is_unknown() {
         "the rest reads on"
     );
 }
+
+#[test]
+fn link_card_kinds_and_states_from_a_newer_server_are_unknown() {
+    use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
+    let card: LinkCardDto = decode(golden_with(
+        "link_card_pull_request",
+        "/kind",
+        "discussion".into(),
+    ));
+    assert_eq!(card.kind, LinkCardKind::Unknown);
+    let card: LinkCardDto = decode(golden_with(
+        "link_card_pull_request",
+        "/state",
+        "queued_to_merge".into(),
+    ));
+    assert_eq!(card.state, LinkCardState::Unknown);
+}
