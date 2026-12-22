@@ -4,11 +4,11 @@ use std::f32::consts::TAU;
 use std::time::Duration;
 
 use yapp_client_core::call::NoiseSuppression::Off;
-use yapp_ogg_opus::{RATE, Recording, Writer};
+use yapp_ogg_opus::{Recording, Writer};
 use yapp_protocol::voice_messages::{LONGEST, MAX_BYTES, Waveform};
 
 use super::recorder::waveform;
-use super::{FRAME, Player, Recorded, recorder};
+use super::{FRAME, Player, Recorded, Speakers, read, recorder};
 
 /// A tone of `seconds` at `rate`, `peak` loud, in and out twice a second as speech is.
 fn tone(seconds: f32, rate: u32, peak: f32) -> Vec<f32> {
@@ -42,7 +42,12 @@ fn record_and_meter(sound: &[f32], rate: u32, channels: usize) -> (Option<Record
 
 /// All of `file` as speakers at `rate` play it.
 fn play(file: &[u8], rate: u32) -> Vec<f32> {
-    let (mut player, mut speakers) = Player::new(file, rate).unwrap();
+    let (mut player, mut speakers) = Player::new(read(file).unwrap(), rate, 1.0).unwrap();
+    rest_of(&mut player, &mut speakers, rate)
+}
+
+/// What still plays, on speakers at `rate`.
+fn rest_of(player: &mut Player, speakers: &mut Speakers, rate: u32) -> Vec<f32> {
     let mut heard = Vec::new();
     while !player.is_finished() {
         player.decode_ahead();
@@ -151,7 +156,8 @@ fn a_packet_that_cannot_be_decoded_is_silence_of_its_length() {
 #[test]
 fn speakers_play_silence_until_there_is_sound_and_say_how_far_they_are() {
     let recorded = record(&tone(1.0, 48_000, 0.3), 48_000, 1).unwrap();
-    let (mut player, mut speakers) = Player::new(&recorded.file, 48_000).unwrap();
+    let (mut player, mut speakers) =
+        Player::new(read(&recorded.file).unwrap(), 48_000, 1.0).unwrap();
     let mut out = [1.0; FRAME];
     speakers.play(&mut out, 1);
     assert_eq!(out, [0.0; FRAME], "nothing decoded yet");
@@ -166,10 +172,85 @@ fn speakers_play_silence_until_there_is_sound_and_say_how_far_they_are() {
 
 #[test]
 fn what_is_no_recording_is_not_played() {
-    assert!(Player::new(b"not a file", RATE).is_err());
+    assert!(read(b"not a file").is_err());
     let recorded = record(&tone(0.5, 48_000, 0.3), 48_000, 1).unwrap();
-    assert!(
-        Player::new(&recorded.file, 47_900).is_err(),
-        "no such speakers"
-    );
+    let cut_short = &recorded.file[..recorded.file.len() / 2];
+    assert!(read(cut_short).is_err());
+    let recording = read(&recorded.file).unwrap();
+    let speakers = Player::new(recording, 47_900, 1.0);
+    assert!(speakers.is_err(), "no such speakers");
+}
+
+/// A second of nothing, a second of a tone, and another of nothing.
+fn tone_in_the_middle() -> Vec<u8> {
+    let quiet = vec![0.0; 48_000];
+    let sound = [&quiet[..], &tone(1.0, 48_000, 0.5), &quiet].concat();
+    record(&sound, 48_000, 1).unwrap().file
+}
+
+#[test]
+fn it_plays_from_where_you_say() {
+    let file = tone_in_the_middle();
+    for rate in [48_000, 44_100] {
+        let (mut player, mut speakers) = Player::new(read(&file).unwrap(), rate, 1.0).unwrap();
+        // Before anything played, forward, back, and past the end.
+        for (to, seconds, loud_from) in [
+            (2_100, 0.9, None),
+            (1_250, 1.75, Some(0.0)),
+            (500, 2.5, Some(0.5)),
+        ] {
+            player.decode_ahead();
+            player.seek(Duration::from_millis(to)).unwrap();
+            assert_eq!(player.position(), Duration::from_millis(to));
+            let heard = rest_of(&mut player, &mut speakers, rate);
+            assert!(player.position() > Duration::from_millis(2_980));
+            // What fills the block while the old sound is let go of is silence.
+            let length = heard.len() as f32 / rate as f32;
+            assert!((length - seconds).abs() < 0.05, "from {to}: {length} s");
+            let from = heard.iter().position(|s| s.abs() > 0.1);
+            let from = from.map(|at| at as f32 / rate as f32);
+            match (from, loud_from) {
+                (None, None) => {}
+                (Some(is), Some(should)) => assert!((is - should).abs() < 0.06, "{to}: {is}"),
+                other => panic!("from {to}: {other:?}"),
+            }
+        }
+        player.seek(Duration::from_secs(60)).unwrap();
+        assert!(peak(&rest_of(&mut player, &mut speakers, rate)) < 0.01);
+        assert_eq!(player.position(), Duration::from_secs(3));
+    }
+}
+
+/// From the middle of the tone to the silence after it: none of what was ready is heard.
+#[test]
+fn what_was_decoded_ahead_is_not_heard_after_a_jump() {
+    let recording = read(&tone_in_the_middle()).unwrap();
+    let (mut player, mut speakers) = Player::new(recording, 48_000, 1.0).unwrap();
+    player.seek(Duration::from_millis(1_200)).unwrap();
+    player.decode_ahead();
+    let mut out = [0.0; 480];
+    speakers.play(&mut out, 1);
+    assert!(peak(&out) > 0.01);
+    player.seek(Duration::from_millis(2_200)).unwrap();
+    for _ in 0..20 {
+        speakers.play(&mut out, 1);
+        assert!(peak(&out) < 0.01);
+        player.decode_ahead();
+    }
+}
+
+#[test]
+fn faster_takes_less_time_and_says_where_it_is_in_the_recording() {
+    let recording = read(&tone_in_the_middle()).unwrap();
+    let (mut player, mut speakers) = Player::new(recording, 48_000, 2.0).unwrap();
+    player.decode_ahead();
+    speakers.play(&mut [0.0; 4_800], 1);
+    assert_eq!(player.position(), Duration::from_millis(200));
+    player.set_speed(1.0);
+    player.seek(Duration::from_secs(1)).unwrap();
+    player.set_speed(1.5);
+    let heard = rest_of(&mut player, &mut speakers, 48_000);
+    let seconds = heard.len() as f32 / 48_000.0;
+    assert!((seconds - 2.0 / 1.5).abs() < 0.05, "{seconds}");
+    assert_eq!(player.position(), Duration::from_secs(3));
 }
