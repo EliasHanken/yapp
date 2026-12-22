@@ -57,6 +57,8 @@ pub enum TerminalRefused {
     NotConnected,
     /// The call has [`MAX_TERMINALS`] already.
     Full,
+    /// The share to go on with is over ([`Hub::terminal_again`]).
+    Over,
 }
 
 /// Why someone doesn't watch a terminal ([`Hub::watch_terminal`]).
@@ -244,6 +246,28 @@ impl Hub {
             };
             inner.seats.terminals.insert(share.id, audience);
             Ok(share)
+        })
+    }
+
+    /// `user`'s device `session` goes on with its share `id` in `channel`, asked for in
+    /// `turn`. The media server has to say once more that they may send, as for
+    /// [`Self::begin_terminal`], but nothing begins here.
+    pub fn terminal_again(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        turn: u64,
+        id: TerminalId,
+    ) -> Result<TerminalShareDto, TerminalRefused> {
+        self.with_terminals(|inner, _| {
+            let seat = inner.seats.by_user.get_mut(&user);
+            let seat = seat.filter(|s| s.session == session && s.channel == channel);
+            let seat = seat.ok_or(TerminalRefused::NotSeated)?;
+            let shared = seat.terminal.as_mut().filter(|t| t.share.id == id);
+            let shared = shared.ok_or(TerminalRefused::Over)?;
+            shared.asked = shared.asked.max(turn);
+            Ok(shared.share)
         })
     }
 

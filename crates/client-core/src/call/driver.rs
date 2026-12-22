@@ -456,6 +456,7 @@ impl Driver {
                             }
                         }
                         Some(CallEvent::Reconnecting) => {
+                            terminals::line_is(&self.sh, None);
                             set_state(&self.sh, CallState::Reconnecting);
                         }
                         Some(CallEvent::Reconnected) => {

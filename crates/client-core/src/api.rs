@@ -807,14 +807,24 @@ impl Api {
         self.send(reqwest::Method::DELETE, "/v1/voice/share").await
     }
 
-    /// You share a terminal in the call this device holds, or go on sharing it
-    /// (`terminal.v1`). Not on Windows yet: `yapp-term` isn't there.
+    /// You share a terminal in the call this device holds (`terminal.v1`). Not on Windows
+    /// yet: `yapp-term` isn't there.
     #[cfg(unix)]
     pub(crate) async fn share_terminal(
         &self,
     ) -> Result<yapp_protocol::terminal::TerminalShareDto, ApiError> {
         let resp = self.ask(reqwest::Method::PUT, "/v1/voice/terminal").await?;
         resp.json().await.map_err(transport)
+    }
+
+    /// You go on with your share `id`, on a new connection to the call. Never begins one.
+    #[cfg(unix)]
+    pub(crate) async fn go_on_with_terminal(
+        &self,
+        id: yapp_domain::TerminalId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/terminal/shares/{id}");
+        self.send(reqwest::Method::PUT, &path).await
     }
 
     #[cfg(unix)]

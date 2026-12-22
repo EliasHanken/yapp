@@ -4,7 +4,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use yapp_domain::UserId;
+use yapp_domain::{TerminalId, UserId};
 use yapp_protocol::terminal::TerminalShareDto;
 
 use crate::app::AppState;
@@ -33,6 +33,22 @@ pub async fn share(
     to_the_end(async move {
         let share = super::share(&state, session.user.id, session.session_id).await?;
         Ok(Json(share))
+    })
+    .await
+}
+
+/// `PUT /v1/voice/terminal/shares/{share}`.
+pub async fn go_on(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path(share): Path<String>,
+) -> Result<StatusCode, AppError> {
+    known_to(features)?;
+    let share = parse_id::<TerminalId>(&share)?;
+    to_the_end(async move {
+        super::go_on(&state, session.user.id, session.session_id, share).await?;
+        Ok(StatusCode::NO_CONTENT)
     })
     .await
 }

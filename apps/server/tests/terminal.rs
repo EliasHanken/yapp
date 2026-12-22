@@ -292,6 +292,35 @@ async fn the_sharers_device_alone_hears_who_watches(pool: PgPool) {
     nothing_about_terminals(&mut call.kim.ws, "who watches is alice's to know").await;
 }
 
+/// Someone may lose a share without a word reaching their app in time. What it asks then
+/// is about the share they said yes to, and can't begin another.
+#[sqlx::test(migrations = "./migrations")]
+async fn going_on_with_a_share_never_begins_one(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let id = call.share(&call.alice).await.id;
+    let again = async |id: TerminalId| {
+        let path = format!("{TERMINAL}/shares/{id}");
+        call.ask(&call.alice, Method::PUT, &path).await.status()
+    };
+    // Her app connected to the media server anew.
+    let pass = call.c.media_pass(&call.alice.token).await;
+    assert!(call.media.enter(&pass.json().await.unwrap()));
+    assert_eq!(call.may_send_data(&call.alice), Some(false));
+    assert_eq!(again(id).await, StatusCode::NO_CONTENT);
+    assert_eq!(call.may_send_data(&call.alice), Some(true));
+    assert_eq!(call.shown(&call.alice), Some(id), "the same one");
+
+    call.stop(&call.alice).await;
+    assert_eq!(again(id).await, StatusCode::NOT_FOUND);
+    assert_eq!(call.shown(&call.alice), None, "none began");
+    assert!(call.sends_nothing(&call.alice).await);
+
+    // Asking about another ends the one there is: the app says it may send nothing.
+    call.share(&call.alice).await;
+    assert_eq!(again(id).await, StatusCode::NOT_FOUND);
+    assert_eq!(call.shown(&call.alice), None);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn data_is_allowed_only_while_sharing(pool: PgPool) {
     let call = Call::start(pool).await;

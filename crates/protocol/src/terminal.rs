@@ -5,8 +5,10 @@
 //! - `PUT /v1/voice/terminal`: you share a terminal from the device in the call; the
 //!   answer is the share ([`TerminalShareDto`]). Send nothing before it. An error means
 //!   that nothing may be sent, whatever was so before: a share that went on is over. Of
-//!   requests that cross, the one sent last decides. Sent again it confirms the same
-//!   share: an app does that whenever it connected to the media server anew.
+//!   requests that cross, the one sent last decides.
+//! - `PUT /v1/voice/terminal/shares/{share_id}`: you go on with that share, asked whenever
+//!   the app connected to the media server anew. Send nothing until it's answered. It
+//!   never begins a share: `not_found` if that one is over. An error ends it, as above.
 //! - `DELETE /v1/voice/terminal`: you stopped.
 //! - `PUT /v1/voice/terminal/{user_id}/watch`: you watch theirs from the device in the call.
 //!   Sent again it asks for a fresh screen, at most every [`FRESH_EVERY_S`] seconds.

@@ -63,6 +63,8 @@ pub enum TerminalStop {
     Left,
     /// The connection to our server dropped: it couldn't say any more who may see it.
     ServerLost,
+    /// The server ended the share, as it does with a time-out.
+    TakenAway,
     /// You may not share one in this call.
     NotAllowed,
     /// The server or the call couldn't do it; why, in words.
@@ -86,13 +88,12 @@ pub(crate) fn start(sh: &Arc<Shared>) -> Vec<JoinHandle<()>> {
     ]
 }
 
-/// The call carries packets by `line` from now on (`None`: there is no call). Said again
-/// when its connection was replaced.
+/// The call carries packets by `line` from now on (`None`: there is no call, or its
+/// connection dropped). Said again when its connection was replaced.
 pub(super) fn line_is(sh: &Shared, line: Option<Arc<dyn PacketLine>>) {
+    watching::connected(sh, line.is_some());
     #[cfg(unix)]
     sh.calls.terminals.sharing.line_is(line);
-    #[cfg(not(unix))]
-    let _ = (sh, line);
 }
 
 /// The server says that `watchers` watch your share `id`, of whom `fresh` need a full

@@ -385,9 +385,21 @@ impl World {
 
     /// Alice's app says so of her terminal.
     async fn is(&self, state: YourTerminal) {
-        let so = || async { self.alice.your_terminal() == state };
-        let now = || self.alice.your_terminal();
-        assert!(eventually(T, so).await, "{state:?}, not {:?}", now());
+        is_for(&self.alice, state).await;
+    }
+
+    /// Bob's connection to the media server drops and comes back, or is replaced: `lost`.
+    async fn bobs_call_drops(&self, lost: bool) {
+        let ended = CallEvent::Ended(yapp_client_core::call::CallEnd::Lost);
+        let event = if lost { ended } else { CallEvent::Reconnecting };
+        self.room.report(self.env.s.bob, event);
+        let old = || async {
+            self.bob.terminal_watch(self.env.s.alice) == Some(TerminalWatch::CatchingUp)
+        };
+        assert!(eventually(T, old).await, "his screen isn't said to be live");
+        if !lost {
+            self.room.report(self.env.s.bob, CallEvent::Reconnected);
+        }
     }
 
     async fn bob_has_nothing(&self) {
@@ -406,6 +418,13 @@ impl World {
         }
         view
     }
+}
+
+/// `whose` app says so of their terminal.
+async fn is_for(whose: &ClientHandle, state: YourTerminal) {
+    let so = || async { whose.your_terminal() == state };
+    let now = || whose.your_terminal();
+    assert!(eventually(T, so).await, "{state:?}, not {:?}", now());
 }
 
 async fn device(
@@ -678,5 +697,202 @@ async fn watching_starts_and_stops_when_asked(pool: PgPool) {
     w.bob.watch_terminal(w.env.s.alice);
     let refused = || async { w.bob.terminal_watch(w.env.s.alice) == Some(TerminalWatch::Refused) };
     assert!(eventually(T, refused).await);
+    w.env.stop_server().await;
+}
+
+/// Between a new connection to the call and the server's word nothing leaves: the media
+/// server might still take it, and nobody has said who may see it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn nothing_is_sent_until_the_server_says_go_on(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("one").await;
+    w.watched(&mut helper, "one").await;
+    let before = w.room.sent().len();
+    let answers_after = &w.room.media.next_answers_after_ms;
+    answers_after.store(1_500, Ordering::SeqCst);
+    w.room.report(w.env.s.alice, CallEvent::Reconnecting);
+    w.room.report(w.env.s.alice, CallEvent::Reconnected);
+    let asked = || async { answers_after.load(Ordering::SeqCst) == 0 };
+    assert!(eventually(T, asked).await);
+    helper.changes("meanwhile");
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        w.room.sent().len(),
+        before,
+        "she may send, but wasn't told so"
+    );
+    helper.hears(Tell::Fresh).await;
+    helper.shows("two", Told::Fresh);
+    assert!(w.bob_sees("two").await);
+    w.env.stop_server().await;
+}
+
+/// A moderator's time-out takes a share away and leaves its person in the call. Their app
+/// hears that, and no new share comes of it later without a yes.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_the_server_takes_away_is_over_and_doesnt_come_back(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let helper = Helper::offered_to(&w.bob).await;
+    is_for(&w.bob, YourTerminal::Asking).await;
+    w.bob.share_terminal();
+    is_for(&w.bob, YourTerminal::On { watchers: vec![] }).await;
+    let bob = w.env.s.bob;
+    let shares = || {
+        let shared = w.env.hub.terminals_shared();
+        shared.iter().any(|(user, _)| *user == bob)
+    };
+    assert!(shares());
+
+    w.alice.time_out(w.env.s.ws_a, bob, 60, "").await.unwrap();
+    is_for(&w.bob, YourTerminal::Stopped(TerminalStop::TakenAway)).await;
+    helper.is_hung_up_on().await;
+    assert_eq!(w.bob.voice_here(), Some(w.lounge), "still in the call");
+
+    w.alice.lift_timeout(w.env.s.ws_a, bob).await.unwrap();
+    w.room.report(bob, CallEvent::Reconnecting);
+    w.room.report(bob, CallEvent::Reconnected);
+    tokio::time::sleep(QUIET).await;
+    assert!(!shares(), "none without a yes");
+    w.env.stop_server().await;
+}
+
+/// Her device shares another terminal than the one her app knows, as when a request got
+/// through that it gave up on. Nobody may see a share that has no Stop.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_that_isnt_hers_any_more_ends_and_so_does_the_other(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("one").await;
+    w.watched(&mut helper, "one").await;
+    let hub = w.env.hub.clone();
+    let (alice, lounge) = (w.env.s.alice, w.lounge);
+    let session: uuid::Uuid = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1")
+        .bind(alice.as_uuid())
+        .fetch_one(&w.env.pool)
+        .await
+        .unwrap();
+    let session = yapp_domain::SessionId::from_uuid(session);
+    let id = hub.terminal_of(alice, session).unwrap();
+    hub.end_terminal(alice, id);
+    let now = time::OffsetDateTime::now_utc();
+    let turn = hub.terminal_turn();
+    let other = hub
+        .begin_terminal(alice, session, lounge, turn, now)
+        .unwrap();
+    assert!(hub.terminal_confirmed(alice, other.id));
+
+    w.is(YourTerminal::Stopped(TerminalStop::TakenAway)).await;
+    assert_eq!(
+        hub.terminal_of(alice, session),
+        None,
+        "the other is over too"
+    );
+    helper.is_hung_up_on().await;
+    w.bob_has_nothing().await;
+    w.env.stop_server().await;
+}
+
+/// What changed while his connection to the call was gone never reached him, and nothing
+/// would tell him before the next change.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_viewer_whose_call_dropped_gets_a_fresh_screen(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("0").await;
+    w.watched(&mut helper, "0").await;
+    for (lost, text) in [(false, "1"), (true, "2")] {
+        w.bobs_call_drops(lost).await;
+        helper.hears(Tell::Fresh).await;
+        assert_eq!(
+            w.bob.terminal_watch(w.env.s.alice),
+            Some(TerminalWatch::CatchingUp),
+            "until it's there"
+        );
+        // He is back in the call.
+        let there = || async { w.bob.call_state() == CallState::Connected };
+        assert!(eventually(T, there).await);
+        helper.shows(text, Told::Fresh);
+        assert!(w.bob_sees(text).await);
+    }
+    w.env.stop_server().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn signing_out_ends_the_share(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("one").await;
+    w.watched(&mut helper, "one").await;
+    let signed_out = tokio::time::timeout(T, w.alice.clone().logout());
+    signed_out.await.expect("nothing holds it up").unwrap();
+    let now = w.alice.your_terminal();
+    assert!(matches!(now, YourTerminal::Stopped(_)), "{now:?}");
+    helper.is_hung_up_on().await;
+    w.bob_has_nothing().await;
+    assert!(w.env.hub.terminals_shared().is_empty());
+    w.env.stop_server().await;
+}
+
+/// She stops, and the server is gone while his screen is being cleared: nobody can say
+/// any more that he may still get something.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn nothing_leaves_without_the_server_while_screens_are_cleared(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("one").await;
+    w.watched(&mut helper, "one").await;
+    let before = w.room.sent().len();
+    w.room.stuck.store(true, Ordering::SeqCst);
+    helper.changes("under way");
+    tokio::time::sleep(QUIET).await;
+    w.alice.stop_terminal();
+    w.is(YourTerminal::Stopping).await;
+    cut_off(&w.proxies[0], &w.alice).await;
+    w.room.stuck.store(false, Ordering::SeqCst);
+    w.is(YourTerminal::Stopped(TerminalStop::You)).await;
+    let sent = w.room.sent();
+    assert!(sent.len() <= before + 1, "at most what was under way");
+    w.env.stop_server().await;
+}
+
+/// A packet is for the share it was sent in: one that is still on its way when another
+/// begins, or there is none, isn't put on a screen.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_packet_counts_only_for_the_share_on_the_seat(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let alice = w.env.s.alice;
+    // Bob's app hasn't let go yet of one that is over.
+    w.bob.pretend_terminal(alice, screen(1, "one"));
+    let from = alice.to_string();
+    let late = Arc::new(screen(2, "late").remove(0));
+    w.room
+        .report(w.env.s.bob, CallEvent::Packet { from, packet: late });
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(w.on_bobs_screen().as_deref(), Some("one"));
+    w.env.stop_server().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_flood_closes_the_terminal(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("one").await;
+    w.watched(&mut helper, "one").await;
+    // Nothing wrong with any one of them.
+    let long = "x".repeat(14_000);
+    let packet = Arc::new(format!(r#"{{"t":"something new","is":"{long}"}}"#).into_bytes());
+    let send = |times: usize| {
+        for _ in 0..times {
+            let (from, packet) = (w.env.s.alice.to_string(), packet.clone());
+            w.room
+                .report(w.env.s.bob, CallEvent::Packet { from, packet });
+        }
+    };
+    send(100);
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        w.on_bobs_screen().as_deref(),
+        Some("one"),
+        "as much as fits"
+    );
+    send(400);
+    let closed =
+        || async { w.bob.terminal_watch(w.env.s.alice) == Some(TerminalWatch::Unreadable) };
+    assert!(eventually(T, closed).await);
     w.env.stop_server().await;
 }

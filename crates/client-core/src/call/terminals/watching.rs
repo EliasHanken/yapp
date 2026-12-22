@@ -40,8 +40,8 @@ pub enum TerminalWatch {
     Opening,
     /// The screen is as they see it.
     Live,
-    /// Something was lost on the way: the screen is from before that until a fresh one
-    /// comes.
+    /// Something was lost on the way, or the call's connection was: the screen is from
+    /// before that until a fresh one comes.
     CatchingUp,
     /// They don't show it to you.
     Refused,
@@ -193,6 +193,25 @@ pub(super) fn unwatch(sh: &Shared, user: UserId) {
 /// The server took you off the share `id`.
 pub(crate) fn unwatched(sh: &Shared, id: TerminalId) {
     forget(sh, |_, watched| watched.share != id);
+}
+
+/// The call's connection dropped, or there is a new one. What came meanwhile is lost
+/// without a trace until the next change, so no screen counts as current from the drop
+/// until a fresh one came.
+pub(super) fn connected(sh: &Shared, up: bool) {
+    let mut behind = Vec::new();
+    for (user, watched) in sh.calls.terminals.watching.lock().iter_mut() {
+        if watched.state == TerminalWatch::Live {
+            watched.state = TerminalWatch::CatchingUp;
+            behind.push(*user);
+        }
+        if up {
+            watched.lost.notify_one();
+        }
+    }
+    for user_id in behind {
+        changed(sh, ClientEvent::TerminalScreen { user_id });
+    }
 }
 
 /// Asks the server for each terminal you begin to watch, and forgets those that may no

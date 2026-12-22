@@ -8,7 +8,7 @@ pub mod http;
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
-use yapp_domain::{SessionId, UserId};
+use yapp_domain::{SessionId, TerminalId, UserId};
 use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::terminal::{MAX_TERMINALS, TerminalShareDto};
 
@@ -25,30 +25,52 @@ fn not_listening() -> AppError {
     AppError::InvalidRequest("connect to the gateway with terminal.v1 first".into())
 }
 
-/// `session`'s device shares a terminal in the call it's in, or goes on sharing it after
-/// connecting to the media server anew. Not found without a seat on this device or a
-/// media service; forbidden where `user` may not share one. Unless the media server says
-/// that they may send, there is no share. Whatever the error, one that went on is over,
-/// as the app takes it to mean that it may send nothing.
+/// `session`'s device shares a terminal in the call it's in. Not found without a seat on
+/// this device or a media service; forbidden where `user` may not share one. Unless the
+/// media server says that they may send, there is no share. Whatever the error, one that
+/// went on is over, as the app takes it to mean that it may send nothing.
 pub(super) async fn share(
     state: &AppState,
     user: UserId,
     session: SessionId,
 ) -> Result<TerminalShareDto, AppError> {
+    confirm(state, user, session, None).await
+}
+
+/// `session`'s device goes on with its share `id` after connecting to the media server
+/// anew. Like [`share`], but not found if that share is over: the person said yes to that
+/// one and to no other.
+pub(super) async fn go_on(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    id: TerminalId,
+) -> Result<(), AppError> {
+    confirm(state, user, session, Some(id)).await.map(drop)
+}
+
+async fn confirm(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    again: Option<TerminalId>,
+) -> Result<TerminalShareDto, AppError> {
     let turn = state.hub.terminal_turn();
-    let shared = begin(state, user, session, turn).await;
+    let shared = begin(state, user, session, turn, again).await;
     if shared.is_err() {
         state.hub.terminal_refused(user, session, turn);
     }
     shared
 }
 
-/// [`share`], asked for in `turn`. What an error leaves behind is the caller's to end.
+/// A new share, or `again` that one, asked for in `turn`. What an error leaves behind is
+/// the caller's to end.
 async fn begin(
     state: &AppState,
     user: UserId,
     session: SessionId,
     turn: u64,
+    again: Option<TerminalId>,
 ) -> Result<TerminalShareDto, AppError> {
     state.limit(RateLimitKind::Voice, user)?;
     let media = state.media.as_ref().ok_or(AppError::NotFound)?;
@@ -59,11 +81,14 @@ async fn begin(
     if !rights::seated(state, user, channel).await?.share_terminal {
         return Err(AppError::Forbidden);
     }
-    let now = OffsetDateTime::now_utc();
-    let share = match hub.begin_terminal(user, session, channel, turn, now) {
+    let begun = match again {
+        Some(id) => hub.terminal_again(user, session, channel, turn, id),
+        None => hub.begin_terminal(user, session, channel, turn, OffsetDateTime::now_utc()),
+    };
+    let share = match begun {
         Ok(share) => share,
         // The seat may have moved or ended while the rights were looked up.
-        Err(TerminalRefused::NotSeated) => return Err(AppError::NotFound),
+        Err(TerminalRefused::NotSeated | TerminalRefused::Over) => return Err(AppError::NotFound),
         Err(TerminalRefused::NotConnected) => return Err(not_listening()),
         Err(TerminalRefused::Full) => {
             const { assert!(MAX_TERMINALS == 4, "the sentence below says so") };

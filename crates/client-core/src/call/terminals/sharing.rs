@@ -17,11 +17,10 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, TerminalId, UserId};
 use yapp_protocol::http::ErrorCode;
-use yapp_protocol::terminal::TerminalShareDto;
 use yapp_terminal::local::{Tell, Terminal, Told, Why};
 use yapp_terminal::wire::Update;
 
-use super::{PacketLine, TerminalStop, YourTerminal, changed, here};
+use super::{PacketLine, TerminalStop, YourTerminal, changed, here, shared_by};
 use crate::api::ApiError;
 use crate::call::BoxFuture;
 use crate::client::ClientEvent;
@@ -33,6 +32,8 @@ const SENT_WITHIN: Duration = Duration::from_millis(1_500);
 const MAKE_UP: Duration = Duration::from_secs(2);
 /// How long clearing viewers' screens may take before the server is told all the same.
 const CLEARED_WITHIN: Duration = Duration::from_secs(2);
+/// How long the server may take to show you the share it said yes to.
+const SHOWN_WITHIN: Duration = Duration::from_secs(10);
 /// How often the server is told that you stopped, if it doesn't answer.
 const TELL_STOP: u32 = 5;
 
@@ -261,6 +262,9 @@ struct Share {
     wake: broadcast::Receiver<ClientEvent>,
     line: watch::Receiver<Option<Line>>,
     audience: Audience,
+    /// Until when your seat may go without the share: the word on it can come after the
+    /// yes. `None` once it was there.
+    shown_by: Option<Instant>,
     /// The packet on its way: whether it was sent, and whom to say that it's done to.
     sending: Option<(BoxFuture<'static, bool>, oneshot::Sender<()>)>,
 }
@@ -294,6 +298,7 @@ impl Share {
             wake: sh.events.subscribe(),
             line,
             audience: Audience::default(),
+            shown_by: None,
             sending: None,
         };
         Ok((share, to_share))
@@ -320,7 +325,7 @@ impl Share {
                 why
             }
         };
-        self.say_stopped(&why).await;
+        self.say_stopped().await;
         set(&self.sh, YourTerminal::Stopped(why));
     }
 
@@ -347,6 +352,21 @@ impl Share {
         }
     }
 
+    /// Whether the server still says that you share `id`. It can end a share while the call
+    /// goes on, and says so only on your seat.
+    fn still_shared(&mut self, id: TerminalId) -> Result<(), TerminalStop> {
+        self.in_the_call()?;
+        let shown = shared_by(&self.sh, self.sh.user.id);
+        let early = self.shown_by.is_some_and(|by| Instant::now() < by);
+        if !stands(id, shown, early) {
+            return Err(TerminalStop::TakenAway);
+        }
+        if shown.is_some() {
+            self.shown_by = None;
+        }
+        Ok(())
+    }
+
     /// The person's answer; no, too, if they can't give one any more.
     async fn is_wanted(&mut self) -> bool {
         loop {
@@ -370,7 +390,8 @@ impl Share {
 
     /// The server's yes. Until then nothing may be sent.
     async fn begin(&mut self) -> Result<TerminalId, TerminalStop> {
-        let mut answer = self.ask_server();
+        let sh = self.sh.clone();
+        let mut answer = Box::pin(async move { sh.api.share_terminal().await });
         loop {
             tokio::select! {
                 said = self.said.recv() => match said {
@@ -386,9 +407,11 @@ impl Share {
         }
     }
 
-    fn ask_server(&self) -> BoxFuture<'static, Result<TerminalShareDto, ApiError>> {
+    /// Asks the server to let you go on with the share `id` on a new connection to the
+    /// call. A yes to one share is no yes to another: this never begins one.
+    fn go_on(&self, id: TerminalId) -> BoxFuture<'static, Result<(), ApiError>> {
         let sh = self.sh.clone();
-        Box::pin(async move { sh.api.share_terminal().await })
+        Box::pin(async move { sh.api.go_on_with_terminal(id).await })
     }
 
     /// Passes on what `yapp-term` tells of the share `id`. Returns why that ended.
@@ -396,7 +419,12 @@ impl Share {
         // Everyone listed so far gets the first screen.
         self.audience.waiting.clear();
         self.show_watchers(id);
+        self.shown_by = Some(Instant::now() + SHOWN_WITHIN);
+        if let Err(why) = self.still_shared(id) {
+            return why;
+        }
         // After the media server was connected to anew, until ours has said yes again.
+        // Nothing is sent meanwhile.
         let mut confirming: Option<BoxFuture<'static, _>> = None;
         let mut make_up: Option<Instant> = None;
         self.line.mark_unchanged();
@@ -415,20 +443,25 @@ impl Share {
                     Some(Said::Yes) => {}
                     Some(Said::Stop) | None => return TerminalStop::You,
                 },
-                _ = self.wake.recv() => if let Err(why) = self.in_the_call() {
+                _ = self.wake.recv() => if let Err(why) = self.still_shared(id) {
+                    return why;
+                },
+                () = at(self.shown_by) => if let Err(why) = self.still_shared(id) {
                     return why;
                 },
                 Ok(()) = self.line.changed() => {
                     let connected = self.line.borrow_and_update().is_some();
-                    confirming = connected.then(|| self.ask_server());
+                    confirming = connected.then(|| self.go_on(id));
                     make_up = None;
                 }
                 answer = some(&mut confirming) => match answer {
-                    Ok(share) if share.id == id => {
+                    Ok(()) => {
                         confirming = None;
                         make_up = Some(Instant::now());
                     }
-                    Ok(_) => return TerminalStop::ServerLost,
+                    Err(ApiError::Status { code: ErrorCode::NotFound, .. }) => {
+                        return TerminalStop::TakenAway;
+                    }
                     Err(e) => return why_not(e),
                 },
                 sent = sent(&mut self.sending) => if !sent {
@@ -484,7 +517,10 @@ impl Share {
     async fn clear(&mut self, id: TerminalId, why: &TerminalStop) {
         set(&self.sh, YourTerminal::Stopping);
         self.hang_up();
-        if matches!(why, TerminalStop::Left | TerminalStop::ServerLost) {
+        if matches!(
+            why,
+            TerminalStop::Left | TerminalStop::ServerLost | TerminalStop::TakenAway
+        ) {
             // The server has told them that it's over.
             return;
         }
@@ -507,23 +543,27 @@ impl Share {
         }
     }
 
-    /// The server hears that you stopped, so that nobody may send in your name or is shown
-    /// a share. Where the seat or the connection is gone, it knows.
-    async fn say_stopped(&mut self, why: &TerminalStop) {
-        if matches!(why, TerminalStop::Left | TerminalStop::ServerLost) {
-            return;
-        }
+    /// The server hears that you stopped, whatever the reason: nobody may send in your name
+    /// or be shown a share that has no strip here. Where the seat or the connection is
+    /// gone, it knows.
+    async fn say_stopped(&mut self) {
         for attempt in 1..=TELL_STOP {
+            if self.in_the_call().is_err() {
+                return;
+            }
             let Err(e) = self.sh.api.stop_terminal().await else {
                 return;
             };
             tracing::warn!(error = %e, "couldn't say that the terminal isn't shared any more");
-            if self.in_the_call().is_err() {
-                return;
-            }
             tokio::time::sleep(Duration::from_millis(300) * attempt).await;
         }
     }
+}
+
+/// Whether the share `id` goes on when your seat has `shown`; `early`: the word that it
+/// began may still be on its way.
+fn stands(id: TerminalId, shown: Option<TerminalId>, early: bool) -> bool {
+    shown.map_or(early, |shown| shown == id)
 }
 
 /// Whether the packet on its way was sent, once that's known; then the next one may be
@@ -614,6 +654,19 @@ mod tests {
             past: Vec::new(),
         };
         Told::Fresh(serde_json::to_vec(&screen).unwrap())
+    }
+
+    #[test]
+    fn a_share_goes_on_only_while_the_seat_has_it_and_no_other() {
+        let (id, other) = (TerminalId::new(), TerminalId::new());
+        assert!(stands(id, Some(id), false));
+        assert!(stands(id, None, true), "just begun");
+        assert!(!stands(id, None, false));
+        assert!(!stands(id, Some(other), false));
+        assert!(
+            !stands(id, Some(other), true),
+            "nobody said yes to that one"
+        );
     }
 
     #[test]
