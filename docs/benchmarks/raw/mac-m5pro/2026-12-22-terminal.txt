@@ -1,0 +1,27 @@
+mac-m5pro, 2026-12-22, rustc 1.100.0 (0ef1bc386 2026-11-09), profile dist, base commit e324f46f plus feat/yapp-term
+cargo test --profile dist -p yapp-term --test measure -- --ignored --nocapture
+
+First run: 2,000 keys. Its "key to the app" is held back by the 50 ms between updates, as
+each key came right after the update before it; the second run leaves 60 ms between keys.
+key to screen, without: median 59 us, 95th 107 us, 99th 623 us, most 4262 us
+key to screen, sharing: median 84 us, 95th 141 us, 99th 571 us, most 14098 us
+key to the app:         median 48181 us, 95th 53542 us, 99th 54677 us, most 56011 us
+typing 2,000 keys, both processes: [(1.1, 0.0), (4.0, 0.2)] (MB, s)
+cat 100 MB, without: [64, 76, 95] MB/s
+cat 100 MB, not shared: [54, 66, 69] MB/s
+cat 100 MB, sharing: [69, 66, 48] MB/s
+a quiet shell for 10 s, both processes: [(2.08, 0.01), (2.45, 0.00)] (MB, s)
+after a log of 20,000 lines: [(2.08, 0.01), (5.06, 0.06)] (MB, s)
+after 100 MB: [(2.08, 0.01), (9.42, 3.04)] (MB, s)
+
+Second run: 1,000 keys.
+key to screen, without: median 69 us, 95th 2421 us, 99th 16820 us, most 83036 us
+key to screen, sharing: median 95 us, 95th 2246 us, 99th 18114 us, most 41428 us
+key to the app:         median 4634 us, 95th 11241 us, 99th 31647 us, most 57567 us
+typing 1,000 keys, both processes: [(1.1, 0.0), (2.1, 0.1)] (MB, s)
+cat 100 MB, without: [58, 73, 74] MB/s
+cat 100 MB, not shared: [65, 57, 67] MB/s
+cat 100 MB, sharing: [41, 65, 77] MB/s
+a quiet shell for 10 s, both processes: [(2.08, 0.01), (2.44, 0.00)] (MB, s)
+after a log of 20,000 lines: [(2.08, 0.01), (5.03, 0.06)] (MB, s)
+after 100 MB: [(2.08, 0.01), (9.36, 2.31)] (MB, s)

@@ -124,28 +124,42 @@ None of those pages describes a "suggest, and the owner runs it" mode.
 3. YAPP asks: "Share this terminal with the 3 people in Game night?", with **Share** and
    Cancel. Nothing is sent before that yes.
 4. `exit`, closing the window, **Stop sharing**, or leaving the call ends the share. After
-   Stop sharing the shell stays open, now private; `yapp-term share` starts again.
+   Stop sharing the shell stays open, now private; **Share again** in YAPP starts again.
+   (`yapp-term share` and `pause` need a way to the helper from inside; slice 6 brings one.)
 
 A shell that's already running can't be adopted; its pty belongs to the terminal app.
 Starting inside it, or tmux, is the honest answer, and the dialog says so.
 
 ## The helper
 
-- **Pass-through comes first.** The thread moving bytes does nothing else and never waits
-  for the grid, the socket or YAPP. If YAPP quits or our reading of the screen fails, the
-  share ends and the shell carries on. The grid runs under `catch_unwind`.
+- **Pass-through comes first.** Keys have a thread that does nothing else. Output is written
+  to the window before anything else is done with it. A flood waits for the grid only while
+  4 MB are unread, and never longer than a second: then the share ends, not the shell. If
+  YAPP quits or our reading of the screen fails, the share ends and the shell carries on.
+  The grid runs under `catch_unwind`. A key takes 0.025 ms longer to show
+  ([measured](../benchmarks/terminal.md)).
 - **SSH, tmux, vim, htop, colours**: their output goes through unchanged, and the grid
   follows the alternate screen, 256 colours and truecolour. SSH needs nothing on the server.
 - **Queries**: programs ask the terminal things (cursor position, colours) and it answers by
   typing. Only the sharer's real terminal answers; our grid's answers are thrown away.
+- **Text-carrying sequences** (OSC, DCS and the like) are cut out before the grid, and the
+  grid is handed only calls that write, move or clear. An OSC that never ends takes no
+  memory, and a cell keeps four combining marks however many are printed.
+- **Clearing counts for viewers too.** `clear` and `reset` empty their scrollback, and a
+  cleared screen doesn't slip into it.
 - **Resize**: the helper follows its window (SIGWINCH, or the console's size) and sizes the
   pty the same. Viewers get a full screen at the new size, once it has been still for 100 ms.
 - **Windows**: ConPTY, which needs Windows 10 1809 or later *(from memory)*. ConPTY redraws
   output itself, so pass-through isn't byte for byte there. Input modes, mouse and speed
   must be tried on a real Windows machine *(unverified)*, so Windows has its own slice.
 - **Nested shares** are refused (an environment variable marks a shared shell).
-- **Leaving**: the terminal's settings are put back on exit and on a panic. A `kill -9`
-  can't be handled; `reset` fixes the window.
+- **Leaving**: two processes. The outer one only remembers how the terminal was and waits;
+  the inner one does the work. So the terminal is put back after a crash or a `kill -9` of
+  the inner one too. If the outer one is killed, the shell it was started from puts the
+  terminal back, as after any program *(from memory)*, and the inner one ends. Killing both
+  at once leaves a raw terminal: `reset` fixes it.
+- **No copies left behind**: a panic keeps its place in the source, never its message. On
+  Linux the inner process can't be dumped or read by other programs. Nothing is logged.
 
 ## What is sent
 
@@ -155,12 +169,15 @@ vim re-sends every row and reached the 64 KB/s limit in slice 0, so slice 3 firs
 sending "these rows moved".
 
 ```json
-{"t":"screen","epoch":3,"n":0,"cols":120,"rows":32,"cursor":[14,31],"part":[1,3],
- "lines":[{"row":0,"runs":[["$ cargo test",{"fg":2}]],"wrap":false}]}
-{"t":"rows","epoch":3,"n":41,"cursor":[0,31],"scrolled":[ … ],"skipped":0,"lines":[ … ]}
+{"t":"screen","epoch":3,"n":40,"part":[1,3],"size":[120,32],"cursor":[14,31],
+ "lines":[[0,{"r":["$ ",["cargo test",2,null,0]]}]],"past":[ … ]}
+{"t":"rows","epoch":3,"n":41,"part":[1,1],"cursor":[0,31],"shift":2,"scrolled":[ … ],"lines":[ … ]}
 {"t":"paused"}   {"t":"cut","lines":12}   {"t":"ended"}
 ```
 
+- A run is `"text"` or `["text", colour, background, attributes]`. One attribute says that
+  its cells are two columns wide, so viewers never guess widths. (`crates/terminal`; `cut`
+  comes with slice 5.)
 - **`screen`** is everything; **`rows`** is what changed since `n - 1`, with the lines that
   scrolled off the top. `epoch` changes with a resize, a pause and a hide.
 - **Pace**: at most 20 updates a second, and only when something changed. Under load we
@@ -168,8 +185,8 @@ sending "these rows moved".
   screen. More than 200 scrolled lines at once becomes "1,240 lines skipped".
 - **Joining late**: a `screen` plus the last 200 lines from this share. Lines from before a
   pause or a hide are never included.
-- **Scrollback**: the helper keeps 2,000 lines; a viewer keeps 5,000 from when they began
-  watching. The sharer's own scrollback from before the share is never read.
+- **Scrollback**: the helper keeps the 200 lines a late viewer gets; a viewer keeps 5,000
+  from when they began watching. The sharer's own scrollback from before the share is never read.
 - **Sizes**: the sharer's size rules. A viewer's text shrinks to fit down to 9 px, then the
   view scrolls sideways; **Actual size** is one click. Viewers never resize the sharer.
 - **Loss**: LiveKit's reliable packets hold 15 KiB, aren't buffered for someone who is
@@ -456,10 +473,12 @@ compression or encryption. `cargo deny` passes with the first row added (slice 0
 | Limit | Value |
 |---|---|
 | Shared terminals | 1 per person, 4 per call |
-| Grid | 500×200; bigger is cropped, and the sharer is told |
+| Grid | 500×200; in a bigger window programs get that much of it |
 | Updates | 20 a second, 64 KB/s, 15 KiB a packet |
 | Late join | The screen and 200 lines |
-| Scrollback | 2,000 lines in the helper, 5,000 at a viewer |
+| Scrollback | 200 lines in the helper, 5,000 at a viewer |
+| Output not yet read into the grid | 4 MB; the shell waits for it at most 1 s, once |
+| App not answering | 2 s |
 | Fresh screen | 1 per viewer every 2 s |
 | Suggestions | 500 characters, 10 a minute, 1 waiting per person, 5 in all |
 | Live typing | 1 person, 10 minutes, 20 messages a second of 1 KB |
@@ -487,7 +506,7 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 |---|---|---|
 | 0 | **Done, go.** `spike(terminal)`: LiveKit's live data permission and addressing on our version, the helper's size and cost, Ctrl+Y in zsh. bash 4+ and fish move to slice 6, PowerShell and ConPTY to slice 9 | S–M |
 | 1 | `feat(server): who shares a terminal and who watches` (`terminal.v1`, `share_terminal`, seat state, watch list, `allow_data`, the data right in `reconcile`, rechecks, goldens) | M |
-| 2 | `feat(term): yapp-term on macOS and Linux` (pty, pass-through, grid, updates, local socket) | M |
+| 2 | **Built.** `feat(term): yapp-term on macOS and Linux` (`apps/term`, `crates/terminal`: pty, pass-through, grid, updates, local socket) | M |
 | 3 | `feat(client-core): send and watch a terminal` (LiveKit data, catching up, measured bandwidth) | M |
 | 4 | `feat(desktop): terminals in a call` (tile, view, copying, start and stop, **Pause**, keyboard, screen readers), walked on screen | M |
 | 5 | `feat(term): hide lines and things that look like keys` | S |
