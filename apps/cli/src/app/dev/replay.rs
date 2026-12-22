@@ -340,6 +340,7 @@ mod tests {
                 workspace_id: WorkspaceId::new(),
                 version: "0.2.0".into(),
                 scopes: vec!["commands".into()],
+                features: Vec::new(),
             },
             me,
         }

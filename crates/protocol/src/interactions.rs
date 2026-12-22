@@ -7,26 +7,50 @@
 //! so their types are shared. Newer servers may add component kinds and fields: a
 //! client shows what it knows and skips the rest (`Unknown`).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::OffsetDateTime;
 use yapp_domain::command_option::OptionKind;
 use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
 
 use crate::bot::{BotMemberDto, BotMessageDto};
 use crate::http::{MessageDto, UserDto};
+use crate::widgets::WidgetNode;
 
-/// A button, a select or a note on a bot's message.
+/// A button, a select, a note or a card on a bot's message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", remote = "Self")]
 pub enum ComponentDto {
     Button(ButtonDto),
     Select(SelectDto),
     /// A quiet line between the text and the buttons (M3 slice 11): what changed, say,
     /// when a bot updates its message in place.
     Note(NoteDto),
-    /// A kind a newer server knows: not shown. A bot may never send it.
-    #[serde(other)]
-    Unknown,
+    /// A card under the text (`message_cards.v1`). The text always shows above it, so
+    /// an app that doesn't know cards still shows the message and its buttons.
+    Card(CardDto),
+    /// A kind a newer server knows, as it came: not shown. A bot may never send it.
+    #[serde(skip)]
+    Unknown(serde_json::Value),
+}
+
+impl ComponentDto {
+    /// Every kind above, as `type` names it.
+    const KINDS: &[&str] = &["button", "select", "note", "card"];
+}
+
+impl<'de> Deserialize<'de> for ComponentDto {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        crate::kinds::read(from, Self::KINDS, Self::deserialize, Self::Unknown)
+    }
+}
+
+impl Serialize for ComponentDto {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Unknown(as_it_came) => as_it_came.serialize(to),
+            known => Self::serialize(known, to),
+        }
+    }
 }
 
 /// A note: a short muted line, at most one a message.
@@ -34,6 +58,14 @@ pub enum ComponentDto {
 pub struct NoteDto {
     /// 1 to 100 characters, one line, nothing hidden.
     pub text: String,
+}
+
+/// A card: the nodes a widget has, in a message, at most one a message. Buttons go beside
+/// it, as the message's own components, never in it: an app that skips the card must
+/// still show them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardDto {
+    pub content: Vec<WidgetNode>,
 }
 
 /// A button: clicking it sends the bot `custom_id`.

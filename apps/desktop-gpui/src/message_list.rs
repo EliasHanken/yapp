@@ -203,10 +203,7 @@ impl MessageList {
         };
         match splice_plan(old_len, new_len, prepended) {
             Some(plan) => {
-                if plan.prepend > 0 {
-                    self.state.splice(0..0, plan.prepend);
-                }
-                self.state.splice(plan.tail_old, plan.tail_new);
+                move_rows(&self.state, &plan);
                 Ok(Refreshed::Kept { prepended })
             }
             None => {
@@ -246,6 +243,20 @@ pub fn splice_plan(old_len: usize, new_len: usize, prepended: usize) -> Option<S
         tail_old: tail_start..base,
         tail_new,
     })
+}
+
+/// Carry out `plan`, leaving the reader where they are. The rows that stay are measured
+/// again rather than replaced: replacing the row someone is reading sends them to the
+/// first of the replaced ones.
+fn move_rows(state: &ListState, plan: &SplicePlan) {
+    if plan.prepend > 0 {
+        state.splice(0..0, plan.prepend);
+    }
+    let (start, old_end) = (plan.tail_old.start, plan.tail_old.end);
+    let new_end = start + plan.tail_new;
+    let kept = old_end.min(new_end);
+    state.splice(kept..old_end, new_end - kept);
+    state.remeasure_items(start..kept);
 }
 
 #[cfg(test)]
@@ -462,5 +473,100 @@ mod pending_tests {
             !shows_pending(sent_at, sent_at - 50),
             "a clock step back is not slow"
         );
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use gpui::{
+        Context, IntoElement, ListOffset, Render, TestAppContext, VisualTestContext, Window, div,
+        list, point, prelude::*, size,
+    };
+
+    /// A list of rows this high, as a channel draws its messages.
+    struct Rows {
+        state: ListState,
+        heights: Rc<RefCell<Vec<f32>>>,
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let heights = self.heights.clone();
+            list(self.state.clone(), move |ix, _, _| {
+                div().h(px(heights.borrow()[ix])).w_full().into_any()
+            })
+            .size_full()
+        }
+    }
+
+    /// Thirty rows of 20 px in a window of 100, following the newest.
+    fn thirty(cx: &mut VisualTestContext) -> (gpui::Entity<Rows>, Rc<RefCell<Vec<f32>>>) {
+        let state = ListState::new(30, ListAlignment::Bottom, px(40.));
+        state.set_follow_mode(FollowMode::Tail);
+        let heights = Rc::new(RefCell::new(vec![20.; 30]));
+        let rows = cx.new(|_| Rows {
+            state,
+            heights: heights.clone(),
+        });
+        draw(&rows, cx);
+        (rows, heights)
+    }
+
+    fn draw(rows: &gpui::Entity<Rows>, cx: &mut VisualTestContext) {
+        let view = rows.clone();
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
+            view.into_any_element()
+        });
+    }
+
+    /// A card near the newest message changes, over and over, while someone reads a
+    /// little further up: what they read stays where it is.
+    #[gpui::test]
+    fn a_changed_message_leaves_the_reader_where_they_were(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let (rows, heights) = thirty(cx);
+        let state = rows.read_with(cx, |r, _| r.state.clone());
+        let place = ListOffset {
+            item_ix: 12,
+            offset_in_item: px(7.),
+        };
+        state.pause_following_tail();
+        state.scroll_to(place);
+        draw(&rows, cx);
+        for height in [60., 80., 40.] {
+            heights.borrow_mut()[28] = height;
+            move_rows(&state, &splice_plan(30, 30, 0).unwrap());
+            draw(&rows, cx);
+            let top = state.logical_scroll_top();
+            assert_eq!((top.item_ix, top.offset_in_item), (12, px(7.)));
+        }
+        // And so does a new message, which only adds a row below.
+        heights.borrow_mut().push(20.);
+        move_rows(&state, &splice_plan(30, 31, 0).unwrap());
+        draw(&rows, cx);
+        assert_eq!(state.item_count(), 31);
+        assert_eq!(state.logical_scroll_top().item_ix, 12);
+        // Or one that goes, as a failed send you discard.
+        heights.borrow_mut().pop();
+        move_rows(&state, &splice_plan(31, 30, 0).unwrap());
+        draw(&rows, cx);
+        assert_eq!(state.item_count(), 30);
+        assert_eq!(state.logical_scroll_top().item_ix, 12);
+    }
+
+    #[gpui::test]
+    fn a_reader_at_the_newest_message_stays_there_as_a_card_grows(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let (rows, heights) = thirty(cx);
+        let state = rows.read_with(cx, |r, _| r.state.clone());
+        heights.borrow_mut()[29] = 60.;
+        move_rows(&state, &splice_plan(30, 30, 0).unwrap());
+        draw(&rows, cx);
+        assert!(state.is_following_tail());
+        assert_eq!(state.logical_scroll_top().item_ix, 30, "past the last row");
     }
 }

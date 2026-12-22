@@ -12,6 +12,8 @@ use yapp_domain::{
 };
 use yapp_protocol::gateway::ReactionChange;
 use yapp_protocol::http::{ChannelDto, MessageDto, ReactionDto, UserDto, WorkspaceDto};
+use yapp_protocol::interactions::{CardDto, ComponentDto};
+use yapp_protocol::widgets::WidgetNode;
 
 struct Fx {
     _dir: tempfile::TempDir,
@@ -65,7 +67,10 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
 }
 
 async fn fixture() -> Fx {
-    let dir = tempfile::tempdir().unwrap();
+    fixture_in(tempfile::tempdir().unwrap()).await
+}
+
+async fn fixture_in(dir: tempfile::TempDir) -> Fx {
     let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
     let ws = WorkspaceId::new();
     let (x, y) = (ChannelId::new(), ChannelId::new());
@@ -946,7 +951,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 32);
+    assert_eq!(version, 33);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1333,6 +1338,101 @@ async fn a_newer_copy_with_no_reactions_clears_held_ones() {
     f.cache.apply_messages(vec![newer]).await.unwrap();
     let v = f.cache.open_channel(f.x).unwrap();
     assert!(v.rows(0..1).unwrap()[0].reactions.is_empty());
+}
+
+/// A bot may change its card often: the row stays where it is, showing the new card, and
+/// what's unread stays as it was.
+#[tokio::test]
+async fn a_changed_card_stays_in_place_and_marks_nothing_unread() {
+    let f = fixture().await;
+    let bot = UserDto {
+        bot: true,
+        ..user("whos-in")
+    };
+    let card = |value| {
+        let content = vec![WidgetNode::Progress {
+            label: None,
+            value,
+            max: 5,
+        }];
+        vec![ComponentDto::Card(CardDto { content })]
+    };
+    let posted = MessageDto {
+        components: card(1),
+        ..msg(f.x, 1, &bot, "Who's in?")
+    };
+    let after = msg(f.x, 2, &user("a"), "me!");
+    f.cache
+        .apply_messages(vec![posted.clone(), after])
+        .await
+        .unwrap();
+    let unread = f.cache.unread(f.x, f.me.id).unwrap();
+    for n in 2..=4 {
+        let changed = MessageDto {
+            components: card(n),
+            rev: u64::from(n),
+            edited_at: Some(datetime!(2026-12-14 05:00:00 UTC)),
+            ..posted.clone()
+        };
+        f.cache.apply_messages(vec![changed]).await.unwrap();
+    }
+    assert_eq!(f.cache.unread(f.x, f.me.id).unwrap(), unread);
+    let rows = f.cache.open_channel(f.x).unwrap().rows(0..2).unwrap();
+    assert_eq!(rows[0].body, "Who's in?");
+    assert_eq!(rows[0].components, card(4));
+    assert_eq!(rows[1].body, "me!");
+}
+
+/// An app from before v33 kept a component it didn't know as just "unknown". Once
+/// updated it fetches those channels again, and only those.
+#[tokio::test]
+async fn a_channel_whose_components_were_lost_is_fetched_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite3");
+    let f = fixture_in(dir).await;
+    let bot = user("whos-in");
+    for channel in [f.x, f.y] {
+        let batch = vec![msg(channel, 1, &bot, "one"), msg(channel, 2, &bot, "two")];
+        f.cache.apply_messages(batch).await.unwrap();
+    }
+    let body = MessageBody::parse("not sent yet").unwrap();
+    f.cache
+        .enqueue_send(f.x, ClientMessageId::new(), body, f.me.clone(), 5)
+        .await
+        .unwrap();
+    let Fx {
+        _dir, cache, x, y, ..
+    } = f;
+    drop(cache);
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute(
+            "UPDATE messages SET components = '[{\"type\":\"unknown\"}]'
+             WHERE channel_id = ?1 AND seq = 1",
+            [x.as_uuid().as_bytes().to_vec()],
+        )
+        .unwrap();
+        // Someone writing about it is not it.
+        c.execute(
+            "UPDATE messages SET components = ?2 WHERE channel_id = ?1 AND seq = 1",
+            rusqlite::params![
+                y.as_uuid().as_bytes().to_vec(),
+                r#"[{"type":"note","text":"\"type\":\"unknown\""}]"#
+            ],
+        )
+        .unwrap();
+        c.execute_batch("PRAGMA user_version = 32;").unwrap();
+    }
+    let cache = Cache::open(&path).unwrap();
+    let bodies = |channel| {
+        let view = cache.open_channel(channel).unwrap();
+        let rows = view.rows(0..view.len()).unwrap();
+        rows.into_iter().map(|r| r.body).collect::<Vec<_>>()
+    };
+    assert_eq!(bodies(x), ["not sent yet"], "what you wrote stays");
+    assert_eq!(cache.resume_map().unwrap()[&x], Seq::ZERO, "fetched anew");
+    assert_eq!(bodies(y), ["one", "two"], "the others stay as they are");
+    assert_eq!(cache.resume_map().unwrap()[&y], seq(2));
 }
 
 #[tokio::test]

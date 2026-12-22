@@ -8,8 +8,10 @@ use gpui::{
     Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, div, prelude::FluentBuilder as _,
 };
-use yapp_domain::{Power, ReportId, Role};
-use yapp_protocol::reports::{ReportEntryDto, ReportGroupDto, ReportReason, ResolveAction};
+use yapp_domain::{ChannelId, Power, ReportId, Role, UserId};
+use yapp_protocol::reports::{
+    ReportEntryDto, ReportGroupDto, ReportReason, ReportSnapshotDto, ResolveAction,
+};
 
 use super::{MembersPanel, section};
 use crate::blocking::shown_name;
@@ -113,6 +115,33 @@ impl MembersPanel {
         }
     }
 
+    /// Who and what the reported message's card named, as far as this moderator may know:
+    /// from the workspace's members and their own channels.
+    fn named_on_card(&self, snapshot: &ReportSnapshotDto) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let (false, Remote::Loaded(members)) = (snapshot.people.is_empty(), &self.members) {
+            let known = |id: &UserId| {
+                let member = members.iter().find(|m| m.user.id == *id)?;
+                Some(shown_name(&member.user).to_owned())
+            };
+            let named = listed(&snapshot.people, known, "not in this workspace");
+            lines.push(format!("People on its card: {named}"));
+        }
+        if !snapshot.channels.is_empty() {
+            let mine = (self.client.workspaces().unwrap_or_default().into_iter())
+                .find(|w| w.id == self.target.workspace)
+                .map(|w| w.channels)
+                .unwrap_or_default();
+            let known = |id: &ChannelId| {
+                let channel = mine.iter().find(|c| c.id == *id)?;
+                Some(channel.name.clone())
+            };
+            let named = listed(&snapshot.channels, known, "you can't see");
+            lines.push(format!("Channels on its card: {named}"));
+        }
+        lines
+    }
+
     /// Resolve `group` with `action`, asking first unless it's dismissing it.
     fn resolve(&mut self, group: &ReportGroupDto, action: ResolveAction, cx: &mut Context<Self>) {
         let Some(id) = group.reports.first().map(|r| r.id) else {
@@ -205,6 +234,11 @@ impl MembersPanel {
                 } else {
                     s.body.clone()
                 }))
+                .children(
+                    self.named_on_card(s)
+                        .into_iter()
+                        .map(|line| div().text_color(c.muted).child(line)),
+                )
                 .when(!files.is_empty(), |d| {
                     d.child(div().text_color(c.muted).child(format!("Files: {files}")))
                 })
@@ -259,12 +293,23 @@ impl MembersPanel {
     }
 }
 
+/// The names of those of `ids` that are `known`, then how many aren't: "Bob, 1
+/// not in this workspace".
+fn listed<T>(ids: &[T], known: impl Fn(&T) -> Option<String>, others: &str) -> String {
+    let mut names: Vec<String> = ids.iter().filter_map(known).collect();
+    let unknown = ids.len() - names.len();
+    if unknown > 0 {
+        names.push(format!("{unknown} {others}"));
+    }
+    names.join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use time::OffsetDateTime;
-    use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
+    use yapp_domain::{MessageId, WorkspaceId};
     use yapp_protocol::http::UserDto;
-    use yapp_protocol::reports::{ReportSnapshotDto, ReportStatus};
+    use yapp_protocol::reports::ReportStatus;
 
     use super::*;
 
@@ -301,10 +346,22 @@ mod tests {
                 author: Some(user("Carol")),
                 body: "buy now".into(),
                 files: Vec::new(),
+                people: Vec::new(),
+                channels: Vec::new(),
                 sent_at: OffsetDateTime::UNIX_EPOCH,
                 deleted_since,
             }),
         }
+    }
+
+    #[test]
+    fn a_cards_ids_are_named_only_if_the_moderator_has_them() {
+        let (bob, stranger) = (user("Bob"), UserId::new());
+        let known = |id: &UserId| (*id == bob.id).then(|| bob.display_name.clone());
+        let say = |ids: &[UserId]| listed(ids, known, "not in this workspace");
+        assert_eq!(say(&[bob.id]), "Bob");
+        assert_eq!(say(&[stranger, bob.id]), "Bob, 1 not in this workspace");
+        assert_eq!(say(&[stranger]), "1 not in this workspace");
     }
 
     #[test]
