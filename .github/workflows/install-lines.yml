@@ -1,0 +1,47 @@
+# Runs the install lines in README.md for real, against the published releases.
+name: install-lines
+
+on:
+  pull_request:
+    paths: [install.sh, install.ps1, .github/workflows/install-lines.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    env:
+      YAPP_NO_START: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Windows' own PowerShell first, then the new one, which updates what's there.
+      - shell: powershell
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          if ((Get-Item "$env:LOCALAPPDATA\Programs\YAPP\YAPP.exe").Length -lt 20MB) { throw 'no app' }
+      - shell: pwsh
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          if ((Get-Item "$env:LOCALAPPDATA\Programs\YAPP\YAPP.exe").Length -lt 20MB) { throw 'no app' }
+  linux:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 0.0.2 by name: it's the only one until 0.0.3. Installed here, not opened.
+      - run: |
+          for run in 1 2; do
+            YAPP_VERSION=0.0.2 sh <install.sh
+            test -x ~/.local/bin/yapp
+            test "$(stat -c %s ~/.local/bin/yapp)" -gt 20000000
+          done
+          grep -qx "Exec=\"$HOME/.local/bin/yapp\" %u" ~/.local/share/applications/yapp.desktop
+          test "$(find ~/.local/bin -name '.yapp-new.*' | wc -l)" -eq 0
