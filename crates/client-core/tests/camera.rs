@@ -403,10 +403,7 @@ async fn others_cameras_come_without_a_click_but_only_while_drawn(pool: PgPool) 
     let room = lounge(&env, &alice).await;
     join(&alice, room).await;
     join(&bob, room).await;
-    let tiles = CameraView::Tiles {
-        tile: TILE,
-        enlarged: None,
-    };
+    let tiles = CameraView::Tiles(TILE);
     bob.show_cameras(tiles);
     alice.start_camera().await.unwrap();
 
@@ -430,10 +427,7 @@ async fn others_cameras_come_without_a_click_but_only_while_drawn(pool: PgPool) 
     assert_eq!(tokio::time::timeout(T, waiting).await.unwrap(), env.s.alice);
     assert_eq!(bob.camera_frame(env.s.alice).map(|f| f.width), Some(320));
 
-    bob.show_cameras(CameraView::Tiles {
-        tile: TILE,
-        enlarged: Some((env.s.alice, BIG)),
-    });
+    bob.show_cameras(CameraView::Enlarged(env.s.alice, BIG));
     let enlarged = || async { on_bob.receives(0, env.s.alice) == Some(BIG) };
     assert!(eventually(T, enlarged).await, "enlarged: the full size");
 

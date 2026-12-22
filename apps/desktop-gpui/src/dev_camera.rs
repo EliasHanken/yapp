@@ -9,6 +9,7 @@
 //! - `YAPP_TEST_CAMERA=denied`: the system refuses the camera (no permission).
 //! - `YAPP_TEST_CAMERA=in-use`: another app has it.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use yapp_media_livekit::capture::{
@@ -42,6 +43,13 @@ pub(crate) fn mode(value: Option<&str>) -> Result<Option<Mode>, String> {
             "{VAR}={other:?}: use 1, unplug, denied or in-use (or leave it unset)"
         )),
     }
+}
+
+/// Whether the app runs with the test camera.
+pub(crate) fn wanted() -> bool {
+    static WANTED: LazyLock<bool> =
+        LazyLock::new(|| matches!(mode(std::env::var(VAR).ok().as_deref()), Ok(Some(_))));
+    *WANTED
 }
 
 /// The test camera, behaving as its [`Mode`] says.

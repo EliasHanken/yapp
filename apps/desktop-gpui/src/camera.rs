@@ -16,9 +16,23 @@ use yapp_protocol::http::VoiceStateDto;
 use crate::icons::Icon;
 use crate::watching::SHARE_TILE_WIDTH;
 
-/// Whether this build shows the camera button: dev builds only, until the first-time
-/// preview comes (camera slice 7).
-pub(crate) const CAMERA_BUTTON: bool = cfg!(debug_assertions);
+/// Whether the camera button shows: only in dev builds run with the test camera
+/// (`dev_camera.rs`), until the first-time preview comes (camera slice 7). So no app opens
+/// a real camera yet.
+pub(crate) fn camera_shown() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        crate::dev_camera::wanted()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
+/// What closing the window says, as it turns your camera off: with the window away,
+/// nothing would show that it's on.
+pub(crate) const OFF_WITH_WINDOW: &str = "Your camera turned off when you closed the window.";
 
 /// A camera tile's width on the stage, as a share's; it keeps a 16:9 shape.
 pub(crate) const CAMERA_TILE_WIDTH: f32 = SHARE_TILE_WIDTH;
@@ -32,8 +46,8 @@ pub(crate) enum CameraAction {
     TurnOff,
 }
 
-/// The stage's camera button. Like mute and deafen it keeps its name, and says whether
-/// the camera is on with its icon and pressed state.
+/// The stage's camera button. Like mute and deafen it keeps its name, its icon is crossed
+/// out while people don't see you, and it's pressed while the camera is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CameraButton {
     pub action: CameraAction,
@@ -55,15 +69,15 @@ pub(crate) fn camera_button(
         return None;
     }
     let (action, icon, pressed, label) = match camera {
-        YourCamera::On => (CameraAction::TurnOff, Icon::CameraOff, true, "Camera"),
+        YourCamera::On => (CameraAction::TurnOff, Icon::Camera, true, "Camera"),
         YourCamera::Starting => (
             CameraAction::TurnOff,
-            Icon::CameraOff,
+            Icon::Camera,
             true,
             "Camera (starting…)",
         ),
         YourCamera::Off | YourCamera::Stopped(_) if connected => {
-            (CameraAction::TurnOn, Icon::Camera, false, "Camera")
+            (CameraAction::TurnOn, Icon::CameraOff, false, "Camera")
         }
         YourCamera::Off | YourCamera::Stopped(_) => return None,
     };
@@ -153,20 +167,18 @@ pub(crate) fn draws_camera(
     }
 }
 
-/// How the app draws others' cameras now, for client-core: in tiles while the stage of
-/// your call is on screen (`in_view`), with `enlarged` (who, and the area it fills in
-/// points) at its own size; otherwise hidden. `scale` is the screen's pixels a point.
+/// How the app draws others' cameras now, for client-core: `enlarged` alone (who, and
+/// the area it fills in points), else in tiles while the stage of your call is on screen
+/// (`in_view`), else hidden. `scale` is the screen's pixels a point.
 pub(crate) fn camera_view(
     in_view: bool,
     enlarged: Option<(UserId, f32, f32)>,
     scale: f32,
 ) -> CameraView {
-    if !in_view && enlarged.is_none() {
-        return CameraView::Hidden;
-    }
-    CameraView::Tiles {
-        tile: pixels(CAMERA_TILE_WIDTH, CAMERA_TILE_HEIGHT, scale),
-        enlarged: enlarged.map(|(user, width, height)| (user, pixels(width, height, scale))),
+    match enlarged {
+        Some((user, width, height)) => CameraView::Enlarged(user, pixels(width, height, scale)),
+        None if in_view => CameraView::Tiles(pixels(CAMERA_TILE_WIDTH, CAMERA_TILE_HEIGHT, scale)),
+        None => CameraView::Hidden,
     }
 }
 
@@ -203,7 +215,7 @@ mod tests {
             off,
             CameraButton {
                 action: CameraAction::TurnOn,
-                icon: Icon::Camera,
+                icon: Icon::CameraOff,
                 pressed: false,
                 label: "Camera",
             }
@@ -211,7 +223,7 @@ mod tests {
         let on = camera_button(true, true, true, &ON).expect("a button");
         assert_eq!(
             (on.action, on.icon, on.pressed, on.label),
-            (CameraAction::TurnOff, Icon::CameraOff, true, "Camera")
+            (CameraAction::TurnOff, Icon::Camera, true, "Camera")
         );
         let starting = camera_button(true, true, true, &YourCamera::Starting).expect("a button");
         assert_eq!(
@@ -362,31 +374,22 @@ mod tests {
         assert_eq!(camera_view(false, None, 2.0), CameraView::Hidden);
         assert_eq!(
             camera_view(true, None, 2.0),
-            CameraView::Tiles {
-                tile: TileSize {
-                    width: 512,
-                    height: 288,
-                },
-                enlarged: None,
-            },
+            CameraView::Tiles(TileSize {
+                width: 512,
+                height: 288,
+            }),
             "a tile on a Retina screen"
         );
         let ada = UserId::new();
         assert_eq!(
             camera_view(false, Some((ada, 1200.0, 700.0)), 1.5),
-            CameraView::Tiles {
-                tile: TileSize {
-                    width: 384,
-                    height: 216,
-                },
-                enlarged: Some((
-                    ada,
-                    TileSize {
-                        width: 1800,
-                        height: 1050,
-                    }
-                )),
-            },
+            CameraView::Enlarged(
+                ada,
+                TileSize {
+                    width: 1800,
+                    height: 1050,
+                }
+            ),
             "enlarged, it fills the main area"
         );
     }

@@ -437,6 +437,15 @@ impl Shell {
                 }
                 this.mark_seen_if_watching(cx);
             }),
+            // Out of sight nothing is drawn, so this is said here: others' cameras pause,
+            // and come back with the redraw.
+            cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.follow_cameras(window);
+                cx.notify();
+            }),
+            cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
+                this.camera_off_with_window(cx)
+            }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
                 // In a command's form or after its chip, ↑ in an empty field isn't "edit
                 // your last".

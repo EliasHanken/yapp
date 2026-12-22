@@ -6,7 +6,13 @@
 //! The window opens centered on the main display, or on the one `YAPP_DISPLAY` names
 //! (for development: a spare screen to test on); the displays are logged at start.
 
-use gpui::{App, Bounds, DisplayId, Pixels, Size, Window};
+use gpui::{App, Bounds, DisplayId, Global, Pixels, Size, Window};
+
+/// Set each time closing the window hides the app: observe it for what must not go on
+/// with no window to show it (your camera).
+pub(crate) struct PutAway;
+
+impl Global for PutAway {}
 
 /// Set up what closing `window`, the app's only window, does on this platform.
 pub fn manage(window: &Window, cx: &mut App) {
@@ -22,9 +28,10 @@ pub fn manage(window: &Window, cx: &mut App) {
     }
 }
 
-/// Closing `window` hides the app (by `hide`) and keeps the window.
+/// Closing `window` says so ([`PutAway`]), hides the app (by `hide`) and keeps the window.
 pub(crate) fn hide_on_close(window: &Window, cx: &App, hide: impl Fn(&mut App) + 'static) {
     window.on_window_should_close(cx, move |_, cx| {
+        cx.set_global(PutAway);
         hide(cx);
         false
     });
@@ -97,9 +104,18 @@ mod tests {
         let cx = cx.add_empty_window();
         let hidden = Rc::new(Cell::new(false));
         let flag = hidden.clone();
-        cx.update(|window, cx| hide_on_close(window, cx, move |_| flag.set(true)));
+        let told = Rc::new(Cell::new(0));
+        let count = told.clone();
+        cx.update(|window, cx| {
+            hide_on_close(window, cx, move |_| flag.set(true));
+            cx.observe_global::<PutAway>(move |_| count.set(count.get() + 1))
+                .detach();
+        });
 
         assert!(!cx.simulate_close(), "the window stays");
         assert!(hidden.get(), "the app is hidden");
+        assert_eq!(told.get(), 1, "whoever must know was told");
+        cx.simulate_close();
+        assert_eq!(told.get(), 2, "every time");
     }
 }

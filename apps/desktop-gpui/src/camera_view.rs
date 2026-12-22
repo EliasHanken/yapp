@@ -10,13 +10,13 @@ use gpui::{
     ObjectFit, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{CallState, YourCamera};
+use yapp_client_core::call::{CallState, CameraView, YourCamera};
 use yapp_domain::UserId;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::camera::{
-    CAMERA_BUTTON, CAMERA_TILE_HEIGHT, CAMERA_TILE_WIDTH, CameraAction, camera_button, camera_name,
-    camera_view, draws_camera, start_error,
+    CAMERA_TILE_HEIGHT, CAMERA_TILE_WIDTH, CameraAction, OFF_WITH_WINDOW, camera_button,
+    camera_name, camera_shown, camera_view, draws_camera, start_error,
 };
 use crate::icons::{Icon, icon};
 use crate::share_video::mirrored;
@@ -52,14 +52,18 @@ impl Shell {
             .collect()
     }
 
-    /// Whether the stage of your call is on screen: open here, not folded away, and
+    /// Whether the main area shows your call: its channel is open, with no page (friends,
+    /// message requests) over it.
+    fn call_in_view(&self) -> bool {
+        let here = self.client.voice_here();
+        here.is_some() && self.channel == here && !self.page_open()
+    }
+
+    /// Whether the stage of your call is on screen: in view, not folded away, and
     /// nothing enlarged over it.
     fn call_stage_in_view(&self) -> bool {
-        let Some(here) = self.client.voice_here() else {
-            return false;
-        };
-        self.channel == Some(here)
-            && self.stage_folded != Some(here)
+        self.call_in_view()
+            && self.stage_folded != self.channel
             && self.enlarged_camera.is_none()
             && self.enlarged_share_here().is_none()
     }
@@ -68,8 +72,7 @@ impl Shell {
     /// while its tile still draws it.
     pub(crate) fn enlarged_camera_here(&self) -> Option<UserId> {
         let user = self.enlarged_camera?;
-        let here = self.client.voice_here()?;
-        (self.channel == Some(here) && self.drawn_cameras().contains(&user)).then_some(user)
+        (self.call_in_view() && self.drawn_cameras().contains(&user)).then_some(user)
     }
 
     /// Fill the main area with `user`'s camera (`None`: back to the stage). One thing
@@ -84,7 +87,13 @@ impl Shell {
 
     /// Tell client-core how big others' cameras are drawn now, so the media server sends
     /// the layer that fits (none while they're off screen), and how big your own is.
+    /// Nothing is on screen while the window isn't: behind others, minimised or closed.
     pub(crate) fn follow_cameras(&self, window: &Window) {
+        if !window.visibility().is_visible() {
+            self.client.show_cameras(CameraView::Hidden);
+            self.client.show_your_camera(None);
+            return;
+        }
         let scale = window.scale_factor();
         let size = window.viewport_size();
         let area = (f32::from(size.width), f32::from(size.height));
@@ -133,8 +142,7 @@ impl Shell {
     /// Take the waiting picture of `user`'s camera if it's on screen; your own is
     /// mirrored. Returns whether there was one.
     fn take_camera_frame(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
-        let here = self.client.voice_here();
-        let enlarged = here.is_some() && self.channel == here && self.enlarged_camera == Some(user);
+        let enlarged = self.call_in_view() && self.enlarged_camera == Some(user);
         let on_screen = enlarged || self.call_stage_in_view();
         let Some(frame) = on_screen.then(|| self.client.camera_frame(user)).flatten() else {
             return false;
@@ -188,10 +196,19 @@ impl Shell {
         cx.notify();
     }
 
+    /// The window was closed, which hides the app: turn your camera off, and say so when
+    /// it's back.
+    pub(crate) fn camera_off_with_window(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.client.camera(), YourCamera::On | YourCamera::Starting) {
+            self.stop_camera(cx);
+            self.your_camera.note = Some(OFF_WITH_WINDOW.to_owned());
+        }
+    }
+
     /// The stage's camera button, where there is one (see [`camera_button`]).
     pub(crate) fn render_camera_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let button = camera_button(
-            CAMERA_BUTTON,
+            camera_shown(),
             self.client.camera_available(),
             self.client.call_state() == CallState::Connected,
             &self.client.camera(),
@@ -205,13 +222,12 @@ impl Shell {
     }
 
     /// On the voice bar while your camera is on or starting, wherever you are in the
-    /// app: a pressed camera mark that turns it off.
+    /// app: a camera mark that turns it off.
     pub(crate) fn render_voice_bar_camera(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !matches!(self.client.camera(), YourCamera::On | YourCamera::Starting) {
             return None;
         }
         let element = IconButton::new("voice-bar-camera", Icon::Camera, "Turn off camera")
-            .toggled(true)
             .build(&self.theme)
             .on_click(cx.listener(|this, _, _, cx| this.stop_camera(cx)));
         Some(element.into_any_element())
@@ -243,6 +259,8 @@ impl Shell {
             false => c.line,
         };
         let video = match self.camera_videos.get(user) {
+            // All of yours, edges included: you see what the others can.
+            Some(shown) if user == self.client.user_id() => picture(shown, ObjectFit::Contain),
             Some(shown) => picture(shown, ObjectFit::Cover),
             None => div()
                 .size_full()

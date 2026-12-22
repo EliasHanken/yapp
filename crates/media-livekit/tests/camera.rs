@@ -61,10 +61,7 @@ async fn a_camera_reaches_others_at_the_size_they_draw_and_costs_nothing_paused(
         stack.sign_in("bob", 660.0).await,
     );
     let lounge = stack.everyone_joins(&alice, &[&alice, &bob]).await;
-    bob.client.show_cameras(CameraView::Tiles {
-        tile: TILE,
-        enlarged: None,
-    });
+    bob.client.show_cameras(CameraView::Tiles(TILE));
     assert!(alice.client.camera_available());
     alice.client.start_camera().await.unwrap();
     assert_eq!(alice.client.camera(), YourCamera::On);
@@ -74,10 +71,7 @@ async fn a_camera_reaches_others_at_the_size_they_draw_and_costs_nothing_paused(
         "a small tile gets the 180p layer: {:?}",
         bob.client.call_stats()
     );
-    bob.client.show_cameras(CameraView::Tiles {
-        tile: TILE,
-        enlarged: Some((alice.id, BIG)),
-    });
+    bob.client.show_cameras(CameraView::Enlarged(alice.id, BIG));
     assert!(
         a_frame_this_wide(&bob.client, alice.id, BIG.width).await,
         "enlarged, the full 720p: {:?}",
