@@ -222,7 +222,9 @@ async fn only_if_nobody_replies_reminds_only_after_silence(pool: PgPool) {
     let c = Ctx::with_config(pool, quick()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let ch = c.s.a_general;
-    let only = || json!({"remind_at": in_ms(800), "only_if_no_reply": true});
+    // Far off, so that none comes due before all is written and looked at, however slow
+    // the machine is; then their time comes at once.
+    let only = || json!({"remind_at": in_ms(3_600_000), "only_if_no_reply": true});
 
     // Bob writes in the channel after it: dropped.
     let answered = c.say(&alice, ch, json!({"body": "can you review?"})).await;
@@ -236,7 +238,7 @@ async fn only_if_nobody_replies_reminds_only_after_silence(pool: PgPool) {
     let silent = c.say(&alice, ch, json!({"body": "anyone?"})).await;
     c.remind(&alice, ch, silent.id, only()).await;
     let plain = c.say(&alice, ch, json!({"body": "lunch?"})).await;
-    c.remind(&alice, ch, plain.id, json!({"remind_at": in_ms(800)}))
+    c.remind(&alice, ch, plain.id, json!({"remind_at": in_ms(3_600_000)}))
         .await;
     c.say(&alice, ch, json!({"body": "hello?"})).await;
     c.say(
@@ -249,7 +251,11 @@ async fn only_if_nobody_replies_reminds_only_after_silence(pool: PgPool) {
         .await;
     assert_eq!(c.reminders(&alice).await.len(), 4, "all waiting");
 
-    eventually(3, || async {
+    sqlx::query("UPDATE message_reminders SET remind_at = now()")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    eventually(10, || async {
         let now = c.reminders(&alice).await;
         now.len() == 2 && now.iter().all(|r| r.due_since.is_some())
     })
