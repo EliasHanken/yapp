@@ -1,0 +1,125 @@
+//! Temporary voice rooms in the app's core (`rooms.v1`,
+//! docs/plans/2026-12-22-temporary-rooms.md), against the real server: a member makes one
+//! and joins it, everyone's list has it and loses it, and only its maker's app knows it
+//! as theirs.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::time::Duration;
+
+use sqlx::PgPool;
+use support::{Env, eventually, server_config};
+use yapp_client_core::cache::Timeline;
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
+use yapp_domain::{ChannelId, ChannelKind, RoomMakers};
+use yapp_protocol::rooms::RoomSettingsDto;
+
+async fn online(c: &ClientHandle) {
+    assert!(
+        eventually(Duration::from_secs(10), || async {
+            c.connection() == ConnectionState::Online
+        })
+        .await
+    );
+}
+
+fn name_of(c: &ClientHandle, channel: ChannelId) -> Option<String> {
+    let all = c.workspaces().unwrap();
+    let mut channels = all.into_iter().flat_map(|w| w.channels);
+    channels.find(|ch| ch.id == channel).map(|ch| ch.name)
+}
+
+async fn sees(c: &ClientHandle, channel: ChannelId, there: bool) {
+    let ok = eventually(Duration::from_secs(5), || async {
+        name_of(c, channel).is_some() == there
+    });
+    assert!(ok.await, "{}", if there { "listed" } else { "gone" });
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_room_comes_and_goes_in_everyones_list(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ws = env.s.ws_a;
+    assert!(bob.server_has_rooms() && bob.may_start_rooms(ws));
+    assert_eq!(bob.my_room(ws), None);
+
+    let room = bob.start_room(ws, false).await.unwrap();
+    assert_eq!(name_of(&bob, room).as_deref(), Some("bobs-room"));
+    assert_eq!(bob.my_room(ws), Some(room));
+    assert_eq!(bob.room(room).unwrap().made_by, Some(bob.user_id()));
+    assert!(bob.room(env.s.a_general).is_none(), "a channel that stays");
+    bob.join_voice(room).await.unwrap();
+
+    sees(&alice, room, true).await;
+    assert_eq!(alice.my_room(ws), None, "bob's, not alice's");
+    let there = eventually(Duration::from_secs(5), || async {
+        alice.voice_in(room).len() == 1
+    });
+    assert!(there.await, "who's in it");
+
+    bob.rename_room(room, "movie-night").await.unwrap();
+    assert_eq!(name_of(&bob, room).as_deref(), Some("movie-night"));
+    let draft = Timeline::Channel(room);
+    alice.save_draft(draft, "coming").await.unwrap();
+
+    bob.end_room(room).await.unwrap();
+    assert_eq!(bob.my_room(ws), None);
+    assert_eq!(name_of(&bob, room), None);
+    assert_eq!(bob.my_voice_channel(), None, "out of it");
+    sees(&alice, room, false).await;
+    assert!(alice.room(room).is_none());
+    assert_eq!(alice.draft(draft).unwrap(), "", "nothing of it is kept");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_empty_one_leaves_the_list_by_itself(pool: PgPool) {
+    let config = yapp_server::app::Config {
+        room_empty_for: Duration::from_millis(600),
+        rooms_every: Duration::from_millis(50),
+        ..server_config()
+    };
+    let env = Env::with_config(pool, config).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let room = bob.start_room(env.s.ws_a, false).await.unwrap();
+    sees(&alice, room, true).await;
+    sees(&alice, room, false).await;
+    sees(&bob, room, false).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn admins_set_who_makes_them_and_the_app_follows(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ws = env.s.ws_a;
+    assert!(matches!(
+        bob.room_settings(ws).await,
+        Err(ClientError::Forbidden)
+    ));
+    let mut settings = alice.room_settings(ws).await.unwrap();
+    assert_eq!(settings.who, RoomMakers::Everyone);
+    settings.who = RoomMakers::Moderators;
+    let kept: RoomSettingsDto = alice.set_room_settings(ws, settings).await.unwrap();
+    assert_eq!(kept, settings);
+    let off = eventually(Duration::from_secs(5), || async {
+        !bob.may_start_rooms(ws)
+    });
+    assert!(off.await, "the button goes");
+    assert!(matches!(
+        bob.start_room(ws, false).await,
+        Err(ClientError::Forbidden)
+    ));
+
+    let room = alice.start_room(ws, true).await.unwrap();
+    let all = alice.workspaces().unwrap();
+    let mut channels = all.iter().flat_map(|w| &w.channels);
+    let private = channels.find(|c| c.id == room).unwrap();
+    assert_eq!(private.kind, ChannelKind::Private);
+}

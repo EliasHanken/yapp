@@ -18,7 +18,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, MCP, MODERATION, MUTE_TIMED,
-    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
+    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROOMS, THREADS, THREADS_ALSO,
     THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME, app_features,
 };
 
@@ -68,6 +68,8 @@ pub(crate) struct Shared {
     pub(crate) peace: crate::peace::Peace,
     /// Which workspaces' rules wait for you (beta slice 6).
     pub(crate) welcome: crate::welcome::Welcome,
+    /// Temporary voice rooms, and where you may make one.
+    pub(crate) rooms: crate::rooms::Rooms,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -117,6 +119,8 @@ pub(crate) struct Shared {
     pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
     /// Whether it has incoming webhooks (`webhooks.v1`).
     pub(crate) server_webhooks: std::sync::atomic::AtomicBool,
+    /// Whether it has temporary voice rooms (`rooms.v1`).
+    pub(crate) server_rooms: std::sync::atomic::AtomicBool,
     /// Whether it has message requests (`dm_requests.v1`).
     pub(crate) server_dm_requests: std::sync::atomic::AtomicBool,
     /// Whether it passes round trips between people in a call (`voice.ping.v1`).
@@ -268,6 +272,8 @@ impl Shared {
         for workspace in self.welcome.take_directory(&dir) {
             crate::welcome::changed(&self.events, workspace);
         }
+        // Shown with the channels: `ChannelsChanged` below tells of it.
+        self.rooms.take_directory(&dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -523,6 +529,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_webhooks.store(
                 ready.features.iter().any(|f| f == WEBHOOKS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_rooms.store(
+                ready.features.iter().any(|f| f == ROOMS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_voice_ping.store(
