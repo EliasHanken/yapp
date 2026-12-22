@@ -803,6 +803,8 @@ mod microphone_tests;
 mod receiving_tests;
 #[cfg(test)]
 mod reconnect_tests;
+#[cfg(test)]
+mod voices_tests;
 
 #[cfg(test)]
 mod tests {

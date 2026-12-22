@@ -6,7 +6,7 @@
 //! nothing of them then. Paused through [`crate::receiving`], never unsubscribed, so a
 //! change of mind is heard at once and nothing is negotiated.
 //!
-//! Only voices: the sound of what someone shares isn't touched by their volume.
+//! Only voices ([`always_heard`]): the sound of what someone shares isn't touched here.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -16,8 +16,8 @@ use std::time::Duration;
 use livekit::prelude::*;
 use yapp_client_core::call::PersonVolume;
 
-use crate::even::is_voice;
 use crate::receiving;
+use crate::share::watch::always_heard;
 
 /// How long someone just silenced is received still. Pausing a track cuts it off where it
 /// is, which clicks: by now they've faded out (10 ms, once the next frame is played).
@@ -71,19 +71,18 @@ impl State {
         self.people.entry(identity.to_owned()).or_default()
     }
 
-    /// Whether audio of `identity` from `source` is to be received.
-    fn hears(&self, identity: &str, source: TrackSource) -> bool {
+    /// Whether the voice of `identity` is to be received.
+    fn hears(&self, identity: &str) -> bool {
         let silent = (self.people.get(identity)).is_some_and(|p| p.volume.is_silent());
-        !self.deafened && !(silent && is_voice(source))
+        !self.deafened && !silent
     }
 
-    /// Receives or pauses the audio of `person`, as it should be.
+    /// Receives or pauses the voice of `person`, as it should be.
     fn follow(&self, person: &RemoteParticipant) {
         let identity = person.identity();
         for publication in person.track_publications().values() {
-            if publication.kind() == TrackKind::Audio {
-                let hears = self.hears(identity.as_str(), publication.source());
-                receiving::set(publication, hears);
+            if always_heard(publication) {
+                receiving::set(publication, self.hears(identity.as_str()));
             }
         }
     }
@@ -136,7 +135,7 @@ impl OwnVolumes {
     ) -> Arc<AtomicU8> {
         let mut state = self.lock();
         // Only then: a track is heard as it arrives.
-        if !state.hears(identity, publication.source()) {
+        if always_heard(publication) && !state.hears(identity) {
             receiving::set(publication, false);
         }
         state.person(identity).plays_at.clone()
@@ -160,25 +159,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn someone_silent_for_you_isnt_received_but_what_they_share_is() {
+    fn someone_silent_for_you_isnt_received_nor_anyone_while_youre_deafened() {
         let volumes = OwnVolumes::new(false);
         let mut state = volumes.lock();
         let quiet = PersonVolume::new(40);
         state.person("ann").set(quiet.muted(true));
-        assert!(!state.hears("ann", TrackSource::Microphone));
-        assert!(state.hears("ann", TrackSource::ScreenshareAudio));
-        assert!(state.hears("bob", TrackSource::Microphone), "only them");
+        assert!(!state.hears("ann"));
+        assert!(state.hears("bob"), "only them");
         state.person("ann").set(PersonVolume::new(0));
-        assert!(
-            !state.hears("ann", TrackSource::Microphone),
-            "all the way down"
-        );
+        assert!(!state.hears("ann"), "all the way down");
         state.person("ann").set(quiet);
-        assert!(state.hears("ann", TrackSource::Microphone));
+        assert!(state.hears("ann"));
         state.deafened = true;
-        for source in [TrackSource::Microphone, TrackSource::ScreenshareAudio] {
-            assert!(!state.hears("bob", source), "deafened");
-        }
+        assert!(!state.hears("bob"), "deafened");
     }
 
     #[test]
