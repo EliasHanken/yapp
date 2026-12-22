@@ -90,7 +90,9 @@ pub struct Look {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "RunForm", into = "RunForm")]
 pub struct Run {
-    /// One character per cell, unless [`Attrs::ONE_CELL`] says otherwise.
+    /// One character per cell, unless [`Attrs::ONE_CELL`] says otherwise. Fonts can join
+    /// characters or draw past a cell, so whoever draws it places each cell by itself and
+    /// cuts off what doesn't fit.
     pub text: String,
     /// How all of it looks.
     pub look: Look,

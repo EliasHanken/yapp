@@ -6,10 +6,13 @@
 //! Both ends also ask the system who the other is, and drop anyone but this user.
 //!
 //! **Any program of this user can connect**, one running in the shared terminal too: that
-//! is what "this user" means to the system. So the channel is worth nothing to it.
-//! Connecting only offers a terminal, which the app shows to nobody before the person says
-//! yes ([`Tell::Share`]). There is nothing to ask of the app, and the app has only
-//! the few words in [`Tell`] for the terminal: no text of any kind that could reach a shell.
+//! is what "this user" means to the system. It can then offer a terminal of its own making,
+//! under a name the person might take for theirs, and learn from the answer whether they
+//! are in a call and share already. If the person says yes to it ([`Tell::Share`]), it
+//! chooses what the call sees. So the app always asks, says plainly that a new terminal is
+//! being offered, takes one at a time, and best listens only during a call. The other way
+//! there is little: the app has only the few words in [`Tell`], and no text of any kind that
+//! could reach a shell.
 //!
 //! A message is a frame: what it is (one byte), its length (four, big-endian), its bytes.
 //! Lengths are checked before anything is read. A kind that isn't known is skipped, so a
@@ -25,6 +28,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::wire::PACKET;
+#[cfg(doc)]
+use crate::wire::Update;
 
 /// The version of this channel, in the [`Hello`].
 pub const VERSION: u32 = 1;
@@ -61,7 +66,9 @@ pub enum Tell {
     },
     /// The person said yes: send updates from now on, starting with a full screen.
     Share,
-    /// Send no more; the shell goes on. [`Tell::Share`] starts again.
+    /// Send no more; the shell goes on. [`Tell::Share`] starts again. An update that was
+    /// already on its way may still arrive: from here until [`Update::Ended`] the app
+    /// passes none on. The same goes for [`Tell::Pause`] and [`Update::Paused`].
     Stop,
     /// Send nothing until [`Tell::Resume`].
     Pause,

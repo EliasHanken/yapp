@@ -4,7 +4,9 @@
 
 use std::collections::VecDeque;
 
-use crate::wire::{COLS, MARKS, PACKET, PARTS, ROWS, Row, Run, SCROLL, Update, hidden};
+use unicode_width::UnicodeWidthChar as _;
+
+use crate::wire::{Attrs, COLS, MARKS, PACKET, PARTS, ROWS, Row, SCROLL, Update, hidden};
 
 /// Lines kept from when watching began.
 const KEPT: usize = 5_000;
@@ -247,25 +249,42 @@ impl View {
         self.cursor = cursor.map(|[row, col]| [row.min(rows - 1), col.min(cols - 1)]);
     }
 
-    /// `row` with characters that hide or turn text shown as a box; none if it's wider than
-    /// the screen or a cell holds more than one could.
+    /// `row` with a box for every character that hides or turns text or doesn't fit its
+    /// cell; none if the row is wider than the screen or a cell holds more than one could.
+    ///
+    /// Boxes rather than a refusal: the sharer's version may know other characters.
     fn checked(&self, mut row: Row) -> Option<Row> {
         let mut width = 0usize;
         for run in &mut row.runs {
             width += run.width();
-            if run.text.is_empty() || width > usize::from(self.size[0]) || !marks_fit(run) {
+            let one_cell = run.look.attrs.has(Attrs::ONE_CELL);
+            if run.text.is_empty()
+                || width > usize::from(self.size[0])
+                || (one_cell && run.text.chars().count() > 1 + MARKS)
+            {
                 return None;
             }
-            if run.text.contains(hidden) {
-                run.text = run.text.replace(hidden, "\u{fffd}");
-            }
+            let cell = if run.look.attrs.has(Attrs::WIDE) {
+                2
+            } else {
+                1
+            };
+            let fits =
+                |c: char| !hidden(c) && matches!(c.width(), Some(w) if (1..=cell).contains(&w));
+            let is_mark = |c: char| !hidden(c) && c.width() == Some(0);
+            let boxed = |c: char| if fits(c) { c } else { '\u{fffd}' };
+            run.text = if one_cell {
+                let mut chars = run.text.chars();
+                let base = chars.next().map(boxed);
+                base.into_iter()
+                    .chain(chars.filter(|c| is_mark(*c)))
+                    .collect()
+            } else {
+                run.text.chars().map(boxed).collect()
+            };
         }
         Some(row)
     }
-}
-
-fn marks_fit(run: &Run) -> bool {
-    !run.look.attrs.has(crate::wire::Attrs::ONE_CELL) || run.text.chars().count() <= 1 + MARKS
 }
 
 #[cfg(test)]
@@ -381,6 +400,38 @@ mod tests {
         assert_eq!(view.take(json(odd)), Took::Current);
         assert_eq!(view.cursor(), Some([2, 9]));
         assert_eq!(texts(&view)[0], "a\u{fffd}b\u{fffd}");
+    }
+
+    #[test]
+    fn no_character_is_drawn_outside_its_cells() {
+        // What is sent, and what a viewer draws. The screen has ten columns.
+        for (sent, drawn) in [
+            // Wide ones, said to be narrow.
+            (r#"["\u4f60\u4f60"]"#, "\u{fffd}\u{fffd}"),
+            (r#"[["\u4f60",null,null,128]]"#, "\u{fffd}"),
+            // Marks without a character of their own, which would go on the one before.
+            (r#"["ab",["\u0301\u0302",1,null,0]]"#, "ab\u{fffd}\u{fffd}"),
+            // More characters in one cell.
+            (r#"[["abc",null,null,128]]"#, "a"),
+            (r#"[["a\u0301b\u4f60",null,null,128]]"#, "a\u{301}"),
+            (r#"[["a\u202e\u200b",null,null,128]]"#, "a"),
+            // As honest ones are.
+            (
+                r#"[["\u4f60x\ufffd",null,null,64],["\u4f60\u0301",null,null,192]]"#,
+                "\u{4f60}x\u{fffd}\u{4f60}\u{301}",
+            ),
+            (
+                r#"[["e\u0301\u0302",null,null,128],"\ue0b0"]"#,
+                "e\u{301}\u{302}\u{e0b0}",
+            ),
+        ] {
+            let mut view = watching();
+            let update = format!(
+                r#"{{"t":"rows","epoch":1,"n":5,"part":[1,1],"cursor":[0,0],"lines":[[0,{{"r":{sent}}}]]}}"#
+            );
+            assert_eq!(view.take(json(&update)), Took::Current, "{sent}");
+            assert_eq!(texts(&view)[0], drawn, "{sent}");
+        }
     }
 
     #[test]
