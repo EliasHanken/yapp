@@ -27,7 +27,7 @@ use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
 use uuid::Uuid;
 use yapp_domain::{AppId, ChannelId, ClientMessageId, MessageId, UserId};
-use yapp_protocol::apps::{BotTokenResponse, RegisterAppResponse};
+use yapp_protocol::apps::{BotTokenResponse, InstallAppResponse, RegisterAppResponse};
 use yapp_protocol::bot_gateway::BotServerFrame;
 use yapp_protocol::channel_bans::{ChannelBanDto, ChannelBansResponse, KeptOutDto};
 use yapp_protocol::events::Event;
@@ -195,6 +195,30 @@ impl Ctx {
         .execute(&self.pool)
         .await
         .unwrap();
+    }
+}
+
+impl Ctx {
+    /// What comes of `request`, which waits for `channel` while `who` is kept out of it.
+    async fn kept_out_meanwhile<T>(
+        &self,
+        channel: ChannelId,
+        who: UserId,
+        request: impl Future<Output = T>,
+    ) -> T {
+        let mut tx = self.pool.begin().await.unwrap();
+        for sql in [
+            "SELECT 1 FROM channels c, users u WHERE c.id = $1 AND u.id = $2 FOR UPDATE OF c",
+            "INSERT INTO channel_bans (channel_id, user_id) VALUES ($1, $2)",
+        ] {
+            let done = sqlx::query(sql).bind(channel.as_uuid()).bind(who.as_uuid());
+            done.execute(&mut *tx).await.unwrap();
+        }
+        let keeping_out = async {
+            self.someone_waits().await;
+            tx.commit().await.unwrap();
+        };
+        tokio::join!(keeping_out, request).1
     }
 }
 
@@ -459,6 +483,53 @@ async fn what_he_had_ready_to_send_stays_unsent(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn what_waited_as_he_was_kept_out_doesnt_land(pool: PgPool) {
+    let c = Ctx::with_config(pool, busy()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let here = c.s.a_general;
+    let mine = c.says(&bob, here, json!({ "body": "mine" })).await;
+    let messages = format!("/v1/channels/{here}/messages");
+    let one = format!("{messages}/{}", mine.id);
+    let new = json!({ "client_message_id": ClientMessageId::new(), "body": "late" });
+    let edited = json!({ "body": "late" });
+    let post = c.ask(&bob, Method::POST, &messages, &new);
+    let posted = c.kept_out_meanwhile(here, c.s.bob, post).await.status();
+    c.let_in(&alice, here, c.s.bob).await;
+    let edit = c.ask(&bob, Method::PATCH, &one, &edited);
+    let changed = c.kept_out_meanwhile(here, c.s.bob, edit).await.status();
+    assert_eq!([posted, changed], [StatusCode::NOT_FOUND; 2]);
+    let late: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE body = 'late'")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(late, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ban_isnt_left_on_an_account_deleted_meanwhile(pool: PgPool) {
+    let c = Ctx::with_config(pool, busy()).await;
+    let alice = c.login("alice").await;
+    // As `account/deletion.rs` empties an account: its row first, then what it had.
+    let mut deleting = c.pool.begin().await.unwrap();
+    for sql in [
+        "SELECT 1 FROM users WHERE id = $1 FOR UPDATE",
+        "DELETE FROM memberships WHERE user_id = $1",
+        "DELETE FROM channel_bans WHERE user_id = $1",
+    ] {
+        let done = sqlx::query(sql).bind(c.s.bob.as_uuid());
+        done.execute(&mut *deleting).await.unwrap();
+    }
+    let emptied = async {
+        c.someone_waits().await;
+        deleting.commit().await.unwrap();
+    };
+    let ban = c.keep_out(&alice, c.s.a_general, c.s.bob, FOREVER);
+    let (_, r) = tokio::join!(emptied, ban);
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert!(c.banned(&alice, c.s.a_general).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn an_open_app_loses_it_at_once_and_stays_connected(pool: PgPool) {
     let c = Ctx::with_config(pool, busy()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
@@ -540,6 +611,21 @@ async fn the_person_is_told_where_and_until_when_never_by_whom(pool: PgPool) {
     assert_eq!(c.workspace(&alice).await.kept_out, []);
     let old: Value = c.get(&bob, "/v1/workspaces").await.json().await.unwrap();
     assert!(old["workspaces"][0].get("kept_out").is_none(), "{old}");
+
+    // Nor does the moderation log tell those who may read it, then or later. Meanwhile
+    // they read nothing in it of that channel, whatever they manage.
+    let here = c.s.a_general;
+    for (name, role) in [("mira", "moderator"), ("ann", "admin")] {
+        let (who, token) = c.joined(name, c.s.ws_a, role).await;
+        c.kept(&alice, here, who).await;
+        let during = c.ban_log(&token).await;
+        assert_eq!(c.let_in(&alice, here, who).await, StatusCode::NO_CONTENT);
+        let after = c.ban_log(&token).await;
+        let of_them = [&during[..], &after[..]].concat();
+        assert!(of_them.iter().all(|(_, on, _)| *on != who), "{role}");
+        assert!(during.iter().all(|(_, _, said)| !said.contains("general")));
+        assert!(after.iter().any(|(_, on, _)| *on == c.s.bob), "of others");
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -772,6 +858,61 @@ async fn a_bot_reads_no_more_than_whoever_holds_its_token(pool: PgPool) {
     assert_eq!(c.bot_says(&alices.token, here).await, StatusCode::CREATED);
     let r = c.act(&bob, id, "token").await;
     assert_eq!(r.status(), StatusCode::CONFLICT);
+}
+
+/// A bot that's quiet for now reads again once a ban ends, so meanwhile nobody outside its
+/// private channels gets hold of it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bot_thats_quiet_for_now_isnt_handed_to_someone_outside(pool: PgPool) {
+    let c = Ctx::with_config(pool, with_bots()).await;
+    let (ws, hidden) = (c.s.ws_a, c.s.a_private);
+    let alice = c.login("alice").await;
+    let (ann, holder) = c.joined("ann", ws, "admin").await;
+    let (dora, developer) = c.joined("dora", ws, "member").await;
+    let (_, outside) = c.joined("erin", ws, "admin").await;
+    let (writes, reads) = (["messages:write"], ["messages:read", "messages:write"]);
+    let mut let_through = Vec::new();
+    for quiet in ["holder", "developer", "bot"] {
+        let name = format!("com.example.{quiet}");
+        let toml = manifest_for(&name, "1.0.0", &writes, "");
+        let r = c.register(&developer, &toml).await;
+        let app = r.json::<RegisterAppResponse>().await.unwrap().app.id;
+        let r = c.patch_app(&developer, app, json!({ "shared": true }));
+        assert_eq!(r.await.status(), StatusCode::OK);
+        let r = c.install(&holder, ws, app, "1.0.0", &writes).await;
+        let added: InstallAppResponse = r.json().await.unwrap();
+        let (id, bot) = (added.installation.id, added.installation.bot.id);
+        add_channel_member(&c.pool, hidden, bot).await;
+        let toml = manifest_for(&name, "2.0.0", &reads, "");
+        let r = c.upload(&developer, app, &toml).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let who = match quiet {
+            "holder" => ann,
+            "developer" => dora,
+            _ => bot,
+        };
+        c.kept(&alice, hidden, who).await;
+
+        let approved = c.approve(&outside, id, "2.0.0", &reads).await;
+        // Someone in it may (refused only if the one before got through).
+        c.approve(&alice, id, "2.0.0", &reads).await;
+        let r = c.act(&outside, id, "disable").await;
+        assert_eq!(r.status(), StatusCode::OK, "anyone may stop it");
+        let enabled = c.act(&outside, id, "enable").await;
+        let renewed = c.act(&outside, id, "token").await;
+        for (what, r) in [
+            ("approve", approved),
+            ("enable", enabled),
+            ("token", renewed),
+        ] {
+            if r.status() != StatusCode::CONFLICT {
+                let_through.push((quiet, what, r.status()));
+            }
+        }
+        let r = c.act(&alice, id, "token").await;
+        assert_eq!(r.status(), StatusCode::OK, "someone in it may");
+    }
+    assert_eq!(let_through, []);
 }
 
 #[sqlx::test(migrations = "./migrations")]

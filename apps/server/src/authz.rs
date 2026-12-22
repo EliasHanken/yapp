@@ -16,8 +16,8 @@ use yapp_protocol::voice_host::HeldBackBy;
 use crate::error::AppError;
 
 /// SQL predicate over a `channels c` row: the user bound at parameter `$u` belongs there,
-/// whether or not someone keeps them out. Only for telling them that they are: whoever
-/// asks what someone may read asks [`readable_predicate`].
+/// whether or not someone keeps them out: they may know of it, and read it again after.
+/// Whoever asks what someone may read now asks [`readable_predicate`].
 /// A macro so every query stays a `&'static str` literal (sqlx `SqlSafeStr`).
 macro_rules! belongs_predicate {
     ($u:literal) => {
@@ -196,8 +196,9 @@ pub async fn can_read_history(
         || request_of(conn, user, channel).await? == Some(DmRequest::Pending))
 }
 
-/// Does `user` read every channel of `workspace` that `other` reads? What must hold for
-/// `user` to be handed something that reads as `other` does, such as a bot's token.
+/// Does `user` read every channel of `workspace` that `other` reads, and belong wherever
+/// `other` does? What must hold for `user` to be handed something that reads as `other`
+/// does, such as a bot's token: it will read again where `other` is kept out now.
 pub async fn reads_all_that(
     conn: &mut PgConnection,
     user: UserId,
@@ -205,11 +206,15 @@ pub async fn reads_all_that(
     workspace: WorkspaceId,
 ) -> Result<bool, sqlx::Error> {
     const SQL: &str = concat!(
-        "SELECT NOT EXISTS (SELECT 1 FROM channels c WHERE c.workspace_id = $3 AND ",
+        "SELECT NOT EXISTS (SELECT 1 FROM channels c WHERE c.workspace_id = $3 AND ((",
         readable_predicate!("$2"),
         " AND NOT ",
         readable_predicate!("$1"),
-        ")"
+        ") OR (",
+        belongs_predicate!("$2"),
+        " AND NOT ",
+        belongs_predicate!("$1"),
+        ")))"
     );
     sqlx::query_scalar(SQL)
         .bind(user.as_uuid())

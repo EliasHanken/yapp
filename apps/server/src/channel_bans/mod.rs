@@ -67,6 +67,11 @@ async fn keep_out(
             "you can't keep yourself out".into(),
         ));
     }
+    // An account being deleted right now goes first, so no ban is left behind it.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE")
+        .bind(target.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     // Only someone in the workspace: anyone else is as unknown as a wrong id.
     let role = role_of(&mut tx, target, workspace).await?;
     let role = role.ok_or(AppError::NotFound)?;

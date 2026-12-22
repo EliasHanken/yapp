@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code, next_matching};
 use tokio_tungstenite::tungstenite::Message as Frame;
-use yapp_domain::InstallationId;
+use yapp_domain::{InstallationId, UserId};
 use yapp_official_bots::OfficialBot;
 use yapp_official_bots::probe::PROBE;
 use yapp_protocol::apps::{
@@ -29,6 +29,7 @@ use yapp_protocol::official::{OfficialAppsResponse, OfficialInstallationsRespons
 use yapp_protocol::version::{FEATURES, OFFICIAL_APPS};
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::apps::official::OfficialBots;
+use yapp_server::authz;
 
 const BOTS: &[OfficialBot] = &[PROBE];
 /// Longer than anything here takes, on a busy machine.
@@ -106,6 +107,17 @@ impl Ctx {
             .await;
         assert_eq!(r.status(), StatusCode::OK);
         r.json().await.unwrap()
+    }
+
+    /// Who was handed `bot`'s token.
+    async fn held_by(&self, bot: UserId) -> Option<UserId> {
+        let sql = "SELECT token_holder FROM app_installations WHERE bot_id = $1";
+        let holder: Option<uuid::Uuid> = sqlx::query_scalar(sql)
+            .bind(bot.as_uuid())
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        holder.map(UserId::from_uuid)
     }
 
     async fn working_apps(&self, token: &str) -> Vec<WorkspaceAppDto> {
@@ -442,6 +454,44 @@ async fn an_official_app_has_no_developer_and_no_webhook(pool: PgPool) {
 }
 
 /// An official app's next version reaches workspaces as any app's does.
+/// Nobody holds an official app's token, so keeping out whoever added it leaves its bot
+/// alone: also for one added before that was kept track of.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_official_bot_isnt_kept_out_with_whoever_added_it(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let own = c.bot_app(&alice, "com.example.own", &["messages:write"], "");
+    let own = own.await.installation.bot.id;
+    for sql in [
+        "UPDATE memberships SET role = 'admin' WHERE user_id = $1 AND workspace_id = $2",
+        "INSERT INTO channel_bans (channel_id, user_id) \
+         SELECT id, $1 FROM channels WHERE workspace_id = $2 AND kind = 'public'",
+    ] {
+        let done = sqlx::query(sql).bind(c.s.bob.as_uuid());
+        let done = done.bind(c.s.ws_a.as_uuid()).execute(&c.pool);
+        done.await.unwrap();
+    }
+    let probe = c.add_probe(&bob).await.installation.bot.id;
+    let added = c.held_by(probe).await;
+    // The migration's fill-in, run again on installs from before it.
+    sqlx::query("UPDATE app_installations SET token_holder = NULL")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let migration = include_str!("../migrations/0075_channel_bans.sql");
+    let fill_in = &migration[migration.find("UPDATE app_installations").unwrap()..];
+    let fill_in = &fill_in[..=fill_in.find(';').unwrap()];
+    sqlx::raw_sql(fill_in).execute(&c.pool).await.unwrap();
+    assert_eq!([added, c.held_by(probe).await], [None, None]);
+    assert_eq!(c.held_by(own).await, Some(c.s.alice));
+    let mut conn = c.pool.acquire().await.unwrap();
+    for (who, reads) in [(probe, true), (c.s.bob, false)] {
+        let may = authz::can_read(&mut conn, who, c.s.a_general).await;
+        assert_eq!(may.unwrap(), reads);
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_newer_server_brings_a_newer_version(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();

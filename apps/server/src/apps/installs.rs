@@ -136,7 +136,7 @@ pub async fn install(
     let inserted = sqlx::query(
         "INSERT INTO app_installations \
            (id, app_id, workspace_id, bot_id, version_id, installed_by, token_holder) \
-         VALUES ($1, $2, $3, $4, $5, $6, $6) ON CONFLICT (app_id, workspace_id) DO NOTHING",
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (app_id, workspace_id) DO NOTHING",
     )
     .bind(id.as_uuid())
     .bind(request.app_id.as_uuid())
@@ -144,6 +144,8 @@ pub async fn install(
     .bind(bot.as_uuid())
     .bind(latest.id)
     .bind(actor.as_uuid())
+    // Nobody is handed an official app's token.
+    .bind((!official).then(|| actor.as_uuid()))
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {

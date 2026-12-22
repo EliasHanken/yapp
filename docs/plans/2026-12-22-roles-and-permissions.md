@@ -556,7 +556,12 @@ moderator the name of a room they can't see. Moving yourself is a join and isn't
 - Changes count towards the limit on small changes (60 a minute) that is there already.
 - It covers the bots that act for them: whose token they hold, of an app they develop, or a
   webhook whose address they were handed (the `bot_keepers` view). Another admin making a
-  new token or address gives the bot the channel back.
+  new token or address gives the bot the channel back, if they belong wherever the bot does.
+  Official apps have no such holder.
+- Anyone with the power lifts it, on someone below them: a moderator may also lift what an
+  admin set. The log says who did.
+- Someone kept out doesn't find it in the moderation log, then or later, and reads nothing
+  there of that channel meanwhile; nor do they see reports from it.
 
 What holds:
 

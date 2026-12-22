@@ -17,7 +17,8 @@ CREATE INDEX channel_bans_until ON channel_bans (until) WHERE until IS NOT NULL;
 -- What a bot reads, someone gets: whoever was handed its token, and its app's developer,
 -- whose server is told of what happens. A webhook speaks for whoever was handed its
 -- address. So a bot is kept out of what any of them is kept out of (`bot_keepers`), also
--- when that comes later. Handed over since they were made: the audit log knows.
+-- when that comes later. Handed over since they were made: the audit log knows. Nobody
+-- holds an official app's token, so nobody's ban is its bot's.
 ALTER TABLE app_installations
     ADD COLUMN token_holder uuid REFERENCES users (id) ON DELETE SET NULL;
 ALTER TABLE webhooks
@@ -26,7 +27,8 @@ UPDATE app_installations i SET token_holder = COALESCE(
     (SELECT l.actor_id FROM audit_log l
      WHERE l.action = 'app_token_rotated' AND l.target_user_id = i.bot_id
      ORDER BY l.id DESC LIMIT 1),
-    i.installed_by);
+    i.installed_by)
+WHERE NOT EXISTS (SELECT 1 FROM apps a WHERE a.id = i.app_id AND a.official);
 UPDATE webhooks w SET secrets_holder = COALESCE(
     (SELECT l.actor_id FROM audit_log l
      WHERE l.action = 'webhook_regenerated' AND l.target_user_id = w.bot_id
