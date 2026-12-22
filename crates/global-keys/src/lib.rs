@@ -151,20 +151,33 @@ impl Combination {
         }
         match system {
             System::MacOs if m.control && m.alt => Err(Refused::VoiceOver),
-            // Screenshots (3 to 6), and logging out.
-            System::MacOs
-                if m.command
-                    && m.shift
-                    && !m.alt
-                    && ["3", "4", "5", "6", "q"].contains(&self.key.as_str()) =>
-            {
-                Err(Refused::TheSystems)
-            }
+            System::MacOs if self.macos_has() => Err(Refused::TheSystems),
             System::Windows | System::Other if m.control && m.alt => Err(Refused::AltGr),
             // The debugger's.
             System::Windows if self.key == "f12" => Err(Refused::TheSystems),
             _ => Ok(()),
         }
+    }
+
+    /// Whether macOS does something with these anywhere (support.apple.com/102650). What
+    /// only the Finder or some apps use isn't here.
+    fn macos_has(&self) -> bool {
+        let m = self.modifiers;
+        let another = m.control || m.alt;
+        m.command
+            && match self.key.as_str() {
+                // Lock the screen, log out, quit.
+                "q" => true,
+                // Screenshots.
+                "3" | "4" | "5" | "6" => m.shift,
+                // Emoji, and a Finder search; look a word up, and the Dock.
+                "space" | "d" => another,
+                // Full screen.
+                "f" => m.control,
+                // Accessibility.
+                "f5" => m.alt,
+                _ => false,
+            }
     }
 }
 
@@ -352,6 +365,29 @@ mod tests {
         let refused = |text, system| keys(text).allowed(system).unwrap_err();
         assert_eq!(refused("ctrl-alt-a", System::MacOs), Refused::VoiceOver);
         assert_eq!(refused("cmd-shift-4", System::MacOs), Refused::TheSystems);
+        // Apple's list (support.apple.com/102650): lock, log out, the emoji picker, a
+        // Finder search, look up, the Dock, full screen, accessibility.
+        for text in [
+            "ctrl-cmd-q",
+            "cmd-shift-q",
+            "alt-cmd-shift-q",
+            "ctrl-cmd-shift-4",
+            "ctrl-cmd-space",
+            "alt-cmd-space",
+            "ctrl-cmd-d",
+            "alt-cmd-d",
+            "ctrl-cmd-f",
+            "alt-cmd-f5",
+        ] {
+            assert_eq!(
+                keys(text).allowed(System::MacOs),
+                Err(Refused::TheSystems),
+                "{text}"
+            );
+        }
+        for text in ["cmd-shift-d", "cmd-shift-space", "cmd-shift-f5"] {
+            assert_eq!(keys(text).allowed(System::MacOs), Ok(()), "{text}");
+        }
         assert_eq!(refused("ctrl-alt-a", System::Windows), Refused::AltGr);
         assert_eq!(refused("cmd-shift-2", System::Windows), Refused::TheSystems);
         assert_eq!(
