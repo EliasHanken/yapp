@@ -2,6 +2,7 @@
 //! mistake here, so a place is always said in full: the workspace of a channel, that it's
 //! private, and who is in a conversation.
 
+use gpui::SharedString;
 use yapp_client_core::PictureTo;
 use yapp_client_core::cache::{DirectView, WorkspaceView};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -39,6 +40,15 @@ impl Place {
             Kind::Conversation(others) if others.len() > 1 => Icon::Members,
             Kind::Conversation(_) => Icon::Profile,
         }
+    }
+
+    /// Its row in a list, the same wherever it stands.
+    pub(crate) fn id(&self) -> SharedString {
+        match self.to {
+            PictureTo::Channel(id) => format!("capture-place-{id}"),
+            PictureTo::Person(id) => format!("capture-person-{id}"),
+        }
+        .into()
     }
 
     /// The name in a list: "design", "Bob".

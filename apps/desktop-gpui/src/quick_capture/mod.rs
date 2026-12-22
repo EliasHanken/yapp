@@ -93,7 +93,8 @@ pub(crate) fn begin(
     Some(current)
 }
 
-/// You signed out: every window of it closes, and what wasn't sent yet never is.
+/// You're signing out: every window of it closes, the shortcut goes back to other apps,
+/// and what isn't sent yet never is.
 pub(crate) fn end(cx: &mut App) {
     if cx.has_global::<Current>() {
         let Current(current) = cx.remove_global::<Current>();
@@ -160,8 +161,8 @@ pub(crate) struct QuickCapture {
     client: ClientHandle,
     rt: tokio::runtime::Handle,
     ports: Ports,
-    prefs: QuickCapturePrefs,
     floating: Floating,
+    prefs: QuickCapturePrefs,
     stage: Stage,
     /// Counts what `stage` went through, so what was started for an earlier one is
     /// thrown away when it arrives.
@@ -206,8 +207,8 @@ impl QuickCapture {
             prefs: client.quick_capture_prefs(),
             client,
             rt,
-            ports,
             floating: Floating::new(&ports),
+            ports,
             stage: Stage::Idle,
             turn: 0,
             sending: Vec::new(),
@@ -297,12 +298,12 @@ impl QuickCapture {
         }
     }
 
-    /// Signed out: nothing more of it, on screen or on its way.
+    /// Signing out: nothing more of it, on screen or on its way.
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.clear(cx);
         self.shortcut.give_back();
         for sending in std::mem::take(&mut self.sending) {
-            sending.hold.take_back();
+            sending.hold.stop();
             if let Some(window) = sending.window {
                 close(window, cx);
             }
@@ -431,8 +432,8 @@ impl QuickCapture {
             .collect();
         self.ask_for_people(cx);
         let stills = self.ports.stills.clone();
-        let background = cx.background_executor().clone();
         let ours = self.floating.numbers();
+        let background = cx.background_executor().clone();
         let taking = cx.background_executor().spawn(async move {
             if !after.is_zero() {
                 background.timer(after).await;
@@ -485,8 +486,8 @@ impl QuickCapture {
                 let shown = image.clone();
                 let owner = this.clone();
                 let bounds = gpui::Bounds::new(gpui::Point::default(), size);
-                let window = cx.update(|cx| {
                 let floating = floating.clone();
+                let window = cx.update(|cx| {
                     cx.open_window(
                         ports::window_options(display, bounds, true),
                         move |window, cx| {
@@ -551,7 +552,12 @@ impl QuickCapture {
             }
             OverlayEvent::UndoLast => {
                 let last = (self.sending.iter().rev())
-                    .find(|s| matches!(s.status.read(cx).state(), State::Held | State::NotSent(_)))
+                    .find(|s| {
+                        matches!(
+                            s.status.read(cx).state(),
+                            State::Held | State::NotSent(_) | State::Unsure
+                        )
+                    })
                     .map(|s| s.id);
                 if let Some(id) = last {
                     self.stop_choosing(cx);
@@ -788,11 +794,12 @@ impl QuickCapture {
     }
 
     /// The end of a send: it's there, or why not. A failure stays until it's opened or
-    /// discarded, with the picture.
+    /// discarded, with the picture; so does not knowing.
     fn sent(&mut self, id: u64, done: Result<PictureSent, ClientError>, cx: &mut Context<Self>) {
         match done {
             // Undo already saw to it.
             Ok(PictureSent::TakenBack) => {}
+            Err(ClientError::MaybeSent) => self.set_status(id, State::Unsure, |_| true, cx),
             Ok(PictureSent::In(channel)) => {
                 self.set_status(id, State::Sent(channel), |_| true, cx);
                 let timer = cx.background_executor().timer(SENT_SHOWN_FOR);
@@ -828,7 +835,10 @@ impl QuickCapture {
         let Some(sending) = self.sending.iter().find(|s| s.id == id) else {
             return;
         };
-        let failed = matches!(sending.status.read(cx).state(), State::NotSent(_));
+        let failed = matches!(
+            sending.status.read(cx).state(),
+            State::NotSent(_) | State::Unsure
+        );
         if !failed && !sending.hold.take_back() {
             // On its way since the click: the note says so in a moment.
             return;

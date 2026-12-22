@@ -19,6 +19,11 @@ use yapp_protocol::http::{ChannelDto, DirectDto, WorkspaceDto};
 use super::*;
 use crate::a11y_tree;
 
+/// What happens on the client's runtime is looked for this often, this many times: half a
+/// minute, far longer than a slow machine needs.
+const A_MOMENT: Duration = Duration::from_millis(10);
+const TRIES: usize = 3000;
+
 /// A signed-in app with quick capture, a workspace and a conversation.
 struct App {
     rt: tokio::runtime::Runtime,
@@ -191,21 +196,41 @@ impl App {
         cx.run_until_parked();
     }
 
-    /// Long enough since the place was picked for Enter to mean Send.
+    /// The Enter that picked the place is let go, and a moment passes: now it means Send.
     fn settle(&self, cx: &mut TestAppContext) {
+        self.release(cx, "enter");
         cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+
+    fn release(&self, cx: &mut TestAppContext, key: &'static str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        self.front(cx).simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+
+    /// The card, told that where you can write is now `channels` of the workspace.
+    fn now_in(&self, cx: &mut TestAppContext, channels: &[(ChannelId, &str)]) {
+        let path = self.dir.path().join("c.sqlite3");
+        belongs(&path, &self.rt, channels, Vec::new());
+        self.capture.update(cx, |q, cx| {
+            let Stage::Card { card, .. } = &q.stage else {
+                panic!("a card is open");
+            };
+            card.update(cx, |c, cx| c.refresh(cx));
+        });
         cx.run_until_parked();
     }
 
     /// Let jobs on the client's runtime get on, until `done`.
     fn wait(&self, cx: &mut TestAppContext, done: impl Fn(&QuickCapture, &gpui::App) -> bool) {
-        for _ in 0..500 {
+        for _ in 0..TRIES {
             cx.run_until_parked();
             if cx.read(|cx| done(self.capture.read(cx), cx)) {
                 return;
             }
             self.rt
-                .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
+                .block_on(async { tokio::time::sleep(A_MOMENT).await });
         }
         panic!("it never happened");
     }
@@ -224,6 +249,11 @@ impl App {
             sending.status.read(cx).state().clone()
         })
     }
+}
+
+/// The number `cx`'s window has here, as `Ports::float` gives it.
+fn number(cx: &mut VisualTestContext) -> u64 {
+    cx.update(|window, _| window.window_handle().window_id().as_u64())
 }
 
 fn windows(cx: &TestAppContext) -> usize {
@@ -282,6 +312,94 @@ fn enter_held_down_or_pressed_twice_at_once_never_sends(cx: &mut TestAppContext)
     app.type_in(cx, "design");
     app.keys(cx, "enter enter enter");
     assert_eq!(app.sending(cx), 0);
+    a11y_tree::tree(&mut app.front(cx)).labelled("Send to # design in Acme");
+    // Still held, a good while later.
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        app.keys(cx, "enter");
+    }
+    assert_eq!(app.sending(cx), 0, "only a new press sends");
+    app.release(cx, "enter");
+    app.keys_then_idle(cx, "enter");
+    assert_eq!(app.sending(cx), 1);
+}
+
+#[gpui::test]
+fn a_place_picked_with_the_mouse_waits_for_no_key(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.card(cx);
+    app.type_in(cx, "design");
+    app.capture.update(cx, |q, cx| {
+        let Stage::Card { window, card } = &q.stage else {
+            panic!("a card is open");
+        };
+        let card = card.clone();
+        let picked = window.update(cx, |_, window, cx| {
+            card.update(cx, |c, cx| c.click_first(window, cx))
+        });
+        picked.unwrap();
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    app.keys_then_idle(cx, "enter");
+    assert_eq!(app.sending(cx), 1);
+}
+
+#[gpui::test]
+fn the_place_highlighted_stays_the_same_one_when_the_list_changes(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.card(cx);
+    app.type_in(cx, "des");
+    let desk = ChannelId::new();
+    app.now_in(cx, &[(desk, "desk"), (app.design, "design")]);
+    app.keys(cx, "enter");
+    a11y_tree::tree(&mut app.front(cx)).labelled("Send to # design in Acme");
+    app.keys(cx, "escape");
+    // Gone: nothing is highlighted in its stead, so Enter picks nothing.
+    app.now_in(cx, &[(desk, "desk")]);
+    app.keys(cx, "enter");
+    a11y_tree::tree(&mut app.front(cx)).labelled("Where to");
+}
+
+#[gpui::test]
+fn the_next_picture_leaves_out_our_notes_and_nothing_else_of_ours(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    let main = number(cx.add_empty_window());
+    app.caption(cx);
+    app.keys_then_idle(cx, "enter");
+    let note = number(&mut app.corner(cx));
+    app.press(cx);
+    let left_out = app.stills.left_out();
+    assert!(left_out.contains(&note), "the note");
+    assert!(!left_out.contains(&main), "YAPP itself");
+}
+
+#[gpui::test]
+fn a_display_without_a_picture_doesnt_stop_the_others(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    cx.simulate_display_added(DisplayId::new(2), None);
+    app.stills.lose(2);
+    app.press(cx);
+    assert_eq!(windows(cx), 1);
+    let tree = a11y_tree::tree(&mut app.front(cx));
+    assert!(tree.one("Dialog").label.as_deref() != Some("No picture was taken"));
+    app.keys(cx, "enter");
+    a11y_tree::tree(&mut app.front(cx)).labelled("Your picture, 3840 by 2160 pixels");
+}
+
+#[gpui::test]
+fn without_an_answer_the_note_doesnt_say_sent_or_not_sent(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.caption(cx);
+    app.keys_then_idle(cx, "enter");
+    app.capture.update(cx, |q, cx| {
+        let id = q.sending.last().unwrap().id;
+        q.sent(id, Err(ClientError::MaybeSent), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(app.state(cx), State::Unsure);
+    cx.executor().advance_clock(Duration::from_secs(600));
+    cx.run_until_parked();
+    push(&mut app.corner(cx), "Open the picture again");
     a11y_tree::tree(&mut app.front(cx)).labelled("Send to # design in Acme");
 }
 
@@ -558,6 +676,32 @@ fn signing_out_closes_it_all_and_takes_back_whats_held(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn it_ends_the_moment_signing_out_begins(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.turn_shortcut(cx, true);
+    app.caption(cx);
+    app.keys_then_idle(cx, "enter");
+    app.card(cx);
+    let hold = cx.read(|cx| app.capture.read(cx).sending[0].hold.clone());
+    let (rt, client) = (app.rt.handle().clone(), app.client.clone());
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        crate::shell::Shell::new(rt, client, false, None, Rc::default(), window, cx)
+    });
+    // The server hasn't been told yet, let alone answered.
+    cx.update(|_, cx| {
+        shell.update(cx, |s, cx| s.end_session(None, cx));
+        assert!(!available(cx));
+        assert!(
+            app.keys.registered().is_empty(),
+            "the shortcut is given back"
+        );
+        assert!(!hold.take_back(), "taken back already");
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1, "only YAPP's own");
+}
+
+#[gpui::test]
 fn signing_out_while_the_picture_is_taken_opens_nothing(cx: &mut TestAppContext) {
     let app = App::new(cx);
     app.capture.update(cx, |q, cx| q.press(Duration::ZERO, cx));
@@ -589,9 +733,7 @@ fn macos_is_asked_once_after_we_said_why_and_only_if_you_go_on(cx: &mut TestAppC
     app.keys(cx, "escape");
     assert_eq!(app.stills.asked(), 1, "never twice");
 
-    app.rt
-        .block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
-    assert!(app.client.quick_capture_prefs().asked, "kept for next time");
+    app.kept(|prefs| prefs.asked);
     app.stills.permit(true);
     app.press(cx);
     assert_eq!(app.stills.taken(), 1);
@@ -639,13 +781,15 @@ fn the_shortcut_is_off_until_turned_on_and_only_yours_while_signed_in(cx: &mut T
     cx.run_until_parked();
     assert_eq!(windows(cx), 1, "the overlay");
     app.keys(cx, "escape");
+    app.kept(|prefs| prefs.shortcut);
     app.turn_shortcut(cx, false);
     assert!(!app.keys.press(SUGGESTED));
+    app.kept(|prefs| !prefs.shortcut);
 
     app.turn_shortcut(cx, true);
     cx.update(end);
     assert!(app.keys.registered().is_empty(), "signed out");
-    app.kept();
+    app.kept(|prefs| prefs.shortcut);
     let again = cx.update(|cx| begin(app.client.clone(), app.rt.handle().clone(), cx));
     assert!(again.is_some());
     assert_eq!(app.keys.registered(), [SUGGESTED], "kept on this device");
@@ -752,10 +896,16 @@ impl App {
         cx.run_until_parked();
     }
 
-    /// Let what was to be kept on this device get there.
-    fn kept(&self) {
-        self.rt
-            .block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
+    /// Wait until this device keeps settings for next time that are `right`.
+    fn kept(&self, right: impl Fn(&QuickCapturePrefs) -> bool) {
+        for _ in 0..TRIES {
+            if right(&self.client.quick_capture_prefs()) {
+                return;
+            }
+            self.rt
+                .block_on(async { tokio::time::sleep(A_MOMENT).await });
+        }
+        panic!("the settings were never kept");
     }
 
     /// Keys that end the card.

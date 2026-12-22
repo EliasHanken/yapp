@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels,
-    Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, ObjectFit, ParentElement as _,
+    Pixels, Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Subscription, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientHandle, ConnectionState};
@@ -32,8 +32,8 @@ pub(crate) const SIZE: Size<Pixels> = Size {
 };
 /// The key context of ↑ and ↓ in the list of places.
 pub(crate) const KEY_CONTEXT: &str = "CaptureCard";
-/// For this long after picking a place Enter doesn't send: it is the same press still
-/// held down, or a second one meant for the list.
+/// For this long after picking a place Enter doesn't send: it may be a second press meant
+/// for the list.
 const SETTLE: Duration = Duration::from_millis(400);
 
 /// A capture on its way: all that's needed to send it, or to open the card on it again.
@@ -51,7 +51,16 @@ pub(crate) enum CardEvent {
 
 enum Step {
     Where,
-    Caption { to: Place, since: Option<Instant> },
+    Caption { to: Place, picked: Picked },
+}
+
+/// How the place was picked, which decides when Enter means Send.
+#[derive(Debug, Clone, Copy, Default)]
+struct Picked {
+    /// When; `None` for a capture taken back, whose place was picked long ago.
+    at: Option<Instant>,
+    /// By the Enter that's still down: held, it repeats.
+    enter_down: bool,
 }
 
 pub(crate) struct Card {
@@ -68,7 +77,7 @@ pub(crate) struct Card {
     shown: Vec<Place>,
     /// The one Enter picks. None until you type or press an arrow key: a recent place is
     /// an offer, not a choice.
-    selected: Option<usize>,
+    selected: Option<Place>,
     /// What went wrong, to say above the buttons.
     problem: Option<SharedString>,
     /// People watching your screen see this card.
@@ -106,8 +115,8 @@ impl Card {
         let subs = vec![
             cx.subscribe(&query, |this, _, _: &Changed, cx| this.query_changed(cx)),
             cx.subscribe_in(&query, window, |this, _, _: &Submit, window, cx| {
-                if let Some(ix) = this.selected {
-                    this.pick(ix, window, cx);
+                if let Some(place) = this.selected.clone() {
+                    this.pick(place, true, window, cx);
                 }
             }),
             cx.subscribe_in(&query, window, |this, _, _: &Cancel, window, cx| {
@@ -153,7 +162,7 @@ impl Card {
         card.caption.update(cx, |c, cx| c.set_text(draft.text, cx));
         card.step = Step::Caption {
             to: draft.place,
-            since: None,
+            picked: Picked::default(),
         };
         card.refresh(cx);
         window.focus(&card.focus_handle(cx), cx);
@@ -183,12 +192,12 @@ impl Card {
             }
             Err(e) => log::warn!("couldn't read where a capture can go: {e}"),
         }
-        if let Step::Caption { to, since } = &self.step {
+        if let Step::Caption { to, picked } = &self.step {
             match to.now(&self.places) {
                 Some(now) => {
                     self.step = Step::Caption {
                         to: now,
-                        since: *since,
+                        picked: *picked,
                     }
                 }
                 None => {
@@ -208,7 +217,9 @@ impl Card {
     fn query_changed(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
         self.list(cx);
-        self.selected = (!self.typed(cx).is_empty() && !self.shown.is_empty()).then_some(0);
+        if !self.typed(cx).is_empty() {
+            self.selected = self.shown.first().cloned();
+        }
     }
 
     fn typed(&self, cx: &App) -> String {
@@ -230,18 +241,17 @@ impl Card {
                 }
             }
         };
-        self.selected = self.selected.filter(|ix| *ix < self.shown.len());
+        // The same place, wherever it stands now; none if it's gone.
+        self.selected = (self.selected.take()).and_then(|place| place.now(&self.shown));
         cx.notify();
     }
 
-    fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(place) = self.shown.get(ix) else {
-            return;
+    fn pick(&mut self, to: Place, enter: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = Picked {
+            at: Some(cx.background_executor().now()),
+            enter_down: enter,
         };
-        self.step = Step::Caption {
-            to: place.clone(),
-            since: Some(cx.background_executor().now()),
-        };
+        self.step = Step::Caption { to, picked };
         self.problem = None;
         window.focus(&self.focus_handle(cx), cx);
         cx.notify();
@@ -260,12 +270,21 @@ impl Card {
     }
 
     fn enter_sends(&mut self, cx: &mut Context<Self>) {
-        let Step::Caption { since, .. } = &self.step else {
+        let Step::Caption { picked, .. } = &self.step else {
             return;
         };
         let now = cx.background_executor().now();
-        if since.is_none_or(|since| now.saturating_duration_since(since) >= SETTLE) {
+        let settled = (picked.at).is_none_or(|at| now.saturating_duration_since(at) >= SETTLE);
+        if settled && !picked.enter_down {
             self.send(cx);
+        }
+    }
+
+    fn key_up(&mut self, ev: &KeyUpEvent) {
+        if let Step::Caption { picked, .. } = &mut self.step
+            && ev.keystroke.key == "enter"
+        {
+            picked.enter_down = false;
         }
     }
 
@@ -307,13 +326,26 @@ impl Card {
             return;
         }
         let count = self.shown.len() as isize;
-        let to = match self.selected {
+        let to = match self.selected_row() {
             Some(ix) => (ix as isize + by).rem_euclid(count),
             None if by > 0 => 0,
             None => count - 1,
         };
-        self.selected = Some(to as usize);
+        self.selected = self.shown.get(to as usize).cloned();
         cx.notify();
+    }
+
+    /// What a click on the first place does.
+    #[cfg(test)]
+    pub(crate) fn click_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(place) = self.shown.first().cloned() {
+            self.pick(place, false, window, cx);
+        }
+    }
+
+    fn selected_row(&self) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        self.shown.iter().position(|p| p.to == selected.to)
     }
 
     fn picture(&self) -> impl IntoElement + use<> {
@@ -372,28 +404,32 @@ impl Card {
             }
             (false, false) => "Type to find a channel or a person",
         };
-        let rows = self.shown.iter().enumerate().map(|(ix, place)| {
-            Row::new(("capture-place", ix), place.name())
-                .lead(icon(place.icon(), 16.0, c.muted))
-                .end(
-                    div()
-                        .flex_none()
-                        .text_size(px(t.size.caption))
-                        .text_color(c.muted)
-                        .child(place.context()),
-                )
-                .selected(self.selected == Some(ix))
-                .build(&t)
-                // The field keeps the focus; ↑ and ↓ move the choice.
-                .tab_stop(false)
-                .role(Role::ListItem)
-                .aria_label(place.in_full())
-                .on_click(cx.listener(move |this, _, window, cx| this.pick(ix, window, cx)))
-        });
+        let selected = self.selected_row();
+        let rows =
+            self.shown.iter().enumerate().map(|(ix, place)| {
+                let to = place.clone();
+                // By the place, not the row: a click begun on one never picks another.
+                Row::new(place.id(), place.name())
+                    .lead(icon(place.icon(), 16.0, c.muted))
+                    .end(
+                        div()
+                            .flex_none()
+                            .text_size(px(t.size.caption))
+                            .text_color(c.muted)
+                            .child(place.context()),
+                    )
+                    .selected(selected == Some(ix))
+                    .build(&t)
+                    // The field keeps the focus; ↑ and ↓ move the choice.
+                    .tab_stop(false)
+                    .role(Role::ListItem)
+                    .aria_label(place.in_full())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick(to.clone(), false, window, cx)
+                    }))
+            });
         // What the arrows chose, said aloud: the focus stays in the field.
-        let chosen = (self.selected)
-            .and_then(|ix| self.shown.get(ix))
-            .map(|place| place.in_full());
+        let chosen = self.selected.as_ref().map(Place::in_full);
         div()
             .flex_1()
             .min_h_0()
@@ -532,6 +568,7 @@ impl Render for Card {
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select(1, cx)))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select(-1, cx)))
+            .capture_key_up(cx.listener(|this, ev, _, _| this.key_up(ev)))
             // Esc on a button; in a field it's the field's Cancel.
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
