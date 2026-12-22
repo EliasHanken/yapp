@@ -35,6 +35,9 @@ struct Shared {
     moved: AtomicU64,
     /// Nobody listens any more: not another sound, even from speakers that open only now.
     stopped: AtomicBool,
+    /// How fast it was last told to play.
+    #[cfg(test)]
+    speed: Mutex<f64>,
     /// Set once: it played to its end, or why it couldn't.
     end: OnceLock<Result<(), CantPlay>>,
 }
@@ -52,6 +55,11 @@ impl Shared {
     fn place(&self) -> MutexGuard<'_, Place> {
         // Nothing here holds an invariant a panic midway could break.
         self.place.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn plays_at(&self, speed: f64) {
+        *self.speed.lock().expect("no panic") = speed;
     }
 }
 
@@ -138,6 +146,12 @@ impl Playing {
         let _ = self.asks.send(Ask::Speed(speed));
     }
 
+    /// How fast it plays by now; 0 before it does.
+    #[cfg(test)]
+    pub(super) fn speed(&self) -> f64 {
+        *self.shared.speed.lock().expect("no panic")
+    }
+
     /// Whether any of it has come out of the speakers.
     pub(super) fn has_sounded(&self) -> bool {
         self.shared.moved.load(Ordering::Relaxed) > 0
@@ -162,6 +176,8 @@ fn run(
     let opened = devices.open_speakers(|rate| {
         let (mut player, mut speakers) = Player::new(recording, rate, speed)?;
         player.seek(from)?;
+        #[cfg(test)]
+        shared.plays_at(speed);
         // Something to play from the first block on.
         player.decode_ahead();
         // As it counts, before the speakers take any.
@@ -207,7 +223,11 @@ fn run(
                             from = player.position();
                             jumps += 1;
                         }
-                        Ask::Speed(speed) => player.set_speed(speed),
+                        Ask::Speed(speed) => {
+                            player.set_speed(speed);
+                            #[cfg(test)]
+                            shared.plays_at(speed);
+                        }
                     }
                 }
             }

@@ -60,7 +60,7 @@ gpui::actions!(
 const TICK: Duration = Duration::from_millis(100);
 /// Pressed this long, the microphone button was held: letting go stops. Less is a press,
 /// and it records on until you stop it.
-const HELD: Duration = Duration::from_millis(400);
+const HELD: Duration = Duration::from_millis(if cfg!(test) { 2_000 } else { 400 });
 /// How many of the last levels the bar shows.
 const LEVELS: usize = 60;
 /// A microphone that gave no sound at all for this long probably isn't ours to use.

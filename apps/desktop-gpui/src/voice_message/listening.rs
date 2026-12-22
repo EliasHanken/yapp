@@ -177,6 +177,15 @@ impl Listener {
         matches!(&self.now, Some(now) if matches!(now.state, State::Playing(_)))
     }
 
+    /// How fast what plays does; 0 if nothing does.
+    #[cfg(test)]
+    pub(super) fn plays_at(&self) -> f64 {
+        match self.now.as_ref().map(|now| &now.state) {
+            Some(State::Playing(playing)) => playing.speed(),
+            _ => 0.0,
+        }
+    }
+
     /// Where your recording in the composer is, if it plays.
     pub(super) fn draft_at(&self) -> Option<Duration> {
         let now = self.now.as_ref()?;

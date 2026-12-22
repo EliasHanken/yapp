@@ -103,6 +103,7 @@ fn unmuting_meanwhile_says_that_it_counts_for_afterwards(cx: &mut TestAppContext
 #[gpui::test]
 fn it_doesnt_hear_a_message_you_play(cx: &mut TestAppContext) {
     let mut o = listening::open(cx);
+    Pretend::Slow.in_this_test();
     join(&mut o);
     o.update(|s, window, cx| s.press_play(&listening::heard(s, 0), window, cx));
     assert_eq!(o.client.call_quiet(), None, "nothing sounds while it loads");

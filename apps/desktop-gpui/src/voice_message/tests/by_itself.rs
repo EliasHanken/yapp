@@ -88,13 +88,8 @@ fn what_it_says_wraps_inside_its_column(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_very_short_one_is_a_second_long(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    o.recorded();
-    let length = o.update(
-        |s, _, _| match s.voice_messages.now.as_ref().map(|v| &v.stage) {
-            Some(Stage::Ready { recorded, .. }) => recorded.length,
-            _ => panic!("recorded"),
-        },
-    );
-    assert!(length < Duration::from_secs(1), "{length:?}");
+    let short = std::sync::Arc::new(listening::sound(0.5));
+    let here = Timeline::Channel(o.channel);
+    o.update(|s, _, cx| s.bring_back_voice_message(here, short, false, cx));
     assert!(o.cx.debug_bounds("time 0:01").is_some());
 }

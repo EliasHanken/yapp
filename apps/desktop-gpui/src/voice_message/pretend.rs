@@ -33,6 +33,9 @@ pub(super) enum Pretend {
     /// Speech, and all but the last second of a whole recording is there from the start.
     #[cfg(test)]
     NearlyFull,
+    /// Speakers at a tenth of the speed: what plays on them outlasts a slow machine's test.
+    #[cfg(test)]
+    Slow,
     /// They never finish opening.
     Hanging,
     /// They finish opening when [`MAY_OPEN`] says so.
@@ -148,7 +151,16 @@ impl Pretend {
             return Err("there are no speakers".into());
         }
         self.before_it_opens();
+        #[cfg(test)]
+        let mut turn = 0;
         self.run("yapp-pretend-speakers", move || {
+            #[cfg(test)]
+            if self == Pretend::Slow {
+                turn = (turn + 1) % 10;
+                if turn != 0 {
+                    return;
+                }
+            }
             if self != Pretend::Stuck {
                 fill(&mut [0.0; BLOCK * 2], 2);
             }
