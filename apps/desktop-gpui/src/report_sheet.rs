@@ -22,6 +22,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::{not_yet, problem};
 
 /// What's being reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,9 +239,9 @@ impl Render for ReportSheet {
         let t = self.theme;
         let c = t.colors;
         let title: SharedString = self.subject.title().into();
-        let problem = note_problem(self.note.read(cx).text());
+        let too_long = note_problem(self.note.read(cx).text());
         let button: SharedString = if self.busy { "Sending…" } else { "Report" }.into();
-        let can_send = !self.busy && self.reason.is_some() && problem.is_none();
+        let can_send = !self.busy && self.reason.is_some() && too_long.is_none();
         let reasons = REASONS.iter().enumerate().map(|(i, &(reason, label))| {
             segment(("report-reason", i), label, self.reason == Some(reason), &t)
                 .min_w(px(88.0))
@@ -280,18 +281,9 @@ impl Render for ReportSheet {
                     ),
             )
             .child(form::field("Note (optional)", &self.note, &t, window, cx))
-            .when_some(problem, |d, why| {
-                d.child(div().text_color(c.danger).child(why))
-            })
+            .when_some(too_long, |d, why| d.child(not_yet(why, &t)))
             .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("report-error")
-                        .role(Role::Alert)
-                        .text_color(c.danger)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(e),
-                )
+                d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
             .child(
                 div()

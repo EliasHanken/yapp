@@ -20,6 +20,7 @@ use crate::theme::Theme;
 use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_button};
 use crate::ui::empty_state::empty_state;
 use crate::ui::pill;
+use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 
@@ -27,13 +28,7 @@ impl Render for AppsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        let notice = self.notice.clone().map(|n| match n {
-            Ok(said) => div().text_color(c.muted).child(said),
-            Err(why) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(why),
-        });
+        let notice = self.notice.clone().map(|n| outcome(n, &t));
         div()
             .flex()
             .flex_col()
@@ -121,10 +116,7 @@ impl AppsPage {
                 .text_color(c.muted)
                 .child("Loading…")
                 .into_any_element(),
-            Remote::Failed(why) => div()
-                .text_color(c.danger)
-                .child(why.clone())
-                .into_any_element(),
+            Remote::Failed(why) => problem(why.clone(), &t).into_any_element(),
             Remote::Loaded(list) if list.is_empty() => empty_state(
                 Icon::Apps,
                 "No apps yet",

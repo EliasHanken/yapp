@@ -42,6 +42,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::outcome;
 
 /// Escape was pressed in a field: the settings window closes.
 pub struct Dismiss;
@@ -1025,13 +1026,7 @@ impl Render for ProfileEditor {
         let card = self.render_card(&profile, window, cx);
         let extras = self.render_extras(&profile, window, cx);
         let removals = self.render_removals(&profile, cx);
-        let result = self.result.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let result = self.result.clone().map(|r| outcome(r, &t));
         let bar = match self.save_bar_pinned {
             true => None,
             false => self.save_bar(cx),

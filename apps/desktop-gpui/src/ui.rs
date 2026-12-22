@@ -15,6 +15,7 @@
 //! - [`toast`]: "Done. Undo" after a reversible action.
 //! - [`empty_state`]: what a page shows when it has nothing to show.
 //! - [`load_failed`]: what a page shows when it couldn't load, with Try again.
+//! - [`problem`]: why something didn't work, which a screen reader says too.
 //! - [`pill`]: a count badge or a small tag.
 //! - [`avatar`]: a picture's sizes, with the status badge on its corner.
 //! - [`shortcut`]: a key combination in words, for hints.
@@ -32,6 +33,7 @@ pub mod keycap;
 pub mod load_failed;
 pub mod menu;
 pub mod pill;
+pub mod problem;
 pub mod property_row;
 pub mod qr_code;
 pub mod row;

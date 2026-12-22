@@ -15,6 +15,7 @@ use crate::errors;
 use crate::settings::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// What each choice is called here, and what it does.
@@ -224,12 +225,11 @@ impl SettingsPanel {
                         &t,
                     )),
             )
-            .children(self.appearance_result.clone().map(|e| {
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            .children(
+                self.appearance_result
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.small))),
+            )
     }
 }
 

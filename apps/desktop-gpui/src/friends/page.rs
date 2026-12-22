@@ -30,6 +30,7 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// A picture on the page, in points.
@@ -291,16 +292,11 @@ impl FriendsPage {
     fn render_error(&self) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
         self.error.clone().map(|e| {
-            div()
-                .id("friends-error")
-                .role(Role::Alert)
-                .aria_label(SharedString::from(e.clone()))
+            problem(e, &t)
                 .flex_none()
                 .px(Theme::space(4))
                 .py(Theme::space(2))
                 .text_size(px(t.size.small))
-                .text_color(t.colors.danger)
-                .child(e)
         })
     }
 

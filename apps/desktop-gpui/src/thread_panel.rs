@@ -29,6 +29,7 @@ use crate::text_input::{
 use crate::theme::Theme;
 use crate::thread_also::AlsoSend;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
@@ -737,13 +738,12 @@ impl Shell {
     /// The line under the thread's composer: what went wrong, or "Also send to
     /// #channel", or (while that isn't offered) that replies stay in the thread.
     pub(crate) fn render_thread_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = self.theme.colors;
+        let t = self.theme;
+        let c = t.colors;
         let panel = self.thread.as_ref()?;
         Some(match &panel.error {
-            Some(e) => div()
-                .text_color(c.danger)
+            Some(e) => problem(e.clone(), &t)
                 .font_weight(FontWeight::MEDIUM)
-                .child(e.clone())
                 .into_any_element(),
             None => match self.render_also_send(cx) {
                 Some(check) => check,

@@ -103,6 +103,8 @@ mockup's colour keeps its other jobs:
 ## Interaction rules
 
 - Every interactive element is reachable by keyboard and has a visible focus ring.
+- Every error is made with `ui::problem`, which a screen reader says too; plain text is
+  silent. A test finds one that isn't.
 - Going to a channel leaves the keys in the message box, from a page too. Enter on its row
   keeps them on the row: a second Enter must never send what was already written.
 - `⌘K` / `Ctrl+K` finds everything the app can do, by its name or the other words people

@@ -28,6 +28,7 @@ use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::problem::problem;
 
 /// How long a time-out lasts, in minutes, with its label.
 pub const TIME_OUT_FOR: [(u32, &str); 4] = [
@@ -412,7 +413,7 @@ impl MembersPanel {
         let timeouts =
             self.peace.timeouts.as_ref().map(|list| match list {
                 Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Failed(e) => div().child(problem(e.clone(), &t)),
                 Remote::Loaded(list) if list.is_empty() => {
                     div().text_color(c.muted).child("No one is timed out.")
                 }
@@ -456,7 +457,7 @@ impl MembersPanel {
         let body =
             match held {
                 Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+                Remote::Failed(e) => div().child(problem(e.clone(), &t)),
                 Remote::Loaded(list) if list.is_empty() => {
                     div().text_color(c.muted).child("Nothing is held.")
                 }
@@ -527,7 +528,7 @@ impl MembersPanel {
         };
         let body = match filter {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(f) if f.entries.is_empty() => div().text_color(c.muted).child(
                 "No words yet. Messages with a word here are blocked, or held for a moderator.",
             ),

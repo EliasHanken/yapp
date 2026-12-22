@@ -31,6 +31,7 @@ use crate::push_to_talk::key_label;
 use crate::segmented::{segment, segmented};
 use crate::settings::find::{Findable as _, available};
 use crate::theme::Theme;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use devices::device_rows;
 use mic_check::MicCheck;
@@ -396,11 +397,9 @@ impl SettingsPanel {
                     .child(n)
             }))
             .children(failed.map(|why| {
-                div()
+                problem(why, &t)
                     .pl(LABEL_WIDTH + Theme::space(3))
                     .text_size(px(t.size.caption))
-                    .text_color(t.colors.danger)
-                    .child(why)
             }))
     }
 
@@ -538,7 +537,6 @@ impl SettingsPanel {
 
     pub(super) fn render_voice(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
         // Listing comes from the call engine: an app without one has nothing to list.
         let listed = available(&self.client, SettingsTab::Voice, "Microphone");
         let mut sections = vec![self.render_input(listed, cx)];
@@ -555,12 +553,12 @@ impl SettingsPanel {
             .flex_col()
             .gap(Theme::space(4))
             .children(form::with_dividers(sections, &t))
-            .children(self.voice.result.clone().map(|e| {
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            .children(
+                self.voice
+                    .result
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.small))),
+            )
     }
 }
 

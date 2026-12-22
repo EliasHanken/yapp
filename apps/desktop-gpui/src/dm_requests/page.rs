@@ -40,6 +40,7 @@ use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::ContextMenu;
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// A picture beside a message or a request, in points.
@@ -413,16 +414,11 @@ impl RequestsPage {
     fn render_error(&self) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
         self.error.clone().map(|e| {
-            div()
-                .id("requests-error")
-                .role(Role::Alert)
-                .aria_label(SharedString::from(e.clone()))
+            problem(e, &t)
                 .flex_none()
                 .px(Theme::space(4))
                 .py(Theme::space(2))
                 .text_size(px(t.size.small))
-                .text_color(t.colors.danger)
-                .child(e)
         })
     }
 

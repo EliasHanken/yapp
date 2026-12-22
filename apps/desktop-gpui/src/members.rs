@@ -36,6 +36,7 @@ use crate::status;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
+use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
 
 /// Said when the channel a link was to open in is gone.
@@ -507,7 +508,7 @@ impl MembersPanel {
         let now_s = now_ms() / 1000;
         let list = match invites {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().text_color(c.muted).child("No open links.")
             }
@@ -557,13 +558,7 @@ impl MembersPanel {
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
             }
         };
-        let note = self.invite_note.clone().map(|r| match r {
-            Ok(msg) => div().text_color(c.muted).child(msg),
-            Err(e) => div()
-                .text_color(c.danger)
-                .font_weight(FontWeight::MEDIUM)
-                .child(e),
-        });
+        let note = self.invite_note.clone().map(|r| outcome(r, &t));
         Some(
             section("Invite people".into(), &t)
                 .when(self.invite_form.offers_sign_up(), |d| {
@@ -608,7 +603,7 @@ impl MembersPanel {
         let c = t.colors;
         let body = match &self.members {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) => {
                 let rows: Vec<_> = people_and_apps(list)
                     .0
@@ -699,7 +694,7 @@ impl MembersPanel {
             || room.is_some_and(|r| r.made_by == Some(self.me));
         let body = match in_channel {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
                     .iter()
@@ -1073,14 +1068,7 @@ impl Render for MembersPanel {
                 &t,
             ))
             .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .id("members-error")
-                        .role(AriaRole::Alert)
-                        .text_color(c.danger)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(e),
-                )
+                d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
             .children(form::with_dividers(self.sections(cx), &t))
     }
