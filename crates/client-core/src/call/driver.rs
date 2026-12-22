@@ -316,14 +316,14 @@ impl Driver {
                     // The sender lives as long as the client; `None` can't come while
                     // it runs.
                     if let Some(command) = command {
-                        self.on_command(command).await;
+                        self.on_command(command);
                     }
                     return Next::Continue;
                 },
                 answer = answered(&mut self.announcing) => {
                     self.announcing = None;
                     if let Outcome::Stop(_) = self.announcer.answered(answer, Instant::now()) {
-                        self.stop_share(ShareStop::NotAllowed).await;
+                        self.stop_share(ShareStop::NotAllowed);
                     }
                     return Next::Continue;
                 },
@@ -388,7 +388,7 @@ impl Driver {
                             continue;
                         }
                         FromCall::ShareStarted(result) => {
-                            self.share_started(result).await;
+                            self.share_started(result);
                             return Next::Continue;
                         }
                         FromCall::CameraAllowed(result) => {
@@ -448,7 +448,7 @@ impl Driver {
                         Some(CallEvent::Reconnected) => set_state(&self.sh, CallState::Connected),
                         Some(CallEvent::ShareEnded(end)) => {
                             tracing::info!(?end, "the share ended by itself");
-                            self.stop_share(end.into()).await;
+                            self.stop_share(end.into());
                         }
                         Some(CallEvent::CameraEffect(fallback)) => {
                             // From the camera up or coming up; a late word from one
@@ -493,11 +493,11 @@ impl Driver {
         self.retry.back_off();
     }
 
-    async fn on_command(&mut self, command: CallCommand) {
+    fn on_command(&mut self, command: CallCommand) {
         match command {
             CallCommand::Start(target, reply) => self.start_share(target, reply),
             CallCommand::Stop(reply) => {
-                self.stop_share(ShareStop::You).await;
+                self.stop_share(ShareStop::You);
                 let _ = reply.send(());
             }
             // Followed once this returns.
@@ -517,7 +517,8 @@ impl Driver {
             let _ = reply.send(Err(ShareError::NotInCall));
             return;
         };
-        if matches!(live.share, LiveShare::Starting { .. }) {
+        let stopping = self.sh.calls.share() == ScreenShare::Stopping;
+        if stopping || matches!(live.share, LiveShare::Starting { .. }) {
             let _ = reply.send(Err(ShareError::Busy));
             return;
         }
@@ -537,7 +538,7 @@ impl Driver {
         set_share(&self.sh, ScreenShare::Starting(target));
     }
 
-    async fn share_started(&mut self, result: Result<ShareStarted, CallError>) {
+    fn share_started(&mut self, result: Result<ShareStarted, CallError>) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -561,20 +562,19 @@ impl Driver {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "couldn't start sharing");
-                // Whatever it got as far as goes.
-                let _ = tokio::time::timeout(SHARE_STOP_TIMEOUT, live.call.stop_sharing()).await;
                 let why = e.to_string();
-                set_share(
-                    &self.sh,
-                    ScreenShare::Stopped(ShareStop::Failed(why.clone())),
-                );
-                let _ = reply.send(Err(ShareError::Failed(why)));
+                // Whatever it got as far as goes.
+                let stopping = live.call.stop_sharing();
+                close_share(&self.sh, stopping, ShareStop::Failed(why.clone()), || {
+                    let _ = reply.send(Err(ShareError::Failed(why)));
+                });
             }
         }
     }
 
-    /// Stop your share in the call, if there is one, for `why`.
-    async fn stop_share(&mut self, why: ShareStop) {
+    /// Stop your share in the call, if there is one, for `why`. Doesn't wait for it
+    /// ([`close_share`] follows that): mute, your camera and the rest go on meanwhile.
+    fn stop_share(&mut self, why: ShareStop) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -585,13 +585,7 @@ impl Driver {
             }
             LiveShare::On(_) => {}
         }
-        if tokio::time::timeout(SHARE_STOP_TIMEOUT, live.call.stop_sharing())
-            .await
-            .is_err()
-        {
-            tracing::warn!("stopping the share took too long");
-        }
-        set_share(&self.sh, ScreenShare::Stopped(why));
+        close_share(&self.sh, live.call.stop_sharing(), why, || {});
     }
 
     /// Receive the shares you watch, and no others: forget those no longer there to
@@ -734,6 +728,30 @@ fn set_share(sh: &Shared, share: ScreenShare) {
     if sh.calls.set_share(share, ShareStarted::default()) {
         let _ = sh.events.send(ClientEvent::ShareChanged);
     }
+}
+
+/// Your share is stopping until `stopping` is done, then stopped for `why`, which is when
+/// `then` is called. Followed apart from the call, which goes on meanwhile. No other share
+/// starts before ([`Driver::start_share`]).
+fn close_share(
+    sh: &Arc<Shared>,
+    stopping: BoxFuture<'static, ()>,
+    why: ShareStop,
+    then: impl FnOnce() + Send + 'static,
+) {
+    set_share(sh, ScreenShare::Stopping);
+    let sh = sh.clone();
+    // Detached: it ends with the share.
+    drop(tokio::spawn(async move {
+        if tokio::time::timeout(SHARE_STOP_TIMEOUT, stopping)
+            .await
+            .is_err()
+        {
+            tracing::warn!("stopping the share took too long");
+        }
+        set_share(&sh, ScreenShare::Stopped(why));
+        then();
+    }));
 }
 
 /// Fetch a pass for `room` and connect with it.

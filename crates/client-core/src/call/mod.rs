@@ -768,6 +768,8 @@ impl ClientHandle {
         if self.shared.calls.command(CallCommand::Stop(reply)) {
             let _ = done.await;
         }
+        self.until(|c| c.screen_share() != ScreenShare::Stopping)
+            .await;
     }
 
     /// Your own share on this device: off (and why the last one stopped), starting,
@@ -879,13 +881,13 @@ impl ClientHandle {
         if self.shared.calls.command(CallCommand::CameraOff(reply)) {
             let _ = done.await;
         }
-        self.camera_closed().await;
+        self.until(|c| c.camera() != YourCamera::Stopping).await;
     }
 
-    /// Wait for a camera being turned off to be closed.
-    async fn camera_closed(&self) {
+    /// Wait until `done`, looking again whenever something changed.
+    async fn until(&self, done: impl Fn(&Self) -> bool) {
         let mut events = self.shared.events.subscribe();
-        while self.camera() == YourCamera::Stopping {
+        while !done(self) {
             if let Err(broadcast::error::RecvError::Closed) = events.recv().await {
                 return;
             }

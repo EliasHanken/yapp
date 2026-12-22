@@ -97,6 +97,12 @@ pub(crate) fn sharing_bar(
             };
             (line, "Cancel")
         }
+        ScreenShare::Stopping => {
+            return Some(SharingBar {
+                line: "Stopping your share…".to_owned(),
+                stop: None,
+            });
+        }
         ScreenShare::Off | ScreenShare::Stopped(_) => return None,
     };
     Some(SharingBar {
@@ -142,6 +148,10 @@ pub(crate) struct YourShare {
 impl YourShare {
     /// Your share is `now`: say why if it stopped by itself or couldn't start.
     pub(crate) fn changed(&mut self, now: ScreenShare) {
+        if now == ScreenShare::Stopping {
+            // Why is said once it has stopped, and by what it was before this.
+            return;
+        }
         match share_note(&self.seen, &now) {
             Some(note) => self.note = Some(note),
             None if now.target().is_some() => self.note = None,
@@ -159,7 +169,9 @@ impl YourShare {
 pub(crate) fn start_error(e: &ShareError) -> Option<String> {
     match e {
         ShareError::NotInCall => Some("You can share once the call is connected.".to_owned()),
-        ShareError::Busy => Some("A share is already starting.".to_owned()),
+        ShareError::Busy => {
+            Some("A share is still starting or stopping. Try again in a moment.".to_owned())
+        }
         ShareError::Cancelled | ShareError::Stopped | ShareError::Failed(_) => None,
     }
 }
@@ -464,6 +476,13 @@ mod tests {
                 stop: Some("Cancel"),
             })
         );
+        assert_eq!(
+            bar(ScreenShare::Stopping, Some("Notes")),
+            Some(SharingBar {
+                line: "Stopping your share…".into(),
+                stop: None,
+            })
+        );
         assert_eq!(bar(ScreenShare::Off, None), None);
         assert_eq!(
             bar(ScreenShare::Stopped(ShareStop::You), Some("Notes")),
@@ -543,7 +562,7 @@ mod tests {
         );
         assert_eq!(
             start_error(&ShareError::Busy).as_deref(),
-            Some("A share is already starting.")
+            Some("A share is still starting or stopping. Try again in a moment.")
         );
         assert_eq!(
             start_error(&ShareError::Failed("this app can't share a screen".into())),
