@@ -247,6 +247,11 @@ workspace. Real events are never recorded to replay later.
   and `client.forget("game")` keep anything serde can write, on the server, for this
   installation alone. No scope is needed. There's room for 500 keys, 16 KB a value and
   1 MB in all, changed at most 60 times a minute; uninstalling the app deletes it.
+- **Who is still there**: `client.readers(channel, &ids)` says which of the people you know
+  can still read a channel (`commands`). Nothing tells a bot when someone leaves, so ask
+  before you count or mention people from earlier.
+- **Once, whatever happens**: keep a `ClientMessageId` first, then `client.post_once(channel,
+  id, message)`. Tried again after a restart, it's still one message.
 - **The limits**: 30 writes a minute and one a second in each channel (a message, an edit,
   a reaction, a widget). Acknowledging a button with no message (`interaction.ack()`)
   costs none, so `interaction.update(…)` costs one.
