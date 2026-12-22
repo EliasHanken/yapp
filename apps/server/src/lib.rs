@@ -57,6 +57,7 @@ pub mod profiles;
 pub mod reactions;
 pub mod reading;
 pub mod recovery;
+mod refused_uploads;
 pub mod reminders;
 pub mod reports;
 pub mod rooms;

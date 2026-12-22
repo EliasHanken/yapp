@@ -22,6 +22,7 @@ mod declines;
 mod developer;
 mod directory;
 mod dm_requests;
+mod downloaded;
 pub mod emoji;
 mod engine;
 pub mod error;

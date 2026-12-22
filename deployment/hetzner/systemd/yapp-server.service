@@ -11,6 +11,9 @@ Requires=postgresql.service
 User=yapp
 Group=yapp
 EnvironmentFile=/etc/yapp/yapp.env
+# Where it leaves the key for the official bots beside it (yapp-bots.service). Without
+# the folder it runs without them.
+Environment=YAPP_BOTS_KEY_FILE=/run/yapp-bots/key
 # Only Caddy reaches it; the client's address comes from Caddy's X-Forwarded-For.
 ExecStart=/usr/local/bin/yapp-server serve --bind 127.0.0.1:7171 --trusted-proxy 127.0.0.1 --migrate
 Restart=on-failure
@@ -25,7 +28,7 @@ MemoryMax=40%
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/yapp
+ReadWritePaths=/var/lib/yapp -/run/yapp-bots
 # The backup's credentials and work area are never the server's to see (threat model
 # T50): a hijacked server process can't read the Storage Box key or the passphrase.
 InaccessiblePaths=/etc/yapp/backup /var/lib/yapp-backup /var/lib/yapp-predeploy

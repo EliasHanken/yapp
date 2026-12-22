@@ -22,12 +22,14 @@ pub mod installs;
 pub mod interactions;
 pub mod limits;
 pub mod live;
+pub mod official;
 pub mod outbox;
 pub mod queue;
 pub mod registry;
 pub mod rules;
 pub mod secrets;
 pub mod signing;
+pub mod storage;
 pub mod widget_tree;
 pub mod widgets;
 

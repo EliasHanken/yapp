@@ -21,6 +21,7 @@ use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMemberDto, BotMembersResponse, BotMessageDto,
     BotPostRequest,
 };
+use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto, is_storage_key};
 use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
 use yapp_protocol::version::MESSAGE_CARDS;
@@ -89,10 +90,15 @@ impl Client {
             )));
         }
         let tls = crate::tls::client_config()?;
-        let http = reqwest::Client::builder()
+        let mut http = reqwest::Client::builder()
             .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
             .timeout(REQUEST_TIMEOUT)
-            .user_agent(concat!("yapp-bot/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("yapp-bot/", env!("CARGO_PKG_VERSION")));
+        // Plain HTTP to this machine never goes through a proxy, which would see the token.
+        if yapp_protocol::invite::is_loopback(server) {
+            http = http.no_proxy();
+        }
+        let http = http
             .build()
             .map_err(|e| Error::Config(format!("HTTP client: {e}")))?;
         Ok(Client {
@@ -104,6 +110,21 @@ impl Client {
                 takes_cards: AtomicBool::new(false),
             }),
         })
+    }
+
+    /// A client for the same server with another `token`, sharing this one's connections:
+    /// for a process that runs one app's bot in many workspaces.
+    pub fn with_token(&self, token: BotToken) -> Client {
+        Client {
+            inner: Arc::new(Inner {
+                http: self.inner.http.clone(),
+                base: self.inner.base.clone(),
+                token,
+                tls: Arc::clone(&self.inner.tls),
+                // The same server, so it takes what it took.
+                takes_cards: AtomicBool::new(self.inner.takes_cards.load(Ordering::Relaxed)),
+            }),
+        }
     }
 
     /// A client from the environment: the server in [`SERVER_ENV`] (default
@@ -233,6 +254,39 @@ impl Client {
         self.send(Method::DELETE, url, None::<&()>).await.map(drop)
     }
 
+    /// What the bot keeps under `key`, or `None` if nothing. Storage is this
+    /// installation's own and needs no scope: up to 500 keys, 16 KB a value and 1 MB in
+    /// all, deleted when the app is uninstalled.
+    pub async fn stored<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let kept = self.send(Method::GET, self.storage_url(key)?, None::<&()>);
+        let kept: StoredValueDto = match kept.await {
+            Ok(resp) => decode(resp).await?,
+            Err(e) if e.is(ErrorCode::NotFound) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        serde_json::from_value(kept.value)
+            .map(Some)
+            .map_err(|e| Error::Decode(e.to_string()))
+    }
+
+    /// Keep `value` under `key` (1 to 100 letters, digits, `.`, `_`, `:` and `-`), in
+    /// place of what was there. Full is [`ErrorCode::StorageFull`]. There is no way to
+    /// list keys: keep a list under a key of its own if you need one.
+    pub async fn store(&self, key: &str, value: &(impl Serialize + ?Sized)) -> Result<()> {
+        let req = PutStorageRequest {
+            value: serde_json::to_value(value)
+                .map_err(|e| Error::Config(format!("a value that isn't JSON: {e}")))?,
+        };
+        let url = self.storage_url(key)?;
+        self.send(Method::PUT, url, Some(&req)).await.map(drop)
+    }
+
+    /// Keep nothing under `key` any more (fine if nothing was there).
+    pub async fn forget(&self, key: &str) -> Result<()> {
+        let url = self.storage_url(key)?;
+        self.send(Method::DELETE, url, None::<&()>).await.map(drop)
+    }
+
     /// Answer interaction `id` before `expires_at`. Past it, or if the request can't
     /// finish by then, this is [`Error::Expired`] and nothing more is sent: a late answer
     /// would only be refused. Over a rate limit (one post a second in a channel, say), it
@@ -314,6 +368,13 @@ impl Client {
             .extend(["v1", "bot"])
             .extend(segments);
         url
+    }
+
+    fn storage_url(&self, key: &str) -> Result<Url> {
+        if !is_storage_key(key) {
+            return Err(Error::Config(format!("{key:?} can't be a storage key")));
+        }
+        Ok(self.url(&["storage", key]))
     }
 
     fn message_url(&self, channel: ChannelId, message: MessageId, rest: &[&str]) -> Url {
