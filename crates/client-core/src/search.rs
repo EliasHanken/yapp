@@ -109,12 +109,13 @@ impl ClientHandle {
         }
         if let Some(name) = &parsed.channel {
             let workspaces = self.workspaces()?;
-            let mut named = workspaces
+            let named = workspaces
                 .iter()
                 .filter(|w| scope.workspace.is_none_or(|ws| ws == w.id))
                 .flat_map(|w| &w.channels)
                 .filter(|c| c.name == *name);
-            let Some(channel) = named.next() else {
+            // Anyone may give a room a channel's name, so a room is only meant if none has it.
+            let Some(channel) = named.min_by_key(|c| self.room(c.id).is_some()) else {
                 return Ok(None);
             };
             scope.channel = Some(channel.id);

@@ -11,8 +11,10 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::{Env, eventually, server_config};
 use yapp_client_core::cache::Timeline;
-use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
-use yapp_domain::{ChannelId, ChannelKind, RoomMakers};
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState, SearchScope};
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, RoomMakers,
+};
 use yapp_protocol::rooms::RoomSettingsDto;
 
 async fn online(c: &ClientHandle) {
@@ -139,4 +141,32 @@ async fn admins_set_who_makes_them_and_the_app_follows(pool: PgPool) {
     let mut channels = all.iter().flat_map(|w| &w.channels);
     let private = channels.find(|c| c.id == room).unwrap();
     assert_eq!(private.kind, ChannelKind::Private);
+}
+
+/// Anyone may give a room a channel's name.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn searching_in_a_name_means_the_channel_before_a_room(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let bob = env.client("bob").await;
+    online(&bob).await;
+    // The room's workspace comes first in the list.
+    let room = bob.start_room(env.s.ws_a, false).await.unwrap();
+    let later = bob.create_workspace("Zoo").await.unwrap();
+    let (kind, medium) = (ChannelKind::Public, ChannelMedium::Text);
+    let plans = bob.create_channel(later, "plans", kind, medium).await;
+    let plans = plans.unwrap();
+    for channel in [room, plans] {
+        let (key, body) = (ClientMessageId::new(), MessageBody::parse("the plan"));
+        yapp_server::messaging::post_message(&env.pool, env.s.bob, channel, key, body.unwrap())
+            .await
+            .unwrap();
+    }
+    let find = async |query: &str| {
+        let found = bob.search_messages(query, SearchScope::default(), None);
+        let messages = found.await.unwrap().messages;
+        messages.iter().map(|m| m.channel_id).collect::<Vec<_>>()
+    };
+    assert_eq!(find("plan in:bobs-room").await, [room], "a name of its own");
+    bob.rename_room(room, "plans").await.unwrap();
+    assert_eq!(find("plan in:plans").await, [plans]);
 }
