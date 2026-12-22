@@ -76,6 +76,9 @@ impl Shell {
             self.show_toast(line, None, cx);
             return;
         }
+        if let Some(later) = self.unmuted_for_later().filter(|_| !mute) {
+            self.show_toast(later, None, cx);
+        }
         self.voice_job(async move { client.set_self_mute(mute).await }, cx)
     }
 

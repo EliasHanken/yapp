@@ -181,6 +181,16 @@ impl ClientHandle {
         (until > OffsetDateTime::now_utc()).then_some(until)
     }
 
+    /// Pretend you're timed out in `workspace`, where `channel` is, for an hour, for an
+    /// app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_timed_out(&self, workspace: WorkspaceId, channel: ChannelId) {
+        let until = OffsetDateTime::now_utc() + time::Duration::hours(1);
+        let mut known = self.shared.peace.lock();
+        known.channels.insert(channel, (workspace, 0));
+        known.timed_out.insert(workspace, until);
+    }
+
     /// [`Self::timed_out_until`] the workspace `channel` is in.
     pub fn timed_out_in(&self, channel: ChannelId) -> Option<OffsetDateTime> {
         let ws = self.shared.peace.lock().channels.get(&channel)?.0;

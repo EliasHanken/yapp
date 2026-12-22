@@ -1,0 +1,19 @@
+[package]
+name = "yapp-ogg-opus"
+version = "0.0.1"
+description = "Reads and writes Ogg Opus files of one mono stream, as voice messages are (RFC 7845). The container only, no codec."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+# Random and changed files from a fixed seed.
+fastrand = "2"
+
+[lints]
+workspace = true

@@ -81,8 +81,9 @@ fn nobody_sees_anything_before_the_person_says_yes_or_from_before_it() {
     assert!(!app.received(0).contains("earlier"));
 
     // Stopped, the shell goes on alone; shared again, it starts afresh.
+    let live = app.told();
     app.tell(Tell::Stop);
-    until("ended", || app.view.lock().unwrap().state() == State::Ended);
+    app.hushed(live, State::Ended);
     let told = app.told();
     window.types(b"seq -f private%g 60; printf '\\033[H\\033[2J'; echo ag''ain\r");
     until("only again", || {
@@ -106,10 +107,9 @@ fn a_pause_shows_nothing_of_what_happens_in_it() {
     let (_listener, window, app) = shared(&home);
     window.types(b"echo be''fore\r");
     app.wait_for("before");
+    let live = app.told();
     app.tell(Tell::Pause);
-    until("paused", || {
-        app.view.lock().unwrap().state() == State::Paused
-    });
+    app.hushed(live, State::Paused);
     let told = app.told();
     window.types(b"echo hun''ter2\r");
     window.wait_for("hunter2");
@@ -201,17 +201,7 @@ fn a_secret_printed_while_nothing_may_be_sent_never_leaves() {
                 app.tell(tell);
             },
         );
-        // The app's end of the channel says it at once, and `yapp-term` when it gets there.
-        let word = if state == State::Paused {
-            r#""paused""#
-        } else {
-            r#""ended""#
-        };
-        until("both said so", || {
-            app.received(before_it).matches(word).count() == 2
-        });
-        assert_eq!(app.view.lock().unwrap().state(), state);
-        assert_eq!(app.rows().concat(), "", "{state:?}");
+        app.hushed(before_it, state);
         let told = app.told();
         window.runs(PRINTS);
         std::thread::sleep(Duration::from_millis(200));

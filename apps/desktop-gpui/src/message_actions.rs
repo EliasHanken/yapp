@@ -190,6 +190,7 @@ mod tests {
             content_type: "image/png".into(),
             image: None,
             sticker,
+            voice: None,
         };
         let sticker = MessageView {
             attachments: vec![file(true)],

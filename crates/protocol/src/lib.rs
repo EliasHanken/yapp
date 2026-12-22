@@ -47,6 +47,7 @@ pub mod strict;
 pub mod two_factor;
 pub mod version;
 pub mod voice_host;
+pub mod voice_messages;
 pub mod webhooks;
 pub mod welcome;
 pub mod widgets;
