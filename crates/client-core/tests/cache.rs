@@ -12,6 +12,8 @@ use yapp_domain::{
 };
 use yapp_protocol::gateway::ReactionChange;
 use yapp_protocol::http::{ChannelDto, MessageDto, ReactionDto, UserDto, WorkspaceDto};
+use yapp_protocol::interactions::{CardDto, ComponentDto};
+use yapp_protocol::widgets::WidgetNode;
 
 struct Fx {
     _dir: tempfile::TempDir,
@@ -1244,6 +1246,49 @@ async fn a_newer_copy_with_no_reactions_clears_held_ones() {
     f.cache.apply_messages(vec![newer]).await.unwrap();
     let v = f.cache.open_channel(f.x).unwrap();
     assert!(v.rows(0..1).unwrap()[0].reactions.is_empty());
+}
+
+/// A bot may change its card often: the row stays where it is, showing the new card, and
+/// what's unread stays as it was.
+#[tokio::test]
+async fn a_changed_card_stays_in_place_and_marks_nothing_unread() {
+    let f = fixture().await;
+    let bot = UserDto {
+        bot: true,
+        ..user("whos-in")
+    };
+    let card = |value| {
+        let content = vec![WidgetNode::Progress {
+            label: None,
+            value,
+            max: 5,
+        }];
+        vec![ComponentDto::Card(CardDto { content })]
+    };
+    let posted = MessageDto {
+        components: card(1),
+        ..msg(f.x, 1, &bot, "Who's in?")
+    };
+    let after = msg(f.x, 2, &user("a"), "me!");
+    f.cache
+        .apply_messages(vec![posted.clone(), after])
+        .await
+        .unwrap();
+    let unread = f.cache.unread(f.x, f.me.id).unwrap();
+    for n in 2..=4 {
+        let changed = MessageDto {
+            components: card(n),
+            rev: u64::from(n),
+            edited_at: Some(datetime!(2026-12-14 05:00:00 UTC)),
+            ..posted.clone()
+        };
+        f.cache.apply_messages(vec![changed]).await.unwrap();
+    }
+    assert_eq!(f.cache.unread(f.x, f.me.id).unwrap(), unread);
+    let rows = f.cache.open_channel(f.x).unwrap().rows(0..2).unwrap();
+    assert_eq!(rows[0].body, "Who's in?");
+    assert_eq!(rows[0].components, card(4));
+    assert_eq!(rows[1].body, "me!");
 }
 
 #[tokio::test]

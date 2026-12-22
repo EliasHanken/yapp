@@ -11,6 +11,7 @@ mod apps;
 mod backlog;
 pub mod cache;
 pub mod call;
+pub mod cards;
 mod client;
 pub mod commands;
 pub mod composer;
