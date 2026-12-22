@@ -58,10 +58,7 @@ pub(crate) fn capture(
         ExtendedColorType::Rgb8,
     )?;
     Ok(Capture {
-        file: Arc::new(Picture {
-            name: name(at),
-            bytes,
-        }),
+        file: Arc::new(Picture::new(name(at), bytes)),
         width: part.width,
         height: part.height,
         preview: preview(&picture),
