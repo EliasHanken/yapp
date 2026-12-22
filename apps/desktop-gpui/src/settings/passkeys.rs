@@ -20,13 +20,14 @@ use gpui::{Task, Window};
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::AbortHandle;
-use yapp_client_core::passkeys::AddingPasskey;
+use yapp_client_core::passkeys::PasskeyPage;
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::PasskeyId;
 use yapp_protocol::passkeys::PasskeyDto;
 
 use crate::errors;
 use crate::form;
+use crate::in_browser::InBrowser;
 use crate::remote::Remote;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
@@ -40,16 +41,6 @@ pub(super) enum PasskeysEvent {
 
 impl EventEmitter<PasskeysEvent> for PasskeysSection {}
 
-/// Waiting for the browser. Dropped (cancelled, or Settings closed), the app stops
-/// listening, so nothing is added that nobody sees here.
-struct Waiting(AbortHandle);
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// What's under the list.
 enum Step {
     /// The Add button.
@@ -57,7 +48,7 @@ enum Step {
     /// Adding: the password first, and the code.
     Password,
     /// Adding: the page is open in the browser.
-    Browser { page: String, _waiting: Waiting },
+    Browser(InBrowser),
     /// Naming one: just added, or named again.
     Name { id: PasskeyId, new: bool },
     /// Removing one, with the password.
@@ -292,7 +283,7 @@ impl PasskeysSection {
         let first = match self.step {
             Step::Password | Step::Remove(_) => Some(&self.password),
             Step::Name { .. } => Some(&self.name),
-            Step::List | Step::Browser { .. } => None,
+            Step::List | Step::Browser(_) => None,
         };
         if let Some(input) = first {
             window.focus(&input.focus_handle(cx), cx);
@@ -329,7 +320,7 @@ impl PasskeysSection {
             Step::Password => self.start_adding(window, cx),
             Step::Name { id, .. } => self.rename(id, window, cx),
             Step::Remove(id) => self.remove(id, window, cx),
-            Step::List | Step::Browser { .. } => {}
+            Step::List | Step::Browser(_) => {}
         }
         cx.notify();
     }
@@ -381,16 +372,16 @@ impl PasskeysSection {
     /// Open the page, and wait for what it hands back.
     fn wait_for_browser(
         &mut self,
-        adding: AddingPasskey,
+        adding: PasskeyPage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page = adding.page().to_owned();
-        cx.open_url(&page);
+        let address = adding.address().to_owned();
         let client = self.client.clone();
         let finish = async move {
             let made = client.finish_adding_passkey(adding).await?;
-            let first = client.passkeys().is_some_and(|all| all.len() == 1);
+            let all = client.passkeys().unwrap_or_default();
+            let first = all.iter().filter(|p| p.works).count() == 1;
             let codes_needed = first && client.recovery_codes_needed().await == Some(true);
             Ok((made, codes_needed))
         };
@@ -398,8 +389,8 @@ impl PasskeysSection {
             let made = made.map(|(made, codes_needed)| (made.id, codes_needed));
             this.browser_answered(made, window, cx)
         });
-        let _waiting = Waiting(waiting);
-        self.go(Step::Browser { page, _waiting }, window, cx);
+        let page = InBrowser::open(address, waiting, cx);
+        self.go(Step::Browser(page), window, cx);
     }
 
     /// Back from the browser: the passkey added, and whether recovery codes are needed.
@@ -410,7 +401,7 @@ impl PasskeysSection {
         cx: &mut Context<Self>,
     ) {
         self.follow_list(cx);
-        let here = matches!(self.step, Step::Browser { .. });
+        let here = matches!(self.step, Step::Browser(_));
         match made {
             Ok((id, codes_needed)) => {
                 self.notice = Some(Ok(added_note(codes_needed)));
@@ -429,10 +420,9 @@ impl PasskeysSection {
         }
     }
 
-    /// The page again, if the browser didn't open it or it was closed.
     fn open_page_again(&self, cx: &App) {
-        if let Step::Browser { page, .. } = &self.step {
-            cx.open_url(page);
+        if let Step::Browser(page) = &self.step {
+            page.open_again(cx);
         }
     }
 

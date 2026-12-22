@@ -56,8 +56,8 @@ async fn sent_on(address: &str) -> String {
     between(&said, "Location: ", "\r\n").to_owned()
 }
 
-/// Open `page` in a browser and make a passkey there.
-async fn touch(env: &Env, page: &str) -> Touched {
+/// Open `page` in a browser, where `sensor` answers what it asks for.
+async fn touch_with(env: &Env, page: &str, sensor: impl FnOnce(&Value) -> Value) -> Touched {
     // On Linux the way there leads through this computer.
     let page = match page.starts_with(ORIGIN) {
         true => page.to_owned(),
@@ -69,10 +69,9 @@ async fn touch(env: &Env, page: &str) -> Touched {
     let html = html.text().await.unwrap();
     let options = between(&html, "data-options=\"", "\"").replace("&quot;", "\"");
     let options: Value = serde_json::from_str(&options).unwrap();
-    let (_, answer) = SoftPasskey::create(&options, ORIGIN);
     let reply = http()
         .post(format!("{at}/answer"))
-        .json(&answer)
+        .json(&sensor(&options))
         .send()
         .await
         .unwrap();
@@ -81,6 +80,11 @@ async fn touch(env: &Env, page: &str) -> Touched {
         back_to: between(&html, "action=\"", "\"").to_owned(),
         code: reply["code"].as_str().unwrap().to_owned(),
     }
+}
+
+/// Open `page` in a browser and make a passkey there.
+async fn touch(env: &Env, page: &str) -> Touched {
+    touch_with(env, page, |asked| SoftPasskey::create(asked, ORIGIN).1).await
 }
 
 /// The page's form reaching this computer, as a browser sends it: no origin named.
@@ -98,7 +102,7 @@ async fn hand_back(to: &str, code: &str) -> reqwest::Response {
 /// Add a passkey on `c`, all the way.
 async fn add(env: &Env, c: &ClientHandle) -> yapp_protocol::passkeys::PasskeyDto {
     let adding = c.start_adding_passkey(PW, None).await.unwrap();
-    let touched = touch(env, adding.page()).await;
+    let touched = touch(env, adding.address()).await;
     let (made, page) = tokio::join!(
         c.finish_adding_passkey(adding),
         hand_back(&touched.back_to, &touched.code)
@@ -164,9 +168,9 @@ async fn a_code_from_elsewhere_doesnt_end_an_adding(pool: PgPool) {
     back_online(&[&alice, &bob]).await;
 
     let bobs = bob.start_adding_passkey(PW, None).await.unwrap();
-    let bobs = touch(&env, bobs.page()).await;
+    let bobs = touch(&env, bobs.address()).await;
     let adding = alice.start_adding_passkey(PW, None).await.unwrap();
-    let real = touch(&env, adding.page()).await;
+    let real = touch(&env, adding.address()).await;
     let waiting = {
         let alice = alice.clone();
         tokio::spawn(async move { alice.finish_adding_passkey(adding).await })
@@ -192,13 +196,66 @@ async fn a_code_from_elsewhere_doesnt_end_an_adding(pool: PgPool) {
     assert_eq!(bob.refresh_passkeys().await.unwrap(), []);
 }
 
+/// Signing in on a computer with no session: no username, no password, and a stray code
+/// ends nothing.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_passkey_signs_in_by_itself(pool: PgPool) {
+    let env = env(pool).await;
+    let desk = env.client("alice").await;
+    back_online(&[&desk]).await;
+    let adding = desk.start_adding_passkey(PW, None).await.unwrap();
+    let mut key = None;
+    let touched = touch_with(&env, adding.address(), |asked| {
+        let (made, answer) = SoftPasskey::create(asked, ORIGIN);
+        key = Some(made);
+        answer
+    })
+    .await;
+    let (made, _) = tokio::join!(
+        desk.finish_adding_passkey(adding),
+        hand_back(&touched.back_to, &touched.code)
+    );
+    made.unwrap();
+    let mut key = key.unwrap();
+
+    let config = env.config(env.origin(), "laptop");
+    assert!(ClientHandle::passkey_sign_in_offered(&config).await);
+    let signing_in = ClientHandle::start_passkey_sign_in(config).await.unwrap();
+    let touched = touch_with(&env, signing_in.address(), |asked| key.sign_in(asked)).await;
+    let waiting = tokio::spawn(ClientHandle::finish_passkey_sign_in(signing_in));
+    let made_up = "A".repeat(touched.code.len());
+    let page = hand_back(&touched.back_to, &made_up).await;
+    assert!(page.text().await.unwrap().contains("didn't work"));
+    let page = hand_back(&touched.back_to, &touched.code).await;
+    assert!(page.text().await.unwrap().contains("go back to YAPP"));
+    let laptop = waiting.await.unwrap().unwrap();
+    assert_eq!(laptop.user().id, desk.user().id);
+    back_online(&[&laptop]).await;
+    let again = ClientHandle::restore(env.config(env.origin(), "laptop"));
+    assert!(again.await.unwrap().is_some(), "the session was saved");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn signing_in_with_one_is_offered_only_where_it_works(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let config = env.config(env.origin(), "laptop");
+    assert!(!ClientHandle::passkey_sign_in_offered(&config).await);
+    assert!(
+        ClientHandle::start_passkey_sign_in(config.clone())
+            .await
+            .is_err()
+    );
+    env.stop_server().await;
+    assert!(!ClientHandle::passkey_sign_in_offered(&config).await);
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn giving_up_stops_listening(pool: PgPool) {
     let env = env(pool).await;
     let alice = env.client("alice").await;
     back_online(&[&alice]).await;
     let adding = alice.start_adding_passkey(PW, None).await.unwrap();
-    let touched = touch(&env, adding.page()).await;
+    let touched = touch(&env, adding.address()).await;
     let at = between(&touched.back_to, "http://", "/").to_owned();
     drop(adding);
     let closed = eventually(Duration::from_secs(5), || async {

@@ -16,6 +16,7 @@ use super::super::ai_tools::{day, notice_line};
 use super::super::{SettingsPanel, helper_text, section};
 use super::{PasskeysSection, Step};
 use crate::form;
+use crate::in_browser::IN_BROWSER;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button;
@@ -26,11 +27,10 @@ const INTRO: &str = "Sign in with Touch ID, Windows Hello or a security key, wit
     type. You can still sign in with your password.";
 const NEW_NAME: &str = "Give it a name you'll know it by, such as the computer or key it's on. \
     If your browser said it didn't work, this one isn't yours: remove it.";
-const IN_BROWSER: &str = "Finish in your browser, then come back here. If it says something \
-    didn't work, cancel and try again.";
-/// One made for a domain the server no longer uses.
-const DEAD: &str = "Doesn't work any more: this server's address changed. Remove it and add \
-    a new one.";
+/// One made for an address the server has left.
+const OLD_ADDRESS: &str = "Made for this server's old address. Add it again to use it here.";
+/// Said where one is added: it's never the only way in.
+pub(super) const PASSWORD_STAYS: &str = "Your password goes on working too.";
 /// What the password change says when the list couldn't be read.
 pub(super) const ALL_GO: &str = "Your passkeys couldn't be loaded, so changing your password \
     removes them all.";
@@ -66,7 +66,8 @@ impl Render for PasskeysSection {
                     notice_line("passkeys-notice", self.notice.clone(), &t)
                         .map(IntoElement::into_any_element),
                 );
-                body.push(self.render_step(list.len(), window, cx));
+                let working = list.iter().filter(|p| p.works).count();
+                body.push(self.render_step(working, window, cx));
                 body
             }
         };
@@ -83,15 +84,27 @@ impl PasskeysSection {
         let id = passkey.id;
         let line = match passkey.works {
             true => when_line(passkey, OffsetDateTime::now_utc(), &self.tz),
-            false => DEAD.to_owned(),
+            false => OLD_ADDRESS.to_owned(),
         };
+        let name = &passkey.name;
         let action =
             |what: &'static str,
+             said: String,
              does: fn(&mut Self, PasskeyId, &mut Window, &mut Context<Self>)| {
                 button::ghost_button(SharedString::from(format!("passkey-{what}-{id}")), what, &t)
-                    .aria_label(SharedString::from(format!("{what} {}", passkey.name)))
+                    .aria_label(SharedString::from(said))
                     .on_click(cx.listener(move |this, _, window, cx| does(this, id, window, cx)))
             };
+        let first = match passkey.works {
+            true => action(
+                "Rename",
+                format!("Rename {name}"),
+                |this, id, window, cx| this.open_rename(id, window, cx),
+            ),
+            false => action("Add", format!("Add {name} again"), |this, _, window, cx| {
+                this.open(Step::Password, window, cx)
+            }),
+        };
         div()
             .flex()
             .items_center()
@@ -115,21 +128,27 @@ impl PasskeysSection {
                             .child(line),
                     ),
             )
-            .child(action("Rename", |this, id, window, cx| {
-                this.open_rename(id, window, cx)
-            }))
-            .child(action("Remove", |this, id, window, cx| {
-                this.open(Step::Remove(id), window, cx)
-            }))
+            .child(first)
+            .child(action(
+                "Remove",
+                format!("Remove {name}"),
+                |this, id, window, cx| this.open(Step::Remove(id), window, cx),
+            ))
             .into_any_element()
     }
 
-    /// What's under the list: the Add button, or the step under way.
-    fn render_step(&self, count: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// What's under the list: the Add button, or the step under way. `working`: how many
+    /// passkeys there are for the address the server has now.
+    fn render_step(
+        &self,
+        working: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let form = || div().flex().flex_col().gap(Theme::space(3));
         match &self.step {
-            Step::List if count >= MAX_PASSKEYS => helper_text(
+            Step::List if working >= MAX_PASSKEYS => helper_text(
                 format!(
                     "You have {MAX_PASSKEYS}, the most there can be. Remove one to add another."
                 ),
@@ -153,12 +172,18 @@ impl PasskeysSection {
                          passkey.",
                         &t,
                     ))
+                    .child(
+                        helper_text(PASSWORD_STAYS, &t)
+                            .id("password-stays")
+                            .role(Role::Label)
+                            .aria_label(PASSWORD_STAYS),
+                    )
                     .child(form::field("Password", &self.password, &t, window, cx))
                     .children(code)
                     .child(self.buttons(("Continue", "Checking…"), "Cancel", false, cx))
                     .into_any_element()
             }
-            Step::Browser { .. } => form()
+            Step::Browser(_) => form()
                 .child(
                     div()
                         .id("passkey-in-browser")

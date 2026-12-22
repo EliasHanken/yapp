@@ -7,7 +7,7 @@ use time::macros::datetime;
 use yapp_domain::PasskeyId;
 
 use super::super::tests::{everything_on, panel};
-use super::super::{SettingsPanel, SettingsTab};
+use super::super::{SettingsPanel, SettingsTab, two_factor};
 use super::*;
 use crate::a11y_tree;
 
@@ -69,9 +69,9 @@ impl Page<'_> {
     fn open_browser(&mut self) -> AbortHandle {
         self.on(|p, window, cx| {
             let waiting = p.rt.spawn(std::future::pending::<()>()).abort_handle();
-            let page = "https://chat.example.org/passkeys/secret-address".to_owned();
-            let _waiting = Waiting(waiting.clone());
-            p.go(Step::Browser { page, _waiting }, window, cx);
+            let address = "https://chat.example.org/passkeys/secret-address".to_owned();
+            let page = InBrowser::open(address, waiting.clone(), cx);
+            p.go(Step::Browser(page), window, cx);
             waiting
         })
     }
@@ -113,6 +113,37 @@ fn a_server_without_them_shows_nothing_of_them(cx: &mut TestAppContext) {
     p.client.pretend_passkeys(false, None);
     p.on(|_, _, cx| cx.notify());
     assert!(!shown(&mut p, "Passkeys") && !shown(&mut p, "Passkeys to keep"));
+}
+
+/// The server moved: one made for its old address says so, and is added again or removed.
+#[gpui::test]
+fn one_for_the_servers_old_address_is_added_again(cx: &mut TestAppContext) {
+    let old = |name: &str| PasskeyDto {
+        works: false,
+        ..passkey(name)
+    };
+    let mut p = page(cx, vec![old("Desk"), passkey("Blue key")]);
+    assert_eq!(
+        p.buttons(),
+        [
+            "Add Desk again",
+            "Remove Desk",
+            "Rename Blue key",
+            "Remove Blue key",
+            "Add a passkey"
+        ]
+    );
+    // Old ones take no room, and aren't a way in without the two-step code.
+    p.hold((0..10).map(|n| old(&n.to_string())).collect());
+    assert!(p.buttons().contains(&"Add a passkey".to_owned()));
+    assert_eq!(two_factor::passkeys_note(&[old("Desk")]), None);
+}
+
+#[gpui::test]
+fn adding_says_the_password_stays(cx: &mut TestAppContext) {
+    let mut p = page(cx, Vec::new());
+    p.on(|p, window, cx| p.open(Step::Password, window, cx));
+    assert!(a11y_tree::tree(p.cx).has("Label", view::PASSWORD_STAYS));
 }
 
 #[gpui::test]

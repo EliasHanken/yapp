@@ -4,9 +4,10 @@
 //! recovery codes are shown first (`recovery_sheet`), and dropped once saved. If they
 //! weren't (they waited too long), the client says so and the root asks for new ones.
 //! An account with two-step sign-in is asked for its code after the password
-//! (`code_step`).
+//! (`code_step`). Where the server offers it, a passkey signs in instead (`passkey_step`).
 
 mod code_step;
+mod passkey_step;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -18,6 +19,7 @@ use url::Url;
 use yapp_client_core::{ClientConfig, ClientHandle, NewAccount, SignedUp};
 use yapp_protocol::invite::AppInvite;
 
+use crate::in_browser::InBrowser;
 use crate::invite_offer::FormFill;
 
 use crate::form::{self, FocusNextField, FocusPrevField};
@@ -56,6 +58,8 @@ enum Mode {
     Recover,
     /// The two-step code, after a right password (held in its field until this ends).
     Code,
+    /// A passkey's page is open in the browser: waiting, with no fields.
+    Passkey,
 }
 
 impl Mode {
@@ -63,7 +67,9 @@ impl Mode {
     fn step(self) -> code_step::Step {
         match self {
             Mode::Code => code_step::Step::Code,
-            Mode::SignIn | Mode::Register | Mode::Recover => code_step::Step::Password,
+            Mode::SignIn | Mode::Register | Mode::Recover | Mode::Passkey => {
+                code_step::Step::Password
+            }
         }
     }
 }
@@ -90,6 +96,10 @@ pub struct SignIn {
     code: Entity<TextInput>,
     /// A new account's recovery codes, shown before the chat opens; its client waits.
     codes: Option<(Entity<RecoverySheet>, ClientHandle, Subscription)>,
+    /// The server that said passkeys can sign in there, as its field had it.
+    passkeys_at: Option<String>,
+    /// The passkey page being waited for (`Mode::Passkey`).
+    in_browser: Option<InBrowser>,
     /// Why the user is here, e.g. their session was signed out elsewhere.
     notice: Option<String>,
     /// A join-only invite link that asked to sign in first: asked about again after.
@@ -99,6 +109,8 @@ pub struct SignIn {
     focus: FocusHandle,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
+    /// Asking the server whether it offers passkeys.
+    _asking: Option<Task<()>>,
 }
 
 impl SignIn {
@@ -181,9 +193,12 @@ impl SignIn {
                 }),
             );
         }
+        subs.push(cx.on_blur(&server.focus_handle(cx), window, |this, _, cx| {
+            this.ask_for_passkeys(cx)
+        }));
         let first = if username_known { &password } else { &username };
         window.focus(&first.focus_handle(cx), cx);
-        SignIn {
+        let mut form = SignIn {
             theme,
             rt,
             config,
@@ -197,6 +212,8 @@ impl SignIn {
             recovery_code,
             code,
             codes: None,
+            passkeys_at: None,
+            in_browser: None,
             notice,
             follow_up: None,
             error: None,
@@ -204,7 +221,10 @@ impl SignIn {
             focus: cx.focus_handle(),
             _subs: subs,
             _task: None,
-        }
+            _asking: None,
+        };
+        form.ask_for_passkeys(cx);
+        form
     }
 
     fn all_inputs(&self) -> [Entity<TextInput>; 8] {
@@ -244,6 +264,7 @@ impl SignIn {
                 self.confirm.clone(),
             ],
             Mode::Code => vec![self.code.clone()],
+            Mode::Passkey => Vec::new(),
         }
     }
 
@@ -258,7 +279,7 @@ impl SignIn {
         }
         let to = match self.mode {
             Mode::SignIn => Mode::Register,
-            Mode::Register | Mode::Recover | Mode::Code => Mode::SignIn,
+            Mode::Register | Mode::Recover | Mode::Code | Mode::Passkey => Mode::SignIn,
         };
         self.set_mode(to, window, cx);
     }
@@ -281,6 +302,7 @@ impl SignIn {
         };
         self.follow_up = fill.then_ask.clone();
         self.set_mode(mode, window, cx);
+        self.ask_for_passkeys(cx);
         self.notice = Some(fill.notice.clone());
         // The server and invite are in; what's left is the person's own.
         let first = match mode {
@@ -300,12 +322,14 @@ impl SignIn {
             self.end_code_step(window, cx);
         }
         self.mode = mode;
+        // Leaving the wait for the browser stops it.
+        self.in_browser = None;
         // A typed code or new password isn't kept for another form.
         self.recovery_code.update(cx, |i, cx| i.clear(window, cx));
         self.error = None;
         self.notice = None;
-        let first = self.fields()[0].clone();
-        window.focus(&first.focus_handle(cx), cx);
+        let first = (self.fields().first()).map_or(self.focus.clone(), |f| f.focus_handle(cx));
+        window.focus(&first, cx);
         cx.notify();
     }
 
@@ -339,19 +363,34 @@ impl SignIn {
         input.read(cx).text().to_owned()
     }
 
+    /// The server as its field has it.
+    fn server_typed(&self, cx: &App) -> String {
+        self.text(&self.server, cx).trim().to_owned()
+    }
+
+    /// What to connect to `server` with, or why it can't be one.
+    fn config_for(&self, server: &str) -> Result<ClientConfig, String> {
+        let origin =
+            Url::parse(server).map_err(|_| format!("“{server}” is not a server address."))?;
+        Ok(ClientConfig {
+            server_origin: origin,
+            ..self.config.clone()
+        })
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let server = self.text(&self.server, cx).trim().to_owned();
+        let server = self.server_typed(cx);
         let username = self.text(&self.username, cx).trim().to_owned();
         let password = self.text(&self.password, cx);
-        let Ok(origin) = Url::parse(&server) else {
-            return self.fail(format!("“{server}” is not a server address."), cx);
+        let config = match self.config_for(&server) {
+            Ok(config) => config,
+            Err(why) => return self.fail(why, cx),
         };
-        let mut config = self.config.clone();
-        config.server_origin = origin;
         let job = match self.mode {
+            Mode::Passkey => return,
             Mode::SignIn => {
                 if username.is_empty() || password.is_empty() {
                     return self.fail("Enter your username and password.".into(), cx);
@@ -528,6 +567,7 @@ impl Render for SignIn {
                 "Setting…",
                 "Remembered it? Sign in",
             ),
+            Mode::Passkey => (passkey_step::TITLE, "", "", ""),
             Mode::Code => ("Two-step sign-in", "Verify", "Verifying…", "Back"),
         };
         let code = self.mode == Mode::Code;
@@ -535,19 +575,24 @@ impl Render for SignIn {
             true => ("New password", "Repeat new password"),
             false => ("Password", "Repeat password"),
         };
+        let screen = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(c.bg)
+            .text_color(c.text)
+            .text_size(px(t.size.body));
         if let Some((sheet, _, _)) = &self.codes {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(c.bg)
-                .text_color(c.text)
-                .text_size(px(t.size.body))
-                .child(div().w(px(420.0)).child(sheet.clone()));
+            return screen.child(div().w(px(420.0)).child(sheet.clone()));
+        }
+        if self.mode == Mode::Passkey {
+            return screen
+                .track_focus(&self.focus)
+                .child(self.render_passkey_step(cx));
         }
         let button: SharedString = if self.busy { busy_label } else { action }.into();
-        div()
+        screen
             .key_context(form::KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(
@@ -556,13 +601,6 @@ impl Render for SignIn {
             .on_action(
                 cx.listener(|this, _: &FocusPrevField, window, cx| this.step_focus(-1, window, cx)),
             )
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(c.bg)
-            .text_color(c.text)
-            .text_size(px(t.size.body))
             .child(
                 div()
                     .id("sign-in")
@@ -634,6 +672,14 @@ impl Render for SignIn {
                         button::primary_button("sign-in-button", button, !self.busy, &t)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
+                    .when(self.offers_passkeys(cx), |d| {
+                        d.child(
+                            button::secondary_button("sign-in-passkey", passkey_step::TITLE, &t)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_passkey(window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .id("switch-mode")

@@ -412,7 +412,7 @@ pub struct ClientHandle {
 
 /// HTTPS to any server; plain HTTP only to this computer, since a bearer token must
 /// never cross a network in cleartext.
-fn check_origin(origin: &Url) -> Result<()> {
+pub(crate) fn check_origin(origin: &Url) -> Result<()> {
     let loopback = match origin.host() {
         Some(Host::Ipv4(a)) => IpAddr::V4(a).is_loopback(),
         Some(Host::Ipv6(a)) => IpAddr::V6(a).is_loopback(),
@@ -458,7 +458,7 @@ fn remove_cache_files(cache_path: &Path) -> Result<()> {
     }
 }
 
-fn http_client(config: &ClientConfig) -> Result<api::Http> {
+pub(crate) fn http_client(config: &ClientConfig) -> Result<api::Http> {
     api::http_client(
         config.request_timeout,
         &api::user_agent(&config.client_name),
@@ -596,7 +596,7 @@ impl ClientHandle {
 
     /// Save a new session and start syncing with it. `codes_unsaved`: it just signed up,
     /// and the recovery codes it was given aren't confirmed as saved yet.
-    async fn signed_in(
+    pub(crate) async fn signed_in(
         config: ClientConfig,
         http: api::Http,
         resp: LoginResponse,

@@ -4,8 +4,10 @@
 //!
 //! Adding goes through a page of the server's in the person's own browser:
 //! [`ClientHandle::start_adding_passkey`] asks for the page and listens on this computer
-//! ([`hand_back`]); the app opens [`AddingPasskey::page`]; and
+//! ([`hand_back`]); the app opens [`PasskeyPage::address`]; and
 //! [`ClientHandle::finish_adding_passkey`] waits for what the page hands back.
+//!
+//! Signing in goes the same way ([`sign_in`]).
 //!
 //! The list is held here, read on connecting and again whenever the server says it
 //! changed. This device remembers the passkeys its owner knows of, so one added on
@@ -13,6 +15,7 @@
 //! was away when it happened.
 
 mod hand_back;
+mod sign_in;
 mod whose;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +38,7 @@ use crate::engine::Shared;
 use crate::error::{ClientError, Result};
 use crate::fetching::fetch_until_held;
 use hand_back::Listener;
+pub use sign_in::PasskeySignIn;
 
 /// The preference holding the ids of the passkeys the owner knows of, as JSON.
 const KNOWN: &str = "passkeys.known";
@@ -145,24 +149,35 @@ pub(crate) fn changed(sh: &Arc<Shared>) {
     tokio::spawn(async move { sh.passkeys_after_change().await });
 }
 
-/// Adding a passkey, under way: this computer listens for its page. Dropped, it stops.
-pub struct AddingPasskey {
-    page: String,
+/// A page a passkey is made or used on: this computer listens for what it hands back.
+/// Dropped, it stops.
+pub struct PasskeyPage {
+    address: String,
     listener: Listener,
     until: Instant,
 }
 
-impl AddingPasskey {
+impl PasskeyPage {
+    /// The page the server made for `listener`.
+    fn new(made: PasskeyPageResponse, listener: Listener) -> Result<PasskeyPage> {
+        let lasts = Duration::from_secs(made.expires_in_s.min(PAGE_SECONDS));
+        Ok(PasskeyPage {
+            address: listener.way_to(page_to_open(made.url)?),
+            listener,
+            until: Instant::now() + lasts + GRACE,
+        })
+    }
+
     /// What to open in the person's browser. Secret while it lasts: never show or log it,
     /// and open it with the system's own call, not a command of ours.
-    pub fn page(&self) -> &str {
-        &self.page
+    pub fn address(&self) -> &str {
+        &self.address
     }
 }
 
-impl std::fmt::Debug for AddingPasskey {
+impl std::fmt::Debug for PasskeyPage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AddingPasskey").finish_non_exhaustive()
+        f.debug_struct("PasskeyPage").finish_non_exhaustive()
     }
 }
 
@@ -258,7 +273,7 @@ impl ClientHandle {
         &self,
         password: &str,
         code: Option<&str>,
-    ) -> Result<AddingPasskey> {
+    ) -> Result<PasskeyPage> {
         self.need_passkeys()?;
         let code = code.map(crate::two_factor::checked_code).transpose()?;
         let listener = Listener::open().await?;
@@ -267,30 +282,22 @@ impl ClientHandle {
             code,
             hand_back: listener.hand_back(),
         };
-        let page: PasskeyPageResponse = self
+        let made: PasskeyPageResponse = self
             .shared
             .api
             .ask_json(Method::POST, "/v1/account/passkeys/pages", &req)
             .await
             .map_err(refusal)?;
-        let lasts = Duration::from_secs(page.expires_in_s.min(PAGE_SECONDS));
-        Ok(AddingPasskey {
-            page: listener.way_to(page_to_open(page.url)?),
-            listener,
-            until: Instant::now() + lasts + GRACE,
-        })
+        PasskeyPage::new(made, listener)
     }
 
     /// Wait for the page to hand back, and add the passkey. Dropping this stops waiting.
     /// The new one is in [`Self::passkeys`] when it returns, called
     /// [`yapp_protocol::passkeys::DEFAULT_NAME`] until you name it.
-    pub async fn finish_adding_passkey(&self, adding: AddingPasskey) -> Result<PasskeyDto> {
-        let AddingPasskey {
-            listener, until, ..
-        } = adding;
+    pub async fn finish_adding_passkey(&self, page: PasskeyPage) -> Result<PasskeyDto> {
         let sh = &self.shared;
-        listener
-            .finish_with(until, |req| async move {
+        page.listener
+            .finish_with(page.until, |req| async move {
                 let _turn = sh.passkeys.reading.lock().await;
                 let made: PasskeyDto = sh
                     .api

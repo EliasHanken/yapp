@@ -78,6 +78,7 @@ mod id_set;
 mod idle;
 mod image_viewer;
 mod image_zoom;
+mod in_browser;
 mod invite_offer;
 mod leaving;
 mod lifecycle;
