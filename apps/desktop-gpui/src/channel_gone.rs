@@ -2,8 +2,8 @@
 //! were taken out of, a workspace you left. The page says so in its place, with what you
 //! hadn't sent there to copy ([`crate::unsent`]), and there's no message box until you
 //! choose a channel: opening another one by itself would send your next Enter there. Of a
-//! channel you weren't looking at, a notice says it, if you were in its call or hadn't
-//! sent something there.
+//! channel you weren't looking at, or that something covers, a notice says it, if you were
+//! in its call or hadn't sent something there.
 
 use std::time::{Duration, Instant};
 
@@ -142,21 +142,24 @@ impl Shell {
         self.last_call.observe(self.client.voice_here(), now);
         let cut_off = self.last_call.cut_off(|c| !known(c), now);
         let open = self.channel.filter(|c| !known(*c));
-        let edit = open.and_then(|channel| self.put_writing_away(channel, cx));
-        let mut left = self.take_left_behind(before, &known);
+        let edit = open.and_then(|c| Some((c, self.put_writing_away(c, cx)?)));
+        let mut left = self.take_left_behind(before, edit, &known);
+        // What covers it may lead straight to another channel, so then a notice says it too.
+        let covered = self.covered();
         if let Some(channel) = open {
             let was_room = self.client.was_room(channel);
-            let here = left
-                .extract_if(.., |l| l.channel == channel)
-                .map(|l| l.text);
+            let here = left.iter().find(|l| l.channel == channel);
             let gone = ChannelGone {
                 channel,
                 went: Went::of(channel, was_room, before, &self.workspaces),
                 call_ended: cut_off == Some(channel),
-                unsent: here.chain(edit).collect::<Vec<_>>().join("\n\n"),
+                unsent: here.map(|l| l.text.clone()).unwrap_or_default(),
                 copied: false,
                 keyboard_left: true,
             };
+            if !covered {
+                left.retain(|l| l.channel != channel);
+            }
             self.leave_place(cx);
             self.text_selection = None;
             self.highlighted = None;
@@ -166,11 +169,16 @@ impl Shell {
             self.gone = Some(gone);
         }
         let mut channels = before.iter().flat_map(|w| &w.channels);
-        let call = channels.find(|c| cut_off == Some(c.id) && open != cut_off);
+        let call = channels.find(|c| cut_off == Some(c.id) && (covered || open != cut_off));
         if let Some(text) = unsent::notice(call.map(|c| c.name.as_str()), &left) {
             let longer = (!left.is_empty()).then_some(UNSENT_SHOWN_FOR);
             self.show_toast_for(text, None, longer, cx);
         }
+    }
+
+    /// Whether a page or a dialog is over the channel.
+    fn covered(&self) -> bool {
+        self.has_modal() || self.confirming.is_some() || self.page_open()
     }
 
     /// You ended the room `channel` yourself, so there's no doubt about what became of it.
@@ -187,7 +195,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // A dialog over it keeps the keyboard; after it, it's taken out of the message box.
-        let covered = self.has_modal() || self.confirming.is_some() || self.page_open();
+        let covered = self.covered();
         let gone = self.gone.as_mut()?;
         if !covered && std::mem::take(&mut gone.keyboard_left) {
             window.focus(&self.focus, cx);

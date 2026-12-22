@@ -97,10 +97,11 @@ impl Shell {
     }
 
     /// Take what you hadn't sent in the channels that went: listed in `before`, or in an
-    /// earlier run, and not `known` any more.
+    /// earlier run, and not `known` any more. `edit` is what an edit had, and where.
     pub(crate) fn take_left_behind(
         &mut self,
         before: &[WorkspaceView],
+        mut edit: Option<(ChannelId, String)>,
         known: impl Fn(ChannelId) -> bool,
     ) -> Vec<LeftBehind> {
         let cached = self.client.take_unsent(&known);
@@ -109,6 +110,11 @@ impl Shell {
         let named: HashSet<ChannelId> = gone.iter().map(|(c, _)| *c).collect();
         let others = cached.iter().filter(|u| !named.contains(&u.channel));
         gone.extend(others.map(|u| (u.channel, u.name.clone())));
+        if let Some((channel, _)) = &edit
+            && !gone.iter().any(|(c, _)| c == channel)
+        {
+            gone.push((*channel, String::new()));
+        }
         let mut cached: HashMap<ChannelId, Unsent> =
             cached.into_iter().map(|u| (u.channel, u)).collect();
         gone.into_iter()
@@ -116,7 +122,8 @@ impl Shell {
                 let pieces = self.unsent_in(channel, cached.remove(&channel));
                 let words = (pieces.into_iter())
                     .filter(|p| !p.is_empty())
-                    .map(Piece::words);
+                    .map(Piece::words)
+                    .chain(edit.take_if(|(c, _)| *c == channel).map(|(_, text)| text));
                 LeftBehind {
                     channel,
                     name,

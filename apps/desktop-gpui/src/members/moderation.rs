@@ -554,6 +554,10 @@ mod tests {
                 "Alice deleted a message by Bob in #general",
             ),
             (
+                entry(MessageDeleted, Some("Bob"), A_PRIVATE_ROOM),
+                "Alice deleted a message by Bob in a private room",
+            ),
+            (
                 entry(RoomEnded, Some("Bob"), "bobs-room"),
                 "Alice ended Bob's voice room bobs-room",
             ),

@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+use gpui::{Context, Entity, Focusable as _, TestAppContext, VisualTestContext, Window};
 use yapp_client_core::cache::{Cache, Timeline};
 use yapp_domain::{
     ChannelId, ChannelKind, ChannelMedium, ClientMessageId, MessageBody, MessageId, Role, Seq,
@@ -14,6 +14,7 @@ use yapp_protocol::http::{ChannelDto, ListWorkspacesResponse, UserDto, Workspace
 use yapp_protocol::rooms::RoomDto;
 
 use crate::a11y_tree;
+use crate::composer::ComposeTarget;
 use crate::form::testing::{offline_client, run_jobs_until};
 use crate::shell::Shell;
 
@@ -256,6 +257,74 @@ fn a_room_that_ends_elsewhere_says_what_you_hadnt_sent(cx: &mut TestAppContext) 
     let said = o.toast();
     assert!(said.contains("adas-room"), "{said}");
     assert!(said.contains("see you there"), "{said}");
+}
+
+/// A page or a dialog may lead straight to another channel, so what you hadn't sent can't
+/// only be said under it.
+#[gpui::test]
+fn a_room_that_ends_under_a_page_says_what_you_hadnt_sent_over_it(cx: &mut TestAppContext) {
+    let (mut o, list) = Opened::at(cx, |_| {
+        two_workspaces(|ws| room(ws, "adas-room", ChannelKind::Public, UserId::new()))
+    });
+    let [lobby, room] = [0, 1].map(|i| list.workspaces[1].channels[i].id);
+    let shell = o.shell.clone();
+    type Cover = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+    let covers: [(&str, Cover); 3] = [
+        ("Friends", |s, window, cx| {
+            s.show_friends(true, crate::friends::no_lists(), cx);
+            s.open_friends(window, cx);
+        }),
+        ("Requests", |s, window, cx| s.open_requests(window, cx)),
+        ("the welcome page", |s, window, cx| {
+            s.open_welcome(window, cx)
+        }),
+    ];
+    let mut unsaid = Vec::new();
+    for (what, cover) in covers {
+        o.listed(&list);
+        let (_, local) = wrote(&mut o, room, "before", false);
+        (o.cx).update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.show_toast("Nothing", None, cx);
+                s.select_channel(room, cx);
+                s.focus_composer(window, cx);
+            })
+        });
+        o.cx.simulate_input("half a thought");
+        (o.cx).update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                let view = s.client.open_channel(room).unwrap();
+                let at = view.position_of(local).unwrap().unwrap();
+                let mut row = view.rows(at..at + 1).unwrap()[0].clone();
+                row.id = Some(MessageId::new());
+                row.body = "a better word".into();
+                s.start_edit(ComposeTarget::Channel, &row, window, cx);
+                cover(s, window, cx);
+            })
+        });
+        o.cx.run_until_parked();
+        let covered = |s: &Shell| (s.page_open(), s.has_modal());
+        let before = (o.cx).update(|_, cx| covered(shell.read(cx)));
+        assert_ne!(before, (false, false), "{what}");
+        o.listed(&without_the_last(list.clone()));
+        let said = o.toast();
+        for text in ["adas-room", "before", "half a thought", "a better word"] {
+            if !said.contains(text) {
+                unsaid.push(format!("{what}: {text} in {said:?}"));
+            }
+        }
+        let after = (o.cx).update(|_, cx| covered(shell.read(cx)));
+        assert_eq!(after, before, "{what} stays");
+        assert_eq!(o.channel(), None, "{what}");
+        (o.cx).update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.close_modal(window, cx);
+                s.select_channel(lobby, cx);
+            })
+        });
+        assert_eq!(o.typed(), "", "{what}");
+    }
+    assert!(unsaid.is_empty(), "{unsaid:#?}");
 }
 
 #[gpui::test]
