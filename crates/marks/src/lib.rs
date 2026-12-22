@@ -13,8 +13,9 @@
 //!   start. Reports must say so.
 //!
 //! The OS start is read once, at the first call, and pinned to the monotonic clock:
-//! later readings are that offset plus monotonic time, so they never go backwards or
-//! come out as zero (the Linux clock ticks are coarser than the gap between two marks).
+//! later readings are that offset plus monotonic time, so they never go backwards, nor
+//! come out as zero (the Linux clock ticks are coarser than the gap between two marks),
+//! except for the very first where counting starts with it.
 
 use std::io::Write as _;
 use std::sync::OnceLock;
