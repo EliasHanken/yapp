@@ -1257,3 +1257,46 @@ async fn a_value_that_doesnt_check_never_reaches_the_bot(pool: PgPool) {
         .await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }
+
+/// Rooms may have any name, a channel's too, and a private one's isn't told to anyone.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_channel_named_is_the_channel_and_only_one_the_person_reads(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let app = c.command_app(&alice, "com.example.pick", &[], REMIND).await;
+    let mut bot = gateway(&c, &app.token).await;
+    let room = async |maker: &str, kind: &str, name: &str| -> uuid::Uuid {
+        sqlx::query_scalar(
+            "WITH made AS (INSERT INTO channels (id, workspace_id, name, kind, is_room) \
+              VALUES (gen_random_uuid(), $1, $3, $4, true) RETURNING id) \
+             INSERT INTO temporary_rooms (channel_id, workspace_id, made_by) \
+             SELECT made.id, $1, u.id FROM made, users u \
+             WHERE u.username = $2 RETURNING channel_id",
+        )
+        .bind(c.s.ws_a.as_uuid())
+        .bind(maker)
+        .bind(name)
+        .bind(kind)
+        .fetch_one(&c.pool)
+        .await
+        .unwrap()
+    };
+    room("carol", "public", "general").await;
+    room("bob", "private", "den").await;
+    let open = room("alice", "public", "den").await;
+    for (name, expected) in [("general", c.s.a_general.as_uuid()), ("den", open)] {
+        let r = c
+            .use_command(
+                &alice,
+                c.s.a_general,
+                &app,
+                "pick",
+                &format!("3 small {name}"),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::ACCEPTED, "{name}");
+        let got = next_interaction(&mut bot).await;
+        let values = option_values(&got);
+        assert_eq!(values[2].1["channel"]["id"], json!(expected), "{name}");
+    }
+}

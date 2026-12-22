@@ -333,6 +333,19 @@ pub async fn app_installed(
     enqueue(conn, &to, None, None, &event).await
 }
 
+/// `channel` is being deleted with its messages: nothing about it waits to be sent, or is
+/// kept, any more.
+pub(crate) async fn forget_channel(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM app_events WHERE channel_id = $1")
+        .bind(channel.as_uuid())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// `app.uninstalled`, to the installation being removed: everything else it had queued
 /// is dropped first. Call while the installation still exists; the event outlives it.
 pub async fn app_uninstalled(

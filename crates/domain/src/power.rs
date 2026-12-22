@@ -52,6 +52,9 @@ pub enum Power {
     DisconnectFromVoice,
     /// Mute someone for everyone, in every voice room of the workspace.
     MuteInVoice,
+    /// End someone else's temporary voice room, and make one where only moderators may
+    /// ([`crate::RoomMakers`], docs/plans/2026-12-22-temporary-rooms.md).
+    EndRooms,
 }
 
 impl Power {
@@ -95,6 +98,7 @@ impl Role {
                     | MovePeople
                     | DisconnectFromVoice
                     | MuteInVoice
+                    | EndRooms
             ),
             Role::Member | Role::Unknown => false,
         }
@@ -159,6 +163,7 @@ mod tests {
             MovePeople,
             DisconnectFromVoice,
             MuteInVoice,
+            EndRooms,
         ] {
             assert!(Role::Moderator.may(power), "{power:?}");
         }
