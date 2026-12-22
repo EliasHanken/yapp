@@ -132,8 +132,9 @@ impl InboxState {
         self.wake.notify_one();
     }
 
-    /// An answer of yours arrived: something put back after it can go now.
-    pub(crate) fn answer_sent(&self) {
+    /// A message of yours arrived, failed or was taken back: something put back before or
+    /// after answering with it may go now.
+    pub(crate) fn answer_settled(&self) {
         self.wake.notify_one();
     }
 }

@@ -236,9 +236,12 @@ CREATE TABLE inbox_items (
 ) STRICT;
 
 -- What you finished (done 1) or put back (0) that the server hasn't taken yet: your last
--- word on each message, in the order you said them.
+-- word on each message, in the order you said them. A message written after it
+-- (local_id > after_message) that answers what you put back finishes that after all, once
+-- it's sent.
 CREATE TABLE inbox_changes (
     turn       INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id BLOB NOT NULL UNIQUE,
-    done       INTEGER NOT NULL
+    done       INTEGER NOT NULL,
+    after_message INTEGER NOT NULL
 ) STRICT;

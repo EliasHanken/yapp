@@ -430,7 +430,8 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
                  CREATE TABLE inbox_changes (
                      turn       INTEGER PRIMARY KEY AUTOINCREMENT,
                      message_id BLOB NOT NULL UNIQUE,
-                     done       INTEGER NOT NULL
+                     done       INTEGER NOT NULL,
+                     after_message INTEGER NOT NULL
                  ) STRICT;
                  PRAGMA user_version = 32;
                  COMMIT;",
@@ -1499,6 +1500,7 @@ impl Cache {
                          SELECT local_id, channel_id, thread_root, ?2 FROM messages WHERE local_id = ?1",
                         params![local_id, now_ms],
                     )?;
+                    inbox::queued_again(&tx, local_id)?;
                 }
                 tx.commit()?;
                 Ok(())

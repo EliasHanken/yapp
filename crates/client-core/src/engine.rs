@@ -1094,7 +1094,6 @@ async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<crate::api:
             sh.peace.posted(it.channel_id, Instant::now());
             match sh.cache.apply_messages(vec![*message]).await {
                 Ok(delta) => {
-                    sh.inbox.answer_sent();
                     sh.applied(&delta);
                     Ok(())
                 }
@@ -1155,7 +1154,10 @@ async fn store_sent(sh: &Arc<Shared>, it: OutboxItem, result: Result<crate::api:
     };
     match stored {
         // Its row's delivery state changed (sent rows were announced above).
-        Ok(()) => sh.local_changed(it.channel_id, it.thread_root, it.also_in_channel),
+        Ok(()) => {
+            sh.inbox.answer_settled();
+            sh.local_changed(it.channel_id, it.thread_root, it.also_in_channel);
+        }
         Err(e) => tracing::warn!(error = %e, "updating outbox failed"),
     }
 }

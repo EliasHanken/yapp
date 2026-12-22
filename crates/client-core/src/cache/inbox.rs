@@ -1,9 +1,10 @@
 //! Activity (`inbox.v1`) on this device: the mentions and replies the server last listed,
 //! and what you finished or put back that it hasn't taken yet.
 //!
-//! An item shows as open by, in this order: your own waiting change; an answer of yours
-//! still in the outbox (it finishes the item when it arrives, so it's finished here at
-//! once, and open again if the answer is taken back or refused); what the server said.
+//! An item shows as open by, in this order: the later of your own waiting change and an
+//! answer of yours still in the outbox (it finishes the item when it arrives, so it's
+//! finished here at once, and as before if the answer is taken back or refused); what the
+//! server said.
 //!
 //! Each write to an item gives it a new `stamp`. A list read from the server is only
 //! believed about items not written since the read began: it may be older than they are.
@@ -29,14 +30,15 @@ macro_rules! answers {
     };
 }
 
-/// Whether an answer to item `i` waits in the outbox. `CROSS JOIN` has SQLite start from
+/// Whether an answer to item `i` waits in the outbox, `$and` holding for it too. `CROSS JOIN` has SQLite start from
 /// the few in there, not from every message held.
 macro_rules! answer_waits {
-    () => {
+    ($and:literal) => {
         concat!(
             "EXISTS (SELECT 1 FROM outbox o CROSS JOIN messages m ON m.local_id = o.local_id
               WHERE ",
             answers!(),
+            $and,
             ")"
         )
     };
@@ -45,10 +47,12 @@ macro_rules! answer_waits {
 /// Where every item stands: [`Cache::inbox_states`].
 const STATES: &str = concat!(
     "SELECT i.message_id, i.stamp,
-     CASE WHEN c.done IS NOT NULL THEN NOT c.done
+     CASE WHEN c.turn IS NOT NULL AND NOT ",
+    answer_waits!(" AND m.local_id > c.after_message"),
+    "     THEN NOT c.done
           WHEN NOT i.open THEN 0
           ELSE NOT ",
-    answer_waits!(),
+    answer_waits!(""),
     " END
      FROM inbox_items i LEFT JOIN inbox_changes c ON c.message_id = i.message_id"
 );
@@ -58,7 +62,7 @@ const NEXT_CHANGES: &str = concat!(
     "SELECT c.turn, c.message_id, c.done FROM inbox_changes c
      LEFT JOIN inbox_items i ON i.message_id = c.message_id
      WHERE c.done OR NOT ",
-    answer_waits!(),
+    answer_waits!(""),
     " ORDER BY c.turn LIMIT ?1"
 );
 
@@ -210,7 +214,8 @@ impl Cache {
                 let tx = conn.transaction()?;
                 for message in messages {
                     tx.execute(
-                        "INSERT OR REPLACE INTO inbox_changes (message_id, done) VALUES (?1, ?2)",
+                        "INSERT OR REPLACE INTO inbox_changes (message_id, done, after_message)
+                         VALUES (?1, ?2, (SELECT coalesce(max(local_id), 0) FROM messages))",
                         params![blob(message.as_uuid()), done],
                     )?;
                 }
@@ -221,8 +226,8 @@ impl Cache {
     }
 
     /// The oldest changes waiting, as many as go in one request. One put back waits
-    /// for an answer to it that's still in the outbox: that arriving later would finish
-    /// it again.
+    /// for an answer to it that's still in the outbox: if you answered first, that
+    /// arriving later would finish it again; if after, it finishes the item for good.
     pub(crate) fn next_inbox_changes(&self) -> Result<Option<InboxChanges>> {
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(NEXT_CHANGES)?;
@@ -486,8 +491,8 @@ fn newest_reply(conn: &Connection, root: &[u8]) -> Result<i64> {
         .query_row([root], |r| r.get(0))?)
 }
 
-/// The message `local_id` was just queued. A reply in a thread notes how far that thread
-/// was held, so read, by then; and what you had put back is answered after all.
+/// The new message `local_id` was queued. A reply in a thread notes how far that thread
+/// was held, so read, by then.
 pub(super) fn queued(tx: &Transaction<'_>, local_id: i64, root: Option<&[u8]>) -> Result<()> {
     if let Some(root) = root {
         tx.execute(
@@ -495,8 +500,15 @@ pub(super) fn queued(tx: &Transaction<'_>, local_id: i64, root: Option<&[u8]>) -
             params![local_id, newest_reply(tx, root)?],
         )?;
     }
+    Ok(())
+}
+
+/// The failed message `local_id` was queued again: that's your last word on what it
+/// answers, though you may have put it back since writing it.
+pub(super) fn queued_again(tx: &Transaction<'_>, local_id: i64) -> Result<()> {
     tx.prepare_cached(concat!(
-        "DELETE FROM inbox_changes WHERE NOT done AND message_id IN
+        "UPDATE inbox_changes SET after_message = ?1 - 1
+         WHERE after_message >= ?1 AND message_id IN
          (SELECT i.message_id FROM inbox_items i JOIN messages m ON m.local_id = ?1 WHERE ",
         answers!(),
         ")"
@@ -505,7 +517,8 @@ pub(super) fn queued(tx: &Transaction<'_>, local_id: i64, root: Option<&[u8]>) -
     Ok(())
 }
 
-/// The queued message `local_id` arrived: the server finished what it answers with it.
+/// The queued message `local_id` arrived: the server finished what it answers with it,
+/// also what you had put back before.
 pub(super) fn answered(tx: &Transaction<'_>, local_id: i64) -> Result<()> {
     let stamp = next_stamp(tx)?;
     tx.prepare_cached(concat!(
@@ -514,6 +527,13 @@ pub(super) fn answered(tx: &Transaction<'_>, local_id: i64) -> Result<()> {
         answers!()
     ))?
     .execute(params![local_id, stamp])?;
+    tx.prepare_cached(concat!(
+        "DELETE FROM inbox_changes WHERE NOT done AND after_message < ?1 AND message_id IN
+         (SELECT i.message_id FROM inbox_items i JOIN messages m ON m.local_id = ?1 WHERE ",
+        answers!(),
+        ")"
+    ))?
+    .execute([local_id])?;
     Ok(())
 }
 
@@ -839,9 +859,42 @@ mod tests {
         assert_eq!((sent.done, &sent.messages[..]), (false, &[id][..]));
         assert_eq!(f.open(), HashSet::from([id]));
 
-        f.answer(Some(id), None).await;
+        let key = f.answer(Some(id), None).await;
         assert!(f.open().is_empty());
-        assert_eq!(f.cache.inbox_changes_waiting().unwrap(), 0);
+        assert_eq!(f.cache.next_inbox_changes().unwrap(), None);
+        f.arrives(key, 3).await;
+        assert!(f.open().is_empty());
+        assert_eq!(f.cache.inbox_changes_waiting().unwrap(), 0, "for good");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_never_went_leaves_what_you_put_back_before_it() {
+        let f = fixture().await;
+        let a = f.mention(1);
+        let (id, open) = (a.message.id, HashSet::from([a.message.id]));
+        f.list(&[a], &[]).await;
+        f.list(&[], &[id]).await;
+        (f.cache.change_inbox(vec![id], false)).await.unwrap();
+        assert_eq!(f.open(), open);
+
+        // Taken back.
+        let key = f.answer(Some(id), None).await;
+        assert!(f.open().is_empty());
+        assert!(f.cache.take_back(key).await.unwrap().is_some());
+        assert_eq!(f.open(), open);
+        let back = f.cache.next_inbox_changes().unwrap();
+        assert_eq!(back.map(|c| (c.done, c.messages)), Some((false, vec![id])));
+
+        // Refused; then sent again, that's the last word.
+        f.answer(Some(id), None).await;
+        let queued = f.cache.next_outbox(i64::MAX).unwrap().remove(0).local_id;
+        f.cache.mark_failed(queued, "no".into()).await.unwrap();
+        assert_eq!(f.open(), open);
+        assert!(f.cache.next_inbox_changes().unwrap().is_some());
+        f.cache.change_inbox(vec![id], false).await.unwrap();
+        f.cache.requeue(queued, 1).await.unwrap();
+        assert!(f.open().is_empty());
+        assert_eq!(f.cache.next_inbox_changes().unwrap(), None);
     }
 
     #[tokio::test]
