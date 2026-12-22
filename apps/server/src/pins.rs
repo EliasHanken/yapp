@@ -4,14 +4,14 @@
 //! read the channel sees the list.
 
 use sqlx::{PgConnection, PgPool};
-use yapp_domain::{ChannelId, MessageId, UserId};
+use yapp_domain::{ChannelId, MessageId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 
 use crate::authz;
 use crate::blocks;
 use crate::error::AppError;
 use crate::messaging::{MessageRow, select_messages};
-use crate::workspaces;
+use crate::standing;
 
 /// How many messages one channel may have pinned.
 pub const MAX_PER_CHANNEL: usize = 50;
@@ -39,12 +39,9 @@ async fn check_may_pin(
         }
         return Ok(());
     };
-    let role = workspaces::role_of(conn, user, yapp_domain::WorkspaceId::from_uuid(ws)).await?;
-    if role.is_some_and(|r| r.manages_channels()) {
-        Ok(())
-    } else {
-        Err(AppError::Forbidden)
-    }
+    let workspace = WorkspaceId::from_uuid(ws);
+    standing::ensure_may(conn, user, workspace, Power::ManageChannels).await?;
+    Ok(())
 }
 
 /// Pin (`on`) or unpin `message` in `channel`. Both are idempotent. A message not in

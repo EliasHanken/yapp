@@ -11,8 +11,8 @@ use sqlx::{PgConnection, PgPool};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use yapp_domain::{
-    CustomEmojiId, CustomEmojiName, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE, UserId,
-    WorkspaceId,
+    CustomEmojiId, CustomEmojiName, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE, Power,
+    UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, CustomEmojiDto};
@@ -21,7 +21,7 @@ use crate::app::AppState;
 use crate::attachments::{screen, served_file_headers};
 use crate::error::AppError;
 use crate::storage::{PutError, PutLimits};
-use crate::{db, moderation, workspaces};
+use crate::{db, moderation, standing, workspaces};
 
 const UPLOAD_IDLE: Duration = Duration::from_secs(30);
 
@@ -74,7 +74,13 @@ pub async fn add(
 ) -> Result<CustomEmojiDto, AppError> {
     let name = CustomEmojiName::parse(name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     // Before taking the upload: members and strangers send nothing to storage.
-    workspaces::ensure_manager(&state.pool, actor, workspace).await?;
+    standing::ensure_may(
+        &mut *state.pool.acquire().await?,
+        actor,
+        workspace,
+        Power::ManageEmoji,
+    )
+    .await?;
     let id = CustomEmojiId::new();
     let key = id.to_string();
     let limits = PutLimits {
@@ -124,7 +130,7 @@ async fn record(
 ) -> Result<CustomEmojiDto, AppError> {
     let mut tx = state.pool.begin().await?;
     // Still allowed now, and one add at a time per workspace so the cap holds.
-    workspaces::ensure_manager_in(&mut tx, actor, workspace).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageEmoji).await?;
     sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
         .bind(workspace.as_uuid())
         .execute(&mut *tx)
@@ -184,7 +190,7 @@ pub async fn remove(
     id: CustomEmojiId,
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    workspaces::ensure_manager_in(&mut tx, actor, workspace).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageEmoji).await?;
     let name: Option<String> = sqlx::query_scalar(
         "DELETE FROM custom_emoji WHERE id = $1 AND workspace_id = $2 RETURNING name",
     )

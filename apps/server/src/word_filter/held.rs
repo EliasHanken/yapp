@@ -14,8 +14,9 @@ use yapp_protocol::peace::{HeldDto, HeldForReviewDto};
 use crate::authz::readable_predicate;
 use crate::error::AppError;
 use crate::messaging::{self, Content, PostOutcome, Posted};
-use crate::moderation::{ensure_may, record_in_channel};
+use crate::moderation::record_in_channel;
 use crate::profiles::user_dto;
+use crate::standing;
 
 /// Hold `content`, which `author` meant to post in `channel` and which matched
 /// `pattern`, in the posting transaction.
@@ -151,7 +152,7 @@ pub async fn list(
     workspace: WorkspaceId,
 ) -> Result<Vec<HeldForReviewDto>, AppError> {
     let mut conn = pool.acquire().await?;
-    ensure_may(&mut conn, actor, workspace, Power::WorkReports).await?;
+    standing::ensure_may_view(&mut conn, actor, workspace, Power::WorkReports).await?;
     let rows: Vec<HeldRow> = sqlx::query_as(concat!(
         select_held!(),
         "JOIN channels c ON c.id = h.channel_id \
@@ -209,10 +210,13 @@ async fn find(tx: &mut PgConnection, actor: UserId, id: HeldMessageId) -> Result
         return Err(AppError::NotFound);
     };
     let workspace = WorkspaceId::from_uuid(r.0);
-    // Someone who can read it but not work on held messages learns nothing more.
-    ensure_may(&mut *tx, actor, workspace, Power::WorkReports)
+    standing::ensure_may(&mut *tx, actor, workspace, Power::WorkReports)
         .await
-        .map_err(|_| AppError::NotFound)?;
+        .map_err(|e| match e {
+            // Someone who can read it but not work on held messages learns nothing more.
+            AppError::Forbidden => AppError::NotFound,
+            e => e,
+        })?;
     Ok(Found {
         workspace,
         channel: ChannelId::from_uuid(r.1),

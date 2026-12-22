@@ -13,7 +13,7 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use yapp_domain::{
     AttachmentId, ChannelId, MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE,
-    StickerId, StickerName, UserId, WorkspaceId, clean_file_name,
+    Power, StickerId, StickerName, UserId, WorkspaceId, clean_file_name,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AttachmentDto, AuditAction, ImageInfo, StickerDto};
@@ -22,7 +22,7 @@ use crate::app::AppState;
 use crate::attachments::{record_upload, screen, served_file_headers};
 use crate::error::AppError;
 use crate::storage::{PutError, PutLimits};
-use crate::{authz, moderation, workspaces};
+use crate::{authz, moderation, standing, workspaces};
 
 const UPLOAD_IDLE: Duration = Duration::from_secs(30);
 
@@ -69,7 +69,9 @@ async fn ensure_keeper(
     collection: Collection,
 ) -> Result<(), AppError> {
     match collection {
-        Collection::Workspace(ws) => workspaces::ensure_manager_in(db, user, ws).await,
+        Collection::Workspace(ws) => standing::ensure_may(db, user, ws, Power::ManageEmoji)
+            .await
+            .map(drop),
         Collection::Mine => Ok(()),
     }
 }

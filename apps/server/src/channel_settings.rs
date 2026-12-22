@@ -12,6 +12,7 @@ use yapp_protocol::peace::{SLOW_MODE_MAX_S, SLOW_MODE_MIN_S};
 use crate::authz;
 use crate::db;
 use crate::error::AppError;
+use crate::standing;
 use crate::workspaces;
 
 /// The longest topic, in characters.
@@ -61,11 +62,7 @@ async fn managed(
         )));
     };
     let workspace = WorkspaceId::from_uuid(workspace);
-    let role = workspaces::role_of(conn, actor, workspace).await?;
-    if !role.is_some_and(|r| r.may(power)) {
-        return Err(AppError::Forbidden);
-    }
-    crate::moderation::ensure_not_timed_out(&mut *conn, actor, workspace).await?;
+    standing::ensure_may(conn, actor, workspace, power).await?;
     Ok(Managed {
         workspace,
         public: kind == "public",

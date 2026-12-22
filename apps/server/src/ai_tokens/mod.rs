@@ -41,7 +41,7 @@ use crate::auth::{random_token, token_hash};
 use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::two_factor::{self, SignInCode};
-use crate::{account, moderation, workspaces};
+use crate::{account, moderation, standing};
 
 /// What making a token or turning a workspace's AI tools on says while the operator
 /// hasn't started the server with `--mcp`.
@@ -389,20 +389,6 @@ pub(crate) async fn revoke_in_workspace(
     Ok(())
 }
 
-/// `actor` may manage `workspace`'s AI tools: `NotFound` outside it, `Forbidden` without
-/// the power (owners and admins have it).
-async fn ensure_may_manage(
-    db: &mut PgConnection,
-    actor: UserId,
-    workspace: WorkspaceId,
-) -> Result<(), AppError> {
-    match workspaces::role_of(db, actor, workspace).await? {
-        None => Err(AppError::NotFound),
-        Some(r) if r.may(Power::ManageSettings) => Ok(()),
-        Some(_) => Err(AppError::Forbidden),
-    }
-}
-
 /// `workspace`'s switch and its members' live tokens, newest first.
 async fn tools(db: &mut PgConnection, workspace: WorkspaceId) -> Result<AiToolsResponse, AppError> {
     let enabled: bool = sqlx::query_scalar("SELECT ai_tools_enabled FROM workspaces WHERE id = $1")
@@ -450,7 +436,7 @@ pub async fn workspace_tools(
     workspace: WorkspaceId,
 ) -> Result<AiToolsResponse, AppError> {
     let mut conn = pool.acquire().await?;
-    ensure_may_manage(&mut conn, actor, workspace).await?;
+    standing::ensure_may_view(&mut conn, actor, workspace, Power::ManageSettings).await?;
     tools(&mut conn, workspace).await
 }
 
@@ -464,7 +450,7 @@ pub async fn set_enabled(
     enabled: bool,
 ) -> Result<AiToolsResponse, AppError> {
     let mut tx = pool.begin().await?;
-    ensure_may_manage(&mut tx, actor, workspace).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageSettings).await?;
     // Takes the row's lock: a token being made holds it shared, so this waits for it and
     // then revokes it with the rest.
     let changed = sqlx::query(
@@ -509,7 +495,7 @@ pub async fn revoke_as_manager(
     id: AccessTokenId,
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    ensure_may_manage(&mut tx, actor, workspace).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageSettings).await?;
     let ended: Option<(Uuid, String)> = sqlx::query_as(concat!(
         "UPDATE access_tokens t SET revoked_at = now() \
          WHERE t.id = $1 AND t.workspace_id = $2 AND ",
