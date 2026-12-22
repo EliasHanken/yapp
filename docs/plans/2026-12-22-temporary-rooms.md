@@ -14,7 +14,7 @@ and `authz.rs` stays the only rule for who reads it. New code: `rooms/` in the s
 | | |
 |---|---|
 | **Making one** | *Start a voice room* under the workspace's channels, or in ⌘J. It's made and you're in it. If you have one already, the same press takes you back to it; asking for the other kind joins nothing, and offers to go to the one you have or to end it |
-| **Name** | `adas-room`, from your display name, then `adas-room-2` if that's taken. Channel names have no apostrophes or capitals, and rooms follow them so links, search and older apps need nothing new. Its maker, and those who manage channels, can rename it |
+| **Name** | `adas-room`, from your display name. Channel names have no apostrophes or capitals, and rooms follow them so links, search and older apps need nothing new. Its maker, and those who manage channels, can rename it, **to a name in use too**: a refusal would tell any member what private channels and rooms are called. Where something is found by its name (a command's channel, the CLI), a channel comes before a room, and only what the person can read counts |
 | **Where, and who sees it** | Last among the channels, for everyone in the workspace. Nobody is notified |
 | **Limiting who joins** | *Start a private voice room* instead: only people added see it, as in any private channel. Anyone in it adds people, and its maker can also take them out. Open or private is chosen when it's made and never changes, so nothing written in private becomes public |
 
@@ -36,15 +36,18 @@ A room ends when **nobody has been in voice in it for 3 minutes**. One rule for 
 One task looks every 15 s at the open rooms and the seats. No timers are kept per room, and
 nothing is added to joining or leaving. A room is ended in one transaction that gives up if
 someone just joined; someone who joins in the last instant is told the room is gone, and so
-is whatever else arrives late. Everything that changes something in a channel locks the
-channel first (`db::lock_channel`), so it and an ending room can't wait for each other.
+is whatever else arrives late. Everything that changes something in a channel locks its
+workspace, then the channel, then the rest (`db::lock_channel`), so it and an ending room
+can't wait for each other. Once the end is committed, the rest of it (seats, lists, files)
+happens even if whoever asked hangs up (`db::commit_then`). The files to delete are written
+down in the same transaction, so a restart or a full disk only delays them.
 
 ## What goes with it
 
 **Its messages and files are deleted for everyone when it ends**, with their threads, pins,
-reactions, saves and reminders. The room says so under its name and in the message box, and
-the question before ending it says so again. To keep a message, forward it; to keep a file,
-download it.
+reactions, saves, reminders and what waited to be sent to apps. The room says so under its
+name and in the message box, and the question before ending it says so again. To keep a
+message, forward it; to keep a file, download it.
 
 - Unread counts and mentions go. Search finds its messages only while it's open. A link to
   it afterwards says it isn't there, as for any channel you can't see.
@@ -54,7 +57,9 @@ download it.
 - Devices drop their copies when they next hear from the server.
 - **If you're looking at it**, the page says that it ended, and that your call did if you
   were in it. You stay in the workspace, with no message box to go on typing into by
-  mistake, and what you hadn't sent is there to copy. Any channel that goes while you're in
+  mistake, and what you hadn't sent is there to copy: messages still waiting or refused,
+  and drafts, with the names of their files. If you're elsewhere, a notice says how it
+  began. Any channel that goes while you're in
   it does the same, in words that fit. Someone taken out of a private room isn't told more
   than that it ended or they were taken out: their app can't know which.
 
@@ -72,8 +77,9 @@ download it.
 - **Blocked people**: an open room is like any voice channel, both may be in it. Nobody can
   add someone to a private room when there's a block, either way, between them and the one
   adding or the room's maker. The answer is the one for a person who isn't there.
-- **Audit log**: changing the setting, and ending someone else's room (its name and maker).
-  Making one isn't recorded: it isn't moderation, as with leaving.
+- **Audit log**: changing the setting, and ending someone else's room (its maker, and its
+  name unless it's private: admins who weren't in it read the log). Making one isn't
+  recorded: it isn't moderation, as with leaving.
 
 ## The wire (`rooms.v1`)
 
@@ -92,6 +98,15 @@ messages; the room's topic, which every app shows, carries it for them.
 *Who's in?* will need a room made by a bot, under a permission of its own. `rooms::open_room`
 takes the maker and the workspace and asks nothing about roles; the check for members sits in
 front of it. When custom roles come, *who may make one* becomes their `CreateRooms` switch.
+
+**Losing access to one channel without connecting again.** Being taken out of a private
+channel closes all of a person's connections, so that nothing they had open keeps
+listening. An ending room does it more lightly (`Hub::channel_gone`), and that would do
+here too: under the hub's lock, take the person's seat and their subscriptions to that one
+channel, tell apps that speak `directory.v1` to fetch the list again, and close only older
+ones. The loss must still be recorded as it is now, so that a connection being made at that
+moment, from a list read before, can't bring the channel back. The limit on moving someone
+in and out of rooms could then go.
 
 ## Order
 
