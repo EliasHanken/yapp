@@ -1224,6 +1224,9 @@ pub enum ErrorCode {
     /// The call has as many cameras on as one call may (`camera.v1`): someone must turn
     /// theirs off first. `409`; the message says how many.
     CamerasFull,
+    /// A bot keeps as many keys, or as much, as one installation may
+    /// ([`crate::bot_storage`]): it must delete some first. `409`.
+    StorageFull,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

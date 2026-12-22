@@ -22,6 +22,7 @@ mod blocking;
 mod bot_api;
 mod bot_gateway;
 mod bot_load;
+mod bot_storage;
 mod calls;
 mod camera;
 mod crash_reports;

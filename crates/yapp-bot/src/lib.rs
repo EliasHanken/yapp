@@ -9,7 +9,8 @@
 //!   reconnects with backoff) or [`Bot::handle_webhook`] behind any HTTP server.
 //! - [`Interaction`]: someone used the bot; answer once, within three seconds, in the
 //!   channel or only to them.
-//! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget).
+//! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget,
+//!   keep small values between runs).
 //! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
 //!   rotation, a five-minute replay window).
 //! - [`types`]: the event and widget types, from `yapp-protocol`.

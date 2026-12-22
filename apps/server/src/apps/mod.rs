@@ -28,6 +28,7 @@ pub mod registry;
 pub mod rules;
 pub mod secrets;
 pub mod signing;
+pub mod storage;
 pub mod widget_tree;
 pub mod widgets;
 

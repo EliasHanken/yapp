@@ -2,7 +2,9 @@
 
 - Status: accepted (founder, 2026-12-16: the M3 plan's six decisions)
 - Amended: 2026-12-20, registration open to everyone, private and shared apps, Pause
-  ([below](#amendment-2026-12-20-registration-open-to-everyone-founder-private-and-shared-apps-pause))
+  ([below](#amendment-2026-12-20-registration-open-to-everyone-founder-private-and-shared-apps-pause));
+  2026-12-22, bot storage and official apps
+  ([below](#amendment-2026-12-22-bot-storage-and-official-apps))
 - Date: 2026-12-16
 - Deciders: founder, founding engineer
 - Supersedes: [ADR-0010](0010-extension-model.md) (the direction it recorded)
@@ -326,7 +328,8 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
   default.
 - **Bot API limits** (M3 slice 3): per installation, writes at 30 a minute and one a
   second per channel, reads at 120 a minute, 5,000 writes a day; a manifest's `[limits]`
-  may ask for less, never more. Refusals are `429` with `Retry-After`.
+  may ask for less, never more. Refusals are `429` with `Retry-After`. What a bot keeps
+  (section 9) has its own 60 changes a minute.
 
 ### 7. Interactions (M3 slice 5)
 
@@ -368,8 +371,10 @@ and answers it once, within 3 seconds.
   posts `/text`.
 - **Answering**: `POST /v1/bot/interactions/{id}/answer` with the bot's token, within 3 s
   of the use. Only the installation the interaction was for can answer (anything else is
-  `404`), it needs the scope the interaction came under, and it counts against the
-  installation's writes a minute and a day. An answer is once: a second, or one after
+  `404`), it needs the scope the interaction came under, and one with a message counts
+  against the installation's writes a minute and a day (a bare `{}` doesn't, since the
+  [2026-12-22 amendment](#amendment-2026-12-22-bot-storage-and-official-apps)). An answer
+  is once: a second, or one after
   expiry, is `410 interaction_expired`. An answer whose message fails to post gives its
   claim back, so the bot may try again before expiry (the interaction's id is the post's
   idempotency key, so a post that did land is not doubled).
@@ -553,3 +558,36 @@ carries more traffic. The registration gate is no longer what keeps a hostile ap
 of a workspace: that is the private default, the install check and each admin's scope
 review. Revisit with M7's Library, which replaces "shared with anyone who has the id"
 with a reviewed directory.
+
+## Amendment 2026-12-22: bot storage and official apps
+
+From the [official bots plan](../plans/2026-12-22-official-bots.md) (founder, 2026-12-22:
+YAPP runs its own bots, on what every bot has).
+
+### 9. Storage
+
+`GET`, `PUT` and `DELETE /v1/bot/storage/{key}`: small JSON values by key, one
+installation's its own. No scope: it holds what the bot already had, says nothing about
+anyone else, and is of no use to an admin deciding on the app.
+
+- **Bounds**: 500 keys, 16 KB a value (its JSON without whitespace), 1 MB for an
+  installation's keys and values together. A key is 1 to 100 letters, digits, `.`, `_`, `:` and `-`,
+  starting with a letter or digit. Too large a value is `413`; a full store is
+  `409 storage_full`, and replacing or deleting still works. A write takes the
+  installation's row before it counts, so writes at once can't pass a bound together.
+- **Its life**: it stays through an upgrade, Pause and Disable (the token is refused
+  meanwhile) and is deleted with the installation. It is in the server's database, so in
+  its backups, and is never logged: refusals are logged by route template, without the key.
+- **Limits**: reads count as reads; changes have their own 60 a minute. Counted as
+  ordinary writes, a bot that saves each press could answer only half as many.
+- No route lists the keys: a bot that needs a list keeps one under a key of its own.
+
+**Bare acknowledgements are free.** Updating a card took two writes of the 30 a minute,
+the edit and the `{}` after it. There is at most one `{}` per interaction, and a person's
+interactions are limited, so one that lands no longer counts. One that doesn't (unknown,
+already answered, expired) still costs a lookup, so those have their own limit of 60 a
+minute.
+
+**The word filter reads what's typed into a command** (its text and its text options),
+with the same exemptions as a message. A command can't wait for a moderator, so a word
+that would hold a message refuses it, with the workspace's own note.

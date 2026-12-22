@@ -22,6 +22,7 @@ use yapp_protocol::apps::{
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMembersResponse, BotMessageDto, BotPostRequest,
 };
+use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto};
 use yapp_protocol::interactions::{
     BotAnswerRequest, BotAnswerResponse, CommandsResponse, InteractRequest, InteractResponse,
 };
@@ -31,7 +32,7 @@ use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
 use crate::app::AppState;
 use crate::apps::app_log::{self, Caller, Refusal};
 use crate::apps::bot::{self, BotPrincipal};
-use crate::apps::{api, directory, installs, interactions, registry, secrets, widgets};
+use crate::apps::{api, directory, installs, interactions, registry, secrets, storage, widgets};
 use crate::auth::AuthedSession;
 use crate::error::{AppError, ErrorFacts};
 use crate::http::{HistoryQuery, json_error, parse_id, require_instance_admin};
@@ -59,6 +60,10 @@ impl FromRequestParts<AppState> for BotPrincipal {
 #[derive(Clone, Default)]
 struct CallerSlot(Arc<OnceLock<Caller>>);
 
+/// Looking under a storage key with nothing there (`404`) is how a bot finds out: no
+/// refusal, so not one for its log.
+const NOTHING_KEPT: &str = "GET /v1/bot/storage/{key}";
+
 /// Around the bot API: a request refused (`4xx` or `5xx`) after its bot's token checked
 /// out goes in its app's log, by its method, route template and error code; never its
 /// ids, query, body or the answer's message. A request whose token didn't check out
@@ -76,6 +81,7 @@ pub async fn log_refusals(
     let status = response.status();
     if (status.is_client_error() || status.is_server_error())
         && let (Some(caller), Some(route)) = (slot.0.get(), route)
+        && !(status == StatusCode::NOT_FOUND && route == NOTHING_KEPT)
     {
         let facts = response.extensions().get::<ErrorFacts>().copied();
         let code = facts.and_then(|f| match serde_json::to_value(f.code) {
@@ -548,6 +554,37 @@ pub async fn bot_clear_widget(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     widgets::clear(&state, &bot, channel, &widget).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/bot/storage/{key}`: what the bot keeps there.
+pub async fn bot_stored(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(key): Path<String>,
+) -> Result<Json<StoredValueDto>, AppError> {
+    storage::get(&state, &bot, &key).await.map(Json)
+}
+
+/// `PUT /v1/bot/storage/{key}`: keep a value there.
+pub async fn bot_store(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(key): Path<String>,
+    body: Result<Json<PutStorageRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    storage::put(&state, &bot, &key, &req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/bot/storage/{key}`: keep nothing there.
+pub async fn bot_forget(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path(key): Path<String>,
+) -> Result<StatusCode, AppError> {
+    storage::delete(&state, &bot, &key).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

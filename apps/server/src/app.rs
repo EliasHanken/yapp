@@ -1113,6 +1113,12 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
         )
+        .route(
+            "/v1/bot/storage/{key}",
+            get(apps::bot_stored)
+                .put(apps::bot_store)
+                .delete(apps::bot_forget),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             apps::log_refusals,
