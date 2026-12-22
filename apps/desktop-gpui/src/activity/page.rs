@@ -620,7 +620,9 @@ impl Render for ActivityPage {
             .size_full()
             .into_any_element(),
         };
-        crate::form::trap_focus(div().id("activity-page"), &self.scope)
+        div()
+            .id("activity-page")
+            .track_focus(&self.scope)
             .flex_1()
             .min_h_0()
             .size_full()

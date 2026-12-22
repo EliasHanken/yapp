@@ -13,6 +13,7 @@ use super::{SettingsPanel, choice_card, preview_frame};
 use crate::errors;
 use crate::notifications::text;
 use crate::theme::Theme;
+use crate::ui::problem::problem;
 
 /// Where the system keeps its own say over YAPP's notifications.
 fn system_note() -> &'static str {
@@ -200,12 +201,11 @@ impl SettingsPanel {
                     .text_color(c.muted)
                     .child(system_note()),
             )
-            .children(self.notifications_result.clone().map(|e| {
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.danger)
-                    .child(e)
-            }))
+            .children(
+                self.notifications_result
+                    .clone()
+                    .map(|e| problem(e, &t).text_size(px(t.size.small))),
+            )
     }
 }
 

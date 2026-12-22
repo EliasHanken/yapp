@@ -224,6 +224,7 @@ impl Shell {
             return false;
         };
         self.put_cursor(pane, Some(land));
+        self.let_boxes_rest();
         window.focus(&handle, cx);
         cx.notify();
         true

@@ -21,10 +21,15 @@ use crate::mic_test::level;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::primary_button;
+use crate::ui::fitting::fitting;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
 
 pub(super) const BAR_HEIGHT: f32 = 24.0;
 pub(super) const CALL_CANT_HEAR: &str = "The call can't hear you while you listen.";
+/// The line while it records, between its frame's hairlines.
+const RECORDING_LINE: f32 = 44.0;
+/// The narrowest the meter gets: enough to see that you're heard.
+const METER: f32 = 36.0;
 /// From here on it says how much time is left.
 const ENDING_SOON: Duration = Duration::from_secs(30);
 
@@ -135,15 +140,42 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let timeline = self.timeline_of(target)?;
+        let label = match self.voice_messages.stage_in(timeline)? {
+            Stage::Asking(_) => "Waiting for the microphone",
+            Stage::Recording(_) => "Recording a voice message",
+            _ => return None,
+        };
+        let stop = &self.voice_messages.main_button;
+        let line = cx.processor(move |this, with_hint, _, cx| {
+            (this.recording_line(target, with_hint, cx)).unwrap_or_else(|| div().into_any_element())
+        });
+        Some(
+            frame(&self.theme, stop.is_focused(window))
+                .id("voice-recording")
+                .role(Role::Group)
+                .aria_label(label)
+                .child(fitting(&[true, false], RECORDING_LINE, line))
+                .into_any_element(),
+        )
+    }
+
+    /// What's in that bar; with what Esc does if there's room to say so.
+    fn recording_line(
+        &self,
+        target: ComposeTarget,
+        with_hint: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let timeline = self.timeline_of(target)?;
         let t = self.theme;
         let c = t.colors;
-        let (label, goes_on, shows) = match self.voice_messages.stage_in(timeline)? {
+        let (goes_on, shows) = match self.voice_messages.stage_in(timeline)? {
             Stage::Asking(asking) => (
-                "Waiting for the microphone",
                 !asking.is_over,
                 vec![
+                    // The hint goes before any of this is cut off.
                     div()
-                        .flex_1()
+                        .flex_grow(1.0)
                         .min_w_0()
                         .truncate()
                         .text_color(c.muted)
@@ -158,14 +190,14 @@ impl Shell {
                     (under_way.levels.iter()).map(|level| level::fraction(level::db(*level))),
                 );
                 (
-                    "Recording a voice message",
                     under_way.ending.is_none(),
                     vec![
                         div().flex_none().size(px(8.0)).rounded_full().bg(c.danger),
                         time(clock(length), &t),
                         bars(levels.map(|level| (level, c.text)))
-                            .flex_1()
-                            .min_w_0()
+                            .debug_selector(|| "voice-meter".into())
+                            .flex_grow(1.0)
+                            .w(px(METER))
                             .justify_end(),
                     ],
                 )
@@ -174,20 +206,21 @@ impl Shell {
         };
         let stop = &self.voice_messages.main_button;
         Some(
-            frame(&t, stop.is_focused(window))
-                .id("voice-recording")
-                .role(Role::Group)
-                .aria_label(label)
-                .h(px(46.0))
-                .flex_row()
+            div()
+                .w_full()
+                .h(px(RECORDING_LINE))
+                .flex()
                 .items_center()
                 .gap(Theme::space(3))
                 .pl(px(14.0))
                 .pr(px(8.0))
                 .children(shows)
-                .child(key_hint("escape", "stop", &t).flex_none())
+                .when(with_hint, |d| {
+                    d.child(key_hint("escape", "stop", &t).flex_none())
+                })
                 .child(
                     danger_icon_button("voice-delete", Icon::Delete, "Delete the recording", &t)
+                        .debug_selector(|| "voice-delete".into())
                         .on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.delete_voice_message(window, cx)
@@ -196,6 +229,7 @@ impl Shell {
                 )
                 .child(
                     primary_button("voice-stop", "Stop", goes_on, &t)
+                        .debug_selector(|| "voice-stop".into())
                         .track_focus(stop)
                         .on_click(cx.listener(|this, _, _, cx| this.stop_voice_message(cx))),
                 )
@@ -271,6 +305,7 @@ impl Shell {
                         "Delete the voice message",
                         &t,
                     )
+                    .debug_selector(|| "voice-delete".into())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.delete_voice_message(window, cx)),
                     ),
