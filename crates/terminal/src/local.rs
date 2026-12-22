@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
 use serde::{Deserialize, Serialize};
@@ -513,13 +513,17 @@ fn first(stream: &UnixStream, kind: u8) -> io::Result<Vec<u8>> {
             if left.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            self.0.set_read_timeout(Some(left))?;
-            self.0.read(buf)
+            // Not a timeout on the socket: macOS refuses to set one once the other end has
+            // hung up, and what it said before that would be lost.
+            let left = Timespec::try_from(left).map_err(io::Error::other)?;
+            match poll(&mut [PollFd::new(self.0, PollFlags::IN)], Some(&left)) {
+                Ok(0) => Err(io::ErrorKind::TimedOut.into()),
+                Ok(_) => self.0.read(buf),
+                Err(e) => Err(e.into()),
+            }
         }
     }
-    let got = read(&mut By(stream, Instant::now() + ANSWER))?;
-    stream.set_read_timeout(None)?;
-    match got {
+    match read(&mut By(stream, Instant::now() + ANSWER))? {
         Some((k, words)) if k == kind => Ok(words),
         Some(_) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -630,6 +634,18 @@ mod tests {
         same_user(&one, own_uid()).unwrap();
         let e = same_user(&one, own_uid() + 1).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn what_the_app_answers_is_heard_though_it_hung_up_right_after() {
+        let data = tempfile::tempdir().unwrap();
+        let listener = Listener::bind(data.path()).unwrap();
+        let app = App::connect(data.path()).unwrap();
+        let terminal = listener.accept().unwrap();
+        let why = Tell::Refused { why: Why::NoCall };
+        terminal.tell(why).unwrap();
+        drop(terminal);
+        assert_eq!(app.answer().unwrap(), why);
     }
 
     #[test]

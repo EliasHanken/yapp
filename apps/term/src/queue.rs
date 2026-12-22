@@ -39,6 +39,8 @@ pub enum Event {
 /// Why sharing ended before the shell did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
+    /// The person stopped it in the app, or said no there.
+    Stopped,
     /// The app closed, or stopped listening.
     AppGone,
     /// The grid couldn't keep up.
@@ -68,6 +70,8 @@ struct Inside {
     waited: Duration,
     finished: bool,
     ended: Option<End>,
+    /// The app's last word on it was to share nothing.
+    stopped: bool,
 }
 
 /// See the module.
@@ -101,6 +105,11 @@ impl Queue {
         let holds_up = !matches!(event, Event::Tell(_));
         let size = size(&event);
         let mut q = self.lock();
+        match event {
+            Event::Tell(Tell::Stop) => q.stopped = true,
+            Event::Tell(Tell::Share) => q.stopped = false,
+            _ => {}
+        }
         while q.ended.is_none() && q.size > 0 && q.size + size > MOST {
             if !holds_up {
                 q = self.changed.wait(q).unwrap_or_else(PoisonError::into_inner);
@@ -180,7 +189,12 @@ impl Queue {
 
     /// Why sharing ended before the shell did, if it did.
     pub fn ended(&self) -> Option<End> {
-        self.lock().ended
+        let q = self.lock();
+        // The app hangs up after a stop, too.
+        match q.ended {
+            Some(End::AppGone) if q.stopped => Some(End::Stopped),
+            ended => ended,
+        }
     }
 
     fn end(&self, mut q: MutexGuard<'_, Inside>, why: End) {

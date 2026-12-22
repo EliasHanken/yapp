@@ -161,7 +161,7 @@ fn pass_through(command: &[OsString]) -> Result<(u8, Option<String>), Stop> {
     }
     queue.finish();
     let _ = shared.recv_timeout(LAST_WORDS);
-    Ok((code, queue.ended().map(why)))
+    Ok((code, queue.ended().and_then(why)))
 }
 
 /// Output goes to the person first, then to the copy.
@@ -277,9 +277,10 @@ fn window() -> io::Result<Size> {
     Ok(Size::nearest(size.ws_col, size.ws_row))
 }
 
-/// Words for a share that ended before the shell did.
-fn why(end: End) -> String {
+/// Words for a share that ended before the shell did, unless the person ended it.
+fn why(end: End) -> Option<String> {
     let because = match end {
+        End::Stopped => return None,
         End::AppGone => "YAPP closed or stopped answering".to_owned(),
         End::Behind => "the output came faster than it could be shared".to_owned(),
         End::Broken => {
@@ -288,7 +289,9 @@ fn why(end: End) -> String {
             format!("of a mistake in yapp-term ({place})")
         }
     };
-    format!("Sharing ended before your shell did, because {because}.")
+    Some(format!(
+        "Sharing ended before your shell did, because {because}."
+    ))
 }
 
 #[cfg(test)]
@@ -302,7 +305,7 @@ mod tests {
         contain(&queue, || panic!("a secret from the screen"));
         let _ = std::panic::take_hook();
         assert_eq!(queue.ended(), Some(End::Broken));
-        let words = why(End::Broken);
+        let words = why(End::Broken).unwrap_or_default();
         assert!(words.contains("inside.rs:"), "{words}");
         assert!(!words.contains("secret"), "{words}");
         // What the shell prints from here on is passed through and not kept.

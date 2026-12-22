@@ -446,6 +446,28 @@ fn the_shell_goes_on_when_the_app_closes_and_says_so_at_the_end() {
 }
 
 #[test]
+fn what_the_person_stopped_in_the_app_isnt_told_as_a_fault() {
+    // Stop after sharing, and no to the question.
+    for shared in [true, false] {
+        let home = Home::new();
+        let listener = Listener::bind(&home.data()).unwrap();
+        let window = Window::open(&home, &checked(""));
+        let app = App::welcome(&listener);
+        if shared {
+            app.tell(Tell::Share);
+            app.wait_for("$");
+        }
+        app.tell(Tell::Stop);
+        app.terminal.hang_up();
+        window.types(b"echo still'' here\r");
+        window.wait_for("still here");
+        window.types(b"exit\r");
+        window.wait_for("AS IT WAS 0");
+        assert!(!window.shows("Sharing ended"), "{:?}", window.rows());
+    }
+}
+
+#[test]
 fn an_app_that_stops_reading_doesnt_slow_the_shell() {
     let home = Home::new();
     let listener = Listener::bind(&home.data()).unwrap();
