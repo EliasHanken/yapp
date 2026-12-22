@@ -86,3 +86,117 @@ back and forth, 250x70: 10 MB/s
 a colour a letter, 20x4: 46 MB/s
 a colour a letter, 80x24: 66 MB/s
 a colour a letter, 250x70: 66 MB/s
+
+Fifth run, after the second review of the hiding (the table's numbers, but for the keys').
+key to screen, without: median 95 us, 95th 1700 us, 99th 12024 us, most 63207 us
+key to screen, sharing: median 83 us, 95th 226 us, 99th 13365 us, most 36239 us
+key to the app:         median 4667 us, 95th 5470 us, 99th 24312 us, most 62267 us
+typing 1,000 keys, both processes: [(0.9, 0.0), (1.9, 0.1)] (MB, s)
+cat 100 MB, without: [70, 77, 73] MB/s
+cat 100 MB, not shared: [54, 52, 55] MB/s
+cat 100 MB, sharing: [54, 55, 54] MB/s
+a quiet shell for 10 s, both processes: [(2.09, 0.01), (2.50, 0.00)] (MB, s)
+after a log of 20,000 lines: [(2.09, 0.01), (7.09, 0.07)] (MB, s)
+after 20 MB: [(2.09, 0.01), (7.44, 0.99)] (MB, s)
+100 MB at once in a new share, ten times: 26s, 10 still shared
+The grid alone:
+a log, 20x4: 24.0 MB/s
+a log, 80x24: 62.8 MB/s
+a log, 250x70: 53.5 MB/s
+a build, 20x4: 41.2 MB/s
+a build, 80x24: 72.7 MB/s
+a build, 250x70: 60.9 MB/s
+one long line, 20x4: 8.5 MB/s
+one long line, 80x24: 25.5 MB/s
+one long line, 250x70: 41.1 MB/s
+nothing but keys, 20x4: 19.4 MB/s
+nothing but keys, 80x24: 66.3 MB/s
+nothing but keys, 250x70: 52.9 MB/s
+back and forth, 20x4: 43.3 MB/s
+back and forth, 80x24: 28.5 MB/s
+back and forth, 250x70: 12.1 MB/s
+a colour a letter, 20x4: 36.4 MB/s
+a colour a letter, 80x24: 76.1 MB/s
+a colour a letter, 250x70: 94.1 MB/s
+back and forth in words, 20x4: 4.3 MB/s
+back and forth in words, 80x24: 0.4 MB/s
+back and forth in words, 250x70: 0.3 MB/s
+back and forth in names, 20x4: 2.6 MB/s
+back and forth in names, 80x24: 0.3 MB/s
+back and forth in names, 250x70: 0.2 MB/s
+back and forth in addresses, 20x4: 2.1 MB/s
+back and forth in addresses, 80x24: 0.2 MB/s
+back and forth in addresses, 250x70: 0.1 MB/s
+back and forth in borders, 20x4: 1.5 MB/s
+back and forth in borders, 80x24: 0.2 MB/s
+back and forth in borders, 250x70: 0.2 MB/s
+back and forth in a key, 20x4: 2.1 MB/s
+back and forth in a key, 80x24: 0.2 MB/s
+back and forth in a key, 250x70: 0.1 MB/s
+back and forth after a private key, 20x4: 1.2 MB/s
+back and forth after a private key, 80x24: 0.1 MB/s
+back and forth after a private key, 250x70: 0.1 MB/s
+
+Typing, three builds in turn: without yapp-term, "old" before hiding, "new" with it. (A test
+that isn't kept; key to screen.)
+0 without: median 87 us, 95th 152 us, 99th 457 us, most 1394 us
+0 old:     median 153 us, 95th 233 us, 99th 483 us, most 1738 us
+0 new:     median 148 us, 95th 236 us, 99th 508 us, most 1489 us
+1 without: median 84 us, 95th 141 us, 99th 244 us, most 1443 us
+1 old:     median 150 us, 95th 239 us, 99th 473 us, most 1334 us
+1 new:     median 147 us, 95th 235 us, 99th 504 us, most 1646 us
+2 without: median 86 us, 95th 152 us, 99th 540 us, most 3438 us
+2 old:     median 149 us, 95th 250 us, 99th 552 us, most 1723 us
+2 new:     median 144 us, 95th 223 us, 99th 686 us, most 4152 us
+
+100 MB at once, four times in one share: "main" before hiding, "before" as first built, "new"
+with 2,048 lines of history instead of the 1,536 it has now. "over" is whether the share ended,
+and then the later ones of the four aren't shared. (A test that isn't kept.)
+0 main 0: 1.3s over false app true
+0 main 1: 1.2s over false app true
+0 main 2: 1.3s over false app true
+0 main 3: 1.3s over false app true
+0 before 0: 1.7s over false app true
+0 before 1: 1.7s over false app true
+0 before 2: 1.7s over false app true
+0 before 3: 1.7s over false app true
+0 new 0: 1.6s over false app true
+0 new 1: 2.0s over true app false
+0 new 2: 1.2s over true app false
+0 new 3: 1.1s over true app false
+1 main 0: 1.4s over false app true
+1 main 1: 1.4s over false app true
+1 main 2: 1.4s over false app true
+1 main 3: 1.3s over false app true
+1 before 0: 1.9s over true app false
+1 before 1: 1.1s over true app false
+1 before 2: 1.1s over true app false
+1 before 3: 1.0s over true app false
+1 new 0: 1.8s over true app false
+1 new 1: 1.1s over true app false
+1 new 2: 1.3s over true app false
+1 new 3: 1.0s over true app false
+2 main 0: 1.3s over false app true
+2 main 1: 1.4s over false app true
+2 main 2: 1.5s over false app true
+2 main 3: 1.4s over false app true
+2 before 0: 2.0s over false app true
+2 before 1: 1.9s over true app false
+2 before 2: 1.1s over true app false
+2 before 3: 1.3s over true app false
+2 new 0: 1.9s over true app false
+2 new 1: 1.0s over true app false
+2 new 2: 949.3ms over true app false
+2 new 3: 1.2s over true app false
+3 main 0: 1.3s over false app true
+3 main 1: 1.3s over false app true
+3 main 2: 1.3s over false app true
+3 main 3: 1.4s over false app true
+3 before 0: 1.7s over false app true
+3 before 1: 1.7s over false app true
+3 before 2: 1.8s over false app true
+3 before 3: 1.8s over true app false
+3 new 0: 1.6s over false app true
+3 new 1: 1.6s over false app true
+3 new 2: 1.6s over false app true
+3 new 3: 1.6s over false app true

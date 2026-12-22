@@ -14,32 +14,43 @@ the terminal prints back each key it reads, as an editor does.
 
 | | Without | Sharing |
 |---|---|---|
-| Key to screen, median of 1,000 | 0.052 ms | 0.096 ms |
-| 95th percentile | 0.101 ms | 0.251 ms |
-| 99th percentile | 0.250 ms | 0.647 ms |
-| Printing 100 MB, three runs | 73, 83, 73 MB/s | 56, 56, 56 MB/s |
+| Key to screen, median of 1,000 | 0.086 ms | 0.147 ms |
+| 95th percentile | 0.152 ms | 0.235 ms |
+| 99th percentile | 0.457 ms | 0.508 ms |
+| Printing 100 MB, three runs | 70, 77, 73 MB/s | 54, 55, 54 MB/s |
 
-Without hiding, earlier runs had 0.025 to 0.03 ms between the medians; this one has 0.044 ms.
-Output goes to the window before anyone looks for keys in it, so the difference is more likely
-the other work on the machine, but that isn't proven. A key takes **up to 0.05 ms longer**.
+A key takes **about 0.06 ms longer**. Hiding has no part in that: the key's rows are from three
+runs in turn without `yapp-term`, with the build before hiding and with this one (medians of
+0.084 to 0.087, 0.149 to 0.153 and 0.144 to 0.148 ms). An earlier run had 0.052 and 0.096 ms,
+which are without and with `yapp-term` too, and not before and after hiding.
 
-- **A flood**: 1 GB in one go (51 MB/s) was shared to its end.
-- **Looking for keys**, the grid alone, MB/s without and with it, one run each:
+- **A flood**: 100 MB in one go stayed shared in ten of ten new shares. With the first build
+  of the hiding, three of four shares ended within four such floods, so its one good run with
+  1 GB was luck. On a slower machine or with more at once a share can still end (not the
+  shell). 1 GB wasn't repeated.
+- **Looking for keys**, the grid alone, MB/s, one run each. Without it was measured before the
+  grid got faster in floods (it draws fewer lines that nobody will see):
 
-  | Output | 80 by 24 | 250 by 70 |
-  |---|---|---|
-  | A log | 60 → 48 | 49 → 45 |
-  | One line that never ends | 57 → 24 | 66 → 35 |
-  | A key on every line | 63 → 53 | 53 → 46 |
-  | A colour for each letter | 91 → 66 | 95 → 66 |
-  | A letter and back, again and again (worst found) | 212 → 19 | 210 → 10 |
+  | Output | 80 by 24, without | with | 250 by 70, without | with |
+  |---|---|---|---|---|
+  | A log | 60 | 63 | 49 | 54 |
+  | One line that never ends | 57 | 26 | 66 | 41 |
+  | A key on every line | 63 | 66 | 53 | 53 |
+  | A colour for each letter | 91 | 76 | 95 | 94 |
+  | A letter and back, in a short line | 212 | 29 | 210 | 12 |
+  | The same in a wrapped line that fills the window: words | | 0.4 | | 0.3 |
+  | … of `_KEY=x ` | | 0.3 | | 0.2 |
+  | … of addresses, or one long key | | 0.2 | | 0.1 |
+  | … after a private key (**worst found**) | | 0.1 | | 0.1 |
 
-  So hundreds of MB of the slow kinds at once can end the share (not the shell).
-- **Key to the app**: 4.6 ms in the median, of which 3 ms is waiting for the rest of the screen.
-- **Size**: 703,936 bytes, 33 KB of it for hiding.
+  Each look reads about 400 characters before the cursor and 400 after it, after a private key
+  a few lines above too, and follows only a new key further. So the worst case takes about 0.02 ms a look, and a program that prints
+  a few MB of it at once ends the share.
+- **Key to the app**: 4.7 ms in the median, of which 3 ms is waiting for the rest of the screen.
+- **Size**: 736,992 bytes, 66 KB of it for hiding.
 - **Memory**, the outer and the inner process: 2.1 and 2.5 MB for a quiet shell (1.1 and
-  1.4 in an earlier run), 2.1 and 5.1 MB after a log of 20,000 lines, 2.1 and 9.4 MB after
-  100 MB.
+  1.4 in an earlier run), 2.1 and 7.1 MB after a log of 20,000 lines, 2.1 and 7.4 MB after
+  20 MB.
 - **Processor**: 0.01 s in all for starting and ten quiet seconds, 0.1 s for 1,000 keys.
 
 Not measured: Linux, a real terminal app (iTerm, Terminal) and what it adds itself, and a
