@@ -78,7 +78,7 @@ pub use notification_prefs::NotificationPrefs;
 pub use profiles::ProfileImage;
 pub use recovery_codes::RecoveryCodes;
 pub use rings::IncomingCall;
-pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope};
+pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope, Sent};
 pub use session::TokenStore;
 pub use sound_prefs::{SoundGroup, SoundPrefs};
 pub use stickers::Stickers;

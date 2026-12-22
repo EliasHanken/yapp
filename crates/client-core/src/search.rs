@@ -32,7 +32,40 @@ pub struct SearchScope {
     pub author: Option<UserId>,
 }
 
-/// What someone typed into search: its words, and the `from:` / `in:` filters in it.
+/// How recently a message was sent, for `when:`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Today,
+    /// Today and the six days before it.
+    Week,
+    /// Today and the 29 days before it.
+    Month,
+}
+
+impl Sent {
+    pub const ALL: [Sent; 3] = [Sent::Today, Sent::Week, Sent::Month];
+
+    /// The word after `when:`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Sent::Today => "today",
+            Sent::Week => "week",
+            Sent::Month => "month",
+        }
+    }
+
+    /// How many days before today it goes back.
+    pub fn days_back(self) -> i64 {
+        match self {
+            Sent::Today => 0,
+            Sent::Week => 6,
+            Sent::Month => 29,
+        }
+    }
+}
+
+/// What someone typed into search: its words, and the `from:`, `in:` and `when:` filters
+/// in it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ParsedQuery {
     /// The words, single-spaced.
@@ -41,6 +74,9 @@ pub struct ParsedQuery {
     pub from: Option<String>,
     /// `in:general` or `in:#general`: in the channel of this name (lowercased).
     pub channel: Option<String>,
+    /// `when:today`, `when:week` or `when:month`. When a day starts is the caller's to
+    /// say ([`ClientHandle::search_since`]): client-core knows no time zone.
+    pub when: Option<Sent>,
 }
 
 impl ParsedQuery {
@@ -56,6 +92,12 @@ impl ParsedQuery {
             match filter {
                 Some((key, value)) if key == "from" => parsed.from = Some(value),
                 Some((key, value)) if key == "in" => parsed.channel = Some(value),
+                Some((key, value)) if key == "when" => {
+                    match Sent::ALL.into_iter().find(|s| s.word() == value) {
+                        Some(sent) => parsed.when = Some(sent),
+                        None => words.push(token),
+                    }
+                }
                 _ => words.push(token),
             }
         }
@@ -65,7 +107,7 @@ impl ParsedQuery {
 
     /// Does it narrow anything (so it means something without words)?
     pub fn has_filters(&self) -> bool {
-        self.from.is_some() || self.channel.is_some()
+        self.from.is_some() || self.channel.is_some() || self.when.is_some()
     }
 }
 
@@ -173,6 +215,7 @@ mod tests {
             text: text.into(),
             from: from.map(Into::into),
             channel: channel.map(Into::into),
+            when: None,
         }
     }
 
@@ -198,5 +241,19 @@ mod tests {
             "empty filters are words"
         );
         assert_eq!(ParsedQuery::parse("FROM:x"), q("", Some("x"), None));
+    }
+
+    #[test]
+    fn when_takes_the_words_it_knows() {
+        let parsed = ParsedQuery::parse("plan When:Week");
+        assert_eq!(
+            (parsed.text.as_str(), parsed.when),
+            ("plan", Some(Sent::Week))
+        );
+        assert!(parsed.has_filters());
+        assert_eq!(
+            ParsedQuery::parse("when:someday"),
+            q("when:someday", None, None)
+        );
     }
 }

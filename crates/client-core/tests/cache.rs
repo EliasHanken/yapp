@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use time::macros::datetime;
 use url::Url;
-use yapp_client_core::cache::{Cache, DeliveryState, Timeline};
+use yapp_client_core::cache::{Cache, DeliveryState, MessageQuery, Timeline};
 use yapp_client_core::paths::cache_path;
 use yapp_domain::{
     ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ProfileImageId, ReactionEmoji,
@@ -533,6 +533,34 @@ async fn search_finds_cjk_and_emoji_substrings() {
         f.cache.search("\"quoted\" OR x", 10).unwrap().is_empty(),
         "query syntax is not interpreted"
     );
+}
+
+/// A hit says who wrote it and when, and `since_ms` leaves out what's older.
+#[tokio::test]
+async fn a_search_hit_says_who_and_when_and_can_be_kept_recent() {
+    let f = fixture().await;
+    let a = user("a");
+    let page = vec![
+        msg(f.x, 1, &a, "launch plan"),
+        msg(f.x, 60, &a, "launch day"),
+    ];
+    let sent_at = page[1].created_at.unix_timestamp() * 1000;
+    f.cache.apply_messages(page).await.unwrap();
+    let since = |text, since_ms| {
+        let query = MessageQuery {
+            text,
+            since_ms,
+            ..Default::default()
+        };
+        f.cache.search_filtered(&query, 10).unwrap()
+    };
+    assert_eq!(since("launch", None).len(), 2);
+    for text in ["launch", ""] {
+        let hits = since(text, Some(sent_at));
+        assert_eq!(hits.len(), 1, "{text:?}");
+        assert_eq!(hits[0].author, a);
+        assert_eq!(hits[0].created_at_ms, sent_at);
+    }
 }
 
 #[tokio::test]

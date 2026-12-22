@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use time::OffsetDateTime;
 use yapp_client_core::cache::Cache;
 use yapp_domain::{
@@ -35,6 +35,14 @@ impl Opened<'_> {
             .update(|window, cx| shell.update(cx, |s, cx| f(s, window, cx)));
         self.cx.run_until_parked();
         done
+    }
+
+    /// Press the focused button with `key` (Enter or Space): it acts as the key comes
+    /// up, which `simulate_keystrokes` leaves out.
+    pub fn press(&mut self, key: &'static str) {
+        self.cx.simulate_keystrokes(key);
+        let keystroke = Keystroke::parse(key).expect("a key");
+        self.cx.simulate_event(KeyUpEvent { keystroke });
     }
 
     /// Run the shell's jobs until `done` says so; whether it did.

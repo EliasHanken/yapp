@@ -1464,11 +1464,23 @@ impl ClientHandle {
     /// Cached messages matching `query`: words, with `from:` and `in:` filters (see
     /// [`crate::ParsedQuery`]).
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        self.search_since(query, None, limit)
+    }
+
+    /// [`Self::search`], only messages sent at `since_ms` (Unix time) or later: where
+    /// `when:` in the query starts in the person's time zone.
+    pub fn search_since(
+        &self,
+        query: &str,
+        since_ms: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
         let parsed = crate::ParsedQuery::parse(query);
         let query = crate::cache::MessageQuery {
             text: &parsed.text,
             from: parsed.from.as_deref(),
             channel: parsed.channel.as_deref(),
+            since_ms,
         };
         self.shared.cache.search_filtered(&query, limit)
     }
