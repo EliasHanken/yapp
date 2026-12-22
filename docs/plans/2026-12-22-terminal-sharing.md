@@ -278,26 +278,44 @@ in the call see it live, and Stop ends it everywhere.
 
 - **The app listens for `yapp-term` as long as it runs** (`terminal_door.rs`), also outside a
   call: whoever runs it then reads "Join a call in YAPP first" and not that YAPP isn't open.
-  One terminal is taken at a time, only in a call, and each is asked about.
+  One terminal is taken at a time, only in a call, and each is asked about. Each copy of the
+  app that runs has a socket of its own, and `yapp-term` goes to the one that's in a call.
 - **The question is a strip at the top of the app, not a dialog.** It comes up by itself,
-  perhaps while you're typing a message, so it takes no keys: only **Share** itself shares.
+  perhaps while you're typing a message, so it takes no keys: only **Share** itself shares,
+  and a click counts only once the button has been there to be seen (`ui/steady.rs`).
 - **While it is shared** the same strip says so wherever you are in the app, with everyone who
-  watches by name and **Stop sharing**.
+  watches by name and **Stop sharing**. The terminal's own window has "Shared in YAPP" as its
+  title (`apps/term/src/title.rs`) and gets the earlier title back on a stop, a pause and at
+  the end. Nothing is printed into the program on the screen. If the answer was no, or it was
+  stopped, one line says so when the shell ends.
+- **A locked screen, sleep and another user's session stop it**, as they do the camera: you no
+  longer see what the others see, nor that anyone does. You read why when you're back. Linux
+  doesn't tell the app of these yet, so there it goes on. A closed YAPP window doesn't stop
+  it, as the terminal is still in front of you.
 - **Sending** (`crates/client-core/src/call/terminals/sharing.rs`): one packet is under way at
   a time and nothing waits behind it, so a blank screen is never late. One that LiveKit
   doesn't take within 1.5 s is given up, and everyone gets a fresh screen instead. Stop
   clears the viewers' screens for up to 2 s and then tells the server.
 - **Losing the connection to our server ends the share.** Nobody could say any more who may
-  see it, and it doesn't start again by itself.
+  see it, and it doesn't start again by itself. So does a share that the server took away
+  while the call goes on, as in a time-out: the app goes by its own seat. On a new connection
+  to the call it asks to go on with that one share (`PUT .../shares/{share_id}`), which never
+  begins another, and sends nothing until the answer.
 - **Watching** (`watching.rs` there): only packets from someone whose seat says they share are
   read, and at most 256 KB/s of them. A gap, or 5 s without a first screen, asks for a fresh
-  one. The screen is forgotten when the share ends, when either leaves, and when our server
-  can't be reached.
+  one. So does a new connection to the call; from the drop until then the screen isn't said to
+  be live. The screen is forgotten when the share ends, when either leaves, and when our
+  server can't be reached. Of what scrolled off, 5,000 lines are kept, or 16 MB if they're
+  so colourful. A screen that takes long to draw is drawn less often, so that it never takes
+  more than a quarter of the app's time.
 - **After Stop** the shell goes on, private. To share it again you leave it and run
   `yapp-term` once more, as a shared shell can't hold another.
 
-**Not yet**, in the order it seems worth doing: `yapp-term` in the download and a place in the
-app that tells about it; **Pause** and **Hide last lines**; copying; **Share again** without
+- **In the download**: beside the app's binary in the Mac app, beside `yapp` in the Linux
+  archive, and `YAPP.AppImage yapp-term` for the AppImage. Not for Windows.
+
+**Not yet**, in the order it seems worth doing: a place in the app that tells about
+`yapp-term` and how to start it; **Pause** and **Hide last lines**; copying; **Share again** without
 leaving the shell; your own tile; taking a watcher off; Actual size, and half the area beside
 a screen share; **Read new lines**; the switch and words in Settings; "these rows moved" for
 scrolling in vim.
@@ -313,6 +331,11 @@ can't tell "no call" from "not open".
 **Fork 13: what a lost connection does.** *A. Ends the share (chosen).* Weak spot: a short drop
 means running `yapp-term` again. *B. Goes on for a while.* Someone who was just blocked or
 removed would go on watching. Look again with **Share again**.
+
+**Fork 14: what the window's title says.** *A. The same words always (chosen).* The app still
+has no way to send text to a terminal, which T87 rests on. Weak spot: it doesn't say which
+room. *B. The room's name.* Others choose it, so it would have to be cleaned, and the promise
+would be weaker for little. Look again if people share in several rooms.
 
 ## Suggest
 
