@@ -1,18 +1,21 @@
-//! The standup board: who has checked in today, per channel, and the widget that shows
-//! it. Pure (the day is passed in), so it's tested without a clock or a server.
+//! The standup board: who has checked in today, per channel, and the widget and the
+//! message's card that show it. Pure (the day is passed in), so it's tested without a clock or a server.
 //!
 //! Kept in memory: a restart starts the day's list over. A real bot would keep it in its
 //! own database; the demo stays small.
 
 use std::collections::HashMap;
 
-use time::Date;
-use yapp_bot::types::{ButtonStyle, ChannelId, UserId, WidgetNode};
+use time::{Date, OffsetDateTime};
+use yapp_bot::types::{ButtonStyle, ChannelId, MessageId, UserId, WidgetNode};
+use yapp_bot::{Card, Message};
 
 /// The widget's id, as the manifest declares it.
 pub const WIDGET: &str = "standup";
 /// The check-in button's route.
 pub const CHECK_IN: &str = "check-in";
+/// The most people a card shows in one group.
+const SHOWN: usize = 50;
 
 /// Today's standup in each channel.
 #[derive(Debug, Default)]
@@ -26,6 +29,17 @@ pub struct Board {
     pub day: Date,
     /// Who checked in, first first.
     pub checked_in: Vec<(UserId, String)>,
+    /// Who opened it and when, once someone used `/standup`.
+    pub opening: Option<Opening>,
+    /// The message that says so, whose card follows the board.
+    pub message: Option<MessageId>,
+}
+
+/// Who opened a standup, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub who: String,
+    pub at: OffsetDateTime,
 }
 
 /// Whether a standup was opened, or was open already.
@@ -67,6 +81,20 @@ impl Boards {
         self.boards.get(&channel)
     }
 
+    /// Someone opened `channel`'s standup.
+    pub fn opened(&mut self, channel: ChannelId, opening: Opening) {
+        if let Some(board) = self.boards.get_mut(&channel) {
+            board.opening = Some(opening);
+        }
+    }
+
+    /// `message` is where `channel`'s standup was announced.
+    pub fn announced(&mut self, channel: ChannelId, message: MessageId) {
+        if let Some(board) = self.boards.get_mut(&channel) {
+            board.message = Some(message);
+        }
+    }
+
     /// `user` checks in to `channel`'s standup for `day` (opening it if it isn't).
     pub fn check_in(
         &mut self,
@@ -93,15 +121,41 @@ impl Board {
         Board {
             day,
             checked_in: Vec::new(),
+            opening: None,
+            message: None,
         }
+    }
+
+    /// The message in the channel, if someone opened the standup: the count in words, and
+    /// a card with when it opened, the bar and who is in.
+    pub fn announcement(&self, people: usize) -> Option<Message> {
+        let Opening { who, at } = self.opening.as_ref()?;
+        let (done, max) = self.count(people);
+        let here = self.checked_in.iter().take(SHOWN).map(|(id, _)| *id);
+        let card = Card::new()
+            .time("Opened", *at)
+            .progress("Checked in", to_u32(done), to_u32(max))
+            .people("Here", here);
+        Some(
+            Message::text(format!(
+                "{who} opened today's standup: {done} of {max} checked in."
+            ))
+            .card(card)
+            .primary(CHECK_IN, "Check in"),
+        )
+    }
+
+    /// How many checked in, out of `people` (someone may have joined since they were
+    /// counted: never past full).
+    fn count(&self, people: usize) -> (usize, usize) {
+        let done = self.checked_in.len();
+        (done, people.max(done).max(1))
     }
 
     /// The widget: a heading with the day, who has checked in, a progress bar out of
     /// `people` (the workspace's members, not counting bots), and the button.
     pub fn widget(&self, people: usize) -> Vec<WidgetNode> {
-        let done = self.checked_in.len();
-        // Someone may have joined since the members were counted: never past full.
-        let max = people.max(done).max(1);
+        let (done, max) = self.count(people);
         let list = if self.checked_in.is_empty() {
             WidgetNode::Text {
                 text: "Nobody has checked in yet.".into(),
@@ -217,6 +271,37 @@ mod tests {
             }
         );
         assert!(matches!(&nodes[3], WidgetNode::Button { custom_id, .. } if custom_id == CHECK_IN));
+    }
+
+    #[test]
+    fn the_announcement_says_it_in_words_and_shows_it_on_a_card() {
+        let mut boards = Boards::default();
+        let ch = ChannelId::new();
+        boards.open(ch, day(16));
+        assert_eq!(boards.board(ch).unwrap().announcement(4), None);
+        let at = day(16).midnight().assume_utc();
+        boards.opened(
+            ch,
+            Opening {
+                who: "Alice".into(),
+                at,
+            },
+        );
+        let bob = UserId::new();
+        let (_, board) = boards.check_in(ch, day(16), bob, "Bob");
+        let said = board.announcement(4).unwrap();
+        assert_eq!(
+            said.body,
+            "Alice opened today's standup: 1 of 4 checked in."
+        );
+        let card = Card::new()
+            .time("Opened", at)
+            .progress("Checked in", 1, 4)
+            .people("Here", [bob]);
+        let expected = Message::text(said.body.clone())
+            .card(card)
+            .primary(CHECK_IN, "Check in");
+        assert_eq!(said, expected);
     }
 
     #[test]
