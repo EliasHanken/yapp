@@ -594,6 +594,16 @@ fn a_camera_taken_back_by_a_lock_is_said_to_be_off_for_that(cx: &mut TestAppCont
     assert!(note.is_some_and(|n| n.contains("lock")));
 }
 
+/// Your last picture goes with it, however long the server takes to answer.
+#[gpui::test]
+fn the_cameras_dialog_closes_as_you_sign_out(cx: &mut TestAppContext) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    call.ask(Asked::ForPreview);
+    assert!(call.can_turn_on(true), "you see yourself");
+    call.act(|s, _, cx| s.end_session(None, cx));
+    assert!(call.dialog().is_none(), "before the server answers");
+}
+
 /// With whatever its page has open: the microphone, for its meter.
 #[gpui::test]
 fn settings_closes_as_you_sign_out(cx: &mut TestAppContext) {

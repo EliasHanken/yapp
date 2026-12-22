@@ -734,9 +734,10 @@ impl Shell {
         self.signing_out = true;
         let client = self.client.clone();
         let username = client.user().username.clone();
-        // Its Voice page may have the microphone open.
+        // Settings' Voice page may have the microphone open, and the camera's dialog shows
+        // you: neither stays while the server takes its time.
         self.modal
-            .take_if(|modal| modal.kind == ModalKind::Settings);
+            .take_if(|modal| matches!(modal.kind, ModalKind::Settings | ModalKind::Camera));
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
             if let Ok(Err(e)) = job.await {
