@@ -165,7 +165,9 @@ pub struct ListSessionsResponse {
     pub sessions: Vec<SessionDto>,
 }
 
-/// `POST /v1/account/password`. On success every other session of the user is revoked.
+/// `POST /v1/account/password`. On success every other session of the user is revoked,
+/// and their unused recovery codes end: [`AccountDto::recovery_codes_left`] says 0 until
+/// they save new ones.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangePasswordRequest {
