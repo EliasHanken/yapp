@@ -64,6 +64,11 @@ time = { version = "0.3", features = ["macros"] }
 # Already in the tree through GPUI (usvg); MIT. Shapes the bundled flags font in its tests.
 harfrust = "0.12"
 
+# Without a display backend GPUI builds on Linux, but starts headless: no window, no text
+# (0.0.2 shipped that way). CI opens the window: scripts/linux-window-smoke.sh.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+
 # How long since the last keyboard or mouse input anywhere, for going idle on its own.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }

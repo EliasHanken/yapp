@@ -204,6 +204,11 @@ jobs:
         run: |
           scripts/check-update-env.sh
           cargo build --profile dist --locked -p yapp-gpui
+      # Before anything is uploaded: the binary people get opens its window.
+      - name: The app opens its window (X11 and Wayland)
+        uses: ./.github/actions/linux-window-smoke
+        with:
+          app: target/dist/yapp-gpui
       # The split debug info, for crash reports (beta slice 8): a workflow artifact, not
       # a public release asset (docs/ops/releasing.md, "Symbols").
       - name: Keep the symbols (yapp-gpui.dwp)
@@ -268,6 +273,7 @@ jobs:
           # The runner has no FUSE: the tool unpacks itself and runs (to verify).
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/appimagetool" --no-appstream \
             --runtime-file "$tools/runtime" "$appdir" "$asset"
+          scripts/linux-window-smoke.sh "$asset" target/window-smoke/appimage
           sha=$(sha256sum "$asset" | cut -d' ' -f1)
           size=$(awk -v b="$(stat -c %s "$asset")" 'BEGIN { printf "%.1f", b / 1e6 }')
           gh release upload "desktop-v$VERSION" "$asset" --repo "$GITHUB_REPOSITORY"

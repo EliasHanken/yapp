@@ -51,6 +51,22 @@ pub fn placement(size: Size<Pixels>, cx: &App) -> (Option<DisplayId>, Bounds<Pix
     (id, Bounds::centered(id, size, cx))
 }
 
+/// Whether there is a display to open a window on. Linux without one starts headless,
+/// where windows "open" and draw nothing.
+pub fn display_found(cx: &App) -> Result<(), String> {
+    if cx.compositor_name() == "headless" {
+        return Err("no display: neither WAYLAND_DISPLAY nor DISPLAY is set".into());
+    }
+    Ok(())
+}
+
+/// The app can't show its window: say why and end, rather than run on unseen (and take
+/// over every later start of the app).
+pub fn no_window(why: &str) -> ! {
+    eprintln!("yapp-gpui: can't open a window: {why}");
+    std::process::exit(1);
+}
+
 /// The display `YAPP_DISPLAY` asks for: `value` is 1 for the first of `count`
 /// displays, 2 for the second, and so on. Anything else (or none) asks for none.
 pub(crate) fn chosen_display(value: Option<&str>, count: usize) -> Option<usize> {

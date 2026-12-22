@@ -246,10 +246,25 @@ The AppDir holds:
 - `packaging/linux/yapp.desktop`;
 - a placeholder icon (Lucide's `messages-square`) until the app has its own.
 
-No libraries are bundled, so the AppImage needs the same system libraries as the
-tar.gz: libxkbcommon, Wayland or X11, Vulkan, ALSA, fontconfig
-(`.github/actions/linux-desktop-deps`). Bundling them (`linuxdeploy`) is for later if
-testers on other distributions hit missing libraries.
+No libraries are bundled, so the AppImage and the tar.gz need these from the system. A
+desktop nearly always has them; the package names are Ubuntu 24.04's:
+
+| Needed | Packages | Without it |
+|---|---|---|
+| To start at all | `libxcb1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libasound2t64`, `libglib2.0-0t64` | "error while loading shared libraries: libxcb.so.1" in a terminal; nothing at all when started from a file manager |
+| A Vulkan or OpenGL driver | Mesa's (`mesa-vulkan-drivers`), or the card's own | "yapp-gpui: can't open a window: Failed to create surface…", and the app ends |
+| A display | Wayland first (`WAYLAND_DISPLAY`), else X11 (`DISPLAY`) | "yapp-gpui: can't open a window: no display…", and the app ends |
+
+Bundling them (`linuxdeploy`) is for later if testers on other distributions hit missing
+libraries.
+
+**The window is checked.** 0.0.2's Linux builds were made without GPUI's `x11` and
+`wayland` features, so they start and run without a window; no test looked. Now CI and the
+release both run `scripts/linux-window-smoke.sh`: it starts the real binary (and, in the
+release, the AppImage) on X11 (Xvfb) and on Wayland (sway without a screen), and fails
+unless a window shows with text drawn in it. The release checks each file before uploading
+it. The runner has no GPU, so this proves nothing about a real desktop's driver, and it
+doesn't type, click, or use the microphone, screen sharing or notifications.
 
 To upgrade either tool, change its URL and SHA-256 in `desktop-release.yml` together:
 `packaging/check.sh` refuses a `continuous` URL or a missing hash.
@@ -293,7 +308,8 @@ something new:
    It uses ScreenCaptureKit's system picker, and macOS asks the person.
 5. Windows: that `7z` is on the `windows-2025` runner, and that the build with
    `--profile dist` links (fat LTO with libwebrtc's static C runtime).
-6. That the Linux tar.gz and AppImage run on a stock Ubuntu 24.04 desktop and on Fedora.
+6. That the Linux tar.gz and AppImage run on a stock Ubuntu 24.04 desktop and on Fedora,
+   with a real GPU. (CI opens their window with a software renderer.)
 7. That `APPIMAGE_EXTRACT_AND_RUN=1` lets appimagetool run on the runner without FUSE,
    and that the Lucide SVG is accepted as the AppImage's icon.
 8. `yapp://` links (beta slice 4):
