@@ -30,9 +30,9 @@ pub enum State {
     /// Changes are told as they happen.
     #[default]
     Live,
-    /// The sharer paused; the screen is the last one from before.
+    /// The sharer paused; the screen is blank, or the last one from before.
     Paused,
-    /// It is over; the screen is the last one.
+    /// It is over; the screen is the last one, or blank if the sharer stopped it.
     Ended,
 }
 

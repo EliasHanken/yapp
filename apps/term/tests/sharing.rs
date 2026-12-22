@@ -191,6 +191,7 @@ fn a_secret_printed_while_nothing_may_be_sent_never_leaves() {
         (Tell::Stop, State::Ended, ":", Tell::Share, "after-stop"),
         (Tell::Stop, State::Ended, FLOOD, Tell::Share, "after-both"),
     ] {
+        let before_it = app.told();
         app.slow(
             || window.runs("echo first"),
             || {
@@ -200,7 +201,17 @@ fn a_secret_printed_while_nothing_may_be_sent_never_leaves() {
                 app.tell(tell);
             },
         );
-        until("it is so", || app.view.lock().unwrap().state() == state);
+        // The app's end of the channel says it at once, and `yapp-term` when it gets there.
+        let word = if state == State::Paused {
+            r#""paused""#
+        } else {
+            r#""ended""#
+        };
+        until("both said so", || {
+            app.received(before_it).matches(word).count() == 2
+        });
+        assert_eq!(app.view.lock().unwrap().state(), state);
+        assert_eq!(app.rows().concat(), "", "{state:?}");
         let told = app.told();
         window.runs(PRINTS);
         std::thread::sleep(Duration::from_millis(200));
