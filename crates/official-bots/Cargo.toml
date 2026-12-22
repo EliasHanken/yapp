@@ -1,0 +1,32 @@
+[package]
+name = "yapp-official-bots"
+version = "0.0.1"
+description = "YAPP's official bots, and the process that runs them beside a server (`yapp-server bots`)."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# A bot for tests and for measuring the process. Never in a release.
+probe = []
+
+[dependencies]
+yapp-bot = { path = "../yapp-bot" }
+yapp-domain = { path = "../domain" }
+yapp-protocol = { path = "../protocol" }
+anyhow = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+yapp-app-manifest = { path = "../app-manifest" }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true

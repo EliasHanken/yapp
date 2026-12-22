@@ -89,6 +89,7 @@ fi
 echo "==> back to $previous (from $failed)"
 # Going back matters more than its limits: without a unit there, the one here stays.
 install_server_unit "$previous" || echo "kept yapp-server.service as it is" >&2
+install_bots_unit "$previous"
 ln -sfn "$previous" /opt/yapp/current
 systemctl restart yapp-server
 for _ in $(seq 1 30); do
