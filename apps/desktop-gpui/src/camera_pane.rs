@@ -13,7 +13,7 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{
-    CameraEffectFallback, CameraPreview, PreviewEnd, PreviewNews, PreviewSize,
+    CameraEffectFallback, CameraPreview, PreviewEnd, PreviewNews, PreviewOf, PreviewSize,
 };
 
 use crate::camera::{denied, effect_note, privacy_page};
@@ -55,6 +55,8 @@ pub(crate) struct CameraPane {
     preview: Option<Rc<CameraPreview>>,
     /// The one picture, under your own name.
     video: Videos,
+    /// What that picture shows, to tell whether it's still what others would get.
+    shown: Option<PreviewOf>,
     /// Why your effect isn't running as chosen.
     effect: Option<CameraEffectFallback>,
     _news: Option<Task<()>>,
@@ -70,6 +72,7 @@ impl CameraPane {
             stage: Stage::Closed,
             preview: None,
             video: Videos::default(),
+            shown: None,
             effect: None,
             _news: None,
         }
@@ -83,6 +86,12 @@ impl CameraPane {
     /// Whether it has a camera open, or opening.
     pub(crate) fn is_open(&self) -> bool {
         self.preview.is_some()
+    }
+
+    /// Whether you see yourself as others would if you turned your camera on now: a
+    /// picture is there, from this camera, with this effect and at this quality.
+    pub(crate) fn shows_what_others_would_see(&self) -> bool {
+        (self.shown.as_ref()).is_some_and(|of| self.client.shows_your_camera(of))
     }
 
     /// Open your camera, for you alone. Only from a press: the system may ask for it.
@@ -137,9 +146,10 @@ impl CameraPane {
 
     fn heard(&mut self, news: PreviewNews, cx: &mut Context<Self>) {
         match news {
-            PreviewNews::Picture(picture) => {
-                let first = self.video.put(self.client.user_id(), picture, cx);
-                if !first && self.stage == Stage::Showing {
+            PreviewNews::Picture(picture, of) => {
+                self.video.put(self.client.user_id(), picture, cx);
+                let same = self.shown.replace(of) == self.shown;
+                if same && self.stage == Stage::Showing {
                     // The video draws itself.
                     return;
                 }
@@ -159,8 +169,13 @@ impl CameraPane {
         self._news = None;
         self.effect = None;
         self.stage = stage;
-        self.video.forget(self.client.user_id(), cx);
+        self.forget_picture(cx);
         cx.notify();
+    }
+
+    fn forget_picture(&mut self, cx: &mut Context<Self>) {
+        self.shown = None;
+        self.video.forget(self.client.user_id(), cx);
     }
 
     /// What it says in place of a picture, and the button under that.
@@ -171,7 +186,9 @@ impl CameraPane {
                 Some("Start preview"),
             ),
             Stage::Closing => ("Turning your camera off…".to_owned(), None),
-            Stage::Opening | Stage::Showing => ("Starting your camera…".to_owned(), None),
+            Stage::Opening => ("Starting your camera…".to_owned(), None),
+            // Another effect or camera was picked, and nothing has come of it yet.
+            Stage::Showing => ("One moment…".to_owned(), None),
             Stage::Over(why) => match why {
                 PreviewEnd::Denied => (denied(std::env::consts::OS).to_owned(), Some("Try again")),
                 PreviewEnd::SourceClosed => (
@@ -233,6 +250,10 @@ impl Render for CameraPane {
         let t = self.theme;
         let c = t.colors;
         let me = self.client.user_id();
+        if self.shown.is_some() && !self.shows_what_others_would_see() {
+            // From before you picked something else: you'd take it for what others see.
+            self.forget_picture(cx);
+        }
         let picture = match self.video.draw(me, Fit::Whole, cx) {
             Some(video) => div()
                 .id("camera-pane-picture")
@@ -299,13 +320,15 @@ mod tests {
         (pane, cx, rt, dir)
     }
 
+    /// A picture of the camera as it's set up now.
     fn a_picture_comes(pane: &mut CameraPane, cx: &mut Context<CameraPane>) {
         let picture = ShareFrame {
             width: 2,
             height: 2,
             picture: Picture::Bgra(Arc::new(vec![9; 16])),
         };
-        pane.heard(PreviewNews::Picture(picture), cx);
+        let of = pane.client.pretend_preview_of();
+        pane.heard(PreviewNews::Picture(picture, of), cx);
     }
 
     fn says(cx: &mut VisualTestContext) -> Option<String> {
@@ -335,6 +358,44 @@ mod tests {
         let tree = a11y_tree::tree(cx);
         assert!(!tree.has("Image", "Your camera preview"));
         assert!(tree.has("Button", "Start preview"));
+    }
+
+    /// Whoever turns their camera on from here does so on what they saw.
+    #[gpui::test]
+    fn a_picture_goes_once_you_pick_something_else_until_one_of_that_comes(
+        cx: &mut TestAppContext,
+    ) {
+        use yapp_client_core::call::{CameraEffect, CameraQuality, ChosenCamera};
+        let (pane, cx, _rt, _dir) = pane(cx);
+        let client = pane.read_with(cx, |p, _| p.client.clone());
+        let shows = |cx: &mut VisualTestContext| {
+            let shows = pane.read_with(cx, |p, _| p.shows_what_others_would_see());
+            let drawn = a11y_tree::tree(cx).has("Image", "Your camera preview");
+            assert_eq!(shows, drawn);
+            drawn
+        };
+        assert!(!shows(cx), "nothing came yet");
+        let desk = ChosenCamera {
+            id: "2".into(),
+            name: "Desk".into(),
+        };
+        let picks: [&dyn Fn(); 3] = [
+            &|| client.set_camera_effect(CameraEffect::None),
+            &|| client.change_camera_settings(|s| s.quality = CameraQuality::DataSaver),
+            &|| client.change_camera_settings(|s| s.camera = Some(desk.clone())),
+        ];
+        for pick in picks {
+            pane.update(cx, a_picture_comes);
+            assert!(shows(cx));
+            pick();
+            pane.update(cx, |_, cx| cx.notify());
+            assert!(!shows(cx), "from before");
+        }
+        // How you alone see yourself is no other picture.
+        pane.update(cx, a_picture_comes);
+        client.change_camera_settings(|s| s.mirror = !s.mirror);
+        pane.update(cx, |_, cx| cx.notify());
+        assert!(shows(cx));
     }
 
     #[gpui::test]

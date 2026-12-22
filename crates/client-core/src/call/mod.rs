@@ -55,7 +55,9 @@ pub use camera::{
     CameraError, CameraStop, CameraView, MAX_CAMERAS, SelfView, TileSize, YourCamera,
 };
 pub use camera_hold::{CameraClosed, CameraHold};
-pub use camera_preview::{CameraPreview, OpenCamera, PreviewEnd, PreviewNews, PreviewRequest};
+pub use camera_preview::{
+    CameraPreview, OpenCamera, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest,
+};
 pub use camera_settings::{Camera, CameraQuality, CameraSettings, CameraSetup, ChosenCamera};
 pub(crate) use delay::received_pings;
 pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};

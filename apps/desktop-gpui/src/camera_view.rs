@@ -181,9 +181,14 @@ impl Shell {
             &dialog,
             window,
             |this, dialog, event: &CameraDialogEvent, window, cx| {
+                let turn_on = matches!(event, CameraDialogEvent::TurnOn);
+                if turn_on && !dialog.read(cx).can_turn_on(cx) {
+                    // You haven't seen yourself as you'd be seen.
+                    return;
+                }
                 let closed = dialog.update(cx, |dialog, cx| dialog.close_preview(cx));
                 this.close_modal(window, cx);
-                if let CameraDialogEvent::TurnOn = event {
+                if turn_on {
                     (this.client).change_camera_settings(|settings| settings.previewed = true);
                     this.start_camera(closed, cx);
                 }

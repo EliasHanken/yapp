@@ -21,8 +21,9 @@ use crate::engine::Shared;
 
 /// A camera an engine opened for the person alone. Dropping it closes the camera.
 pub trait OpenCamera: Send {
-    /// What to do to its frames from the next one on, as [`super::Call::set_camera_look`].
-    fn set_look(&self, look: CameraLook);
+    /// Do `look` to its frames from the next one on, as [`super::Call::set_camera_look`],
+    /// and hand them to `frames`, which gets none with another look done to them.
+    fn set_look(&self, look: CameraLook, frames: ShareFrames);
 
     /// Draw it so from now on.
     fn show(&self, view: SelfView);
@@ -41,11 +42,20 @@ pub struct PreviewRequest {
     pub hold: CameraHold,
 }
 
+/// What a picture of a preview shows: which camera, sent how, with which effect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewOf {
+    setup: CameraSetup,
+    /// [`effects::revision`] of the look done to it.
+    look_rev: u64,
+}
+
 /// News of your preview.
 #[derive(Debug, Clone)]
 pub enum PreviewNews {
-    /// The newest picture, with your effect done to it: what others would get.
-    Picture(ShareFrame),
+    /// The newest picture, with your effect done to it: what others would get, as long as
+    /// your choices are still what it shows ([`ClientHandle::shows_your_camera`]).
+    Picture(ShareFrame, PreviewOf),
     /// Why your effect isn't running as chosen; `None`: it is again.
     Effect(Option<CameraEffectFallback>),
     /// It's over, and its camera closed. The last news.
@@ -141,6 +151,21 @@ impl ClientHandle {
             closed,
         }
     }
+
+    /// Whether a picture of a preview that shows `of` is what others would get if you
+    /// turned your camera on now: the camera, the quality and the effect are still the
+    /// ones it was made with.
+    pub fn shows_your_camera(&self, of: &PreviewOf) -> bool {
+        now_showing(&self.shared) == *of
+    }
+}
+
+/// What a camera opened now would show.
+pub(super) fn now_showing(sh: &Shared) -> PreviewOf {
+    PreviewOf {
+        setup: settings(sh).setup(),
+        look_rev: effects::revision(sh),
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -170,23 +195,25 @@ async fn run(
         if in_call(&sh) {
             return PreviewEnd::InCall;
         }
-        let setup = settings(&sh).setup();
-        let mut look_rev = effects::revision(&sh);
+        let mut of = now_showing(&sh);
         let mut view = view(&sh, size);
         let (events, mut heard) = CallEvents::channel();
-        let (into, over) = (news.clone(), closing.clone());
+        let frames = |of: &PreviewOf| {
+            let (into, over, of) = (news.clone(), closing.clone(), of.clone());
+            ShareFrames::new(move |frame| {
+                if !over.is_cancelled() {
+                    into.picture(frame, of.clone());
+                }
+            })
+        };
         let hold = CameraHold::new();
         let closed = hold.closed();
         *lock(&camera) = Some(closed.clone());
         let opening = engine.preview_camera(PreviewRequest {
-            setup: setup.clone(),
+            setup: of.setup.clone(),
             look: effects::look(&sh),
             view,
-            frames: ShareFrames::new(move |frame| {
-                if !over.is_cancelled() {
-                    into.picture(frame);
-                }
-            }),
+            frames: frames(&of),
             events,
             hold,
         });
@@ -199,16 +226,17 @@ async fn run(
             if in_call(&sh) {
                 return PreviewEnd::InCall;
             }
-            if settings(&sh).setup() != setup {
+            let now = now_showing(&sh);
+            if now.setup != of.setup {
                 // Another camera or quality: this one closes before that one opens.
                 drop(open);
                 news.waiting();
                 closed.wait().await;
                 break;
             }
-            if effects::revision(&sh) != look_rev {
-                look_rev = effects::revision(&sh);
-                open.set_look(effects::look(&sh));
+            if now != of {
+                of = now;
+                open.set_look(effects::look(&sh), frames(&of));
             }
             let wanted = self::view(&sh, size);
             if wanted != view {
@@ -287,15 +315,15 @@ struct News {
 
 #[derive(Default)]
 struct Waiting {
-    picture: Option<ShareFrame>,
+    picture: Option<(ShareFrame, PreviewOf)>,
     effect: Option<Option<CameraEffectFallback>>,
     /// Over: with news of why, unless the app closed it.
     over: Option<Option<PreviewEnd>>,
 }
 
 impl News {
-    fn picture(&self, picture: ShareFrame) {
-        self.tell(|w| w.picture = Some(picture));
+    fn picture(&self, picture: ShareFrame, of: PreviewOf) {
+        self.tell(|w| w.picture = Some((picture, of)));
     }
 
     fn effect(&self, fallback: Option<CameraEffectFallback>) {
@@ -335,8 +363,8 @@ impl News {
                 if let Some(fallback) = waiting.effect.take() {
                     return Some(PreviewNews::Effect(fallback));
                 }
-                if let Some(picture) = waiting.picture.take() {
-                    return Some(PreviewNews::Picture(picture));
+                if let Some((picture, of)) = waiting.picture.take() {
+                    return Some(PreviewNews::Picture(picture, of));
                 }
                 if let Some(over) = waiting.over.as_mut() {
                     return over.take().map(PreviewNews::Ended);

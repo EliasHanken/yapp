@@ -26,8 +26,8 @@ use yapp_client_core::call::{
     CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect, CameraEffectFallback,
     CameraError, CameraHold, CameraLook, CameraPreview, CameraQuality, CameraSetup, CameraStop,
     CameraView, CaptureEnd, ChosenCamera, Connected, DeviceKind, DeviceSelection, MeasuredStats,
-    MediaPass, OpenCamera, Picture, PreviewEnd, PreviewNews, PreviewRequest, PreviewSize, SelfView,
-    ShareFrame, ShareFrames, TileSize, YourCamera,
+    MediaPass, OpenCamera, Picture, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest,
+    PreviewSize, SelfView, ShareFrame, ShareFrames, TileSize, YourCamera,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -123,9 +123,10 @@ struct FakeCamera {
 const CLOSING: Duration = Duration::from_millis(100);
 
 impl OpenCamera for FakeCamera {
-    fn set_look(&self, look: CameraLook) {
+    fn set_look(&self, look: CameraLook, frames: ShareFrames) {
         let mut previews = self.previews.lock().unwrap();
         previews[self.index].looks.push(look);
+        previews[self.index].frames = frames;
     }
 
     fn show(&self, view: SelfView) {
@@ -739,6 +740,14 @@ fn picture(width: u32) -> ShareFrame {
     }
 }
 
+/// What the picture `width` wide that `news` is shows.
+fn shown(news: Option<PreviewNews>, width: u32) -> PreviewOf {
+    match news {
+        Some(PreviewNews::Picture(frame, of)) if frame.width == width => of,
+        other => panic!("a picture {width} wide, not {other:?}"),
+    }
+}
+
 fn ended(news: Option<PreviewNews>) -> PreviewEnd {
     match news {
         Some(PreviewNews::Ended(why)) => why,
@@ -766,7 +775,9 @@ async fn a_preview_shows_you_to_yourself_and_follows_your_choices(pool: PgPool) 
         assert_eq!(p.views, [mirrored]);
         p.frames.send(picture(7));
     });
-    assert!(matches!(news(&preview).await, Some(PreviewNews::Picture(f)) if f.width == 7));
+    let of = shown(news(&preview).await, 7);
+    assert!(alice.shows_your_camera(&of), "as you'd be seen");
+    let with_the_last_effect = engine.preview(0, |p| p.frames.clone());
 
     // Another effect, and how you see yourself: the same camera goes on.
     alice.set_camera_effect(CameraEffect::LightBlur);
@@ -782,6 +793,14 @@ async fn a_preview_shows_you_to_yourself_and_follows_your_choices(pool: PgPool) 
         assert!(!p.looks.contains(&CameraLook::None), "{:?}", p.looks);
     });
     assert_eq!(engine.previews(), (1, true));
+    // What was shown isn't what others would get any more, nor is a picture still on its
+    // way with the last effect; the next one is.
+    assert!(!alice.shows_your_camera(&of));
+    with_the_last_effect.send(picture(8));
+    assert!(!alice.shows_your_camera(&shown(news(&preview).await, 8)));
+    engine.preview(0, |p| p.frames.send(picture(9)));
+    let of = shown(news(&preview).await, 9);
+    assert!(alice.shows_your_camera(&of));
 
     // Another camera: this one closes before that one opens (the fake insists).
     let desk = ChosenCamera {
@@ -791,6 +810,10 @@ async fn a_preview_shows_you_to_yourself_and_follows_your_choices(pool: PgPool) 
     alice.change_camera_settings(|s| s.camera = Some(desk.clone()));
     assert!(eventually(T, || async { engine.previews() == (2, true) }).await);
     engine.preview(1, |p| assert_eq!(p.setup.camera, Some(desk)));
+    assert!(
+        !alice.shows_your_camera(&of),
+        "another room, for all you know"
+    );
 
     // Done with it: closed, and a late frame shows nothing.
     preview.close().await;

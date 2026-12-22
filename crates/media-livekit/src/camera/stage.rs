@@ -84,12 +84,21 @@ impl Stage {
         }
     }
 
+    /// Do `change` between two frames: none is on its way from the effects to your own
+    /// view meanwhile, so a frame is either wholly before it or wholly after.
+    pub(crate) fn between_frames(&self, change: impl FnOnce()) {
+        let _none_under_way = self.effects.lock().unwrap_or_else(|p| p.into_inner());
+        change();
+    }
+
     /// One frame, captured now, through the effects on its way to the track and your
     /// own view, unless the camera is no longer `wanted` by the time it gets there.
     fn push<T: AsRef<dyn VideoBuffer>>(&self, buffer: T, wanted: &Wanted) {
         if !wanted.still() {
             return;
         }
+        // Held until the frame is through (see `between_frames`); only the camera's own
+        // thread is ever kept waiting for it.
         let mut effects = self.effects.lock().unwrap_or_else(|p| p.into_inner());
         match effects.apply(buffer.as_ref(), Instant::now()) {
             Applied::AsCaptured if wanted.still() => self.send(buffer),

@@ -8,7 +8,8 @@ use std::future::Future;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{CallState, YourCamera};
@@ -25,7 +26,8 @@ use crate::ui::section_label::section_label;
 
 pub(crate) enum CameraDialogEvent {
     Dismiss,
-    /// Turn your camera on in your call, once the preview's is closed.
+    /// Turn your camera on in your call, once the preview's is closed. Heard only while
+    /// [`CameraDialog::can_turn_on`].
     TurnOn,
 }
 
@@ -36,6 +38,7 @@ pub(crate) struct CameraDialog {
     camera: Entity<CameraChoice>,
     effects: Entity<EffectsPicker>,
     focus: FocusHandle,
+    _pane_changes: Subscription,
 }
 
 impl EventEmitter<CameraDialogEvent> for CameraDialog {}
@@ -67,6 +70,8 @@ impl CameraDialog {
         let effects = cx.new(|cx| EffectsPicker::new(rt, client.clone(), theme, cx));
         CameraDialog {
             theme,
+            // Whether you may turn it on goes by what the pane shows.
+            _pane_changes: cx.observe(&pane, |_, _, cx| cx.notify()),
             client,
             pane,
             camera,
@@ -84,7 +89,7 @@ impl CameraDialog {
     }
 
     /// Whether there's a call to turn your camera on in, and it isn't on yet.
-    fn can_turn_on(&self) -> bool {
+    fn offers_turn_on(&self) -> bool {
         self.client.camera_available()
             && self.client.call_state() == CallState::Connected
             && matches!(
@@ -92,14 +97,19 @@ impl CameraDialog {
                 YourCamera::Off | YourCamera::Stopped(_)
             )
     }
+
+    /// Whether it may be turned on now: once you see what others would.
+    pub(crate) fn can_turn_on(&self, cx: &App) -> bool {
+        self.offers_turn_on() && self.pane.read(cx).shows_what_others_would_see()
+    }
 }
 
 impl Render for CameraDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        let can_turn_on = self.can_turn_on();
-        let leave = if can_turn_on { "Cancel" } else { "Done" };
+        let (offers_turn_on, can_turn_on) = (self.offers_turn_on(), self.can_turn_on(cx));
+        let leave = if offers_turn_on { "Cancel" } else { "Done" };
         form::trap_focus(div().id("camera-dialog"), &self.focus)
             .role(Role::Dialog)
             .aria_label("Your camera")
@@ -141,12 +151,12 @@ impl Render for CameraDialog {
                             cx.listener(|_, _, _, cx| cx.emit(CameraDialogEvent::Dismiss)),
                         ),
                     )
-                    .when(can_turn_on, |d| {
+                    .when(offers_turn_on, |d| {
                         d.child(
                             button::primary_button(
                                 "camera-dialog-turn-on",
                                 "Turn on camera",
-                                true,
+                                can_turn_on,
                                 &t,
                             )
                             .on_click(

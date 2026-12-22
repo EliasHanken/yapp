@@ -3,7 +3,7 @@
 //! would get, but the stage has no track ([`Stage::unsent`]): there is nothing here that
 //! could send a picture.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use yapp_client_core::call::{
     CallError, CallEvent, CameraLook, OpenCamera, PreviewRequest, SelfView, ShareFrames,
@@ -17,21 +17,36 @@ use crate::capture::{Capture, Preview};
 
 /// A camera open for the person alone; dropping it closes the camera.
 struct OwnView {
+    stage: Arc<Stage>,
     looks: Looks,
     preview: Preview,
-    frames: ShareFrames,
+    /// How it's drawn, and where to.
+    shown: Mutex<(SelfView, ShareFrames)>,
     /// Goes first, so no frame is shown while the camera closes.
     _until_dropped: CallOff,
     _capture: Capture,
 }
 
 impl OpenCamera for OwnView {
-    fn set_look(&self, look: CameraLook) {
-        self.looks.set(look);
+    fn set_look(&self, look: CameraLook, frames: ShareFrames) {
+        let mut shown = self.shown();
+        shown.1 = frames;
+        self.stage.between_frames(|| {
+            self.looks.set(look);
+            self.preview.set(Some(shown.clone()));
+        });
     }
 
     fn show(&self, view: SelfView) {
-        self.preview.set(Some((view, self.frames.clone())));
+        let mut shown = self.shown();
+        shown.0 = view;
+        self.preview.set(Some(shown.clone()));
+    }
+}
+
+impl OwnView {
+    fn shown(&self) -> MutexGuard<'_, (SelfView, ShareFrames)> {
+        self.shown.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
@@ -69,9 +84,10 @@ pub(crate) async fn own_view(
         .while_wanted(turn.wanted.clone());
     let capture = cameras.open(setup.camera, into, &turn).await?;
     Ok(Box::new(OwnView {
+        stage,
         looks,
         preview,
-        frames,
+        shown: Mutex::new((view, frames)),
         _until_dropped: until_dropped,
         _capture: capture,
     }))
@@ -88,7 +104,6 @@ impl Drop for CallOff {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
     use std::time::Duration;
 
     use yapp_client_core::call::{
@@ -216,6 +231,29 @@ mod tests {
             }
         });
         assert_eq!(end.await.unwrap(), CaptureEnd::SourceClosed);
+    }
+
+    /// The effect a picture shows is known by where it was handed to: none made with the
+    /// last one may go where the next one's do, or you'd be told you saw what you hadn't.
+    #[tokio::test]
+    async fn after_the_effect_changes_only_pictures_with_the_new_one_come() {
+        let camera = cameras(TestCamera::default());
+        let (request, _before, _heard) = request(CameraLook::default(), None);
+        let open = own_view(camera, selfie(), request).await.unwrap();
+        let mut blurred = true;
+        for _ in 0..12 {
+            let seen = Seen::default();
+            let keep = seen.clone();
+            let frames = ShareFrames::new(move |f| keep.lock().unwrap().push(f));
+            blurred = !blurred;
+            let look = match blurred {
+                true => CameraLook::default(),
+                false => CameraLook::None,
+            };
+            open.set_look(look, frames);
+            let first = some_frames(&seen).await;
+            assert_eq!(sharpest(&first[0]) < 40, blurred, "the last effect's");
+        }
     }
 
     #[tokio::test]

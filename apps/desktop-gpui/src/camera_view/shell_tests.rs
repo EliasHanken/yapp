@@ -5,15 +5,15 @@
 //! (docs/benchmarks/camera.md, "Drawing nine cameras").
 
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui::{Context, Entity, TestAppContext, VisualTestContext, Window, px, size};
 use yapp_client_core::call::{
-    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraLook,
-    Connected, DeviceSelection, MediaPass, OpenCamera, Picture, PreviewRequest, SelfView,
-    ShareFrame, YourCamera,
+    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraEffect,
+    CameraLook, Connected, DeviceSelection, MediaPass, OpenCamera, Picture, PreviewRequest,
+    SelfView, ShareFrame, ShareFrames, YourCamera,
 };
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
@@ -31,6 +31,8 @@ use crate::shell::{CloseTopmost, ModalKind, OpenSettings, Shell};
 struct OneCamera {
     open: Arc<AtomicUsize>,
     opened: Arc<AtomicUsize>,
+    /// Where its pictures go now.
+    frames: Arc<Mutex<Option<ShareFrames>>>,
 }
 
 impl OneCamera {
@@ -40,6 +42,13 @@ impl OneCamera {
 
     fn opened(&self) -> usize {
         self.opened.load(Ordering::SeqCst)
+    }
+
+    /// It sends a picture, if it's open.
+    fn sends_a_picture(&self) {
+        if let Some(frames) = &*self.frames.lock().unwrap() {
+            frames.send(frame((32, 18)));
+        }
     }
 }
 
@@ -62,6 +71,7 @@ impl CallEngine for OneCamera {
     ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
         self.open.fetch_add(1, Ordering::SeqCst);
         self.opened.fetch_add(1, Ordering::SeqCst);
+        *self.frames.lock().unwrap() = Some(request.frames.clone());
         let open = Opened(self.clone(), request);
         Box::pin(async move { Ok(Box::new(open) as Box<dyn OpenCamera>) })
     }
@@ -81,13 +91,16 @@ impl CallEngine for OneCamera {
 struct Opened(OneCamera, #[allow(dead_code)] PreviewRequest);
 
 impl OpenCamera for Opened {
-    fn set_look(&self, _: CameraLook) {}
+    fn set_look(&self, _: CameraLook, frames: ShareFrames) {
+        *self.0.frames.lock().unwrap() = Some(frames);
+    }
 
     fn show(&self, _: SelfView) {}
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
+        *self.0.frames.lock().unwrap() = None;
         self.0.open.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -250,6 +263,19 @@ impl InCall<'_> {
         run_jobs_until(&self.rt, self.cx, |_| camera.is_open() == open)
     }
 
+    /// Whether the open dialog comes to let you turn your camera on, or not to, as `can`
+    /// says, with the camera sending pictures if it's to.
+    fn can_turn_on(&mut self, can: bool) -> bool {
+        let dialog = self.dialog().expect("open");
+        let camera = self.camera.clone();
+        run_jobs_until(&self.rt, self.cx, |cx| {
+            if can {
+                camera.sends_a_picture();
+            }
+            cx.update(|_, cx| dialog.read(cx).can_turn_on(cx)) == can
+        })
+    }
+
     /// Turn your camera on from the open dialog, as its button does.
     fn turn_on(&mut self) {
         let dialog = self.dialog().expect("open");
@@ -296,6 +322,7 @@ fn a_locked_screen_closes_the_previews_camera(cx: &mut TestAppContext) {
 fn turning_the_camera_on_from_the_preview_closes_that_one_first(cx: &mut TestAppContext) {
     let mut call = in_call_with(cx, 1, YourCamera::Off);
     call.act(|s, window, cx| s.press_camera(CameraAction::TurnOn, window, cx));
+    assert!(call.can_turn_on(true));
     call.turn_on();
     assert!(call.camera_is(false));
     assert!(call.dialog().is_none());
@@ -335,4 +362,29 @@ fn settings_open_no_camera_until_start_preview_and_leaving_the_page_closes_it(
     drop(settings);
     call.cx.dispatch_action(CloseTopmost);
     assert!(call.camera_is(false));
+}
+
+/// The preview's promise: nobody else sees you before you've seen what they will.
+#[gpui::test]
+fn the_camera_turns_on_only_once_you_see_what_others_would(cx: &mut TestAppContext) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    let client = call.shell.read_with(call.cx, |s, _| s.client.clone());
+    call.act(|s, window, cx| s.press_camera(CameraAction::TurnOn, window, cx));
+    assert!(call.camera_is(true));
+    call.turn_on();
+    assert!(call.dialog().is_some(), "no picture came yet");
+    assert!(!client.camera_settings().previewed);
+
+    // Without the effect you'd be seen with now, you haven't seen it either.
+    assert!(call.can_turn_on(true));
+    client.set_camera_effect(CameraEffect::None);
+    assert!(call.can_turn_on(false));
+    call.turn_on();
+    assert!(call.dialog().is_some(), "that picture was blurred");
+    assert!(!client.camera_settings().previewed);
+
+    assert!(call.can_turn_on(true));
+    call.turn_on();
+    assert!(call.dialog().is_none());
+    assert!(client.camera_settings().previewed);
 }

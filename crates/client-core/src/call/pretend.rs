@@ -6,7 +6,7 @@ use yapp_protocol::http::VoiceStateDto;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{CallEngine, CallState, ShareFrame, YourCamera};
+use super::{CallEngine, CallState, PreviewOf, ShareFrame, YourCamera};
 use crate::client::ClientHandle;
 
 impl ClientHandle {
@@ -37,6 +37,11 @@ impl ClientHandle {
         calls.set_state(CallState::Connected);
         calls.set_received_cameras(cameras);
         calls.set_camera(camera);
+    }
+
+    /// What a preview's picture would show now, for one made up in a test.
+    pub fn pretend_preview_of(&self) -> PreviewOf {
+        super::camera_preview::now_showing(&self.shared)
     }
 
     /// The next picture of `user`'s camera (yours included) is `frame`.
