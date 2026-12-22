@@ -12,7 +12,7 @@ use crate::shell::Shell;
 
 /// A question on screen.
 pub(crate) struct Confirming {
-    dialog: Entity<ConfirmDialog>,
+    pub(crate) dialog: Entity<ConfirmDialog>,
     confirmation: Confirmation,
     /// What had focus before it opened.
     restore: Option<FocusHandle>,

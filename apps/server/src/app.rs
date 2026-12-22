@@ -1148,6 +1148,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/account/stickers", post(http::add_my_sticker))
         .layer(DefaultBodyLimit::disable())
+        .layer(axum::middleware::from_fn(crate::refused_uploads::read_out))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             UPLOAD_TIMEOUT,

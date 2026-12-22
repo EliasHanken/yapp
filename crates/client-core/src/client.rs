@@ -23,7 +23,7 @@ use yapp_protocol::http::{
     MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
 };
 
-use crate::api::{self, Api, ApiError, Page, Token};
+use crate::api::{self, Api, ApiError, Page, Token, Upload};
 use crate::cache::{
     Cache, DirectView, MessageView, SearchHit, Timeline, TimelineView, WorkspaceView,
 };
@@ -789,6 +789,7 @@ impl ClientHandle {
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),
+            server_voice_messages: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             hosting: Default::default(),
@@ -1094,44 +1095,60 @@ impl ClientHandle {
         // Before reading a file that's too large to send.
         self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
         let bytes = tokio::fs::read(path).await?;
-        self.upload_bytes(channel, &name, bytes).await
+        self.upload_bytes(channel, Upload::File(&name), bytes).await
     }
 
-    /// Whether `size` bytes can be uploaded, as far as the server said. Refused here when
-    /// it said it would refuse it: sending it anyway can end in a reset connection instead
-    /// of the server's answer (seen on Windows).
+    /// Whether `size` bytes can be uploaded as a file, as far as the server said. Refused
+    /// here when it said it would refuse it: sending it anyway can end in a reset
+    /// connection instead of the server's answer (seen on Windows).
     pub(crate) fn check_upload_size(&self, size: u64) -> Result<()> {
-        match self.upload_limit() {
-            Some(max) if size > max => Err(self.file_too_large()),
+        self.check_size(UploadKind::File, size)
+    }
+
+    fn check_size(&self, what: UploadKind, size: u64) -> Result<()> {
+        match self.limit_for(what) {
+            Some(max) if size > max => Err(self.file_too_large(what)),
             _ => Ok(()),
         }
     }
 
-    fn file_too_large(&self) -> ClientError {
-        ClientError::FileTooLarge {
-            what: UploadKind::File,
-            max_bytes: self.upload_limit(),
+    /// The most bytes `what` may have, as far as is known.
+    fn limit_for(&self, what: UploadKind) -> Option<u64> {
+        let limit = self.upload_limit();
+        match what {
+            UploadKind::File | UploadKind::Sticker => limit,
+            UploadKind::VoiceMessage => {
+                use yapp_protocol::voice_messages::MAX_BYTES;
+                Some(limit.map_or(MAX_BYTES, |limit| limit.min(MAX_BYTES)))
+            }
         }
     }
 
-    /// Upload `bytes` as a file called `name` to send in `channel`: what
+    fn file_too_large(&self, what: UploadKind) -> ClientError {
+        ClientError::FileTooLarge {
+            what,
+            max_bytes: self.limit_for(what),
+        }
+    }
+
+    /// Upload `bytes` as `what` to send in `channel`, and keep them here too: what
     /// [`upload_attachment`](Self::upload_attachment) does with a file's contents.
     pub(crate) async fn upload_bytes(
         &self,
         channel: ChannelId,
-        name: &str,
+        what: Upload<'_>,
         bytes: Vec<u8>,
     ) -> Result<AttachmentDto> {
-        self.check_upload_size(bytes.len() as u64)?;
+        self.check_size(what.kind(), bytes.len() as u64)?;
         let uploaded = match self
             .shared
             .api
-            .upload_attachment(channel, name, bytes.clone())
+            .upload_attachment(channel, what, bytes.clone())
             .await
             .map_err(ClientError::from)
         {
             // The server's answer has no limit in it; say the one it gave on connecting.
-            Err(ClientError::FileTooLarge { .. }) => return Err(self.file_too_large()),
+            Err(ClientError::FileTooLarge { .. }) => return Err(self.file_too_large(what.kind())),
             other => other?,
         };
         self.keep_attachment(&uploaded, bytes).await?;
@@ -1596,6 +1613,13 @@ impl ClientHandle {
 
     pub fn connection(&self) -> ConnectionState {
         self.shared.state.borrow().clone()
+    }
+
+    /// Pretend to be connected, for an app's tests with an offline client: what is asked
+    /// of the server then fails on the way.
+    #[cfg(feature = "testing")]
+    pub fn pretend_online(&self) {
+        self.shared.state.send_replace(ConnectionState::Online);
     }
 
     /// Who this is, and whether they may administer the instance (invites).

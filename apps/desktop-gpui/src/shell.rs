@@ -335,6 +335,8 @@ pub struct Shell {
     /// Where a draft with files or a GIF is being sent (another send from there waits
     /// for it): a channel, or a thread.
     pub(crate) sending: HashSet<Timeline>,
+    /// The voice message being recorded, listened to or sent.
+    pub(crate) voice_messages: crate::voice_message::VoiceMessages,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// Local copies of profile pictures and banners, as fetched.
@@ -496,10 +498,12 @@ impl Shell {
             // and come back with the redraw.
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
+                this.mind_voice_message_sight(window, cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
+                this.voice_message_out_of_sight(cx);
                 this.sight_changed(true, cx);
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
@@ -659,6 +663,7 @@ impl Shell {
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
             sending: HashSet::new(),
+            voice_messages: crate::voice_message::VoiceMessages::new(cx.focus_handle()),
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
@@ -709,6 +714,7 @@ impl Shell {
             },
             _tasks: Vec::new(),
         };
+        crate::quitting::asked_by(cx.weak_entity(), window.window_handle(), cx);
         shell.listen(window, cx);
         if !fixture {
             shell.watch_idle(cx);
@@ -800,6 +806,7 @@ impl Shell {
         self.signing_out = true;
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
+        self.voice_messages.drop_it();
         let client = self.client.clone();
         let username = client.user().username.clone();
         // Settings' Voice page may have the microphone open, and the camera's dialog shows
@@ -1409,6 +1416,7 @@ impl Shell {
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::Confirm => self.confirming.is_some(),
+            Layer::Recording => self.is_recording(),
             Layer::Suggestions => self
                 .composer(self.writing_in)
                 .is_some_and(|c| c.suggesting()),
@@ -1577,7 +1585,9 @@ impl Shell {
                 SettingsEvent::Dismiss => this.close_modal(window, cx),
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
-                SettingsEvent::RestartToUpdate => this.restart_to_update(cx),
+                SettingsEvent::RestartToUpdate => {
+                    this.before_quitting(window, cx, |this, cx| this.restart_to_update(cx))
+                }
                 SettingsEvent::WhatsNew => {
                     this.close_modal(window, cx);
                     this.open_whats_new(window, cx);
@@ -2958,6 +2968,11 @@ impl Render for Shell {
                 }),
             )
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
+            .on_action(cx.listener(
+                |this, _: &crate::voice_message::RecordVoiceMessage, window, cx| {
+                    this.toggle_voice_message(window, cx)
+                },
+            ))
             .on_action(
                 cx.listener(|this, _: &BackToActivity, window, cx| {
                     this.back_to_activity(window, cx)
@@ -2975,7 +2990,10 @@ impl Render for Shell {
             )
             // Any input in the window means someone's here (for going idle on its own).
             .on_mouse_move(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
-            .capture_key_down(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                this.idle.touch(Instant::now());
+                this.voice_shortcut_down(ev.is_held, cx);
+            }))
             .size_full()
             .relative()
             .flex()

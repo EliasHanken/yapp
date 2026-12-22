@@ -1,5 +1,5 @@
 //! Object storage (ADR-0011): where uploaded files' bytes live. Callers see a narrow
-//! interface (put, open, delete), so an S3-compatible backend can join the local-disk
+//! interface (receive and keep, open, delete), so an S3-compatible backend can join the local-disk
 //! one without touching them.
 //!
 //! An upload is written to a staging file first and passed to a *screen* before it is
@@ -45,34 +45,34 @@ impl ObjectStore {
         ObjectStore::Local { root: root.into() }
     }
 
-    /// Store `body` as `key`, after `screen` has seen the complete file and its size.
-    /// Returns what the screen returned. However this ends (error, refusal, or the
-    /// caller dropping it midway), nothing is left behind but a stored object.
-    pub async fn put<S, E, T>(
+    /// Take in `body` and show it, complete, to `screen` with its size. What `screen`
+    /// lets through can be stored as `key`: [`Received::keep`]. However this ends (error,
+    /// refusal, or the caller dropping it midway), nothing is stored.
+    pub async fn receive<S, E, T, R>(
         &self,
         key: &str,
         body: S,
         limits: PutLimits,
-        screen: impl FnOnce(&Path, u64) -> T + Send + 'static,
-    ) -> Result<T, PutError>
+        screen: impl FnOnce(&Path, u64) -> Result<T, R> + Send + 'static,
+    ) -> Result<Received<T>, R>
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
         T: Send + 'static,
+        R: From<PutError> + Send + 'static,
     {
         let ObjectStore::Local { root } = self;
-        let staging = Staging(root.join("incoming").join(format!("{key}.part")));
-        let size = stage(&staging.0, body, limits).await?;
-        let path = staging.0.clone();
+        let staging = RemovedOnDrop::new(root.join("incoming").join(format!("{key}.part")));
+        let size = stage(&staging.path, body, limits).await?;
+        let path = staging.path.clone();
         let screened = tokio::task::spawn_blocking(move || screen(&path, size))
             .await
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        let dest = object_path(root, key);
-        if let Some(dir) = dest.parent() {
-            tokio::fs::create_dir_all(dir).await?;
-        }
-        tokio::fs::rename(&staging.0, &dest).await?;
-        Ok(screened)
+            .map_err(|e| PutError::Io(io::Error::other(e)))??;
+        Ok(Received {
+            staging,
+            object: object_path(root, key),
+            screened,
+        })
     }
 
     /// Remove staging files older than `older_than`: left by a crash mid-upload.
@@ -131,15 +131,70 @@ fn object_path(root: &Path, key: &str) -> PathBuf {
     root.join("objects").join(shard).join(key)
 }
 
-/// A staging file, removed when dropped unless it was renamed away (then removing it
-/// finds nothing). Dropping covers every early return and a cancelled upload alike.
-struct Staging(PathBuf);
+/// An upload that passed its screen, not stored yet. Dropped, it's gone.
+pub struct Received<T> {
+    staging: RemovedOnDrop,
+    object: PathBuf,
+    screened: T,
+}
 
-impl Drop for Staging {
+impl<T: Send + 'static> Received<T> {
+    /// Store it and `record` what the screen found, as nothing else would find a stored
+    /// file that has no row. Both happen in a task of their own, so a client hanging up
+    /// now can't come between them; if `record` fails, the file is removed again.
+    pub async fn keep<U, R, F>(self, record: impl FnOnce(T) -> F + Send + 'static) -> Result<U, R>
+    where
+        U: Send + 'static,
+        R: From<PutError> + Send + 'static,
+        F: Future<Output = Result<U, R>> + Send,
+    {
+        let Received {
+            staging,
+            object,
+            screened,
+        } = self;
+        let kept = tokio::spawn(async move {
+            let mut object = RemovedOnDrop::new(object);
+            store(&staging.path, &object.path)
+                .await
+                .map_err(PutError::Io)?;
+            let recorded = record(screened).await?;
+            object.stays = true;
+            Ok(recorded)
+        });
+        kept.await.map_err(|e| PutError::Io(io::Error::other(e)))?
+    }
+}
+
+async fn store(staged: &Path, object: &Path) -> io::Result<()> {
+    if let Some(dir) = object.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    tokio::fs::rename(staged, object).await
+}
+
+/// A file removed when this is dropped, unless it `stays` or was renamed away (then
+/// removing it finds nothing). Dropping covers every early return, a panic and a
+/// cancelled upload alike.
+struct RemovedOnDrop {
+    path: PathBuf,
+    stays: bool,
+}
+
+impl RemovedOnDrop {
+    fn new(path: PathBuf) -> Self {
+        RemovedOnDrop { path, stays: false }
+    }
+}
+
+impl Drop for RemovedOnDrop {
     fn drop(&mut self) {
-        match std::fs::remove_file(&self.0) {
+        if self.stays {
+            return;
+        }
+        match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                tracing::warn!(error = %e, path = %self.0.display(), "removing a staging file failed");
+                tracing::warn!(error = %e, path = %self.path.display(), "removing an upload failed");
             }
             _ => {}
         }
@@ -202,18 +257,18 @@ mod tests {
     async fn an_upload_abandoned_midway_leaves_no_staging_file() {
         let dir = tempfile::tempdir().unwrap();
         let store = ObjectStore::local(dir.path());
-        let put = store.put(
+        let received = store.receive(
             "k1",
             stalled(),
             PutLimits {
                 idle: Duration::from_secs(60),
                 ..limits()
             },
-            |_, _| (),
+            |_, _| Ok::<_, PutError>(()),
         );
         // The request is dropped (client gone, or request timeout) while still uploading.
         assert!(
-            tokio::time::timeout(Duration::from_millis(50), put)
+            tokio::time::timeout(Duration::from_millis(50), received)
                 .await
                 .is_err()
         );
@@ -224,11 +279,11 @@ mod tests {
     async fn a_client_that_stops_sending_is_cut_off() {
         let dir = tempfile::tempdir().unwrap();
         let store = ObjectStore::local(dir.path());
-        let put = store.put("k2", stalled(), limits(), |_, _| ());
-        let result = tokio::time::timeout(Duration::from_secs(5), put)
+        let received = store.receive("k2", stalled(), limits(), |_, _| Ok::<_, PutError>(()));
+        let result = tokio::time::timeout(Duration::from_secs(5), received)
             .await
             .expect("cut off");
-        assert!(matches!(result, Err(PutError::Idle)), "{result:?}");
+        assert!(matches!(result, Err(PutError::Idle)));
         assert_eq!(staged(dir.path()), 0);
     }
 

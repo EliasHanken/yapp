@@ -10647,6 +10647,7 @@ dependencies = [
  "yapp-client-core",
  "yapp-crash",
  "yapp-domain",
+ "yapp-ogg-opus",
  "yapp-protocol",
  "yapp-server",
  "yapp-updater",
@@ -10803,6 +10804,7 @@ dependencies = [
  "block2 0.6.2",
  "deep_filter",
  "dispatch2",
+ "fastrand",
  "futures-util",
  "hound",
  "livekit",
@@ -10831,6 +10833,7 @@ dependencies = [
  "windows 0.62.2",
  "yapp-client-core",
  "yapp-domain",
+ "yapp-ogg-opus",
  "yapp-protocol",
  "yapp-server",
 ]
@@ -10851,6 +10854,14 @@ dependencies = [
  "yapp-bot",
  "yapp-domain",
  "yapp-protocol",
+]
+
+[[package]]
+name = "yapp-ogg-opus"
+version = "0.0.1"
+dependencies = [
+ "fastrand",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -10911,6 +10922,7 @@ dependencies = [
  "yapp-crash",
  "yapp-domain",
  "yapp-official-bots",
+ "yapp-ogg-opus",
  "yapp-protocol",
  "yapp-server",
  "zip",
