@@ -90,17 +90,13 @@ pub async fn request(
     typed: &str,
     delete_messages: bool,
 ) -> Result<(OffsetDateTime, Vec<Uuid>), AppError> {
+    let checked = super::check_password(pool, user, password).await?;
     let mut tx = pool.begin().await?;
-    let (username, phc): (String, String) = sqlx::query_as(
-        "SELECT username, password_hash FROM users \
-         WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(user.as_uuid())
-    .fetch_one(&mut *tx)
-    .await?;
-    if !super::password_matches(password, phc).await? {
-        return Err(AppError::WrongPassword);
-    }
+    checked.lock(&mut tx).await?;
+    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(user.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
     if !typed.trim().eq_ignore_ascii_case(&username) {
         return Err(AppError::InvalidRequest(
             "type your username to confirm".into(),

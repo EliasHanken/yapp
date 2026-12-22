@@ -49,6 +49,10 @@ pub struct Config {
     pub new_conversations_per_user: (usize, Duration),
     /// Frames buffered per gateway connection before it is evicted as slow.
     pub gateway_queue: usize,
+    /// Small changes one account may make in a window, of every kind together: blocking,
+    /// pinning, reminders, invite links, new channels and workspaces. Far more than anyone
+    /// does by hand.
+    pub changes: (usize, Duration),
     pub hello_timeout: Duration,
     pub ping_interval: Duration,
     pub idle_timeout: Duration,
@@ -187,6 +191,7 @@ impl Default for Config {
             sends_per_user: (20, Duration::from_secs(10)),
             new_conversations_per_user: (20, Duration::from_secs(60 * 60)),
             gateway_queue: GATEWAY_QUEUE,
+            changes: (60, Duration::from_secs(60)),
             hello_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(20),
             idle_timeout: Duration::from_secs(60),
@@ -276,6 +281,8 @@ pub struct AppState {
     pub forum_post_limiter: Arc<LoginLimiter>,
     pub report_limiter: Arc<LoginLimiter>,
     pub friend_request_limiter: Arc<LoginLimiter>,
+    /// Small changes per account ([`Config::changes`]).
+    pub change_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
     /// Crash reports kept from each account, and from every account together, over a
     /// rolling day; and which crashes each account sent today.
@@ -391,6 +398,7 @@ impl AppState {
                 config.reports_per_user.0,
                 config.reports_per_user.1,
             )),
+            change_limiter: Arc::new(LoginLimiter::new(config.changes.0, config.changes.1)),
             friend_request_limiter: Arc::new(LoginLimiter::new(
                 config.friend_requests_per_user.0,
                 config.friend_requests_per_user.1,
@@ -503,6 +511,16 @@ impl AppState {
             crate::error::AppError::RateLimited {
                 retry_after_s: r.0,
                 limit: Some(kind),
+            }
+        })
+    }
+
+    /// Count one small change by `user` ([`Config::changes`]), or refuse it.
+    pub fn limit_change(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        self.change_limiter.check(&user.to_string()).map_err(|r| {
+            crate::error::AppError::RateLimited {
+                retry_after_s: r.0,
+                limit: None,
             }
         })
     }
@@ -1161,6 +1179,9 @@ async fn spawn_inner(
              developer rotate its secret"
         );
     }
+    tokio::task::spawn_blocking(crate::auth::dummy_hash)
+        .await
+        .context("the hash unknown names are checked against")?;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("bind {addr}"))?;

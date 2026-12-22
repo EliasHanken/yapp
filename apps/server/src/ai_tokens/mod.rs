@@ -166,20 +166,12 @@ pub async fn create(
     new: NewToken<'_>,
 ) -> Result<AiTokenCreatedResponse, AppError> {
     let NewToken { req, name, scopes } = new;
+    let checked = account::check_password(pool, user, &req.password).await?;
     let mut tx = pool.begin().await?;
     // The account row, locked: a password change, a recovery or a deletion request
     // waits for this token and then revokes it, or goes first and the password fails.
     // It also keeps two of this person's requests from both taking the last place.
-    let phc: Option<String> = sqlx::query_scalar(
-        "SELECT password_hash FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(user.as_uuid())
-    .fetch_optional(&mut *tx)
-    .await?;
-    let phc = phc.ok_or(AppError::Unauthorized)?;
-    if !account::password_matches(&req.password, phc).await? {
-        return Err(AppError::WrongPassword);
-    }
+    checked.lock(&mut tx).await?;
     let code = SignInCode {
         key,
         code: req.code.as_deref(),

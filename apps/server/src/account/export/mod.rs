@@ -106,15 +106,7 @@ pub async fn request(
     user: UserId,
     password: &str,
 ) -> Result<ExportDto, AppError> {
-    let phc: String =
-        sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1 AND deleted_at IS NULL")
-            .bind(user.as_uuid())
-            .fetch_optional(&state.pool)
-            .await?
-            .ok_or(AppError::Unauthorized)?;
-    if !super::password_matches(password, phc).await? {
-        return Err(AppError::WrongPassword);
-    }
+    super::check_password(&state.pool, user, password).await?;
     let mut tx = state.pool.begin().await?;
     // The last one asked for, and how many seconds until another may be (none or
     // negative: now). Locked, so two at once can't both pass.

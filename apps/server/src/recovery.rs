@@ -17,7 +17,6 @@
 //! hash for each of up to ten codes per attempt; with a plain hash a code is found by an
 //! index, and the one password hash is paid only after a code matched.
 
-use anyhow::Context as _;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{NewPassword, RecoveryBatchId, SessionId, UserId};
@@ -72,19 +71,9 @@ pub(crate) async fn make_pending(
 
 /// Ten new codes for `user`, waiting to be confirmed, if `password` is theirs.
 pub async fn renew(pool: &PgPool, user: UserId, password: &str) -> Result<NewCodes, AppError> {
+    let checked = crate::account::check_password(pool, user, password).await?;
     let mut tx = pool.begin().await?;
-    let (phc,): (String,) =
-        sqlx::query_as("SELECT password_hash FROM users WHERE id = $1 FOR UPDATE")
-            .bind(user.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
-    let password = password.to_owned();
-    let ok = tokio::task::spawn_blocking(move || auth::verify_password(&password, &phc))
-        .await
-        .context("password verification task")?;
-    if !ok {
-        return Err(AppError::WrongPassword);
-    }
+    checked.lock(&mut tx).await?;
     let codes = make_pending(&mut tx, user).await?;
     tx.commit().await?;
     tracing::info!(user = %user, "new recovery codes made, waiting to be saved");
@@ -194,9 +183,7 @@ pub async fn recover(
         return Err(AppError::InvalidRecovery);
     };
     let password = new.as_str().to_owned();
-    let phc = tokio::task::spawn_blocking(move || auth::hash_password(&password))
-        .await
-        .context("password hashing task")??;
+    let phc = crate::password_slots::run(move || auth::hash_password(&password)).await??;
 
     let mut tx = pool.begin().await?;
     // The account before its code, the order everything else takes them in: a password

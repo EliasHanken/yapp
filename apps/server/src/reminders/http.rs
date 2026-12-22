@@ -29,6 +29,7 @@ pub async fn set_reminder(
     let message = parse_id::<MessageId>(&message)?;
     let Json(req) = body.map_err(json_error)?;
     let at = store::remind_at(req.remind_at)?;
+    state.limit_change(session.user.id)?;
     let owner = session.user.id;
     let setting = store::Setting {
         at,
@@ -48,6 +49,7 @@ pub async fn clear_reminder(
 ) -> Result<StatusCode, AppError> {
     parse_id::<ChannelId>(&channel)?;
     let message = parse_id::<MessageId>(&message)?;
+    state.limit_change(session.user.id)?;
     if store::clear(&state.pool, session.user.id, message).await? {
         announce(&state, session.user.id);
     }

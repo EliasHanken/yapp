@@ -367,3 +367,60 @@ async fn an_address_the_server_does_not_have_says_so_distinctly(pool: PgPool) {
         "not the not_found of a missing object"
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn small_changes_share_one_limit_per_account(pool: PgPool) {
+    use reqwest::Method;
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let send = async |token: &str, method: &Method, path: &str, body: &serde_json::Value| {
+        let r = c
+            .http
+            .request(method.clone(), c.url(path))
+            .bearer_auth(token)
+            .header("yapp-features", "reminders.v1")
+            .json(body)
+            .send()
+            .await
+            .unwrap();
+        r.status()
+    };
+    let block = format!("/v1/account/blocks/{}", c.s.bob);
+    for i in 0..60 {
+        let method = [Method::PUT, Method::DELETE][i % 2].clone();
+        let status = send(&alice, &method, &block, &json!({})).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "change {i}");
+    }
+    let message = format!(
+        "/v1/channels/{}/messages/{}",
+        c.s.a_general,
+        yapp_domain::MessageId::new()
+    );
+    let (pin, reminder) = (format!("{message}/pin"), format!("{message}/reminder"));
+    let channels = format!("/v1/workspaces/{}/channels", c.s.ws_a);
+    let invites = format!("/v1/workspaces/{}/invites", c.s.ws_a);
+    let room = json!({"name": "one-more", "kind": "public"});
+    let tomorrow = time::OffsetDateTime::now_utc() + time::Duration::DAY;
+    let tomorrow = tomorrow
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let later = json!({ "remind_at": tomorrow });
+    let workspace = json!({"name": "One more"});
+    for (method, path, body) in [
+        (Method::PUT, &block, &json!({})),
+        (Method::DELETE, &block, &json!({})),
+        (Method::PUT, &pin, &json!({})),
+        (Method::DELETE, &pin, &json!({})),
+        (Method::PUT, &reminder, &later),
+        (Method::DELETE, &reminder, &json!({})),
+        (Method::POST, &channels, &room),
+        (Method::POST, &invites, &json!({})),
+        (Method::POST, &"/v1/workspaces".to_owned(), &workspace),
+    ] {
+        let status = send(&alice, &method, path, body).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{method} {path}");
+    }
+    let other = format!("/v1/account/blocks/{}", c.s.carol);
+    let status = send(&bob, &Method::PUT, &other, &json!({})).await;
+    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "only their own");
+}

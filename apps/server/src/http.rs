@@ -160,6 +160,13 @@ pub async fn login(
                     update_app: !features.two_factor,
                 });
             }
+            // Too busy to check the password: not a guess either.
+            Err(e @ AppError::RateLimited { .. }) => {
+                if !standing.trusted {
+                    state.login_backoff.take_back(subject, Instant::now());
+                }
+                return Err(e);
+            }
             Err(e) => return Err(e),
         };
     let cancelled = account::deletion::cancel_on_sign_in(&state.pool, user.id).await?;
@@ -371,6 +378,7 @@ pub async fn create_workspace_invite(
 ) -> Result<Json<CreateInviteResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
     let role = standing::ensure_may(
         &mut *state.pool.acquire().await?,
         session.user.id,
@@ -568,12 +576,13 @@ pub async fn recover(
     // Not per username alone: anyone could then lock someone out of recovering by
     // sending wrong codes for their name. Codes are 80 random bits, so the address's
     // limit is what bounds guessing.
-    let username = req.username.trim().to_lowercase();
-    let keys = login_limit_keys(client.limit_key(), &username);
     state
         .login_ip_limiter
-        .check(&format!("recover:{}", keys[0]))
+        .check(&format!("recover:ip:{}", client.limit_key()))
         .map_err(limited)?;
+    // A name no account can have never becomes a key: it may be as long as a request.
+    let username = Username::parse(req.username.trim()).map_err(|_| AppError::InvalidRecovery)?;
+    let keys = login_limit_keys(client.limit_key(), username.as_str());
     state
         .login_limiter
         .check(&format!("recover:{}", keys[1]))
@@ -696,6 +705,7 @@ pub async fn block_user(
     Path(user): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
+    state.limit_change(session.user.id)?;
     blocks::set(&state, session.user.id, target, true).await?;
     // Their requests to you go with the block (DM safety), for good.
     if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
@@ -711,6 +721,7 @@ pub async fn unblock_user(
     Path(user): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let target = parse_id::<UserId>(&user)?;
+    state.limit_change(session.user.id)?;
     blocks::set(&state, session.user.id, target, false).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -762,6 +773,7 @@ pub async fn create_workspace(
     let Json(req) = body.map_err(json_error)?;
     let name =
         WorkspaceName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state.limit_change(session.user.id)?;
     let me = session.user.id;
     let template = req.template.unwrap_or_default().template();
     let id = workspaces::create_workspace(&state.pool, me, &name, template).await?;
@@ -785,6 +797,7 @@ pub async fn create_channel(
     let Json(req) = body.map_err(json_error)?;
     let name =
         ChannelName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state.limit_change(session.user.id)?;
     // Taken before the change: the hub won't let it undo a loss of access after it.
     let as_of = std::time::Instant::now();
     let (channel, can_see) = workspaces::create_channel(
@@ -1032,6 +1045,7 @@ pub async fn pin_message(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let message = parse_id::<MessageId>(&message)?;
+    state.limit_change(session.user.id)?;
     crate::pins::set(&state.pool, session.user.id, channel, message, true).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1043,6 +1057,7 @@ pub async fn unpin_message(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let message = parse_id::<MessageId>(&message)?;
+    state.limit_change(session.user.id)?;
     crate::pins::set(&state.pool, session.user.id, channel, message, false).await?;
     Ok(StatusCode::NO_CONTENT)
 }
