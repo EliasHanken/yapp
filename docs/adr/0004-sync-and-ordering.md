@@ -110,6 +110,11 @@ in history pages and make "unread = latest_seq − last_read_seq" count edits, s
   `(cursor, last_rev]` in revision order, then `channel.revised { channel_id, rev:
   last_rev }`. A client with nothing cached gets only the marker (it fetches current
   state anyway).
+- At most 500 changed messages per channel are replayed to one connection. With more to
+  come, `channel.revised` carries the revision of the last one sent, and once every
+  channel had its turn the server sends `resync.required` and closes (4003): the client
+  reconnects and goes on from there. `channel.reset` wouldn't do, since the client keeps
+  its older messages and would never learn of their edits and deletions.
 - The client stores the revision cursor **only from `channel.revised`**, never from live
   updates: since a message keeps only its latest revision, revisions have no
   self-describing holes, so a live update can't prove that the ones before it arrived.

@@ -256,7 +256,9 @@ async fn main() -> Result<()> {
         })
         .collect();
     let connect_started = Instant::now();
-    let gate = Arc::new(Semaphore::new(128)); // keep under the accept backlog during setup
+    // As many as the server lets one address have waiting to sign in
+    // (`Config::gateways_waiting_per_address`); under the accept backlog too.
+    let gate = Arc::new(Semaphore::new(64));
     let mut client_tasks = Vec::new();
     for (i, st) in states.iter().enumerate() {
         client_tasks.push(tokio::spawn(client(

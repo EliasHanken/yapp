@@ -88,6 +88,12 @@ inaccessible = re.search(r"^InaccessiblePaths=(.*)$", server, re.M)
 assert inaccessible and {"/etc/yapp/backup", "/var/lib/yapp-backup", "/var/lib/yapp-predeploy"} \
     <= set(inaccessible.group(1).split()), "the server must never see the backup's credentials or root's copies (T50)"
 assert "UMask=0027" in server, "uploads must stay readable by the backup's group, by nobody else"
+assert re.search(r"^LimitNOFILE=65536$", server, re.M) and re.search(r"^MemoryMax=\d+%$", server, re.M), \
+    "the server may hold many sockets, and only its share of the memory"
+for script in ("box/deploy.sh", "box/rollback.sh"):
+    s = open(script).read()
+    assert 0 < s.index("\ninstall_server_unit ") < s.index("\nsystemctl restart yapp-server"), \
+        f"{script} installs the release's unit before restarting"
 print("  units: ok")
 
 # Nothing on the server prunes, deletes or compacts backups: only the founder's Mac does
@@ -169,6 +175,8 @@ for arch, runner in (("x86_64", "ubuntu-24.04"), ("aarch64", "ubuntu-24.04-arm")
 print("  deploy, rollback, restore, release: ok")
 
 caddy = "\n".join(l for l in open("Caddyfile").read().splitlines() if not l.lstrip().startswith("#"))
+assert re.search(r"servers \{\s*timeouts \{\s*read_header \d+s\s*idle \d+m\s*\}\s*\}", caddy), \
+    "Caddy drops connections that send no request"
 assert "log_credentials" not in caddy, "Caddy must keep redacting credentials in logs"
 glob_opts = re.search(r"\A\{\n(.*?)\n\}$", caddy.lstrip("\n"), re.S | re.M).group(1)
 # Caddy's default logger (its errors, e.g. a 502 while the server is down) keeps the

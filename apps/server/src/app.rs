@@ -14,11 +14,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::apps::http as apps;
 use crate::auth::{LoginBackoff, LoginLimiter};
+use crate::client_addr::ClientKey;
 use crate::error::AppError;
 pub use crate::gifs::GifProvider;
 use crate::http;
 use crate::hub::Hub;
 pub use crate::media::MediaBackend;
+use crate::places::Places;
 use crate::storage::ObjectStore;
 
 /// Maximum request body size.
@@ -53,6 +55,12 @@ pub struct Config {
     /// pinning, reminders, invite links, new channels and workspaces. Far more than anyone
     /// does by hand.
     pub changes: (usize, Duration),
+    /// Gateway connections one account may have at once, across its devices: a new one
+    /// past that is refused, and those open stay. Closing the oldest instead would have
+    /// it reconnect and close the next, without end.
+    pub gateways_per_account: usize,
+    /// Gateway connections one address (or IPv6 /64) may have that haven't signed in yet.
+    pub gateways_waiting_per_address: usize,
     pub hello_timeout: Duration,
     pub ping_interval: Duration,
     pub idle_timeout: Duration,
@@ -192,6 +200,10 @@ impl Default for Config {
             new_conversations_per_user: (20, Duration::from_secs(60 * 60)),
             gateway_queue: GATEWAY_QUEUE,
             changes: (60, Duration::from_secs(60)),
+            gateways_per_account: 20,
+            // Everyone behind one address may reconnect at once after a restart; each
+            // waits only a moment.
+            gateways_waiting_per_address: 64,
             hello_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(20),
             idle_timeout: Duration::from_secs(60),
@@ -311,6 +323,11 @@ pub struct AppState {
     pub shutdown: CancellationToken,
     /// Gateway socket tasks currently alive (registered or not).
     pub gateway_tasks: Arc<std::sync::atomic::AtomicUsize>,
+    /// Gateway connections of each account ([`Config::gateways_per_account`]).
+    pub gateway_places: Arc<Places<yapp_domain::UserId>>,
+    /// Gateway connections of each address not signed in yet
+    /// ([`Config::gateways_waiting_per_address`]).
+    pub gateway_waiting: Arc<Places<ClientKey>>,
     /// Who was last announced typing where (`typing.v1`).
     pub typing: Arc<crate::typing::Throttle>,
     /// When each workspace was last suggested a lockdown (beta slice 5b).
@@ -346,6 +363,8 @@ impl AppState {
         Self {
             pool,
             hub: Arc::new(Hub::new(config.gateway_queue)),
+            gateway_places: Places::new(config.gateways_per_account),
+            gateway_waiting: Places::new(config.gateways_waiting_per_address),
             login_limiter: Arc::new(LoginLimiter::new(
                 config.login_attempts.0,
                 config.login_attempts.1,

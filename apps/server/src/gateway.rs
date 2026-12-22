@@ -15,22 +15,52 @@ use yapp_protocol::version;
 use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::authz;
+use crate::client_addr::{Client, ClientKey};
 use crate::error::AppError;
 use crate::hub::{Audience, KillReason, KillSwitch, Registration};
 use crate::messaging::{self, MAX_PAGE, Page};
+use crate::places::Place;
 use crate::presence;
 use crate::voice;
 
-pub async fn upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
-    ws.max_message_size(MAX_FRAME_BYTES)
+/// `GET /v1/gateway`. An address with too many connections that haven't signed in yet is
+/// refused here, before there is a WebSocket.
+pub async fn upgrade(
+    State(state): State<AppState>,
+    client: Client,
+    ws: WebSocketUpgrade,
+) -> Result<Response, AppError> {
+    let waiting = state
+        .gateway_waiting
+        .take(client.limit_key().clone())
+        .ok_or(AppError::RateLimited {
+            retry_after_s: state.config.hello_timeout.as_secs().max(1),
+            limit: None,
+        })?;
+    let mut place = Seat::Waiting { _place: waiting };
+    Ok(ws
+        .max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
             let _alive = TaskGauge::enter(&state.gateway_tasks);
             let mut socket = socket;
-            if let Err(code) = run(&mut socket, &state).await {
-                close_with(&mut socket, code, state.config.send_timeout).await;
+            if let Err(code) = run(&mut socket, &state, &mut place).await {
+                let limit = state.config.send_timeout;
+                if code == close::RESYNC_REQUIRED {
+                    let _ = send_frame(&mut socket, &ServerFrame::ResyncRequired {}, limit).await;
+                }
+                close_with(&mut socket, code, limit).await;
             }
-        })
+            // Held until the socket is really gone, its goodbye included.
+            drop(place);
+        }))
+}
+
+/// Which limit a connection counts against ([`crate::places`]): its address's until it
+/// signs in, its account's from then on.
+enum Seat {
+    Waiting { _place: Place<ClientKey> },
+    SignedIn { _place: Place<UserId> },
 }
 
 /// Counts a live gateway task for as long as it is held.
@@ -95,7 +125,8 @@ async fn receive_hello(socket: &mut WebSocket, state: &AppState) -> Result<Hello
     }
 }
 
-async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
+/// Serve one connection until it ends; an error is the close code to end it with.
+async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Result<(), u16> {
     let hello = receive_hello(socket, state).await?;
     let protocol = version::negotiate(hello.protocol).ok_or(close::UNSUPPORTED_PROTOCOL)?;
     let session: AuthedSession = auth::authenticate(&state.pool, &hello.token)
@@ -109,6 +140,11 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
                 close::SERVER_RESTART
             }
         })?;
+    let place = state
+        .gateway_places
+        .take(session.user.id)
+        .ok_or(close::TOO_MANY_CONNECTIONS)?;
+    *seat = Seat::SignedIn { _place: place };
     let channels_as_of = std::time::Instant::now();
     let readable: HashMap<ChannelId, Seq> = authz::readable_channels(&state.pool, session.user.id)
         .await
@@ -183,90 +219,103 @@ async fn run(socket: &mut WebSocket, state: &AppState) -> Result<(), u16> {
         wants_direct_calls,
     });
     let result = async {
-        // Read the choice again now that a change would reach this connection: one made
-        // while connecting must not be lost (the hub keeps the newer of the two).
-        let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
-            .await
-            .map_err(presence_failed)?;
-        hub.set_presence(user, chosen.clone(), chosen_rev);
-        let watchers = presence::watchers_of(&state.pool, user)
-            .await
-            .map_err(presence_failed)?;
-        hub.announce_presence(user, &watchers);
-        // Ready only after registering: from here on any access change resyncs this
-        // connection, and anything changed before is in what the client fetches on Ready.
-        let ready = ServerFrame::Ready(Ready {
-            protocol,
-            features,
-            user: session.user.clone(),
-            session_expires_at: session.expires_at,
-            presence: chosen.presence,
-            max_attachment_bytes: Some(state.config.max_attachment_bytes),
-            public_origin: state.config.public_origin.clone(),
-            server_version: Some(crate::version::text()),
-        });
-        send_frame(socket, &ready, state.config.send_timeout)
-            .await
-            .map_err(|_| close::BAD_FRAME)?;
-        resume(socket, state, &session, &hello, &readable, wants_threads).await?;
-        if wants_presence {
-            // After resume, so it's fresh; changes since registering are queued behind it.
-            // The hub leaves out anyone blocked since `watchers` was read.
-            let statuses = hub.statuses(user, &watchers, wants_profile_extras);
-            send_frame(
-                socket,
-                &ServerFrame::PresenceSnapshot { statuses },
-                state.config.send_timeout,
-            )
-            .await
-            .map_err(|_| close::BAD_FRAME)?;
-        }
-        if wants_moderation {
-            // Like presence: counted after registering, so changes since are queued
-            // behind it. Only a badge: a failure leaves it to the next change.
-            match crate::reports::counts_on_connect(&state.pool, user).await {
-                Ok(frames) => {
-                    for frame in &frames {
-                        send_frame(socket, frame, state.config.send_timeout)
-                            .await
-                            .map_err(|_| close::BAD_FRAME)?;
-                    }
-                }
-                Err(e) => tracing::warn!(error = %e, "counting open reports failed"),
+        // Everything sent before the live pump.
+        let greet = async {
+            // Read the choice again now that a change would reach this connection: one made
+            // while connecting must not be lost (the hub keeps the newer of the two).
+            let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
+                .await
+                .map_err(presence_failed)?;
+            hub.set_presence(user, chosen.clone(), chosen_rev);
+            let watchers = presence::watchers_of(&state.pool, user)
+                .await
+                .map_err(presence_failed)?;
+            hub.announce_presence(user, &watchers);
+            // Ready only after registering: from here on any access change resyncs this
+            // connection, and anything changed before is in what the client fetches on Ready.
+            let ready = ServerFrame::Ready(Ready {
+                protocol,
+                features,
+                user: session.user.clone(),
+                session_expires_at: session.expires_at,
+                presence: chosen.presence,
+                max_attachment_bytes: Some(state.config.max_attachment_bytes),
+                public_origin: state.config.public_origin.clone(),
+                server_version: Some(crate::version::text()),
+            });
+            send_frame(socket, &ready, state.config.send_timeout)
+                .await
+                .map_err(|_| close::BAD_FRAME)?;
+            resume(socket, state, &session, &hello, &readable, wants_threads).await?;
+            if wants_presence {
+                // After resume, so it's fresh; changes since registering are queued behind it.
+                // The hub leaves out anyone blocked since `watchers` was read.
+                let statuses = hub.statuses(user, &watchers, wants_profile_extras);
+                send_frame(
+                    socket,
+                    &ServerFrame::PresenceSnapshot { statuses },
+                    state.config.send_timeout,
+                )
+                .await
+                .map_err(|_| close::BAD_FRAME)?;
             }
-        }
-        // A connection killed while resuming (its access changed) gets no snapshot of
-        // channels it may no longer read; it reconnects and gets a fresh one.
-        if wants_voice && !kill.is_killed() {
-            // Like presence: fresh, with changes since registering queued behind it.
-            let channels: Vec<ChannelId> = readable.keys().copied().collect();
-            let states = hub.voice_states(&channels);
-            send_frame(
-                socket,
-                &ServerFrame::VoiceSnapshot { states },
-                state.config.send_timeout,
-            )
-            .await
-            .map_err(|_| close::BAD_FRAME)?;
-            let channel_id = hub.voice_seat_here(user, session.session_id);
-            send_frame(
-                socket,
-                &ServerFrame::VoiceSeat { channel_id },
-                state.config.send_timeout,
-            )
-            .await
-            .map_err(|_| close::BAD_FRAME)?;
-        }
-        if wants_calls && !kill.is_killed() {
-            // Rings decided from here on are queued behind it.
-            let rings = hub.rings_of(user);
-            send_frame(
-                socket,
-                &ServerFrame::CallRings { rings },
-                state.config.send_timeout,
-            )
-            .await
-            .map_err(|_| close::BAD_FRAME)?;
+            if wants_moderation {
+                // Like presence: counted after registering, so changes since are queued
+                // behind it. Only a badge: a failure leaves it to the next change.
+                match crate::reports::counts_on_connect(&state.pool, user).await {
+                    Ok(frames) => {
+                        for frame in &frames {
+                            send_frame(socket, frame, state.config.send_timeout)
+                                .await
+                                .map_err(|_| close::BAD_FRAME)?;
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e, "counting open reports failed"),
+                }
+            }
+            // A connection killed while resuming (its access changed) gets no snapshot of
+            // channels it may no longer read; it reconnects and gets a fresh one.
+            if wants_voice && !kill.is_killed() {
+                // Like presence: fresh, with changes since registering queued behind it.
+                let channels: Vec<ChannelId> = readable.keys().copied().collect();
+                let states = hub.voice_states(&channels);
+                send_frame(
+                    socket,
+                    &ServerFrame::VoiceSnapshot { states },
+                    state.config.send_timeout,
+                )
+                .await
+                .map_err(|_| close::BAD_FRAME)?;
+                let channel_id = hub.voice_seat_here(user, session.session_id);
+                send_frame(
+                    socket,
+                    &ServerFrame::VoiceSeat { channel_id },
+                    state.config.send_timeout,
+                )
+                .await
+                .map_err(|_| close::BAD_FRAME)?;
+            }
+            if wants_calls && !kill.is_killed() {
+                // Rings decided from here on are queued behind it.
+                let rings = hub.rings_of(user);
+                send_frame(
+                    socket,
+                    &ServerFrame::CallRings { rings },
+                    state.config.send_timeout,
+                )
+                .await
+                .map_err(|_| close::BAD_FRAME)?;
+            }
+            Ok::<(), u16>(())
+        };
+        // A long catch-up ends as promptly as the pump does: nothing more is read or sent
+        // once the session is over or its access changed.
+        tokio::select! {
+            biased;
+            reason = kill.killed() => return Err(kill_code(reason)),
+            () = state.shutdown.cancelled() => return Err(close::SERVER_RESTART),
+            () = expired(session.expires_at) => return Err(close::SESSION_REVOKED),
+            greeted = greet => greeted?,
         }
         pump(socket, state, rx, &kill, session.expires_at).await
     }
@@ -291,6 +340,11 @@ fn presence_failed(e: AppError) -> u16 {
     close::SERVER_RESTART
 }
 
+/// Bring the client up to date with the channels it holds. The messages it missed come up
+/// to a threshold, past which it's told to fetch the newest page instead. Edits and
+/// deletes can't be skipped like that, since the client keeps its older messages: past
+/// the threshold it's told how far they got and to reconnect (`RESYNC_REQUIRED`), and
+/// goes on from there.
 async fn resume(
     socket: &mut WebSocket,
     state: &AppState,
@@ -367,10 +421,11 @@ async fn resume(
             }
         }
     }
+    let mut more_to_come = false;
     for (channel, cursor) in &hello.resume {
         if readable.contains_key(channel) {
             let since = hello.revisions.get(channel).copied();
-            send_revisions(
+            more_to_come |= send_revisions(
                 socket,
                 state,
                 session.user.id,
@@ -385,7 +440,10 @@ async fn resume(
             .await?;
         }
     }
-    Ok(())
+    match more_to_come {
+        true => Err(close::RESYNC_REQUIRED),
+        false => Ok(()),
+    }
 }
 
 /// How many of `channel`'s thread summaries changed since the client's revision cursor
@@ -413,6 +471,9 @@ struct Threads {
 /// client that speaks threads, as `thread.reply_updated`, and so do the thread summaries
 /// that changed, as `thread.updated`, after them: a summary says how far its thread
 /// goes, so the client knows which replies it lacks (ADR-0015).
+///
+/// At most the replay threshold of changed messages go out: whether there are more, which
+/// `channel.revised` then leaves for the next connection.
 async fn send_revisions(
     socket: &mut WebSocket,
     state: &AppState,
@@ -421,15 +482,24 @@ async fn send_revisions(
     fresh: bool,
     since: Option<u64>,
     threads: Threads,
-) -> Result<(), u16> {
-    let up_to = messaging::last_rev(&state.pool, channel)
+) -> Result<bool, u16> {
+    let mut up_to = messaging::last_rev(&state.pool, channel)
         .await
         .map_err(|_| close::SERVER_RESTART)?;
     let since = since.unwrap_or(0);
     if up_to <= since {
-        return Ok(());
+        return Ok(false);
     }
+    let mut more_to_come = false;
     if !fresh {
+        let threshold = state.config.replay_reset_threshold;
+        let cut = messaging::changes_end(&state.pool, channel, since, threshold)
+            .await
+            .map_err(|_| close::SERVER_RESTART)?;
+        if let Some(cut) = cut {
+            up_to = cut;
+            more_to_come = true;
+        }
         let mut after = since;
         loop {
             let (page, more) =
@@ -451,7 +521,7 @@ async fn send_revisions(
             }
         }
         if threads.summaries {
-            send_thread_changes(socket, state, channel, since, up_to).await?;
+            send_thread_changes(socket, state, viewer, channel, since, up_to).await?;
         }
     }
     send_frame(
@@ -463,22 +533,25 @@ async fn send_revisions(
         state.config.send_timeout,
     )
     .await
-    .map_err(|_| close::BAD_FRAME)
+    .map_err(|_| close::BAD_FRAME)?;
+    Ok(more_to_come)
 }
 
 /// `thread.updated` for each of `channel`'s summaries that changed in `(since, up_to]`.
 async fn send_thread_changes(
     socket: &mut WebSocket,
     state: &AppState,
+    viewer: UserId,
     channel: ChannelId,
     since: u64,
     up_to: u64,
 ) -> Result<(), u16> {
     let mut after = since;
     loop {
-        let (page, more) = crate::threads::changed(&state.pool, channel, after, up_to, MAX_PAGE)
-            .await
-            .map_err(|_| close::SERVER_RESTART)?;
+        let (page, more) =
+            crate::threads::changed(&state.pool, viewer, channel, after, up_to, MAX_PAGE)
+                .await
+                .map_err(|_| close::SERVER_RESTART)?;
         for thread in page {
             after = thread.rev;
             send_frame(
@@ -495,14 +568,17 @@ async fn send_thread_changes(
     }
 }
 
-async fn kill_close(socket: &mut WebSocket, reason: KillReason, limit: Duration) -> u16 {
+fn kill_code(reason: KillReason) -> u16 {
     match reason {
-        KillReason::SlowConsumer | KillReason::AccessChanged => {
-            let _ = send_frame(socket, &ServerFrame::ResyncRequired {}, limit).await;
-            close::RESYNC_REQUIRED
-        }
+        KillReason::SlowConsumer | KillReason::AccessChanged => close::RESYNC_REQUIRED,
         KillReason::SessionRevoked => close::SESSION_REVOKED,
     }
+}
+
+/// Wait until a session that ends `at` has.
+async fn expired(at: time::OffsetDateTime) {
+    let left = (at - time::OffsetDateTime::now_utc()).max(time::Duration::ZERO);
+    tokio::time::sleep(Duration::try_from(left).unwrap_or_default()).await;
 }
 
 async fn pump(
@@ -513,8 +589,7 @@ async fn pump(
     expires_at: time::OffsetDateTime,
 ) -> Result<(), u16> {
     // Close when the session expires; the client must re-authenticate.
-    let remaining = (expires_at - time::OffsetDateTime::now_utc()).max(time::Duration::ZERO);
-    let expiry = tokio::time::sleep(std::time::Duration::try_from(remaining).unwrap_or_default());
+    let expiry = expired(expires_at);
     tokio::pin!(expiry);
     let mut ping = tokio::time::interval(state.config.ping_interval);
     ping.tick().await;
@@ -523,7 +598,7 @@ async fn pump(
     loop {
         tokio::select! {
             biased;
-            reason = kill.killed() => return Err(kill_close(socket, reason, limit).await),
+            reason = kill.killed() => return Err(kill_code(reason)),
             () = state.shutdown.cancelled() => return Err(close::SERVER_RESTART),
             () = &mut expiry => return Err(close::SESSION_REVOKED),
             frame = rx.recv() => match frame {
@@ -531,7 +606,7 @@ async fn pump(
                     // A kill must win even while this write is blocked on a full socket.
                     tokio::select! {
                         biased;
-                        reason = kill.killed() => return Err(kill_close(socket, reason, limit).await),
+                        reason = kill.killed() => return Err(kill_code(reason)),
                         sent = send_bounded(socket, Message::Text(text), limit) => {
                             if sent.is_err() {
                                 return Ok(());

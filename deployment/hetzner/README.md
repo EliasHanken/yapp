@@ -354,7 +354,8 @@ database. The team's data must go in **before** that, while the database is stil
 
 - **The new release fails and added no migration:** `sudo
   /opt/yapp/current/deployment/hetzner/box/rollback.sh`. It points `/opt/yapp/current`
-  back at the previous release and restarts.
+  back at the previous release, installs that release's `yapp-server.service`, and
+  restarts.
 - **It migrated the database:** the older binary refuses the newer schema. `sudo
   …/rollback.sh --restore` stops the server, keeps the failed database as
   `yapp_failed_<time>` and the data as `data.failed-<time>`, and restores the backup
@@ -378,6 +379,16 @@ database. The team's data must go in **before** that, while the database is stil
 - **Updates:** security updates install by themselves. Reboots are by hand, announced in
   the team channel: `ssh ops@yapp-1 'test -f /var/run/reboot-required && cat
   /var/run/reboot-required.pkgs'`, then `sudo reboot`.
+- **The server's unit:** `box/deploy.sh` and `box/rollback.sh` install
+  `yapp-server.service` from the release they switch to, so its limits (`LimitNOFILE`,
+  `MemoryMax`) come with it; changes of your own go in `sudo systemctl edit yapp-server`.
+  A deploy runs the *running* release's `deploy.sh`, so on a server set up before this,
+  the first release that has it installs no unit: run `sudo
+  /opt/yapp/current/deployment/hetzner/box/deploy.sh` once more afterwards with the same
+  tag and digest. Check with `systemctl show yapp-server -p LimitNOFILE -p MemoryMax`.
+- **The Caddyfile** isn't part of a deploy. When a release changes it: `sudo install -o
+  root -g caddy -m 0640 /opt/yapp/current/deployment/hetzner/Caddyfile
+  /etc/caddy/Caddyfile && sudo systemctl reload caddy`.
 - **LiveKit:** pinned to 1.14.0, the version the project tests against. Upgrading means
   changing `LIVEKIT_VERSION` and both digests in `box/setup.sh`, from the GitHub release
   page, and running it again.
@@ -389,7 +400,9 @@ database. The team's data must go in **before** that, while the database is stil
 - An **uptime check** on `/healthz` that alerts the founder, and a **disk-use alert**
   (T56). Which service sends the alert is the founder's choice (beta plan, open
   question 6).
-- **Per-address connection limits** in front of the server (T36's residual, T51). Caddy
+- **Per-address connection limits** in front of the server (T36's residual, T51). The
+  server itself limits gateway connections per account, and per address before sign-in,
+  and Caddy closes connections that send nothing; plain HTTP connections aren't counted. Caddy
   has no built-in limiter without a plugin (*to verify*); nftables `meter` rules are the
   likely place.
 - **TURN** is off: people on networks that allow only TCP 443 can't join calls.

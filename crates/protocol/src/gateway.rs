@@ -24,6 +24,8 @@ pub mod close {
     pub const RESYNC_REQUIRED: u16 = 4003;
     pub const SESSION_REVOKED: u16 = 4004;
     pub const HELLO_TIMEOUT: u16 = 4005;
+    /// The account has as many connections open as it may: try again later.
+    pub const TOO_MANY_CONNECTIONS: u16 = 4006;
     /// Standard "service restart".
     pub const SERVER_RESTART: u16 = 1012;
 }

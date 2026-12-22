@@ -5,7 +5,7 @@
 #   sudo deployment/hetzner/box/rollback.sh             # switch the binary back
 #   sudo deployment/hetzner/box/rollback.sh --restore   # and restore the pre-deploy backup
 #
-# Without --restore it only switches the binary. That is enough when the release that
+# Without --restore it only switches the binary and its unit. That is enough when the release that
 # failed added no migration. If it did, the older binary refuses the newer database, and
 # you need --restore: it stops the server, moves the current database and data aside
 # (kept, never deleted here), and restores the backup box/deploy.sh took just before.
@@ -84,7 +84,11 @@ if [ "${1:-}" = --restore ]; then
     find /var/lib/yapp/data -type d -exec chmod g+s {} +
 fi
 
+# shellcheck source=unit.sh
+. "$(dirname "$0")/unit.sh"
 echo "==> back to $previous (from $failed)"
+# Going back matters more than its limits: without a unit there, the one here stays.
+install_server_unit "$previous" || echo "kept yapp-server.service as it is" >&2
 ln -sfn "$previous" /opt/yapp/current
 systemctl restart yapp-server
 for _ in $(seq 1 30); do

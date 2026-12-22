@@ -44,6 +44,7 @@ pub mod mutes;
 pub mod password_slots;
 pub mod peace;
 pub mod pins;
+pub mod places;
 pub mod polls;
 pub mod ports;
 pub mod presence;
