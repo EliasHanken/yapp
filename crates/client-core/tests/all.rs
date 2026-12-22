@@ -26,6 +26,7 @@ mod forums;
 mod forwards;
 mod friends;
 mod gifs;
+mod images;
 mod inbox;
 mod interactions;
 mod invites;

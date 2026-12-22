@@ -8,6 +8,7 @@ mod drafts;
 mod follows;
 mod forums;
 mod friends;
+mod images;
 mod inbox;
 mod link_cards;
 mod polls;
