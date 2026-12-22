@@ -111,7 +111,7 @@ What the design has to deal with, found while reading:
    (`authz.rs:122`) and from callers that answer it themselves (`attachments.rs:111`,
    `interactions.rs:70`, `http.rs:1886`). Right today, wrong once posting can be limited:
    they'd be told the channel in front of them doesn't exist.
-7. **A timed-out moderator can still remove people**: see "Existing bugs", below.
+7. **A timed-out moderator could still remove people**: fixed, see "Existing bugs", below.
 
 ## The switches
 
@@ -697,22 +697,16 @@ should land close together: 6 and 7 without 9 can be used only through the API.
 
 ## Existing bugs found on the way
 
-1. **A timed-out moderator can still remove members.** `workspaces::remove_member_in`
-   (`apps/server/src/workspaces.rs:335`) never asks `ensure_not_timed_out`, while banning
-   (`moderation.rs:289`) and resolving a report do. T66 says a timed-out moderator "acts on
-   nothing", and `timeouts.rs` `a_timed_out_moderator_cannot_moderate` doesn't try removing.
-   Leaving by yourself must stay possible.
-2. **The same for a timed-out admin** (only the owner can time one out): making channels
-   (`workspaces.rs:107`), adding to and removing from private channels
-   (`channel_members.rs:48`, `80`), pins (`pins.rs:42`), invites, apps, webhooks
-   (`webhooks/mod.rs:82`), emoji and stickers don't ask either. Minor, and fixed by the same
-   check in slice 1.
-3. **`set_role` isn't one transaction** (`workspaces.rs:238`): the role changes first, and
-   the audit entry and revoking their links follow on the same connection. A failure
-   between them leaves a change nobody can see in the log. The links are dead either way,
-   since `invites.rs` checks the maker's role at each use.
-4. **Known, not new**: a time-out doesn't silence someone already in a call (T66's
-   residual). Slice 2.
+Fixed in #373, and on our server since 0.0.3:
+
+1. **A timed-out moderator could still remove members**, and a timed-out admin could still
+   manage channels, invites, apps and the like. Every such check now goes through
+   `standing.rs`, which asks about the time-out too. Leaving by yourself stays possible.
+2. **`set_role` wasn't one transaction**, so a failure halfway could leave a change that the
+   audit log didn't show. It is now.
+
+Known, and still open: a time-out doesn't silence someone already in a call (T66's
+residual). Slice 2.
 
 ## The founder's answers (2026-12-22)
 
