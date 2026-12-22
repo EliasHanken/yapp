@@ -171,6 +171,7 @@ impl Shell {
             TextInput::new(placeholder, input_colors(&theme), cx)
                 .multiline(10)
                 .of_kind(crate::message_row::COMPOSER_KIND)
+                .takes_tab()
                 .formatted(crate::shell::rich_colors(&theme))
         });
         let list_focus = cx.focus_handle();

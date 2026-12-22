@@ -161,6 +161,29 @@ mod tests {
         }
     }
 
+    /// A page stands where the messages do: it's no dialog, so Tab goes on out of it to
+    /// the sidebar, and round to it again, either way.
+    #[gpui::test]
+    fn tab_goes_from_a_page_round_the_window_and_back(cx: &mut TestAppContext) {
+        under_each_page(cx, |o, page| {
+            let on_page = o.cx.update(|window, cx| window.focused(cx)).expect(page);
+            let first = walk(o, "tab", 1);
+            for key in ["tab", "shift-tab"] {
+                let mut labels = Vec::new();
+                for _ in 0..60 {
+                    o.cx.simulate_keystrokes(key);
+                    labels.extend(focused(o));
+                }
+                let general = labels.iter().any(|l| l == "Channel general");
+                assert!(general, "{key} on {page}: {labels:?}");
+            }
+            o.cx.update(|window, cx| window.focus(&on_page, cx));
+            assert_eq!(walk(o, "tab", 1), first, "{page}: its own first");
+            assert_eq!(draft(o), "half a thought", "nothing typed under {page}");
+            o.cx.simulate_keystrokes("alt-down");
+        });
+    }
+
     fn draft(o: &mut Opened<'_>) -> String {
         o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned())
     }
@@ -192,8 +215,6 @@ mod tests {
     #[gpui::test]
     fn a_channel_opened_with_enter_keeps_the_keys_on_its_row(cx: &mut TestAppContext) {
         under_each_page(cx, |o, page| {
-            // Activity keeps Tab to itself; from the window it goes round the sidebar.
-            o.shell(|s, window, cx| window.focus(&s.focus, cx));
             o.tab_to("Channel general");
             o.press("enter");
             assert_eq!(focused(o).as_deref(), Some("Channel general"), "{page}");

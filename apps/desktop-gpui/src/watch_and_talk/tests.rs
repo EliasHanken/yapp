@@ -1,9 +1,11 @@
 //! A share made large, with the chat beside it.
 
 use gpui::{TestAppContext, px, size};
+use yapp_client_core::HeldBack;
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
+use yapp_protocol::voice_host::HeldBackBy;
 
 use super::*;
 use crate::a11y_tree;
@@ -90,6 +92,53 @@ fn one_key_leaves_the_picture_alone_and_escape_brings_the_rest_back(cx: &mut Tes
     assert!(o.shell(|s, _, _| s.watching_large()), "still large");
     o.cx.simulate_keystrokes("escape");
     assert!(!o.shell(|s, _, _| s.watching_large()));
+}
+
+/// Alone with the picture, without the call's buttons: what your microphone does still
+/// shows, and follows it.
+#[gpui::test]
+fn a_picture_alone_still_says_if_your_microphone_is_on(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 720.0);
+    let says = |o: &mut Opened<'_>, what: &str| {
+        let tree = a11y_tree::tree(o.cx);
+        let heard = tree.with_role("Status");
+        let heard: Vec<_> = heard.iter().filter_map(|n| n.label.clone()).collect();
+        assert!(heard.iter().any(|l| l == what), "{what}: {heard:?}");
+    };
+    assert!(!shows(&mut o, "your-microphone"), "the bar has it");
+    o.cx.simulate_keystrokes("cmd-shift-f");
+    says(&mut o, "Your microphone is on");
+    let sign =
+        o.cx.debug_bounds("your-microphone")
+            .expect("on the picture");
+    assert!(sign.size.width <= px(32.0) && sign.right() <= px(720.0));
+
+    let (lounge, me) = o.shell(|s, _, _| (s.channel.expect("lounge"), s.client.user_id()));
+    let mine = |o: &mut Opened<'_>, mute, deaf| {
+        o.shell(|s, _, cx| {
+            let mut seats = s.client.voice_in(lounge);
+            for seat in seats.iter_mut().filter(|seat| seat.user_id == me) {
+                (seat.self_mute, seat.self_deaf) = (mute, deaf);
+            }
+            s.client.pretend_in_voice(lounge, seats);
+            cx.notify();
+        });
+        o.cx.run_until_parked();
+    };
+    mine(&mut o, true, false);
+    says(&mut o, "Your microphone is muted");
+    mine(&mut o, true, true);
+    says(&mut o, "You're deafened, and nobody hears you");
+    mine(&mut o, false, false);
+    o.shell(|s, _, cx| {
+        s.client.pretend_held_back(HeldBack {
+            by: HeldBackBy::Mute,
+            until: None,
+        });
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    says(&mut o, "Muted by a moderator");
 }
 
 #[gpui::test]

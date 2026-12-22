@@ -471,6 +471,7 @@ impl Shell {
             TextInput::new("Message", input_colors(&theme), cx)
                 .multiline(10)
                 .of_kind(crate::message_row::COMPOSER_KIND)
+                .takes_tab()
                 .accepts_files()
                 .formatted(rich_colors(&theme))
         });
