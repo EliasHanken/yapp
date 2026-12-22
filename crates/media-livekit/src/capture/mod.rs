@@ -13,7 +13,7 @@
 //! ([`preview`]).
 //!
 //! Cameras come from a [`CameraSource`] ([`camera`]): [`cameras`] for the app (on macOS
-//! AVFoundation, [`mac_camera`]), with [`TestCamera`] generating frames for tests; their
+//! AVFoundation, [`mac_camera`]; on Windows Media Foundation, `win_camera`), with [`TestCamera`] generating frames for tests; their
 //! frames go through the camera's stage, never straight to a track.
 //!
 //! Capturing never asks the OS for permission. A source that would need a permission
@@ -30,6 +30,9 @@ pub mod mac_camera;
 mod pattern;
 pub(crate) mod preview;
 pub mod stamp;
+// Its plain-data parts are tested on every platform.
+#[cfg(any(target_os = "windows", test))]
+mod win_camera;
 
 use std::fmt;
 use std::sync::Arc;
@@ -271,11 +274,13 @@ pub fn platform() -> Arc<dyn ScreenSource> {
 }
 
 /// This platform's cameras, for the app; `None` where camera capture isn't built yet
-/// (Windows: slice 4b; Linux: slice 9).
+/// (Linux: slice 9).
 pub fn cameras() -> Option<Arc<dyn CameraSource>> {
     #[cfg(target_os = "macos")]
     return Some(Arc::new(mac_camera::MacCamera));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return Some(Arc::new(win_camera::WindowsCamera));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return None;
 }
 

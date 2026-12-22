@@ -53,8 +53,8 @@ use objc2_foundation::{
 use yapp_client_core::call::CaptureEnd;
 
 use super::camera::{
-    CameraFormat, CameraIn, CameraInfo, CameraPermission, CameraSource, FrameRate, choose_format,
-    listed,
+    CameraFormat, CameraIn, CameraInfo, CameraPermission, CameraSource, FrameRate, IN_USE,
+    choose_format, listed,
 };
 use super::mac::KeepAwake;
 use super::{Capture, CaptureError, FrameSize, fit_within};
@@ -65,8 +65,6 @@ const NV12_FULL_RANGE: u32 = u32::from_be_bytes(*b"420f");
 const NV12_VIDEO_RANGE: u32 = u32::from_be_bytes(*b"420v");
 /// The longest the prompt is waited on; the person may have walked away.
 const ASK_WAIT: Duration = Duration::from_secs(10 * 60);
-/// Said when a camera can't be had because another app has it.
-const IN_USE: &str = "another app is using that camera";
 
 /// The Mac's cameras.
 #[derive(Debug, Clone, Copy, Default)]

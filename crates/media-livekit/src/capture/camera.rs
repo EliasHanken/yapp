@@ -66,9 +66,13 @@ pub trait CameraSource: Send + Sync + fmt::Debug {
     fn start(&self, camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError>;
 }
 
+/// Said when a camera can't be had because another app has it.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub(crate) const IN_USE: &str = "another app is using that camera";
+
 /// One way a camera can send pictures, as the OS lists it.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub(crate) struct CameraFormat {
     pub(crate) size: FrameSize,
     /// The frame rates it runs at, each `(slowest, fastest)` in frames a second.
@@ -77,7 +81,7 @@ pub(crate) struct CameraFormat {
     pub(crate) nv12: bool,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 impl CameraFormat {
     fn fastest(&self) -> f64 {
         self.rates.iter().map(|&(_, max)| max).fold(0.0, f64::max)
@@ -86,6 +90,7 @@ impl CameraFormat {
 
 /// What to open a camera at.
 #[derive(Debug, Clone, PartialEq)]
+// Windows sets a format whole, by its index.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct FormatChoice {
     /// Which of the formats listed.
@@ -99,6 +104,7 @@ pub(crate) struct FormatChoice {
 
 /// A frame rate a camera's format can be set to.
 #[derive(Debug, Clone, Copy, PartialEq)]
+// Windows sets a format whole, by its index.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum FrameRate {
     /// Exactly this many frames a second, inside one of its ranges.
@@ -110,14 +116,14 @@ pub(crate) enum FrameRate {
 }
 
 /// A camera at 29.97 frames a second counts as running at 30.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const RATE_SLACK: f64 = 0.5;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub(crate) const RATE_SLACK: f64 = 0.5;
 
 /// Which of a camera's `formats` to open, for pictures up to `want` at `fps` (camera
 /// plan, "Format"): the biggest that fits, preferring one that keeps up with `fps`
 /// (motion matters more than pixels in a call), then NV12, then the faster. Where
 /// none fits, the smallest, delivered scaled down. `None` if there are none.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Windows' capture (4b) comes next.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub(crate) fn choose_format(
     formats: &[CameraFormat],
     want: FrameSize,
@@ -154,7 +160,7 @@ pub(crate) fn choose_format(
 }
 
 /// Which frame rate of a format's `rates` to set, for `fps`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub(crate) fn frame_rate(rates: &[(f64, f64)], fps: u32) -> Option<FrameRate> {
     // A tiny slack for rates listed as 29.999…; never more, or the camera refuses it.
     const EXACT: f64 = 1e-3;
@@ -183,7 +189,7 @@ pub(crate) fn frame_rate(rates: &[(f64, f64)], fps: u32) -> Option<FrameRate> {
 /// The cameras `found` (`(id, name)`, in the system's order) as the app lists them:
 /// each once, the one with id `default` marked as the default, or the first if that
 /// one isn't among them.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub(crate) fn listed(
     found: impl IntoIterator<Item = (String, String)>,
     default: Option<&str>,

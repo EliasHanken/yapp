@@ -10728,6 +10728,7 @@ dependencies = [
  "tracing",
  "tract-onnx",
  "url",
+ "windows 0.62.2",
  "yapp-client-core",
  "yapp-domain",
  "yapp-protocol",

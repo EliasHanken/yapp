@@ -239,6 +239,10 @@ fn camera_error(e: CaptureError) -> CallError {
         CaptureError::NotPermitted if cfg!(target_os = "macos") => "YAPP may not use the \
              camera: allow it in System Settings › Privacy & Security › Camera"
             .into(),
+        CaptureError::NotPermitted if cfg!(target_os = "windows") => "YAPP may not use the \
+             camera: turn on \u{201c}Let desktop apps access your camera\u{201d} in \
+             Settings › Privacy & security › Camera"
+            .into(),
         CaptureError::NotPermitted => {
             "YAPP may not use the camera: allow it in your system's privacy settings for the \
              Camera"
@@ -311,6 +315,14 @@ mod tests {
             (
                 "capture/mac_camera.rs",
                 include_str!("../capture/mac_camera.rs"),
+            ),
+            (
+                "capture/win_camera/capture.rs",
+                include_str!("../capture/win_camera/capture.rs"),
+            ),
+            (
+                "capture/win_camera/pictures.rs",
+                include_str!("../capture/win_camera/pictures.rs"),
             ),
         ] {
             assert!(!text.contains(source_type), "{file} names the source");

@@ -54,8 +54,8 @@
 //! BGRA, converted from the decoder's I420 before the UI hears of the frame.
 //!
 //! Camera (camera plan slice 3): your camera from a [`capture::CameraSource`] (this
-//! platform's, [`capture::cameras`], with devices: AVFoundation on macOS, none yet
-//! elsewhere; a [`capture::TestCamera`] for headless calls, or given with
+//! platform's, [`capture::cameras`], with devices: AVFoundation on macOS, Media
+//! Foundation on Windows, none yet on Linux; a [`capture::TestCamera`] for headless calls, or given with
 //! [`LiveKitEngine::with_cameras`]), through one stage to
 //! a simulcast `camera` track ([`camera`]). Others' cameras are received only while
 //! watched, at the size they're drawn, as shares are.
