@@ -7,13 +7,14 @@ use url::Url;
 use yapp_client_core::cache::{AppliedDelta, Cache, DeliveryState, MessageQuery, Timeline};
 use yapp_client_core::paths::cache_path;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ProfileImageId, ReactionEmoji,
-    Role, Seq, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ClientMessageId, Level, MessageBody, MessageId, Power, ProfileImageId,
+    ReactionEmoji, Role, Seq, Standing, Switch, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::ReactionChange;
 use yapp_protocol::http::{ChannelDto, MessageDto, ReactionDto, UserDto, WorkspaceDto};
 use yapp_protocol::interactions::{CardDto, ComponentDto};
 use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange};
+use yapp_protocol::roles::StandingDto;
 use yapp_protocol::widgets::WidgetNode;
 
 struct Fx {
@@ -855,6 +856,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -961,7 +963,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 34);
+    assert_eq!(version, 35);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1112,6 +1114,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN thread_read_seq;
              ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE workspaces DROP COLUMN standing;
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE users DROP COLUMN avatar_id;
              ALTER TABLE messages DROP COLUMN edited_at_ms;
@@ -1436,6 +1439,7 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
         c.execute_batch(
             "ALTER TABLE messages DROP COLUMN link_cards;
              ALTER TABLE messages DROP COLUMN link_cards_rev;
+             ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 32;",
         )
         .unwrap();
@@ -1755,4 +1759,57 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
     };
     f.cache.apply_messages(vec![gone]).await.unwrap();
     assert_eq!(shown(), []);
+}
+
+/// Where you stand is there before the first connection, custom roles included, and a
+/// cache from before them goes by your built-in role until the next list.
+#[tokio::test]
+async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite3");
+    let mut list = vec![WorkspaceDto {
+        id: WorkspaceId::new(),
+        name: "W".into(),
+        role: Role::Moderator,
+        sign_up_allowed: false,
+        channels: Vec::new(),
+        lockdown: None,
+        timed_out_until: None,
+        rules_pending: false,
+        everyone_moves: false,
+        may_start_rooms: false,
+        link_cards_off: false,
+        standing: Some(StandingDto {
+            level: Level::Staff,
+            switches: vec![Switch::InvitePeople],
+            roles: Vec::new(),
+        }),
+    }];
+    let open = || Cache::open(&path).unwrap();
+    let kept = |cache: &Cache| cache.workspaces(UserId::new(), "me").unwrap()[0].standing;
+    let cache = open();
+    cache.upsert_directory(list.clone(), vec![]).await.unwrap();
+    drop(cache);
+    let cache = open();
+    let me = kept(&cache);
+    assert_eq!((me.role(), me.level()), (Role::Moderator, Level::Staff));
+    assert!(me.may(Power::ManageInvites) && !me.may(Power::TimeOut));
+    drop(cache);
+
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "ALTER TABLE workspaces DROP COLUMN standing;
+         PRAGMA user_version = 34;",
+    )
+    .unwrap();
+    drop(c);
+    let cache = open();
+    assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
+
+    // A server that went back to before roles says nothing of them: what it said before
+    // doesn't linger.
+    cache.upsert_directory(list.clone(), vec![]).await.unwrap();
+    list[0].standing = None;
+    cache.upsert_directory(list, vec![]).await.unwrap();
+    assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
 }

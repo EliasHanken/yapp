@@ -12,8 +12,8 @@ use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
-    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, StickerId,
-    StickerName, UserId, WorkspaceId,
+    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq, SessionId,
+    StickerId, StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -32,6 +32,7 @@ use yapp_protocol::http::{
     StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
     WorkspaceDto,
 };
+use yapp_protocol::roles::{RolesWentResponse, WentRoleDto};
 use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::version::{FEATURES_HEADER, app_features};
 
@@ -189,6 +190,16 @@ pub(crate) fn http_client(
 const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 /// An export can hold gigabytes: downloading it may take a while on a slow line.
 const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
+
+/// Which roles went with a change to someone's: an older server answers without saying,
+/// and nothing goes there.
+async fn roles_that_went(answer: Response) -> Result<Vec<WentRoleDto>, ApiError> {
+    if answer.status() == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Vec::new());
+    }
+    let said: RolesWentResponse = answer.json().await.map_err(transport)?;
+    Ok(said.went)
+}
 
 async fn check(resp: Response) -> Result<Response, ApiError> {
     let status = resp.status();
@@ -553,6 +564,15 @@ impl Api {
 
     /// A request with no body whose answer has none either.
     pub(crate) async fn send(&self, method: reqwest::Method, path: &str) -> Result<(), ApiError> {
+        self.request(method, path).await.map(drop)
+    }
+
+    /// [`Api::send`], with the answer.
+    pub(crate) async fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Result<Response, ApiError> {
         let resp = self
             .http
             .request(method, join(&self.base, path))
@@ -560,7 +580,7 @@ impl Api {
             .send()
             .await
             .map_err(transport)?;
-        check(resp).await.map(drop)
+        check(resp).await
     }
 
     /// Authenticated GET of `path`, decoding the JSON reply.
@@ -864,11 +884,28 @@ impl Api {
         workspace: WorkspaceId,
         user: UserId,
         role: Role,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Vec<WentRoleDto>, ApiError> {
         let path = format!("/v1/workspaces/{workspace}/members/{user}/role");
-        self.send_json(reqwest::Method::PUT, &path, &SetRoleRequest { role })
-            .await
-            .map(drop)
+        let answer = self
+            .send_json(reqwest::Method::PUT, &path, &SetRoleRequest { role })
+            .await?;
+        roles_that_went(answer).await
+    }
+
+    /// Give `user` the custom role `role` (`held`), or take it: which others went with it.
+    pub(crate) async fn set_role_held(
+        &self,
+        workspace: WorkspaceId,
+        user: UserId,
+        role: RoleId,
+        held: bool,
+    ) -> Result<Vec<WentRoleDto>, ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/members/{user}/roles/{role}");
+        let method = match held {
+            true => reqwest::Method::PUT,
+            false => reqwest::Method::DELETE,
+        };
+        roles_that_went(self.request(method, &path).await?).await
     }
 
     pub(crate) async fn remove_member(

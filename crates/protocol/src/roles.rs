@@ -26,7 +26,11 @@
 //! `directory.changed`.
 
 use serde::{Deserialize, Serialize};
-use yapp_domain::{Known, Level, ProfileColour, RoleIcon, RoleId, Switch};
+use yapp_domain::{
+    Known, Level, ProfileColour, Role, RoleIcon, RoleId, Standing, Switch, Switches,
+};
+
+use crate::http::{MemberDto, WorkspaceDto};
 
 /// One of the roles every workspace has. The owner's isn't listed: it turns on everything
 /// and is nobody's to give.
@@ -158,4 +162,51 @@ pub struct StandingDto {
     /// The custom roles you hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<RoleId>,
+}
+
+/// Your standing in a workspace where your built-in role is `role`, going by what the
+/// server `said`; one without `roles.v1` says nothing, and your role is all there is.
+pub fn standing(role: Role, said: Option<&StandingDto>) -> Standing {
+    match said {
+        Some(s) => Standing::said(role, s.level, Switches::of(&s.switches)),
+        None => Standing::before_roles(role),
+    }
+}
+
+impl WorkspaceDto {
+    /// Where you stand in it: what every button that needs a role asks.
+    pub fn my_standing(&self) -> Standing {
+        standing(self.role, self.standing.as_ref())
+    }
+}
+
+impl MemberDto {
+    /// How high they stand, as far as you may know: `level` is only told to staff, and an
+    /// older server has only the built-in roles.
+    pub fn stands_at(&self) -> Level {
+        self.level.unwrap_or_else(|| self.role.level())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yapp_domain::Power;
+
+    #[test]
+    fn a_standing_from_the_server_wins_and_without_one_the_role_says() {
+        let said = StandingDto {
+            level: Level::Staff,
+            switches: vec![Switch::TimeOut, Switch::MovePeople],
+            roles: Vec::new(),
+        };
+        let helper = standing(Role::Member, Some(&said));
+        assert!(helper.may(Power::TimeOut) && helper.may(Power::MovePeople));
+        assert!(!helper.may(Power::BanMember));
+        assert_eq!(helper.level(), Level::Staff);
+        assert_eq!(
+            standing(Role::Admin, None),
+            Standing::before_roles(Role::Admin)
+        );
+    }
 }

@@ -104,6 +104,28 @@ impl Standing {
         Standing::new(role, role.switches(), Switches::NONE)
     }
 
+    /// The standing of someone whose server says how high they are and all that's on for
+    /// them, as an app hears it. What's theirs only because every member has it isn't told
+    /// apart there, and nothing in an app asks.
+    pub fn said(role: Role, level: Level, switches: Switches) -> Standing {
+        Standing {
+            role,
+            level,
+            given: switches,
+            everyone: Switches::NONE,
+        }
+    }
+
+    /// The standing of someone holding `role` on a server without custom roles, where what
+    /// a role does is fixed ([`Role::may`]): there only the owner manages roles.
+    pub fn before_roles(role: Role) -> Standing {
+        let on = Switch::ALL.into_iter().filter(|switch| {
+            let mut opened = Power::ALL.into_iter().filter(|p| Switch::of(*p) == *switch);
+            opened.all(|p| role.may(p))
+        });
+        Standing::said(role, role.level(), on.collect())
+    }
+
     /// An app's bot. It may hold a role, which can let it into channels, but what a role
     /// turns on is for people: an app does what its approved scopes say (ADR-0016), and no
     /// scope covers a switch so far.
@@ -211,6 +233,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn on_a_server_before_custom_roles_a_role_does_what_it_did() {
+        for role in ROLES.into_iter().chain([Role::Unknown]) {
+            let who = Standing::before_roles(role);
+            for power in Power::ALL {
+                assert_eq!(who.may(power), role.may(power), "{role:?} {power:?}");
+                for target in ROLES {
+                    assert_eq!(
+                        who.may_on(power, Some(target.level())),
+                        role.may_on(power, Some(target)),
+                        "{role:?} {power:?} on {target:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_standing_goes_by_what_the_server_said_and_not_by_the_role() {
+        let helper = Standing::said(Role::Member, Level::Staff, only(Switch::TimeOut));
+        assert_eq!(helper.level(), Level::Staff);
+        assert!(helper.may_on(Power::TimeOut, Some(Level::Member)));
+        assert!(!helper.may_on(Power::TimeOut, Some(Level::Staff)));
+        let trimmed = Standing::said(Role::Moderator, Level::Staff, Switches::NONE);
+        assert!(!trimmed.may(Power::TimeOut), "with what they were left");
     }
 
     #[test]

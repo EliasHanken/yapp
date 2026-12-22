@@ -18,7 +18,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, LINK_CARDS, MCP,
-    MODERATION, MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROOMS,
+    MODERATION, MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS,
     THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST, VOICE_PING, WEBHOOKS, WELCOME,
     app_features,
 };
@@ -129,6 +129,8 @@ pub(crate) struct Shared {
     pub(crate) server_webhooks: std::sync::atomic::AtomicBool,
     /// Whether it has temporary voice rooms (`rooms.v1`).
     pub(crate) server_rooms: std::sync::atomic::AtomicBool,
+    /// The server has custom roles (`roles.v1`), as of the last connection.
+    pub(crate) server_roles: std::sync::atomic::AtomicBool,
     /// Whether it has message requests (`dm_requests.v1`).
     pub(crate) server_dm_requests: std::sync::atomic::AtomicBool,
     /// Whether it passes round trips between people in a call (`voice.ping.v1`).
@@ -552,6 +554,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_rooms.store(
                 ready.features.iter().any(|f| f == ROOMS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_roles.store(
+                ready.features.iter().any(|f| f == ROLES),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_voice_ping.store(

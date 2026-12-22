@@ -22,6 +22,7 @@ use yapp_protocol::http::{
     GifChange, InviteDto, InvitePreviewRequest, InvitePreviewResponse, LoginResponse, MemberDto,
     MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
 };
+use yapp_protocol::roles::WentRoleDto;
 
 use crate::api::{self, Api, ApiError, Page, Token};
 use crate::cache::{
@@ -782,6 +783,7 @@ impl ClientHandle {
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
             server_webhooks: Default::default(),
+            server_roles: Default::default(),
             server_rooms: Default::default(),
             server_dm_requests: Default::default(),
             server_voice_ping: Default::default(),
@@ -1673,8 +1675,14 @@ impl ClientHandle {
         Ok(self.shared.api.members(workspace).await?)
     }
 
-    /// Make a member an admin or a member again (the owner only).
-    pub async fn set_role(&self, workspace: WorkspaceId, user: UserId, role: Role) -> Result<()> {
+    /// Give a member another built-in role. Answers which of their custom roles went with
+    /// it: someone made less than they were keeps none that turns anything on.
+    pub async fn set_role(
+        &self,
+        workspace: WorkspaceId,
+        user: UserId,
+        role: Role,
+    ) -> Result<Vec<WentRoleDto>> {
         Ok(self.shared.api.set_role(workspace, user, role).await?)
     }
 

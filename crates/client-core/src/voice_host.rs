@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use reqwest::Method;
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, Power, Role, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Level, Power, Standing, UserId, WorkspaceId};
 use yapp_protocol::http::ListWorkspacesResponse;
 #[cfg(feature = "testing")]
 use yapp_protocol::http::VoiceStateDto;
@@ -71,8 +71,8 @@ pub(crate) struct Hosting(Mutex<Known>);
 struct Known {
     /// The server has `voice.host.v1`.
     offered: bool,
-    /// In each workspace, your role and whether everyone may move people.
-    workspaces: HashMap<WorkspaceId, (Role, bool)>,
+    /// In each workspace, where you stand and whether everyone may move people.
+    workspaces: HashMap<WorkspaceId, (Standing, bool)>,
 }
 
 impl Hosting {
@@ -88,12 +88,14 @@ impl Hosting {
 
     pub(crate) fn take_directory(&self, dir: &ListWorkspacesResponse) {
         let said = dir.workspaces.iter();
-        self.lock().workspaces = said.map(|w| (w.id, (w.role, w.everyone_moves))).collect();
+        self.lock().workspaces = said
+            .map(|w| (w.id, (w.my_standing(), w.everyone_moves)))
+            .collect();
     }
 
-    /// What you may do in `workspace` with someone whose role there is `them` (`None`:
+    /// What you may do in `workspace` with someone who stands at `them` there (`None`:
     /// not a member any more).
-    fn powers(&self, workspace: WorkspaceId, them: Option<Role>) -> VoicePowers {
+    fn powers(&self, workspace: WorkspaceId, them: Option<Level>) -> VoicePowers {
         let known = self.lock();
         let Some(&(me, everyone_moves)) = known.workspaces.get(&workspace) else {
             return VoicePowers::default();
@@ -103,7 +105,7 @@ impl Hosting {
         }
         VoicePowers {
             move_to: me.may_on(Power::MovePeople, them)
-                || everyone_moves && me.reaches_in_voice(them),
+                || everyone_moves && me.level().reaches_in_voice(them),
             disconnect: me.may_on(Power::DisconnectFromVoice, them),
             mute: me.may_on(Power::MuteInVoice, them),
         }
@@ -123,9 +125,9 @@ impl ClientHandle {
         known.workspaces.get(&workspace).is_some_and(|w| w.1)
     }
 
-    /// What you may do in `workspace`'s voice rooms with someone whose role there is
-    /// `them` (`None`: not a member any more). For someone else than yourself.
-    pub fn voice_powers(&self, workspace: WorkspaceId, them: Option<Role>) -> VoicePowers {
+    /// What you may do in `workspace`'s voice rooms with someone who stands at `them` there
+    /// (`None`: not a member any more). For someone else than yourself.
+    pub fn voice_powers(&self, workspace: WorkspaceId, them: Option<Level>) -> VoicePowers {
         self.shared.hosting.powers(workspace, them)
     }
 
@@ -209,12 +211,12 @@ impl ClientHandle {
 /// What a connection would have said, for an app's tests with an offline client.
 #[cfg(feature = "testing")]
 impl ClientHandle {
-    /// The server has voice hosting, you're `role` in `workspace`, and everyone there may
-    /// move people or not.
-    pub fn pretend_hosting(&self, workspace: WorkspaceId, role: Role, everyone_moves: bool) {
+    /// The server has voice hosting, you stand at `me` in `workspace`, and everyone there
+    /// may move people or not.
+    pub fn pretend_hosting(&self, workspace: WorkspaceId, me: Standing, everyone_moves: bool) {
         let mut known = self.shared.hosting.lock();
         known.offered = true;
-        known.workspaces.insert(workspace, (role, everyone_moves));
+        known.workspaces.insert(workspace, (me, everyone_moves));
     }
 
     /// Someone is in voice as `seat` says; your own is this device's.
@@ -251,9 +253,14 @@ impl ClientHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yapp_domain::{Role, Switch, Switches};
+
+    fn role(role: Role) -> Standing {
+        Standing::before_roles(role)
+    }
 
     /// Someone `me` in a workspace where everyone may move people, or not.
-    fn hosting(me: Role, everyone_moves: bool) -> (Hosting, WorkspaceId) {
+    fn hosting(me: Standing, everyone_moves: bool) -> (Hosting, WorkspaceId) {
         let (hosting, ws) = (Hosting::default(), WorkspaceId::new());
         let mut known = hosting.lock();
         known.offered = true;
@@ -275,33 +282,40 @@ mod tests {
 
     #[test]
     fn a_moderator_may_do_all_of_it_with_anyone_not_above_them() {
-        let (hosting, ws) = hosting(Role::Moderator, false);
+        let (hosting, ws) = hosting(role(Role::Moderator), false);
         let on = |them| hosting.powers(ws, them);
-        assert_eq!(on(Some(Role::Member)), ALL);
-        assert_eq!(on(Some(Role::Moderator)), ALL);
+        assert_eq!(on(Some(Level::Member)), ALL);
+        assert_eq!(on(Some(Level::Staff)), ALL);
         assert_eq!(on(None), ALL, "someone who left the workspace");
-        assert_eq!(on(Some(Role::Admin)), VoicePowers::default());
+        assert_eq!(on(Some(Level::Admin)), VoicePowers::default());
     }
 
     #[test]
     fn a_member_only_moves_people_and_only_where_everyone_may() {
-        let (open, ws) = hosting(Role::Member, true);
-        assert_eq!(open.powers(ws, Some(Role::Member)), MOVES);
+        let (open, ws) = hosting(role(Role::Member), true);
+        assert_eq!(open.powers(ws, Some(Level::Member)), MOVES);
+        assert_eq!(open.powers(ws, Some(Level::Staff)), VoicePowers::default());
+        let (closed, ws) = hosting(role(Role::Member), false);
         assert_eq!(
-            open.powers(ws, Some(Role::Moderator)),
-            VoicePowers::default()
-        );
-        let (closed, ws) = hosting(Role::Member, false);
-        assert_eq!(
-            closed.powers(ws, Some(Role::Member)),
+            closed.powers(ws, Some(Level::Member)),
             VoicePowers::default()
         );
     }
 
     #[test]
+    fn a_game_host_moves_people_and_does_nothing_else() {
+        let moves = Switches::of(&[Switch::MovePeople]);
+        let host = Standing::said(Role::Member, Level::Member, moves);
+        let (hosting, ws) = hosting(host, false);
+        assert_eq!(hosting.powers(ws, Some(Level::Member)), MOVES);
+        let above = hosting.powers(ws, Some(Level::Staff));
+        assert_eq!(above, VoicePowers::default());
+    }
+
+    #[test]
     fn nothing_is_offered_on_a_server_without_it_or_a_workspace_not_known() {
-        let (hosting, ws) = hosting(Role::Owner, true);
-        let member = Some(Role::Member);
+        let (hosting, ws) = hosting(role(Role::Owner), true);
+        let member = Some(Level::Member);
         assert_eq!(
             hosting.powers(WorkspaceId::new(), member),
             VoicePowers::default()

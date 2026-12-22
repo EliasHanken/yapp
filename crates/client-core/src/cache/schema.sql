@@ -13,7 +13,9 @@ CREATE TABLE workspaces (
     id       BLOB PRIMARY KEY,
     name     TEXT NOT NULL,
     role     TEXT NOT NULL,
-    position INTEGER NOT NULL
+    position INTEGER NOT NULL,
+    -- What the server last said of your roles there, as JSON; NULL before roles.v1.
+    standing TEXT
 );
 
 CREATE TABLE channels (

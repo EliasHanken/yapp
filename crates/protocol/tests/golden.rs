@@ -3649,9 +3649,9 @@ fn direct_call_types() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, OFFICIAL_APPS, ROLES, SERVER_ONLY_FEATURES, app_features,
+        CALLS_DIRECT, FEATURES, OFFICIAL_APPS, SERVER_ONLY_FEATURES, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, OFFICIAL_APPS, ROLES]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, OFFICIAL_APPS]);
     let named = app_features();
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES

@@ -4,7 +4,7 @@
 //! it opens again, when they say so, once they may speak.
 
 use yapp_client_core::MOVED_PAUSE;
-use yapp_domain::Role;
+use yapp_domain::Level;
 use yapp_protocol::voice_host::{HeldBackBy, MoveOutcome};
 
 use super::*;
@@ -324,7 +324,7 @@ async fn undeafening_while_muted_for_everyone_tells_of_no_failed_unmute(pool: Pg
 async fn members_move_people_once_everyone_may(pool: PgPool) {
     let h = hosted(pool).await;
     let ws = h.env.s.ws_a;
-    let bobs = || h.bob.voice_powers(ws, Some(Role::Member));
+    let bobs = || h.bob.voice_powers(ws, Some(Level::Member));
     assert!(!h.bob.everyone_moves(ws));
     assert!(!bobs().move_to);
     h.alice.set_everyone_moves(ws, true).await.unwrap();
