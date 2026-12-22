@@ -11,6 +11,10 @@ use gpui::{App, Bounds, DisplayId, Global, Pixels, Size, Window};
 /// Set each time the app goes where nobody sees it, and says why: observe it for what
 /// must not go on unseen (your camera).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(target_os = "macos", windows)),
+    allow(dead_code, reason = "nothing tells of locks or sleep there")
+)]
 pub(crate) enum PutAway {
     /// Closing the window hid the app.
     WindowClosed,
