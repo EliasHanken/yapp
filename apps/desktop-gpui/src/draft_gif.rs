@@ -294,6 +294,7 @@ mod tests {
             content_type: "text/plain".into(),
             image: None,
             sticker: false,
+            voice: None,
         };
         let to = MessageId::new();
         let options = SendOptions {

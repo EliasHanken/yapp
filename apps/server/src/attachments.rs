@@ -7,6 +7,8 @@
 //!   else is `application/octet-stream` with `Content-Disposition: attachment`.
 //! - Every download carries `nosniff` and a sandboxing CSP, so a browser opening one
 //!   never runs it as a page.
+//! - A voice message is a file that passed a check of its own ([`crate::voice_messages`]);
+//!   it is served as any other.
 //! - An unsent upload is visible only to its uploader, and is swept after a day.
 
 use std::io::{Seek as _, SeekFrom};
@@ -20,6 +22,7 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use yapp_domain::{AttachmentId, ChannelId, UserId, clean_file_name};
 use yapp_protocol::http::{AttachmentDto, ImageInfo};
+use yapp_protocol::voice_messages::{self, VoiceDto, Waveform};
 
 use crate::app::AppState;
 use crate::authz::{self, readable_predicate};
@@ -44,13 +47,14 @@ const MAX_PREVIEW_SIDE: u64 = 8192;
 const MAX_PREVIEW_PIXELS: u64 = 40_000_000;
 const MAX_ANIMATED_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
 
-const OCTET_STREAM: &str = "application/octet-stream";
+pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
 
 /// What the screen decided about an upload.
 pub(crate) struct Screened {
     pub size: u64,
     pub content_type: &'static str,
     pub image: Option<ImageInfo>,
+    pub voice: Option<VoiceDto>,
 }
 
 /// Look at the bytes: a previewable image, or a plain file.
@@ -90,12 +94,41 @@ pub(crate) fn screen(path: &Path, size: u64) -> Screened {
             size,
             content_type,
             image: Some(info),
+            voice: None,
         },
         None => Screened {
             size,
             content_type: OCTET_STREAM,
             image: None,
+            voice: None,
         },
+    }
+}
+
+/// What an upload is to be.
+#[derive(Debug, Clone, Copy)]
+pub enum Upload<'a> {
+    /// A file called this.
+    File(&'a str),
+    /// A voice message, looking like this ([`voice_messages`]).
+    Voice(Waveform),
+}
+
+impl Upload<'_> {
+    /// The most bytes it may have.
+    pub fn max_bytes(&self, state: &AppState) -> u64 {
+        let any_file = state.config.max_attachment_bytes;
+        match self {
+            Upload::File(_) => any_file,
+            Upload::Voice(_) => any_file.min(voice_messages::MAX_BYTES),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Upload::File(name) => clean_file_name(name),
+            Upload::Voice(_) => voice_messages::FILE_NAME.to_owned(),
+        }
     }
 }
 
@@ -104,7 +137,7 @@ pub async fn upload(
     state: &AppState,
     user: UserId,
     channel: ChannelId,
-    name: &str,
+    what: Upload<'_>,
     body: Body,
 ) -> Result<AttachmentDto, AppError> {
     let mut conn = state.pool.acquire().await?;
@@ -114,17 +147,24 @@ pub async fn upload(
     drop(conn);
     let id = AttachmentId::new();
     let key = id.to_string();
-    let name = clean_file_name(name);
+    let name = what.name();
+    let waveform = match what {
+        Upload::File(_) => None,
+        Upload::Voice(waveform) => Some(waveform),
+    };
     let screened = state
         .objects
         .put(
             &key,
             body.into_data_stream(),
             PutLimits {
-                max_bytes: state.config.max_attachment_bytes,
+                max_bytes: what.max_bytes(state),
                 idle: UPLOAD_IDLE,
             },
-            screen,
+            move |path, size| match waveform {
+                None => Ok(screen(path, size)),
+                Some(waveform) => crate::voice_messages::screen(path, size, waveform),
+            },
         )
         .await
         .map_err(|e| match e {
@@ -133,6 +173,13 @@ pub async fn upload(
             PutError::Body(why) => AppError::InvalidRequest(why),
             PutError::Io(e) => AppError::Internal(e.into()),
         })?;
+    let screened = match screened {
+        Ok(screened) => screened,
+        Err(refused) => {
+            let _ = state.objects.delete(&key).await;
+            return Err(refused);
+        }
+    };
     // The file is stored: record it in a task of its own, so a client hanging up now
     // can't leave a stored file with no row.
     let record = tokio::spawn(record_upload(
@@ -162,8 +209,9 @@ pub(crate) async fn record_upload(
 ) -> Result<AttachmentDto, AppError> {
     let key = id.to_string();
     let stored = sqlx::query(
-        "INSERT INTO attachments (id, channel_id, uploader_id, name, size, content_type, width, height, sticker) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO attachments (id, channel_id, uploader_id, name, size, content_type, width, height, sticker, \
+         voice_ms, voice_waveform) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -174,6 +222,8 @@ pub(crate) async fn record_upload(
     .bind(screened.image.map(|i| i.width as i32))
     .bind(screened.image.map(|i| i.height as i32))
     .bind(sticker)
+    .bind(screened.voice.map(|v| v.duration_ms as i32))
+    .bind(screened.voice.map(|v| v.waveform.to_string()))
     .execute(&state.pool)
     .await;
     if let Err(e) = stored {
@@ -187,6 +237,7 @@ pub(crate) async fn record_upload(
         content_type: screened.content_type.to_owned(),
         image: screened.image,
         sticker,
+        voice: screened.voice,
     })
 }
 

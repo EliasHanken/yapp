@@ -23,7 +23,7 @@ use yapp_protocol::http::{
     MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
 };
 
-use crate::api::{self, Api, ApiError, Page, Token};
+use crate::api::{self, Api, ApiError, Page, Token, Upload};
 use crate::cache::{
     Cache, DirectView, MessageView, SearchHit, Timeline, TimelineView, WorkspaceView,
 };
@@ -770,6 +770,7 @@ impl ClientHandle {
             server_camera: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
+            server_voice_messages: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             friends,
@@ -1075,10 +1076,29 @@ impl ClientHandle {
             return Err(too_large);
         }
         let bytes = tokio::fs::read(path).await?;
+        self.upload_bytes(channel, Upload::File(&name), bytes, limit)
+            .await
+    }
+
+    /// Upload `bytes`, of which the server takes at most `limit`, and keep them here too.
+    pub(crate) async fn upload_bytes(
+        &self,
+        channel: ChannelId,
+        what: Upload<'_>,
+        bytes: Vec<u8>,
+        limit: Option<u64>,
+    ) -> Result<AttachmentDto> {
+        let too_large = ClientError::FileTooLarge {
+            what: what.kind(),
+            max_bytes: limit,
+        };
+        if limit.is_some_and(|max| bytes.len() as u64 > max) {
+            return Err(too_large);
+        }
         let uploaded = match self
             .shared
             .api
-            .upload_attachment(channel, &name, bytes.clone())
+            .upload_attachment(channel, what, bytes.clone())
             .await
             .map_err(ClientError::from)
         {

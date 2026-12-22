@@ -455,6 +455,7 @@ pub(crate) mod tests {
                 content_type: "image/png".into(),
                 image: None,
                 sticker: false,
+                voice: None,
             }],
             reply_to: None,
             reactions: None,

@@ -81,6 +81,7 @@ mod topics;
 mod trusted_proxy;
 mod typing;
 mod voice;
+mod voice_messages;
 mod voice_pings;
 mod webhook_attacks;
 mod welcome;

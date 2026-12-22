@@ -19,7 +19,7 @@ use yapp_protocol::http::{
 use yapp_protocol::version::{
     APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, MCP, MODERATION,
     MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME, app_features,
+    THREADS_FOLLOW, TWO_FACTOR, VOICE_MESSAGES, VOICE_PING, WEBHOOKS, WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -128,6 +128,8 @@ pub(crate) struct Shared {
     pub(crate) server_mcp: std::sync::atomic::AtomicBool,
     /// Whether it has the Developer page's routes (`apps.dev.v1`).
     pub(crate) server_apps_dev: std::sync::atomic::AtomicBool,
+    /// Whether it takes voice messages (`voice_messages.v1`).
+    pub(crate) server_voice_messages: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
@@ -545,6 +547,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_apps_dev.store(
                 ready.features.iter().any(|f| f == APPS_DEV),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_voice_messages.store(
+                ready.features.iter().any(|f| f == VOICE_MESSAGES),
                 std::sync::atomic::Ordering::Relaxed,
             );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);

@@ -61,9 +61,10 @@ isn't, and CI runs the codec's tests on both. Saved to disk it's an ordinary `.o
   thread) and `player` (decodes 20 ms at a time; seeking restarts 80 ms early, as the RFC
   advises).
 - **Protocol, `voice_messages.v1`:** the upload takes `voice=<64 levels>`; `AttachmentDto` gains
-  `voice: {duration_ms, waveform}`. The server works out the duration and refuses anything that
-  isn't one Opus stream of at most 5 minutes. The waveform is the sender's word, and only a
-  drawing. An older app shows a file it can save; on an older server the button is hidden.
+  `voice: {duration_ms, waveform}`. The levels go as 64 hex digits, 0 to f. The server works out
+  the duration and refuses anything that isn't one mono Opus stream of at most 5 minutes and
+  1.5 MB. The waveform is the sender's word, and only a drawing. An older app shows
+  "Voice message.ogg", a file it can save; on an older server the button is hidden.
 - **Who may:** whoever may post there, by the same `can_post` and gate as any file, so time-outs,
   slow mode, lockdowns, blocks and message requests hold without new rules. One per message.
 

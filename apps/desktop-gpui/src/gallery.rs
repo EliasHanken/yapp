@@ -98,6 +98,7 @@ mod tests {
                 height: 30,
             }),
             sticker: false,
+            voice: None,
         }
     }
 

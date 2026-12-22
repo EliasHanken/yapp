@@ -160,6 +160,12 @@ pub const CAMERA: &str = "camera.v1";
 /// `inbox.changed` frame. A server without it has none of these; an app without it is
 /// answered as on an unknown route, and never sent the frame.
 pub const INBOX: &str = "inbox.v1";
+/// Voice messages (docs/plans/2026-12-22-voice-messages.md, see
+/// [`crate::voice_messages`]): `voice` when uploading a message's file, and
+/// [`crate::http::AttachmentDto::voice`]. A server without it would keep the recording as
+/// a plain file, so an app offers recording only on one that lists it; an app without it
+/// ignores the field and shows a file to save.
+pub const VOICE_MESSAGES: &str = "voice_messages.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -194,6 +200,7 @@ pub const FEATURES: &[&str] = &[
     CALLS_DIRECT,
     CAMERA,
     INBOX,
+    VOICE_MESSAGES,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

@@ -75,6 +75,7 @@ pub mod two_factor;
 pub mod typing;
 pub mod version;
 pub mod voice;
+pub mod voice_messages;
 pub mod webhooks;
 pub mod welcome;
 pub mod word_filter;

@@ -61,6 +61,7 @@ mod typing;
 mod undo_send;
 pub mod updater;
 mod voice;
+mod voice_messages;
 pub mod webhooks;
 mod welcome;
 mod word_filter;
