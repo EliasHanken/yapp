@@ -32,16 +32,19 @@ mute button holds after a full reconnect (#391, the bug is in 0.0.2); Yes on a q
 longer closes the app (#382, also in 0.0.2); everyone equally loud (#365, not heard in a real
 call yet); the Activity inbox's server (#385); the helper for terminal sharing (#378) and its
 hiding of keys (#399); two rounds of UX improvements (#375, #387); quick capture (#374, not yet
-tried with the real Screen Recording prompt); a lost microphone comes back by itself (#395).
+tried with the real Screen Recording prompt); a lost microphone comes back by itself (#395);
+the camera with its preview, blur and backgrounds (#372, [plan](plans/2026-12-21-camera.md), not
+tried with a real camera yet); moving, disconnecting and muting people in voice (#396); temporary
+voice rooms (#392); your call stays on screen while the server is away (#405, also in 0.0.2).
 
-**Seen on screen, merging one after another:** the camera with its preview, blur and backgrounds
-(#372, [plan](plans/2026-12-21-camera.md)), moving, disconnecting and muting people in voice, with
-time-outs that count in a running call (#396), temporary rooms (#392), cards in messages for bots
-(#384) and cards for GitHub links (#388).
+**Finished, merging one after another:** cards in messages for bots (#384), cards for GitHub
+links (#388), the Activity page, and a server that answers on an old and a new name (#403).
+Running our own bots and the server's part of terminal sharing are finished and come after them.
 
-**Being built:** the Activity page (built, not seen on screen yet), voice messages (#401), the
-server's part of terminal sharing, running our own bots, and a server that answers on an old and
-a new name (#403).
+**Being built:** terminal sharing in the app, voice messages (#401, in its second review round),
+passkeys, "Who's in?" with adding our bots in one click, calls that go on through a server
+restart, channel bans, the next UX ideas and the listening side of
+sound in screen shares.
 
 **Next, in order** (founder 2026-12-22):
 
@@ -52,6 +55,8 @@ a new name (#403).
    [the picks](#the-founders-picks-2026-12-22)).
 3. **0.0.3** to friends, and beta slice 10: measure on the server and rehearse a restore.
 4. The rest of the picks, direct calls, events and Send a file directly.
+
+The rest of the 20 UX ideas run beside this, not after it (founder 2026-12-22).
 
 The beta has **two gates**, so friends can test long before strangers arrive:
 
@@ -137,7 +142,11 @@ and are added with one click.
 | Then | **[LAN mode, host from your own computer](plans/2026-12-22-host-and-lan.md)** | Calls and files without the internet; a server in one click | L + L |
 | Then | **[AI agents as teammates](plans/2026-12-22-ai-agents.md)** (bot) | A task in a thread, a draft you approve | L |
 | Then | **["Clip that"](plans/2026-12-22-clips.md)**, **[game-grade screen share](plans/2026-12-22-game-share.md)** | The last 30 seconds of a share, with consent for voices; 1440p at 120 fps | M + M |
-| Later | Shared notes and whiteboard, private live captions, Decisions, search by meaning | All liked; written down | L, L, S, M–L |
+| Then | **[Direct calls and files](plans/2026-12-22-direct.md)**, **[events](plans/2026-12-22-events.md)** | Voice and files straight between two devices when that's faster; a time people can join | M + M |
+| Then | **[Sound in a screen share](plans/2026-12-22-share-sound.md)** | The shared app's sound. The listening side ships one version before the sending side | M |
+| Later | **[Better search, then by meaning](plans/2026-12-22-search-by-meaning.md)** | Ordinary search first: accents, word endings, close matches, file names. Then a one-day test decides whether a model is worth it | S, then M–L |
+| Later | **[Shared notes](plans/2026-12-22-notes-and-whiteboard.md)**, a whiteboard, **[Decisions](plans/2026-12-22-decisions.md)** | Notes a channel writes together; what was decided, in one place | L, L, S |
+| Later | **[Live captions](plans/2026-12-22-captions.md)** | The plan's advice: point to the captions macOS and Windows already have | S |
 | Maybe | Copying a Discord server's setup, a Discord bridge, live translation | Discord's rules need checking first; translation models are large | M, M, L |
 | With Play | Rollback netcode | Hides lag in games; waits until there are games | L |
 
@@ -351,6 +360,9 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Native app or a web stack (2026-12-19) | Keep the native GPUI app; Play stays WebAssembly for 2D; web games in the system webview are a possible 3D path later | Native is what makes YAPP light and fast (idle CPU near zero, one process); a web stack would give 3D for free but cost the memory and startup we compete on | AGENT.md forbids rendering untrusted HTML, so web games need the founder's deliberate rule change and their own threat model; WASM 3D needs our own renderer work | The Play spec's 3D decision, or a game the WASM runtime can't carry |
 | Unwatched shares pause, not unsubscribe (2026-12-19, #309) | An unwatched screen share stays subscribed but paused; watching again resumes it with a keyframe | Unsubscribing and subscribing again at once could leave the share black for good (the media server ignored the pair); a pause has no such race and costs nothing on the wire (measured 0 bit/s) | Each share you watched once keeps an idle subscription until it ends or you leave; many sharers in one call would add signalling state | Calls with many simultaneous shares, or a LiveKit fix for the race |
 | CI time limits (2026-12-19) | Linux 80 min, Windows 100 (were 60 and 75; 45 and 60 the day before) | The suite grew with the beta: a full run took 57 min on Linux and 67 on Windows, and #284 was cancelled at 77 while saving its cache. A limit only stops a hung job | Raising limits hides a slower suite; each PR now waits about an hour. Splitting the test step (nextest, fewer per-test databases) would cut it | A run passes 70 min on Linux or 90 on Windows |
+| Passkeys (2026-12-22, founder) | `webauthn-rs` on the server, and a passkey replaces the two-step code; a password still asks for it | A passkey proves the device and the person (Touch ID, Windows Hello or the PIN); checking them is no place for our own code | About 45 more packages on the server. Whoever can unlock the device can sign in | A security advisory for the library, or a device that lets passkeys through without checking the person |
+| Recording in a call (2026-12-22) | While you record a voice message in a call, the call is silent on your own device and can't hear you | On speakers the recording would pick up the others, and nobody's voice should end up in a recording they didn't agree to | You miss what's said meanwhile, also with headphones | People ask for it, or the recorder can cancel echo |
+| Sound in shares, order (2026-12-22) | The listening side goes out one version before anyone can send | Apps today receive every audio track, so an older app would play a share's sound whether or not its person opened the share | Nothing to see in the version that carries it | Never: it's done once |
 
 ## Ideas to build, borrowed from the best apps (founder 2026-12-17: "we should have all these")
 
