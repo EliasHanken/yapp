@@ -88,7 +88,7 @@ async fn a_server_without_voice_messages_is_not_asked(pool: PgPool) {
     let alice = env.client("alice").await;
     online(&alice).await;
     // Online, to a server that would take it: only the gate refuses.
-    alice.pretend_server_lacks_voice_messages_for_tests();
+    alice.pretend_server_has_voice_messages(false);
     let refused = alice
         .upload_voice_message(env.s.a_general, recording(), waveform())
         .await;
@@ -129,4 +129,62 @@ async fn a_recording_too_large_is_refused_before_sending(pool: PgPool) {
         ),
         "{refused:?}"
     );
+}
+
+/// Every file under `dir`.
+fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let paths = entries.map(|entry| entry.unwrap().path());
+    paths
+        .flat_map(|path| match path.is_dir() {
+            true => files_under(&path),
+            false => vec![path],
+        })
+        .collect()
+}
+
+/// Signing out leaves nothing here, not even by an upload that ends after it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_upload_that_ends_after_signing_out_leaves_no_recording(pool: PgPool) {
+    let env = Env::new(pool.clone()).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let (uploading, ch) = (alice.clone(), env.s.a_general);
+
+    // The server has the recording, but can't note it down until this is let go.
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE attachments IN SHARE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let upload = tokio::spawn(async move {
+        uploading
+            .upload_voice_message(ch, recording(), waveform())
+            .await
+    });
+    let waiting = "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+                   JOIN pg_database d ON d.oid = l.database \
+                   WHERE NOT l.granted AND c.relname = 'attachments' \
+                   AND d.datname = current_database()";
+    assert!(
+        eventually(T, || async {
+            let n: i64 = sqlx::query_scalar(waiting).fetch_one(&pool).await.unwrap();
+            n > 0
+        })
+        .await,
+        "the upload is with the server"
+    );
+
+    alice.logout().await.unwrap();
+    held.rollback().await.unwrap();
+    let ended = upload.await.unwrap();
+    let left = files_under(&env.dir.path().join("alice"));
+    let sound: Vec<_> = left
+        .iter()
+        .filter(|path| std::fs::read(path).unwrap() == recording())
+        .collect();
+    assert!(sound.is_empty(), "{sound:?}");
+    assert!(matches!(ended, Err(ClientError::Closed)), "{ended:?}");
 }

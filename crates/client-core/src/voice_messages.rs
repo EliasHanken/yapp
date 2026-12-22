@@ -19,11 +19,11 @@ impl ClientHandle {
         self.shared.server_voice_messages.load(Ordering::Relaxed)
     }
 
-    /// Act as if the server lacked `voice_messages.v1` until the next `ready`, to test
-    /// that a recording is refused here, before anything is sent.
+    /// Pretend the last connection said whether the server has voice messages, as `ready`
+    /// would, until the next one does.
     #[cfg(feature = "testing")]
-    pub fn pretend_server_lacks_voice_messages_for_tests(&self) {
-        (self.shared.server_voice_messages).store(false, Ordering::Relaxed);
+    pub fn pretend_server_has_voice_messages(&self, has: bool) {
+        (self.shared.server_voice_messages).store(has, Ordering::Relaxed);
     }
 
     /// Upload `recording`, a whole Ogg Opus file, to send in `channel` as a voice message

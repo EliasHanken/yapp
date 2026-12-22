@@ -34,6 +34,7 @@ pub mod gifs;
 mod inbox;
 mod input_sensitivity;
 pub mod interactions;
+mod kept_files;
 mod landing;
 mod moderation;
 mod notification_prefs;

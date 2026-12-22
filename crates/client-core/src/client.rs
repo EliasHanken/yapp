@@ -735,6 +735,7 @@ impl ClientHandle {
             request_timeout,
             link_check,
             cache_path,
+            kept_files: Default::default(),
             storage,
             offline,
             presence: Default::default(),
@@ -1106,7 +1107,7 @@ impl ClientHandle {
             Err(ClientError::FileTooLarge { .. }) => return Err(too_large),
             other => other?,
         };
-        self.keep_attachment(&uploaded, &bytes).await?;
+        self.keep_attachment(&uploaded, bytes).await?;
         Ok(uploaded)
     }
 
@@ -1117,7 +1118,7 @@ impl ClientHandle {
             return Ok(path);
         }
         let bytes = self.shared.api.download_attachment(file.id).await?;
-        self.keep_attachment(file, &bytes).await
+        self.keep_attachment(file, bytes).await
     }
 
     /// Where `file` is kept: by id, with an extension for images so viewers recognize
@@ -1134,14 +1135,9 @@ impl ClientHandle {
     }
 
     /// Write `bytes` as `file`'s local copy, whole or not at all.
-    async fn keep_attachment(&self, file: &AttachmentDto, bytes: &[u8]) -> Result<PathBuf> {
+    async fn keep_attachment(&self, file: &AttachmentDto, bytes: Vec<u8>) -> Result<PathBuf> {
         let path = self.attachment_path(file);
-        if let Some(dir) = path.parent() {
-            tokio::fs::create_dir_all(dir).await?;
-        }
-        let partial = path.with_extension(format!("part-{}", fastrand::u64(..)));
-        tokio::fs::write(&partial, bytes).await?;
-        tokio::fs::rename(&partial, &path).await?;
+        self.shared.kept_files.write(&path, bytes).await?;
         Ok(path)
     }
 
@@ -1506,6 +1502,13 @@ impl ClientHandle {
 
     pub fn connection(&self) -> ConnectionState {
         self.shared.state.borrow().clone()
+    }
+
+    /// Pretend to be connected, for an app's tests with an offline client: what is asked
+    /// of the server then fails on the way.
+    #[cfg(feature = "testing")]
+    pub fn pretend_online(&self) {
+        self.shared.state.send_replace(ConnectionState::Online);
     }
 
     /// Who this is, and whether they may administer the instance (invites).
@@ -1982,6 +1985,8 @@ impl ClientHandle {
         let sh = &self.shared;
         let wiped = sh.cache.delete_all().await;
         sh.cache.close().await;
+        // A download or upload still going may end later than this.
+        sh.kept_files.end().await;
         if let Some(storage) = &sh.storage {
             storage.delete()?;
         }
