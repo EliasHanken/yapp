@@ -14,6 +14,8 @@ use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
 use support::Ctx;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::TcpStream;
 use yapp_domain::{AttachmentId, ChannelId, ClientMessageId};
 use yapp_protocol::http::{
     AttachmentDto, HistoryResponse, ImageInfo, MessageDto, OpenDirectResponse,
@@ -507,4 +509,86 @@ fn files_under(dir: &Path) -> Vec<String> {
     }
     names.sort();
     names
+}
+
+/// Sends the head of an upload of `length` bytes to `path`, without them.
+async fn begin_upload(c: &Ctx, token: &str, path: &str, length: usize) -> TcpStream {
+    let mut stream = TcpStream::connect(c.srv.addr).await.unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: yapp\r\nAuthorization: Bearer {token}\r\n\
+         Content-Length: {length}\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream
+}
+
+/// The status of the next answer on `stream`, and that answer's end read.
+async fn answer(stream: &mut BufReader<TcpStream>) -> u16 {
+    let (mut status, mut length) = (0, 0);
+    loop {
+        let mut line = String::new();
+        let read = stream.read_line(&mut line).await.expect("an answer");
+        assert!(read > 0, "closed without an answer");
+        let line = line.trim_end().to_ascii_lowercase();
+        if let Some(rest) = line.strip_prefix("http/1.1 ") {
+            status = rest[..3].parse().unwrap();
+        } else if let Some(rest) = line.strip_prefix("content-length: ") {
+            length = rest.parse().unwrap();
+        } else if line.is_empty() {
+            break;
+        }
+    }
+    stream.read_exact(&mut vec![0; length]).await.unwrap();
+    status
+}
+
+/// Refused before the server read all of it: what was sent is read out all the same, so
+/// the connection isn't reset with the answer on it. That it still works is the proof.
+#[sqlx::test(migrations = "./migrations")]
+async fn who_sent_a_refused_upload_hears_why(pool: PgPool) {
+    let config = Config {
+        max_attachment_bytes: 1_000_000,
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let (ours, not_ours) = (c.s.a_general, c.s.b_general);
+    let to = |ch: ChannelId, more: &str| format!("/v1/channels/{ch}/attachments?name=a{more}");
+    for (path, length, status) in [
+        (to(ours, ""), 2_000_000, 413),
+        (to(ours, "&voice=0"), 900_000, 400),
+        (to(not_ours, ""), 900_000, 404),
+    ] {
+        let mut stream = begin_upload(&c, &alice, &path, length).await;
+        let sent = stream.write_all(&vec![7; length]).await;
+        assert!(sent.is_ok(), "{path}: {sent:?}");
+        let mut stream = BufReader::new(stream);
+        assert_eq!(answer(&mut stream).await, status, "{path}");
+        let next = b"GET /healthz HTTP/1.1\r\nHost: yapp\r\n\r\n";
+        stream.write_all(next).await.unwrap();
+        assert_eq!(answer(&mut stream).await, 200, "{path}: the next request");
+    }
+}
+
+/// Only so much is read out, and only for so long: nobody holds a connection that way.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refused_upload_is_not_waited_for_without_end(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let path = format!("/v1/channels/{}/attachments?name=a", c.s.a_general);
+    let at_once = Duration::from_secs(4);
+    for (token, length, within, status) in [
+        // Far too large to read out, and someone we don't know.
+        (alice.as_str(), 1 << 40, at_once, 413),
+        ("nobody", 1_000, at_once, 401),
+    ] {
+        let mut stream = BufReader::new(begin_upload(&c, token, &path, length).await);
+        let answered = tokio::time::timeout(within, answer(&mut stream)).await;
+        assert_eq!(answered.expect("at once"), status);
+    }
+    // One who then sends nothing.
+    let path = format!("{path}&voice=0");
+    let mut stream = BufReader::new(begin_upload(&c, &alice, &path, 1_000).await);
+    let answered = tokio::time::timeout(PATIENCE, answer(&mut stream)).await;
+    assert_eq!(answered.expect("in the end"), 400);
 }
