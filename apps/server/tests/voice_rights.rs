@@ -313,7 +313,7 @@ async fn losing_the_role_that_spared_them_a_lockdown_quiets_them_at_once(pool: P
     assert!(!call.bob_is_muted());
     assert_eq!(call.bob_may_send().as_deref(), Some(&ALL[..]));
 
-    assert_eq!(c.take(&call.alice, bob, steward).await, DONE);
+    assert_eq!(c.take(&call.alice, bob, steward).await, StatusCode::OK);
     assert!(call.bob_is_muted(), "by the time it's answered");
     assert!(call.bob_is_silenced().await, "{:?}", call.bob_may_send());
 }

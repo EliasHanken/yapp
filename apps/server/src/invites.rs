@@ -16,7 +16,9 @@ use crate::apps::outbox;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, DisplayName, InviteId, NewPassword, UserId, Username, WorkspaceId};
+use yapp_domain::{
+    ChannelId, DisplayName, InviteId, NewPassword, Power, UserId, Username, WorkspaceId,
+};
 use yapp_protocol::http::{AuditAction, InviteDto, UserDto};
 
 use crate::auth::{self, SessionMeta, SessionRow};
@@ -24,6 +26,7 @@ use crate::error::AppError;
 use crate::moderation::{self, BanLock};
 use crate::profiles::user_dto;
 use crate::sign_up_ceiling::SignUpCeilings;
+use crate::standing;
 
 use yapp_protocol::invite::CODE_PREFIX;
 
@@ -283,30 +286,52 @@ pub async fn list_for_workspace(
     Ok(rows.into_iter().map(dto).collect())
 }
 
-/// Revoke an invite as `actor`; with `workspace`, only one into that workspace (and the
-/// workspace's audit log records it).
-pub async fn revoke(
+/// Revoke any invite, as someone who administers the server.
+pub async fn revoke(pool: &PgPool, id: InviteId) -> Result<(), AppError> {
+    let revoked =
+        sqlx::query("UPDATE invites SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
+            .bind(id.as_uuid())
+            .execute(pool)
+            .await?
+            .rows_affected();
+    match revoked {
+        0 => Err(AppError::NotFound),
+        _ => Ok(()),
+    }
+}
+
+/// Revoke the invite `id` into `workspace` as `actor`, who may invite there: one they made,
+/// or one of someone below them. Its audit log records it.
+pub async fn revoke_in_workspace(
     pool: &PgPool,
     actor: UserId,
+    workspace: WorkspaceId,
     id: InviteId,
-    workspace: Option<WorkspaceId>,
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
+    // Before reading where they stand: a role given meanwhile counts.
+    moderation::lock_bans(&mut tx, workspace, BanLock::Change).await?;
+    let standing = standing::ensure_may(&mut tx, actor, workspace, Power::ManageInvites).await?;
     let made_by: Option<Option<Uuid>> = sqlx::query_scalar(
         "UPDATE invites SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL \
-         AND ($2::uuid IS NULL OR workspace_id = $2) RETURNING created_by",
+         AND workspace_id = $2 RETURNING created_by",
     )
     .bind(id.as_uuid())
-    .bind(workspace.map(|w| w.as_uuid()))
+    .bind(workspace.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(made_by) = made_by else {
-        return Err(AppError::NotFound);
-    };
-    if let Some(ws) = workspace {
-        let target = made_by.map(UserId::from_uuid);
-        moderation::record(&mut tx, ws, actor, AuditAction::InviteRevoked, target, "").await?;
+    let made_by = made_by.ok_or(AppError::NotFound)?.map(UserId::from_uuid);
+    if made_by != Some(actor) {
+        let maker = match made_by {
+            Some(maker) => standing::level_of(&mut tx, maker, workspace).await?,
+            None => None,
+        };
+        if !standing.level().outranks(maker) {
+            return Err(AppError::Forbidden);
+        }
     }
+    let action = AuditAction::InviteRevoked;
+    moderation::record(&mut tx, workspace, actor, action, made_by, "").await?;
     tx.commit().await?;
     Ok(())
 }

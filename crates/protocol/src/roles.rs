@@ -8,13 +8,19 @@
 //!   `name_taken`, or `conflict` when the workspace has as many as it may.
 //! - `PATCH /v1/workspaces/{id}/roles/{role}` ([`EditRoleRequest`]): `204`.
 //! - `DELETE /v1/workspaces/{id}/roles/{role}`: `204`; whoever had it loses it.
-//! - `PUT`/`DELETE /v1/workspaces/{id}/members/{user}/roles/{role}`: `204`; give someone a
-//!   role, or take it.
+//! - `PUT /v1/workspaces/{id}/members/{user}/roles/{role}`: `204`; give someone a role.
+//! - `DELETE /v1/workspaces/{id}/members/{user}/roles/{role}` ([`RolesWentResponse`]): take
+//!   it from them.
 //!
 //! All but the first need [`Switch::ManageRoles`], and are `forbidden` for a role that
 //! turns on something you don't have, and on someone who isn't below you (yourself aside).
 //! They count against the limit `roles`. The built-in roles are given as before
-//! (`PUT …/members/{user}/role`), by admins and the owner.
+//! (`PUT …/members/{user}/role`), by admins and the owner. To apps with `roles.v1` that
+//! answers `200` with a [`RolesWentResponse`].
+//!
+//! Losing takes along what would undo it. Someone given a lower built-in role loses every
+//! custom role that turns something on. Someone who may no longer manage roles, or only by
+//! a role they gave themselves, loses every role they gave themselves.
 //!
 //! A person whose roles changed hears it as any change to their workspaces:
 //! `directory.changed`.
@@ -125,6 +131,20 @@ pub struct EditRoleRequest {
         deserialize_with = "crate::strict::some_known_all"
     )]
     pub switches: Option<Vec<Switch>>,
+}
+
+/// The custom roles that went from someone along with what was changed, the one asked for not
+/// among them. Whoever may can give one back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RolesWentResponse {
+    #[serde(default)]
+    pub went: Vec<WentRoleDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WentRoleDto {
+    pub id: RoleId,
+    pub name: String,
 }
 
 /// Where you stand in a workspace.

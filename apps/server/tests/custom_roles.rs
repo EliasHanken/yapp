@@ -33,6 +33,8 @@ use yapp_server::db::MIGRATOR;
 use yapp_server::testing::{add_member, insert_channel, insert_workspace};
 
 const DONE: StatusCode = StatusCode::NO_CONTENT;
+/// Taking one says what else went.
+const TAKEN: StatusCode = StatusCode::OK;
 const NO: StatusCode = StatusCode::FORBIDDEN;
 const GONE: StatusCode = StatusCode::NOT_FOUND;
 
@@ -147,7 +149,7 @@ async fn nobody_gives_what_they_dont_have(pool: PgPool) {
     }
     assert_eq!(c.give(alice, kim.id, bouncer).await, DONE);
     assert_eq!(c.take(&bob.token, kim.id, bouncer).await, NO);
-    assert_eq!(c.take(alice, kim.id, bouncer).await, DONE);
+    assert_eq!(c.take(alice, kim.id, bouncer).await, TAKEN);
     assert_eq!(c.edit_role(&bob.token, bouncer, just(&[])).await, NO);
     let renamed = c.edit_role(&bob.token, bouncer, json!({ "name": "Mine" }));
     assert_eq!(renamed.await, NO);
@@ -229,14 +231,14 @@ async fn nobody_changes_someone_who_isnt_below_them(pool: PgPool) {
             let change = just(&[Switch::TimeOut]);
             assert_eq!(c.edit_role(&bob.token, helper, change).await, NO);
         }
-        assert_eq!(c.take(&alice.token, above.id, helper).await, DONE);
+        assert_eq!(c.take(&alice.token, above.id, helper).await, TAKEN);
     }
     // Admins: not each other, nor the owner.
     let (_, other) = c.joined("olga", c.s.ws_a, "admin").await;
     assert_eq!(c.give(&other, erin.id, helper).await, NO);
     assert_eq!(c.give(&erin.token, alice.id, helper).await, NO);
     assert_eq!(c.give(&erin.token, dave.id, helper).await, DONE);
-    assert_eq!(c.take(&erin.token, dave.id, helper).await, DONE);
+    assert_eq!(c.take(&erin.token, dave.id, helper).await, TAKEN);
 
     // Giving kim something made her staff, level with bob. He may take back what he gave;
     // someone else level with her may not.
@@ -244,7 +246,7 @@ async fn nobody_changes_someone_who_isnt_below_them(pool: PgPool) {
     assert_eq!(c.give(&alice.token, dave.id, crew.lead).await, DONE);
     assert_eq!(c.give(&bob.token, kim.id, quiet).await, DONE);
     assert_eq!(c.take(&dave.token, kim.id, quiet).await, NO);
-    assert_eq!(c.take(&bob.token, kim.id, quiet).await, DONE);
+    assert_eq!(c.take(&bob.token, kim.id, quiet).await, TAKEN);
     // Not from someone who rose above him since.
     assert_eq!(c.give(&bob.token, kim.id, quiet).await, DONE);
     let path = format!("/v1/workspaces/{}/members/{}/role", c.s.ws_a, kim.id);
@@ -254,7 +256,7 @@ async fn nobody_changes_someone_who_isnt_below_them(pool: PgPool) {
     assert_eq!(r.status(), DONE);
     assert_eq!(c.take(&bob.token, kim.id, quiet).await, NO);
     // Whoever holds one may put it down.
-    assert_eq!(c.take(&bob.token, bob.id, crew.lead).await, DONE);
+    assert_eq!(c.take(&bob.token, bob.id, crew.lead).await, TAKEN);
     assert_eq!(crew.may(bob).await, Switches::NONE);
 }
 
@@ -281,6 +283,321 @@ async fn an_admin_sets_the_built_in_roles_below_their_own(pool: PgPool) {
     crew.store_newer_switch(moderator).await;
     assert_eq!(set(erin, dave, "moderator").await, NO);
     assert_eq!(set(&crew.alice, dave, "moderator").await, DONE);
+}
+
+/// The names of the custom roles that went with a change, by the answer to it.
+async fn went(answer: reqwest::Response) -> Vec<String> {
+    assert_eq!(answer.status(), StatusCode::OK);
+    let said: Value = answer.json().await.unwrap();
+    let went = said["went"].as_array().unwrap().iter();
+    let mut names: Vec<String> = went
+        .map(|r| r["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+impl Crew {
+    /// `by` gives `who` the built-in `role`.
+    async fn set(&self, by: &Person, who: &Person, role: &str) -> reqwest::Response {
+        let path = format!("/v1/workspaces/{}/members/{}/role", self.c.s.ws_a, who.id);
+        let body = json!({ "role": role });
+        self.c.ask(&by.token, Method::PUT, &path, &body).await
+    }
+
+    async fn holds(&self, who: &Person) -> Vec<RoleId> {
+        self.c.member(&self.alice.token, who.id).await.roles
+    }
+
+    async fn join_link(&self, by: &Person) -> String {
+        let path = format!("/v1/workspaces/{}/invites", self.c.s.ws_a);
+        let r = self.c.post_json(&by.token, &path, &json!({})).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let made: Value = r.json().await.unwrap();
+        made["invite"]["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn live_links(&self, of: &Person) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM invites WHERE created_by = $1 AND revoked_at IS NULL",
+        )
+        .bind(of.id.as_uuid())
+        .fetch_one(&self.c.pool)
+        .await
+        .unwrap()
+    }
+}
+
+/// Being made less than you were isn't undone by roles you hold: those that do something
+/// go with it, whoever gave them, and so do the links you made. Groups stay.
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_lowered_keeps_nothing_by_another_role(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, erin) = (&crew.c, &crew.alice, &crew.erin);
+    let all = c.role(&erin.token, "Everything", &Switch::ALL).await;
+    let host = c.role(&alice.token, "Host", &[Switch::InvitePeople]).await;
+    let group = c.role(&alice.token, "Raid team", &[]).await;
+    assert_eq!(c.give(&erin.token, erin.id, all).await, DONE);
+    for role in [host, group] {
+        assert_eq!(c.give(&alice.token, erin.id, role).await, DONE);
+    }
+    crew.join_link(erin).await;
+    let mut ws = c.gateway(&erin.token).await;
+
+    let answer = crew.set(alice, erin, "member").await;
+    assert_eq!(crew.may(erin).await, Switches::NONE);
+    let she = c.member(&alice.token, erin.id).await;
+    assert_eq!((she.level, she.roles), (Some(Level::Member), vec![group]));
+    assert_eq!(crew.live_links(erin).await, 0);
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(m)) = futures_util::StreamExt::next(&mut ws).await {
+            if m.is_close() {
+                break;
+            }
+        }
+    });
+    assert!(ended.await.is_ok(), "her connection starts over");
+    let log = crew.log().await;
+    for role in ["Everything", "Host"] {
+        assert!(
+            log.contains(&(AuditAction::RoleTaken, role.into())),
+            "{log:?}"
+        );
+    }
+    assert_eq!(went(answer).await, ["Everything", "Host"]);
+    // The owner gives one back, and being made more takes nothing.
+    assert_eq!(c.give(&alice.token, erin.id, host).await, DONE);
+    let raised = crew.set(alice, erin, "moderator").await;
+    assert_eq!(went(raised).await, [""; 0]);
+    assert!(crew.holds(erin).await.contains(&host));
+    // One step down is down too.
+    let lowered = crew.set(alice, erin, "member").await;
+    assert_eq!(went(lowered).await, ["Host"]);
+}
+
+/// Whoever may no longer manage roles keeps none they gave themselves, however it ended.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_someone_gave_themselves_goes_with_managing_roles(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob) = (&crew.c, &crew.alice.token, &crew.bob);
+    let leads = [Switch::ManageRoles, Switch::TimeOut, Switch::MovePeople];
+    let second = c.role(alice, "Second lead", &leads).await;
+    let copy = c.role(&bob.token, "Copy", &leads[1..]).await;
+    let given = c.role(alice, "Given", &[Switch::MovePeople]).await;
+    let ends = ["taken", "deleted", "turned off", "given up"];
+    for how in ends {
+        let lead = c.role(alice, &format!("Lead {how}"), &leads).await;
+        assert_eq!(c.give(alice, bob.id, lead).await, DONE);
+        let _ = c.take(alice, bob.id, crew.lead).await;
+        assert_eq!(c.give(alice, bob.id, given).await, DONE);
+        for role in [copy, second] {
+            assert_eq!(c.give(&bob.token, bob.id, role).await, DONE);
+        }
+        let hand = |token: &str| {
+            let path = format!(
+                "/v1/workspaces/{}/members/{}/roles/{lead}",
+                c.s.ws_a, bob.id
+            );
+            let token = token.to_owned();
+            async move { c.ask(&token, Method::DELETE, &path, &json!({})).await }
+        };
+        let answer = match how {
+            "taken" => Some(hand(alice).await),
+            "given up" => Some(hand(&bob.token).await),
+            "deleted" => {
+                assert_eq!(c.delete_role(alice, lead).await, DONE);
+                None
+            }
+            _ => {
+                let off = just(&[Switch::TimeOut]);
+                assert_eq!(c.edit_role(alice, lead, off).await, DONE);
+                let _ = c.take(alice, bob.id, lead).await;
+                None
+            }
+        };
+        assert_eq!(crew.holds(bob).await, [given], "{how}");
+        let left = Switches::of(&[Switch::MovePeople]);
+        assert_eq!(crew.may(bob).await, left, "{how}");
+        if let Some(answer) = answer {
+            let gone = went(answer).await;
+            assert_eq!(gone, ["Copy", "Second lead"], "{how}: what he gave himself");
+        }
+    }
+    let log = crew.log().await;
+    let copies = log
+        .iter()
+        .filter(|e| **e == (AuditAction::RoleTaken, "Copy".into()));
+    assert_eq!(copies.count(), ends.len());
+}
+
+/// Someone who may manage roles by one given to them keeps what they gave themselves when
+/// they lose another.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_someone_gave_themselves_stays_while_they_manage_roles(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob) = (&crew.c, &crew.alice.token, &crew.bob);
+    let copy = c.role(&bob.token, "Copy", &[Switch::TimeOut]).await;
+    let other = c.role(alice, "Other", &[Switch::TimeOut]).await;
+    assert_eq!(c.give(&bob.token, bob.id, copy).await, DONE);
+    assert_eq!(c.give(alice, bob.id, other).await, DONE);
+    let _ = c.take(alice, bob.id, other).await;
+    let holds = crew.holds(bob).await;
+    assert!(holds.contains(&copy) && holds.len() == 2, "{holds:?}");
+}
+
+/// "Invite people" ends your own links and those of people below you.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_link_is_its_makers_and_of_those_above_them_to_end(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice) = (&crew.c, &crew.alice.token);
+    let host = c.role(alice, "Host", &[Switch::InvitePeople]).await;
+    for who in [&crew.bob, &crew.dave, &crew.kim] {
+        assert_eq!(c.give(alice, who.id, host).await, DONE);
+    }
+    let end = async |by: &Person, link: &str| {
+        let path = format!("/v1/workspaces/{}/invites/{link}", c.s.ws_a);
+        let r = c.ask(&by.token, Method::DELETE, &path, &json!({})).await;
+        r.status()
+    };
+    let (owners, admins) = (
+        crew.join_link(&crew.alice).await,
+        crew.join_link(&crew.erin).await,
+    );
+    let (staffs, members) = (
+        crew.join_link(&crew.dave).await,
+        crew.join_link(&crew.kim).await,
+    );
+    for link in [&owners, &admins, &staffs] {
+        assert_eq!(end(&crew.kim, link).await, NO, "a member who invites");
+    }
+    assert_eq!(end(&crew.bob, &staffs).await, NO, "staff, a colleague's");
+    assert_eq!(end(&crew.bob, &members).await, DONE, "someone below");
+    assert_eq!(end(&crew.erin, &owners).await, NO);
+    assert_eq!(end(&crew.erin, &staffs).await, DONE);
+    assert_eq!(end(&crew.erin, &admins).await, DONE, "her own");
+    assert_eq!(end(&crew.alice, &owners).await, DONE);
+    assert_eq!(end(&crew.alice, &owners).await, GONE, "ended already");
+}
+
+/// Someone made staff while they're being removed or timed out is decided on as staff.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_role_given_meanwhile_counts_when_acting_on_someone(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, dave, kim, ws) = (&crew.c, &crew.dave, &crew.kim, crew.c.s.ws_a);
+    let quiet = c.role(&crew.alice.token, "Quiet", &[Switch::TimeOut]).await;
+    let mut answers = Vec::new();
+    for how in ["timed out", "removed"] {
+        let mut giving = c.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(ws.as_uuid())
+            .execute(&mut *giving)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO member_roles (workspace_id, user_id, role_id) VALUES ($1, $2, $3)",
+        )
+        .bind(ws.as_uuid())
+        .bind(kim.id.as_uuid())
+        .bind(quiet.as_uuid())
+        .execute(&mut *giving)
+        .await
+        .unwrap();
+        let acting = async {
+            let member = format!("/v1/workspaces/{ws}/members/{}", kim.id);
+            match how {
+                "removed" => {
+                    let nothing = json!({});
+                    let r = c.ask(&dave.token, Method::DELETE, &member, &nothing);
+                    r.await.status()
+                }
+                _ => c.time_out(&dave.token, ws, kim.id, 10).await,
+            }
+        };
+        let (did, ()) = tokio::join!(acting, async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            giving.commit().await.unwrap();
+        });
+        answers.push((how, did));
+        let _ = c.take(&crew.alice.token, kim.id, quiet).await;
+    }
+    assert_eq!(answers, [("timed out", NO), ("removed", NO)]);
+}
+
+/// A role's name and look show on whoever has it, so changing them needs what changing what
+/// it does needs.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_role_of_someone_not_below_keeps_its_name_and_look(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, bob) = (&crew.c, &crew.alice.token, &crew.bob);
+    let team = c.role(alice, "Team", &[Switch::MovePeople]).await;
+    let looks = [
+        json!({ "name": "Losers" }),
+        json!({ "icon": "smile" }),
+        json!({ "colour": "rose" }),
+        json!({ "mentionable": false }),
+    ];
+    for holder in [&crew.dave, &crew.erin] {
+        assert_eq!(c.give(alice, holder.id, team).await, DONE);
+        for look in &looks {
+            assert_eq!(
+                c.edit_role(&bob.token, team, look.clone()).await,
+                NO,
+                "{look}"
+            );
+        }
+        let _ = c.take(alice, holder.id, team).await;
+    }
+    assert_eq!(c.give(alice, crew.kim.id, team).await, DONE);
+    for look in looks {
+        assert_eq!(c.edit_role(&bob.token, team, look).await, DONE);
+    }
+    // How the built-in ones look is an admin's to say, whoever has them.
+    for which in [BuiltInRole::Everyone, BuiltInRole::Moderator] {
+        let role = c.built_in(alice, which).await;
+        let look = json!({ "icon": "smile" });
+        assert_eq!(c.edit_role(&crew.erin.token, role, look).await, DONE);
+    }
+}
+
+/// A workspace made by a server from before roles, started again on this database.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_workspace_without_the_built_in_roles_gets_them(pool: PgPool) {
+    let crew = Crew::new(pool).await;
+    let (c, alice, ws) = (&crew.c, &crew.alice.token, crew.c.s.ws_a);
+    let forget = async || {
+        for sql in [
+            "DELETE FROM workspace_roles WHERE workspace_id = $1 AND builtin IS NOT NULL",
+            "UPDATE workspaces SET everyone_moves = true WHERE id = $1",
+        ] {
+            let q = sqlx::query(sql).bind(ws.as_uuid());
+            q.execute(&c.pool).await.unwrap();
+        }
+    };
+    forget().await;
+    assert_eq!(
+        yapp_server::roles::fill_in_built_in(&c.pool).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        yapp_server::roles::fill_in_built_in(&c.pool).await.unwrap(),
+        0
+    );
+    let moves = Switches::of(&[Switch::MovePeople]);
+    assert_eq!(crew.may(&crew.kim).await, moves, "as that server let them");
+    let all = Role::Moderator.switches().and(moves);
+    assert_eq!(crew.may(&crew.dave).await, all);
+
+    // Made while this one runs: filled in by the first who changes something about them.
+    forget().await;
+    let path = format!("/v1/workspaces/{ws}/voice-settings");
+    let off = json!({ "everyone_moves": false });
+    let r = c.ask(alice, Method::PUT, &path, &off).await;
+    assert_eq!(r.status(), DONE);
+    assert_eq!(crew.may(&crew.kim).await, Switches::NONE);
+    forget().await;
+    let r = crew.set(&crew.alice, &crew.kim, "moderator").await;
+    assert!(r.status().is_success(), "{}", r.status());
+    assert_eq!(crew.may(&crew.kim).await, all);
 }
 
 /// Two at once don't add up: the second is decided on what the first left.
@@ -352,7 +669,11 @@ async fn taking_a_role_counts_at_once(pool: PgPool) {
         .await;
     let quiet = async || c.time_out(&bob.token, c.s.ws_a, kim.id, 5).await;
     let lose = async |how: usize| match how {
-        0 => c.take(&alice.token, bob.id, crew.lead).await,
+        0 => {
+            let gone = c.take(&alice.token, bob.id, crew.lead).await;
+            assert_eq!(gone, TAKEN);
+            DONE
+        }
         1 => {
             let change = just(&[Switch::MovePeople]);
             c.edit_role(&alice.token, crew.lead, change).await
@@ -400,9 +721,9 @@ async fn join_links_end_with_the_role_that_let_their_maker_invite(pool: PgPool) 
         assert_eq!(c.give(alice, bob.id, role).await, DONE);
     }
     invite().await;
-    assert_eq!(c.take(alice, bob.id, guide).await, DONE);
+    assert_eq!(c.take(alice, bob.id, guide).await, TAKEN);
     assert_eq!(live().await, 1, "he still may");
-    assert_eq!(c.take(alice, bob.id, host).await, DONE);
+    assert_eq!(c.take(alice, bob.id, host).await, TAKEN);
     assert_eq!(live().await, 0);
 
     assert_eq!(c.give(alice, bob.id, host).await, DONE);
@@ -433,7 +754,7 @@ async fn every_change_to_roles_is_in_the_audit_log_and_nothing_else_is(pool: PgP
         assert_eq!(c.give(alice, kim.id, helper).await, DONE);
     }
     for _ in 0..2 {
-        assert_eq!(c.take(alice, kim.id, helper).await, DONE);
+        assert_eq!(c.take(alice, kim.id, helper).await, TAKEN);
     }
     assert_eq!(c.delete_role(&bob.token, helper).await, NO);
     assert_eq!(c.delete_role(alice, helper).await, DONE);
@@ -588,6 +909,8 @@ async fn names_are_plain_and_nobody_elses(pool: PgPool) {
         "  ",
         "Admin",
         "everyone",
+        "\u{410}dmin", // a Cyrillic A
+        "\u{ff21}\u{ff44}\u{ff4d}\u{ff49}\u{ff4e}",
         "a\nb",
         "x\u{202e}y",
         &"x".repeat(33),
@@ -676,7 +999,7 @@ async fn roles_arent_changed_without_end(pool: PgPool) {
     let alice = c.login("alice").await;
     let role = c.role(&alice, "Helper", &[]).await;
     assert_eq!(c.give(&alice, c.s.bob, role).await, DONE);
-    assert_eq!(c.take(&alice, c.s.bob, role).await, DONE);
+    assert_eq!(c.take(&alice, c.s.bob, role).await, TAKEN);
     let over = c.give(&alice, c.s.bob, role).await;
     assert_eq!(over, StatusCode::TOO_MANY_REQUESTS);
 }
