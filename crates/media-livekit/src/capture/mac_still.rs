@@ -1,6 +1,7 @@
 //! Stills with ScreenCaptureKit's `SCScreenshotManager` (macOS 14), for quick capture.
-//! Unlike a share, a still is of the whole display, this app's own windows included: it
-//! is what the person sees, and they cut out the part to send.
+//! Unlike a share, a still is of the whole display, this app's main window included: it
+//! is what the person sees, and they cut out the part to send. Only the windows the
+//! caller names (quick capture's own) are left out.
 //!
 //! Permission: Screen Recording. [`StillSource::permitted`] and [`StillSource::stills`]
 //! never prompt; [`StillSource::ask`] does (`CGRequestScreenCaptureAccess`).
@@ -24,12 +25,12 @@ use objc2_core_video::{
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
-    SCStreamErrorCode,
+    SCStreamErrorCode, SCWindow,
 };
 
 use super::CaptureError;
 use super::mac::{ANSWER_TIMEOUT, Shareable, at_least, in_pixels, shareable};
-use super::still::{Still, StillOf, StillSource, without_gaps};
+use super::still::{Still, StillOf, StillSource, those_taken, without_gaps};
 
 /// Four bytes a pixel, as GPUI draws them.
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
@@ -58,34 +59,44 @@ impl StillSource for ScreenshotManager {
         CGRequestScreenCaptureAccess();
     }
 
-    fn stills(&self, displays: &[StillOf]) -> Result<Vec<Still>, CaptureError> {
+    fn stills(&self, displays: &[StillOf], leave_out: &[u64]) -> Result<Vec<Still>, CaptureError> {
         if !self.permitted() {
             return Err(CaptureError::NotPermitted);
         }
         let all = shareable(Shareable::Everything)?;
         // SAFETY: plain getters on objects ScreenCaptureKit returned.
-        let there: Vec<_> = unsafe { all.displays() }.iter().collect();
+        let (there, windows) = unsafe { (all.displays(), all.windows()) };
+        let without: Vec<_> = (windows.iter())
+            // SAFETY: as above.
+            .filter(|w| leave_out.contains(&u64::from(unsafe { w.windowID() })))
+            .collect();
+        let without = NSArray::from_retained_slice(&without);
         // All asked for before any answer is waited for, so they show one moment.
-        let answers = (displays.iter())
+        let answers: Vec<Result<Answer, CaptureError>> = (displays.iter())
             .map(|of| {
                 // SAFETY: as above.
                 let display = (there.iter())
                     .find(|d| u64::from(unsafe { d.displayID() }) == of.display)
                     .ok_or(CaptureError::NotFound)?;
-                screenshot(of.display, display)
+                screenshot(of.display, &display, &without)
             })
-            .collect::<Result<Vec<Answer>, _>>()?;
-        (answers.into_iter())
+            .collect();
+        let taken = (answers.into_iter())
             .map(|answer| {
-                (answer.recv_timeout(ANSWER_TIMEOUT))
+                (answer?.recv_timeout(ANSWER_TIMEOUT))
                     .map_err(|_| CaptureError::Failed("ScreenCaptureKit didn't answer".into()))?
             })
-            .collect()
+            .collect();
+        those_taken(taken)
     }
 }
 
-/// Ask for a picture of `display`, all of it, in its own pixels.
-fn screenshot(id: u64, display: &SCDisplay) -> Result<Answer, CaptureError> {
+/// Ask for a picture of `display`, all of it but the windows `without`, in its own pixels.
+fn screenshot(
+    id: u64,
+    display: &SCDisplay,
+    without: &NSArray<SCWindow>,
+) -> Result<Answer, CaptureError> {
     // SAFETY: a standard initialiser with a display ScreenCaptureKit gave us; plain
     // getters and setters on fresh objects. The colour space's name is a constant that
     // lives as long as the process.
@@ -93,7 +104,7 @@ fn screenshot(id: u64, display: &SCDisplay) -> Result<Answer, CaptureError> {
         let filter: Retained<SCContentFilter> = SCContentFilter::initWithDisplay_excludingWindows(
             SCContentFilter::alloc(),
             display,
-            &NSArray::new(),
+            without,
         );
         let info = SCShareableContent::infoForFilter(&filter);
         let (rect, scale) = (info.contentRect(), f64::from(info.pointPixelScale()));

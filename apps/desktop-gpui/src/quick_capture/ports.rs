@@ -3,7 +3,7 @@
 //! from other apps: tests put their own in.
 
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::{App, Bounds, DisplayId, Global, Pixels, PlatformDisplay, Size, Window, point, px};
 use gpui::{WindowBounds, WindowKind, WindowOptions};
@@ -16,11 +16,45 @@ pub(crate) struct Ports {
     pub stills: Arc<dyn StillSource>,
     /// The shortcut; `None` where the system has none for us yet.
     pub keys: Option<Rc<dyn GlobalKeys>>,
-    /// Show this window even while YAPP is hidden (on macOS, its window closed).
-    pub float: fn(&Window),
+    /// Show this window even while YAPP is hidden (on macOS, its window closed). Answers
+    /// with the system's number for it, as [`StillSource::stills`] leaves windows out by.
+    pub float: fn(&Window) -> Option<u64>,
 }
 
 impl Global for Ports {}
+
+/// Shows quick capture's own windows, and remembers their numbers so that no picture has
+/// them in it. A number stays after its window closed (it's eight bytes): the window may
+/// still be fading when the next picture is taken.
+#[derive(Clone)]
+pub(super) struct Floating {
+    show: fn(&Window) -> Option<u64>,
+    numbers: Arc<Mutex<Vec<u64>>>,
+}
+
+impl Floating {
+    pub(super) fn new(ports: &Ports) -> Self {
+        Floating {
+            show: ports.float,
+            numbers: Arc::default(),
+        }
+    }
+
+    pub(super) fn show(&self, window: &Window) {
+        let Some(number) = (self.show)(window) else {
+            return;
+        };
+        let mut numbers = self.numbers.lock().unwrap_or_else(PoisonError::into_inner);
+        if !numbers.contains(&number) {
+            numbers.push(number);
+        }
+    }
+
+    /// The numbers so far, for the thread that takes the pictures.
+    pub(super) fn numbers(&self) -> Arc<Mutex<Vec<u64>>> {
+        self.numbers.clone()
+    }
+}
 
 /// Put `ports` in place, before the first window opens. Without them there is no quick
 /// capture: Windows and Linux for now.

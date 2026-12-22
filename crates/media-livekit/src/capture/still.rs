@@ -46,10 +46,38 @@ pub trait StillSource: fmt::Debug + Send + Sync {
     /// used it.
     fn ask(&self);
 
-    /// A still of each of `displays`, everything on it but the mouse pointer. Blocks,
-    /// for up to a few seconds if the system is slow. Never prompts:
+    /// A still of each of `displays`, everything on it but the mouse pointer and the
+    /// windows in `leave_out` (the system's numbers for them; others' and unknown ones
+    /// are no error). A display it has no picture of (unplugged a moment ago, a mirror) is
+    /// missing from the answer; with no picture at all that's an error. Blocks, for up to
+    /// a few seconds if the system is slow. Never prompts:
     /// [`CaptureError::NotPermitted`] without permission.
-    fn stills(&self, displays: &[StillOf]) -> Result<Vec<Still>, CaptureError>;
+    fn stills(&self, displays: &[StillOf], leave_out: &[u64]) -> Result<Vec<Still>, CaptureError>;
+}
+
+/// The pictures that came, one answer a display; why not, if none did.
+pub(super) fn those_taken(
+    answers: Vec<Result<Still, CaptureError>>,
+) -> Result<Vec<Still>, CaptureError> {
+    let mut taken = Vec::new();
+    let mut why = CaptureError::NotFound;
+    for answer in answers {
+        match answer {
+            Ok(still) => taken.push(still),
+            Err(e) => {
+                tracing::warn!("no picture of a display: {e}");
+                // What the person can do something about goes first.
+                if why != CaptureError::NotPermitted {
+                    why = e;
+                }
+            }
+        }
+    }
+    if taken.is_empty() {
+        Err(why)
+    } else {
+        Ok(taken)
+    }
 }
 
 /// This platform's stills; `None` where there are none yet (Windows and Linux), or this
@@ -96,6 +124,8 @@ pub struct TestStills {
     asked: Arc<AtomicUsize>,
     taken: Arc<AtomicUsize>,
     fails: Arc<Mutex<Option<CaptureError>>>,
+    lost: Arc<Mutex<Option<u64>>>,
+    left_out: Arc<Mutex<Vec<u64>>>,
 }
 
 impl Default for TestStills {
@@ -105,6 +135,8 @@ impl Default for TestStills {
             asked: Arc::default(),
             taken: Arc::default(),
             fails: Arc::default(),
+            lost: Arc::default(),
+            left_out: Arc::default(),
         }
     }
 }
@@ -132,6 +164,16 @@ impl TestStills {
     /// Fail every still with `error`; `None` to work again.
     pub fn fail_with(&self, error: Option<CaptureError>) {
         *self.fails.lock().unwrap_or_else(|p| p.into_inner()) = error;
+    }
+
+    /// Have no picture of `display` from now on, as if it was just unplugged.
+    pub fn lose(&self, display: u64) {
+        *self.lost.lock().unwrap_or_else(|p| p.into_inner()) = Some(display);
+    }
+
+    /// The windows left out of the stills taken last.
+    pub fn left_out(&self) -> Vec<u64> {
+        (self.left_out.lock().unwrap_or_else(|p| p.into_inner())).clone()
     }
 
     /// How often the permission was asked for.
@@ -171,7 +213,7 @@ impl StillSource for TestStills {
         self.asked.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn stills(&self, displays: &[StillOf]) -> Result<Vec<Still>, CaptureError> {
+    fn stills(&self, displays: &[StillOf], leave_out: &[u64]) -> Result<Vec<Still>, CaptureError> {
         if !self.permitted() {
             return Err(CaptureError::NotPermitted);
         }
@@ -179,19 +221,25 @@ impl StillSource for TestStills {
             return Err(e);
         }
         self.taken.fetch_add(1, Ordering::SeqCst);
-        Ok((displays.iter().enumerate())
+        *self.left_out.lock().unwrap_or_else(|p| p.into_inner()) = leave_out.to_vec();
+        let lost = *self.lost.lock().unwrap_or_else(|p| p.into_inner());
+        let answers = (displays.iter().enumerate())
             .map(|(index, of)| {
+                if lost == Some(of.display) {
+                    return Err(CaptureError::NotFound);
+                }
                 let pixels = |points: f32| (points * Self::scale(index)).round().max(1.0) as u32;
                 let (width, height) = (pixels(of.width), pixels(of.height));
                 let bgra = drawn(index, width, height);
-                Still {
+                Ok(Still {
                     display: of.display,
                     width,
                     height,
                     bgra,
-                }
+                })
             })
-            .collect())
+            .collect();
+        those_taken(answers)
     }
 }
 
@@ -227,7 +275,7 @@ mod tests {
 
     #[test]
     fn test_stills_come_at_each_displays_own_scale() {
-        let stills = TestStills::default().stills(&TWO).unwrap();
+        let stills = TestStills::default().stills(&TWO, &[]).unwrap();
         let sizes: Vec<_> = (stills.iter())
             .map(|s| (s.display, s.width, s.height, s.bgra.len()))
             .collect();
@@ -252,13 +300,31 @@ mod tests {
     fn without_permission_there_are_no_stills_and_nobody_is_asked() {
         let source = TestStills::default();
         source.permit(false);
-        assert_eq!(source.stills(&TWO), Err(CaptureError::NotPermitted));
+        assert_eq!(source.stills(&TWO, &[]), Err(CaptureError::NotPermitted));
         assert_eq!((source.asked(), source.taken()), (0, 0));
     }
 
     #[test]
+    fn a_display_without_a_picture_doesnt_cost_the_others_theirs() {
+        let source = TestStills::default();
+        source.lose(TWO[0].display);
+        let taken = source.stills(&TWO, &[]).unwrap();
+        let displays: Vec<_> = taken.iter().map(|s| s.display).collect();
+        assert_eq!(displays, [TWO[1].display]);
+        assert_eq!(
+            source.stills(&TWO[..1], &[]),
+            Err(CaptureError::NotFound),
+            "none at all is said"
+        );
+        let refused = Err(CaptureError::NotPermitted);
+        let answers = vec![Err(CaptureError::NotFound), refused.clone()];
+        assert_eq!(those_taken(answers).map(|_| ()), refused.map(|_: Still| ()));
+        assert_eq!(those_taken(Vec::new()), Err(CaptureError::NotFound));
+    }
+
+    #[test]
     fn a_still_never_prints_its_pixels() {
-        let still = &TestStills::default().stills(&TWO).unwrap()[1];
+        let still = &TestStills::default().stills(&TWO, &[]).unwrap()[1];
         assert_eq!(format!("{still:?}"), "Still(9, 20x10)");
     }
 }

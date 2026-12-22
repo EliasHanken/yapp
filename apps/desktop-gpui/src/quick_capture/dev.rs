@@ -43,9 +43,15 @@ mod tests {
     #[test]
     fn each_value_behaves_as_it_says() {
         let source = |value| stills(Some(value)).unwrap().unwrap();
-        assert_eq!(source("1").stills(&[]), Ok(Vec::new()));
+        assert!(source("1").permitted());
+        let of = yapp_media_livekit::capture::still::StillOf {
+            display: 1,
+            width: 4.0,
+            height: 3.0,
+        };
+        assert_eq!(source("1").stills(&[of], &[]).map(|s| s.len()), Ok(1));
         assert!(!source("denied").permitted());
         assert!(source("fails").permitted());
-        assert!(source("fails").stills(&[]).is_err());
+        assert!(source("fails").stills(&[], &[]).is_err());
     }
 }

@@ -113,7 +113,7 @@ impl App {
         let ports = Ports {
             stills: Arc::new(stills.clone()),
             keys: Some(Rc::new(keys.clone())),
-            float: |_| {},
+            float: |window| Some(window.window_handle().window_id().as_u64()),
         };
         let shown: Rc<RefCell<Vec<ChannelId>>> = Rc::default();
         let capture = cx.update(|cx| {

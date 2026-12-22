@@ -10,7 +10,7 @@
 //! The picture stays in this process's memory until the undo time ends: nothing is
 //! written to disk or sent before that, and Esc, signing out or quitting drops it.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use gpui::{
@@ -49,6 +49,7 @@ pub(crate) use card::ICON;
 use card::{Card, CardEvent, Draft};
 use notice::{About, Notice, NoticeEvent};
 use overlay::{Number, Overlay, OverlayEvent};
+use ports::Floating;
 pub(crate) use ports::{Ports, install};
 use region::Crop;
 use shortcut::Shortcut;
@@ -160,6 +161,7 @@ pub(crate) struct QuickCapture {
     rt: tokio::runtime::Handle,
     ports: Ports,
     prefs: QuickCapturePrefs,
+    floating: Floating,
     stage: Stage,
     /// Counts what `stage` went through, so what was started for an earlier one is
     /// thrown away when it arrives.
@@ -205,6 +207,7 @@ impl QuickCapture {
             client,
             rt,
             ports,
+            floating: Floating::new(&ports),
             stage: Stage::Idle,
             turn: 0,
             sending: Vec::new(),
@@ -265,9 +268,9 @@ impl QuickCapture {
                 None => return,
             },
         };
-        let float = self.ports.float;
+        let floating = self.floating.clone();
         let _ = begun.update(cx, |_, window, _| {
-            float(window);
+            floating.show(window);
             window.activate_window();
         });
     }
@@ -318,11 +321,11 @@ impl QuickCapture {
         self.turn_to(Stage::Working);
         let turn = self.turn;
         let bounds = gpui::Bounds::centered(Some(display), size, cx);
-        let float = self.ports.float;
+        let floating = self.floating.clone();
         let window = cx.open_window(
             ports::window_options(display, bounds, true),
             move |window, cx| {
-                float(window);
+                floating.show(window);
                 build(window, cx)
             },
         );
@@ -429,11 +432,14 @@ impl QuickCapture {
         self.ask_for_people(cx);
         let stills = self.ports.stills.clone();
         let background = cx.background_executor().clone();
+        let ours = self.floating.numbers();
         let taking = cx.background_executor().spawn(async move {
             if !after.is_zero() {
                 background.timer(after).await;
             }
-            let taken = stills.stills(&wanted)?;
+            // As late as possible: a note may have opened meanwhile.
+            let ours = (ours.lock().unwrap_or_else(PoisonError::into_inner)).clone();
+            let taken = stills.stills(&wanted, &ours)?;
             Ok(taken.into_iter().map(drawable).collect::<Vec<_>>())
         });
         cx.spawn(async move |this, cx| {
@@ -471,7 +477,7 @@ impl QuickCapture {
             .collect();
         // The last one opened gets the keyboard.
         opening.sort_by_key(|(_, display, ..)| Some(*display) == main);
-        let float = self.ports.float;
+        let floating = self.floating.clone();
         cx.spawn(async move |this, cx| {
             let mut shots = Vec::new();
             for (number, display, drawn, size) in opening {
@@ -480,10 +486,11 @@ impl QuickCapture {
                 let owner = this.clone();
                 let bounds = gpui::Bounds::new(gpui::Point::default(), size);
                 let window = cx.update(|cx| {
+                let floating = floating.clone();
                     cx.open_window(
                         ports::window_options(display, bounds, true),
                         move |window, cx| {
-                            float(window);
+                            floating.show(window);
                             let theme = appearance::theme(window, cx);
                             let overlay =
                                 cx.new(|cx| Overlay::new(shown, still, number, theme, window, cx));
@@ -735,12 +742,12 @@ impl QuickCapture {
             return id;
         };
         let bounds = ports::corner(&*on, status::SIZE, slot);
-        let float = self.ports.float;
+        let floating = self.floating.clone();
         let window = cx.open_window(
             // Without the keyboard: you're back in the app you were in.
             ports::window_options(on.id(), bounds, false),
             move |window, cx| {
-                float(window);
+                floating.show(window);
                 let theme = appearance::theme(window, cx);
                 status.update(cx, |s, cx| s.set_theme(theme, cx));
                 status

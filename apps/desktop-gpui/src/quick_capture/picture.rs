@@ -124,7 +124,7 @@ mod tests {
             width: 150.0,
             height: 120.0,
         };
-        TestStills::default().stills(&[of]).unwrap().remove(0)
+        TestStills::default().stills(&[of], &[]).unwrap().remove(0)
     }
 
     #[test]
