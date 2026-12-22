@@ -130,6 +130,7 @@ mod status_sentence;
 mod sticker_shelves;
 mod sticker_suggestions;
 mod suggestions;
+mod tabbing;
 mod text_input;
 mod text_layout;
 mod text_model;
@@ -252,6 +253,7 @@ fn main() {
         ui::menu::bind_keys(cx);
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
+        tabbing::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),

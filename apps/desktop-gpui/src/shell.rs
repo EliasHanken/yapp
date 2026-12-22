@@ -200,6 +200,9 @@ pub struct Shell {
     pub(crate) remind_unless_replied: bool,
     /// The open channel you marked unread: it isn't marked read again while you stay.
     pub(crate) kept_unread: Option<ChannelId>,
+    /// Around the channel's composer and the thread's: whether the keys are inside.
+    pub(crate) composer_focus: FocusHandle,
+    pub(crate) thread_composer_focus: FocusHandle,
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
     pub(crate) channel_menu:
         crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
@@ -513,6 +516,8 @@ impl Shell {
             remind_unless_replied: false,
             row_menu_keys: crate::ui::menu::MenuState::new(cx),
             kept_unread: None,
+            composer_focus: cx.focus_handle(),
+            thread_composer_focus: cx.focus_handle(),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             mute_end_watch: None,
             poll_voters: Default::default(),
@@ -1541,7 +1546,7 @@ impl Shell {
         self.open_modal(ModalKind::NewItem, dialog, sub, window, cx);
     }
 
-    fn new_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(w) = self.workspaces.get(self.ws_ix) {
             let item = NewItem::Channel {
                 workspace: w.id,
@@ -2658,6 +2663,16 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
                 this.escape(window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::tabbing::NextControl, window, cx| {
+                    this.step_control(true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::tabbing::PreviousControl, window, cx| {
+                    this.step_control(false, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &NextChannel, _, cx| this.step_channel(1, cx)))
             .on_action(cx.listener(|this, _: &PrevChannel, _, cx| this.step_channel(-1, cx)))
             .on_action(cx.listener(|this, _: &NextUnread, _, cx| this.step_unread(true, cx)))

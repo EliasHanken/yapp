@@ -58,6 +58,7 @@ pub(crate) fn open(
         crate::confirm::bind_keys(cx);
         crate::ui::menu::bind_keys(cx);
         crate::message_row::bind_keys(cx);
+        crate::tabbing::bind_keys(cx);
         crate::bind_keys(cx);
     });
     let mut kept = None;
