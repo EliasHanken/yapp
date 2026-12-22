@@ -407,21 +407,34 @@ pub(crate) mod testing {
         seen.len()
     }
 
-    /// Run `rt`'s jobs, then the tasks waiting on them, until `done` says so or about a
-    /// second has passed. Says whether `done` did. Both run here, on the test's thread.
+    /// Run `rt`'s jobs, then the tasks waiting on them, until `done` says so. Both run
+    /// here, on the test's thread. Gives up, and says so, only after far longer than any
+    /// job takes: on a busy machine one may take seconds.
     pub(crate) fn run_jobs_until(
         rt: &tokio::runtime::Runtime,
         cx: &mut VisualTestContext,
         mut done: impl FnMut(&mut VisualTestContext) -> bool,
     ) -> bool {
-        for _ in 0..200 {
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
             cx.run_until_parked();
             if done(cx) {
                 return true;
             }
+            if std::time::Instant::now() > give_up {
+                return false;
+            }
             rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(5)).await });
         }
-        false
+    }
+
+    /// The same for about a second, for what isn't to happen.
+    pub(crate) fn run_jobs(rt: &tokio::runtime::Runtime, cx: &mut VisualTestContext) {
+        let mut rounds = 0;
+        run_jobs_until(rt, cx, |_| {
+            rounds += 1;
+            rounds > 200
+        });
     }
 
     mod tests {

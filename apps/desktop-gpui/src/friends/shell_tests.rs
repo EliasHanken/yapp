@@ -11,7 +11,7 @@ use yapp_domain::ChannelId;
 use super::tests::{incoming, lists, person};
 use super::{FriendAction, OFFLINE};
 use crate::a11y_tree;
-use crate::form::testing::{offline_client_with, run_jobs_until};
+use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
 use crate::shell::{ModalKind, Shell};
 use yapp_client_core::friends::FriendState;
 use yapp_protocol::friends::FriendsResponse;
@@ -259,11 +259,11 @@ fn remove_friend_asks_first_and_sends_nothing_before_yes(cx: &mut TestAppContext
         tree.labelled("Remove Mira as a friend?").role,
         "AlertDialog"
     );
-    let _ = run_jobs_until(&o.rt, o.cx, |_| false);
+    run_jobs(&o.rt, o.cx);
     assert_eq!(toast(&mut o), None, "nothing sent");
     // No: still nothing.
     o.cx.simulate_keystrokes("escape");
-    let _ = run_jobs_until(&o.rt, o.cx, |_| false);
+    run_jobs(&o.rt, o.cx);
     assert_eq!(toast(&mut o), None);
 }
 

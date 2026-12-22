@@ -18,8 +18,13 @@ use crate::{Headless, Pace};
 /// Longer than anything here takes on a busy machine.
 const T: Duration = Duration::from_secs(20);
 
+/// Held by the test whose call is on: each encodes video, which is much for a small machine
+/// to do several times over.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// One call through the LiveKit under test.
 struct Placed {
+    _turn: tokio::sync::MutexGuard<'static, ()>,
     call: LiveKitCall,
     media: LiveKit,
     channel: String,
@@ -33,6 +38,7 @@ async fn placed() -> Option<Placed> {
         eprintln!("skipped: set YAPP_TEST_LIVEKIT_URL (see tests/calls.rs's header)");
         return None;
     };
+    let turn = TURN.lock().await;
     let media = LiveKit::new(LiveKitConfig {
         api_url: url.replacen("ws", "http", 1),
         public_url: url,
@@ -78,6 +84,7 @@ async fn placed() -> Option<Placed> {
     .await
     .unwrap();
     Some(Placed {
+        _turn: turn,
         call,
         media,
         channel: channel.to_string(),
@@ -107,7 +114,40 @@ impl Placed {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        eprintln!(
+            "{source} carried isn't {wanted} after {T:?}: {}",
+            self.sending().await
+        );
         false
+    }
+
+    /// What the call's own video is doing, to tell one that isn't published, encoded or
+    /// sent from one that LiveKit didn't take.
+    async fn sending(&self) -> String {
+        let room = &self.call.room;
+        let published = room.local_participant().track_publications();
+        let mut said = format!(
+            "{:?}, publishes {}",
+            room.connection_state(),
+            published.len()
+        );
+        let stats = room.get_stats().await.map(|s| s.publisher_stats);
+        for stat in stats.unwrap_or_default() {
+            if let RtcStats::OutboundRtp(out) = stat
+                && out.stream.kind == "video"
+            {
+                said += &format!(
+                    "; {} by {:?}: {} frames encoded, {} bytes sent, aiming at {} bit/s, held back by {:?}",
+                    out.outbound.rid,
+                    out.outbound.encoder_implementation,
+                    out.outbound.frames_encoded,
+                    out.sent.bytes_sent,
+                    out.outbound.target_bitrate,
+                    out.outbound.quality_limitation_reason,
+                );
+            }
+        }
+        said
     }
 
     async fn reconnect_in_full(&self) {
