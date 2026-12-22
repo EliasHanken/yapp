@@ -1,7 +1,7 @@
 //! The Apps page as assistive technology gets it: an installed app's card with its
 //! state and actions, and a review naming what's approved.
 
-use gpui::TestAppContext;
+use gpui::{Context, TestAppContext};
 use time::macros::datetime;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
@@ -288,4 +288,33 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
             .all(|n| n.label.as_deref() != Some("Choose a manifest…")),
         "the review takes Install's place"
     );
+}
+
+/// The chat's commands follow at once, also when the answer got lost: the change may
+/// have been made.
+#[gpui::test]
+fn adding_or_removing_an_app_looks_for_the_open_channels_commands(cx: &mut TestAppContext) {
+    use crate::composer::ComposeTarget::Channel;
+    let acme = crate::shell_fixture::workspace("Acme", yapp_domain::Role::Owner, &["general"]);
+    let mut o = crate::shell_fixture::open(cx, vec![acme], vec![]);
+    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    let settings = o.shell(|s, _, _| s.settings_panel()).expect("Settings");
+    let changes: [fn(&mut AppsPage, &mut Context<AppsPage>); 2] = [
+        |p, cx| p.uninstall(yapp_domain::InstallationId::new(), "Poll".into(), cx),
+        |p, cx| {
+            let approval = Approval {
+                version: "1.0.0".into(),
+                scopes: vec![],
+            };
+            p.add(yapp_domain::AppId::new(), approval, "Added".into(), cx)
+        },
+    ];
+    for change in changes {
+        assert!(o.until(|s| !s.looking_for_commands(Channel)));
+        o.shell(|_, _, cx| {
+            let apps = settings.read(cx).apps.clone().expect("the Apps page");
+            apps.update(cx, change);
+        });
+        assert!(o.until(|s| s.looking_for_commands(Channel)));
+    }
 }

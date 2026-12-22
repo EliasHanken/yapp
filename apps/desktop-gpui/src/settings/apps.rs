@@ -37,6 +37,8 @@ pub(super) use view::{card, handover_box, review_card, scope_list};
 pub enum AppsEvent {
     /// Ask this before doing it.
     Confirm(Confirmation),
+    /// An app was added, removed or changed here.
+    Changed,
 }
 
 impl EventEmitter<AppsEvent> for AppsPage {}
@@ -145,6 +147,13 @@ impl AppsPage {
                 cx.notify();
             });
         }));
+    }
+
+    /// An action on an app is over: fetch the list again, and have the chat follow. Also
+    /// when it failed: the answer may have got lost after the change was made.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(AppsEvent::Changed);
+        self.reload(cx);
     }
 
     // ---- bringing a manifest -------------------------------------------------------
@@ -309,7 +318,7 @@ impl AppsPage {
                     Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
                     Err(e) => this.notice = Some(Err(e.to_string())),
                 }
-                this.reload(cx);
+                this.changed(cx);
             });
         }));
         cx.notify();
@@ -375,7 +384,7 @@ impl AppsPage {
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
                 });
-                this.reload(cx);
+                this.changed(cx);
             });
         }));
     }
@@ -465,7 +474,7 @@ impl AppsPage {
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
                 });
-                this.reload(cx);
+                this.changed(cx);
             });
         }));
     }

@@ -263,7 +263,13 @@ impl AppsPage {
 
     /// Add `app` to the workspace, approving exactly what its row showed; `added` says it
     /// worked.
-    fn add(&mut self, app: AppId, approval: Approval, added: String, cx: &mut Context<Self>) {
+    pub(super) fn add(
+        &mut self,
+        app: AppId,
+        approval: Approval,
+        added: String,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
@@ -281,7 +287,7 @@ impl AppsPage {
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
                 });
-                this.reload(cx);
+                this.changed(cx);
                 cx.notify();
             });
         }));
