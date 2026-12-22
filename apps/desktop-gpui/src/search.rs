@@ -340,9 +340,12 @@ impl SearchOverlay {
             .collect();
         let me = self.client.user_id();
         // Asked each time: you may join or leave voice while the palette is open.
-        let in_voice = self.client.my_voice_channel().is_some();
+        let offer = palette::Offers {
+            voice: self.client.my_voice_channel().is_some(),
+            camera: crate::camera::camera_shown() && self.client.has_camera(),
+        };
         hits.extend(
-            palette::commands(&query, in_voice)
+            palette::commands(&query, offer)
                 .into_iter()
                 .map(Hit::Command),
         );

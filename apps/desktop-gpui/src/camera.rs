@@ -9,7 +9,9 @@
 
 use std::collections::HashSet;
 
-use yapp_client_core::call::{CameraError, CameraStop, CameraView, TileSize, YourCamera};
+use yapp_client_core::call::{
+    CameraEffectFallback, CameraError, CameraSettings, CameraStop, CameraView, TileSize, YourCamera,
+};
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
@@ -138,6 +140,39 @@ pub(crate) fn denied(os: &str) -> &'static str {
     }
 }
 
+/// The system's own page where that is changed, if `os` has one that opens by address.
+pub(crate) fn privacy_page(os: &str) -> Option<&'static str> {
+    match os {
+        "macos" => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"),
+        "windows" => Some("ms-settings:privacy-webcam"),
+        _ => None,
+    }
+}
+
+/// What to say while your effect isn't running as chosen: what others get instead, which
+/// is never your room.
+pub(crate) fn effect_note(fallback: CameraEffectFallback) -> &'static str {
+    match fallback {
+        CameraEffectFallback::Reduced => {
+            "This computer is slow for your camera effect, so its edges follow you less closely."
+        }
+        CameraEffectFallback::TooSlow => {
+            "This computer can't keep up with your camera effect: for now it covers the whole \
+             picture, you too. Turn the camera off, or pick No effect to be seen."
+        }
+        CameraEffectFallback::Unavailable => {
+            "Your camera effect stopped working: for now it covers the whole picture, you too. \
+             Turn the camera off, or pick No effect to be seen."
+        }
+    }
+}
+
+/// Whether turning the camera on opens the preview first: until you turned it on from
+/// there once, or always, if you chose that.
+pub(crate) fn previews_first(settings: &CameraSettings) -> bool {
+    settings.preview_first || !settings.previewed
+}
+
 /// What to tell you when turning the camera on was turned down before it began. A
 /// refusal that also stops the camera (the call is full, not allowed, a failure) says
 /// so through [`camera_note`], once.
@@ -162,6 +197,10 @@ pub(crate) struct YourCameraNote {
     seen: YourCamera,
     /// Why it stopped or couldn't start, until you close it or turn it on again.
     pub note: Option<String>,
+    /// Why your effect isn't running as chosen, as last seen.
+    effect: Option<CameraEffectFallback>,
+    /// The same, until you close it.
+    pub effect_note: Option<&'static str>,
 }
 
 impl YourCameraNote {
@@ -176,6 +215,17 @@ impl YourCameraNote {
             None => {}
         }
         self.seen = now;
+    }
+
+    /// Your effect falls back as `now` says. Slightly slower is no news in a call: the
+    /// picture is still what you chose.
+    pub(crate) fn effect_changed(&mut self, now: Option<CameraEffectFallback>) {
+        if now != self.effect {
+            self.effect = now;
+            self.effect_note = now
+                .filter(|why| *why != CameraEffectFallback::Reduced)
+                .map(effect_note);
+        }
     }
 }
 
@@ -353,6 +403,32 @@ mod tests {
         assert!(yours.note.is_some(), "the same news again keeps it");
         yours.changed(YourCamera::Starting);
         assert_eq!(yours.note, None, "trying again clears it");
+    }
+
+    #[test]
+    fn an_effect_that_stops_working_in_a_call_says_so_until_it_works_or_you_close_it() {
+        let mut yours = YourCameraNote::default();
+        yours.effect_changed(Some(CameraEffectFallback::Reduced));
+        assert_eq!(yours.effect_note, None, "still what you chose");
+        yours.effect_changed(Some(CameraEffectFallback::TooSlow));
+        assert!(yours.effect_note.unwrap().contains("can't keep up"));
+        yours.effect_note = None;
+        yours.effect_changed(Some(CameraEffectFallback::TooSlow));
+        assert_eq!(yours.effect_note, None, "closed");
+        yours.effect_changed(Some(CameraEffectFallback::Unavailable));
+        assert!(yours.effect_note.is_some());
+        yours.effect_changed(None);
+        assert_eq!(yours.effect_note, None, "it works again");
+    }
+
+    #[test]
+    fn the_preview_comes_first_until_you_turned_the_camera_on_from_it() {
+        let mut settings = CameraSettings::default();
+        assert!(previews_first(&settings), "the first time");
+        settings.previewed = true;
+        assert!(!previews_first(&settings));
+        settings.preview_first = true;
+        assert!(previews_first(&settings), "as you chose");
     }
 
     #[test]

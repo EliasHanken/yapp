@@ -6,9 +6,9 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{CallState, CameraView, YourCamera};
 use yapp_domain::UserId;
@@ -16,12 +16,13 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::camera::{
     CAMERA_TILE_HEIGHT, CAMERA_TILE_WIDTH, CameraAction, camera_button, camera_name, camera_shown,
-    camera_view, draws_camera, put_away_note, start_error,
+    camera_view, draws_camera, previews_first, put_away_note, start_error,
 };
+use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_video::Fit;
-use crate::shell::Shell;
+use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
@@ -153,20 +154,59 @@ impl Shell {
     }
 
     /// The camera button was pressed.
-    fn press_camera(&mut self, action: CameraAction, cx: &mut Context<Self>) {
+    fn press_camera(&mut self, action: CameraAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            CameraAction::TurnOn => self.start_camera(cx),
+            CameraAction::TurnOn if previews_first(&self.client.camera_settings()) => {
+                self.open_camera_dialog(window, cx)
+            }
+            CameraAction::TurnOn => self.start_camera(async {}, cx),
             CameraAction::TurnOff => self.stop_camera(cx),
         }
     }
 
-    /// Turn your camera on, with your effect. How it goes arrives as
+    /// Whether this app offers a camera of yours, in a call or not.
+    pub(crate) fn camera_offered(&self) -> bool {
+        camera_shown() && self.client.has_camera()
+    }
+
+    /// "Your camera": the preview, the camera and the effect, and turning it on in your
+    /// call. Asked for again, it closes.
+    pub(crate) fn open_camera_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_is(ModalKind::Camera) {
+            return self.close_modal(window, cx);
+        }
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let dialog = cx.new(|cx| CameraDialog::new(rt, client, theme, cx));
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, dialog, event: &CameraDialogEvent, window, cx| {
+                let closed = dialog.update(cx, |dialog, cx| dialog.close_preview(cx));
+                this.close_modal(window, cx);
+                if let CameraDialogEvent::TurnOn = event {
+                    (this.client).change_camera_settings(|settings| settings.previewed = true);
+                    this.start_camera(closed, cx);
+                }
+            },
+        );
+        self.open_modal(ModalKind::Camera, dialog, sub, window, cx);
+    }
+
+    /// Turn your camera on once `ready` (the preview's camera closed), with your effect.
+    /// How it goes arrives as
     /// [`yapp_client_core::ClientEvent::CameraChanged`]; only a refusal before it began is
     /// said here.
-    fn start_camera(&mut self, cx: &mut Context<Self>) {
+    fn start_camera(
+        &mut self,
+        ready: impl Future<Output = ()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.your_camera.note = None;
         let client = self.client.clone();
-        let job = self.rt.spawn(async move { client.start_camera().await });
+        let job = self.rt.spawn(async move {
+            ready.await;
+            client.start_camera().await
+        });
         cx.spawn(async move |this, cx| {
             let refused = match job.await {
                 Ok(Err(e)) => start_error(&e),
@@ -192,8 +232,15 @@ impl Shell {
     }
 
     /// The app went `away` from your sight: turn your camera off, and say so when you're
-    /// back.
+    /// back. A preview closes too; it says so itself.
     pub(crate) fn camera_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.modal_view::<CameraDialog>(ModalKind::Camera) {
+            // Detached: it closes whether or not anyone waits.
+            drop(dialog.update(cx, |dialog, cx| dialog.close_preview(cx)));
+        }
+        if let Some(settings) = self.settings_panel() {
+            settings.update(cx, |settings, cx| settings.close_camera_preview(cx));
+        }
         if matches!(self.client.camera(), YourCamera::On | YourCamera::Starting) {
             self.stop_camera(cx);
             self.your_camera.note = Some(put_away_note(away).to_owned());
@@ -212,8 +259,26 @@ impl Shell {
         let element = IconButton::new("stage-camera", button.icon, button.label)
             .toggled(button.pressed)
             .build(&self.theme)
-            .on_click(cx.listener(move |this, _, _, cx| this.press_camera(action, cx)));
-        Some(element.into_any_element())
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
+            );
+        let more = self.camera_offered().then(|| {
+            icon_button(
+                "stage-camera-more",
+                Icon::Unfold,
+                "Camera preview and effects…",
+                &self.theme,
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.open_camera_dialog(window, cx)))
+        });
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .child(element)
+                .children(more)
+                .into_any_element(),
+        )
     }
 
     /// On the voice bar while your camera is on or starting, wherever you are in the
@@ -233,6 +298,17 @@ impl Shell {
     pub(crate) fn render_camera_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let note = self.your_camera.note.clone()?;
         Some(self.render_note_bar("camera-note", note, cx, |this| this.your_camera.note = None))
+    }
+
+    /// Why others see only your effect and not you, at the top of the main area until it
+    /// works again or you close it.
+    pub(crate) fn render_camera_effect_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let note = self.your_camera.effect_note?.to_owned();
+        Some(
+            self.render_note_bar("camera-effect-note", note, cx, |this| {
+                this.your_camera.effect_note = None
+            }),
+        )
     }
 
     /// `person`'s tile while their camera is drawn: the video in place of their face,

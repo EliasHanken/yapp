@@ -3,10 +3,20 @@
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 
-use super::{CallState, ShareFrame, YourCamera};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use super::{CallEngine, CallState, ShareFrame, YourCamera};
 use crate::client::ClientHandle;
 
 impl ClientHandle {
+    /// This app's engine is `engine`, and the server carries cameras. Calls still go
+    /// nowhere: only what an engine does outside a call works.
+    pub fn pretend_engine(&self, engine: Arc<dyn CallEngine>) {
+        drop(self.shared.calls.set_engine(engine));
+        self.shared.server_camera.store(true, Ordering::Relaxed);
+    }
+
     /// You are in `channel`'s call on this device with those in `seats` (yours among
     /// them), every camera there received, and yours `camera`.
     pub fn pretend_in_call(

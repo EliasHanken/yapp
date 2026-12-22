@@ -1,27 +1,104 @@
-//! Cameras inside the shell: what a new picture of one costs the rest of the app.
+//! Cameras inside the shell: what a new picture of one costs the rest of the app, and
+//! when a preview opens the camera and lets go of it.
 //!
 //! `YAPP_MEASURE_CAMERAS=1` also times the drawing with nine cameras
 //! (docs/benchmarks/camera.md, "Drawing nine cameras").
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
-use yapp_client_core::call::{Picture, ShareFrame, YourCamera};
+use gpui::{Context, Entity, TestAppContext, VisualTestContext, Window, px, size};
+use yapp_client_core::call::{
+    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraLook,
+    Connected, DeviceSelection, MediaPass, OpenCamera, Picture, PreviewRequest, SelfView,
+    ShareFrame, YourCamera,
+};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
-use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::http::{MediaEngine, VoiceStateDto};
 
-use crate::form::testing::offline_client_with;
-use crate::shell::Shell;
+use crate::camera::CameraAction;
+use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
+use crate::form::testing::{offline_client_with, run_jobs_until};
+use crate::lifecycle::PutAway;
+use crate::settings::{SettingsPanel, SettingsTab};
+use crate::shell::{CloseTopmost, ModalKind, OpenSettings, Shell};
+
+/// An engine with one camera, which counts how often it's open now and was opened.
+#[derive(Debug, Clone, Default)]
+struct OneCamera {
+    open: Arc<AtomicUsize>,
+    opened: Arc<AtomicUsize>,
+}
+
+impl OneCamera {
+    fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst) > 0
+    }
+
+    fn opened(&self) -> usize {
+        self.opened.load(Ordering::SeqCst)
+    }
+}
+
+impl CallEngine for OneCamera {
+    fn kind(&self) -> MediaEngine {
+        MediaEngine::LiveKit
+    }
+
+    fn audio_devices(&self) -> BoxFuture<'_, Result<AudioDeviceLists, CallError>> {
+        Box::pin(async { Ok(AudioDeviceLists::default()) })
+    }
+
+    fn has_camera(&self) -> bool {
+        true
+    }
+
+    fn preview_camera(
+        &self,
+        request: PreviewRequest,
+    ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
+        self.open.fetch_add(1, Ordering::SeqCst);
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        let open = Opened(self.open.clone(), request);
+        Box::pin(async move { Ok(Box::new(open) as Box<dyn OpenCamera>) })
+    }
+
+    fn connect(
+        &self,
+        _: MediaPass,
+        _: CallControls,
+        _: DeviceSelection,
+        _: CallEvents,
+    ) -> BoxFuture<'_, Result<Connected, CallError>> {
+        Box::pin(async { Err(CallError::Camera("no calls here".into())) })
+    }
+}
+
+/// The camera, open until it's dropped; what it was asked for keeps its events' way open.
+struct Opened(Arc<AtomicUsize>, #[allow(dead_code)] PreviewRequest);
+
+impl OpenCamera for Opened {
+    fn set_look(&self, _: CameraLook) {}
+
+    fn show(&self, _: SelfView) {}
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 struct InCall<'a> {
     shell: Entity<Shell>,
     /// Everyone with a camera on: you first.
     cameras: Vec<UserId>,
     cx: &'a mut VisualTestContext,
-    _rt: tokio::runtime::Runtime,
+    camera: OneCamera,
+    rt: tokio::runtime::Runtime,
     _dir: tempfile::TempDir,
 }
 
@@ -47,9 +124,14 @@ fn frame((width, height): (u32, u32)) -> ShareFrame {
     }
 }
 
-/// Your call in an open voice room full of messages, with `cameras` cameras on, yours
-/// among them.
+/// [`in_call_with`], your own camera on.
 fn in_call(cx: &mut TestAppContext, cameras: usize) -> InCall<'_> {
+    in_call_with(cx, cameras, YourCamera::On)
+}
+
+/// Your call in an open voice room full of messages, with the cameras of `cameras`
+/// people on, you among them; yours, on this device, is `yours`.
+fn in_call_with(cx: &mut TestAppContext, cameras: usize, yours: YourCamera) -> InCall<'_> {
     let mut spec = FixtureSpec::v1();
     spec.users = 12;
     spec.workspaces = vec![WorkspaceSpec {
@@ -77,7 +159,9 @@ fn in_call(cx: &mut TestAppContext, cameras: usize) -> InCall<'_> {
         sharing: None,
         camera: true,
     };
-    client.pretend_in_call(room, cameras.iter().map(seat).collect(), YourCamera::On);
+    client.pretend_in_call(room, cameras.iter().map(seat).collect(), yours);
+    let camera = OneCamera::default();
+    client.pretend_engine(Arc::new(camera.clone()));
     let handle = rt.handle().clone();
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, client, false, None, Rc::default(), window, cx)
@@ -88,7 +172,8 @@ fn in_call(cx: &mut TestAppContext, cameras: usize) -> InCall<'_> {
         shell,
         cameras,
         cx,
-        _rt: rt,
+        camera,
+        rt,
         _dir: dir,
     }
 }
@@ -150,4 +235,99 @@ fn drawing_nine_cameras_is_measured(cx: &mut TestAppContext) {
         "a picture, taken and drawn, UI thread: n {} median {:.2} ms p95 {:.2} p99 {:.2} max {:.2}",
         s.n, s.p50, s.p95, s.p99, s.max
     );
+}
+
+impl InCall<'_> {
+    /// Do `act` to the shell in its window.
+    fn act(&mut self, act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>)) {
+        let shell = self.shell.clone();
+        (self.cx).update(|window, cx| shell.update(cx, |s, cx| act(s, window, cx)));
+    }
+
+    /// Whether the camera comes to be open, or closed, as `open` says.
+    fn camera_is(&mut self, open: bool) -> bool {
+        let camera = self.camera.clone();
+        run_jobs_until(&self.rt, self.cx, |_| camera.is_open() == open)
+    }
+
+    fn dialog(&mut self) -> Option<Entity<CameraDialog>> {
+        let shell = self.shell.clone();
+        (self.cx).update(|_, cx| shell.read(cx).modal_view(ModalKind::Camera))
+    }
+}
+
+#[gpui::test]
+fn the_first_press_shows_you_to_yourself_and_escape_closes_the_camera(cx: &mut TestAppContext) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    assert_eq!(call.camera.opened(), 0, "being in a call opens nothing");
+    call.act(|s, window, cx| s.press_camera(CameraAction::TurnOn, window, cx));
+    assert!(call.dialog().is_some());
+    assert!(call.camera_is(true));
+    let client = call.shell.read_with(call.cx, |s, _| s.client.clone());
+    assert_eq!(client.camera(), YourCamera::Off, "not on in the call");
+    assert!(
+        !client.camera_settings().previewed,
+        "not turned on from it yet"
+    );
+
+    call.cx.dispatch_action(CloseTopmost);
+    assert!(call.dialog().is_none());
+    assert!(call.camera_is(false), "closed with it");
+}
+
+#[gpui::test]
+fn a_locked_screen_closes_the_previews_camera(cx: &mut TestAppContext) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    call.act(|s, window, cx| s.open_camera_dialog(window, cx));
+    assert!(call.camera_is(true));
+    call.cx.update(|_, cx| cx.set_global(PutAway::ScreenLocked));
+    assert!(call.camera_is(false));
+    assert!(call.dialog().is_some(), "there when you're back, closed");
+}
+
+#[gpui::test]
+fn turning_the_camera_on_from_the_preview_closes_that_one_first(cx: &mut TestAppContext) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    call.act(|s, window, cx| s.press_camera(CameraAction::TurnOn, window, cx));
+    assert!(call.camera_is(true));
+    let dialog = call.dialog().expect("open");
+    (call.cx).update(|_, cx| dialog.update(cx, |_, cx| cx.emit(CameraDialogEvent::TurnOn)));
+    assert!(call.camera_is(false));
+    assert!(call.dialog().is_none());
+    let client = call.shell.read_with(call.cx, |s, _| s.client.clone());
+    assert!(client.camera_settings().previewed, "one press from now on");
+    call.act(|s, window, cx| s.press_camera(CameraAction::TurnOn, window, cx));
+    assert!(call.dialog().is_none());
+    assert_eq!(call.camera.opened(), 1);
+}
+
+#[gpui::test]
+fn settings_open_no_camera_until_start_preview_and_leaving_the_page_closes_it(
+    cx: &mut TestAppContext,
+) {
+    let mut call = in_call_with(cx, 1, YourCamera::Off);
+    call.cx.dispatch_action(OpenSettings);
+    let settings = call
+        .shell
+        .read_with(call.cx, |s, _| s.settings_panel())
+        .expect("open");
+    let video = |call: &mut InCall<'_>,
+                 act: fn(&mut SettingsPanel, &mut Context<SettingsPanel>)| {
+        (call.cx).update(|_, cx| settings.update(cx, act));
+    };
+    video(&mut call, |s, cx| s.select_tab(SettingsTab::Video, cx));
+    call.cx.run_until_parked();
+    assert_eq!(call.camera.opened(), 0, "the page alone opens nothing");
+    video(&mut call, |s, cx| s.start_camera_preview(cx));
+    assert!(call.camera_is(true));
+    video(&mut call, |s, cx| s.select_tab(SettingsTab::Sharing, cx));
+    assert!(call.camera_is(false));
+
+    // And so does closing Settings.
+    video(&mut call, |s, cx| s.select_tab(SettingsTab::Video, cx));
+    video(&mut call, |s, cx| s.start_camera_preview(cx));
+    assert!(call.camera_is(true));
+    drop(settings);
+    call.cx.dispatch_action(CloseTopmost);
+    assert!(call.camera_is(false));
 }

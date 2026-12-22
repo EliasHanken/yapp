@@ -1,0 +1,156 @@
+//! "Your camera" (camera slice 7): what you look like before anyone else sees it, with
+//! the camera, the effect, and the button that turns it on in your call. The camera
+//! button opens it the first time, and every time if you chose that in Settings; the
+//! arrow beside the button and the actions palette open it whenever you like.
+
+use std::future::Future;
+
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use yapp_client_core::ClientHandle;
+use yapp_client_core::call::{CallState, YourCamera};
+
+use crate::camera_choice::CameraChoice;
+use crate::camera_pane::CameraPane;
+use crate::effects_picker::EffectsPicker;
+use crate::form;
+use crate::icons::Icon;
+use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::icon_button::icon_button;
+use crate::ui::section_label::section_label;
+
+pub(crate) enum CameraDialogEvent {
+    Dismiss,
+    /// Turn your camera on in your call, once the preview's is closed.
+    TurnOn,
+}
+
+pub(crate) struct CameraDialog {
+    theme: Theme,
+    client: ClientHandle,
+    pane: Entity<CameraPane>,
+    camera: Entity<CameraChoice>,
+    effects: Entity<EffectsPicker>,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<CameraDialogEvent> for CameraDialog {}
+
+impl Focusable for CameraDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl CameraDialog {
+    /// Opens your camera, for you alone: only from a press.
+    pub(crate) fn new(
+        rt: tokio::runtime::Handle,
+        client: ClientHandle,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let pane = cx.new(|cx| {
+            let mut pane = CameraPane::new(rt.clone(), client.clone(), theme);
+            pane.open(cx);
+            pane
+        });
+        let camera = cx.new(|cx| {
+            let mut camera = CameraChoice::new(rt.clone(), client.clone(), theme, cx);
+            camera.look(cx);
+            camera
+        });
+        let effects = cx.new(|cx| EffectsPicker::new(rt, client.clone(), theme, cx));
+        CameraDialog {
+            theme,
+            client,
+            pane,
+            camera,
+            effects,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// Let go of the camera. The future returned is done once it's closed.
+    pub(crate) fn close_preview(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = ()> + Send + use<> {
+        self.pane.update(cx, |pane, cx| pane.close(cx))
+    }
+
+    /// Whether there's a call to turn your camera on in, and it isn't on yet.
+    fn can_turn_on(&self) -> bool {
+        self.client.camera_available()
+            && self.client.call_state() == CallState::Connected
+            && !matches!(self.client.camera(), YourCamera::On | YourCamera::Starting)
+    }
+}
+
+impl Render for CameraDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let c = t.colors;
+        let can_turn_on = self.can_turn_on();
+        let leave = if can_turn_on { "Cancel" } else { "Done" };
+        form::trap_focus(div().id("camera-dialog"), &self.focus)
+            .role(Role::Dialog)
+            .aria_label("Your camera")
+            .w(px(crate::camera_pane::PANE_WIDTH + 42.0))
+            .p(Theme::space(5))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(4))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.bg)
+            .text_color(c.text)
+            .text_size(px(t.size.small))
+            .child(form::dialog_header(
+                "Your camera",
+                Some("Only you see this until you turn the camera on.".into()),
+                icon_button("camera-dialog-close", Icon::Close, "Close (Esc)", &t)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CameraDialogEvent::Dismiss))),
+                &t,
+            ))
+            .child(self.pane.clone())
+            .child(self.camera.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(2))
+                    .child(section_label("Effect", &t))
+                    .child(self.effects.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(Theme::space(2))
+                    .child(
+                        button::secondary_button("camera-dialog-leave", leave, &t).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(CameraDialogEvent::Dismiss)),
+                        ),
+                    )
+                    .when(can_turn_on, |d| {
+                        d.child(
+                            button::primary_button(
+                                "camera-dialog-turn-on",
+                                "Turn on camera",
+                                true,
+                                &t,
+                            )
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(CameraDialogEvent::TurnOn)),
+                            ),
+                        )
+                    }),
+            )
+    }
+}

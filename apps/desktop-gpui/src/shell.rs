@@ -100,6 +100,7 @@ pub(crate) enum ModalKind {
     Pins,
     ChannelEditor,
     SharePicker,
+    Camera,
     Forward,
     Report,
     Reminders,
@@ -932,12 +933,14 @@ impl Shell {
                 self.redraw_modal(cx);
             }
             // Whose cameras are drawn is read while rendering, which lets go of the
-            // pictures of those no longer drawn. Effects aren't shown yet (camera slice 7).
-            Some(
-                ClientEvent::CamerasChanged
-                | ClientEvent::CameraEffectChanged
-                | ClientEvent::CameraSettingsChanged,
-            ) => {}
+            // pictures of those no longer drawn.
+            Some(ClientEvent::CamerasChanged) => {}
+            // Settings and the camera dialog read both while rendering.
+            Some(ClientEvent::CameraEffectChanged) => {
+                (self.your_camera).effect_changed(self.client.camera_effect_fallback());
+                self.redraw_modal(cx);
+            }
+            Some(ClientEvent::CameraSettingsChanged) => self.redraw_modal(cx),
             // Many a second: redraws only for a camera on screen (it notifies itself).
             Some(ClientEvent::CameraFrame { user_id }) => {
                 return self.camera_frame_came(user_id, cx);
@@ -1368,11 +1371,14 @@ impl Shell {
     }
 
     /// The Settings panel, while it's open.
-    fn settings_panel(&self) -> Option<Entity<SettingsPanel>> {
-        self.modal
-            .as_ref()
-            .filter(|m| m.kind == ModalKind::Settings)
-            .and_then(|m| m.view.clone().downcast::<SettingsPanel>().ok())
+    pub(crate) fn settings_panel(&self) -> Option<Entity<SettingsPanel>> {
+        self.modal_view(ModalKind::Settings)
+    }
+
+    /// The view of the modal of `kind`, while it's open.
+    pub(crate) fn modal_view<V: 'static>(&self, kind: ModalKind) -> Option<Entity<V>> {
+        let modal = self.modal.as_ref().filter(|m| m.kind == kind)?;
+        modal.view.clone().downcast::<V>().ok()
     }
 
     pub(crate) fn modal_is(&self, kind: ModalKind) -> bool {
@@ -1822,6 +1828,7 @@ impl Shell {
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
             Command::LeaveVoice => self.leave_call(cx),
+            Command::Camera => self.open_camera_dialog(window, cx),
         }
     }
 
@@ -2736,6 +2743,7 @@ impl Render for Shell {
                 let header = self.render_header(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
                 let camera_note = self.render_camera_note(cx);
+                let effect_note = self.render_camera_effect_note(cx);
                 self.catch_up_share_videos(cx);
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
@@ -2802,6 +2810,7 @@ impl Render for Shell {
                             .flex_col()
                             .children(sharing_bar)
                             .children(camera_note)
+                            .children(effect_note)
                             .map(|d| {
                                 if let Some(open) = &self.requests {
                                     d.children(banner).child(open.page.clone())
