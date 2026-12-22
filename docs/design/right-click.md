@@ -103,7 +103,7 @@ The message's ⋯ More ✅ and its hover bar ✅ already hold these; right-click
 
 | Group | Row | Who | Today |
 |---|---|---|---|
-| Everyday | React (E) ✅ · Reply (R) ✅ · Reply in thread (T) ✅ | everyone | ✅ |
+| Everyday | React (E) ✅ · Reply (R) ✅ · Open the thread (T) ✅ | everyone | ✅ |
 | | Forward… | everyone | #266 |
 | | Remind me… | everyone | slice 9, building |
 | | Save (S) ✅ · Pin (P) ✅ | everyone / who may pin | ✅ |

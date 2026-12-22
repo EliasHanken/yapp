@@ -73,7 +73,8 @@ cargo run --release -p yapp-gpui
 It shows a sign-in screen (server, username, password) until you sign in, then keeps
 the session in the OS keychain and opens straight into the chat on later launches.
 **Have an invite? Create an account** switches to registration: paste the invite link
-(it fills in the server) and choose a username, display name and password.
+(it fills in the server), press **Continue**, then say what to call you and choose a
+password. Your username is made from the name; **Change** beside it picks another.
 **Sign out** (bottom of the channel list) revokes the session and deletes this device's
 data. Click your name, or press ⌘, (Ctrl+, elsewhere), for the account panel: change your
 password (signs out your other devices) and see or sign out the devices signed in to

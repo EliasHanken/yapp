@@ -32,6 +32,8 @@ pub(super) enum Failed {
     /// The password was right, and the account uses two-step sign-in: ask for the code,
     /// holding the password until that step ends.
     AskCode,
+    /// The username asked for when joining is someone's: say so, and ask for another.
+    AnotherUsername(String),
     /// Say why, and let them try another code (the code field emptied).
     AnotherCode(String),
     /// Back to the password, saying why. At the code step, only when the password no
@@ -44,6 +46,7 @@ pub(super) enum Failed {
 pub(super) fn after_failure(step: Step, e: &ClientError, server: &str) -> Failed {
     match (step, e) {
         (_, ClientError::TwoFactorRequired) => Failed::AskCode,
+        (_, ClientError::UsernameTaken) => Failed::AnotherUsername(errors::user_message(e, server)),
         (Step::Code, ClientError::InvalidCredentials) | (Step::Password, _) => {
             Failed::Password(errors::user_message(e, server))
         }

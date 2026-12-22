@@ -5,13 +5,14 @@
 use time::Time;
 use yapp_domain::{ChannelId, InstallationId, MessageId, Status};
 
+use super::answer::Answer;
 use crate::cache::Timeline;
 
 /// What the draft is, beyond a new message: shown as a chip above its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Chip {
-    /// It answers this message.
-    Reply(ChipMessage),
+    /// It answers a message, here or in a thread.
+    Reply(Answer),
     /// It replaces this message's text.
     Edit(ChipMessage),
 }
@@ -29,7 +30,8 @@ pub struct ChipMessage {
 impl Chip {
     pub fn message(&self) -> &ChipMessage {
         match self {
-            Chip::Reply(m) | Chip::Edit(m) => m,
+            Chip::Reply(answer) => &answer.message,
+            Chip::Edit(message) => message,
         }
     }
 }

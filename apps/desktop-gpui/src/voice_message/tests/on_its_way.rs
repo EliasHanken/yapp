@@ -1,7 +1,7 @@
 //! Sending it, and what comes back when that fails.
 
-use yapp_client_core::ConnectionState;
-use yapp_client_core::composer::ChipMessage;
+use yapp_client_core::composer::{Answer, ChipMessage};
+use yapp_client_core::{ConnectionState, SendOptions};
 use yapp_domain::MessageId;
 
 use super::*;
@@ -10,6 +10,24 @@ fn without_undo(o: &mut Opened<'_>) {
     let client = o.client.clone();
     let set = o.rt.block_on(client.set_undo_send(UndoSend::Off));
     set.expect("kept");
+}
+
+fn kim_asks(id: MessageId) -> ChipMessage {
+    ChipMessage {
+        id,
+        author: "Kim".into(),
+        snippet: "when?".into(),
+    }
+}
+
+/// How the one on its way is sent.
+fn going_with(o: &mut Opened<'_>) -> SendOptions {
+    o.update(
+        |s, _, _| match s.voice_messages.now.as_ref().map(|v| &v.stage) {
+            Some(Stage::Going(going)) => going.options(),
+            _ => panic!("on its way"),
+        },
+    )
 }
 
 /// The connection went during the hold: it isn't tried, and says why.
@@ -46,11 +64,7 @@ fn what_comes_back_is_still_silent_and_still_a_reply(cx: &mut TestAppContext) {
     let answered = MessageId::new();
     let (channel, elsewhere) = (o.channel, o.elsewhere);
     o.update(|s, window, cx| {
-        s.composer.reply_to(ChipMessage {
-            id: answered,
-            author: "Kim".into(),
-            snippet: "when?".into(),
-        });
+        s.composer.reply_to(Answer::here(kim_asks(answered)));
         let timeline = Timeline::Channel(channel);
         s.send_voice_message(
             ComposeTarget::Channel,
@@ -64,20 +78,36 @@ fn what_comes_back_is_still_silent_and_still_a_reply(cx: &mut TestAppContext) {
     });
     assert_eq!(o.now(), Now::Uploading);
     o.wait_until("the answer", |o| o.now() == Now::Ready);
-    let replying =
-        |o: &mut Opened<'_>| o.update(|s, _, _| s.composer.replying_to().map(|message| message.id));
+    let replying = |o: &mut Opened<'_>| {
+        o.update(|s, _, _| s.composer.replying_to().map(|answer| answer.message.id))
+    };
     assert_eq!(replying(&mut o), None, "not there");
     o.update(|s, _, cx| s.select_channel(channel, cx));
     assert_eq!(replying(&mut o), Some(answered));
     let tree = a11y_tree::tree(o.cx);
     tree.labelled("Send silently");
     o.update(|s, window, cx| s.submit(window, cx));
-    let options = o.update(
-        |s, _, _| match s.voice_messages.now.as_ref().map(|v| &v.stage) {
-            Some(Stage::Going(going)) => going.options(),
-            _ => panic!("on its way again"),
-        },
-    );
+    let options = going_with(&mut o);
     assert!(options.silent);
     assert_eq!(options.reply_to, Some(answered));
+}
+
+/// Picked on the reply line, as for what you type; taken back, it's still picked.
+#[gpui::test]
+fn a_reply_for_the_thread_goes_in_the_thread(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    o.recorded();
+    let root = MessageId::new();
+    o.update(|s, window, cx| {
+        (s.composer).reply_to(Answer::with_thread(kim_asks(root), root, true));
+        s.submit(window, cx);
+    });
+    assert_eq!(o.now(), Now::Held);
+    let options = going_with(&mut o);
+    assert_eq!(options.thread_root, Some(root));
+    assert_eq!(options.reply_to, None, "every reply there answers it");
+    o.update(|s, _, cx| s.take_back_voice_message(cx));
+    let picked =
+        o.update(|s, _, _| (s.composer.replying_to()).and_then(|answer| answer.thread_root()));
+    assert_eq!(picked, Some(root));
 }
