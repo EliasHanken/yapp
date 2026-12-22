@@ -10,6 +10,8 @@
 #[cfg(unix)]
 pub mod local;
 mod view;
+#[cfg(unix)]
+mod viewers;
 pub mod wire;
 
 pub use view::{Past, State, Took, View};

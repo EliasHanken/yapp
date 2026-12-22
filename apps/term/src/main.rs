@@ -14,11 +14,17 @@ mod grid;
 #[cfg(unix)]
 mod guard;
 #[cfg(unix)]
+mod hide;
+#[cfg(unix)]
 mod inside;
 #[cfg(unix)]
 mod io;
 #[cfg(unix)]
+mod panes;
+#[cfg(unix)]
 mod queue;
+#[cfg(unix)]
+mod secrets;
 #[cfg(unix)]
 mod share;
 #[cfg(unix)]
