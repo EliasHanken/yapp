@@ -11,6 +11,7 @@ pub mod attachments;
 pub mod auth;
 pub mod authz;
 pub mod blocks;
+pub mod calendar;
 pub mod calls;
 pub mod channel_members;
 pub mod channel_settings;
