@@ -123,6 +123,11 @@ feature negotiation.
     keyboard (not only the last) is keyboard row navigation, #238.
 18. **Rows render from either list**: `render_row(pane, ix)`. In the thread, rows offer
     quoting only for now; the channel's rows gain "Reply in thread" and the summary line.
+    Since 2026-12-22 there is one Reply, and the bar over the composer says where it
+    goes, "Here" or "In a thread", and flips it (⇧⌘T too) with the text kept. A message
+    that has a thread starts on "In a thread". The reply sent there opens the thread
+    beside, and the caret stays in the channel. `t` opens a message's thread as before
+    (`apps/desktop-gpui/src/reply_place.rs`).
 19. **The thread panel takes the details panel's place** while open and closes when you
     switch channels or press Escape with nothing else open.
 

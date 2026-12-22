@@ -282,7 +282,7 @@ impl Shell {
     }
 
     /// The status menu gives way to the sentence's editor, the keys in its field.
-    fn open_status_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_status_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.status_menu.close();
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let editor = cx.new(|cx| StatusEditor::new(rt, client, theme, window, cx));

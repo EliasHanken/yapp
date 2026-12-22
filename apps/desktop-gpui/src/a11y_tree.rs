@@ -18,6 +18,8 @@ pub struct A11yNode {
     pub value: Option<String>,
     pub placeholder: Option<String>,
     pub toggled: Option<String>,
+    /// Whether it's the chosen one, for what can be chosen.
+    pub selected: Option<bool>,
     pub actions: Vec<String>,
     pub children: Vec<String>,
 }
@@ -118,6 +120,7 @@ fn parse(json: &str) -> A11yTree {
                 value: text(aria, "value"),
                 placeholder: text(aria, "placeholder"),
                 toggled: text(aria, "toggled"),
+                selected: aria.get("selected").and_then(Value::as_bool),
                 actions: list(aria.get("on_action")),
                 children: list(node.get("children")),
             }

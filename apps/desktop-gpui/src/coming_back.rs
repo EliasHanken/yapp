@@ -41,15 +41,22 @@ impl Shell {
         Some((ws, self.channel_left_in(ws)?))
     }
 
-    /// `channel` opened: come back to it next time, unless it's a conversation.
+    /// `channel` opened: ⌘K offers it again, and the app opens onto it next time unless
+    /// it's a conversation.
     pub(crate) fn note_left_at(&mut self, channel: ChannelId) {
         let in_it = |w: &&WorkspaceView| w.channels.iter().any(|c| c.id == channel);
-        let Some(ws) = self.workspaces.iter().find(in_it).map(|w| w.id) else {
-            return;
-        };
-        if self.left_at.opened(ws, channel) {
+        let ws = self.workspaces.iter().find(in_it).map(|w| w.id);
+        let went = self.left_at.went_to(channel);
+        let opened = ws.is_some_and(|ws| self.left_at.opened(ws, channel));
+        if went || opened {
             self.keep_left_at();
         }
+    }
+
+    /// Where you were before here, last first.
+    pub(crate) fn been(&self) -> Vec<ChannelId> {
+        let been = self.left_at.been().iter().copied();
+        been.filter(|c| Some(*c) != self.channel).collect()
     }
 
     /// Show or hide the details panel, and keep it so.
