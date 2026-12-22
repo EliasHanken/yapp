@@ -7,6 +7,7 @@ pub mod command_option;
 mod custom_emoji;
 mod direct;
 mod dm_safety;
+mod file_name;
 mod forum;
 mod friends;
 mod ids;
@@ -36,6 +37,7 @@ pub use custom_emoji::{
 };
 pub use direct::DirectConnections;
 pub use dm_safety::{DmFrom, DmRequest};
+pub use file_name::{MAX_FILE_NAME_BYTES, clean_file_name, file_name_on_disk};
 pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use friends::{
     FRIEND_REQUEST_COOL_DOWN_DAYS, FRIEND_REQUEST_DAYS, FRIEND_REQUEST_NOTIFY_DAYS,
@@ -83,10 +85,9 @@ pub use template::{Template, TemplateChannel, WorkspaceTemplate};
 pub use text::{
     Bio, BioError, BodyError, ChannelName, ChannelNameError, DisplayName, DisplayNameError,
     MAX_BIO_CHARS, MAX_BIO_LINES, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS,
-    MAX_DISPLAY_NAME_CHARS, MAX_FILE_NAME_BYTES, MAX_PASSWORD_CHARS, MAX_ROLE_NAME_CHARS,
-    MAX_WORKSPACE_NAME_CHARS, MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError,
-    RoleName, RoleNameError, Username, UsernameError, WorkspaceName, WorkspaceNameError,
-    clean_file_name, has_hidden_characters,
+    MAX_DISPLAY_NAME_CHARS, MAX_PASSWORD_CHARS, MAX_ROLE_NAME_CHARS, MAX_WORKSPACE_NAME_CHARS,
+    MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError, RoleName, RoleNameError, Username,
+    UsernameError, WorkspaceName, WorkspaceNameError, has_hidden_characters,
 };
 pub use welcome::{
     Description, MAX_DESCRIPTION_CHARS, MAX_DESCRIPTION_LINES, MAX_RULES_CHARS, MAX_RULES_LINES,

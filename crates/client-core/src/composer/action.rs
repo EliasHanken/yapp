@@ -45,6 +45,8 @@ pub enum Section {
     Commands,
     /// Apps' slash commands.
     Apps,
+    /// What the rest of the app does, in the palette over the composer.
+    AppWide,
     People,
     Emoji,
     /// AI actions, once there are any (they need their own decision record first).
@@ -53,10 +55,11 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the order lists show them.
-    pub const ORDER: [Section; 6] = [
+    pub const ORDER: [Section; 7] = [
         Section::Recent,
         Section::Commands,
         Section::Apps,
+        Section::AppWide,
         Section::People,
         Section::Emoji,
         Section::Ai,
@@ -68,6 +71,7 @@ impl Section {
             Section::Recent => "Recent",
             Section::Commands => "Built in",
             Section::Apps => "Apps",
+            Section::AppWide => "Everywhere in YAPP",
             Section::People => "People",
             Section::Emoji => "Emoji",
             Section::Ai => "AI",
@@ -145,5 +149,9 @@ pub struct Action {
     pub keys: Option<&'static str>,
     /// What a query is matched against, best first (a username, then a display name).
     pub terms: Vec<String>,
+    /// The other words people use for it, found after any name ([`MatchKind::Also`]).
+    ///
+    /// [`MatchKind::Also`]: super::MatchKind::Also
+    pub also: &'static str,
     pub effect: Effect,
 }

@@ -50,7 +50,7 @@ impl Shell {
     fn quote_in_channel(&self, target: ComposeTarget) -> bool {
         match self.composer(target).and_then(|c| c.replying_to()) {
             None => true,
-            Some(quoted) => (self.client.message(quoted.id).ok().flatten())
+            Some(quoted) => (self.client.message(quoted.message.id).ok().flatten())
                 .is_some_and(|row| shows_in_channel(&row)),
         }
     }

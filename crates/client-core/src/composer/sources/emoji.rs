@@ -50,6 +50,7 @@ fn custom(name: &str) -> Action {
         spoken: format!(":{name}:"),
         keys: None,
         terms: vec![name.to_owned()],
+        also: "",
         effect: Effect::Insert(format!(":{name}: ")),
     }
 }
@@ -72,6 +73,7 @@ fn standard(e: &'static emoji::Emoji, tone: SkinTone) -> Action {
         spoken: e.name().to_owned(),
         keys: None,
         terms,
+        also: "",
         effect: Effect::Insert(typed),
     }
 }

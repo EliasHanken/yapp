@@ -703,6 +703,18 @@ impl TextInput {
         self
     }
 
+    /// Start or stop hiding what's typed ([`Self::masked`]).
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if self.masked != masked {
+            self.masked = masked;
+            cx.notify();
+        }
+    }
+
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
     pub fn text(&self) -> &str {
         &self.content
     }

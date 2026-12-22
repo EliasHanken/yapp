@@ -498,6 +498,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::ROOMS, "rooms.v1");
     assert_eq!(yapp_protocol::version::MESSAGE_CARDS, "message_cards.v1");
     assert_eq!(yapp_protocol::version::LINK_CARDS, "link_cards.v1");
+    assert_eq!(yapp_protocol::version::OFFICIAL_APPS, "official_apps.v1");
 }
 
 #[test]
@@ -3648,15 +3649,15 @@ fn direct_call_types() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, ROLES, SERVER_ONLY_FEATURES, app_features,
+        CALLS_DIRECT, FEATURES, OFFICIAL_APPS, ROLES, SERVER_ONLY_FEATURES, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, ROLES]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, OFFICIAL_APPS, ROLES]);
     let named = app_features();
-    assert!(!named.contains(&CALLS_DIRECT) && !named.contains(&ROLES));
+    assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES
         .iter()
         .copied()
-        .filter(|f| ![CALLS_DIRECT, ROLES].contains(f))
+        .filter(|f| !SERVER_ONLY_FEATURES.contains(f))
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
 }

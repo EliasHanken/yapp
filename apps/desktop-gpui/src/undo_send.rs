@@ -6,9 +6,10 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Window};
+use gpui::Context;
 use yapp_client_core::TakeBack;
 use yapp_client_core::cache::Timeline;
+use yapp_client_core::composer::{Answer, Chip};
 use yapp_domain::ClientMessageId;
 
 use crate::shell::Shell;
@@ -26,12 +27,15 @@ pub(crate) fn offered_for(until: Instant, now: Instant) -> Duration {
 
 impl Shell {
     /// `message` was just sent from `timeline`, and can be taken back until `until`:
-    /// offer to, unless that's (nearly) over already.
+    /// offer to, unless that's (nearly) over already. `answered` is what it replied to,
+    /// put back with it: an answer meant for a thread mustn't come back as a message to
+    /// everyone.
     pub(crate) fn offer_undo_send(
         &mut self,
         timeline: Timeline,
         message: ClientMessageId,
         until: Instant,
+        answered: Option<Answer>,
         cx: &mut Context<Self>,
     ) {
         let offered = offered_for(until, Instant::now());
@@ -39,7 +43,7 @@ impl Shell {
             return;
         }
         let undo: OnUndo<Self> =
-            Rc::new(move |this, window, cx| this.undo_send(timeline, message, window, cx));
+            Rc::new(move |this, _, cx| this.undo_send(timeline, message, answered.clone(), cx));
         self.show_toast_for("Sending", Some(undo), Some(offered), cx);
     }
 
@@ -47,7 +51,7 @@ impl Shell {
         &mut self,
         timeline: Timeline,
         message: ClientMessageId,
-        _window: &mut Window,
+        answered: Option<Answer>,
         cx: &mut Context<Self>,
     ) {
         let client = self.client.clone();
@@ -61,6 +65,7 @@ impl Shell {
                 match result {
                     Ok(Ok(TakeBack::Taken(text))) => {
                         this.put_back_draft(timeline, &text, cx);
+                        this.put_back_answer(timeline, answered);
                         this.show_toast("Not sent: back in the composer", None, cx);
                     }
                     Ok(Ok(TakeBack::TooLate)) => this.show_toast("Already sent", None, cx),
@@ -77,6 +82,17 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// The message taken back was `answered`: it is again, unless another reply was
+    /// begun there meanwhile.
+    fn put_back_answer(&mut self, timeline: Timeline, answered: Option<Answer>) {
+        let Some(answer) = answered else { return };
+        let showing = self.composer_showing(timeline);
+        match showing.and_then(|t| self.composer_mut(t)) {
+            Some(composer) => composer.reply_again(Some(answer)),
+            None => (self.parked_drafts).put_back_chip(timeline, Chip::Reply(answer)),
+        }
     }
 }
 

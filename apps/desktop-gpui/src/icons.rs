@@ -110,6 +110,8 @@ icons! {
     Enlarge => "maximize-2",
     Shrink => "minimize-2",
     StopWatching => "eye-off",
+    Show => "eye",
+    Hide => "eye-off",
     ShowYourShare => "eye",
     Window => "app-window",
     Screen => "monitor",
