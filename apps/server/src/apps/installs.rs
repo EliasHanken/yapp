@@ -3,11 +3,17 @@
 //!
 //! Only owners and admins manage installations: to members they are `Forbidden`, and to
 //! anyone outside the workspace they don't exist (`NotFound`).
+//!
+//! A bot's token reads what the bot reads, the private channels people let it into
+//! included, and an admin may not be in those. So whatever would have a token read there
+//! by an admin's doing (a new token, an upgrade that starts reading messages, enabling a
+//! bot that reads them) is for one who reads them too ([`ensure_reads_as`]). Stopping a
+//! bot is open to every admin.
 
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_app_manifest::Manifest;
+use yapp_app_manifest::{Manifest, Scope};
 use yapp_domain::{AppId, InstallationId, Power, UserId, WorkspaceId};
 use yapp_protocol::apps::{
     Approval, DeliveryDto, DeveloperInstallationDto, InstallAppRequest, InstallationDto,
@@ -20,6 +26,7 @@ use crate::apps::outbox;
 use crate::apps::registry::{manifest_value, may_see, needs_newer_server, shown, stored};
 use crate::apps::rules::{self, Upgrade};
 use crate::auth::{random_token, token_hash};
+use crate::authz;
 use crate::error::AppError;
 use crate::moderation;
 use crate::profiles::user_dto;
@@ -280,10 +287,17 @@ struct Managed {
     bot_id: Uuid,
     version_id: Uuid,
     manifest: String,
+    /// The scopes approved for the version it runs on.
+    scopes: Vec<String>,
     bot_name: String,
 }
 
 impl Managed {
+    /// Whether the bot may read messages where it is.
+    fn reads_messages(&self) -> bool {
+        rules::scopes_from(&self.scopes).contains(&Scope::MessagesRead)
+    }
+
     /// The app's name for the audit log: from its manifest, or its bot's name if this
     /// server can't read that at all (a newer server's), so admins can always switch it
     /// off and remove it.
@@ -305,7 +319,7 @@ async fn managed(
     installation: InstallationId,
 ) -> Result<Managed, AppError> {
     let row: Option<Managed> = sqlx::query_as(
-        "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest, \
+        "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest, v.scopes, \
                 u.display_name AS bot_name \
          FROM app_installations i JOIN app_versions v ON v.id = i.version_id \
          JOIN users u ON u.id = i.bot_id \
@@ -318,6 +332,23 @@ async fn managed(
     let workspace = WorkspaceId::from_uuid(row.workspace_id);
     standing::ensure_may(db, actor, workspace, Power::ManageApps).await?;
     Ok(row)
+}
+
+/// `actor` reads every channel `bot` does in `workspace`, or is told who can do this
+/// instead. It says that a private channel exists, never which.
+async fn ensure_reads_as(
+    db: &mut PgConnection,
+    actor: UserId,
+    bot: UserId,
+    workspace: WorkspaceId,
+) -> Result<(), AppError> {
+    if authz::reads_all_that(db, actor, bot, workspace).await? {
+        return Ok(());
+    }
+    Err(AppError::Conflict(
+        "this app's bot is in a private channel you aren't in: ask an admin who is in it to \
+         do this, or uninstall the app and install it again",
+    ))
 }
 
 /// Approve the version `installation`'s app has waiting, exactly as `approval` names it.
@@ -354,9 +385,12 @@ pub async fn approve_upgrade(
         return Err(AppError::ManifestChanged);
     }
     let bot = UserId::from_uuid(row.bot_id);
+    let workspace = WorkspaceId::from_uuid(row.workspace_id);
+    if manifest.scopes().contains(&Scope::MessagesRead) && !row.reads_messages() {
+        ensure_reads_as(&mut tx, actor, bot, workspace).await?;
+    }
     move_to(&mut tx, installation, bot, latest.id, &manifest).await?;
     let detail = rules::version_detail(manifest.name(), &latest.version, manifest.scopes());
-    let workspace = WorkspaceId::from_uuid(row.workspace_id);
     moderation::record(
         &mut tx,
         workspace,
@@ -395,21 +429,19 @@ pub async fn set_enabled(
         };
         let name = row.audit_name();
         let workspace = WorkspaceId::from_uuid(row.workspace_id);
-        moderation::record(
-            &mut tx,
-            workspace,
-            actor,
-            action,
-            Some(UserId::from_uuid(row.bot_id)),
-            &name,
-        )
-        .await?;
+        let bot = UserId::from_uuid(row.bot_id);
+        if enabled && row.reads_messages() {
+            ensure_reads_as(&mut tx, actor, bot, workspace).await?;
+        }
+        moderation::record(&mut tx, workspace, actor, action, Some(bot), &name).await?;
     }
     tx.commit().await?;
     installation_dto(pool, installation).await
 }
 
-/// Replace `installation`'s bot token. The old one stops working at once.
+/// Replace `installation`'s bot token. The old one stops working at once. Whatever the
+/// bot's scopes are: a token outlives an upgrade that adds to them, and one that only
+/// writes would still post where `actor` can't.
 pub async fn rotate_token(
     pool: &PgPool,
     actor: UserId,
@@ -417,16 +449,17 @@ pub async fn rotate_token(
 ) -> Result<String, AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
+    let workspace = WorkspaceId::from_uuid(row.workspace_id);
+    let bot = UserId::from_uuid(row.bot_id);
+    ensure_reads_as(&mut tx, actor, bot, workspace).await?;
     let token = set_token(&mut tx, installation).await?;
     let name = row.audit_name();
-    let workspace = WorkspaceId::from_uuid(row.workspace_id);
-    let bot = Some(UserId::from_uuid(row.bot_id));
     moderation::record(
         &mut tx,
         workspace,
         actor,
         AuditAction::AppTokenRotated,
-        bot,
+        Some(bot),
         &name,
     )
     .await?;
