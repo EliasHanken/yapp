@@ -2,6 +2,7 @@
 //! moderators' queue and its open count, and resolving.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

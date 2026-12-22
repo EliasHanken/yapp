@@ -2,6 +2,7 @@
 //! workspace's owner and admins can see what moderators did.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

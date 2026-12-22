@@ -1,6 +1,7 @@
 //! Moderation from the client (M1 slice 9): bans, the audit log, and blocking.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

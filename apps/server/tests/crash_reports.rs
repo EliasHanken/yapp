@@ -3,6 +3,7 @@
 //! 90 days, within per-account and per-server limits.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

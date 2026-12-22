@@ -3,6 +3,7 @@
 //! this device's only: quitting during it sends the message when the app starts again.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

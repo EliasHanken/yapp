@@ -5,6 +5,7 @@
 //! conversation gets a record of the call that nobody can forge, edit or delete.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::sync::Arc;

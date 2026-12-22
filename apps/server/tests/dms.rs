@@ -1,6 +1,7 @@
 //! Direct messages (M1 slice 4b): 1:1 and small groups, outside any workspace.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use reqwest::StatusCode;

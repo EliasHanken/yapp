@@ -2,6 +2,7 @@
 //! bring one into view by loading history back to it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

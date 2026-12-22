@@ -3,6 +3,7 @@
 //! without GIF search saying so. A provider that answers from a fixed list stands in.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::sync::Arc;

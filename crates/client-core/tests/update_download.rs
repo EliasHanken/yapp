@@ -5,6 +5,7 @@
 //! platform survives a restart.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "update_host/mod.rs"]
 mod update_host;
 
 use std::path::Path;

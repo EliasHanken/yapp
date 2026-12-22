@@ -1,6 +1,7 @@
 //! Where the session is kept (file or credential store), and signing out.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::sync::Arc;

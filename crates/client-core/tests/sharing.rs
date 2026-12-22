@@ -10,6 +10,7 @@
 //! crates/media-livekit's tests carry real shares through a real LiveKit.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::collections::HashMap;

@@ -8,6 +8,7 @@
 mod app_support;
 #[path = "support/peace.rs"]
 mod peace;
+#[path = "support/mod.rs"]
 mod support;
 
 use app_support::{SCOPES, manifest, manifest_for};

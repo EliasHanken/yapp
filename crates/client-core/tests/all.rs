@@ -1,0 +1,84 @@
+//! The client's tests, one module a file, in one binary (see apps/server/tests/all.rs).
+//! Run one file's with `cargo test -p yapp-client-core --test client_core friends::`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+// Each file has its own copy of the helpers in support/, and adds its own methods to them.
+#![allow(clippy::duplicate_mod)]
+
+mod account;
+mod ai_tokens;
+mod apps;
+mod attachments;
+mod backlog;
+mod cache;
+mod calls;
+mod camera;
+mod crash_reports;
+mod custom_emoji;
+mod developer;
+mod direct;
+mod direct_calls;
+mod directory;
+mod dm_requests;
+mod e2e;
+mod editing;
+mod forum_list;
+mod forums;
+mod forwards;
+mod friends;
+mod gifs;
+mod interactions;
+mod invites;
+mod mentions_inbox;
+mod moderation;
+mod mutes;
+mod newer_server;
+mod onboarding;
+mod peace;
+mod pins;
+mod polls;
+mod presence;
+mod profile_extras;
+mod profiles;
+mod reactions;
+mod reading;
+mod recovery;
+mod reminders;
+mod replies;
+mod reports;
+mod saved;
+mod scheduled;
+mod search;
+mod sharing;
+mod stickers;
+mod threads;
+mod tls;
+mod topics;
+mod two_factor;
+mod typing;
+mod undo_send;
+mod update_check;
+mod update_download;
+mod update_service;
+mod update_swap;
+mod voice;
+mod webhooks;
+mod workspaces;
+
+/// A test file missing above would never run, and nothing else would say so.
+#[test]
+fn every_test_file_runs() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let here = include_str!("all.rs");
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    for entry in std::fs::read_dir(dir.join("tests")).unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        let Some(name) = file.strip_suffix(".rs") else {
+            continue;
+        };
+        assert!(
+            here.lines().any(|l| l == format!("mod {name};"))
+                || manifest.contains(&format!("path = \"tests/{file}\"")),
+            "tests/{file} never runs: add `mod {name};` to tests/all.rs"
+        );
+    }
+}

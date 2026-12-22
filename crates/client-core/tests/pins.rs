@@ -1,6 +1,7 @@
 //! Pinned messages from the client: pin, list (from the server), unpin.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

@@ -4,6 +4,7 @@
 //! can send you requests; and refusals in this app's words, one for any refused name.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/mod.rs"]
 mod support;
 
 use std::time::Duration;

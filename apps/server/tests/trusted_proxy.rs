@@ -8,6 +8,7 @@ use sqlx::PgPool;
 use yapp_server::app::Config;
 use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 
+#[path = "support/mod.rs"]
 mod support;
 use support::{Ctx, PW};
 

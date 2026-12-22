@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
+# One binary for the tests, and one for each file that needs its own (tests/all.rs).
+autotests = false
 license.workspace = true
 
 [features]
@@ -66,6 +68,34 @@ data-encoding = "2.11.1"
 # approved by the founder 2026-12-19. Apache-2.0 OR MIT. Pinned, and without its own
 # randomness: nonces come from getrandom above.
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+
+[[test]]
+name = "server"
+path = "tests/all.rs"
+
+[[test]]
+name = "export_memory"
+path = "tests/export_memory.rs"
+
+[[test]]
+name = "mcp"
+path = "tests/mcp.rs"
+
+[[test]]
+name = "password_slots"
+path = "tests/password_slots.rs"
+
+[[test]]
+name = "recovery"
+path = "tests/recovery.rs"
+
+[[test]]
+name = "two_factor"
+path = "tests/two_factor.rs"
+
+[[test]]
+name = "webhooks"
+path = "tests/webhooks.rs"
 
 [dev-dependencies]
 futures-util = "0.3"
