@@ -166,6 +166,7 @@ mod tests {
     #[gpui::test]
     fn tab_goes_from_a_page_round_the_window_and_back(cx: &mut TestAppContext) {
         under_each_page(cx, |o, page| {
+            let written = draft(o);
             let on_page = o.cx.update(|window, cx| window.focused(cx)).expect(page);
             let first = walk(o, "tab", 1);
             for key in ["tab", "shift-tab"] {
@@ -179,7 +180,7 @@ mod tests {
             }
             o.cx.update(|window, cx| window.focus(&on_page, cx));
             assert_eq!(walk(o, "tab", 1), first, "{page}: its own first");
-            assert_eq!(draft(o), "half a thought", "nothing typed under {page}");
+            assert_eq!(draft(o), written, "nothing typed under {page}");
             o.cx.simulate_keystrokes("alt-down");
         });
     }
