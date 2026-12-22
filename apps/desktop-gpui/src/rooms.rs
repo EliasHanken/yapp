@@ -7,7 +7,8 @@ use gpui::{
     Context, Div, ParentElement as _, Role, Stateful, StatefulInteractiveElement as _, Styled as _,
     Window, div,
 };
-use yapp_domain::{ChannelId, Power, WorkspaceId};
+use yapp_client_core::cache::ChannelSummary;
+use yapp_domain::{ChannelId, ChannelKind, Power, WorkspaceId};
 
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
@@ -36,6 +37,14 @@ impl RoomPowers {
 /// The composer's placeholder in the room `name`: what's written goes when it ends.
 pub(crate) fn placeholder(name: &str) -> String {
     format!("Message #{name} (deleted when the room ends)")
+}
+
+/// The same for the box of a thread, in a room or not.
+pub(crate) fn thread_placeholder(in_room: bool) -> &'static str {
+    match in_room {
+        true => "Reply in the thread (deleted when the room ends)",
+        false => "Reply in the thread",
+    }
 }
 
 /// The rows under the channels that make a room: an open one, and beside it a private
@@ -80,28 +89,34 @@ impl Shell {
             div()
                 .flex()
                 .items_center()
-                .child(
-                    div().flex_1().min_w_0().child(
-                        open.on_click(cx.listener(|this, _, _, cx| this.start_room(false, cx))),
-                    ),
-                )
-                .child(private.on_click(cx.listener(|this, _, _, cx| this.start_room(true, cx)))),
+                .child(div().flex_1().min_w_0().child(open.on_click(
+                    cx.listener(|this, _, window, cx| this.start_room(false, window, cx)),
+                )))
+                .child(private.on_click(
+                    cx.listener(|this, _, window, cx| this.start_room(true, window, cx)),
+                )),
         )
     }
 
-    /// Make a room in the workspace on screen, show it and join its call; if you have one
-    /// open there, that one.
-    pub(crate) fn start_room(&mut self, private: bool, cx: &mut Context<Self>) {
+    /// Make a room in the workspace on screen, show it and join its call. If you have one
+    /// open there, that one when it's of the kind asked for, else a question: someone who
+    /// wants a private room mustn't find themselves heard by everyone.
+    pub(crate) fn start_room(
+        &mut self,
+        private: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ws) = self.shown_workspace() else {
             return;
         };
         if let Some(mine) = self.client.my_room(ws) {
-            self.select_channel(mine, cx);
-            // Already in it here: joining again would only ask for the microphone again.
-            if self.client.voice_here() != Some(mine) {
-                self.join_voice(mine, cx);
-            }
-            return;
+            return match self.listed_channel(mine) {
+                Some(room) if (room.kind == ChannelKind::Private) != private => {
+                    self.ask_which_room(mine, window, cx)
+                }
+                _ => self.go_to_room(mine, cx),
+            };
         }
         let client = self.client.clone();
         let job = self
@@ -126,6 +141,45 @@ impl Shell {
         .detach();
     }
 
+    /// Show the room `channel` and join its call.
+    fn go_to_room(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        self.select_channel(channel, cx);
+        // Already in it here: joining again would only ask for the microphone again.
+        if self.client.voice_here() != Some(channel) {
+            self.join_voice(channel, cx);
+        }
+    }
+
+    /// You asked for a room of the other kind than `mine`, which you have open: go to it,
+    /// or end it.
+    fn ask_which_room(&mut self, mine: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = self.listed_channel(mine) else {
+            return;
+        };
+        let private = room.kind == ChannelKind::Private;
+        let ask = asks::room_open_already(&room.name, private, self.others_in_call(mine));
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            this.end_room(mine, cx)
+        })
+        .or("Go to it", cx, move |this: &mut Self, _, cx| {
+            this.go_to_room(mine, cx)
+        });
+        self.ask(confirmation, window, cx);
+    }
+
+    /// `channel` as the sidebar lists it.
+    fn listed_channel(&self, channel: ChannelId) -> Option<&ChannelSummary> {
+        let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
+        channels.find(|c| c.id == channel)
+    }
+
+    /// How many people besides you are in `channel`'s call.
+    fn others_in_call(&self, channel: ChannelId) -> usize {
+        let me = self.client.user_id();
+        let in_it = self.client.voice_in(channel);
+        in_it.iter().filter(|v| v.user_id != me).count()
+    }
+
     /// What you may do with `channel` as a room; `None` for a channel that stays.
     pub(crate) fn room_powers(&self, channel: ChannelId) -> Option<RoomPowers> {
         let room = self.client.room(channel)?;
@@ -140,34 +194,41 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let channels = self.workspaces.iter().flat_map(|w| &w.channels);
-        let Some(ch) = channels.into_iter().find(|c| c.id == channel) else {
+        let Some(ch) = self.listed_channel(channel) else {
             return;
         };
-        let me = self.client.user_id();
-        let in_it = self.client.voice_in(channel);
-        let others = in_it.iter().filter(|v| v.user_id != me).count();
-        let ask = asks::end_room(&ch.name, others);
+        let ask = asks::end_room(&ch.name, self.others_in_call(channel));
         let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
-            let client = this.client.clone();
-            let job = this.rt.spawn(async move { client.end_room(channel).await });
-            cx.spawn(async move |this, cx| {
-                let result = job.await;
-                let _ = this.update(cx, |this, cx| {
-                    const WHAT: &str = "The room didn't end";
-                    match result {
-                        Ok(Ok(())) => this.channels_changed(cx),
-                        Ok(Err(e)) => this.show_failure(Some(WHAT), &e, cx),
-                        Err(e) => this.show_problem(format!("{WHAT}: {e}")),
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+            this.end_room(channel, cx)
         });
         self.ask(confirmation, window, cx);
     }
+
+    /// End the room `channel` for everyone. The caller has asked.
+    fn end_room(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move { client.end_room(channel).await });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                const WHAT: &str = "The room didn't end";
+                match result {
+                    Ok(Ok(())) => {
+                        this.channels_changed(cx);
+                        this.surely_ended(channel);
+                    }
+                    Ok(Err(e)) => this.show_failure(Some(WHAT), &e, cx),
+                    Err(e) => this.show_problem(format!("{WHAT}: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
+
+#[cfg(test)]
+mod shell_tests;
 
 #[cfg(test)]
 mod tests {

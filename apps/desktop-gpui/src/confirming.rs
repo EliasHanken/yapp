@@ -29,7 +29,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (ask, theme) = (confirmation.ask.clone(), self.theme);
-        let dialog = cx.new(|cx| ConfirmDialog::new(ask, theme, cx));
+        let other = confirmation.other.as_ref().map(|(label, _)| *label);
+        let dialog = cx.new(|cx| ConfirmDialog::new(ask, theme, cx).or(other));
         let sub = cx.subscribe_in(&dialog, window, |this, _, answer: &Answer, window, cx| {
             this.answered(*answer, window, cx)
         });
@@ -47,7 +48,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// Close the question, and on yes do what it asked about.
+    /// Close the question, and do what was answered.
     pub(crate) fn answered(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
         let Some(confirming) = self.confirming.take() else {
             return;
@@ -55,10 +56,15 @@ impl Shell {
         if let Some(focus) = &confirming.restore {
             window.focus(focus, cx);
         }
-        if answer == Answer::Yes {
-            // Afterwards: it may change the shell, which is being changed now.
-            let on_yes = confirming.confirmation.on_yes;
-            window.defer(cx, move |window, cx| on_yes(window, cx));
+        let Confirmation { on_yes, other, .. } = confirming.confirmation;
+        let run = match answer {
+            Answer::Yes => Some(on_yes),
+            Answer::Other => other.map(|(_, run)| run),
+            Answer::No => None,
+        };
+        // Afterwards: it may change the shell, which is being changed now.
+        if let Some(run) = run {
+            window.defer(cx, move |window, cx| run(window, cx));
         }
         cx.notify();
     }
@@ -109,17 +115,24 @@ mod tests {
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(handle, client, false, None, Rc::default(), window, cx)
         });
-        cx.update(|window, cx| {
-            shell.update(cx, |s, cx| {
-                let ask = asks::block("Ada");
-                let confirmation = Confirmation::new(ask, cx, |s: &mut Shell, _, cx| {
-                    s.show_toast("Yes", None, cx)
-                });
-                s.ask(confirmation, window, cx)
-            })
-        });
-        cx.simulate_keystrokes("enter");
-        let said = cx.update(|_, cx| shell.read(cx).toasts.showing().map(|(t, _)| t));
-        assert_eq!(said.as_deref(), Some("Yes"));
+        for other in [false, true] {
+            cx.update(|window, cx| {
+                shell.update(cx, |s, cx| {
+                    let ask = asks::end_room("adas-room", 0);
+                    let mut confirmation = Confirmation::new(ask, cx, |s: &mut Shell, _, cx| {
+                        s.show_toast("Yes", None, cx)
+                    });
+                    if other {
+                        confirmation = confirmation.or("Go", cx, |s: &mut Shell, _, cx| {
+                            s.show_toast("Other", None, cx)
+                        });
+                    }
+                    s.ask(confirmation, window, cx)
+                })
+            });
+            cx.simulate_keystrokes("enter");
+            let said = cx.update(|_, cx| shell.read(cx).toasts.showing().map(|(t, _)| t));
+            assert_eq!(said.as_deref(), Some(if other { "Other" } else { "Yes" }));
+        }
     }
 }

@@ -260,6 +260,9 @@ pub struct Shell {
     pub(crate) thread: Option<crate::thread_panel::ThreadPanel>,
     /// The open channel's posts, when it's a forum (forum slice 1b).
     pub(crate) forum: Option<crate::forum_view::ForumView>,
+    /// The channel you were in went (`channel_gone.rs`): none is open until you choose.
+    pub(crate) gone: Option<crate::channel_gone::ChannelGone>,
+    pub(crate) last_call: crate::channel_gone::LastCall,
     /// The composer focused last, which Escape and the emoji button act on.
     pub(crate) writing_in: crate::composer::ComposeTarget,
     pub(crate) drafts: crate::drafts::DraftStore,
@@ -352,7 +355,7 @@ pub struct Shell {
     modal: Option<Modal>,
     pub(crate) connection: ConnectionState,
     inspector: bool,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     pub(crate) list_focus: FocusHandle,
     /// The summary under the message whose thread was opened last, which takes focus
     /// back when the thread closes.
@@ -540,6 +543,8 @@ impl Shell {
             writing_in: ComposeTarget::Channel,
             thread: None,
             forum: None,
+            gone: None,
+            last_call: Default::default(),
             drafts,
             composer_notice: None,
             welcome_shown: Default::default(),
@@ -845,6 +850,7 @@ impl Shell {
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
+                (self.last_call).observe(self.client.voice_here(), Instant::now());
                 self.observe_sounds(cx);
                 self.forget_unwatched_videos(cx);
             }
@@ -974,19 +980,22 @@ impl Shell {
 
     /// Reload the channel lists; leave the open channel if it is gone.
     pub(crate) fn channels_changed(&mut self, cx: &mut Context<Self>) {
+        let (before, shown) = (self.workspaces.clone(), self.shown_workspace());
         self.reload_workspaces();
+        if let Some(ws) = (self.workspaces.iter()).position(|w| Some(w.id) == shown) {
+            self.ws_ix = ws;
+        }
         // Drop kept views of channels that are gone (their cache rows are purged).
         let known: HashSet<ChannelId> = self.known_channels().collect();
         self.views.retain(|id, _| known.contains(id));
-        if self.channel.is_some_and(|ch| known.contains(&ch)) {
+        self.notice_gone(&before, |ch| known.contains(&ch), cx);
+        if self.channel.is_some() {
             self.refresh_list();
-        } else if let Some((ws, ch)) = self.initial_channel() {
+        } else if self.gone.is_none()
+            && let Some((ws, ch)) = self.initial_channel()
+        {
             self.ws_ix = ws;
-            self.list = None; // the vanished channel's view is not kept
             self.select_channel(ch, cx);
-        } else {
-            self.channel = None;
-            self.list = None;
         }
         self.open_landing(cx);
         if let Some(members) = self.members_panel() {
@@ -1034,6 +1043,7 @@ impl Shell {
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         // A channel takes the main area back from the requests or Friends page.
         self.close_pages();
+        self.gone = None;
         if self.channel != Some(channel) {
             self.swap_drafts(self.channel, channel, cx);
         }
@@ -1056,16 +1066,7 @@ impl Shell {
         }
         self.text_selection = None;
         if self.channel != Some(channel) {
-            // A thread is under one channel (a reply and files stay with the draft).
-            self.leave_thread(cx);
-            self.drop_problem();
-            self.writing_in = ComposeTarget::Channel;
-            self.hovered_row = None;
-            self.over_toolbar = None;
-            self.row_menu = None;
-            self.kept_unread = None;
-            self.person_menu.dismiss();
-            self.row_cursor = None;
+            self.leave_place(cx);
         }
         let client = &self.client;
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
@@ -1112,6 +1113,22 @@ impl Shell {
         self.typing_changed(channel, cx);
         self.load_pinned(channel, cx);
         cx.notify();
+    }
+
+    /// Put away what belongs to the channel being left.
+    pub(crate) fn leave_place(&mut self, cx: &mut Context<Self>) {
+        // A thread is under one channel (a reply and files stay with the draft).
+        self.leave_thread(cx);
+        self.drop_problem();
+        self.writing_in = ComposeTarget::Channel;
+        self.hovered_row = None;
+        self.over_toolbar = None;
+        self.row_menu = None;
+        self.kept_unread = None;
+        self.person_menu.dismiss();
+        self.row_cursor = None;
+        self.list_error = None;
+        self.loading_older = false;
     }
 
     pub(crate) fn refresh_list(&mut self) {
@@ -1786,8 +1803,8 @@ impl Shell {
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
             Command::LeaveVoice => self.leave_call(cx),
-            Command::StartRoom => self.start_room(false, cx),
-            Command::StartPrivateRoom => self.start_room(true, cx),
+            Command::StartRoom => self.start_room(false, window, cx),
+            Command::StartPrivateRoom => self.start_room(true, window, cx),
         }
     }
 
@@ -2715,6 +2732,7 @@ impl Render for Shell {
                     (self.enlarged_share_here()).map(|tile| self.render_enlarged_share(tile, cx));
                 let stage = self.render_stage(window, cx);
                 let body = self.render_body(cx);
+                let gone = self.render_gone(window, cx);
                 // Rules that wait for you open their page once, and close the composer.
                 self.welcome_when_due(window, cx);
                 let composer = match self
@@ -2766,6 +2784,8 @@ impl Render for Shell {
                                     self.channel.is_some(),
                                 ) {
                                     d.children(banner).child(self.render_welcome(cx))
+                                } else if let Some(gone) = gone {
+                                    d.children(banner).child(gone)
                                 } else if let Some(share) = enlarged {
                                     d.child(header).children(banner).child(share)
                                 } else {
@@ -2777,8 +2797,9 @@ impl Render for Shell {
                                 }
                             }),
                     )
-                    // The requests and Friends pages have neither a thread nor details.
-                    .when(!self.page_open(), |d| {
+                    // The requests and Friends pages have neither a thread nor details, nor
+                    // has a channel that went.
+                    .when(!self.page_open() && self.gone.is_none(), |d| {
                         d.map(|d| match self.render_thread_panel(window, cx) {
                             // The thread takes the details panel's place while open.
                             Some(thread) => d.child(thread),

@@ -365,8 +365,8 @@ impl Shell {
                     .unwrap_or_default();
                 self.open_command_form(target, yapp_client_core::commands::POLL, &typed, cx);
             }
-            b if b == START_ROOM => self.start_room(false, cx),
-            b if b == START_PRIVATE_ROOM => self.start_room(true, cx),
+            b if b == START_ROOM => self.start_room(false, window, cx),
+            b if b == START_PRIVATE_ROOM => self.start_room(true, window, cx),
             b if b == SEND_SILENTLY => self.submit_as(true, window, cx),
             b if b == SEND_LATER => {
                 let page = crate::send_menu::SendPage::Later;

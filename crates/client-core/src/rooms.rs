@@ -25,6 +25,8 @@ pub(crate) struct Rooms(Mutex<Known>);
 #[derive(Default)]
 struct Known {
     open: HashMap<ChannelId, (WorkspaceId, RoomDto)>,
+    /// Every room listed since the app started, those that ended too.
+    seen: HashSet<ChannelId>,
     may_start: HashSet<WorkspaceId>,
 }
 
@@ -40,12 +42,12 @@ impl Rooms {
         let channels = dir.workspaces.iter().flat_map(|w| &w.channels);
         let open = channels
             .filter_map(|c| Some((c.id, (c.workspace_id, c.room?))))
-            .collect();
+            .collect::<HashMap<_, _>>();
         let may_start = dir.workspaces.iter().filter(|w| w.may_start_rooms);
-        *self.lock() = Known {
-            open,
-            may_start: may_start.map(|w| w.id).collect(),
-        };
+        let mut known = self.lock();
+        known.seen.extend(open.keys());
+        known.open = open;
+        known.may_start = may_start.map(|w| w.id).collect();
     }
 }
 
@@ -54,6 +56,13 @@ impl ClientHandle {
     /// offer them only then; false until connected once.
     pub fn server_has_rooms(&self) -> bool {
         self.shared.server_rooms.load(Ordering::Relaxed)
+    }
+
+    /// Take `dir`'s rooms as if the server had listed them, for tests of apps built on
+    /// this.
+    #[cfg(feature = "testing")]
+    pub fn list_rooms_for_tests(&self, dir: &ListWorkspacesResponse) {
+        self.shared.rooms.take_directory(dir);
     }
 
     /// Asked of a server without them, nothing is sent.
@@ -68,6 +77,11 @@ impl ClientHandle {
     pub fn room(&self, channel: ChannelId) -> Option<RoomDto> {
         let known = self.shared.rooms.lock();
         known.open.get(&channel).map(|(_, room)| *room)
+    }
+
+    /// Whether `channel` is a temporary room or was one: what to call it once it's gone.
+    pub fn was_room(&self, channel: ChannelId) -> bool {
+        self.shared.rooms.lock().seen.contains(&channel)
     }
 
     /// The room you made in `workspace`, while it's open.

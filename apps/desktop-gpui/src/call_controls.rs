@@ -82,6 +82,7 @@ impl Shell {
 
     /// Leave the call you're in.
     pub(crate) fn leave_call(&mut self, cx: &mut Context<Self>) {
+        self.last_call.leaving();
         let client = self.client.clone();
         self.voice_job(async move { client.leave_voice().await }, cx)
     }

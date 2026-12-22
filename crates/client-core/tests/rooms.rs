@@ -72,6 +72,8 @@ async fn a_room_comes_and_goes_in_everyones_list(pool: PgPool) {
     assert_eq!(bob.my_voice_channel(), None, "out of it");
     sees(&alice, room, false).await;
     assert!(alice.room(room).is_none());
+    assert!(alice.was_room(room), "still known for what it was");
+    assert!(!alice.was_room(env.s.a_general));
     assert_eq!(alice.draft(draft).unwrap(), "", "nothing of it is kept");
 }
 

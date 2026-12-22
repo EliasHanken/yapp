@@ -10,6 +10,7 @@ use gpui::Context;
 use tokio::sync::{mpsc, oneshot};
 use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::Timeline;
+use yapp_client_core::composer::Composer;
 use yapp_domain::ChannelId;
 
 use crate::composer::ComposeTarget;
@@ -160,6 +161,9 @@ impl Shell {
         if let Some(from) = from {
             let (from, to) = (Timeline::Channel(from), Timeline::Channel(to));
             (self.composer.model_mut()).switch(&mut self.parked_drafts, from, to);
+        } else {
+            let model = Composer::resumed(&mut self.parked_drafts, Timeline::Channel(to));
+            self.composer.put_model(model, cx);
         }
         self.composer.drop_command(cx);
         self.composer.only_app = None;
