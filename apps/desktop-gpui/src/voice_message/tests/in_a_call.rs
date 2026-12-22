@@ -5,8 +5,8 @@ use yapp_client_core::VoiceChoice;
 use yapp_client_core::call::CallQuiet;
 use yapp_protocol::http::VoiceStateDto;
 
-use super::super::LAST_SOUND;
 use super::super::pretend::Pretend;
+use super::super::{DIDNT_CLOSE, LAST_SOUND};
 use super::*;
 
 /// You, in a call.
@@ -103,6 +103,7 @@ fn unmuting_meanwhile_says_that_it_counts_for_afterwards(cx: &mut TestAppContext
 #[gpui::test]
 fn it_doesnt_hear_a_message_you_play(cx: &mut TestAppContext) {
     let mut o = listening::open(cx);
+    Pretend::Slow.in_this_test();
     join(&mut o);
     o.update(|s, window, cx| s.press_play(&listening::heard(s, 0), window, cx));
     assert_eq!(o.client.call_quiet(), None, "nothing sounds while it loads");
@@ -161,5 +162,91 @@ fn it_doesnt_hear_you_after_that_if_you_muted_yourself(cx: &mut TestAppContext) 
     o.update(|s, _, cx| s.toggle_microphone(cx));
     o.wait_until("the mute", |o| o.client.voice_choice().self_mute);
     o.wait_until("its end", |o| o.client.call_quiet().is_none());
+    assert!(!o.client.mic_open());
+}
+
+/// Record in a call from `microphone` until the call hears you again.
+fn recorded_to_an_end(o: &mut Opened<'_>, microphone: Pretend, meanwhile: fn(&mut Opened<'_>)) {
+    microphone.in_this_test();
+    o.update(|s, window, cx| s.toggle_voice_message(window, cx));
+    assert_eq!(o.client.call_quiet(), Some(CallQuiet::Everything));
+    assert!(!o.client.mic_open(), "{microphone:?}");
+    meanwhile(o);
+    o.wait_until("its end", |o| o.client.call_quiet().is_none());
+    o.unstick();
+}
+
+/// However it ends, the call hears you and plays again, and the line says what happened.
+#[gpui::test]
+fn it_hears_you_again_however_recording_ends(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    join(&mut o);
+    let kept = "The recording ended early: something went wrong. What you said before is here.";
+    for (microphone, says, then) in [
+        (
+            Pretend::Stuck,
+            "Couldn't record: no sound came from the microphone",
+            Now::Nothing,
+        ),
+        (
+            Pretend::Hanging,
+            "Couldn't record: the microphone didn't start",
+            Now::Nothing,
+        ),
+        (
+            Pretend::Panicking,
+            "Couldn't record: something went wrong",
+            Now::Nothing,
+        ),
+        (Pretend::PanickingLater, kept, Now::Ready),
+    ] {
+        recorded_to_an_end(&mut o, microphone, |_| {});
+        assert!(o.client.mic_open(), "{microphone:?}");
+        assert_eq!(o.problem(), says);
+        assert_eq!(o.now(), then, "{microphone:?}");
+        o.clear();
+    }
+}
+
+/// Stop is enough, and so is deleting it, whatever the microphone does.
+#[gpui::test]
+fn stop_alone_ends_a_recording(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    join(&mut o);
+    for microphone in [Pretend::Stuck, Pretend::Hanging] {
+        recorded_to_an_end(&mut o, microphone, |o| {
+            o.update(|s, _, cx| s.stop_voice_message(cx))
+        });
+        assert_eq!(o.now(), Now::Nothing, "{microphone:?}");
+        recorded_to_an_end(&mut o, microphone, |o| {
+            o.update(|s, window, cx| s.delete_voice_message(window, cx))
+        });
+        assert_eq!(o.now(), Now::Nothing, "{microphone:?}");
+    }
+    recorded_to_an_end(&mut o, Pretend::Unclosing, |o| {
+        o.wait_until("some sound", |o| !o.length().is_zero());
+        o.update(|s, _, cx| s.stop_voice_message(cx));
+    });
+    assert_eq!(o.now(), Now::Ready, "what was said is kept");
+    assert!(o.client.mic_open());
+    // All of it is there: it didn't end early.
+    assert_eq!(o.problem(), DIDNT_CLOSE);
+    o.clear();
+    recorded_to_an_end(&mut o, Pretend::Unclosing, |o| {
+        o.wait_until("some sound", |o| !o.length().is_zero());
+        o.update(|s, window, cx| s.delete_voice_message(window, cx));
+    });
+    assert_eq!(o.now(), Now::Nothing);
+    assert_eq!(o.problem(), DIDNT_CLOSE, "deleted, it's as open");
+}
+
+#[gpui::test]
+fn after_a_recording_that_failed_you_are_still_muted_if_you_were(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    join(&mut o);
+    recorded_to_an_end(&mut o, Pretend::Hanging, |o| {
+        o.update(|s, _, cx| s.toggle_microphone(cx));
+        o.wait_until("the mute", |o| o.client.voice_choice().self_mute);
+    });
     assert!(!o.client.mic_open());
 }

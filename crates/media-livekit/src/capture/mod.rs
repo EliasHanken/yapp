@@ -29,8 +29,11 @@ pub mod desktop;
 pub mod mac;
 #[cfg(target_os = "macos")]
 pub mod mac_camera;
+#[cfg(all(target_os = "macos", not(any(test, feature = "testing"))))]
+mod mac_microphone;
 #[cfg(target_os = "macos")]
 mod mac_still;
+pub mod microphone;
 mod pattern;
 pub(crate) mod preview;
 pub mod stamp;
@@ -53,6 +56,17 @@ pub use camera::{CameraIn, CameraInfo, CameraPermission, CameraSource, TestCamer
 pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
 pub use test_screens::TestScreens;
+
+/// Whether this app may use the camera or the microphone, as the OS says without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    Granted,
+    /// Not asked yet (macOS): [`CameraSource::ask`] and [`microphone::ask`] do, from the
+    /// person's click only.
+    NotAsked,
+    /// Refused, in the system's settings.
+    Denied,
+}
 
 /// A picture's size in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -15,7 +15,7 @@ use crate::lifecycle::PutAway;
 use crate::shell_fixture::{message, person};
 
 /// `seconds` of a tone, as a recording.
-fn sound(seconds: f32) -> Recorded {
+pub(super) fn sound(seconds: f32) -> Recorded {
     let (mut recorder, mut feed) = recorder(NoiseSuppression::Off, 48_000).expect("a recorder");
     for block in 0..(seconds * 100.0) as usize {
         let tone = (0..480).map(|i| ((block * 480 + i) as f32 * 0.03).sin() * 0.3);
@@ -278,36 +278,28 @@ fn a_click_on_the_drawing_plays_from_there(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_speed_holds_for_all_and_is_kept(cx: &mut TestAppContext) {
     let mut o = open(cx);
-    play(&mut o, 0);
+    Pretend::Slow.in_this_test();
+    // That it's as fast as it's told to be, the player's own tests check.
+    let plays_at = |o: &mut Opened<'_>, speed: f64| {
+        o.wait_until("the speed", |o| {
+            o.update(|s, _, _| s.voice_messages.listener.plays_at()) == speed
+        });
+    };
+    press(&mut o, 0);
+    plays_at(&mut o, 1.0);
     o.update(|s, _, cx| s.change_voice_speed(cx));
     o.update(|s, _, cx| s.change_voice_speed(cx));
     assert_eq!(labels(&mut o, "Speed"), ["Speed: 2×", "Speed: 2×"]);
-    // On a busy machine it may stand still at times, so not in every second.
-    let mut from = (place(&mut o, 0), Instant::now());
-    o.wait_until("a second at twice the speed", |o| {
-        let (at, took) = (place(o, 0), from.1.elapsed());
-        if took < Duration::from_secs(1) {
-            return false;
-        }
-        let was = std::mem::replace(&mut from, (at, Instant::now())).0;
-        if at > Duration::from_secs(5) {
-            go_to(o, 0, 0);
-            from.0 = Duration::ZERO;
-        }
-        at.saturating_sub(was) > took.mul_f32(1.5)
-    });
+    plays_at(&mut o, 2.0);
+    press(&mut o, 1);
+    plays_at(&mut o, 2.0);
     o.wait_until("it's kept", |o| {
         o.client.voice_speed() == VoiceSpeed::Double
     });
     // Your own recording plays as you said it.
-    o.record();
-    o.wait_until("more of it", |o| o.length() > Duration::from_millis(1_200));
-    o.update(|s, _, cx| s.stop_voice_message(cx));
-    o.wait_until("the recording", |o| o.now() == Now::Ready);
+    o.recorded();
     o.update(|s, window, cx| s.play_voice_message(window, cx));
-    let started = Instant::now();
-    o.wait_until("its end", |o| !is_playing(o));
-    assert!(started.elapsed() >= Duration::from_millis(1_100));
+    plays_at(&mut o, 1.0);
     o.update(|s, _, cx| s.change_voice_speed(cx));
     assert_eq!(
         labels(&mut o, "Speed").first().map(String::as_str),
@@ -388,6 +380,7 @@ fn speakers_that_go_midway_are_said_and_it_keeps_its_place(cx: &mut TestAppConte
 #[gpui::test]
 fn it_plays_on_out_of_view_with_a_line_that_stops_it(cx: &mut TestAppContext) {
     let mut o = open_after(cx, 60);
+    Pretend::Slow.in_this_test();
     // Up to it, and down again.
     o.update(|s, _, cx| {
         let list = s.list.as_ref().expect("a list");
@@ -489,6 +482,7 @@ fn it_stops_with_its_message(cx: &mut TestAppContext) {
         keep(&mut o, n, sound.file.clone());
     }
     // Reacted to, or its caption edited: it plays on.
+    Pretend::Slow.in_this_test();
     play(&mut o, 1);
     let edited = MessageDto {
         body: "listen".into(),
