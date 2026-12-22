@@ -95,6 +95,17 @@ pub(crate) fn topmost_outside_composer(open: impl Fn(Layer) -> bool) -> Option<L
 }
 
 impl Shell {
+    /// Whether a dialog, a question or the image viewer covers the whole window.
+    pub(crate) fn window_covered(&self) -> bool {
+        self.has_modal() || self.confirming.is_some() || self.image_viewer.is_some()
+    }
+
+    /// Whether the open channel's messages are out of sight: behind any of those, under a
+    /// page, or with something enlarged in their place. Nothing there is read meanwhile.
+    pub(crate) fn channel_covered(&self, cx: &gpui::App) -> bool {
+        self.window_covered() || self.page_open() || self.is_open(Layer::EnlargedShare, cx)
+    }
+
     /// Escape away from the composer (on a message list): close the topmost open thing
     /// that isn't the composer's, which is kept (#270). Returns whether something closed.
     pub(crate) fn escape_outside_composer(

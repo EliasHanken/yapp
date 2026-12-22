@@ -1,0 +1,110 @@
+//! Coming back to where you were: the channel you had open in each workspace, the place
+//! you were reading in it, and the details panel open or closed.
+//!
+//! The channels and the panel outlast a restart ([`LeftAt`]); places last while the app
+//! runs, as one from yesterday would only hide today's talk. A conversation is
+//! never what the app starts on (see [`LeftAt`]).
+//!
+//! [`LeftAt`]: yapp_client_core::LeftAt
+
+#[cfg(test)]
+mod shell_tests;
+
+use gpui::{Context, ListOffset, Pixels};
+use yapp_client_core::cache::WorkspaceView;
+use yapp_domain::ChannelId;
+
+use crate::shell::Shell;
+
+/// Where you were reading in a channel: the row at the top of the list, and how much of
+/// it was scrolled past.
+pub(crate) struct Place {
+    local_id: i64,
+    offset: Pixels,
+}
+
+impl Shell {
+    /// The channel to open in workspace `ws`: the one you had open there last, else its
+    /// first.
+    pub(crate) fn channel_left_in(&self, ws: usize) -> Option<ChannelId> {
+        let ws = self.workspaces.get(ws)?;
+        let left = self.left_at.channel(ws.id);
+        left.filter(|id| ws.channels.iter().any(|c| c.id == *id))
+            .or_else(|| Some(ws.channels.first()?.id))
+    }
+
+    /// Where you were last: the workspace, and its channel. `None` if you've been
+    /// nowhere yet, or it has gone.
+    pub(crate) fn left_in(&self) -> Option<(usize, ChannelId)> {
+        let last = self.left_at.workspace?;
+        let ws = self.workspaces.iter().position(|w| w.id == last)?;
+        Some((ws, self.channel_left_in(ws)?))
+    }
+
+    /// `channel` opened: come back to it next time, unless it's a conversation.
+    pub(crate) fn note_left_at(&mut self, channel: ChannelId) {
+        let in_it = |w: &&WorkspaceView| w.channels.iter().any(|c| c.id == channel);
+        let Some(ws) = self.workspaces.iter().find(in_it).map(|w| w.id) else {
+            return;
+        };
+        if self.left_at.opened(ws, channel) {
+            self.keep_left_at();
+        }
+    }
+
+    /// Show or hide the details panel, and keep it so.
+    pub(crate) fn toggle_details(&mut self, cx: &mut Context<Self>) {
+        self.left_at.details_open = !self.left_at.details_open;
+        self.keep_left_at();
+        cx.notify();
+    }
+
+    fn keep_left_at(&self) {
+        // Benchmarks and fixtures start the same every time.
+        if self.fixture {
+            return;
+        }
+        if let Err(e) = self.client.keep_left_at(&self.left_at) {
+            log::warn!("keeping where you were: {e}");
+        }
+    }
+
+    /// Leaving the open channel: keep the place you're at, if you'd scrolled up from its
+    /// newest message.
+    pub(crate) fn keep_place(&mut self) {
+        let (Some(channel), Some(list)) = (self.channel, self.list.as_mut()) else {
+            return;
+        };
+        self.places.remove(&channel);
+        if list.state.is_following_tail() {
+            return;
+        }
+        let top = list.state.logical_scroll_top();
+        if let Some(row) = list.row(top.item_ix) {
+            let place = Place {
+                local_id: row.local_id,
+                offset: top.offset_in_item,
+            };
+            self.places.insert(channel, place);
+        }
+    }
+
+    /// Back in `channel`, whose list just opened at its newest: go to the place you were.
+    pub(crate) fn return_to_place(&mut self, channel: ChannelId) {
+        let (Some(place), Some(list)) = (self.places.remove(&channel), self.list.as_ref()) else {
+            return;
+        };
+        if let Ok(Some(ix)) = list.view.position_of(place.local_id) {
+            list.state.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: place.offset,
+            });
+        }
+    }
+
+    /// `channel` is opened for its newest message (its notification): not at the place
+    /// you were.
+    pub(crate) fn forget_place(&mut self, channel: ChannelId) {
+        self.places.remove(&channel);
+    }
+}

@@ -161,8 +161,11 @@ impl Shell {
         deliver(posts, &mut **cx);
     }
 
-    /// You read `channel`: its notification goes.
+    /// You read `channel`: its notification goes, once nothing in it is unread.
     pub(crate) fn notification_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        if self.unread_of(channel) > 0 {
+            return;
+        }
         let Some(notices) = self.notifications.as_mut() else {
             return;
         };
@@ -175,6 +178,7 @@ impl Shell {
         match click {
             Click::Open(channel) => {
                 if self.notice_place(channel).is_some() {
+                    self.forget_place(channel);
                     self.select_channel(channel, cx);
                 }
             }

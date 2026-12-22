@@ -1,5 +1,5 @@
 //! "Done. Undo": the short note after an action that can be taken back (muting a
-//! channel, and later removing a pin or a reaction). It floats over the bottom of the
+//! channel, and later removing a pin or a reaction). It floats near the top of the
 //! page, goes away on its own, and Undo (or ⌘Z) reverses the action. Actions that
 //! can't be undone ask first instead (`confirm`).
 //!

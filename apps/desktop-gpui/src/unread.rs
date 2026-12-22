@@ -1,6 +1,6 @@
 //! Unread state in the desktop app (M1 slice 6): sidebar badges, the "New messages"
-//! line, and marking a channel read while you're looking at its newest messages, or
-//! unread from a message on (right-click menus, slice 2).
+//! line, and marking a channel read while you're looking at it (what counts as read is
+//! `catching_up.rs`'s), or unread from a message on (right-click menus, slice 2).
 
 use gpui::Context;
 use yapp_client_core::cache::{ChannelSummary, MessageView};
@@ -181,7 +181,7 @@ impl Shell {
                         if !marked.keeps_unread() {
                             this.release_kept_unread(channel);
                         } else if this.channel == Some(channel) {
-                            this.new_after = this.client.read_up_to(channel).ok();
+                            this.keep_unread(channel);
                         }
                         this.show_toast(marked.toast(), None, cx);
                     }
@@ -198,6 +198,31 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Where you've read `channel` up to moved, here or on another device. Marked unread
+    /// while it's open here, it stays so as if you had marked it on this one.
+    pub(crate) fn read_changed(
+        &mut self,
+        channel: ChannelId,
+        marked_unread: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_unread(channel);
+        let unread = MarkedUnread::of(self.unread_of(channel));
+        if !unread.keeps_unread() {
+            self.release_kept_unread(channel);
+        } else if marked_unread && self.channel == Some(channel) {
+            self.keep_unread(channel);
+        }
+        self.notification_read(channel, cx);
+    }
+
+    /// The open `channel` stays unread while you stay in it, the "New messages" line
+    /// above what is.
+    fn keep_unread(&mut self, channel: ChannelId) {
+        self.kept_unread = Some(channel);
+        self.new_after = self.client.read_up_to(channel).ok();
     }
 
     /// `channel` is marked read again while you look at its newest messages, unless you
@@ -248,45 +273,38 @@ impl Shell {
     /// line. No line when nothing was unread, so messages arriving while you watch
     /// don't get one.
     pub(crate) fn note_new_after(&mut self, channel: ChannelId) {
+        self.catching_up = Default::default();
         self.new_after = None;
         if self.unread_of(channel) > 0 {
             self.new_after = self.client.read_up_to(channel).ok();
         }
     }
 
-    /// Mark the open channel read if you are looking at its newest messages in the
-    /// active window, and the open thread if any.
+    /// Read what you're looking at in the active window: the open channel's messages on
+    /// the screen, and the open thread if any.
     pub(crate) fn mark_seen_if_watching(&mut self, cx: &mut Context<Self>) {
-        // Under the requests or Friends page nothing is on screen to read.
-        if self.page_open() {
+        // Under a page, a dialog or the image viewer nothing is on screen to read.
+        if self.page_open() || self.window_covered() {
             return;
         }
         self.read_thread_if_watching(cx);
-        let Some(channel) = self.channel else { return };
+        let Some(channel) = self.channel.filter(|_| !self.channel_covered(cx)) else {
+            return;
+        };
         if self.kept_unread == Some(channel) {
             // You marked it unread: it stays so until you leave it.
             return;
         }
-        let at_newest = self
-            .list
-            .as_ref()
-            .is_some_and(|l| l.state.is_following_tail());
-        if !self.window_active || !at_newest || self.unread_of(channel) == 0 {
+        if !self.window_active || self.unread_of(channel) == 0 {
             return;
         }
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.mark_read(channel).await });
-        cx.background_executor()
-            .spawn(async move {
-                match job.await {
-                    Ok(Err(e)) => log::warn!("marking read: {e}"),
-                    Err(e) => log::warn!("marking read: {e}"),
-                    Ok(Ok(())) => {}
-                }
-            })
-            .detach();
+        // A forum shows its posts, not the messages: opening it reads them.
+        if self.is_forum(channel) {
+            self.mark_seen(channel, None, cx);
+        } else {
+            // Messages are read as they're drawn (`catching_up.rs`).
+            cx.notify();
+        }
     }
 }
 

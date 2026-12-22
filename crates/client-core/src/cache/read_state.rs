@@ -107,6 +107,29 @@ impl Cache {
         })
     }
 
+    /// Whether every message after where `me` has read `channel` up to is held here (or
+    /// was, until deleted), so the first new one is the first there is: not when this
+    /// device was far behind and took only the newest page.
+    pub fn holds_unread(&self, channel: ChannelId, me: UserId) -> Result<bool> {
+        self.inner.reads.with(|conn| {
+            let id = blob(channel.as_uuid());
+            let row: Option<(i64, i64)> = conn
+                .query_row(
+                    "SELECT last_read_seq, base_seq FROM channels WHERE id = ?1",
+                    [&id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match row {
+                Some((mark, base)) => {
+                    let read = read_position(conn, &id, &blob(me.as_uuid()), mark)?;
+                    Ok(never_held(conn, &id, read, base)? == 0)
+                }
+                None => Ok(true),
+            }
+        })
+    }
+
     /// Where `me` has read `channel` up to: messages after it are new.
     pub fn read_up_to(&self, channel: ChannelId, me: UserId) -> Result<Seq> {
         self.inner.reads.with(|conn| {
@@ -213,6 +236,20 @@ pub(super) fn unread_count(
              AND NOT deleted AND author_id <> ?3 LIMIT ?4)",
         )?
         .query_row(params![channel, read, me, UNREAD_COUNT_CAP], |r| r.get(0))?;
-    let never_held = (base_seq - read).max(0);
-    Ok(u32::try_from(cached + never_held).unwrap_or(u32::MAX))
+    let missing = never_held(conn, channel, read, base_seq)?;
+    Ok(u32::try_from(cached + missing).unwrap_or(u32::MAX))
+}
+
+/// How many messages after `read` this cache never held: those up to `base_seq` (below
+/// the page it adopted when far behind) that no older page has brought since.
+fn never_held(conn: &Connection, channel: &[u8], read: i64, base_seq: i64) -> Result<i64> {
+    if base_seq <= read {
+        return Ok(0);
+    }
+    let back: i64 = conn
+        .prepare_cached(
+            "SELECT count(*) FROM messages WHERE channel_id = ?1 AND seq > ?2 AND seq <= ?3",
+        )?
+        .query_row(params![channel, read, base_seq], |r| r.get(0))?;
+    Ok((base_seq - read - back).max(0))
 }

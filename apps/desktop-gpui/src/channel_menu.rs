@@ -71,11 +71,31 @@ impl MuteFor {
     }
 }
 
-/// What you hear about from a channel. Mentions only is what muting does.
+/// What you hear about from a channel. You're always told of mentions, and never of
+/// every message: "All messages" and "Nothing" need a level kept by the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Notify {
-    All,
+    /// Mentions, and the sidebar counts what's unread.
+    WithCount,
+    /// Mentions, without the count: what muting does.
     Mentions,
+}
+
+impl Notify {
+    /// What's in force in a channel you `muted` or didn't.
+    pub(crate) fn of(muted: bool) -> Notify {
+        match muted {
+            true => Notify::Mentions,
+            false => Notify::WithCount,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Notify::WithCount => "Mentions and unread count",
+            Notify::Mentions => "Mentions only",
+        }
+    }
 }
 
 /// Which rows the menu shows.
@@ -85,7 +105,7 @@ pub(crate) enum Page {
     Main,
     /// How long to mute for.
     MuteFor,
-    /// All messages, or mentions only.
+    /// Mentions with the unread count, or alone.
     NotifyAbout,
 }
 
@@ -195,7 +215,7 @@ pub(crate) fn page_actions(page: Page, f: &ChannelFacts) -> Vec<ChannelAction> {
             .chain([ChannelAction::Back])
             .collect(),
         Page::NotifyAbout => vec![
-            ChannelAction::Notify(Notify::All),
+            ChannelAction::Notify(Notify::WithCount),
             ChannelAction::Notify(Notify::Mentions),
             ChannelAction::Back,
         ],
@@ -277,8 +297,8 @@ fn item(
         Unmute => (Icon::Bell, "Unmute".into()),
         MuteFor(m) => (Icon::Pending, m.label().into()),
         NotifyAbout => (Icon::Bell, "Notify about…".into()),
-        Notify(self::Notify::All) => (Icon::Bell, "All messages".into()),
-        Notify(self::Notify::Mentions) => (Icon::AtSign, "Mentions only".into()),
+        Notify(n @ self::Notify::WithCount) => (Icon::Bell, n.label().into()),
+        Notify(n @ self::Notify::Mentions) => (Icon::AtSign, n.label().into()),
         InvitePeople => (Icon::Invites, "Invite people".into()),
         CopyLink if voice => (Icon::Link, "Copy link to the call".into()),
         CopyLink => (Icon::Link, "Copy link to the channel".into()),
@@ -292,10 +312,7 @@ fn item(
         Mute | NotifyAbout if opens(action, f).is_some() => {
             let item = item.submenu();
             match action {
-                NotifyAbout => item.detail(match f.muted {
-                    true => "Mentions only",
-                    false => "All messages",
-                }),
+                NotifyAbout => item.detail(self::Notify::of(f.muted).label()),
                 _ => item,
             }
         }
@@ -310,7 +327,7 @@ fn item(
             }
             None => item,
         },
-        Notify(n) => item.checked((n == self::Notify::Mentions) == f.muted),
+        Notify(n) => item.checked(n == self::Notify::of(f.muted)),
         Leave => item.danger(),
         _ => item,
     }
@@ -438,13 +455,13 @@ mod tests {
     }
 
     #[test]
-    fn notify_about_offers_all_messages_or_mentions_only() {
+    fn notify_about_offers_mentions_with_the_count_or_alone() {
         let f = text(Role::Member, ChannelKind::Public);
         assert_eq!(opens(NotifyAbout, &f), Some(Page::NotifyAbout));
         assert_eq!(
             page_actions(Page::NotifyAbout, &f),
             [
-                Notify(super::Notify::All),
+                Notify(super::Notify::WithCount),
                 Notify(super::Notify::Mentions),
                 Back
             ]
@@ -573,6 +590,17 @@ mod tests {
                 "Until I turn it back on",
                 "Back"
             ]
+        );
+    }
+
+    /// Only mentions ever notify in a channel, so nothing may promise "All messages".
+    #[gpui::test]
+    fn the_notify_page_promises_only_what_happens(cx: &mut TestAppContext) {
+        let f = text(Role::Member, ChannelKind::Public);
+        let (cx, _) = shown(cx, Page::NotifyAbout, f);
+        assert_eq!(
+            items(cx),
+            ["Mentions and unread count", "Mentions only", "Back"]
         );
     }
 

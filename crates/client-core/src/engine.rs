@@ -705,7 +705,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             };
             match stored {
                 Ok(true) => {
-                    let _ = sh.events.send(ClientEvent::ReadChanged { channel_id });
+                    let _ = sh.events.send(ClientEvent::ReadChanged {
+                        channel_id,
+                        marked_unread: exact,
+                    });
                 }
                 Ok(false) => {}
                 Err(e) => tracing::warn!(error = %e, "storing a read mark failed"),

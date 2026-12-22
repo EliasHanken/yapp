@@ -153,7 +153,9 @@ impl Shell {
             ChannelAction::Mute => self.mute_channel(channel, MuteFor::Unmuted, cx),
             ChannelAction::MuteFor(how_long) => self.mute_channel(channel, how_long, cx),
             ChannelAction::Unmute => self.unmute_channel(channel, cx),
-            ChannelAction::Notify(Notify::All) if facts.muted => self.unmute_channel(channel, cx),
+            ChannelAction::Notify(Notify::WithCount) if facts.muted => {
+                self.unmute_channel(channel, cx)
+            }
             ChannelAction::Notify(Notify::Mentions) if !facts.muted => {
                 self.mute_channel(channel, MuteFor::Unmuted, cx)
             }
@@ -168,7 +170,7 @@ impl Shell {
     }
 
     /// Mark everything in `channel` read, here and on your other devices.
-    fn mark_channel_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+    pub(crate) fn mark_channel_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self
             .rt
@@ -249,6 +251,7 @@ impl Shell {
         }
         self.channel_menu.settle(window, cx);
         self.person_menu.settle(window, cx);
+        self.settle_workspace_menu(window, cx);
     }
 
     /// The open menu, if it's `channel`'s and was opened at `place`: draw it in what was

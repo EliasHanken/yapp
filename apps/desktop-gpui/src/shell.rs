@@ -200,6 +200,11 @@ pub struct Shell {
     pub(crate) remind_unless_replied: bool,
     /// The open channel you marked unread: it isn't marked read again while you stay.
     pub(crate) kept_unread: Option<ChannelId>,
+    /// Around the channel's composer and the thread's: whether the keys are inside.
+    pub(crate) composer_focus: FocusHandle,
+    pub(crate) thread_composer_focus: FocusHandle,
+    /// The open workspace's menu, from its name (`workspace_menu.rs`).
+    pub(crate) workspace_menu: crate::ui::menu::ContextMenu<WorkspaceId>,
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
     pub(crate) channel_menu:
         crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
@@ -291,6 +296,10 @@ pub struct Shell {
     /// Where you had read the open channel up to when you opened it (the "New
     /// messages" line goes after it); `None` if nothing was unread.
     pub(crate) new_after: Option<Seq>,
+    /// How far you've got in what's unread here, and where the list's rows were last
+    /// drawn (`catching_up.rs`).
+    pub(crate) catching_up: crate::catching_up::CatchingUp,
+    pub(crate) drawn_rows: crate::catching_up::DrawnRows,
     /// Whether the window has focus: reading only counts while it does.
     pub(crate) window_active: bool,
     /// Files picked or dropped to go with the next message.
@@ -351,7 +360,11 @@ pub struct Shell {
     pub(crate) open_select: Option<(yapp_domain::MessageId, String)>,
     modal: Option<Modal>,
     pub(crate) connection: ConnectionState,
-    inspector: bool,
+    /// Where you left off, kept on this device: each workspace's channel and the details
+    /// panel (`coming_back.rs`).
+    pub(crate) left_at: yapp_client_core::LeftAt,
+    /// The places you were reading at in the channels you're not in.
+    pub(crate) places: HashMap<ChannelId, crate::coming_back::Place>,
     focus: FocusHandle,
     pub(crate) list_focus: FocusHandle,
     /// The summary under the message whose thread was opened last, which takes focus
@@ -411,6 +424,11 @@ impl Shell {
         let gif_images = cx.new(|_| crate::gif_images::GifImages::new(client.clone(), rt.clone()));
         let gif_library =
             cx.new(|_| crate::gif_library::GifLibrary::new(client.clone(), rt.clone()));
+        // A fixture starts the same every time.
+        let left_at = match fixture {
+            true => Default::default(),
+            false => client.left_at(),
+        };
         let mut subs = vec![
             cx.observe(&gif_images, |_, _, cx| cx.notify()),
             cx.observe(&gif_library, |_, _, cx| cx.notify()),
@@ -509,6 +527,9 @@ impl Shell {
             remind_unless_replied: false,
             row_menu_keys: crate::ui::menu::MenuState::new(cx),
             kept_unread: None,
+            composer_focus: cx.focus_handle(),
+            thread_composer_focus: cx.focus_handle(),
+            workspace_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             mute_end_watch: None,
             poll_voters: Default::default(),
@@ -567,6 +588,8 @@ impl Shell {
             custom_emoji: Default::default(),
             known_stickers: Default::default(),
             new_after: None,
+            catching_up: Default::default(),
+            drawn_rows: Default::default(),
             window_active: window.is_window_active(),
             motion_checked: None,
             actions: None,
@@ -585,7 +608,8 @@ impl Shell {
             modal: None,
             crash_offer: None,
             crash_asked: false,
-            inspector: true,
+            left_at,
+            places: HashMap::new(),
             focus: cx.focus_handle(),
             list_focus,
             thread_return: crate::thread_panel::ThreadReturn::new(cx.focus_handle()),
@@ -748,7 +772,7 @@ impl Shell {
     }
 
     /// `None`: events were dropped; refresh everything.
-    fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
+    pub(crate) fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             Some(ClientEvent::PeaceChanged { .. }) => cx.notify(),
@@ -790,10 +814,10 @@ impl Shell {
                     self.refresh_thread_list();
                 }
             }
-            Some(ClientEvent::ReadChanged { channel_id }) => {
-                self.refresh_unread(channel_id);
-                self.notification_read(channel_id, cx);
-            }
+            Some(ClientEvent::ReadChanged {
+                channel_id,
+                marked_unread,
+            }) => self.read_changed(channel_id, marked_unread, cx),
             Some(ClientEvent::ThreadChanged { channel_id, root }) => {
                 // A reply moves its post up the forum's list.
                 if self.forum.as_ref().is_some_and(|f| f.channel == channel_id) {
@@ -1019,8 +1043,12 @@ impl Shell {
         }
     }
 
-    /// Benchmarks and fixtures open `general`; otherwise the first channel.
-    fn initial_channel(&self) -> Option<(usize, ChannelId)> {
+    /// Where you left off; the first time (and in benchmarks and fixtures) `general`,
+    /// or the first channel.
+    pub(crate) fn initial_channel(&self) -> Option<(usize, ChannelId)> {
+        if let Some(left) = self.left_in() {
+            return Some(left);
+        }
         let all = || {
             self.workspaces
                 .iter()
@@ -1069,6 +1097,10 @@ impl Shell {
             self.person_menu.dismiss();
             self.row_cursor = None;
         }
+        if self.channel != Some(channel) {
+            self.keep_place();
+        }
+        self.note_left_at(channel);
         let client = &self.client;
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
         if let (Some(prev), Some(list)) = (self.channel, self.list.take()) {
@@ -1102,6 +1134,7 @@ impl Shell {
                     ));
                 self.list = Some(list);
                 self.list_error = None;
+                self.return_to_place(channel);
                 self.note_new_after(channel);
                 self.mark_seen_if_watching(cx);
             }
@@ -1208,11 +1241,11 @@ impl Shell {
         }
     }
 
-    fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.workspaces.len() && index != self.ws_ix {
             self.ws_ix = index;
-            if let Some(first) = self.channels_in_workspace().first().map(|c| c.id) {
-                self.select_channel(first, cx);
+            if let Some(channel) = self.channel_left_in(index) {
+                self.select_channel(channel, cx);
             }
         }
     }
@@ -1286,6 +1319,7 @@ impl Shell {
         if !self.focus_page(window, cx) {
             self.focus_composer_of(self.writing_in, window, cx);
         }
+        self.mark_seen_if_watching(cx);
         cx.notify();
     }
 
@@ -1334,6 +1368,12 @@ impl Shell {
             .as_ref()
             .filter(|m| m.kind == ModalKind::Settings)
             .and_then(|m| m.view.clone().downcast::<SettingsPanel>().ok())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_overlay(&self) -> Option<Entity<SearchOverlay>> {
+        let modal = self.modal.as_ref()?;
+        modal.view.clone().downcast::<SearchOverlay>().ok()
     }
 
     pub(crate) fn modal_is(&self, kind: ModalKind) -> bool {
@@ -1537,7 +1577,7 @@ impl Shell {
         self.open_modal(ModalKind::NewItem, dialog, sub, window, cx);
     }
 
-    fn new_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(w) = self.workspaces.get(self.ws_ix) {
             let item = NewItem::Channel {
                 workspace: w.id,
@@ -1603,7 +1643,7 @@ impl Shell {
         self.open_members_with(ws, private_channel, landing, window, cx);
     }
 
-    fn open_members_with(
+    pub(crate) fn open_members_with(
         &mut self,
         ws: usize,
         private_channel: Option<(ChannelId, String)>,
@@ -1657,7 +1697,7 @@ impl Shell {
         self.open_modal(ModalKind::Members, panel, sub, window, cx);
     }
 
-    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Search) {
             return self.close_modal(window, cx);
         }
@@ -2108,18 +2148,10 @@ impl Shell {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .px(Theme::space(4))
+                    .px(Theme::space(2))
                     .border_b_1()
                     .border_color(c.line)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(ws.map(|w| w.name.clone()).unwrap_or_default()),
-                    ),
+                    .children(self.render_workspace_name(cx)),
             )
             .child(
                 div()
@@ -2545,12 +2577,9 @@ impl Shell {
                         d.child(
                             IconButton::new("toggle-details", Icon::Details, "Details panel")
                                 .shortcut("mod-i")
-                                .toggled(self.inspector)
+                                .toggled(self.left_at.details_open)
                                 .build(&t)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.inspector = !this.inspector;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                         )
                     }),
             )
@@ -2583,6 +2612,8 @@ impl Shell {
             },
             Some(l) => {
                 let state = l.state.clone();
+                self.begin_catching_up();
+                let catching_up = self.render_catching_up(cx);
                 let messages = div()
                     .id("messages")
                     .key_context("MessageList")
@@ -2593,6 +2624,7 @@ impl Shell {
                     .role(Role::List)
                     .aria_label("Messages")
                     .aria_description(crate::message_row::keys_hint(ComposeTarget::Channel))
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -2601,12 +2633,14 @@ impl Shell {
                         list(
                             state,
                             cx.processor(|this, ix, _window, cx| {
-                                this.render_row(ComposeTarget::Channel, ix, cx)
+                                let row = this.render_row(ComposeTarget::Channel, ix, cx);
+                                this.watch_row(ix, row)
                             }),
                         )
                         .flex_1()
                         .pb(Theme::space(2)),
                     )
+                    .children(catching_up)
                     .into_any_element()
             }
         }
@@ -2649,6 +2683,16 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
                 this.escape(window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::tabbing::NextControl, window, cx| {
+                    this.step_control(true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::tabbing::PreviousControl, window, cx| {
+                    this.step_control(false, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &NextChannel, _, cx| this.step_channel(1, cx)))
             .on_action(cx.listener(|this, _: &PrevChannel, _, cx| this.step_channel(-1, cx)))
             .on_action(cx.listener(|this, _: &NextUnread, _, cx| this.step_unread(true, cx)))
@@ -2656,10 +2700,12 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, a: &SwitchWorkspace, _, cx| this.switch_workspace(a.index, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| {
-                this.inspector = !this.inspector;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_details(cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::catching_up::MarkOpenRead, _, cx| {
+                    this.mark_open_channel_read(cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleMicrophone, _, cx| {
@@ -2769,9 +2815,9 @@ impl Render for Shell {
                         d.map(|d| match self.render_thread_panel(window, cx) {
                             // The thread takes the details panel's place while open.
                             Some(thread) => d.child(thread),
-                            None => {
-                                d.when(self.inspector && wide, |d| d.child(self.render_details(cx)))
-                            }
+                            None => d.when(self.left_at.details_open && wide, |d| {
+                                d.child(self.render_details(cx))
+                            }),
                         })
                     })
             }
