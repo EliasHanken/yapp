@@ -208,13 +208,26 @@ a workspace's open games. What the plan left open, or the code decided:
   pressing for the last of those, one gets it and the other is told to press Maybe.
 - **A press is answered by the card**, not by a private "You're in, 3 of 5": that would be
   a message a press, of the 30 a minute the bot may send. An older app sees it in the text.
+- **Checked right before it's said**: the bot changes the card, which tells whether it was
+  deleted, waits the second the server wants between two writes, and looks at the game
+  again. Cancelled by then, or one short, it says nothing.
 - **Cancelled after "It's on"**: those who were in are told, in place of the reminder. So
   it's still two messages at most.
+- **A number after the name is people**: `/whosin Valorant 5` needs five, and the card
+  says "1 of 5" before anyone is mentioned. "Battlefield 6 4" is four for Battlefield 6;
+  "Battlefield 6" alone is six for Battlefield, which its asker sees and can cancel.
+- **Nobody uses up what the bot may send.** One person changes answers 6 times at once and
+  then every 10 seconds, asks 5 times and then every 10 minutes, and is told something
+  privately every 10 seconds at most. Cards and private answers stop well short of the
+  bot's 30 a minute and 5,000 a day, and answers short of its 60 changes of storage:
+  the rest is for the messages. In a rush a card is late and a private answer may not come.
 - **Times in text are UTC**, since text is the same for everyone and the bot can't tell
   zones; messages say "in 3 hours", and the card has each reader's own time.
 - **A game is forgotten when its card closes**, two hours after the start, rather than a
   day later: nothing needs it any more.
-- **No links in a game's name**: they'd stand under the Official badge.
+- **No links or formatting in a game's name**: it stands under the Official badge.
+- **Known gap:** if the process dies between posting a card and storing its game, that
+  card's buttons say it's over. The question has to be asked again.
 
 ### Walking through it
 
@@ -232,7 +245,7 @@ yours and two more accounts in it:
    seconds. Press Cancel it: you're told it isn't yours, and only you see that.
 5. The third presses In: "It's on", once, mentioning those in. Kill both processes and start them
    again: nothing is said twice, and the buttons work.
-6. `/whosin Chess in 12 minutes`: with two in, "It's on" says when it starts, and there's no
+6. `/whosin Valorant 5`: the card says "1 of 5". `/whosin Chess in 12 minutes`: with two in, "It's on" says when it starts, and there's no
    second message. Cancel one: those in are told.
 7. Remove the second account from the workspace: within two minutes the card counts one
    fewer. Delete a card: its game never speaks again.

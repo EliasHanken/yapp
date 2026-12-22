@@ -7,11 +7,12 @@
 //! - **The keeper** is one task a workspace. It alone changes cards and sends messages, so
 //!   nothing is said twice; a message is noted in storage before it's sent, under an id
 //!   the server takes once, so a restart in between doesn't say it twice either.
+//! - **Nothing is said that isn't true any more.** Right before a message goes out the bot
+//!   asks who is still there, makes sure the card is, and looks at the game once more.
 //! - **A card shows what's true within seconds.** Cards change one every [`PACE`] in a
-//!   workspace, taking turns: the server allows 30 writes a minute, and the messages need
-//!   some of them.
+//!   workspace, taking turns, as far as [`Shares`] lets them: the messages come first.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -24,7 +25,8 @@ use yapp_bot::types::{ChannelId, MessageId, UserId};
 use yapp_bot::{Message, Result};
 
 use super::game::{Answer, Game, Person, Refused};
-use super::server::{Server, Trouble};
+use super::server::{Server, Trouble, turned_away};
+use super::share::Shares;
 use super::words;
 
 /// Between two changes of cards in one workspace.
@@ -37,8 +39,12 @@ const KEEP_WITHIN: Duration = Duration::from_secs(2);
 /// Open games at once: one person's, and a workspace's.
 pub const MOST_OF_ONE: usize = 3;
 pub const MOST: usize = 20;
-/// How often one person is told no, privately: each time is a message.
-const TELL_EVERY: Duration = Duration::from_secs(10);
+/// How lately a card must have been seen for a message about it to go out.
+const STILL_THERE: Duration = Duration::from_secs(5);
+/// Between a card's change and a message in the same channel: the server wants a second.
+const AFTER_A_CARD: Duration = Duration::from_millis(1050);
+/// The longest the keeper waits to try again, whatever the server says.
+const TRY_AGAIN: Duration = Duration::from_secs(60);
 /// Where the list of open games is kept.
 const INDEX: &str = "games";
 
@@ -71,6 +77,8 @@ struct Live {
     version: u64,
     /// What the card says; none when the bot doesn't know (it just started).
     shown: Option<Message>,
+    /// When the card was last there for certain.
+    seen: Option<Instant>,
     /// When people were last looked at; none is due now.
     looked: Option<Instant>,
     /// It's over: nothing is kept of it any more.
@@ -102,7 +110,7 @@ pub struct Desk<S> {
     changed: Notify,
     /// The games from before are here.
     ready: watch::Sender<bool>,
-    told: Mutex<HashMap<UserId, Instant>>,
+    shares: Shares,
 }
 
 impl<S: Server> Desk<S> {
@@ -114,7 +122,7 @@ impl<S: Server> Desk<S> {
             unlisted: AtomicBool::new(false),
             changed: Notify::new(),
             ready: watch::Sender::new(false),
-            told: Mutex::default(),
+            shares: Shares::default(),
         }
     }
 
@@ -162,6 +170,9 @@ impl<S: Server> Desk<S> {
                 "There are {MOST} open here already. Try again when one is over."
             ));
         }
+        if !self.shares.question(asker) {
+            return Err(words::ASKED_A_LOT.into());
+        }
         Ok(Room { desk: self, hold })
     }
 
@@ -198,17 +209,23 @@ impl<S: Server> Desk<S> {
         };
         let changed = {
             let mut live = table.live();
-            let changed = change(&mut live.game, self.server.now());
-            if changed == Ok(true) {
-                live.version += 1;
+            let mut game = live.game.clone();
+            match change(&mut game, self.server.now()) {
+                // Cancelling happens once.
+                Ok(true) if !game.cancelled && !self.shares.change(who) => Err(Refused::TooOften),
+                Ok(true) => {
+                    live.game = game;
+                    live.version += 1;
+                    Ok(true)
+                }
+                other => other,
             }
-            changed
         };
         match changed {
             Ok(false) => None,
             Ok(true) => {
                 if let Err(trouble) = self.keep_soon(&table).await {
-                    tracing::warn!(?trouble, "who's in: an answer isn't stored yet");
+                    tracing::debug!(?trouble, "who's in: an answer isn't stored yet");
                 }
                 self.changed.notify_one();
                 None
@@ -220,23 +237,25 @@ impl<S: Server> Desk<S> {
                     Refused::Full => words::FULL,
                     Refused::FullOfMaybes => words::FULL_OF_MAYBES,
                     Refused::NotYours => words::NOT_YOURS,
+                    Refused::TooOften => words::TOO_OFTEN,
                 },
             ),
         }
     }
 
-    /// `what`, unless `who` was told something a moment ago: one person pressing on can't
-    /// use up what the bot may send.
-    fn tell(&self, who: UserId, what: &'static str) -> Option<&'static str> {
-        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        told.retain(|_, at| at.elapsed() < TELL_EVERY);
-        told.insert(who, Instant::now()).is_none().then_some(what)
+    /// `what`, if there's room to tell `who`: each time is a message.
+    pub fn tell<T>(&self, who: UserId, what: T) -> Option<T> {
+        self.shares.tell(who).then_some(what)
     }
 
     // ---- storage ---------------------------------------------------------------------
 
     /// Store `table`'s game, giving up after a moment: the keeper goes on.
     async fn keep_soon(&self, table: &Table) -> Result<(), Trouble> {
+        let wait = self.shares.store_wait();
+        if !wait.is_zero() {
+            return Err(Trouble::Later(wait));
+        }
         tokio::time::timeout(KEEP_WITHIN, self.store(table))
             .await
             .unwrap_or(Err(Trouble::Later(KEEP_WITHIN)))
@@ -258,6 +277,7 @@ impl<S: Server> Desk<S> {
             game,
         };
         self.server.store(&Kept::key(table.message), &kept).await?;
+        self.shares.count_stored();
         *stored = version;
         Ok(())
     }
@@ -267,6 +287,7 @@ impl<S: Server> Desk<S> {
         self.unlisted.store(true, Ordering::Relaxed);
         let ids: Vec<MessageId> = self.open().keys().copied().collect();
         self.server.store(INDEX, &ids).await?;
+        self.shares.count_stored();
         self.unlisted.store(false, Ordering::Relaxed);
         Ok(())
     }
@@ -301,7 +322,7 @@ impl<S: Server> Desk<S> {
         shown: Option<Message>,
         stored: u64,
     ) {
-        let looked = shown.is_some().then(Instant::now);
+        let just_now = shown.is_some().then(Instant::now);
         let table = Table {
             channel,
             message,
@@ -309,7 +330,8 @@ impl<S: Server> Desk<S> {
                 game,
                 version: 1,
                 shown,
-                looked,
+                seen: just_now,
+                looked: just_now,
                 ended: false,
             }),
             stored: tokio::sync::Mutex::new(stored),
@@ -324,6 +346,7 @@ impl<S: Server> Desk<S> {
             // Whoever is storing it finishes first, and nobody starts after.
             let _stored = table.stored.lock().await;
             self.server.forget(&Kept::key(table.message)).await?;
+            self.shares.count_stored();
             table.live().ended = true;
         }
         self.open().remove(&table.message);
@@ -346,7 +369,7 @@ impl<S: Server> Desk<S> {
             let (next, held) = self.round(&mut turn).await;
             if held {
                 // The server asked for patience: nothing hurries it.
-                tokio::time::sleep(next).await;
+                tokio::time::sleep(next.min(TRY_AGAIN)).await;
                 continue;
             }
             tokio::select! {
@@ -382,17 +405,17 @@ impl<S: Server> Desk<S> {
                 Err(Trouble::Never) => {}
             }
         }
-        let pace = turn.pace();
+        let pace = turn.pace().max(self.shares.card_wait());
         if !pace.is_zero() {
             // Look again when a card may change, if one has to.
-            let waits = self.tables().iter().any(|t| self.outdated(t).is_some());
+            let waits = self.tables().iter().any(|t| self.outdated(t));
             return (if waits { next.min(pace) } else { next }, false);
         }
         let Some(table) = self.next_outdated(turn.last) else {
             return (next, false);
         };
         turn.took(table.message);
-        match self.show(&table).await {
+        match self.show(&table, false).await {
             Err(Trouble::Later(wait)) => (wait, true),
             Err(Trouble::Gone) => match self.end(&table).await {
                 Err(Trouble::Later(wait)) => (wait, true),
@@ -409,29 +432,38 @@ impl<S: Server> Desk<S> {
         if due_look(&table.live()) {
             self.look(table).await?;
         }
-        self.store(table).await?;
-        let now = self.server.now();
-        let to_say = {
-            let live = table.live();
-            live.game.due(now).is_some() || live.game.unsent(now).is_some()
-        };
-        if to_say {
-            self.say(table).await?;
+        let stored_in = self.shares.store_wait();
+        if stored_in.is_zero() {
+            self.store(table).await?;
         }
-        let now = self.server.now();
-        let (open, next) = {
-            let live = table.live();
-            (live.game.open(now), live.game.next(now))
+        let (open, next) = loop {
+            let now = self.server.now();
+            table.change(|game| game.unsay(now));
+            // Read at once: cancelled in between, there may be something to say again.
+            {
+                let live = table.live();
+                if live
+                    .game
+                    .due(now)
+                    .or(live.game.unsent(now).map(|s| s.kind))
+                    .is_none()
+                {
+                    break (live.game.open(now), live.game.next(now) - now);
+                }
+            }
+            self.say(table).await?;
         };
         if !open {
             // Its last word, then nothing is kept of it.
-            self.show(table).await?;
+            self.show(table, false).await?;
             self.end(table).await?;
             return Ok(LOOK_EVERY);
         }
-        Ok(Duration::try_from(next - now)
-            .unwrap_or_default()
-            .max(Duration::from_millis(1)))
+        let mut next = Duration::try_from(next).unwrap_or_default();
+        if !stored_in.is_zero() {
+            next = next.min(stored_in);
+        }
+        Ok(next.max(Duration::from_millis(1)))
     }
 
     /// Leave out whoever can't see the game any more.
@@ -452,36 +484,43 @@ impl<S: Server> Desk<S> {
     }
 
     /// Send the message that's due: once it's certain who is still there and that the
-    /// card is too, noted before it goes out.
+    /// card is too, noted before it goes out, and only if it's still true then.
     async fn say(&self, table: &Table) -> Result<(), Trouble> {
         self.look(table).await?;
-        self.show(table).await?;
+        self.show(table, true).await?;
+        let since = table.live().seen.map_or(AFTER_A_CARD, |at| at.elapsed());
+        tokio::time::sleep(AFTER_A_CARD.saturating_sub(since)).await;
         let now = self.server.now();
-        table.change(
-            |game| match game.unsent(now).is_none().then(|| game.due(now)).flatten() {
-                Some(kind) => {
-                    game.say(kind, now);
-                    true
-                }
-                None => false,
-            },
-        );
+        table.change(|game| {
+            let due = match game.unsent(now) {
+                Some(_) => None,
+                None => game.due(now),
+            };
+            if let Some(kind) = due {
+                game.say(kind, now);
+            }
+            due.is_some()
+        });
         self.store(table).await?;
+        let now = self.server.now();
         let sending = {
             let live = table.live();
             (live.game.unsent(now)).map(|s| (s.id, words::telling(&live.game, s.kind, now)))
         };
-        // Someone left, and it's one short again.
+        // Someone left and it's one short again, or it was cancelled.
         let Some((id, message)) = sending else {
             return Ok(());
         };
-        match self.server.post_once(table.channel, id, message).await {
-            Ok(()) => {}
-            Err(e) => match Trouble::from(e) {
+        if let Err(e) = self.server.post_once(table.channel, id, message).await {
+            if !turned_away(&e) {
+                table.live().game.lost();
+            }
+            match Trouble::from(e) {
                 Trouble::Never => tracing::warn!("who's in: the server refused a message"),
                 trouble => return Err(trouble),
-            },
+            }
         }
+        self.shares.count_message();
         table.change(|game| {
             game.sent();
             true
@@ -489,22 +528,28 @@ impl<S: Server> Desk<S> {
         self.store(table).await
     }
 
-    /// What `table`'s card should say, if it says something else.
-    fn outdated(&self, table: &Table) -> Option<Message> {
+    /// Whether `table`'s card says something that isn't true any more.
+    fn outdated(&self, table: &Table) -> bool {
         let live = table.live();
-        let new = words::message(&live.game, self.server.now());
-        (live.shown.as_ref() != Some(&new)).then_some(new)
+        live.shown != Some(words::message(&live.game, self.server.now()))
     }
 
     /// The first table after `last`, going round, whose card is outdated.
     fn next_outdated(&self, last: Option<MessageId>) -> Option<Arc<Table>> {
-        (self.tables_after(last).into_iter()).find(|t| self.outdated(t).is_some())
+        (self.tables_after(last).into_iter()).find(|t| self.outdated(t))
     }
 
-    /// Make `table`'s card say what's true, if it doesn't.
-    async fn show(&self, table: &Table) -> Result<(), Trouble> {
-        let Some(new) = self.outdated(table) else {
-            return Ok(());
+    /// Make `table`'s card say what's true, if it doesn't; `certain` changes it all the
+    /// same if it wasn't seen lately, which tells whether it was deleted.
+    async fn show(&self, table: &Table, certain: bool) -> Result<(), Trouble> {
+        let new = {
+            let live = table.live();
+            let new = words::message(&live.game, self.server.now());
+            let seen = live.seen.is_some_and(|at| at.elapsed() < STILL_THERE);
+            if live.shown.as_ref() == Some(&new) && (seen || !certain) {
+                return Ok(());
+            }
+            new
         };
         let edited = self.server.edit(table.channel, table.message, new.clone());
         match edited.await.map_err(Trouble::from) {
@@ -513,7 +558,10 @@ impl<S: Server> Desk<S> {
             }
             other => other?,
         }
-        table.live().shown = Some(new);
+        self.shares.count_card();
+        let mut live = table.live();
+        live.shown = Some(new);
+        live.seen = Some(Instant::now());
         Ok(())
     }
 
@@ -536,6 +584,7 @@ impl<S: Server> Room<'_, S> {
     /// `game` was asked on card `message`, which shows `shown`.
     pub async fn take(self, channel: ChannelId, message: MessageId, game: Game, shown: Message) {
         let desk = self.desk;
+        desk.shares.count_message();
         desk.seat(channel, message, game, Some(shown), 0);
         // The list first: a game on it that isn't there is left out, one that's there
         // and not on it would stay for ever.

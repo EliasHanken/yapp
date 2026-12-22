@@ -6,6 +6,7 @@
 //! - [`game`]: one question and its rules. Knows no server.
 //! - [`words`]: what it says.
 //! - [`desk`]: a workspace's open games, kept in the bot's storage.
+//! - [`share`]: how much of the bot's limits each may use.
 //!
 //! It reads no messages. It knows who pressed what and what was typed into `/whosin`, and
 //! forgets a game when its card closes, two hours after the start.
@@ -13,12 +14,14 @@
 mod desk;
 mod game;
 mod server;
+mod share;
 #[cfg(test)]
 mod tests;
 mod words;
 
 use std::sync::Arc;
 
+use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 use yapp_bot::types::BotMemberDto;
 use yapp_bot::{Bot, Client, Interaction, Result};
@@ -79,13 +82,22 @@ impl From<&BotMemberDto> for Person {
 /// `/whosin what when people`.
 async fn ask(open: Arc<Open>, i: Interaction) -> Result<()> {
     let desk = &open.desk;
-    let game = match asked(&i, desk.server.now()) {
+    let user = i.user().id;
+    let now = desk.server.now();
+    let game = asked(
+        i.text_option("what").unwrap_or_default(),
+        i.time_option("when"),
+        i.number_option("people"),
+        i.user().into(),
+        now,
+    );
+    let game = match game {
         Ok(game) => game,
-        Err(why) => return i.reply_private(why).await,
+        Err(why) => return answer(i, desk.tell(user, why)).await,
     };
-    let room = match desk.room(i.user().id).await {
+    let room = match desk.room(user).await {
         Ok(room) => room,
-        Err(why) => return i.reply_private(why).await,
+        Err(why) => return answer(i, desk.tell(user, why)).await,
     };
     let (channel, shown) = (i.channel_id(), words::message(&game, desk.server.now()));
     let posted = i.reply(shown.clone()).await?;
@@ -93,15 +105,28 @@ async fn ask(open: Arc<Open>, i: Interaction) -> Result<()> {
     Ok(())
 }
 
-/// The game `i` asks for, or what's wrong with it.
-fn asked(i: &Interaction, now: time::OffsetDateTime) -> Result<Game, String> {
-    let what = words::name(i.text_option("what").unwrap_or_default())?;
-    let needed = words::needed(i.number_option("people"))?;
-    let at = i.time_option("when");
-    if at.is_some_and(|at| at - now > AHEAD) {
+/// The game asked for, or what's wrong with it.
+fn asked(
+    what: &str,
+    when: Option<OffsetDateTime>,
+    people: Option<f64>,
+    asker: Person,
+    now: OffsetDateTime,
+) -> Result<Game, String> {
+    let what = words::name(what)?;
+    let needed = words::needed(people)?;
+    if when.is_some_and(|at| at - now > AHEAD) {
         return Err(words::TOO_FAR.into());
     }
-    Ok(Game::new(what, at, needed, i.user().into(), now))
+    Ok(Game::new(what, when, needed, asker, now))
+}
+
+/// Tell the person `why`, only them; without it, that it arrived.
+async fn answer(i: Interaction, why: Option<impl Into<String>>) -> Result<()> {
+    match why {
+        Some(why) => i.reply_private(why).await,
+        None => i.ack().await,
+    }
 }
 
 /// A button: an answer, or Cancel.
@@ -113,8 +138,5 @@ async fn pressed(open: Arc<Open>, i: Interaction, answer: Option<Answer>) -> Res
         Some(answer) => open.desk.answer(card, i.user().into(), answer).await,
         None => open.desk.cancel(card, i.user().id).await,
     };
-    match told {
-        Some(why) => i.reply_private(why).await,
-        None => i.ack().await,
-    }
+    self::answer(i, told).await
 }

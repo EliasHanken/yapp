@@ -96,6 +96,11 @@ pub enum Trouble {
     Later(Duration),
 }
 
+/// Whether the server certainly did nothing: it said no, rather than nothing at all.
+pub fn turned_away(e: &Error) -> bool {
+    matches!(e, Error::Api { status, .. } if (400..500).contains(status))
+}
+
 /// How long to wait when the server doesn't say.
 const A_WHILE: Duration = Duration::from_secs(5);
 

@@ -26,6 +26,8 @@ pub const FULL: &str =
 pub const FULL_OF_MAYBES: &str = "49 people said maybe already, and there's no room for more.";
 pub const NOT_YOURS: &str =
     "Only the person who asked can cancel it. Press Can't if you're not coming.";
+pub const TOO_OFTEN: &str = "That's a lot of changes at once. Wait a moment, then press again.";
+pub const ASKED_A_LOT: &str = "You've asked a lot just now. Try again in a few minutes.";
 pub const STARTING: &str = "I'm just starting up. Try again in a moment.";
 pub const TOO_FAR: &str = "That's more than 14 days ahead. Pick a day closer by.";
 pub const NO_LINKS: &str = "Leave links out of the name: just say what it is.";
@@ -39,13 +41,22 @@ pub fn name(typed: &str) -> Result<String, String> {
     if lower.contains("://") || lower.contains("mailto:") {
         return Err(NO_LINKS.into());
     }
-    let plain: String = typed
-        .chars()
-        .map(|c| match c {
-            // Looks the same, and names nobody.
+    let chars: Vec<char> = typed.chars().collect();
+    let in_a_word = |at: usize| {
+        let word = |at: Option<usize>| {
+            at.and_then(|at| chars.get(at))
+                .is_some_and(|c| c.is_alphanumeric())
+        };
+        word(at.checked_sub(1)) && word(Some(at + 1))
+    };
+    let plain: String = (chars.iter().enumerate())
+        .map(|(at, c)| match c {
+            // These look the same, and name nobody and format nothing.
             '@' => '＠',
+            '*' => '＊',
+            '_' if !in_a_word(at) => '＿',
             '`' => '\'',
-            c => c,
+            c => *c,
         })
         .collect();
     let name = plain.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -158,18 +169,27 @@ pub fn telling(game: &Game, kind: Kind, now: OffsetDateTime) -> Message {
     Message::text(format!("{line}\n{}", mentions.join(" ")).trim_end())
 }
 
-/// "in 10 minutes", or "now".
+/// "in 10 minutes", "in 1 hour 30 minutes", "in 2 days 12 hours", or "now".
 fn until(at: OffsetDateTime, now: OffsetDateTime) -> String {
     let left = Duration::try_from(at - now).unwrap_or_default();
     let minutes = left.as_secs().div_ceil(60);
-    let (n, unit) = match minutes {
+    // To the minute, to five minutes, or to the hour: what matters that far ahead.
+    let step = match minutes {
         0 => return "now".into(),
-        1..60 => (minutes, "minute"),
-        60..2160 => ((minutes + 30) / 60, "hour"),
-        _ => ((minutes + 720) / 1440, "day"),
+        1..60 => 1,
+        60..720 => 5,
+        _ => 60,
     };
-    let plural = if n == 1 { "" } else { "s" };
-    format!("in {n} {unit}{plural}")
+    let minutes = (minutes + step / 2) / step * step;
+    let parts = match minutes {
+        ..2880 => [(minutes / 60, "hour"), (minutes % 60, "minute")],
+        _ => [(minutes / 1440, "day"), (minutes % 1440 / 60, "hour")],
+    };
+    let said = parts.iter().filter(|(n, _)| *n > 0).map(|(n, unit)| {
+        let plural = if *n == 1 { "" } else { "s" };
+        format!(" {n} {unit}{plural}")
+    });
+    format!("in{}", said.collect::<String>())
 }
 
 /// "Tue 22 Dec, 20:00 UTC".
@@ -229,6 +249,9 @@ mod tests {
         assert_eq!(name("  Rocket   League? ").unwrap(), "Rocket League");
         let shouty = name("@ada @everyone `x`").unwrap();
         assert!(!shouty.contains('@') && !shouty.contains('`'), "{shouty}");
+        // Bold and italic would dress a name up as the bot's own words.
+        let dressed = name("**YAPP** *says* _so_ __x__ a_b").unwrap();
+        assert_eq!(dressed, "＊＊YAPP＊＊ ＊says＊ ＿so＿ ＿＿x＿＿ a_b");
         assert_eq!(name("[free](HTTPS://x.example)"), Err(NO_LINKS.into()));
         assert_eq!(name("mailto:x@example.org"), Err(NO_LINKS.into()));
         assert_eq!(name(" ? "), Err(NAMELESS.into()));
@@ -319,6 +342,29 @@ mod tests {
                 .body
                 .contains(", now.")
         );
+    }
+
+    #[test]
+    fn how_long_until_it_starts_is_never_far_off() {
+        for (minutes, said) in [
+            (0, "now"),
+            (1, "in 1 minute"),
+            (59, "in 59 minutes"),
+            (60, "in 1 hour"),
+            (62, "in 1 hour"),
+            (90, "in 1 hour 30 minutes"),
+            (119, "in 2 hours"),
+            (179, "in 3 hours"),
+            (12 * 60 + 40, "in 13 hours"),
+            (36 * 60, "in 36 hours"),
+            (48 * 60, "in 2 days"),
+            (60 * 60, "in 2 days 12 hours"),
+            (72 * 60 - 1, "in 3 days"),
+            (14 * 24 * 60, "in 14 days"),
+        ] {
+            let at = ASKED + Duration::from_secs(minutes * 60);
+            assert_eq!(until(at, ASKED), said, "{minutes}");
+        }
     }
 
     #[test]

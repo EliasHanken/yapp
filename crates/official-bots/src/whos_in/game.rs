@@ -62,6 +62,8 @@ pub enum Refused {
     FullOfMaybes,
     /// Only the asker cancels it.
     NotYours,
+    /// They changed their answer too often just now.
+    TooOften,
 }
 
 /// What a message about a game says.
@@ -86,6 +88,14 @@ pub struct Said {
     pub at: OffsetDateTime,
     /// It's in the channel, or never will be.
     pub done: bool,
+    /// It may be in the channel, though nobody said so: the answer to it was lost. Not
+    /// kept: a bot that starts can't know.
+    #[serde(skip, default = "unknown")]
+    perhaps: bool,
+}
+
+fn unknown() -> bool {
+    true
 }
 
 /// Where a game is.
@@ -226,21 +236,26 @@ impl Game {
         self.going.len() + self.maybe.len() != before
     }
 
+    /// Whether a message of `kind` would be true, and of use, at `now`.
+    fn holds(&self, kind: Kind, now: OffsetDateTime) -> bool {
+        match kind {
+            Kind::On => self.open(now) && self.enough(),
+            Kind::Soon => self.open(now) && !self.going.is_empty() && now < self.useful_until(),
+            Kind::Cancelled => self.cancelled && now < self.useful_until(),
+        }
+    }
+
     /// The message to send now, if one is due and not noted yet.
     pub fn due(&self, now: OffsetDateTime) -> Option<Kind> {
         let on = self.said.iter().find(|s| s.kind == Kind::On);
-        let second = self.said.len() < 2 && now < self.useful_until();
-        if self.cancelled {
-            return (on.is_some() && second).then_some(Kind::Cancelled);
-        }
-        if !self.open(now) {
-            return None;
-        }
-        let Some(on) = on else {
-            return self.enough().then_some(Kind::On);
+        let kind = match on {
+            None => Kind::On,
+            Some(_) if self.said.len() > 1 => return None,
+            Some(_) if self.cancelled => Kind::Cancelled,
+            Some(on) if self.reminder(on).is_some_and(|at| now >= at) => Kind::Soon,
+            Some(_) => return None,
         };
-        let soon = self.reminder(on).is_some_and(|at| now >= at);
-        (soon && second && !self.going.is_empty()).then_some(Kind::Soon)
+        self.holds(kind, now).then_some(kind)
     }
 
     /// When people told it's `on` are reminded, if they are.
@@ -271,17 +286,31 @@ impl Game {
             id: ClientMessageId::new(),
             at: now,
             done: false,
+            perhaps: false,
         });
     }
 
-    /// The message noted but not known to be sent, if it's still worth sending.
+    /// The message noted but not known to be sent, if it's still true.
     pub fn unsent(&self, now: OffsetDateTime) -> Option<&Said> {
-        let said = self.said.last().filter(|s| !s.done)?;
-        let until = match said.kind {
-            Kind::On => self.closes(),
-            Kind::Soon | Kind::Cancelled => self.useful_until(),
-        };
-        (now < until).then_some(said)
+        (self.said.last()).filter(|s| !s.done && self.holds(s.kind, now))
+    }
+
+    /// Forget the message noted last if it isn't true any more and nobody can have seen
+    /// it: then nothing was said. Whether it was forgotten.
+    pub fn unsay(&mut self, now: OffsetDateTime) -> bool {
+        let unsaid =
+            (self.said.last()).is_some_and(|s| !s.done && !s.perhaps && !self.holds(s.kind, now));
+        if unsaid {
+            self.said.pop();
+        }
+        unsaid
+    }
+
+    /// The last message noted was sent, and what became of it isn't known.
+    pub fn lost(&mut self) {
+        if let Some(said) = self.said.last_mut() {
+            said.perhaps = true;
+        }
     }
 
     /// The last message noted is sent, or never will be.
@@ -451,6 +480,37 @@ mod tests {
         assert_eq!(tell(&mut g, NINE - 10 * MINUTE), Some(Kind::Soon));
         g.cancel(asker(&g), NINE - 9 * MINUTE).unwrap();
         assert_eq!(g.due(NINE - 9 * MINUTE), None);
+    }
+
+    #[test]
+    fn a_message_that_never_went_out_and_isnt_true_any_more_was_never_said() {
+        let mut g = game(Some(NINE), 2);
+        fill(&mut g, ASKED);
+        g.say(Kind::On, ASKED);
+        assert!(!g.unsay(ASKED), "still true");
+        let bo = g.going[1].clone();
+        g.answer(bo.clone(), Answer::Cant, ASKED).unwrap();
+        assert!(g.unsent(ASKED).is_none(), "one short again");
+        assert!(g.unsay(ASKED));
+        g.answer(bo, Answer::In, ASKED).unwrap();
+        assert_eq!(g.due(ASKED), Some(Kind::On));
+        // Told it's on, and cancelled as the reminder was about to go: they hear that.
+        tell(&mut g, ASKED);
+        g.say(Kind::Soon, NINE - 10 * MINUTE);
+        g.cancel(g.asker, NINE - 10 * MINUTE).unwrap();
+        assert!(g.unsay(NINE - 10 * MINUTE));
+        assert_eq!(g.due(NINE - 10 * MINUTE), Some(Kind::Cancelled));
+        // If they may have heard it, that stands, also after a restart.
+        let mut g = game(Some(NINE), 2);
+        fill(&mut g, ASKED);
+        g.say(Kind::On, ASKED);
+        g.cancel(g.asker, ASKED).unwrap();
+        let kept = serde_json::to_string(&g).unwrap();
+        g.lost();
+        for mut g in [g, serde_json::from_str(&kept).unwrap()] {
+            assert!(!g.unsay(ASKED) && g.unsent(ASKED).is_none());
+            assert_eq!(g.due(ASKED), Some(Kind::Cancelled));
+        }
     }
 
     #[test]
