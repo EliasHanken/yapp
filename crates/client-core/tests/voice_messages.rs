@@ -10,9 +10,10 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::{Env, eventually};
 use yapp_client_core::cache::MessageView;
-use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
-use yapp_domain::{ChannelId, UserId};
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState, VoiceSpeed};
+use yapp_domain::{AttachmentId, ChannelId, UserId};
 use yapp_ogg_opus::Writer;
+use yapp_protocol::http::AttachmentDto;
 use yapp_protocol::voice_messages::{FILE_NAME, MAX_BYTES, Waveform};
 
 const T: Duration = Duration::from_secs(5);
@@ -67,8 +68,13 @@ async fn a_voice_message_arrives_as_one_and_is_still_one_after_a_restart(pool: P
         })
         .await
     );
-    let here = bob.attachment_file(&file).await.unwrap();
-    assert_eq!(std::fs::read(here).unwrap(), recording());
+    assert_eq!(bob.voice_recording(&file).await.unwrap(), recording());
+
+    // That Bob played it, and how fast, is kept on his device.
+    assert!(bob.voice_messages_played().unwrap().is_empty());
+    bob.voice_message_played(file.id).unwrap();
+    bob.voice_message_played(file.id).unwrap();
+    bob.set_voice_speed(VoiceSpeed::Faster).unwrap();
 
     bob.shutdown().await;
     let again = ClientHandle::restore(env.config(env.origin(), "bob"))
@@ -79,6 +85,32 @@ async fn a_voice_message_arrives_as_one_and_is_still_one_after_a_restart(pool: P
         last(&again, ch).unwrap().attachments,
         sent,
         "from the cache"
+    );
+    let played = again.voice_messages_played().unwrap();
+    assert_eq!(played.into_iter().collect::<Vec<_>>(), [file.id]);
+    assert_eq!(again.voice_speed(), VoiceSpeed::Faster);
+}
+
+/// What says it's larger than a voice message can be isn't downloaded.
+#[tokio::test]
+async fn one_that_is_too_large_is_not_fetched() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = ClientHandle::open_offline(&dir.path().join("c.sqlite3"), UserId::new())
+        .await
+        .unwrap();
+    let file = AttachmentDto {
+        id: AttachmentId::new(),
+        name: FILE_NAME.into(),
+        size: MAX_BYTES + 1,
+        content_type: "audio/ogg".into(),
+        image: None,
+        sticker: false,
+        voice: None,
+    };
+    let refused = client.voice_recording(&file).await;
+    assert!(
+        matches!(refused, Err(ClientError::FileTooLarge { .. })),
+        "{refused:?}"
     );
 }
 

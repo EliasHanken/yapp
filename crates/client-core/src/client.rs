@@ -901,6 +901,11 @@ impl ClientHandle {
         self.shared.cache.message(id)
     }
 
+    /// The cached message at row `local_id`, sent or not.
+    pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
+        self.shared.cache.message_at(local_id)
+    }
+
     /// Whether the server has threads (`threads.v1`), as of the last connection; false
     /// until connected once.
     pub fn server_has_threads(&self) -> bool {
@@ -1179,7 +1184,11 @@ impl ClientHandle {
     }
 
     /// Write `bytes` as `file`'s local copy, whole or not at all.
-    async fn keep_attachment(&self, file: &AttachmentDto, bytes: Vec<u8>) -> Result<PathBuf> {
+    pub(crate) async fn keep_attachment(
+        &self,
+        file: &AttachmentDto,
+        bytes: Vec<u8>,
+    ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
         self.shared.kept_files.write(&path, bytes).await?;
         Ok(path)
