@@ -14,6 +14,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 toml = "1"
+# As the server: one version, so one idea of what reads alike.
+unicode-normalization = "=0.1.26"
 yapp-domain = { path = "../domain" }
 
 [dev-dependencies]

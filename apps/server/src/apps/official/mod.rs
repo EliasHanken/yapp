@@ -25,7 +25,7 @@ mod registry;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -111,8 +111,11 @@ pub fn is_official_id(id: &str) -> bool {
 pub struct BotsProcess {
     /// The start key's hash; none until there's a key, and then nothing gets in.
     key_hash: OnceLock<Vec<u8>>,
-    waiting: AtomicUsize,
+    /// A process is asking now.
+    asking: AtomicBool,
     last_asked: Mutex<Option<Instant>>,
+    /// The operator has been told of a second process.
+    told: AtomicBool,
 }
 
 impl BotsProcess {
@@ -126,16 +129,26 @@ impl BotsProcess {
 
     /// Whether the process is there: asking now, or a moment ago.
     pub fn running(&self) -> bool {
-        self.waiting.load(Ordering::Relaxed) > 0
+        self.asking.load(Ordering::Relaxed)
             || self
                 .last_asked()
                 .is_some_and(|at| at.elapsed() < GONE_AFTER)
     }
 
-    /// Note that it's asking, until what this returns is dropped.
-    fn asks(&self) -> Asking<'_> {
-        self.waiting.fetch_add(1, Ordering::Relaxed);
-        Asking(self)
+    /// Note that it's asking, until what this returns is dropped; `None` while another
+    /// process is. Two would take each other's tokens for ever. A process that waits holds
+    /// its place but for the moment between two requests, and one that ends gives it up at
+    /// once, since its connection closes: so one that starts again finds it free.
+    fn asks(&self) -> Option<Asking<'_>> {
+        if self.asking.swap(true, Ordering::AcqRel) {
+            if !self.told.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "a second process for the official bots was turned away: stop one of them"
+                );
+            }
+            return None;
+        }
+        Some(Asking(self))
     }
 
     fn last_asked(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
@@ -150,7 +163,7 @@ struct Asking<'a>(&'a BotsProcess);
 impl Drop for Asking<'_> {
     fn drop(&mut self) {
         *self.0.last_asked() = Some(Instant::now());
-        self.0.waiting.fetch_sub(1, Ordering::Relaxed);
+        self.0.asking.store(false, Ordering::Release);
     }
 }
 
@@ -239,9 +252,12 @@ mod tests {
     fn it_runs_while_it_asks_and_a_moment_after() {
         let process = BotsProcess::default();
         assert!(!process.running());
-        let asking = process.asks();
+        let asking = process.asks().unwrap();
         assert!(process.running());
+        assert!(process.asks().is_none(), "one at a time");
+        assert!(process.asks().is_none(), "nor does being refused free it");
         drop(asking);
+        assert!(process.asks().is_some());
         assert!(process.running());
         *process.last_asked() = Instant::now().checked_sub(GONE_AFTER);
         assert!(!process.running());
@@ -253,7 +269,15 @@ mod tests {
             carried: OfficialBots::carrying([GATHER]).unwrap(),
             ..OfficialBots::default()
         };
-        for taken in ["Who's in?", "WHOS IN", "Whо’s in", "who's in? 2", "whos-in"] {
+        for taken in [
+            "Who's in?",
+            "WHOS IN",
+            "Whо’s in",
+            "who's in? 2",
+            "whos-in",
+            "𝐖𝐡𝐨'𝐬 𝐢𝐧?",
+            "Ⓦⓗⓞ’ⓢ ⓘⓝ",
+        ] {
             assert_eq!(bots.named_in(taken), Some("Who's in?"), "{taken}");
         }
         for free in ["Polls", "Who", "in"] {

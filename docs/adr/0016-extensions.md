@@ -625,6 +625,9 @@ operator could read the database anyway, and because of how little it's worth el
   address, so no proxy setting can expose them, and the server needn't tell a neighbour
   from a stranger by a header. (The plan had them among the server's routes; a server
   doing its own TLS on a public address has no loopback address to serve them on.)
+- **For one process at a time**: while one waits for changes, a second is answered `409`
+  and the server's log says so once. Two would end each other's tokens for ever. A process
+  that stops frees its place as its connection closes.
 - **Good for one thing**: a new bot token for an installation of an official app that is
   enabled and neither paused nor killed. The token before it dies. With that token the
   process is one bot in one workspace, under every rule above.

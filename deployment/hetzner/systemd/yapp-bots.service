@@ -23,7 +23,7 @@ TasksMax=32
 # The server on this machine and nothing else: no internet, and no Unix sockets, so not
 # Postgres either.
 IPAddressDeny=any
-IPAddressAllow=localhost
+IPAddressAllow=127.0.0.1
 RestrictAddressFamilies=AF_INET AF_INET6
 InaccessiblePaths=-/etc/yapp -/etc/livekit -/var/lib/yapp -/var/lib/yapp-backup -/var/lib/yapp-predeploy
 

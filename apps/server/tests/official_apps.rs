@@ -360,6 +360,87 @@ async fn only_a_server_with_them_lists_the_feature(pool: PgPool) {
     assert!(!lists(c.features().await));
 }
 
+/// Two processes would take each other's tokens for ever; one that starts again waits
+/// for nobody.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_one_process_runs_the_bots(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let start = start_key(dir.path());
+    let ask = |http: reqwest::Client, rev: String| {
+        let url = format!("http://{}/v1/app/installations{rev}", start.server);
+        let request = http.get(url).bearer_auth(&start.key);
+        async move { request.send().await.unwrap() }
+    };
+    let list: OfficialInstallationsResponse = ask(c.http.clone(), String::new())
+        .await
+        .json()
+        .await
+        .unwrap();
+    let waits = format!("?rev={}", list.rev);
+    // It tries again when refused, as the process does. Dropping its request closes the
+    // connection, as a process's end does.
+    let first = tokio::spawn({
+        let (http, start, waits) = (c.http.clone(), start_key(dir.path()), waits.clone());
+        async move {
+            loop {
+                let url = format!("http://{}/v1/app/installations{waits}", start.server);
+                let _ = http.get(url).bearer_auth(&start.key).send().await;
+            }
+        }
+    });
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let until = |wanted: StatusCode| {
+        let (http, ask) = (c.http.clone(), &ask);
+        async move {
+            loop {
+                let r = ask(http.clone(), String::new()).await;
+                if r.status() == wanted {
+                    return r;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "never {wanted}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    let refused = until(StatusCode::CONFLICT).await;
+    assert_eq!(error_code(refused).await, "conflict");
+    let r = ask(c.http.clone(), waits).await;
+    assert_eq!(
+        r.status(),
+        StatusCode::CONFLICT,
+        "nor may it wait beside it"
+    );
+
+    first.abort();
+    until(StatusCode::OK).await;
+}
+
+/// The database's own rule, whatever the code does.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_official_app_has_no_developer_and_no_webhook(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let alice = c.login("alice").await;
+    c.bot_app(&alice, "com.example.poll", &[], "").await;
+    let theirs = "WHERE manifest_id = 'com.example.poll'";
+    let ours = "WHERE official";
+    for (set, app) in [
+        ("developer_id = (SELECT id FROM users LIMIT 1)", ours),
+        ("webhook_url = 'https://example.com/hook'", ours),
+        ("manifest_id = 'com.example.probe'", ours),
+        ("official = false", ours),
+        ("official = true", theirs),
+        ("official = true, developer_id = NULL", theirs),
+        ("developer_id = NULL", theirs),
+    ] {
+        let sql = sqlx::AssertSqlSafe(format!("UPDATE apps SET {set} {app}"));
+        let e = sqlx::query(sql).execute(&c.pool).await.expect_err(set);
+        let broken = e.as_database_error().unwrap().constraint();
+        assert_eq!(broken, Some("apps_official_whole"), "{set}");
+    }
+}
+
 /// An official app's next version reaches workspaces as any app's does.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_newer_server_brings_a_newer_version(pool: PgPool) {
@@ -397,6 +478,52 @@ async fn a_newer_server_brings_a_newer_version(pool: PgPool) {
     // An older server again: nothing goes back.
     let c = c.restarted(with_bots(dir.path())).await;
     assert_eq!(version(&c).await, is("1.1.0", "1.2.0"));
+}
+
+/// The versions the probe is registered at, and the last one's description.
+async fn versions(c: &Ctx) -> (i64, String) {
+    sqlx::query_as(
+        "SELECT count(*) OVER (), v.manifest::jsonb ->> 'description' FROM app_versions v \
+         JOIN apps a ON a.id = v.app_id WHERE a.official ORDER BY v.ordinal DESC LIMIT 1",
+    )
+    .fetch_one(&c.pool)
+    .await
+    .unwrap()
+}
+
+/// Admins approved what a version said: a server that says something else must say so with
+/// a new version.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_manifest_changed_without_a_new_version_is_left_out(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let before = versions(&c).await;
+    assert_eq!(before.0, 1);
+    let quietly = PROBE.manifest.replace("Counts how", "Reads how");
+    assert_ne!(quietly, PROBE.manifest);
+    let c = c
+        .restarted(carrying(&quietly, Some(dir.path().join("key"))))
+        .await;
+    assert_eq!(versions(&c).await, before);
+}
+
+/// Killed for what it did, it gets no new version meanwhile, as no app does.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_killed_official_app_takes_no_new_version(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let kill = "UPDATE apps SET killed_at = now() WHERE official";
+    sqlx::query(kill).execute(&c.pool).await.unwrap();
+    let newer = || {
+        let manifest = PROBE.manifest.replace("1.0.0", "1.1.0");
+        carrying(&manifest, Some(dir.path().join("key")))
+    };
+    let c = c.restarted(newer()).await;
+    assert_eq!(versions(&c).await.0, 1);
+    let lift = "UPDATE apps SET killed_at = NULL WHERE official";
+    sqlx::query(lift).execute(&c.pool).await.unwrap();
+    let c = c.restarted(newer()).await;
+    assert_eq!(versions(&c).await.0, 2, "once it's back");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -449,6 +576,7 @@ async fn nobody_else_gets_an_official_id_or_name(pool: PgPool) {
     let path = format!("/v1/workspaces/{}/webhooks", c.s.ws_a);
     for (name, status) in [
         ("Who's in?", StatusCode::BAD_REQUEST),
+        ("𝐖𝐡𝐨'𝐬 𝐢𝐧?", StatusCode::BAD_REQUEST),
         ("GitHub", StatusCode::CREATED),
     ] {
         let r = c

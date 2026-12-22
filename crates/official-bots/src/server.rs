@@ -85,6 +85,10 @@ impl Server {
             .await
             .map_err(reqwest::Error::without_url)?;
         anyhow::ensure!(
+            answer.status() != reqwest::StatusCode::CONFLICT,
+            "another process runs the official bots here"
+        );
+        anyhow::ensure!(
             answer.status().is_success(),
             "the server answered {}",
             answer.status()

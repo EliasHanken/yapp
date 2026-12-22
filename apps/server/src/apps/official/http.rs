@@ -43,13 +43,16 @@ pub struct Since {
     rev: Option<String>,
 }
 
-/// `GET /v1/app/installations?rev=…`: the installations whose bots should run.
+/// `GET /v1/app/installations?rev=…`: the installations whose bots should run. `409` while
+/// another process waits here ([`super::BotsProcess::asks`]).
 pub async fn installations(
     State(state): State<AppState>,
     _: FromBotsProcess,
     Query(since): Query<Since>,
 ) -> Result<Json<OfficialInstallationsResponse>, AppError> {
-    let _asking = state.bots_process.asks();
+    let _asking = state.bots_process.asks().ok_or(AppError::Conflict(
+        "another process runs the official bots here",
+    ))?;
     let until = Instant::now() + WAIT;
     loop {
         let list = registry::installations(&state.pool).await?;

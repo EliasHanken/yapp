@@ -295,3 +295,27 @@ async fn keeping_things_has_a_limit_of_its_own(pool: PgPool) {
         .await;
     assert_eq!(r.status(), StatusCode::CREATED);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn looking_things_up_counts_as_reading(pool: PgPool) {
+    let config = Config {
+        bot_limits: Budget {
+            reads_per_minute: 2,
+            ..Budget::default()
+        },
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let bot = c.bot_app(&alice, "com.example.keeper", &[], "").await;
+    for (key, status) in [
+        ("a", StatusCode::NOT_FOUND),
+        ("bad key", StatusCode::BAD_REQUEST),
+        ("a", StatusCode::TOO_MANY_REQUESTS),
+    ] {
+        let r = c.storage(&bot.token, Method::GET, key, None).await;
+        assert_eq!(r.status(), status, "{key}");
+    }
+    let r = c.bot_me(&bot.token).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "one budget");
+}
