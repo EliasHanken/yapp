@@ -64,9 +64,11 @@ fn glyph(volume: PersonVolume) -> Icon {
     }
 }
 
-/// What isn't usual about how you hear someone, in words; `None` when nothing is.
-fn in_words(volume: PersonVolume) -> Option<String> {
+/// What isn't usual about how you hear someone, in words; `None` when nothing is. A
+/// `blocked` person is muted without your having muted them, so it says why.
+fn in_words(volume: PersonVolume, blocked: bool) -> Option<String> {
     match volume.percent() {
+        _ if volume.is_muted() && blocked => Some("blocked: muted for you".into()),
         _ if volume.is_muted() => Some("muted for you".into()),
         PersonVolume::USUAL => None,
         percent => Some(format!("at {percent} % for you")),
@@ -82,7 +84,7 @@ impl Shell {
         state: &VoiceStateDto,
         speaking: bool,
     ) -> String {
-        let volume = in_words(self.client.person_volume(state.user_id));
+        let volume = self.volume_in_words(state.user_id);
         let mut said = describe(name, state);
         for more in volume
             .as_deref()
@@ -95,12 +97,18 @@ impl Shell {
         said
     }
 
+    fn volume_in_words(&self, user: UserId) -> Option<String> {
+        in_words(
+            self.client.person_volume(user),
+            self.client.is_blocked(user),
+        )
+    }
+
     /// The sign beside `user`, `size` across, while they aren't as loud as usual for
     /// you; its words show when the pointer rests on it. `place` tells it from the same
     /// person's sign elsewhere.
     pub(crate) fn volume_sign(&self, place: &str, user: UserId, size: f32) -> Option<AnyElement> {
-        let volume = self.client.person_volume(user);
-        let words = in_words(volume)?;
+        let words = self.volume_in_words(user)?;
         let mut letters = words.chars();
         let capital = letters.next()?.to_uppercase();
         let words = format!("{capital}{}", letters.as_str());
@@ -109,7 +117,11 @@ impl Shell {
             .id(SharedString::from(id.clone()))
             .debug_selector(move || id)
             .flex_none()
-            .child(icon(glyph(volume), size, self.theme.colors.muted))
+            .child(icon(
+                glyph(self.client.person_volume(user)),
+                size,
+                self.theme.colors.muted,
+            ))
             .tooltip(Tooltip::builder(words, self.theme));
         Some(sign.into_any_element())
     }
@@ -121,11 +133,19 @@ mod tests {
 
     #[test]
     fn only_what_isnt_usual_has_words_and_a_mute_says_so_first() {
-        let words = |volume| in_words(volume).unwrap_or_default();
+        let words = |volume| in_words(volume, false).unwrap_or_default();
         assert_eq!(words(PersonVolume::default()), "");
         assert_eq!(words(PersonVolume::new(80)), "at 80 % for you");
         assert_eq!(words(PersonVolume::new(0)), "at 0 % for you");
-        assert_eq!(words(PersonVolume::new(80).muted(true)), "muted for you");
+        let muted = PersonVolume::new(80).muted(true);
+        assert_eq!(words(muted), "muted for you");
+        let blocked = |volume| in_words(volume, true).unwrap_or_default();
+        assert_eq!(blocked(muted), "blocked: muted for you");
+        assert_eq!(
+            blocked(PersonVolume::new(80)),
+            "at 80 % for you",
+            "your choice"
+        );
     }
 
     #[test]

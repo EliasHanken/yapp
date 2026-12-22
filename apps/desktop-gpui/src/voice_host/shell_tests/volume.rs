@@ -146,3 +146,21 @@ fn it_is_offered_for_others_in_voice_and_on_a_card_only_in_your_call(cx: &mut Te
     assert!(r.menu_is_open());
     assert_eq!(r.slider(), None, "not on yourself");
 }
+
+#[gpui::test]
+fn someone_you_blocked_is_muted_the_sign_says_why_and_you_can_hear_them_again(
+    cx: &mut TestAppContext,
+) {
+    let mut r = open(cx, Role::Member);
+    r.client.pretend_blocked(r.kim);
+    r.shell.update(r.cx, |_, cx| cx.notify());
+    r.cx.run_until_parked();
+    assert_eq!(r.kims_row(), "Kim, blocked: muted for you");
+    assert!(r.drawn(format!("list-volume-{}", r.kim)));
+
+    r.open_kims_menu();
+    assert_eq!(r.slider().as_deref(), Some("Muted"));
+    r.choose("Unmute for me");
+    assert_eq!(r.kims_volume(), PersonVolume::default());
+    assert_eq!(r.kims_row(), "Kim");
+}
