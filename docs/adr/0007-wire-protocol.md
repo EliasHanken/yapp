@@ -49,8 +49,9 @@ negotiation, and to adopt binary codecs only when measurements justify them.
 - **Golden fixtures:** `crates/protocol/tests/golden/*.json` freezes the serialized form of
   every type. A changed golden file is a protocol change and needs review.
 - **Close codes:** 4000 `auth_failed`, 4001 `unsupported_protocol`, 4002 `bad_frame`,
-  4003 `resync_required`, 4004 `session_revoked`, 4005 `hello_timeout`; 1012 on server
-  restart.
+  4003 `resync_required`, 4004 `session_revoked`, 4005 `hello_timeout`,
+  4006 `too_many_connections` (the account has as many as it may; try again later); 1012
+  on server restart.
 
 ## Alternatives considered
 

@@ -1286,9 +1286,32 @@ pub async fn last_rev(pool: &PgPool, channel: ChannelId) -> Result<u64, AppError
     Ok(rev.max(0) as u64)
 }
 
+/// The revision of the `count`th message changed in `channel` after revision `after`, if
+/// more changed after that one.
+pub async fn changes_end(
+    pool: &PgPool,
+    channel: ChannelId,
+    after: u64,
+    count: i64,
+) -> Result<Option<u64>, AppError> {
+    let revs: Vec<i64> = sqlx::query_scalar(
+        "SELECT rev FROM messages WHERE channel_id = $1 AND rev > $2 \
+         ORDER BY rev OFFSET $3 LIMIT 2",
+    )
+    .bind(channel.as_uuid())
+    .bind(after as i64)
+    .bind(count.max(1) - 1)
+    .fetch_all(pool)
+    .await?;
+    Ok(match revs[..] {
+        [last, _] => Some(last.max(0) as u64),
+        _ => None,
+    })
+}
+
 /// Messages changed in `channel` with a revision in `(after, up_to]`, by revision, at
-/// most `limit`, with reactions as `viewer` sees them; and whether more remain. The
-/// caller has checked read access.
+/// most `limit`, with reactions as `viewer` sees them; and whether more remain. Not found
+/// if `viewer` can't read it, as for [`history`].
 pub async fn changes(
     pool: &PgPool,
     viewer: UserId,
@@ -1298,6 +1321,10 @@ pub async fn changes(
     limit: u16,
 ) -> Result<(Vec<MessageDto>, bool), AppError> {
     let limit = i64::from(limit.clamp(1, MAX_PAGE));
+    let mut conn = pool.acquire().await?;
+    if !authz::can_read_history(&mut conn, viewer, channel).await? {
+        return Err(AppError::NotFound);
+    }
     let mut rows: Vec<MessageRow> = sqlx::query_as(concat!(
         select_messages!(),
         "WHERE m.channel_id = $1 AND m.rev > $2 AND m.rev <= $3 ORDER BY m.rev LIMIT $4"
@@ -1306,7 +1333,7 @@ pub async fn changes(
     .bind(after as i64)
     .bind(up_to as i64)
     .bind(limit + 1)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
@@ -1314,7 +1341,6 @@ pub async fn changes(
         .into_iter()
         .map(MessageRow::into_dto)
         .collect::<Result<Vec<_>, _>>()?;
-    let mut conn = pool.acquire().await?;
     reactions::attach(&mut conn, viewer, &mut messages).await?;
     polls::attach_mine(&mut conn, viewer, &mut messages).await?;
     Ok((messages, more))

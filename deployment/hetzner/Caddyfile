@@ -14,6 +14,15 @@
 	# No admin API on a TCP port; reloads go through systemd (`caddy reload` uses the
 	# socket below).
 	admin unix//run/caddy/admin.sock
+	# A connection that sends no whole request in time, or sits unused, is closed. The
+	# apps' gateway connections aren't affected: they're no longer HTTP by then.
+	# https://caddyserver.com/docs/caddyfile/options#timeouts
+	servers {
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
 	# Caddy's own log (to journald): its errors can carry the request too (a 502 while
 	# the server is down logs its URI), so no query string (T54), and no webhook token
 	# either: log_skip keeps hook URLs out of the access logs, not out of this one (T72).

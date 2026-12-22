@@ -100,6 +100,38 @@ impl Ctx {
         }
         ws
     }
+    /// Say hello as `token`, caught up with `ch` but for every edit in it.
+    async fn hello_missing_edits(&self, ws: &mut Ws, token: String, ch: ChannelId, latest: i64) {
+        let hello = ClientFrame::Hello(Hello {
+            protocol: 1,
+            token,
+            features: vec![],
+            resume: BTreeMap::from([(ch, Seq::try_from(latest).unwrap())]),
+            revisions: BTreeMap::new(),
+        });
+        ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+            .await
+            .unwrap();
+    }
+    /// `count` messages in `ch`, each edited to `body` since, in order.
+    async fn edited_messages(&self, ch: ChannelId, count: i64, body: &str) {
+        for i in 0..count {
+            self.post(self.s.alice, ch, &format!("m{i}")).await;
+        }
+        sqlx::query(
+            "UPDATE messages SET rev = seq, edited_at = now(), body = $2 WHERE channel_id = $1",
+        )
+        .bind(ch.as_uuid())
+        .bind(body)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE channels SET last_rev = last_seq WHERE id = $1")
+            .bind(ch.as_uuid())
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
     async fn post(&self, user: yapp_domain::UserId, ch: ChannelId, text: &str) -> Seq {
         let out = post_message(
             &self.pool,
@@ -1156,4 +1188,222 @@ async fn ready_says_the_servers_version_and_nothing_about_its_build_host(pool: P
             .all(|c| c.is_ascii_alphanumeric() || " .-+()".contains(c)),
         "plain characters only: {version}"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_account_at_its_limit_gets_no_more_connections_until_one_closes(pool: PgPool) {
+    let config = Config {
+        gateways_per_account: 2,
+        ..test_config()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let mut first = c.connect(c.s.bob, BTreeMap::new()).await;
+    let mut second = c.connect(c.s.bob, BTreeMap::new()).await;
+    // Said before the connection is refused: the new one gets nothing, not even `ready`.
+    let mut third = c.connect_raw().await;
+    let token = c.token(c.s.bob).await;
+    c.hello_missing_edits(&mut third, token, c.s.a_general, 0)
+        .await;
+    assert_eq!(
+        close_code(&mut third, Duration::from_secs(2)).await,
+        Some(close::TOO_MANY_CONNECTIONS)
+    );
+    // The ones open stay, and nobody else is held to it.
+    let alice = c.token(c.s.alice).await;
+    c.connect(c.s.alice, BTreeMap::new()).await;
+    c.post_http(&alice, c.s.a_general, "still here").await;
+    for ws in [&mut first, &mut second] {
+        assert!(matches!(
+            next_frame(ws, Duration::from_secs(2)).await,
+            Some(ServerFrame::MessageCreated { .. })
+        ));
+    }
+    let open = c.srv().state().open_gateway_tasks();
+    first.close(None).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while c.srv().state().open_gateway_tasks() >= open {
+        assert!(Instant::now() < deadline, "never let go");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    c.connect(c.s.bob, BTreeMap::new()).await;
+}
+
+/// Open a gateway connection as the client at `address` behind a proxy; the status if
+/// it's refused.
+async fn connect_from(c: &Ctx, address: &str) -> Result<Ws, u16> {
+    use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
+    let mut request = c.ws_url().into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("x-forwarded-for", address.parse().unwrap());
+    match tokio_tungstenite::connect_async(request).await {
+        Ok((ws, _)) => Ok(ws),
+        Err(Error::Http(r)) => Err(r.status().as_u16()),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_address_has_only_so_many_connections_waiting_to_sign_in(pool: PgPool) {
+    let config = Config {
+        gateways_waiting_per_address: 2,
+        hello_timeout: Duration::from_secs(60),
+        trusted_proxies: yapp_server::client_addr::TrustedProxies::parse(&["127.0.0.1"]).unwrap(),
+        ..test_config()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let mut signs_in = connect_from(&c, "198.51.100.7").await.unwrap();
+    let _waits = connect_from(&c, "198.51.100.7").await.unwrap();
+    assert_eq!(connect_from(&c, "198.51.100.7").await.err(), Some(429));
+    connect_from(&c, "198.51.100.8")
+        .await
+        .expect("another address isn't held back");
+    // Signed in, it no longer counts against its address.
+    let token = c.token(c.s.bob).await;
+    c.hello_missing_edits(&mut signs_in, token, c.s.a_general, 0)
+        .await;
+    assert!(matches!(
+        next_frame(&mut signs_in, Duration::from_secs(5)).await,
+        Some(ServerFrame::Ready(_))
+    ));
+    connect_from(&c, "198.51.100.7")
+        .await
+        .expect("a place is free again");
+}
+
+/// Read everything until the connection closes: how many edits came, and the close code.
+async fn edits_until_closed(ws: &mut Ws) -> (usize, Option<u16>) {
+    let mut edits = 0;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), ws.next()).await {
+            Ok(Some(Ok(Message::Text(t)))) => {
+                if let Some(ServerFrame::MessageUpdated { .. }) = ServerFrame::decode(&t).unwrap() {
+                    edits += 1;
+                }
+            }
+            Ok(Some(Ok(Message::Close(frame)))) => return (edits, frame.map(|f| f.code.into())),
+            Ok(Some(Ok(_))) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_replay_stops_when_the_connection_must_end(pool: PgPool) {
+    // More than the sockets' buffers hold (as in `blocked_non_reading_client_is_dropped`),
+    // so the replay is under way for as long as the client reads nothing.
+    const EDITS: i64 = 450;
+    let config = Config {
+        send_timeout: Duration::from_secs(60),
+        ..test_config()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let ch = c.s.a_general;
+    c.edited_messages(ch, EDITS, &"🚀".repeat(3990)).await;
+    let (revoked, session) = create_session(&c.pool, c.s.bob, None).await.unwrap();
+    let removed = c.token(c.s.carol).await;
+    let expiring = c.token(c.s.alice).await;
+    sqlx::query("INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING")
+        .bind(c.s.ws_a.as_uuid())
+        .bind(c.s.carol.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET expires_at = now() + interval '3 seconds' WHERE user_id = $1")
+        .bind(c.s.alice.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let mut clients = Vec::new();
+    for (why, token, code) in [
+        ("expired", expiring, close::SESSION_REVOKED),
+        ("revoked", revoked, close::SESSION_REVOKED),
+        ("removed", removed, close::RESYNC_REQUIRED),
+    ] {
+        let mut ws = c.connect_raw().await;
+        c.hello_missing_edits(&mut ws, token, ch, EDITS).await;
+        assert!(matches!(
+            next_frame(&mut ws, Duration::from_secs(5)).await,
+            Some(ServerFrame::Ready(_))
+        ));
+        clients.push((why, ws, code));
+    }
+    let hub = &c.srv().state().hub;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while hub.connection_count() > 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the expired session's replay went on"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    hub.revoke_session(session.id);
+    c.srv().state().access_changed(&[c.s.carol]).await;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while hub.connection_count() > 0 {
+        assert!(Instant::now() < deadline, "the replays went on");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for (why, mut ws, code) in clients {
+        let (edits, closed) = edits_until_closed(&mut ws).await;
+        assert_eq!(closed, Some(code), "{why}");
+        assert!(edits < EDITS as usize, "{why}: every edit still came");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn missed_edits_come_a_bounded_number_a_connection_and_none_is_lost(pool: PgPool) {
+    let config = Config {
+        replay_reset_threshold: 5,
+        ..test_config()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let ch = c.s.a_general;
+    c.edited_messages(ch, 12, "edited").await;
+    let mut caught_up = 0;
+    let mut seen = Vec::new();
+    for (edits, closes) in [(5, true), (5, true), (2, false)] {
+        let mut ws = c
+            .connect_with(
+                c.s.bob,
+                BTreeMap::from([(ch, Seq::try_from(12).unwrap())]),
+                BTreeMap::from([(ch, caught_up)]),
+            )
+            .await;
+        let before = seen.len();
+        loop {
+            match next_frame(&mut ws, Duration::from_secs(2)).await {
+                Some(ServerFrame::MessageUpdated { message }) => seen.push(message.rev),
+                Some(ServerFrame::ChannelRevised { rev, .. }) => {
+                    caught_up = rev;
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(seen.len() - before, edits);
+        assert_eq!(caught_up, *seen.last().unwrap(), "says how far it got");
+        // More to come: the app reconnects from there.
+        let next = next_frame(&mut ws, Duration::from_millis(500)).await;
+        assert_eq!(matches!(next, Some(ServerFrame::ResyncRequired {})), closes);
+        if closes {
+            let code = close_code(&mut ws, Duration::from_secs(2)).await;
+            assert_eq!(code, Some(close::RESYNC_REQUIRED));
+        }
+    }
+    assert_eq!(seen, (1..=12).collect::<Vec<u64>>());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn each_page_of_a_replay_checks_access(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ch = c.s.a_general;
+    c.edited_messages(ch, 1, "edited").await;
+    let page = |who| yapp_server::messaging::changes(&c.pool, who, ch, 0, 1, 10);
+    assert_eq!(page(c.s.bob).await.unwrap().0.len(), 1);
+    let refused = page(c.s.carol).await;
+    assert!(matches!(
+        refused,
+        Err(yapp_server::error::AppError::NotFound)
+    ));
 }

@@ -15,6 +15,11 @@ EnvironmentFile=/etc/yapp/yapp.env
 ExecStart=/usr/local/bin/yapp-server serve --bind 127.0.0.1:7171 --trusted-proxy 127.0.0.1 --migrate
 Restart=on-failure
 RestartSec=2
+# Every connected app holds a socket open; the usual limit is 1024 files.
+LimitNOFILE=65536
+# Its share of the machine's memory: past it only the server is stopped, and started
+# again, never Postgres or LiveKit beside it.
+MemoryMax=40%
 
 # Hardening: it needs its data directory, the network and nothing else.
 NoNewPrivileges=true
