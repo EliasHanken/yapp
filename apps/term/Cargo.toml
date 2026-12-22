@@ -1,0 +1,24 @@
+[package]
+name = "yapp-term"
+version = "0.0.1"
+description = "Shares the terminal it runs in with a YAPP call: the person's own shell, passed through untouched, and its screen handed to the app."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# macOS and Linux; Windows is slice 9 of docs/plans/2026-12-22-terminal-sharing.md.
+[target.'cfg(unix)'.dependencies]
+yapp-terminal = { path = "../../crates/terminal" }
+# The screen as a grid. Without its default feature, serde for its own types.
+alacritty_terminal = { version = "0.26", default-features = false }
+rustix = { version = "1", default-features = false, features = ["std", "event", "process", "pty", "stdio", "termios"] }
+signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
+unicode-width = "0.2"
+
+[target.'cfg(unix)'.dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
