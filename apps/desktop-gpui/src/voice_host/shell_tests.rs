@@ -18,6 +18,7 @@ use super::dragging::Landing;
 use crate::a11y_tree;
 use crate::form::testing::{offline_client_with, run_jobs_until};
 use crate::shell::{CloseTopmost, Shell};
+use crate::sounds::{Sound, Sounds};
 
 struct Rooms<'a> {
     shell: Entity<Shell>,
@@ -87,7 +88,7 @@ fn open(cx: &mut TestAppContext, me: Role) -> Rooms<'_> {
     ];
     let [lounge, studio, office] = [channels[0].id, channels[1].id, channels[2].id];
     client.pretend_hosting(workspace, me, false);
-    client.pretend_in_voice(seat(kim, lounge));
+    client.pretend_my_seat(seat(kim, lounge));
     let (handle, for_shell) = (rt.handle().clone(), client.clone());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, for_shell, false, None, Rc::default(), window, cx)
@@ -319,8 +320,7 @@ fn a_member_is_offered_nothing_to_do_to_others(cx: &mut TestAppContext) {
 
 /// You, in the lounge with an open microphone, moved to the studio by Kim.
 fn moved(r: &mut Rooms<'_>) {
-    r.client
-        .pretend_in_voice(seat(r.client.user_id(), r.lounge));
+    r.client.pretend_my_seat(seat(r.client.user_id(), r.lounge));
     r.client.pretend_moved(r.kim, r.lounge, r.studio);
 }
 
@@ -335,6 +335,7 @@ const MOVED: &str = "Kim moved you from Lounge to Studio";
 #[gpui::test]
 fn being_moved_is_said_with_the_way_back_before_the_microphone_opens(cx: &mut TestAppContext) {
     let mut r = open(cx, Role::Member);
+    r.come_back();
     moved(&mut r);
     assert!(!r.client.mic_open(), "nothing said yet");
     tell(&mut r);
@@ -374,13 +375,170 @@ fn a_move_nobody_could_see_opens_no_microphone(cx: &mut TestAppContext) {
     assert!(!client.mic_open(), "and it takes a press to open");
 }
 
+impl Rooms<'_> {
+    /// The notice of a move, as it's read out; `None` if it isn't there.
+    fn notice(&mut self) -> Option<String> {
+        let said = self.labels("Status");
+        said.into_iter().find(|l| l.starts_with(MOVED))
+    }
+
+    fn wait(&mut self, seconds: u64) {
+        let time = std::time::Duration::from_secs(seconds);
+        self.cx.executor().advance_clock(time);
+        self.cx.run_until_parked();
+    }
+
+    fn come_back(&mut self) {
+        self.cx.update(|window, _| window.activate_window());
+        self.cx.run_until_parked();
+    }
+
+    /// Cover the window with another app's.
+    fn cover(&mut self) {
+        self.cx.deactivate_window();
+        self.cx.run_until_parked();
+    }
+
+    /// Whether the microphone is open a second after the move was said.
+    fn opens_by_itself(&mut self) -> bool {
+        let wait = yapp_client_core::MOVED_PAUSE + std::time::Duration::from_millis(300);
+        self.rt.block_on(async { tokio::time::sleep(wait).await });
+        self.client.mic_open()
+    }
+
+    /// Take down what the system is asked to notify of.
+    fn with_notifications(&mut self) {
+        let shell = self.shell.clone();
+        self.cx.update(|_, cx| {
+            cx.set_app_identity("test", "Test");
+            shell.update(cx, |s, _| s.notifications = Some(Default::default()));
+        });
+    }
+
+    /// The titles of the notifications there now.
+    fn notified(&mut self) -> Vec<String> {
+        let there = self.cx.delivered_system_notifications();
+        there.into_iter().map(|n| n.title.to_string()).collect()
+    }
+}
+
+/// Twenty seconds nobody looks at aren't time to read it.
+#[gpui::test]
+fn the_notice_waits_while_yapp_is_behind_something_else(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.with_notifications();
+    r.come_back();
+    r.cover();
+    moved(&mut r);
+    tell(&mut r);
+    r.wait(60);
+    assert_eq!(r.notified(), [MOVED]);
+    r.come_back();
+    assert!(r.notice().is_some(), "still to read");
+    r.wait(15);
+    r.cover();
+    r.wait(60);
+    assert_eq!(r.notified(), [MOVED]);
+    r.come_back();
+    r.wait(4);
+    assert!(r.notice().is_some(), "five seconds left");
+    r.wait(2);
+    assert_eq!(r.notice(), None);
+    assert!(r.notified().is_empty(), "it goes with the notice");
+}
+
+#[gpui::test]
+fn behind_something_else_a_move_you_cant_hear_opens_no_microphone(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.come_back();
+    r.cover();
+    // The tests' app plays nothing.
+    moved(&mut r);
+    tell(&mut r);
+    assert!(!r.opens_by_itself());
+    assert!(r.client.voice_choice().self_mute, "muted, for all to see");
+    r.come_back();
+    assert!(!r.opens_by_itself(), "and it takes a press to open");
+}
+
+#[gpui::test]
+fn behind_something_else_a_move_has_its_sound(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.come_back();
+    let (sounds, overheard) = Sounds::overheard();
+    let shell = r.shell.clone();
+    r.cx.update(|_, cx| shell.update(cx, |s, _| s.sounds = sounds));
+    let changed = |r: &mut Rooms<'_>| {
+        let shell = r.shell.clone();
+        r.cx.update(|_, cx| shell.update(cx, |s, cx| s.observe_sounds(cx)));
+        tell(r);
+    };
+    changed(&mut r);
+    r.client.pretend_my_seat(seat(r.client.user_id(), r.lounge));
+    changed(&mut r);
+    assert_eq!(overheard.played(), [Sound::JoinSelf]);
+    r.cover();
+    r.client.pretend_moved(r.kim, r.lounge, r.studio);
+    changed(&mut r);
+    assert_eq!(overheard.played(), [Sound::Moved], "its own, and only that");
+    changed(&mut r);
+    assert_eq!(overheard.played(), [], "once");
+    assert!(r.opens_by_itself(), "you heard it");
+}
+
+/// The way back can fail (the room is full, or gone): the notice says why, wherever in
+/// YAPP you are, and leaves time to read that.
+#[gpui::test]
+fn going_back_that_fails_says_why_in_the_notice(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.come_back();
+    moved(&mut r);
+    tell(&mut r);
+    r.wait(15);
+    let back = r.at("moved-go-back".into());
+    r.cx.simulate_click(back, Modifiers::none());
+    let shell = r.shell.clone();
+    let said = run_jobs_until(&r.rt, r.cx, |cx| {
+        let tree = a11y_tree::tree(cx);
+        let said = tree.with_role("Status");
+        let why = |l: &String| {
+            l.starts_with(MOVED) && l.contains("Couldn't go back. ") && l.ends_with("You're muted.")
+        };
+        said.iter().filter_map(|n| n.label.clone()).any(|l| why(&l))
+    });
+    assert!(said, "{:?}", r.labels("Status"));
+    r.cx.update(|_, cx| assert!(shell.read(cx).composer_notice.is_none()));
+    r.wait(15);
+    assert!(r.notice().is_some(), "time to read it");
+    r.wait(6);
+    assert_eq!(r.notice(), None);
+}
+
+#[gpui::test]
+fn being_disconnected_behind_something_else_is_notified(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.with_notifications();
+    r.come_back();
+    let (shell, kim, lounge) = (r.shell.clone(), r.kim, r.lounge);
+    let mut disconnect = |r: &mut Rooms<'_>| {
+        let shell = shell.clone();
+        r.cx.update(|_, cx| shell.update(cx, |s, cx| s.tell_of_disconnect(kim, lounge, cx)));
+    };
+    disconnect(&mut r);
+    let line = "Kim disconnected you from Lounge";
+    assert_eq!(r.toast().as_deref(), Some(line));
+    assert!(r.notified().is_empty(), "you're looking");
+    r.cover();
+    disconnect(&mut r);
+    assert_eq!(r.notified(), [line]);
+}
+
 #[gpui::test]
 fn the_notice_goes_with_the_room(cx: &mut TestAppContext) {
     let mut r = open(cx, Role::Member);
     moved(&mut r);
     tell(&mut r);
-    r.client
-        .pretend_in_voice(seat(r.client.user_id(), r.lounge));
+    r.client.pretend_my_seat(seat(r.client.user_id(), r.lounge));
     tell(&mut r);
     assert!(!r.labels("Status").iter().any(|l| l == MOVED));
 }
@@ -393,7 +551,7 @@ fn unmuting_while_muted_by_a_moderator_says_why_it_wont_work(cx: &mut TestAppCon
         muted_by_staff: true,
         ..seat(r.client.user_id(), r.lounge)
     };
-    r.client.pretend_in_voice(mine);
+    r.client.pretend_my_seat(mine);
     r.client.pretend_held_back(HeldBack {
         by: HeldBackBy::Mute,
         until: None,
@@ -404,4 +562,11 @@ fn unmuting_while_muted_by_a_moderator_says_why_it_wont_work(cx: &mut TestAppCon
         r.toast().as_deref(),
         Some("Muted by a moderator. Unmuting won't work for now.")
     );
+    // Rules have no lines of their own in the voice bar, but a press is answered too.
+    r.client.pretend_held_back(HeldBack {
+        by: HeldBackBy::Rules,
+        until: None,
+    });
+    r.cx.update(|_, cx| shell.update(cx, |s, cx| s.toggle_microphone(cx)));
+    assert_eq!(r.toast().as_deref(), Some("Unmuting won't work for now."));
 }

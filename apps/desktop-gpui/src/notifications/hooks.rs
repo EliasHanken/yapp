@@ -169,6 +169,19 @@ impl Shell {
         }
     }
 
+    /// Someone disconnected you from the voice room `from`, as `line` says.
+    pub(crate) fn notify_disconnected(
+        &self,
+        from: ChannelId,
+        line: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.notifications.is_some() {
+            let post = rules::disconnected(from, line, self.window_active);
+            deliver(post.into_iter().collect(), &mut **cx);
+        }
+    }
+
     /// The notice of a move to `to` is over: its notification goes.
     pub(crate) fn notification_of_move_over(&self, to: ChannelId, cx: &mut Context<Self>) {
         if self.notifications.is_some() {

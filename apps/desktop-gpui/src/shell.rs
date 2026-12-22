@@ -431,6 +431,7 @@ impl Shell {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
+                this.run_moved_notice(cx);
                 if this.window_active {
                     this.sight_changed(false, cx);
                     crate::motion::refresh(&mut this.motion_checked, cx);
@@ -863,10 +864,7 @@ impl Shell {
                 self.forget_unwatched_videos(cx);
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
-                let by = self.client.known_user(by);
-                let by = by.as_ref().map_or("Someone", crate::blocking::shown_name);
-                let line = format!("{by} disconnected you from {}", self.room_name(channel_id));
-                self.show_toast(line, None, cx);
+                self.tell_of_disconnect(by, channel_id, cx);
             }
             // The call's state (voice bar) and who is speaking (rings) are read while
             // rendering; a call that ends closes its details (below).

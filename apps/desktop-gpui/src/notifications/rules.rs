@@ -34,6 +34,8 @@ pub enum Tag {
     },
     /// Someone moved you to this voice room.
     Moved(ChannelId),
+    /// Someone disconnected you from this voice room.
+    Disconnected(ChannelId),
 }
 
 /// One call ringing you: its conversation, and when it started ringing (the server's
@@ -51,6 +53,7 @@ impl Tag {
             Tag::Call(c) => format!("call:{}:{}", c.channel, c.since_ms),
             Tag::Reminder { channel, message } => format!("reminder:{channel}:{message}"),
             Tag::Moved(ch) => format!("moved:{ch}"),
+            Tag::Disconnected(ch) => format!("disconnected:{ch}"),
         }
     }
 
@@ -59,6 +62,7 @@ impl Tag {
         match kind {
             "message" => Some(Tag::Message(rest.parse().ok()?)),
             "moved" => Some(Tag::Moved(rest.parse().ok()?)),
+            "disconnected" => Some(Tag::Disconnected(rest.parse().ok()?)),
             "call" => {
                 let (channel, since) = rest.split_once(':')?;
                 Some(Tag::Call(RingId {
@@ -208,11 +212,24 @@ pub fn still_current(click: Click, ringing: &[RingId]) -> Option<Click> {
 /// which shows it itself. Do Not Disturb and turning notifications off don't hold it back:
 /// your microphone may be about to open there.
 pub fn moved(to: ChannelId, line: String, focused: bool) -> Option<Post> {
+    let body = "Open YAPP to go back or leave voice.";
+    of_your_seat(Tag::Moved(to), line, body, focused)
+}
+
+/// Someone disconnected you from the voice room `from`, as `line` says.
+pub fn disconnected(from: ChannelId, line: String, focused: bool) -> Option<Post> {
+    let body = "Open YAPP to join again.";
+    of_your_seat(Tag::Disconnected(from), line, body, focused)
+}
+
+/// Someone changed where you are in voice: the window says so, unless you aren't looking
+/// at it.
+fn of_your_seat(tag: Tag, line: String, body: &str, focused: bool) -> Option<Post> {
     (!focused).then(|| {
         Post::Show(Notice {
-            tag: Tag::Moved(to),
+            tag,
             title: line,
-            body: "Open YAPP to go back or leave voice.".into(),
+            body: body.into(),
         })
     })
 }
@@ -220,7 +237,7 @@ pub fn moved(to: ChannelId, line: String, focused: bool) -> Option<Post> {
 /// What clicking the notification tagged `tag` (or its button `action`) asks for.
 pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
     match (Tag::parse(tag)?, action) {
-        (Tag::Message(ch) | Tag::Moved(ch), None) => Some(Click::Open(ch)),
+        (Tag::Message(ch) | Tag::Moved(ch) | Tag::Disconnected(ch), None) => Some(Click::Open(ch)),
         (Tag::Call(c), None) => Some(Click::ShowCall(c)),
         (Tag::Call(c), Some(ANSWER)) => Some(Click::Answer(c)),
         (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
@@ -406,6 +423,18 @@ mod tests {
         };
         assert_eq!(notice.title, line());
         assert_eq!(clicked(&notice.tag.encode(), None), Some(Click::Open(to)));
+    }
+
+    #[test]
+    fn being_disconnected_is_notified_unless_yapp_is_in_front() {
+        let from = ChannelId::new();
+        let line = || "Kim disconnected you from Lounge".to_owned();
+        assert_eq!(disconnected(from, line(), true), None);
+        let Some(Post::Show(notice)) = disconnected(from, line(), false) else {
+            panic!("shown");
+        };
+        assert_eq!(notice.title, line());
+        assert_eq!(clicked(&notice.tag.encode(), None), Some(Click::Open(from)));
     }
 
     fn id(n: u128) -> uuid::Uuid {

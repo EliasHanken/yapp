@@ -62,14 +62,18 @@ pub fn ears_control(deaf: bool) -> (Icon, &'static str) {
 impl Shell {
     /// Mute or unmute, if you're in voice.
     pub(crate) fn toggle_microphone(&mut self, cx: &mut Context<Self>) {
-        if self.client.my_voice_channel().is_none() {
+        let Some(call) = self.client.my_voice_channel() else {
             return;
-        }
+        };
         let client = self.client.clone();
         let mute = !client.voice_choice().self_mute;
-        let held = client.microphone_held_back();
-        if !mute && let Some((why, how_long)) = held.and_then(crate::voice_host::held_back) {
-            self.show_toast(format!("{why}. {how_long}"), None, cx);
+        if !mute && let Some(held) = client.microphone_held_back() {
+            let line = match crate::voice_host::held_back(held) {
+                Some((why, how_long)) => format!("{why}. {how_long}"),
+                None => (self.rules_before_speaking(call))
+                    .unwrap_or_else(|| "Unmuting won't work for now.".into()),
+            };
+            self.show_toast(line, None, cx);
             return;
         }
         self.voice_job(async move { client.set_self_mute(mute).await }, cx)

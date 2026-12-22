@@ -37,7 +37,10 @@ fn group_text(group: SoundGroup) -> (&'static str, &'static str) {
             "Someone calling you, ringing while you call, and a call nobody answered.",
         ),
         SoundGroup::People => ("People in your call", "Others joining and leaving."),
-        SoundGroup::Yours => ("Your voice", "Joining, leaving, mute and deafen."),
+        SoundGroup::Yours => (
+            "Your voice",
+            "Joining, leaving, being moved, mute and deafen.",
+        ),
         SoundGroup::Messages => (
             "Messages",
             "Mentions and direct messages while YAPP isn't in front.",
