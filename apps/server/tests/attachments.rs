@@ -6,8 +6,10 @@ mod support;
 
 use std::path::Path;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use axum::body::Body;
+use futures_util::StreamExt as _;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
@@ -381,8 +383,7 @@ async fn files_attach_to_a_thread_reply(pool: PgPool) {
 }
 
 /// Whoever hangs up while their upload is put away, at whatever moment: a stored file
-/// always has its row, as nothing else would ever find and delete it. Each round gives
-/// up one step later than the last, until one is let finish.
+/// always has its row, as nothing else would ever find and delete it.
 #[sqlx::test(migrations = "./migrations")]
 async fn an_upload_given_up_at_any_moment_leaves_no_file_without_its_row(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
@@ -391,28 +392,76 @@ async fn an_upload_given_up_at_any_moment_leaves_no_file_without_its_row(pool: P
         ..Config::default()
     };
     let c = Ctx::with_config(pool, config).await;
-    let (state, ch) = (c.srv.state(), c.s.a_general);
-    for (what, taken) in [
-        (Upload::File("notes.txt"), true),
-        (Upload::Voice(Waveform::FLAT), false),
-    ] {
+    let (alice, ch) = (c.s.alice, c.s.a_general);
+    let upload = |what: Upload<'static>, body: Body| {
+        let state = c.srv.state().clone();
+        async move { attachments::upload(&state, alice, ch, what, body).await }
+    };
+    let file = Upload::File("notes.txt");
+    let incoming = dir.path().join("incoming");
+    let objects = dir.path().join("objects");
+
+    // Half of it came.
+    let half = futures_util::stream::iter([Ok::<_, std::io::Error>("half")])
+        .chain(futures_util::stream::pending());
+    let under_way = tokio::spawn(upload(file, Body::from_stream(half)));
+    until("it's being taken in", || !files_under(&incoming).is_empty()).await;
+    under_way.abort();
+    assert!(under_way.await.unwrap_err().is_cancelled());
+    assert_eq!(files_under(&incoming).len(), 0);
+    assert_eq!(files_under(&objects).len(), 0);
+
+    // It's stored, and its row can't be written yet.
+    let mut lock = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE attachments IN SHARE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let under_way = tokio::spawn(upload(file, Body::from("notes")));
+    until("it's stored", || !files_under(&objects).is_empty()).await;
+    under_way.abort();
+    assert!(under_way.await.unwrap_err().is_cancelled());
+    assert_eq!(files_under(&objects).len(), 1, "not without its row");
+    lock.commit().await.unwrap();
+    let start = Instant::now();
+    loop {
+        let (files, rows) = files_and_rows(&c, dir.path()).await;
+        if (files.len(), &files) == (1, &rows) {
+            break;
+        }
+        assert!(start.elapsed() < PATIENCE, "files {files:?}, rows {rows:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    // And wherever else it waits, however often that is on this machine: each round gives
+    // up one step later than the last, until one is let finish.
+    for (what, taken) in [(file, true), (Upload::Voice(Waveform::FLAT), false)] {
         let mut given_up = 0;
         let answer = loop {
-            let body = axum::body::Body::from("not a recording");
-            let upload = attachments::upload(state, c.s.alice, ch, what, body);
-            match give_up_after(given_up, upload).await {
+            let work = upload(what, Body::from("not a recording"));
+            match give_up_after(given_up, work).await {
                 Some(answer) => break answer,
                 None => given_up += 1,
             }
         };
         assert_eq!(answer.is_ok(), taken, "{what:?}");
-        assert!(given_up > 5, "{what:?}: only {given_up} moments");
     }
     // What was under way when its uploader left ends by itself.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let (files, rows) = files_and_rows(&c, dir.path()).await;
     assert_eq!(files, rows, "stored files, and rows");
-    assert_eq!(files_under(&dir.path().join("incoming")).len(), 0);
+    assert_eq!(files_under(&incoming).len(), 0);
+}
+
+/// Long enough for a busy machine.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < PATIENCE, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// Goes on with `work` until it has waited `steps` times, then drops it once what it
