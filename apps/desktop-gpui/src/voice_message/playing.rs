@@ -124,7 +124,9 @@ impl Playing {
         if self.patience.is_over(moved, STUCK_AFTER, now) {
             let why = "no sound got to the speakers".to_owned();
             // Ended by itself just now: that stands.
-            let _ = self.shared.end.set(Err(CantPlay::Speakers(why)));
+            if self.shared.end.set(Err(CantPlay::Speakers(why))).is_ok() {
+                log::warn!("playing a voice message hangs: given up");
+            }
         }
     }
 

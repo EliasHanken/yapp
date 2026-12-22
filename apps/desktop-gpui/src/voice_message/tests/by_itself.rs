@@ -2,6 +2,7 @@
 
 use yapp_protocol::voice_messages::LONGEST;
 
+use super::super::STILL_STUCK;
 use super::super::pretend::Pretend;
 use super::*;
 
@@ -92,4 +93,23 @@ fn a_very_short_one_is_a_second_long(cx: &mut TestAppContext) {
     let here = Timeline::Channel(o.channel);
     o.update(|s, _, cx| s.bring_back_voice_message(here, short, false, cx));
     assert!(o.cx.debug_bounds("time 0:01").is_some());
+}
+
+/// Threads that hang can't pile up: while one has the microphone, no other starts.
+#[gpui::test]
+fn a_microphone_that_is_stuck_isnt_opened_again(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    Pretend::Hanging.in_this_test();
+    o.update(|s, window, cx| s.toggle_voice_message(window, cx));
+    o.update(|s, _, cx| s.stop_voice_message(cx));
+    o.wait_until("its end", |o| o.now() == Now::Nothing);
+    Pretend::Speech.in_this_test();
+    o.update(|s, window, cx| s.toggle_voice_message(window, cx));
+    assert_eq!(o.now(), Now::Nothing);
+    assert_eq!(o.problem(), STILL_STUCK);
+    o.unstick();
+    o.recorded();
+    // One that closed as it should is in nobody's way.
+    o.clear();
+    o.recorded();
 }

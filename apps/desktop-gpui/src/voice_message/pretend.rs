@@ -7,12 +7,18 @@
 //! - `none`: there's no microphone (and no speakers);
 //! - `stuck`: the microphone opens and never gives a sound, not even silence, and the
 //!   speakers never take one;
-//! - `hangs`: neither ever finishes opening.
+//! - `hangs`: neither opens before twenty seconds have passed;
+//! - `asks`: the system hasn't asked about the microphone yet, and is told yes ten seconds
+//!   after it does;
+//! - `denied`: it has been told no.
 
+use std::cell::Cell;
 use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+use yapp_media_livekit::capture::Permission;
 
 pub(super) const RATE: u32 = 48_000;
 /// 10 ms, as devices give and take sound.
@@ -36,8 +42,10 @@ pub(super) enum Pretend {
     /// Speakers at a tenth of the speed: what plays on them outlasts a slow machine's test.
     #[cfg(test)]
     Slow,
-    /// They never finish opening.
+    /// They hang in opening: for good in tests.
     Hanging,
+    Asks,
+    Denied,
     /// They finish opening when [`MAY_OPEN`] says so.
     #[cfg(test)]
     Late,
@@ -52,9 +60,28 @@ pub(super) enum Pretend {
     Unclosing,
 }
 
+/// How long `hangs` does.
+const HANGS_FOR: Duration = Duration::from_secs(20);
+/// How long `asks` waits for its answer.
+#[cfg(not(test))]
+const ANSWERED_AFTER: Duration = Duration::from_secs(10);
+
+thread_local! {
+    /// What the pretend system is told about the microphone, and when.
+    static ANSWER: Cell<Option<(Instant, bool)>> = const { Cell::new(None) };
+}
+
 #[cfg(test)]
 thread_local! {
-    static IN_THIS_TEST: std::cell::Cell<Pretend> = const { std::cell::Cell::new(Pretend::Speech) };
+    static IN_THIS_TEST: Cell<Pretend> = const { Cell::new(Pretend::Speech) };
+    static ASKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Answer the system's question in this test, which must have been asked.
+#[cfg(test)]
+pub(super) fn answer(yes: bool) {
+    assert!(ASKED.get(), "nobody asked");
+    ANSWER.set(Some((Instant::now(), yes)));
 }
 
 /// A pretend device at work, until it's dropped.
@@ -119,7 +146,30 @@ impl Pretend {
             "none" => Some(Pretend::None),
             "stuck" => Some(Pretend::Stuck),
             "hangs" => Some(Pretend::Hanging),
+            "asks" => Some(Pretend::Asks),
+            "denied" => Some(Pretend::Denied),
             _ => Some(Pretend::Speech),
+        }
+    }
+
+    pub(super) fn permission(self) -> Permission {
+        match (self, ANSWER.get()) {
+            (Pretend::Denied, _) => Permission::Denied,
+            (Pretend::Asks, Some((at, yes))) if at <= Instant::now() => match yes {
+                true => Permission::Granted,
+                false => Permission::Denied,
+            },
+            (Pretend::Asks, _) => Permission::NotAsked,
+            _ => Permission::Granted,
+        }
+    }
+
+    pub(super) fn ask(self) {
+        #[cfg(test)]
+        ASKED.set(true);
+        #[cfg(not(test))]
+        if ANSWER.get().is_none() {
+            ANSWER.set(Some((Instant::now() + ANSWERED_AFTER, true)));
         }
     }
 
@@ -169,7 +219,8 @@ impl Pretend {
 
     fn before_it_opens(self) {
         match self {
-            Pretend::Hanging => hang(),
+            Pretend::Hanging if cfg!(test) => hang(),
+            Pretend::Hanging => std::thread::sleep(HANGS_FOR),
             #[cfg(test)]
             Pretend::Late => {
                 while !MAY_OPEN.load(Ordering::Relaxed) {

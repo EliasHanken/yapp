@@ -5,8 +5,8 @@ use yapp_client_core::VoiceChoice;
 use yapp_client_core::call::CallQuiet;
 use yapp_protocol::http::VoiceStateDto;
 
-use super::super::LAST_SOUND;
 use super::super::pretend::Pretend;
+use super::super::{DIDNT_CLOSE, LAST_SOUND};
 use super::*;
 
 /// You, in a call.
@@ -173,6 +173,7 @@ fn recorded_to_an_end(o: &mut Opened<'_>, microphone: Pretend, meanwhile: fn(&mu
     assert!(!o.client.mic_open(), "{microphone:?}");
     meanwhile(o);
     o.wait_until("its end", |o| o.client.call_quiet().is_none());
+    o.unstick();
 }
 
 /// However it ends, the call hears you and plays again, and the line says what happened.
@@ -228,6 +229,15 @@ fn stop_alone_ends_a_recording(cx: &mut TestAppContext) {
     });
     assert_eq!(o.now(), Now::Ready, "what was said is kept");
     assert!(o.client.mic_open());
+    // All of it is there: it didn't end early.
+    assert_eq!(o.problem(), DIDNT_CLOSE);
+    o.clear();
+    recorded_to_an_end(&mut o, Pretend::Unclosing, |o| {
+        o.wait_until("some sound", |o| !o.length().is_zero());
+        o.update(|s, window, cx| s.delete_voice_message(window, cx));
+    });
+    assert_eq!(o.now(), Now::Nothing);
+    assert_eq!(o.problem(), DIDNT_CLOSE, "deleted, it's as open");
 }
 
 #[gpui::test]

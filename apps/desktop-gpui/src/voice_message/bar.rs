@@ -135,36 +135,56 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let timeline = self.timeline_of(target)?;
-        let Stage::Recording(under_way) = self.voice_messages.stage_in(timeline)? else {
-            return None;
-        };
         let t = self.theme;
         let c = t.colors;
+        let (label, goes_on, shows) = match self.voice_messages.stage_in(timeline)? {
+            Stage::Asking(asking) => (
+                "Waiting for the microphone",
+                !asking.is_over,
+                vec![
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(c.muted)
+                        .child("Waiting for your answer…"),
+                ],
+            ),
+            Stage::Recording(under_way) => {
+                let length = under_way.recording.length();
+                let quiet = LEVELS - under_way.levels.len();
+                // Even in decibels, as the meter in Settings is.
+                let levels = std::iter::repeat_n(0.0, quiet).chain(
+                    (under_way.levels.iter()).map(|level| level::fraction(level::db(*level))),
+                );
+                (
+                    "Recording a voice message",
+                    under_way.ending.is_none(),
+                    vec![
+                        div().flex_none().size(px(8.0)).rounded_full().bg(c.danger),
+                        time(clock(length), &t),
+                        bars(levels.map(|level| (level, c.text)))
+                            .flex_1()
+                            .min_w_0()
+                            .justify_end(),
+                    ],
+                )
+            }
+            _ => return None,
+        };
         let stop = &self.voice_messages.main_button;
-        let length = under_way.recording.length();
-        let quiet = LEVELS - under_way.levels.len();
-        // Even in decibels, as the meter in Settings is.
-        let levels = std::iter::repeat_n(0.0, quiet)
-            .chain((under_way.levels.iter()).map(|level| level::fraction(level::db(*level))));
         Some(
             frame(&t, stop.is_focused(window))
                 .id("voice-recording")
                 .role(Role::Group)
-                .aria_label("Recording a voice message")
+                .aria_label(label)
                 .h(px(46.0))
                 .flex_row()
                 .items_center()
                 .gap(Theme::space(3))
                 .pl(px(14.0))
                 .pr(px(8.0))
-                .child(div().flex_none().size(px(8.0)).rounded_full().bg(c.danger))
-                .child(time(clock(length), &t))
-                .child(
-                    bars(levels.map(|level| (level, c.text)))
-                        .flex_1()
-                        .min_w_0()
-                        .justify_end(),
-                )
+                .children(shows)
                 .child(key_hint("escape", "stop", &t).flex_none())
                 .child(
                     danger_icon_button("voice-delete", Icon::Delete, "Delete the recording", &t)
@@ -175,7 +195,7 @@ impl Shell {
                         ),
                 )
                 .child(
-                    primary_button("voice-stop", "Stop", under_way.ending.is_none(), &t)
+                    primary_button("voice-stop", "Stop", goes_on, &t)
                         .track_focus(stop)
                         .on_click(cx.listener(|this, _, _, cx| this.stop_voice_message(cx))),
                 )
@@ -263,6 +283,10 @@ impl Shell {
     /// to say. Read out as it changes.
     pub(crate) fn render_voice_message_status(&self, target: ComposeTarget) -> Option<AnyElement> {
         let says = match self.voice_messages.stage_in(self.timeline_of(target)?)? {
+            Stage::Asking(_) => Says {
+                calm: Some("Allow the microphone to record."),
+                ..Says::default()
+            },
             Stage::Recording(under_way) => {
                 let recording = &under_way.recording;
                 recording_says(recording.length(), recording.heard_anything())
