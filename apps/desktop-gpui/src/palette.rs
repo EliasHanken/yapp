@@ -16,6 +16,7 @@ pub enum Command {
     JoinWorkspace,
     Members,
     WelcomePage,
+    Activity,
     Mentions,
     Saved,
     Pins,
@@ -32,7 +33,7 @@ pub enum Command {
 }
 
 impl Command {
-    const ALL: [Command; 20] = [
+    const ALL: [Command; 21] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -40,6 +41,7 @@ impl Command {
         Command::JoinWorkspace,
         Command::Members,
         Command::WelcomePage,
+        Command::Activity,
         Command::Mentions,
         Command::Saved,
         Command::Pins,
@@ -65,6 +67,7 @@ impl Command {
             Command::JoinWorkspace => "Join a workspace with an invite link",
             Command::Members => "Show members",
             Command::WelcomePage => "Show this workspace's welcome page and rules",
+            Command::Activity => "Show Activity: what needs you",
             Command::Mentions => "Show your mentions",
             Command::Saved => "Show saved messages",
             Command::Pins => "Show pinned messages",
@@ -99,6 +102,7 @@ impl Command {
             Command::JoinWorkspace => Icon::Invites,
             Command::Members => Icon::Members,
             Command::WelcomePage => Icon::Info,
+            Command::Activity => Icon::Bell,
             Command::Mentions => Icon::AtSign,
             Command::Saved => Icon::Saved,
             Command::Pins => Icon::Pin,

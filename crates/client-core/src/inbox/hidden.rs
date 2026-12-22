@@ -16,6 +16,10 @@ impl HiddenReports {
         self.0.insert(workspace, open);
     }
 
+    pub(super) fn show(&mut self, workspace: WorkspaceId) {
+        self.0.remove(&workspace);
+    }
+
     pub(super) fn hides(&self, workspace: WorkspaceId) -> bool {
         self.0.contains_key(&workspace)
     }

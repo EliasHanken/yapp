@@ -512,3 +512,61 @@ async fn a_new_report_shows_after_the_hidden_one_was_closed_while_away(pool: PgP
     assert!(eventually(T, back).await);
     env.stop_server().await;
 }
+
+/// The red count of mentions on `channel`'s row.
+fn red(c: &ClientHandle, channel: ChannelId) -> u32 {
+    let listed: Vec<_> = (c.workspaces().unwrap().into_iter())
+        .flat_map(|w| w.channels)
+        .collect();
+    let of = listed.iter().find(|ch| ch.id == channel).unwrap().mentions;
+    assert_eq!(c.unread_mentions(channel).unwrap(), of, "counted alone");
+    of
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_finished_mention_leaves_the_red_count_until_its_put_back(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let ch = env.s.a_general;
+    let (desk, bob) = (env.client("alice").await, env.client("bob").await);
+    back_online(&[&desk, &bob]).await;
+    let one = say(&bob, ch, "@alice one").await;
+    let two = say(&bob, ch, "@alice two").await;
+    shows(&desk, &messages(&[two, one]), &[], &[]).await;
+    assert_eq!(red(&desk, ch), 2);
+    let undo = (desk.finish_inbox_row(InboxKey::Message(one)).await).unwrap();
+    assert_eq!(red(&desk, ch), 1, "at once here");
+    assert!(desk.unread(ch).unwrap() >= 2, "still unread");
+    let sent = || async { desk.inbox_changes_waiting().unwrap() == 0 };
+    assert!(eventually(T, sent).await);
+    assert_eq!(red(&desk, ch), 1, "and once the server took it");
+    desk.undo_inbox_done(undo.unwrap()).await.unwrap();
+    shows(&desk, &messages(&[two, one]), &[], &[]).await;
+    assert_eq!(red(&desk, ch), 2);
+    env.stop_server().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_conversation_finished_by_mistake_is_unread_again(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let desk = env.client_via(&proxy, "alice").await;
+    let bob = env.client("bob").await;
+    back_online(&[&desk, &bob]).await;
+    let dm = bob.open_direct(&[env.s.alice]).await.unwrap();
+    say(&bob, dm, "one").await;
+    let row = InboxKey::Conversation(dm);
+    shows(&desk, &[row], &[], &[]).await;
+    desk.finish_inbox_row(row).await.unwrap();
+    say(&bob, dm, "two").await;
+    say(&bob, dm, "three").await;
+    shows(&desk, &[row], &[], &[]).await;
+    let undo = desk.finish_inbox_row(row).await.unwrap().unwrap();
+    shows(&desk, &[], &[], &[]).await;
+    desk.undo_inbox_done(undo).await.unwrap();
+    shows(&desk, &[row], &[], &[]).await;
+    assert_eq!(desk.unread(dm).unwrap(), 2, "not the one read before");
+    // Marking unread needs a connection: nothing is offered that can't be done.
+    cut_off(&proxy, &desk).await;
+    assert_eq!(desk.finish_inbox_row(row).await.unwrap(), None);
+    env.stop_server().await;
+}

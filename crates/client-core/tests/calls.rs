@@ -1201,6 +1201,32 @@ async fn a_mute_made_offline_reaches_the_server_once_back(pool: PgPool) {
     assert!(!alice.mic_open(), "the microphone stays shut");
 }
 
+/// The call goes on while our server is away, and so does your microphone: the app must
+/// still show it, and muting and leaving work without the server.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_call_you_are_in_stays_known_while_the_server_is_away(pool: PgPool) {
+    let (env, proxy, engine, alice, _bob) = held_back(pool).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+
+    proxy.set_accepting(false);
+    proxy.cut_all().await;
+    let away = || async { alice.connection() != ConnectionState::Online && !alice.voice_known() };
+    assert!(eventually(T, away).await);
+    assert!(alice.mic_open(), "the call goes on");
+    assert_eq!(alice.my_voice_channel(), Some(lounge));
+
+    alice.set_self_mute(true).await.expect("kept, not an error");
+    assert!(!alice.mic_open());
+    assert_eq!(alice.my_voice_channel(), Some(lounge), "muted, still in it");
+
+    let _ = alice.leave_voice().await;
+    assert_eq!(alice.my_voice_channel(), None);
+    let hung_up = || async { engine.call(0).unwrap().2 };
+    assert!(eventually(T, hung_up).await, "the microphone stops at once");
+}
+
 /// Whether no call `engine` placed ever sent from the microphone.
 fn never_sent(engine: &FakeEngine) -> bool {
     let calls = engine.calls.lock().unwrap();

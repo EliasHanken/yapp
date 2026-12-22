@@ -330,6 +330,24 @@ impl Render for MessagePanel {
 }
 
 impl Shell {
+    /// Go to `target` in `channel`, the one just opened.
+    pub(crate) fn show_target(
+        &mut self,
+        channel: ChannelId,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.catching_up.opened_for_one();
+        match target {
+            Target::Local(local_id) => self.reveal_row(local_id),
+            Target::Remote { message, seq } => self.reveal_remote(channel, message, seq, cx),
+            Target::InThread { root, reply } => {
+                self.open_thread_at(channel, root, reply, window, cx)
+            }
+        }
+    }
+
     /// Show a panel of `kind` as the `modal`, listing what `load` answers; `remove`
     /// takes a row off (for a removable kind).
     pub(crate) fn open_message_panel(
@@ -352,15 +370,7 @@ impl Shell {
                 PanelEvent::Open { channel, target } => {
                     this.close_modal(window, cx);
                     this.select_channel(channel, cx);
-                    match target {
-                        Target::Local(local_id) => this.reveal_row(local_id),
-                        Target::Remote { message, seq } => {
-                            this.reveal_remote(channel, message, seq, cx)
-                        }
-                        Target::InThread { root, reply } => {
-                            this.open_thread_at(channel, root, reply, window, cx)
-                        }
-                    }
+                    this.show_target(channel, target, window, cx);
                 }
                 PanelEvent::Remove { channel, message } => remove(this, channel, message, cx),
                 PanelEvent::PickMessage => {
