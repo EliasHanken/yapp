@@ -46,8 +46,9 @@ fn changed(
     })
 }
 
-/// After `author`'s reply `thread_seq` with `body` under `root` in `channel` (a forum if
-/// `in_forum`), inside the post's transaction: the author follows and has read up to it; the root's author
+/// After `author`'s reply with `body` under `root` in `channel` (a forum if `in_forum`),
+/// inside the post's transaction: the author follows and has read up to `read` (their own
+/// reply, or as far as they had seen when they wrote one sent later); the root's author
 /// follows unless they unfollowed; and those it mentions follow if they can read the
 /// channel. Returns whose state changed.
 pub(crate) async fn after_reply(
@@ -55,7 +56,7 @@ pub(crate) async fn after_reply(
     channel: ChannelId,
     root: MessageId,
     author: UserId,
-    thread_seq: i64,
+    read: i64,
     body: &str,
     in_forum: bool,
 ) -> Result<Vec<Changed>, AppError> {
@@ -71,7 +72,7 @@ pub(crate) async fn after_reply(
     .bind(author.as_uuid())
     .bind(root.as_uuid())
     .bind(channel.as_uuid())
-    .bind(thread_seq)
+    .bind(read)
     .fetch_all(&mut *tx)
     .await?;
     // The root's author, on any reply, unless they unfollowed: a thread from before

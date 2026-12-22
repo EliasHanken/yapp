@@ -732,19 +732,19 @@ async fn post_within(
         _ => {}
     }
     let seen = thread_seq.and_then(|own| content.seen.before(own));
-    let follows = match (content.thread_root, thread_seq) {
-        (Some(root), Some(n)) => crate::thread_follows::after_reply(
+    let follows = match content.thread_root {
+        Some(root) => crate::thread_follows::after_reply(
             &mut *tx,
             channel,
             root,
             author,
-            n,
+            seen.unwrap_or(0),
             &content.body,
             forum,
         )
         .await
         .map_err(PostError::App)?,
-        _ => Vec::new(),
+        None => Vec::new(),
     };
     let answered = content.thread_root.zip(seen);
     let mut inboxes = inbox::after_answer(&mut *tx, author, content.reply_to, answered)
