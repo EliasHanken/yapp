@@ -22,7 +22,9 @@ use crate::ui::icon_button::icon_button;
 
 pub const THREADS: PanelKind = PanelKind {
     title: "Threads",
-    empty: "You follow no threads yet. Reply in one, or Follow it from its header.",
+    empty: "You follow no threads yet",
+    hint: "Reply to a message in a thread, or Follow one from its header.",
+    from_a_message: true,
     removable: true,
     remove_label: "Unfollow",
 };
@@ -290,6 +292,7 @@ mod tests {
             silent: false,
             deleted: false,
             forwarded: None,
+            link_cards: Vec::new(),
         }
     }
 

@@ -17,6 +17,7 @@ use super::super::SettingsPanel;
 use super::caption;
 use crate::icons::{Icon, icon};
 use crate::segmented::{segment, segmented};
+use crate::settings::find::Findable as _;
 use crate::theme::Theme;
 
 /// The levels, as the control lists them.
@@ -52,6 +53,7 @@ impl SettingsPanel {
             }))
         });
         div()
+            .findable("Noise suppression")
             .flex()
             .flex_col()
             .gap(Theme::space(3))

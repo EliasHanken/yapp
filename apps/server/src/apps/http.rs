@@ -35,6 +35,7 @@ use crate::apps::bot::{self, BotPrincipal};
 use crate::apps::{api, directory, installs, interactions, registry, secrets, storage, widgets};
 use crate::auth::AuthedSession;
 use crate::error::{AppError, ErrorFacts};
+use crate::finish::to_the_end;
 use crate::http::{HistoryQuery, json_error, parse_id, require_instance_admin};
 
 impl FromRequestParts<AppState> for BotPrincipal {
@@ -294,10 +295,13 @@ pub async fn uninstall(
     Path(installation): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
-    let bot = installs::uninstall(&state.pool, session.user.id, installation).await?;
-    // Like removing a member: anything the bot had open loses what it could read.
-    state.access_changed(&[bot]).await;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let bot = installs::uninstall(&state.pool, session.user.id, installation).await?;
+        // Like removing a member: anything the bot had open loses what it could read.
+        state.access_changed(&[bot]).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 /// `?before=&errors=` on `GET /v1/apps/{id}/log`.

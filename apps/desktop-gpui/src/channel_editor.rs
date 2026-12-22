@@ -90,6 +90,9 @@ pub struct ChannelTarget {
     /// Whether you may rename it and set its topic (owners and admins); a moderator
     /// gets only the slow mode.
     pub renames: bool,
+    /// A temporary room: its maker may rename it too, and its topic isn't changed, as it
+    /// says what becomes of its messages.
+    pub room: bool,
     /// Its slow mode in seconds, when you may set it (and the server has it).
     pub slow_mode: Option<u32>,
     /// Start in the topic field (opened from the topic) rather than the name.
@@ -109,6 +112,7 @@ pub struct ChannelEditor {
     current_name: String,
     current_topic: String,
     renames: bool,
+    room: bool,
     /// The slow mode it has, and the one picked, when you may set it.
     slow_mode: Option<(u32, u32)>,
     name: Entity<TextInput>,
@@ -136,6 +140,7 @@ impl ChannelEditor {
             name: current_name,
             topic: current_topic,
             renames,
+            room,
             slow_mode,
             focus_topic,
         } = target;
@@ -161,7 +166,7 @@ impl ChannelEditor {
             }));
         }
         let focus = cx.focus_handle();
-        match (renames, focus_topic) {
+        match (renames, focus_topic && !room) {
             (false, _) => window.focus(&focus, cx),
             (true, true) => window.focus(&topic.focus_handle(cx), cx),
             (true, false) => window.focus(&name.focus_handle(cx), cx),
@@ -174,6 +179,7 @@ impl ChannelEditor {
             current_name,
             current_topic,
             renames,
+            room,
             slow_mode: slow_mode.map(|s| (s, s)),
             name,
             topic,
@@ -185,9 +191,13 @@ impl ChannelEditor {
         }
     }
 
+    fn edits_topic(&self) -> bool {
+        self.renames && !self.room
+    }
+
     /// The new topic, if it changed.
     fn topic_change(&self, cx: &App) -> Option<String> {
-        if !self.renames {
+        if !self.edits_topic() {
             return None;
         }
         let topic = self.topic.read(cx).text().trim();
@@ -220,10 +230,13 @@ impl ChannelEditor {
         if rename.is_none() && topic.is_none() && slow_mode.is_none() {
             return cx.emit(ChannelEditorEvent::Dismiss);
         }
-        let (client, channel) = (self.client.clone(), self.channel);
+        let (client, channel, room) = (self.client.clone(), self.channel, self.room);
         let job = self.rt.spawn(async move {
             if let Some(name) = rename {
-                client.rename_channel(channel, &name).await?;
+                match room {
+                    true => client.rename_room(channel, &name).await?,
+                    false => client.rename_channel(channel, &name).await?,
+                }
             }
             if let Some(topic) = topic {
                 client.set_topic(channel, &topic).await?;
@@ -305,7 +318,7 @@ impl Render for ChannelEditor {
         let title: SharedString = format!("Edit #{}", self.current_name).into();
         let name_problem = self.name_change(cx).err();
         let hint = self
-            .renames
+            .edits_topic()
             .then(|| topic_hint(self.topic.read(cx).text()))
             .flatten();
         let too_long = hint.as_ref().is_some_and(|(_, over)| *over);
@@ -338,7 +351,7 @@ impl Render for ChannelEditor {
             .when_some(name_problem, |d, why| {
                 d.child(div().text_color(c.danger).child(why))
             })
-            .when(self.renames, |d| {
+            .when(self.edits_topic(), |d| {
                 d.child(form::field("Topic", &self.topic, &t, window, cx))
             })
             .when_some(hint, |d, (text, over)| {
@@ -397,6 +410,7 @@ mod tests {
             name: "general".into(),
             topic: String::new(),
             renames: true,
+            room: false,
             slow_mode: None,
             focus_topic: false,
         };

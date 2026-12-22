@@ -12,12 +12,16 @@ use yapp_client_core::cache::Mention;
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::http::MessageDto;
 
+use crate::composer::ComposeTarget;
+use crate::form;
 use crate::icons::Icon;
 use crate::message_list::moment_label;
 use crate::replies::preview;
 use crate::search::{ChannelEntry, Target};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
+use crate::ui::button::secondary_button;
+use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::icon_button::icon_button;
 
 /// How many mentions are listed at most.
@@ -84,7 +88,12 @@ pub fn server_row(m: &MessageDto, place: Option<&ChannelEntry>, tz: &TimeZone) -
 #[derive(Clone, Copy)]
 pub struct PanelKind {
     pub title: &'static str,
+    /// Said when it's empty...
     pub empty: &'static str,
+    /// ...with what goes there.
+    pub hint: &'static str,
+    /// It's filled from a message's own actions: when empty, it leads to the messages.
+    pub from_a_message: bool,
     /// Rows have a button to take them off the list (unsave, unpin)...
     pub removable: bool,
     /// ...labelled this.
@@ -93,21 +102,27 @@ pub struct PanelKind {
 
 pub const MENTIONS: PanelKind = PanelKind {
     title: "Your mentions",
-    empty: "Nobody has mentioned you in the messages this device holds.",
+    empty: "No mentions yet",
+    hint: "Messages kept on this device that mention you show here.",
+    from_a_message: false,
     removable: false,
     remove_label: "",
 };
 
 pub const SAVED: PanelKind = PanelKind {
     title: "Saved messages",
-    empty: "Nothing saved yet. Save a message from its actions to find it here.",
+    empty: "Nothing saved yet",
+    hint: "Save a message from its actions to find it here.",
+    from_a_message: true,
     removable: true,
     remove_label: "Unsave",
 };
 
 pub const PINNED: PanelKind = PanelKind {
     title: "Pinned messages",
-    empty: "Nothing is pinned in this channel.",
+    empty: "Nothing pinned yet",
+    hint: "What everyone here should find again goes here.",
+    from_a_message: false,
     removable: false,
     remove_label: "Unpin",
 };
@@ -121,11 +136,15 @@ pub enum PanelEvent {
         channel: ChannelId,
         message: MessageId,
     },
+    /// Go to the open channel's messages, to pick one.
+    PickMessage,
     Dismiss,
 }
 
 pub struct MessagePanel {
     kind: PanelKind,
+    /// The open channel has messages to pick from.
+    pickable: bool,
     rows: Option<Result<Vec<PanelRow>, String>>,
     focus: FocusHandle,
     theme: Theme,
@@ -143,6 +162,7 @@ impl MessagePanel {
     /// A panel that lists the rows once `load` (run off the UI thread) answers.
     pub fn new(
         kind: PanelKind,
+        pickable: bool,
         load: impl Future<Output = Result<Vec<PanelRow>, String>> + 'static,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -157,10 +177,27 @@ impl MessagePanel {
         .detach();
         MessagePanel {
             kind,
+            pickable,
             rows: None,
             focus: cx.focus_handle(),
             theme,
         }
+    }
+}
+
+impl MessagePanel {
+    fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let PanelKind { empty, hint, .. } = self.kind;
+        let pick = (self.kind.from_a_message && self.pickable).then(|| {
+            secondary_button("panel-pick", "Pick a message", &self.theme)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::PickMessage)))
+        });
+        empty_state(Icon::Message, empty, Some(hint.into()), &self.theme)
+            .children(moves_row(pick))
+            .id("panel-empty")
+            .role(Role::Status)
+            .aria_label(empty)
+            .aria_description(hint)
     }
 }
 
@@ -179,7 +216,7 @@ impl Render for MessagePanel {
         let body = match &self.rows {
             None => note("Looking…".into()).into_any_element(),
             Some(Err(e)) => note(format!("Couldn't list them: {e}").into()).into_any_element(),
-            Some(Ok(rows)) if rows.is_empty() => note(self.kind.empty.into()).into_any_element(),
+            Some(Ok(rows)) if rows.is_empty() => self.render_empty(cx).into_any_element(),
             Some(Ok(rows)) => div()
                 .flex()
                 .flex_col()
@@ -247,9 +284,7 @@ impl Render for MessagePanel {
                 }))
                 .into_any_element(),
         };
-        div()
-            .id("mentions")
-            .track_focus(&self.focus)
+        form::trap_focus(div().id("mentions"), &self.focus)
             .role(Role::Dialog)
             .aria_label(self.kind.title)
             .w(px(560.0))
@@ -279,6 +314,7 @@ impl Render for MessagePanel {
                     )
                     .child(
                         icon_button("mentions-close", Icon::Close, "Close", &t)
+                            .focusable()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Dismiss))),
                     ),
             )
@@ -306,7 +342,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let theme = self.theme;
-        let panel = cx.new(|cx| MessagePanel::new(kind, load, theme, cx));
+        // Not while a page covers the messages.
+        let pickable = !self.page_open() && self.list.as_ref().is_some_and(|l| l.len() > 0);
+        let panel = cx.new(|cx| MessagePanel::new(kind, pickable, load, theme, cx));
         let sub = cx.subscribe_in(
             &panel,
             window,
@@ -325,6 +363,10 @@ impl Shell {
                     }
                 }
                 PanelEvent::Remove { channel, message } => remove(this, channel, message, cx),
+                PanelEvent::PickMessage => {
+                    this.close_modal(window, cx);
+                    this.go_to_rows(ComposeTarget::Channel, window, cx);
+                }
                 PanelEvent::Dismiss => this.close_modal(window, cx),
             },
         );
@@ -370,6 +412,7 @@ pub(crate) mod tests {
                 silent: false,
                 deleted: false,
                 forwarded: None,
+                link_cards: Vec::new(),
             },
         }
     }
@@ -465,6 +508,7 @@ pub(crate) mod tests {
             thread: None,
             poll: None,
             silent: false,
+            link_cards: None,
         }
     }
 

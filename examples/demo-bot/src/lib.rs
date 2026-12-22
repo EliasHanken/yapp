@@ -4,9 +4,9 @@
 //!   **Only me** buttons under the result ([`roll`]).
 //! - **`/remind who when [what]`** posts a reminder for someone when it's due, its
 //!   options typed and checked by the server ([`remind`]).
-//! - **`/standup`** keeps a live widget in the channel's Details panel: today's date,
-//!   who has checked in, a progress bar and a **Check in** button ([`standup`],
-//!   [`board`]).
+//! - **`/standup`** posts a message whose card shows who has checked in today, a progress
+//!   bar and a **Check in** button, and keeps the same in a live widget in the channel's
+//!   Details panel ([`standup`], [`board`]).
 //!
 //! Its manifest is `yapp-app.toml` beside this crate. [`bot`] wires the handlers, so the
 //! end-to-end test runs the very bot `main` runs.

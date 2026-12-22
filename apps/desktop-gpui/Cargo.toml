@@ -22,6 +22,8 @@ yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-client-core = { path = "../../crates/client-core" }
 yapp-crash = { path = "../../crates/crash", features = ["native"] }
 yapp-domain = { path = "../../crates/domain" }
+# The quick capture shortcut, which works in any app.
+yapp-global-keys = { path = "../../crates/global-keys" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-protocol = { path = "../../crates/protocol" }
@@ -57,6 +59,8 @@ uuid = "1"
 [dev-dependencies]
 # Its test hooks (`pretend_server_has`), for views over an offline client.
 yapp-client-core = { path = "../../crates/client-core", features = ["testing"] }
+# A workspace with people and messages to draw.
+yapp-fixtures = { path = "../../crates/fixtures" }
 # GPUI's headless test platform, for tests that drive real elements.
 gpui = { version = "0.3", features = ["test-support"] }
 # Dates written as literals in tests.
@@ -69,9 +73,23 @@ harfrust = "0.12"
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 
-# How long since the last keyboard or mouse input anywhere, for going idle on its own.
 [target.'cfg(target_os = "macos")'.dependencies]
+# Hearing that the screen locked or went to sleep (src/screen_lock/mac.rs); already in the
+# tree through GPUI and yapp-media-livekit.
+objc2 = "0.6"
+# NSWorkspace for the above; the rest so quick capture's windows show while the app is
+# hidden (src/quick_capture/mac.rs), the one setting GPUI lacks.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDistributedNotificationCenter", "NSNotification", "NSObject", "NSString"] }
+# How long since the last keyboard or mouse input anywhere, for going idle on its own.
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
+# The window behind GPUI's handle, for the same. Already in the tree through GPUI.
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+# Hearing that the screen locked or the computer sleeps (src/screen_lock/windows.rs);
+# already in the tree through GPUI, at the same version.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 # Compile Metal shaders at startup instead of at build time. On by default because the

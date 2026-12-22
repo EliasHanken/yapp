@@ -17,9 +17,10 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, MCP, MODERATION,
-    MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME, app_features,
+    APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, LINK_CARDS, MCP,
+    MODERATION, MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROOMS,
+    THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST, VOICE_PING, WEBHOOKS, WELCOME,
+    app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -40,6 +41,8 @@ const HOLE_TICK: Duration = Duration::from_secs(2);
 const HOLE_MIN_AGE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Shared {
+    /// Writes the files kept beside the cache.
+    pub kept_files: crate::kept_files::KeptFiles,
     pub(crate) api: Api,
     pub(crate) cache: Cache,
     pub(crate) user: UserDto,
@@ -53,6 +56,9 @@ pub(crate) struct Shared {
     /// before it reach it in the order made.
     pub(crate) reads_turn: tokio::sync::Mutex<()>,
     pub(crate) cancel: CancellationToken,
+    /// Ends your call, your camera's preview and all they have open: with `cancel`, and
+    /// before it when you sign out, which has more to do first.
+    pub(crate) calls_end: CancellationToken,
     pub(crate) request_timeout: Duration,
     /// How often the gateway link is checked ([`crate::ClientConfig::link_check`]).
     pub(crate) link_check: Duration,
@@ -69,6 +75,9 @@ pub(crate) struct Shared {
     pub(crate) peace: crate::peace::Peace,
     /// Which workspaces' rules wait for you (beta slice 6).
     pub(crate) welcome: crate::welcome::Welcome,
+    /// Temporary voice rooms, and where you may make one.
+    pub(crate) rooms: crate::rooms::Rooms,
+    pub(crate) link_cards: crate::link_cards::LinkCards,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -118,6 +127,8 @@ pub(crate) struct Shared {
     pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
     /// Whether it has incoming webhooks (`webhooks.v1`).
     pub(crate) server_webhooks: std::sync::atomic::AtomicBool,
+    /// Whether it has temporary voice rooms (`rooms.v1`).
+    pub(crate) server_rooms: std::sync::atomic::AtomicBool,
     /// Whether it has message requests (`dm_requests.v1`).
     pub(crate) server_dm_requests: std::sync::atomic::AtomicBool,
     /// Whether it passes round trips between people in a call (`voice.ping.v1`).
@@ -132,6 +143,8 @@ pub(crate) struct Shared {
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
     pub(crate) server_friends: std::sync::atomic::AtomicBool,
+    /// Who may move whom in voice.
+    pub(crate) hosting: crate::voice_host::Hosting,
     /// Your friends and friend requests, as the server last said (or the cache kept).
     pub(crate) friends: crate::friends::Friends,
     /// Activity: everything that needs you.
@@ -176,15 +189,18 @@ impl Shared {
             .unwrap_or_else(|p| p.into_inner())
     }
 
-    fn set_state(&self, s: ConnectionState) {
+    pub(crate) fn set_state(&self, s: ConnectionState) {
         let old = self.state.send_replace(s.clone());
         if old != s {
             // Off the gateway, others' statuses are unknown; a reconnect sends a snapshot.
             if s != ConnectionState::Online && self.presence.forget() {
                 let _ = self.events.send(ClientEvent::PresenceChanged);
             }
-            if s != ConnectionState::Online && self.voice.forget() {
-                let _ = self.events.send(ClientEvent::VoiceChanged);
+            if s != ConnectionState::Online {
+                if self.voice.forget() {
+                    let _ = self.events.send(ClientEvent::VoiceChanged);
+                }
+                crate::voice::cut_short(self);
             }
             if s != ConnectionState::Online {
                 crate::declines::forget(self);
@@ -268,9 +284,13 @@ impl Shared {
         for workspace in self.peace.take_directory(&dir) {
             crate::peace::changed(&self.events, workspace);
         }
+        self.hosting.take_directory(&dir);
         for workspace in self.welcome.take_directory(&dir) {
             crate::welcome::changed(&self.events, workspace);
         }
+        // Shown with the channels: `ChannelsChanged` below tells of it.
+        self.rooms.take_directory(&dir);
+        self.link_cards.take_directory(&dir);
         let ahead = self
             .cache
             .upsert_directory(dir.workspaces, dir.direct)
@@ -516,6 +536,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 std::sync::atomic::Ordering::Relaxed,
             );
             crate::reports::reconnected(sh);
+            let link_cards = ready.features.iter().any(|f| f == LINK_CARDS);
+            sh.link_cards.connected(link_cards);
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,
@@ -526,6 +548,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_webhooks.store(
                 ready.features.iter().any(|f| f == WEBHOOKS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_rooms.store(
+                ready.features.iter().any(|f| f == ROOMS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_voice_ping.store(
@@ -582,6 +608,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::dm_requests::connected(sh, ready.features.iter().any(|f| f == DM_REQUESTS));
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
+            let hosting = ready.features.iter().any(|f| f == VOICE_HOST);
+            sh.hosting.server_has(hosting);
             // What needs you may have changed on another device, or come, meanwhile.
             crate::inbox::connected(sh, ready.features.iter().any(|f| f == INBOX));
             // The server registered this connection before Ready, so changes from now on
@@ -705,7 +733,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             };
             match stored {
                 Ok(true) => {
-                    let _ = sh.events.send(ClientEvent::ReadChanged { channel_id });
+                    let _ = sh.events.send(ClientEvent::ReadChanged {
+                        channel_id,
+                        marked_unread: exact,
+                    });
                 }
                 Ok(false) => {}
                 Err(e) => tracing::warn!(error = %e, "storing a read mark failed"),
@@ -896,6 +927,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::VoiceSeat { channel_id } => {
             sh.voice.set_here(channel_id);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
+            // Muted, if the seat went where nobody said it would.
+            crate::voice::tell_kept(sh);
         }
         ServerFrame::VoicePings { channel_id, pings } => {
             crate::call::received_pings(sh, channel_id, pings);
@@ -923,6 +956,36 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
         ServerFrame::InboxChanged => sh.inbox.want_read(),
+        // Before the seat's own word: until the app has said who moved you, your
+        // microphone stays closed.
+        ServerFrame::VoiceMoved { by, from, to } => {
+            crate::voice::learn_unknown(sh, [by]);
+            sh.voice.moved(by, from, to);
+            let _ = sh.events.send(ClientEvent::VoiceChanged);
+        }
+        ServerFrame::VoiceDisconnected { by, channel_id } => {
+            crate::voice::learn_unknown(sh, [by]);
+            let _ = sh
+                .events
+                .send(ClientEvent::VoiceDisconnected { by, channel_id });
+        }
+        ServerFrame::VoiceRights {
+            channel_id,
+            sources,
+            reason,
+            until,
+        } => {
+            let why = crate::voice_host::HeldBack::from_rights(&sources, reason, until);
+            sh.voice.set_held_back(channel_id, why);
+            let _ = sh.events.send(ClientEvent::VoiceChanged);
+        }
+        ServerFrame::LinkCardChanged(change) => match sh.cache.apply_link_cards(change).await {
+            Ok(delta) => sh.applied(&delta),
+            Err(e) => {
+                tracing::warn!(error = %e, "storing a message's link cards failed");
+                return Some(Outcome::Retry);
+            }
+        },
     }
     None
 }

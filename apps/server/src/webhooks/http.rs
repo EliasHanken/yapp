@@ -17,6 +17,7 @@ use super::incoming::{self, Hook};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
+use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
 
 /// The largest body the plain hook takes.
@@ -86,10 +87,13 @@ pub async fn delete(
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let id = parse_id::<WebhookId>(&id)?;
-    let bot = super::delete(&state.pool, session.user.id, id).await?;
-    // Like removing a member: anything the bot had open loses what it could read.
-    state.access_changed(&[bot]).await;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        let bot = super::delete(&state.pool, session.user.id, id).await?;
+        // Like removing a member: anything the bot had open loses what it could read.
+        state.access_changed(&[bot]).await;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 fn body_error(r: BytesRejection) -> AppError {

@@ -254,6 +254,10 @@ pub struct BotSelfDto {
     pub workspace_id: WorkspaceId,
     pub version: String,
     pub scopes: Vec<String>,
+    /// What this server can do that a bot may have to ask about first, such as
+    /// `message_cards.v1` ([`crate::version`]). Empty from servers before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 /// `POST /v1/apps/{id}/webhook-secret` (its developer, `apps.dev.v1`): a new webhook

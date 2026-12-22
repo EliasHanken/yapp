@@ -182,6 +182,7 @@ impl Rooms {
         MediaPass {
             url: credential.url,
             token: credential.token,
+            microphone: true,
         }
     }
 }

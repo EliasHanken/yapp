@@ -91,7 +91,7 @@ pub async fn create(
     let mut tx = pool.begin().await?;
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageWebhooks).await?;
     // The workspace row, so two makers can't both take the last place.
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
         .bind(workspace.as_uuid())
         .execute(&mut *tx)
         .await?;

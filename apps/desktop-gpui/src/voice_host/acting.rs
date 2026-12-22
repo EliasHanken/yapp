@@ -1,0 +1,226 @@
+//! Doing it: move, disconnect, mute for everyone, each said in a toast (a `Status` for
+//! screen readers).
+
+use std::rc::Rc;
+
+use gpui::{Context, Window};
+use yapp_client_core::{ClientError, VoicePowers};
+use yapp_domain::{ChannelId, ChannelMedium, UserId, WorkspaceId};
+use yapp_protocol::http::UserDto;
+
+use super::{CantTake, Guest, RoomFor, cant_take, moved_line, mute_length};
+use crate::blocking::shown_name;
+use crate::confirm::{Confirmation, asks};
+use crate::errors;
+use crate::member_roles::RoleHere;
+use crate::shell::Shell;
+use crate::ui::toast::OnUndo;
+
+impl Shell {
+    /// What you may do with `user` in the voice room they're in; `None` if that's
+    /// nothing, they're in none you can see, or their role isn't known yet.
+    pub(crate) fn guest(&self, user: UserId) -> Option<Guest> {
+        if user == self.client.user_id() {
+            return None;
+        }
+        let room = self.client.voice_channel_of(user)?;
+        let workspace = self.workspace_of(room)?;
+        let RoleHere::Known(role) = self.member_roles.role_here(workspace, user) else {
+            return None;
+        };
+        let powers = self.client.voice_powers(workspace, role);
+        let seat = self.client.voice_in(room);
+        let muted = seat.iter().any(|s| s.user_id == user && s.muted_by_staff);
+        (powers != VoicePowers::default()).then_some(Guest {
+            user,
+            room,
+            powers,
+            muted,
+        })
+    }
+
+    /// `room`'s name.
+    pub(crate) fn room_name(&self, room: ChannelId) -> String {
+        match self.call_name(room) {
+            name if name.is_empty() => "another room".into(),
+            name => name,
+        }
+    }
+
+    /// The voice rooms of the workspace `from` is in, as places to move `user` to.
+    pub(crate) fn rooms_for(&self, user: UserId, from: ChannelId) -> Vec<RoomFor> {
+        let workspace = (self.workspaces.iter()).find(|w| w.channels.iter().any(|c| c.id == from));
+        let rooms = workspace.into_iter().flat_map(|w| &w.channels);
+        rooms
+            .filter(|ch| ch.medium == ChannelMedium::Voice)
+            .map(|ch| RoomFor {
+                channel: ch.id,
+                name: ch.name.clone(),
+                cant: cant_take(
+                    ch.id,
+                    from,
+                    self.client.voice_in(ch.id).len(),
+                    self.may_see_room(ch.id, ch.kind, user),
+                ),
+            })
+            .collect()
+    }
+
+    /// Have what [`Self::rooms_for`] says ready: whose the private rooms beside `from`
+    /// are.
+    pub(crate) fn prepare_rooms(&mut self, from: ChannelId, cx: &mut Context<Self>) {
+        let workspace = (self.workspaces.iter()).find(|w| w.channels.iter().any(|c| c.id == from));
+        let private: Vec<ChannelId> = workspace
+            .into_iter()
+            .flat_map(|w| &w.channels)
+            .filter(|ch| ch.medium == ChannelMedium::Voice)
+            .filter(|ch| ch.kind != yapp_domain::ChannelKind::Public && ch.id != from)
+            .map(|ch| ch.id)
+            .collect();
+        self.load_room_members(private, cx);
+    }
+
+    /// Who the people in voice are to you decides what you may do with them: fetch the
+    /// roles in the open workspace, if someone's in voice there and you may do anything.
+    pub(crate) fn load_roles_in_voice(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspaces.get(self.ws_ix) else {
+            return;
+        };
+        let someone = (workspace.channels.iter())
+            .any(|ch| ch.medium == ChannelMedium::Voice && !self.client.voice_in(ch.id).is_empty());
+        // Someone who isn't a member any more is the least of people to act on.
+        let any = self.client.voice_powers(workspace.id, None) != VoicePowers::default();
+        if someone && any {
+            self.load_roles_of(workspace.id, cx);
+        }
+    }
+
+    /// Move `user` from the voice room `from` to `to`.
+    pub(crate) fn move_person(
+        &mut self,
+        user: &UserDto,
+        from: ChannelId,
+        to: ChannelId,
+        cx: &mut Context<Self>,
+    ) {
+        let (client, id) = (self.client.clone(), user.id);
+        let (name, room) = (shown_name(user).to_owned(), self.room_name(to));
+        let what = format!("{name} wasn't moved");
+        let job = async move { client.move_in_voice(id, from, to).await };
+        self.host_job(job, what, cx, move |this, outcome, cx| {
+            this.show_toast(moved_line(&name, &room, outcome), None, cx);
+        });
+    }
+
+    /// End `user`'s place in the voice room `room`, once you've said yes.
+    pub(crate) fn ask_to_disconnect(
+        &mut self,
+        user: &UserDto,
+        room: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, name, place) = (user.id, shown_name(user).to_owned(), self.room_name(room));
+        let ask = asks::disconnect_from_voice(&name, &place);
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            let client = this.client.clone();
+            let (name, place) = (name.clone(), place.clone());
+            let job = async move {
+                match client.disconnect_from_voice(id, room).await {
+                    Ok(()) => Ok(true),
+                    Err(ClientError::NotFound) => Ok(false),
+                    Err(e) => Err(e),
+                }
+            };
+            let what = format!("{name} wasn't disconnected");
+            this.host_job(job, what, cx, move |this, done, cx| {
+                let line = match done {
+                    true => format!("Disconnected {name} from {place}"),
+                    false => format!("{name} had already left {place}"),
+                };
+                this.show_toast(line, None, cx);
+            });
+        });
+        self.ask(confirmation, window, cx);
+    }
+
+    /// Mute `user` for everyone in `workspace`'s voice rooms for `minutes`; a toast
+    /// offers Undo.
+    pub(crate) fn mute_for_everyone(
+        &mut self,
+        user: &UserDto,
+        workspace: WorkspaceId,
+        minutes: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let (client, id) = (self.client.clone(), user.id);
+        let person = user.clone();
+        let job = async move { client.mute_in_voice(workspace, id, minutes).await };
+        let what = format!("{} wasn't muted", shown_name(user));
+        self.host_job(job, what, cx, move |this, (), cx| {
+            let length = mute_length(minutes);
+            let text = format!("Muted {} for everyone for {length}", shown_name(&person));
+            let undo: OnUndo<Self> =
+                Rc::new(move |this, _, cx| this.unmute_for_everyone(&person, workspace, cx));
+            this.show_toast(text, Some(undo), cx);
+        });
+    }
+
+    /// End a mute for everyone early: `user` may unmute themselves again.
+    pub(crate) fn unmute_for_everyone(
+        &mut self,
+        user: &UserDto,
+        workspace: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        let (client, id) = (self.client.clone(), user.id);
+        let name = shown_name(user).to_owned();
+        let what = format!("{name} is still muted");
+        let job = async move { client.unmute_in_voice(workspace, id).await };
+        self.host_job(job, what, cx, move |this, (), cx| {
+            this.show_toast(format!("{name} can unmute again"), None, cx);
+        });
+    }
+
+    /// Run `job` on the client's runtime, then `done` with its answer; `what` heads a
+    /// failure.
+    fn host_job<T: Send + 'static>(
+        &mut self,
+        job: impl Future<Output = Result<T, ClientError>> + Send + 'static,
+        what: String,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let job = self.rt.spawn(job);
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let why = match result {
+                    Ok(Ok(answer)) => return done(this, answer, cx),
+                    Ok(Err(e)) => errors::user_message(&e, "the server"),
+                    Err(e) => e.to_string(),
+                };
+                this.show_toast(format!("{what}. {why}"), None, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Say why `room` can't take whoever was dropped on it.
+    pub(super) fn say_cant_take(
+        &mut self,
+        name: &str,
+        room: ChannelId,
+        cant: CantTake,
+        cx: &mut Context<Self>,
+    ) {
+        let place = self.room_name(room);
+        let line = match cant {
+            // Let go where they were: nothing to say.
+            CantTake::AlreadyHere => return,
+            CantTake::Full => format!("{place} is full"),
+            CantTake::NotAMember => format!("{name} can't join {place}"),
+        };
+        self.show_toast(line, None, cx);
+    }
+}

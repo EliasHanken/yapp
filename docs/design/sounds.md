@@ -45,7 +45,8 @@ What the research below agrees on, and what we take from it.
 Everything is in **D major pentatonic** (D E F# A B), which has no semitone clashes: two
 sounds that overlap still agree. The motif is the rising **A–D–F#**, a fourth then a major
 third, played on one timbre. The ring states it; joining plays it up; leaving plays it
-down; someone else joining plays its last two notes. Mute and deafen use their own
+down; someone else joining plays its last two notes; being moved goes down and, after a
+breath, up again. Mute and deafen use their own
 interval (E–B, a fourth) so they read as "controls", not "people".
 
 The timbre (`tools/sounds/synth.py`) is a wooden mallet. It has six harmonic partials
@@ -119,6 +120,7 @@ The tests fail a sound that is:
 | `ring_outgoing` | You are calling; it's ringing on their side. Loops. | One soft, low A+D chord per loop. Patient, clearly not the incoming ring. |
 | `join_self` | You joined voice or a call. | A–D–F# up, quick. |
 | `leave_self` | You left voice, or your call ended. | F#–D–A down, slower, darker. |
+| `moved` | Someone moved you to another voice room. | D–A down, a breath, then D–F# up: out and in again. |
 | `join_other` | Someone joined your call (one per burst). | D–F# up, lighter. |
 | `leave_other` | Someone left your call. | F#–D down. |
 | `mute` | You muted your microphone. | Short damped step down a fourth (E–B). |
@@ -151,7 +153,8 @@ every 3 s at a quieter level throughout: the caller is looking at the app alread
 |---|---|
 | A call starts ringing you (any number of calls: one ring) | `ring_incoming`, looping; stops at once on answer, decline, or the call ending |
 | You start a call in a conversation, alone in it | `ring_outgoing` once you've been alone for 1.5 s (a ring you answered can stop before the others show up), looping until someone joins, everyone declines, you leave, or 30 s from joining |
-| You join voice or a call (or move rooms) | `join_self` |
+| You join voice or a call (or go to another room) | `join_self` |
+| Someone moves you to another voice room | `moved`, instead of `join_self` |
 | You leave | `leave_self` |
 | Someone joins or leaves your call | `join_other` / `leave_other`, one per burst (1.2 s), never in the 1.5 s after your own join (those people were already there) |
 | You mute, unmute, deafen, undeafen | `mute` / `unmute` / `deafen` / `undeafen` (deafen wins when both change) |
@@ -164,12 +167,16 @@ every 3 s at a quieter level throughout: the caller is looking at the app alread
 - A network blip says nothing about people. While offline, who's in the call is
   unknown, so nobody "leaves", and the first snapshot after reconnecting is a fresh
   baseline. Someone who left meanwhile makes no sound.
-- **Do Not Disturb** silences `ring_incoming` and `message` (things that come to you
-  unasked); the ring card still shows. Going Do Not Disturb stops a ring already going.
+- **Do Not Disturb** silences `ring_incoming`, `message` and `moved` (things that come to
+  you unasked); the ring card and the notice of a move still show. Going Do Not Disturb stops a ring already going.
   Your own actions still sound.
 - **Settings → This device → Sounds**: on or off, a volume (Quiet, Low, Medium, Full:
   25/50/75/100, applied squared so the steps sound even), and on/off for four groups
   (calls, people in your call, your voice, messages). Kept per device.
+- **A move you can't hear.** When someone moves you while another app is in front,
+  `moved` is what tells you before your microphone opens in the new room. If it can't be
+  heard (sounds or "Your voice" off, volume at nothing, deafened, Do Not Disturb), you
+  arrive muted and unmute yourself.
 - **Speakers:** sounds go to the speakers picked for calls, found by name; when that
   pick isn't connected, or the name isn't found, the system default.
 - The output stream opens only while something plays and closes 3 s after, so an idle
@@ -184,12 +191,13 @@ every 3 s at a quieter level throughout: the caller is looking at the app alread
 - **Loudness:** measured with ITU-R BS.1770 K-weighting and its gates, but over 100 ms
   blocks instead of 400 ms because most of these sounds are shorter than one 400 ms block.
   Targets: UI blips −20 LUFS; someone else joining or leaving −22; call ended −21; incoming
-  ring −18 (it has to reach you across a room); outgoing ring −23; message −26.
+  ring −18 (it has to reach you across a room), as is being moved (your microphone opens
+  soon after); outgoing ring −23; message −26.
 - **Peaks:** at most −1 dBTP (true peak, 4× oversampled). In practice every sound peaks
   between −4 and −15 dBFS, so there is room to raise the whole set if it proves too quiet.
 - **Edges:** each file starts and ends on an exact zero sample, and nothing reaches a tenth
   of its peak in the first or last half millisecond (no clicks).
-- **Total size:** 518 KiB for 12 files.
+- **Total size:** 583 KiB for 13 files.
 
 Measured by `generate.py` (no sound was played to check these):
 
@@ -199,6 +207,7 @@ Measured by `generate.py` (no sound was played to check these):
 | `ring_outgoing` | 580 ms | -23.0 LUFS | -7.5 dBFS | -7.5 dBTP | 0 / 0 | none |
 | `join_self` | 430 ms | -20.0 LUFS | -6.7 dBFS | -6.7 dBTP | 0 / 0 | none |
 | `leave_self` | 470 ms | -20.0 LUFS | -7.4 dBFS | -7.4 dBTP | 0 / 0 | none |
+| `moved` | 690 ms | -18.0 LUFS | -3.6 dBFS | -3.6 dBTP | 0 / 0 | none |
 | `join_other` | 330 ms | -22.0 LUFS | -8.6 dBFS | -8.6 dBTP | 0 / 0 | none |
 | `leave_other` | 330 ms | -22.0 LUFS | -9.3 dBFS | -9.3 dBTP | 0 / 0 | none |
 | `mute` | 230 ms | -20.0 LUFS | -7.5 dBFS | -7.5 dBTP | 0 / 0 | none |
@@ -216,6 +225,7 @@ Spectral balance: each band's share of the sound's energy, in dB.
 | `ring_outgoing` | -35 | -15 | -0 | -12 | -28 | -56 | -81 |
 | `join_self` | -36 | -19 | -1 | -6 | -21 | -43 | -66 |
 | `leave_self` | -34 | -16 | -1 | -9 | -26 | -46 | -68 |
+| `moved` | -36 | -18 | -1 | -7 | -22 | -43 | -67 |
 | `join_other` | -38 | -25 | -2 | -5 | -21 | -42 | -66 |
 | `leave_other` | -38 | -23 | -1 | -7 | -24 | -45 | -67 |
 | `mute` | -35 | -18 | -1 | -10 | -29 | -46 | -66 |

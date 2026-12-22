@@ -56,7 +56,7 @@ const FPS: i32 = 60;
 /// the one on screen (its own surfaces, not copies; at most 8).
 const QUEUE_DEPTH: isize = 7;
 /// ScreenCaptureKit answers within a moment; past this it won't.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Captures with ScreenCaptureKit (macOS 14.4 and later).
 #[derive(Debug, Default, Clone, Copy)]
@@ -76,7 +76,7 @@ fn support(recent_enough: bool) -> ShareSupport {
     }
 }
 
-fn at_least(major: isize, minor: isize) -> bool {
+pub(super) fn at_least(major: isize, minor: isize) -> bool {
     let version = NSOperatingSystemVersion {
         majorVersion: major,
         minorVersion: minor,
@@ -454,7 +454,7 @@ fn window_exists(id: u32) -> bool {
 
 /// A size in points, in pixels: `None` when there is nothing to see (a window not on
 /// screen yet, or minimised, has no size).
-fn in_pixels(width: f64, height: f64, scale: f64) -> Option<FrameSize> {
+pub(super) fn in_pixels(width: f64, height: f64, scale: f64) -> Option<FrameSize> {
     if width <= 0.0 || height <= 0.0 {
         return None;
     }
@@ -527,14 +527,14 @@ fn screen_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
     })
 }
 
-enum Shareable {
+pub(super) enum Shareable {
     /// This process's own windows: no permission needed.
     ThisProcess,
     /// Every window and display: needs Screen Recording.
     Everything,
 }
 
-fn shareable(which: Shareable) -> Result<Retained<SCShareableContent>, CaptureError> {
+pub(super) fn shareable(which: Shareable) -> Result<Retained<SCShareableContent>, CaptureError> {
     let (tx, rx) = mpsc::channel();
     let handler = RcBlock::new(
         move |content: *mut SCShareableContent, error: *mut NSError| {
@@ -751,15 +751,24 @@ impl StreamDelegate {
     }
 }
 
-/// Holds App Nap off while it lives.
+/// Holds App Nap off while it lives, or the screen on ([`KeepAwake::screen`]).
 pub(crate) struct KeepAwake(Retained<ProtocolObject<dyn NSObjectProtocol>>);
 
 impl KeepAwake {
     pub(crate) fn new(reason: &str) -> Self {
-        let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-            NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical,
-            &NSString::from_str(reason),
-        );
+        let options = NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical;
+        Self::begin(options, reason)
+    }
+
+    /// The screen doesn't go off, nor the screen saver come on, for want of a key or the
+    /// mouse. The person can still lock it.
+    pub(crate) fn screen(reason: &str) -> Self {
+        Self::begin(NSActivityOptions::IdleDisplaySleepDisabled, reason)
+    }
+
+    fn begin(options: NSActivityOptions, reason: &str) -> Self {
+        let activity = NSProcessInfo::processInfo()
+            .beginActivityWithOptions_reason(options, &NSString::from_str(reason));
         KeepAwake(activity)
     }
 }

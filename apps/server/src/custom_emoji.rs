@@ -131,7 +131,7 @@ async fn record(
     let mut tx = state.pool.begin().await?;
     // Still allowed now, and one add at a time per workspace so the cap holds.
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageEmoji).await?;
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
         .bind(workspace.as_uuid())
         .execute(&mut *tx)
         .await?;

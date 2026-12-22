@@ -58,6 +58,13 @@ impl ClientHandle {
         self.shared.server_two_factor.load(Ordering::Relaxed)
     }
 
+    /// Pretend the last connection said whether the server has it, for an app's tests
+    /// with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_two_factor(&self, has: bool) {
+        self.shared.server_two_factor.store(has, Ordering::Relaxed);
+    }
+
     /// Asked of a server without it, nothing is sent.
     fn need_two_factor(&self) -> Result<()> {
         match self.server_has_two_factor() {

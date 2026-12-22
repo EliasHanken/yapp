@@ -32,6 +32,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFVideoFormat_NV12, MFVideoFormat_YUY2,
 };
 use windows::core::Interface;
+use yapp_client_core::call::CameraHold;
 
 use super::choices::{
     NativeFormat, Packing, choose, end_reason, frames_a_second, start_error, unpacked,
@@ -39,7 +40,7 @@ use super::choices::{
 use super::media_foundation::MediaFoundation;
 use super::pictures::{Layout, Pixels, aperture, to_i420};
 use crate::capture::camera::{CameraIn, CameraInfo, CameraPermission, CameraSource, listed};
-use crate::capture::{Capture, CaptureError, FrameSize};
+use crate::capture::{Capture, CaptureError, FrameSize, NoAnswer, answer_unless_called_off};
 
 /// The camera's pictures, among the streams it may have (stills, sound).
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -76,7 +77,12 @@ impl CameraSource for WindowsCamera {
         CameraPermission::Granted
     }
 
-    fn start(&self, camera: Option<&str>, into: CameraIn) -> Result<Capture, CaptureError> {
+    fn start(
+        &self,
+        camera: Option<&str>,
+        into: CameraIn,
+        hold: CameraHold,
+    ) -> Result<Capture, CaptureError> {
         let (camera, stop, device) = (
             camera.map(str::to_owned),
             Arc::new(AtomicBool::new(false)),
@@ -84,13 +90,13 @@ impl CameraSource for WindowsCamera {
         );
         let (ready, started) = mpsc::channel();
         let (done, finished) = mpsc::channel();
-        let (until, opened) = (stop.clone(), device.clone());
+        let (until, opened, input) = (stop.clone(), device.clone(), into.clone());
         std::thread::Builder::new()
             .name("yapp-camera".into())
             .spawn(move || {
-                // Goes last: whoever waits on it knows the camera is off.
-                let _done: mpsc::Sender<()> = done;
-                run(camera.as_deref(), &into, &until, &opened, &ready);
+                // These go last: whoever waits on them knows the camera is off.
+                let _done: (mpsc::Sender<()>, CameraHold) = (done, hold);
+                run(camera.as_deref(), &input, &until, &opened, &ready);
             })
             .map_err(|e| CaptureError::Failed(format!("couldn't start the camera: {e}")))?;
         // Dropped on the way out if it doesn't start, which stops whatever did.
@@ -99,9 +105,10 @@ impl CameraSource for WindowsCamera {
             device,
             finished: Some(finished),
         };
-        match started.recv_timeout(START_WAIT) {
+        match answer_unless_called_off(&started, &|| into.wanted(), START_WAIT) {
             Ok(started) => started.map(|()| Capture::new(running)),
-            Err(_) => Err(CaptureError::Failed(
+            Err(NoAnswer::CalledOff) => Err(CaptureError::Cancelled),
+            Err(NoAnswer::TimedOut) => Err(CaptureError::Failed(
                 "the camera didn't start: no picture came from it".into(),
             )),
         }
@@ -201,7 +208,7 @@ fn run(
             return;
         }
     };
-    let (id, reader) = match open(&windows, camera, into.size(), into.fps(), device) {
+    let (id, reader) = match open(&windows, camera, into, stop, device) {
         Ok(opened) => opened,
         Err(e) => {
             device.shut_down();
@@ -235,14 +242,19 @@ fn is_listed(windows: &MediaFoundation, id: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Open `camera` and set it to about `size` and `fps`. Gives its id and what reads it.
+/// Open `camera` and set it to about the size and rate asked `into`. Gives its id and what
+/// reads it. Any step may take a camera seconds: once called off it goes no further.
 fn open(
     windows: &MediaFoundation,
     camera: Option<&str>,
-    size: FrameSize,
-    fps: u32,
+    into: &CameraIn,
+    stop: &AtomicBool,
     device: &OpenDevice,
 ) -> Result<(String, Reader), CaptureError> {
+    let still_wanted = || match into.wanted() && !stop.load(Ordering::SeqCst) {
+        true => Ok(()),
+        false => Err(CaptureError::Cancelled),
+    };
     let why = |e: windows::core::Error| start_error(e.code().0, &e.message());
     let found = windows
         .cameras()
@@ -251,19 +263,24 @@ fn open(
         .filter_map(|c| c.id().map(|id| (id, c)))
         .find(|(id, _)| camera.is_none_or(|wanted| wanted == id));
     let (id, found) = found.ok_or(CaptureError::NotFound)?;
+    still_wanted()?;
     let source = found.open().map_err(why)?;
     device.hold(source.clone());
+    still_wanted()?;
     let reader = windows.reader(&source).map_err(why)?;
+    still_wanted()?;
     let native = native_types(&reader).map_err(why)?;
     let formats: Vec<_> = native.iter().map(native_format).collect();
-    let chosen = choose(&formats, size, fps)
+    let chosen = choose(&formats, into.size(), into.fps())
         .and_then(|i| Some((native.get(i)?, formats.get(i).copied().flatten()?)));
     let Some((native, format)) = chosen else {
         return Err(CaptureError::Failed(
             "that camera doesn't list any picture YAPP can send".into(),
         ));
     };
+    still_wanted()?;
     set_format(windows, &reader, native, format.packing).map_err(why)?;
+    still_wanted()?;
     let layout = layout(&reader)
         .map_err(why)?
         .ok_or_else(|| CaptureError::Failed("that camera's pictures can't be read".into()))?;
@@ -651,16 +668,17 @@ mod tests {
         use crate::camera::stage::Stage;
         use crate::capture::Preview;
 
-        let (stage, _track) = Stage::new(crate::camera::SIZE, Preview::default(), Effects::none());
+        let (stage, _track) = Stage::new(HD, Preview::default(), Effects::none());
         let ended = Arc::new(Mutex::new(Vec::new()));
         let heard_end = ended.clone();
         let into = stage.input(crate::camera::FPS, move |why| {
             heard_end.lock().unwrap().push(why)
         });
         let asked = Instant::now();
-        let opened = tokio::task::spawn_blocking(move || WindowsCamera.start(None, into))
-            .await
-            .unwrap();
+        let opened =
+            tokio::task::spawn_blocking(move || WindowsCamera.start(None, into, CameraHold::new()))
+                .await
+                .unwrap();
         let capture = match opened {
             Ok(capture) => capture,
             // What to see with the privacy switch off, or the camera open elsewhere.

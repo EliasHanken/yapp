@@ -130,6 +130,9 @@ impl Shell {
             .composer_mut(target)
             .and_then(ComposerState::suggestions_mut)
         else {
+            if key == ListKey::Tab {
+                self.step_control(true, window, cx);
+            }
             return;
         };
         // What Tab and Enter do with commands is #163's: they may ask which one.

@@ -7,31 +7,40 @@ use std::collections::HashMap;
 use std::future::Future;
 
 use gpui::{
-    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, anchored,
-    deferred, div, point, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
-use yapp_client_core::call::{CallQuality, CallState};
+use yapp_client_core::call::{CallQuality, CallState, MicrophoneState};
 use yapp_client_core::{ClientError, VoiceChoice, VoiceInput};
-use yapp_domain::{ChannelId, ChannelMedium};
+use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::share::ShareKind;
 
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::lit_faces::Face;
+use crate::person_menu::MenuPlace;
 use crate::popover;
+use crate::room_row;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::menu::ShowMenu;
 use crate::ui::tooltip::Tooltip;
+use crate::voice_host::{self, Carried, PersonDrag};
 
 const ROSTER_AVATAR: f32 = 18.0;
 
 /// How far the speaking glow reaches past the ring, quiet to loud, in pixels.
 const GLOW_MIN: f32 = 2.0;
 const GLOW_MAX: f32 = 8.0;
+
+/// How loud everyone looks with reduced motion.
+const STEADY: f32 = 0.5;
 
 /// How far the speaking glow reaches at `level` (0 silent to 1 loudest).
 fn glow(level: f32) -> f32 {
@@ -100,14 +109,21 @@ pub(crate) fn speaking_ring(
         .into_any_element()
 }
 
-/// How someone in voice is read out: their name, muted or deafened, and what they
-/// share.
+/// How someone in voice is read out: their name, muted or deafened, their camera, and
+/// what they share.
 pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
-    let heard = match (state.self_deaf, state.self_mute) {
+    let mut heard = match (state.self_deaf, state.self_mute) {
         (true, _) => format!("{name}, deafened"),
+        (false, _) if state.muted_by_staff => name.to_owned(),
         (false, true) => format!("{name}, muted"),
         (false, false) => name.to_owned(),
     };
+    if state.muted_by_staff {
+        heard.push_str(", muted by a moderator");
+    }
+    if state.camera {
+        heard.push_str(", camera on");
+    }
     let Some(share) = state.sharing else {
         return heard;
     };
@@ -115,6 +131,26 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
         Some(ShareKind::Window) => format!("{heard}, sharing a window"),
         Some(ShareKind::Screen) => format!("{heard}, sharing their screen"),
         Some(ShareKind::Other) | None => format!("{heard}, sharing"),
+    }
+}
+
+/// Someone in voice this device doesn't know yet; they're being looked up.
+fn stranger(id: UserId) -> UserDto {
+    UserDto {
+        id,
+        username: String::new(),
+        display_name: "…".into(),
+        avatar: None,
+        bot: false,
+    }
+}
+
+/// The mark beside someone in voice who can't hear or isn't heard: deafened, else muted.
+pub(crate) fn mute_mark(state: &VoiceStateDto) -> Option<Icon> {
+    match (state.self_deaf, state.self_mute || state.muted_by_staff) {
+        (true, _) => Some(Icon::Deafen),
+        (false, true) => Some(Icon::Muted),
+        (false, false) => None,
     }
 }
 
@@ -219,6 +255,21 @@ pub(crate) fn call_line(here: bool, state: CallState, channel: &str) -> CallLine
     }
 }
 
+/// What the voice bar says instead while your microphone isn't in this device's call: you
+/// hear the others, and they don't hear you, whatever the mute button shows.
+fn microphone_line(here: bool, call: CallState, microphone: MicrophoneState) -> Option<CallLine> {
+    if !here || call != CallState::Connected {
+        return None;
+    }
+    let (detail, tone) = match microphone {
+        MicrophoneState::InTheCall => return None,
+        MicrophoneState::GettingBack => ("Getting your microphone back into the call…", Tone::Warn),
+        MicrophoneState::Lost => ("Your microphone dropped out of the call", Tone::Bad),
+        MicrophoneState::NotAllowed => ("You can't speak here right now", Tone::Warn),
+    };
+    Some(CallLine::new("Others can't hear you", detail, tone))
+}
+
 /// A channel named in running text: `#name` for a text channel, the bare name for a
 /// voice channel, whose speaker icon stands in for the hash everywhere else.
 pub(crate) fn prose_name(ch: &ChannelSummary) -> String {
@@ -247,6 +298,11 @@ pub(crate) fn channel_icon(ch: &ChannelSummary) -> Icon {
     }
 }
 
+/// Whether a channel is private and its icon doesn't show that, so a lock has to.
+pub(crate) fn needs_lock(ch: &ChannelSummary) -> bool {
+    ch.kind != yapp_domain::ChannelKind::Public && channel_icon(ch) != Icon::PrivateChannel
+}
+
 impl Shell {
     /// For each voice channel in the open workspace that has people in it, the list shown
     /// under its row.
@@ -268,10 +324,14 @@ impl Shell {
             if states.is_empty() {
                 continue;
             }
-            let rows: Vec<AnyElement> = states
+            let (listed, more) = room_row::listed(states);
+            let mut rows: Vec<AnyElement> = listed
                 .iter()
                 .map(|state| self.render_voice_person(state, cx))
                 .collect();
+            if more > 0 {
+                rows.push(self.render_more_in_room(channel, more, cx));
+            }
             let roster = div()
                 .id(SharedString::from(format!("voice-roster-{channel}")))
                 .role(Role::List)
@@ -290,36 +350,63 @@ impl Shell {
     fn render_voice_person(&mut self, state: &VoiceStateDto, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let person = self.client.known_user(state.user_id).unwrap_or(UserDto {
-            id: state.user_id,
-            username: String::new(),
-            display_name: "…".into(),
-            avatar: None,
-            bot: false,
-        });
-        let level = self.speaking_level(state.user_id);
-        let speaking = level.is_some();
+        let person = self.client.known_user(state.user_id);
+        let person = person.unwrap_or_else(|| stranger(state.user_id));
+        let speaking = self.speaking_level(state.user_id, cx).is_some();
+        let face = self.render_avatar(&person, ROSTER_AVATAR, cx);
+        let face = self.lit_faces.note(Face::InRoom(state.user_id), face);
         // Room for the ring outside the picture, so a lit ring keeps to its own row.
-        let picture = div().m(px(3.0)).child(speaking_ring(
-            self.render_avatar(&person, ROSTER_AVATAR, cx)
-                .into_any_element(),
-            ROSTER_AVATAR,
-            level,
-            self.voice_ring(state.user_id),
-        ));
+        let picture = div().m(px(3.0)).child(face);
         let label = match speaking {
             true => format!("{}, speaking", describe(&person.display_name, state)),
             false => describe(&person.display_name, state),
         };
-        let marker = match (state.self_deaf, state.self_mute) {
-            (true, _) => Some(Icon::Deafen),
-            (false, true) => Some(Icon::Muted),
-            (false, false) => None,
+        let marker = mute_mark(state);
+        let marker_color = match state.muted_by_staff {
+            true => c.warning,
+            false => c.muted,
         };
+        let place = MenuPlace::VoiceList(person.id);
+        let [for_click, for_press, for_keys] = [person.clone(), person.clone(), person.clone()];
+        let drag = self.may_drag(person.id).then(|| PersonDrag {
+            user: person.clone(),
+            from: state.channel_id,
+        });
+        let shell = cx.weak_entity();
         div()
             .id(SharedString::from(format!("in-voice-{}", state.user_id)))
             .role(Role::ListItem)
             .aria_label(SharedString::from(label))
+            .debug_selector(|| format!("in-voice-{}", state.user_id))
+            .map(reachable)
+            .relative()
+            .rounded(px(t.radius.sm))
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hover))
+            .focus_visible(|s| s.bg(c.hover))
+            // Their menu, and for those you may move, a drag to another room.
+            .on_click(cx.listener(move |this, click, window, cx| {
+                match popover::pressed_at(click) {
+                    Some(at) => this.open_person_menu_at(for_click.clone(), at, window, cx),
+                    None => this.person_keyed(for_click.clone(), place, window, cx),
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, press, window, cx| {
+                    this.person_right_clicked(for_press.clone(), place, press, window, cx)
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+                this.person_keyed(for_keys.clone(), place, window, cx)
+            }))
+            .when_some(drag, |d, drag| {
+                d.on_drag(drag, move |who, _, window, cx| {
+                    let (who, at) = (who.clone(), window.mouse_position());
+                    let picked_up = shell.update(cx, |this, cx| this.pick_up(who, at, cx));
+                    picked_up.unwrap_or_else(|_| cx.new(|_| Carried::nobody()))
+                })
+            })
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -334,22 +421,66 @@ impl Shell {
                     .truncate()
                     .child(person.display_name),
             )
-            .children(marker.map(|m| icon(m, 13.0, c.muted)))
+            .when(state.sharing.is_some(), |d| {
+                d.child(icon(Icon::Share, 13.0, c.accent_text))
+            })
+            .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
+            .children(marker.map(|m| icon(m, 13.0, marker_color)))
+            .children(self.render_person_menu(place, cx))
             .into_any_element()
     }
 
+    /// `face` as it's lit now, to draw over where the sidebar has it; `None` while its
+    /// person isn't speaking.
+    pub(crate) fn render_lit_face(
+        &mut self,
+        face: Face,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match face {
+            Face::InRoom(user) => {
+                let level = self.speaking_level(user, cx)?;
+                let person = self.client.known_user(user);
+                let person = person.unwrap_or_else(|| stranger(user));
+                let picture = self.render_avatar(&person, ROSTER_AVATAR, cx);
+                let ring = self.voice_ring(user);
+                let lit = speaking_ring(picture, ROSTER_AVATAR, Some(level), ring);
+                let lit = div().size_full().child(lit);
+                Some(
+                    lit.debug_selector(|| "lit-in-room".to_owned())
+                        .into_any_element(),
+                )
+            }
+            Face::Yours => self.render_my_lit_face(cx),
+        }
+    }
+
+    /// Someone in your call began or stopped speaking, or got louder: many times a
+    /// second, so only what shows it is drawn again. That's the faces over the sidebar,
+    /// with the stage, and the people beside the messages.
+    pub(crate) fn speaking_changed(&self, cx: &mut Context<Self>) {
+        self.lit_faces.light.update(cx, |_, cx| cx.notify());
+        if self.left_at.details_open && self.thread.is_none() {
+            self.sections.side.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     /// The colour `user`'s face lights in while they speak.
-    pub(crate) fn voice_ring(&self, user: yapp_domain::UserId) -> gpui::Hsla {
+    pub(crate) fn voice_ring(&self, user: UserId) -> gpui::Hsla {
         ring_colour(self.chosen_paint(user), &self.theme)
     }
 
-    /// How loud `user` is speaking in your call now, if they are.
-    pub(crate) fn speaking_level(&self, user: yapp_domain::UserId) -> Option<f32> {
+    /// How loud `user` is speaking in your call now, if they are; always the same with
+    /// reduced motion, so a ring lights and goes out but doesn't move with the voice.
+    pub(crate) fn speaking_level(&self, user: UserId, cx: &gpui::App) -> Option<f32> {
         self.client
             .speakers()
             .into_iter()
             .find(|s| s.user == user)
-            .map(|s| s.level)
+            .map(|s| match cx.reduce_motion() {
+                true => STEADY,
+                false => s.level,
+            })
     }
 
     /// Above your card while you're in voice: where, and mute, deafen and leave.
@@ -383,11 +514,20 @@ impl Shell {
         let name = self.call_name(channel);
         let here = self.client.voice_here() == Some(channel);
         let call = self.client.call_state();
+        let microphone = self.client.microphone_state();
         let CallLine {
-            heading,
+            mut heading,
             mut detail,
-            tone,
-        } = call_line(here, call, &name);
+            mut tone,
+        } = microphone_line(here, call, microphone).unwrap_or_else(|| call_line(here, call, &name));
+        // Someone else keeps you quiet: that says more than what it does to the call.
+        let held = (here && call == CallState::Connected)
+            .then(|| self.client.microphone_held_back())
+            .flatten()
+            .and_then(voice_host::held_back);
+        if let Some((why, how_long)) = held {
+            (heading, detail, tone) = (why.to_owned(), how_long, Tone::Warn);
+        }
         // In a working call with push-to-talk, the second line says how to talk instead.
         if tone == Tone::Good && here && self.client.voice_input() == VoiceInput::PushToTalk {
             detail = match self.client.push_to_talk_key() {
@@ -399,9 +539,13 @@ impl Shell {
         let heading_color = tone_color(tone, &c);
         let quality = self.connection_quality();
         let no_devices = here && call == CallState::NoDevices;
+        let lost = here && call == CallState::Connected && microphone == MicrophoneState::Lost;
         // A call that isn't going well says why in full: its lines wrap instead of being
-        // cut short in the narrow sidebar.
+        // cut short, and have the sidebar's width, with the buttons under them.
         let explain = matches!(tone, Tone::Warn | Tone::Bad);
+        // With the camera's button too, the buttons sit closer, to leave room for the words.
+        let camera = self.render_voice_bar_camera(cx);
+        let gap = Theme::space(if camera.is_some() { 1 } else { 2 });
         Some(
             div()
                 .id("voice-bar")
@@ -409,15 +553,19 @@ impl Shell {
                 .aria_label(SharedString::from(format!("{heading}: {name}")))
                 .flex_none()
                 .flex()
-                .items_center()
-                .gap(Theme::space(2))
+                .map(|d| match explain {
+                    true => d.flex_col(),
+                    false => d.items_center(),
+                })
+                .gap(gap)
                 .px(Theme::space(3))
                 .py(Theme::space(2))
                 .border_t_1()
                 .border_color(c.line)
                 .child(
                     div()
-                        .flex_1()
+                        .debug_selector(|| "voice-bar-words".to_owned())
+                        .when(!explain, |d| d.flex_1())
                         .min_w_0()
                         .flex()
                         .flex_col()
@@ -437,15 +585,29 @@ impl Shell {
                                 .child(detail),
                         )
                         .when(no_devices, |d| d.child(self.render_no_devices_actions(cx)))
+                        .when(lost, |d| d.child(self.render_lost_microphone_action(cx)))
                         .when_some(here.then(|| self.not_told()).flatten(), |d, line| {
                             d.child(self.render_not_told(line, cx))
-                        }),
+                        })
+                        .children(
+                            here.then(|| self.render_call_rules_note(channel, cx))
+                                .flatten(),
+                        ),
                 )
-                .children(quality.map(|q| self.render_signal(signal(q), cx)))
-                .children(self.render_mic_and_ears("voice-bar", cx))
                 .child(
-                    danger_icon_button("voice-leave", Icon::LeaveVoice, "Leave voice", &t)
-                        .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
+                    div()
+                        .debug_selector(|| "voice-bar-buttons".to_owned())
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(gap)
+                        .children(quality.map(|q| self.render_signal(signal(q), cx)))
+                        .children(camera)
+                        .children(self.render_mic_and_ears("voice-bar", cx))
+                        .child(
+                            danger_icon_button("voice-leave", Icon::LeaveVoice, "Leave voice", &t)
+                                .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -542,6 +704,28 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Under "Others can't hear you": try to bring the microphone back once more.
+    fn render_lost_microphone_action(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        div()
+            .flex()
+            .pt(px(2.0))
+            .text_size(px(t.size.caption))
+            .child(
+                form::link(
+                    "voice-microphone-retry",
+                    "Try again",
+                    t.colors.accent_text,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.client.bring_microphone_back();
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    }
+
     fn render_no_devices_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
@@ -573,6 +757,8 @@ impl Shell {
     }
 
     pub(crate) fn join_voice(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        crate::room_row::tests::asked_to_join(channel, false, cx);
         let client = self.client.clone();
         self.voice_job(async move { client.join_voice(channel).await }, cx);
     }
@@ -602,7 +788,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use yapp_domain::{ProfileColour, UserId};
+    use yapp_domain::ProfileColour;
     use yapp_protocol::share::ShareDto;
 
     use super::*;
@@ -616,6 +802,24 @@ mod tests {
             let teal = Paint::chosen(Some(ProfileColour::Teal));
             assert_eq!(ring_colour(teal, &t), teal.expect("teal").ring(&t));
         }
+    }
+
+    #[test]
+    fn someone_a_moderator_muted_is_read_out_as_that() {
+        let seat = |self_deaf| VoiceStateDto {
+            user_id: UserId::new(),
+            channel_id: ChannelId::new(),
+            self_mute: true,
+            self_deaf,
+            sharing: None,
+            camera: false,
+            muted_by_staff: true,
+        };
+        assert_eq!(describe("Kim", &seat(false)), "Kim, muted by a moderator");
+        assert_eq!(
+            describe("Kim", &seat(true)),
+            "Kim, deafened, muted by a moderator"
+        );
     }
 
     #[test]
@@ -756,6 +960,40 @@ mod tests {
     }
 
     #[test]
+    fn a_microphone_that_isnt_in_the_call_is_said_plainly() {
+        let line = |microphone| microphone_line(true, CallState::Connected, microphone);
+        assert_eq!(line(MicrophoneState::InTheCall), None);
+        assert_eq!(
+            line(MicrophoneState::GettingBack),
+            Some(CallLine::new(
+                "Others can't hear you",
+                "Getting your microphone back into the call…",
+                Tone::Warn
+            ))
+        );
+        assert_eq!(
+            line(MicrophoneState::Lost),
+            Some(CallLine::new(
+                "Others can't hear you",
+                "Your microphone dropped out of the call",
+                Tone::Bad
+            ))
+        );
+        assert_eq!(
+            line(MicrophoneState::NotAllowed),
+            Some(CallLine::new(
+                "Others can't hear you",
+                "You can't speak here right now",
+                Tone::Warn
+            ))
+        );
+        // Another device's call, or one that is down, says its own.
+        let lost = MicrophoneState::Lost;
+        assert_eq!(microphone_line(false, CallState::Idle, lost), None);
+        assert_eq!(microphone_line(true, CallState::Reconnecting, lost), None);
+    }
+
+    #[test]
     fn people_in_voice_are_read_out_with_mute_or_deafen() {
         let state = |mute, deaf| VoiceStateDto {
             user_id: UserId::new(),
@@ -764,6 +1002,7 @@ mod tests {
             self_deaf: deaf,
             sharing: None,
             camera: false,
+            muted_by_staff: false,
         };
         assert_eq!(describe("Ada", &state(false, false)), "Ada");
         assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");
@@ -784,5 +1023,17 @@ mod tests {
             "Ada, muted, sharing their screen"
         );
         assert_eq!(describe("Ada", &sharing(false, None)), "Ada, sharing");
+        let camera = |state: VoiceStateDto| VoiceStateDto {
+            camera: true,
+            ..state
+        };
+        assert_eq!(
+            describe("Ada", &camera(state(true, false))),
+            "Ada, muted, camera on"
+        );
+        assert_eq!(
+            describe("Ada", &camera(sharing(false, Some(ShareKind::Screen)))),
+            "Ada, camera on, sharing their screen"
+        );
     }
 }

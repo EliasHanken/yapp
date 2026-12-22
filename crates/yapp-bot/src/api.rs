@@ -7,6 +7,7 @@
 //! an error, not in a log line.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::{Method, Response};
@@ -23,6 +24,7 @@ use yapp_protocol::bot::{
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto, is_storage_key};
 use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
+use yapp_protocol::version::MESSAGE_CARDS;
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
 
 use crate::error::{Error, Result};
@@ -61,6 +63,8 @@ struct Inner {
     base: Url,
     token: BotToken,
     tls: Arc<rustls::ClientConfig>,
+    /// The server has said it takes cards. Never the opposite: it may be upgraded.
+    takes_cards: AtomicBool,
 }
 
 /// Which page of a channel's history.
@@ -103,6 +107,7 @@ impl Client {
                 base,
                 token,
                 tls,
+                takes_cards: AtomicBool::new(false),
             }),
         })
     }
@@ -116,6 +121,8 @@ impl Client {
                 base: self.inner.base.clone(),
                 token,
                 tls: Arc::clone(&self.inner.tls),
+                // The same server, so it takes what it took.
+                takes_cards: AtomicBool::new(self.inner.takes_cards.load(Ordering::Relaxed)),
             }),
         }
     }
@@ -182,7 +189,7 @@ impl Client {
         channel: ChannelId,
         message: impl Into<Message>,
     ) -> Result<BotMessageDto> {
-        let message = message.into();
+        let message = self.fitted(message.into()).await;
         let req = BotPostRequest {
             client_message_id: ClientMessageId::new(),
             body: message.body,
@@ -201,7 +208,7 @@ impl Client {
         message: MessageId,
         new: impl Into<Message>,
     ) -> Result<BotMessageDto> {
-        let new = new.into();
+        let new = self.fitted(new.into()).await;
         let req = BotEditRequest {
             body: new.body,
             components: Some(new.components),
@@ -310,6 +317,26 @@ impl Client {
                     tokio::time::sleep(retry_after.unwrap_or_default()).await;
                 }
                 other => return other,
+            }
+        }
+    }
+
+    /// `message` as this server takes it: a server from before cards refuses a message
+    /// with one, so it gets the text and the buttons. If it can't be asked right now, the
+    /// message goes as it is.
+    pub(crate) async fn fitted(&self, message: Message) -> Message {
+        if !message.has_card() || self.inner.takes_cards.load(Ordering::Relaxed) {
+            return message;
+        }
+        match self.me().await {
+            Ok(me) if me.features.iter().any(|f| f == MESSAGE_CARDS) => {
+                self.inner.takes_cards.store(true, Ordering::Relaxed);
+                message
+            }
+            Ok(_) => message.without_card(),
+            Err(e) => {
+                tracing::warn!(error = %e, "can't ask the server whether it takes cards");
+                message
             }
         }
     }

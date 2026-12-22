@@ -10,15 +10,21 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::{Env, eventually};
 use yapp_client_core::{ConnectionState, Revealed, SearchScope};
-use yapp_domain::{ClientMessageId, MessageBody, UserId};
+use yapp_domain::{ChannelId, ClientMessageId, MessageBody, UserId};
+use yapp_protocol::http::SearchResponse;
+use yapp_server::testing::{add_member, insert_channel, insert_workspace};
 
 const T: Duration = Duration::from_secs(5);
 
 async fn post(env: &Env, author: UserId, text: &str) {
+    post_in(env, env.s.a_general, author, text).await;
+}
+
+async fn post_in(env: &Env, channel: ChannelId, author: UserId, text: &str) {
     yapp_server::messaging::post_message(
         &env.pool,
         author,
-        env.s.a_general,
+        channel,
         ClientMessageId::new(),
         MessageBody::parse(text).unwrap(),
     )
@@ -126,4 +132,90 @@ async fn from_and_in_narrow_both_searches(pool: PgPool) {
         .await
         .unwrap();
     assert!(page.messages.is_empty());
+}
+
+fn bodies(page: &SearchResponse) -> Vec<&str> {
+    page.messages.iter().map(|m| m.body.as_str()).collect()
+}
+
+/// `in:general` with a #general in several workspaces means them all.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn in_a_name_several_workspaces_have_searches_them_all(pool: PgPool) {
+    let env = Env::new(pool).await;
+    add_member(&env.pool, env.s.ws_b, env.s.bob, "member").await;
+    post_in(&env, env.s.a_general, env.s.alice, "plan one").await;
+    post_in(&env, env.s.b_general, env.s.carol, "plan two").await;
+    post_in(&env, env.s.a_general, env.s.alice, "plan three").await;
+    let bob = env.client("bob").await;
+    assert!(eventually(T, || async { bob.workspaces().unwrap().len() == 2 }).await);
+    let search = |query: &'static str, scope| bob.search_messages(query, scope, None);
+
+    let page = search("plan in:general", SearchScope::default())
+        .await
+        .unwrap();
+    assert_eq!(bodies(&page), ["plan three", "plan two", "plan one"]);
+    let in_b = SearchScope {
+        workspace: Some(env.s.ws_b),
+        ..Default::default()
+    };
+    let page = search("plan in:general", in_b).await.unwrap();
+    assert_eq!(bodies(&page), ["plan two"], "unless one is chosen");
+
+    let before = Some(page.messages[0].id);
+    let page = bob
+        .search_messages("plan in:general", SearchScope::default(), before)
+        .await
+        .unwrap();
+    assert_eq!(bodies(&page), ["plan one"], "paging back goes on in both");
+}
+
+/// More workspaces with a #general than one search may ask one by one.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn in_a_name_very_many_workspaces_have_still_searches_them_all(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let mut named = vec![env.s.a_general];
+    for i in 0..7 {
+        let ws = insert_workspace(&env.pool, &format!("ws {i}")).await;
+        add_member(&env.pool, ws, env.s.bob, "owner").await;
+        named.push(insert_channel(&env.pool, ws, "general", "public").await);
+        let other = insert_channel(&env.pool, ws, "other", "public").await;
+        post_in(&env, other, env.s.bob, "plan elsewhere").await;
+    }
+    for channel in &named {
+        post_in(&env, *channel, env.s.bob, "plan here").await;
+    }
+    let bob = env.client("bob").await;
+    assert!(eventually(T, || async { bob.workspaces().unwrap().len() == 8 }).await);
+    let page = bob
+        .search_messages("plan in:general", SearchScope::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(bodies(&page), ["plan here"; 8]);
+    assert!(!page.has_more);
+}
+
+/// Someone whose messages this device never held isn't in its cache, but the app can
+/// know them from the list of people.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn from_someone_this_device_never_saw_asks_with_their_id(pool: PgPool) {
+    let env = Env::new(pool).await;
+    add_member(&env.pool, env.s.ws_b, env.s.bob, "member").await;
+    post_in(&env, env.s.b_general, env.s.carol, "treasure map").await;
+    for i in 0..150 {
+        post_in(&env, env.s.b_general, env.s.bob, &format!("filler {i}")).await;
+    }
+    let bob = env.client("bob").await;
+    let online = || async { bob.connection() == ConnectionState::Online };
+    assert!(eventually(T, online).await);
+    let people = bob.people().await.unwrap();
+    let carol = people.iter().find(|p| p.username == "carol").unwrap();
+    let from_carol = SearchScope {
+        author: Some(carol.id),
+        ..Default::default()
+    };
+    let page = bob
+        .search_messages("treasure from:carol", from_carol, None)
+        .await
+        .unwrap();
+    assert_eq!(bodies(&page), ["treasure map"]);
 }

@@ -24,6 +24,8 @@ use yapp_protocol::http::UserDto;
 
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
+use crate::settings::SettingsTab;
+use crate::settings::find::Found;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::pill;
@@ -210,6 +212,10 @@ impl Shell {
             RequestsEvent::Accepted(channel) => this.request_accepted(*channel, cx),
             RequestsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
             RequestsEvent::Report(subject) => this.open_report(subject.clone(), window, cx),
+            RequestsEvent::ChooseWho => {
+                let who = Found::on(SettingsTab::Privacy, "Who can message me");
+                this.open_setting(who, window, cx)
+            }
         });
         // Menus belong to the channel being covered; its thread waits hidden. The
         // Friends page gives way.

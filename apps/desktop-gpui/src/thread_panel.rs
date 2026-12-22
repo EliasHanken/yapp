@@ -31,7 +31,7 @@ use crate::thread_also::AlsoSend;
 use crate::ui::icon_button::icon_button;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
-const PANEL_WIDTH: f32 = 400.0;
+pub(crate) const PANEL_WIDTH: f32 = 400.0;
 
 /// Under the thread's composer, while "Also send" isn't offered.
 const HINT: &str = "Replies stay in the thread";
@@ -165,8 +165,9 @@ impl Shell {
             }
         };
         let theme = self.theme;
+        let placeholder = self.placeholder_in(ComposeTarget::Thread);
         let input = cx.new(|cx| {
-            TextInput::new("Reply in the thread", input_colors(&theme), cx)
+            TextInput::new(placeholder, input_colors(&theme), cx)
                 .multiline(10)
                 .of_kind(crate::message_row::COMPOSER_KIND)
                 .formatted(crate::shell::rich_colors(&theme))

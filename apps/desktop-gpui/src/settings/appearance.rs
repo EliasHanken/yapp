@@ -12,6 +12,7 @@ use yapp_client_core::Appearance;
 use super::{SettingsPanel, choice_card, helper_text, preview_frame};
 use crate::appearance;
 use crate::errors;
+use crate::settings::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::section_label::section_label;
@@ -207,6 +208,7 @@ impl SettingsPanel {
             .child(preview(&t))
             .child(
                 choice_card(&t)
+                    .findable("Theme")
                     .child(section_label("Theme", &t))
                     .child(
                         div()

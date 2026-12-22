@@ -215,10 +215,28 @@ workspace. Real events are never recorded to replay later.
   characters). `i.reply_private(text)` answers only the person who pressed, as a quiet
   line under the message they can dismiss. The demo bot's **Roll again** and **Only
   me** do both.
+- **A card.** Under its text a message can show a time in each reader's own zone, a
+  progress bar, who's in, a way into a channel:
+
+  ```rust
+  let message = Message::text("Who's in for Valorant? 2 of 5 so far.")
+      .card(
+          Card::new()
+              .time("Starts", starts)
+              .progress("Players", 2, 5)
+              .people("In", ids),
+      )
+      .primary("in", "In");
+  ```
+
+  Say what matters in the text as well: it always shows above the card, and it's all that
+  search, notifications and older apps have. Nobody is notified by being on a card. To
+  change it, build the message again and `i.update(message)`. The demo bot's `/standup`
+  posts one.
 - **The widget.** A bot can keep a small panel in a channel's Details column: ask for
   the `widgets` scope, declare a `[[widgets]]` in the manifest, and set its content with
-  `client.set_widget(channel, "my-widget", nodes)`, a list of headings, text, lists,
-  key–value rows, progress bars and buttons. Its buttons come back as interactions, like
+  `client.set_widget(channel, "my-widget", nodes)`, a list of what a card holds, and
+  buttons. Its buttons come back as interactions, like
   a message's. The demo bot's `/standup` does exactly this:
   [examples/demo-bot](../../examples/demo-bot) (`/roll`, `/remind` and `/standup`).
 - **Everything else** the bot may do is on `yapp_bot::Client`: post, edit and delete its

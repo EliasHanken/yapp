@@ -4,16 +4,18 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window,
-    div, px,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Window, div, px,
 };
 
 use crate::escape::Layer;
 use crate::shell::Shell;
 use crate::ui::toast::{self, OnUndo};
 
-/// How far above the window's bottom edge the toast floats: over the composer.
-const ABOVE_BOTTOM: f32 = 96.0;
+/// How far under the channel's header the toast floats: clear of the bar that says how
+/// many messages are new (`catching_up.rs`), and never over the newest message, which is
+/// at the other end.
+pub(crate) const UNDER_HEADER: f32 = 48.0;
 
 impl Shell {
     /// Show `text`, with Undo running `undo`; it goes on its own.
@@ -63,7 +65,7 @@ impl Shell {
         }
     }
 
-    /// The toast showing, centred over the bottom of the window.
+    /// The toast showing, centred near the top of the window.
     pub(crate) fn render_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (text, undoable) = self.toasts.showing()?;
         let on_undo = undoable
@@ -73,11 +75,35 @@ impl Shell {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(ABOVE_BOTTOM))
+                .top(px(self.theme.layout.header_height + UNDER_HEADER))
                 .flex()
                 .justify_center()
+                .debug_selector(|| "toast-place".into())
                 .child(toast::toast(text, on_undo, &self.theme))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, px};
+    use yapp_domain::Role;
+
+    use crate::shell_fixture::{open, workspace};
+
+    /// It used to float over the composer, on the message just sent.
+    #[gpui::test]
+    fn a_toast_keeps_clear_of_the_newest_message(cx: &mut TestAppContext) {
+        let home = workspace("Home", Role::Member, &["general"]);
+        let mut o = open(cx, vec![home], vec![]);
+        let header = o.shell(|s, _, cx| {
+            s.show_toast("Sent", None, cx);
+            s.theme.layout.header_height
+        });
+        let toast = o.cx.debug_bounds("toast-place").expect("a toast");
+        let window = o.cx.update(|window, _| window.viewport_size());
+        assert!(toast.top() >= px(header), "under the header");
+        assert!(toast.bottom() < window.height / 2.0, "{toast:?}");
     }
 }

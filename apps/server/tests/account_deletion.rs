@@ -566,6 +566,7 @@ const KEPT: &[(&str, &str)] = &[
     ("account_deletions", "user_id"),
     // Keeping the peace (slice 5b): who acted, as with `workspace_bans.banned_by`.
     ("member_timeouts", "by_user"),
+    ("voice_mutes", "by_user"),
     ("word_filters", "created_by"),
     ("workspace_lockdowns", "started_by"),
     // Incoming webhooks: who made one, as with `invites.created_by`; its bot is no person.
@@ -593,6 +594,7 @@ const EMPTIED: &[(&str, &str)] = &[
     // and slow mode's note of when they last posted.
     ("held_messages", "author_id"),
     ("member_timeouts", "user_id"),
+    ("voice_mutes", "user_id"),
     ("slow_mode_posts", "user_id"),
     ("account_exports", "user_id"),
     // Two-step sign-in's sealed secret.
@@ -607,7 +609,60 @@ const EMPTIED: &[(&str, &str)] = &[
     ("friendships", "user_hi"),
     ("friend_requests", "from_id"),
     ("friend_requests", "to_id"),
+    // A temporary voice room goes on for whoever is in it, as nobody's.
+    ("temporary_rooms", "made_by"),
 ];
+
+/// A temporary room that ends while someone who was in it is being deleted ends first,
+/// whatever was theirs in it, and the deletion goes on.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_room_ending_meanwhile_doesnt_hold_up_the_deletion(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let bob = c.login("bob").await;
+    c.delete_account(&bob, delete_bob()).await;
+    for seed in [
+        "INSERT INTO channel_members (channel_id, user_id) VALUES ($2, $1)",
+        "INSERT INTO temporary_rooms (channel_id, workspace_id, made_by) \
+         SELECT id, workspace_id, $1 FROM channels WHERE id = $2",
+    ] {
+        sqlx::query(seed)
+            .bind(c.s.bob.as_uuid())
+            .bind(c.s.a_general.as_uuid())
+            .execute(&c.pool)
+            .await
+            .unwrap();
+    }
+    let mut ending = c.pool.begin().await.unwrap();
+    // Well before the database would break a deadlock by itself.
+    sqlx::query("SET LOCAL lock_timeout = '300ms'")
+        .execute(&mut *ending)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
+        .bind(c.s.a_general.as_uuid())
+        .execute(&mut *ending)
+        .await
+        .unwrap();
+    c.asked_days_ago(c.s.bob, 7).await;
+    eventually(3, || async {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        .fetch_one(&c.pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    sqlx::query("DELETE FROM channels WHERE id = $1")
+        .bind(c.s.a_general.as_uuid())
+        .execute(&mut *ending)
+        .await
+        .expect("ending waits for nobody who waits for it");
+    assert!(!c.deleted(c.s.bob).await);
+    ending.commit().await.unwrap();
+    eventually(3, || c.deleted(c.s.bob)).await;
+}
 
 #[sqlx::test(migrations = "./migrations")]
 async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgPool) {
@@ -629,7 +684,10 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
          VALUES (gen_random_uuid(), $2, $1, gen_random_uuid(), 'held words', 'held')",
         "INSERT INTO member_timeouts (workspace_id, user_id, until) \
          VALUES ($3, $1, now() + interval '1 day')",
+        "INSERT INTO voice_mutes (workspace_id, user_id, until) \
+         SELECT $3, $1, now() + interval '1 day' WHERE $2::uuid IS NOT NULL",
         "INSERT INTO slow_mode_posts (channel_id, user_id, posted_at) VALUES ($2, $1, now())",
+        "INSERT INTO temporary_rooms (channel_id, workspace_id, made_by) VALUES ($2, $3, $1)",
         "INSERT INTO app_developer_actions (developer_id, action) \
          SELECT $1, 'register' WHERE $2::uuid IS NOT NULL AND $3::uuid IS NOT NULL",
         "INSERT INTO inbox_items (user_id, message_id, kind) \
@@ -687,6 +745,13 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(3, || c.deleted(c.s.bob)).await;
+
+    let room: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
+        .bind(c.s.a_general.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(room, "room", "a room isn't named after them any more");
 
     let pointing: Vec<(String, String)> = sqlx::query_as(
         "SELECT cl.relname::text, a.attname::text FROM pg_constraint k \

@@ -84,6 +84,9 @@ pub enum AppError {
     /// Timed out in this workspace until then (beta slice 5b).
     #[error("you're timed out here until {0}")]
     TimedOut(time::OffsetDateTime),
+    /// Muted for everyone in this workspace's voice rooms until then (`voice.host.v1`).
+    #[error("a moderator muted you here until {0}")]
+    VoiceMuted(time::OffsetDateTime),
     /// The word filter refused it (beta slice 5b): the workspace's note, for the sender.
     /// `400`, so older apps mark the message failed rather than send it again.
     #[error("{0}")]
@@ -201,6 +204,7 @@ impl AppError {
             AppError::PollLocked => ErrorCode::PollLocked,
             AppError::Conflict(_) => ErrorCode::Conflict,
             AppError::TimedOut(_) => ErrorCode::TimedOut,
+            AppError::VoiceMuted(_) => ErrorCode::VoiceMuted,
             AppError::Filtered(_) | AppError::Held(_) => ErrorCode::Filtered,
             AppError::RulesNotAccepted => ErrorCode::RulesNotAccepted,
             AppError::TwoFactorRequired { .. } => ErrorCode::TwoFactorRequired,
@@ -229,6 +233,7 @@ impl AppError {
             | AppError::Forbidden
             | AppError::YouBlockedThem
             | AppError::TimedOut(_)
+            | AppError::VoiceMuted(_)
             | AppError::RulesNotAccepted
             | AppError::DmClosed(_)
             | AppError::DmFriendsOnly(_) => StatusCode::FORBIDDEN,

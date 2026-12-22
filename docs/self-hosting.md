@@ -101,6 +101,19 @@ curl https://chat.example.org/healthz      # prints "ok"
 The server refuses plain HTTP on a public address. Without `YAPP_TLS_CERT` and
 `YAPP_TLS_KEY` it only binds to this machine (127.0.0.1).
 
+### What the server asks GitHub
+
+A link to a public pull request, issue or workflow run on GitHub, in a workspace's channel,
+shows a card with its title and state. The server asks `https://api.github.com` for it,
+without an account; people's apps don't. GitHub sees your server's address and which items
+are linked, never who linked them or where. It answers 60 such requests an hour for your
+address: past that, new links stay plain links until the next hour, and cards keep the time
+they're from. One person's links may cause 15 of them an hour and a workspace's 30; opening
+channels, which looks again at what's old, 5 and 10 more.
+
+A workspace's owner or admins turn this off in Settings › This workspace › GitHub. To turn
+it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
+
 ### Behind a reverse proxy instead
 
 If a proxy (Caddy, nginx, `tailscale serve`) on the same machine already does TLS, drop

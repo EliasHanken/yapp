@@ -11,6 +11,7 @@
 //! - [`section_label`]: the small heading over a group of rows.
 //! - [`property_row`]: a key and its value, as in the Details panel.
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
+//! - [`steady`]: a button that turns up under the pointer and must not be hit by accident.
 //! - [`toast`]: "Done. Undo" after a reversible action.
 //! - [`empty_state`]: what a page shows when it has nothing to show.
 //! - [`load_failed`]: what a page shows when it couldn't load, with Try again.
@@ -36,5 +37,6 @@ pub mod qr_code;
 pub mod row;
 pub mod section_label;
 pub mod shortcut;
+pub mod steady;
 pub mod toast;
 pub mod tooltip;

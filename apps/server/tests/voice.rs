@@ -120,6 +120,7 @@ fn state(user: UserId, channel: ChannelId, mute: bool, deaf: bool) -> VoiceState
         self_deaf: deaf,
         sharing: None,
         camera: false,
+        muted_by_staff: false,
     }
 }
 

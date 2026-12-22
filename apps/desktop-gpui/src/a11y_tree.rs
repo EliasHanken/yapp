@@ -14,6 +14,7 @@ pub struct A11yNode {
     pub key: String,
     pub role: String,
     pub label: Option<String>,
+    pub description: Option<String>,
     pub value: Option<String>,
     pub placeholder: Option<String>,
     pub toggled: Option<String>,
@@ -42,6 +43,11 @@ impl A11yTree {
         self.nodes.iter().filter(|n| n.role == role).collect()
     }
 
+    /// Whether there's a node with `role` labelled `label`.
+    pub fn has(&self, role: &str, label: &str) -> bool {
+        (self.nodes.iter()).any(|n| n.role == role && n.label.as_deref() == Some(label))
+    }
+
     /// The only node with `role`; panics if there isn't exactly one.
     pub fn one(&self, role: &str) -> &A11yNode {
         let found = self.with_role(role);
@@ -62,6 +68,15 @@ impl A11yTree {
         node.children
             .iter()
             .filter_map(|key| self.nodes.iter().find(|n| &n.key == key))
+            .collect()
+    }
+
+    /// The names of the buttons right in the node labelled `label`, in order.
+    pub fn buttons_in(&self, label: &str) -> Vec<String> {
+        let inside = self.children_of(self.labelled(label)).into_iter();
+        inside
+            .filter(|n| n.role == "Button")
+            .filter_map(|n| n.label.clone())
             .collect()
     }
 }
@@ -99,6 +114,7 @@ fn parse(json: &str) -> A11yTree {
                 key: key.clone(),
                 role: text(aria, "role").unwrap_or_default(),
                 label: text(aria, "label"),
+                description: text(aria, "description"),
                 value: text(aria, "value"),
                 placeholder: text(aria, "placeholder"),
                 toggled: text(aria, "toggled"),

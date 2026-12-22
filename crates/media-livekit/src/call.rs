@@ -20,8 +20,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    CameraLook, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredStats, MediaPass,
-    NoiseFrames, PreviewSize, ShareFrames, ShareStarted, ShareTarget, TileSize,
+    CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
+    MeasuredStats, MediaPass, NoiseFrames, PreviewSize, SelfView, ShareFrames, ShareStarted,
+    ShareTarget, TileSize,
 };
 
 use crate::camera::CameraSender;
@@ -37,9 +38,10 @@ use crate::share::watch::{Watchers, hear_everyone};
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
+mod leaving;
 mod microphone;
 
-use microphone::Microphone;
+use microphone::{Microphone, may_speak};
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
@@ -51,10 +53,14 @@ const VOICE_BITRATE: u64 = 64_000;
 pub(crate) struct LiveKitCall {
     /// Shared with each stats read, whose future must stand alone (`'static`).
     room: Arc<Room>,
+    /// Not in the room where the pass doesn't let us send it: a call to listen in. Getting
+    /// it there takes a new connection, with a fresh pass (the server ends this one then).
     microphone: Microphone,
     deafened: Arc<AtomicBool>,
     /// Follows the room's events: what to tell client-core, and deafen for new tracks.
     follower: JoinHandle<()>,
+    /// Brings the microphone back if a reconnect lost it.
+    keeper: JoinHandle<()>,
     /// Tells client-core whether you are speaking, measured here.
     meter: JoinHandle<()>,
     /// Headless only: sends what [`headless::Headless::say`] says, and hands what is
@@ -167,10 +173,12 @@ impl LiveKitCall {
         // Muted before it is published, so a muted join never sends a sound.
         let microphone = Microphone::new(track.clone(), controls.send);
         let mut options = room_options();
-        options.publish_tracks = vec![(
-            LocalTrack::Audio(track.clone()),
-            microphone_publish_options(),
-        )];
+        if pass.microphone {
+            options.publish_tracks = vec![(
+                LocalTrack::Audio(track.clone()),
+                microphone_publish_options(),
+            )];
+        }
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
             .map_err(|e| CallError::Connect(without(&e.to_string(), &pass.token)))?;
@@ -183,7 +191,7 @@ impl LiveKitCall {
         );
         let publications = room.local_participant().track_publications();
         let published = (publications.values()).any(|p| p.source() == TrackSource::Microphone);
-        if !published {
+        if pass.microphone && !published {
             let _ = room.close().await;
             return Err(CallError::Connect(
                 "the room took the microphone track but has no publication for it".into(),
@@ -217,8 +225,11 @@ impl LiveKitCall {
             )
         });
         let meter = meter::watch(track, events.clone());
+        let keeper = tokio::spawn(microphone.clone().keep(room.clone(), events.clone()));
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
+        let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
+        let sent = [Some(&sharer.sent), camera.as_ref().map(|c| &c.sent)];
         let follower = tokio::spawn(follow(
             room.clone(),
             room_events,
@@ -233,14 +244,14 @@ impl LiveKitCall {
             },
             watchers.clone(),
             microphone.clone(),
-            vec![sharer.sent.clone()],
+            sent.into_iter().flatten().cloned().collect(),
         ));
         let (platform, at_start) = match devices {
             Some(opened) => (Some(opened.platform), opened.at_start),
             None => (None, (Ok(()), Ok(()))),
         };
         let call = LiveKitCall {
-            camera: cameras.map(|cameras| CameraSender::new(cameras, events_for_share)),
+            camera,
             sharer,
             watchers,
             voices,
@@ -248,6 +259,7 @@ impl LiveKitCall {
             microphone,
             deafened,
             follower,
+            keeper,
             meter,
             mouth,
             ears,
@@ -268,6 +280,7 @@ impl LiveKitCall {
         }
         self.watchers.clear();
         self.follower.abort();
+        self.keeper.abort();
         self.meter.abort();
         self.noise_watch.abort();
         for task in [&self.mouth, &self.watcher].into_iter().flatten() {
@@ -297,6 +310,10 @@ impl Call for LiveKitCall {
                 }
             }
         }
+    }
+
+    fn bring_microphone_back(&self) {
+        self.microphone.look();
     }
 
     /// The switch runs on a blocking thread and may finish after client-core stopped
@@ -396,14 +413,19 @@ impl Call for LiveKitCall {
     }
 
     fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+        let as_captured = |size| SelfView {
+            size,
+            mirrored: false,
+        };
+        let preview = preview.map(|(size, frames)| (as_captured(size), frames));
         self.sharer.preview.set(preview);
     }
 
-    fn start_camera(&self) -> BoxFuture<'static, Result<(), CallError>> {
+    fn start_camera(&self, setup: CameraSetup) -> BoxFuture<'static, Result<(), CallError>> {
         let Some(camera) = &self.camera else {
             return Box::pin(async { Err(CallError::Camera("this app has no camera".into())) });
         };
-        Box::pin(camera.start(self.room.clone()))
+        Box::pin(camera.start(self.room.clone(), setup))
     }
 
     fn stop_camera(&self) -> BoxFuture<'static, ()> {
@@ -430,7 +452,7 @@ impl Call for LiveKitCall {
             .unwatch(&self.room, identity, TrackSource::Camera);
     }
 
-    fn camera_preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+    fn camera_preview(&self, preview: Option<(SelfView, ShareFrames)>) {
         if let Some(camera) = &self.camera {
             camera.preview.set(preview);
         }
@@ -445,9 +467,7 @@ impl Call for LiveKitCall {
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             self.stop_tasks();
-            if let Err(e) = self.room.close().await {
-                tracing::debug!(error = %e, "closing the call's room");
-            }
+            leaving::leave(&self.room).await;
             // Our processor out of the device module's capture (its model's thread stops).
             drop(self.hook.take());
             // The room is gone; now the device module may close the microphone, which
@@ -624,11 +644,31 @@ async fn follow(
                     sent.republished(&room, &publication).await;
                 }
             }
+            RoomEvent::ParticipantPermissionChanged {
+                participant: Participant::Local(_),
+                permission,
+            } => {
+                let may = permission.is_none_or(|may| {
+                    let sources = may.can_publish_sources().map(TrackSource::from);
+                    may_speak(may.can_publish, sources)
+                });
+                microphone.rights_changed(&room, may).await;
+            }
             RoomEvent::ActiveSpeakersChanged { .. } => {
                 events.send(CallEvent::Speakers(others_speaking(&room)));
             }
             RoomEvent::Reconnecting => events.send(CallEvent::Reconnecting),
-            RoomEvent::Reconnected => events.send(CallEvent::Reconnected),
+            RoomEvent::Reconnected => {
+                // First, so the call is never said to be back with you in it when you aren't.
+                microphone.reconnected(&room, &events);
+                events.send(CallEvent::Reconnected);
+                for sent in sent.iter().filter(|sent| sent.is_lost(&room)) {
+                    tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");
+                    if let Some(ended) = ended_by_reconnect(sent.source()) {
+                        events.send(ended);
+                    }
+                }
+            }
             RoomEvent::Disconnected { reason } => {
                 events.send(CallEvent::Ended(end_of(reason.into())));
                 return;
@@ -637,6 +677,17 @@ async fn follow(
         }
     }
     events.send(CallEvent::Ended(CallEnd::Lost));
+}
+
+/// What to say of a video from `source` that a reconnect left out of the room.
+fn ended_by_reconnect(source: TrackSource) -> Option<CallEvent> {
+    let why = "it couldn't be sent again after the connection dropped";
+    let end = CaptureEnd::Failed(why.into());
+    match source {
+        TrackSource::Screenshare => Some(CallEvent::ShareEnded(end)),
+        TrackSource::Camera => Some(CallEvent::CameraEnded(end)),
+        _ => None,
+    }
 }
 
 fn end_of(reason: DisconnectReason) -> CallEnd {
