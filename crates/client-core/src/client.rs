@@ -1152,6 +1152,18 @@ impl ClientHandle {
         Ok(())
     }
 
+    /// You have read `channel` up to the message at `seq`, not yet what's after it: for
+    /// reading on from where you stopped. The mark never goes back.
+    pub async fn mark_read_to(&self, channel: ChannelId, seq: Seq) -> Result<()> {
+        if self.shared.cache.set_read(channel, seq).await? {
+            self.shared.queue_read(channel, seq);
+            let _ = self.shared.events.send(ClientEvent::ReadChanged {
+                channel_id: channel,
+            });
+        }
+        Ok(())
+    }
+
     /// Mark `channel` unread from the message at `from` on, on all your devices: your read
     /// mark goes back to just before it (never forward). Needs a connection and a server
     /// that [marks unread](Self::server_has_mark_unread) ([`ClientError::ServerOutdated`]
@@ -1208,6 +1220,12 @@ impl ClientHandle {
     /// Where you have read `channel` up to: later messages from others are new.
     pub fn read_up_to(&self, channel: ChannelId) -> Result<Seq> {
         self.shared.cache.read_up_to(channel, self.shared.user.id)
+    }
+
+    /// Whether this device holds everything you haven't read in `channel`; if not,
+    /// [`Self::load_unread`] fetches it.
+    pub fn holds_unread(&self, channel: ChannelId) -> Result<bool> {
+        self.shared.cache.holds_unread(channel, self.shared.user.id)
     }
 
     /// Others' messages in `channel` after `after` that this device holds, newest

@@ -129,20 +129,38 @@ impl ClientHandle {
         message: MessageId,
         seq: Seq,
     ) -> Result<Revealed, ClientError> {
-        let found = |local: Option<i64>| local.map_or(Revealed::NotHereYet, Revealed::Here);
+        if !self.load_back_to(channel, seq).await? {
+            return Ok(Revealed::TooFarBack);
+        }
+        let local = self.shared.cache.local_id_of(message)?;
+        Ok(local.map_or(Revealed::NotHereYet, Revealed::Here))
+    }
+
+    /// Load `channel`'s history back to the first message you haven't read. `false` when
+    /// it's further back than [`MAX_REVEAL_PAGES`] pages (what was loaded stays).
+    pub async fn load_unread(&self, channel: ChannelId) -> Result<bool, ClientError> {
+        let read = self.read_up_to(channel)?;
+        let first =
+            Seq::try_from(read.get() + 1).map_err(|e| ClientError::Corrupt(e.to_string()))?;
+        self.load_back_to(channel, first).await
+    }
+
+    /// Load `channel`'s history back to `seq`, or to its start. `false` when that's more
+    /// than [`MAX_REVEAL_PAGES`] pages.
+    async fn load_back_to(&self, channel: ChannelId, seq: Seq) -> Result<bool, ClientError> {
         for _ in 0..=MAX_REVEAL_PAGES {
             let reached = match self.shared.cache.older_cursor(channel)? {
                 None => true,
                 Some(start) => start <= seq,
             };
             if reached && self.shared.cache.has_sent_messages(channel)? {
-                return Ok(found(self.shared.cache.local_id_of(message)?));
+                return Ok(true);
             }
             if self.load_older(channel).await? == 0 {
-                return Ok(found(self.shared.cache.local_id_of(message)?));
+                return Ok(true);
             }
         }
-        Ok(Revealed::TooFarBack)
+        Ok(false)
     }
 }
 

@@ -94,6 +94,24 @@ pub fn moment_label(ms: i64, tz: &TimeZone) -> String {
     local(ms, tz).map_or_else(String::new, |z| z.strftime("%-d %b %Y, %H:%M").to_string())
 }
 
+/// When something happened, said as shortly as is clear at `now_ms`: "18:02" today,
+/// "yesterday 18:02", "Mon 18:02" within the week, then "12 Dec, 18:02" and, in another
+/// year, "12 Dec 2025, 18:02".
+pub fn past_label(ms: i64, now_ms: i64, tz: &TimeZone) -> String {
+    let (Some(at), Some(now)) = (local(ms, tz), local(now_ms, tz)) else {
+        return String::new();
+    };
+    let days = (now.date() - at.date()).get_days();
+    let says = match days {
+        0 => "%H:%M",
+        1 => "yesterday %H:%M",
+        2..=6 => "%a %H:%M",
+        _ if at.year() == now.year() => "%-d %b, %H:%M",
+        _ => "%-d %b %Y, %H:%M",
+    };
+    at.strftime(says).to_string()
+}
+
 pub fn time_label(ms: i64, tz: &TimeZone) -> String {
     local(ms, tz).map_or_else(String::new, |z| z.strftime("%H:%M").to_string())
 }
@@ -236,6 +254,18 @@ mod tests {
     use yapp_client_core::cache::DeliveryState;
     use yapp_domain::UserId;
     use yapp_protocol::http::UserDto;
+
+    #[test]
+    fn a_past_time_is_said_as_shortly_as_is_clear() {
+        let at = |s: &str| s.parse::<Timestamp>().unwrap().as_millisecond();
+        let now = at("2026-12-22T09:00:00Z"); // a Tuesday
+        let label = |s: &str| past_label(at(s), now, &TimeZone::UTC);
+        assert_eq!(label("2026-12-22T08:05:00Z"), "08:05");
+        assert_eq!(label("2026-12-21T18:02:00Z"), "yesterday 18:02");
+        assert_eq!(label("2026-12-18T18:02:00Z"), "Fri 18:02");
+        assert_eq!(label("2026-12-12T18:02:00Z"), "12 Dec, 18:02");
+        assert_eq!(label("2025-12-12T18:02:00Z"), "12 Dec 2025, 18:02");
+    }
 
     fn m(author: UserId, ms: i64) -> MessageView {
         MessageView {

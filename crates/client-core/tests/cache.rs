@@ -271,6 +271,52 @@ async fn holes_are_reported() {
     assert!(f.cache.holes(f.y).unwrap().is_empty());
 }
 
+/// Far behind, only the newest page is held: the messages between where you had read and
+/// that page count as unread, once each, also while older pages come in.
+#[tokio::test]
+async fn unread_history_is_counted_once_as_it_loads_back() {
+    let f = fixture().await;
+    let a = user("a");
+    let page = |r: std::ops::RangeInclusive<i64>| r.map(|n| msg(f.x, n, &a, "m")).collect();
+    f.cache.apply_messages(page(1..=3)).await.unwrap();
+    f.cache.set_read(f.x, seq(3)).await.unwrap();
+    f.cache
+        .adopt_latest_page(Timeline::Channel(f.x), page(41..=60))
+        .await
+        .unwrap();
+    assert_eq!(f.cache.unread(f.x, f.me.id).unwrap(), 57);
+    assert!(
+        !f.cache.holds_unread(f.x, f.me.id).unwrap(),
+        "4 to 40 aren't here"
+    );
+    f.cache.apply_messages(page(21..=40)).await.unwrap();
+    assert_eq!(
+        f.cache.unread(f.x, f.me.id).unwrap(),
+        57,
+        "no more than there are"
+    );
+    assert!(!f.cache.holds_unread(f.x, f.me.id).unwrap());
+    f.cache.apply_messages(page(4..=20)).await.unwrap();
+    assert_eq!(f.cache.unread(f.x, f.me.id).unwrap(), 57);
+    assert!(f.cache.holds_unread(f.x, f.me.id).unwrap(), "back to 4");
+}
+
+#[tokio::test]
+async fn a_view_finds_the_first_row_after_a_seq() {
+    let f = fixture().await;
+    let a = user("a");
+    f.cache
+        .apply_messages([1, 2, 5, 6].map(|n| msg(f.x, n, &a, "m")).into())
+        .await
+        .unwrap();
+    let view = f.cache.open_channel(f.x).unwrap();
+    assert_eq!(view.first_after(Seq::ZERO), Some(0));
+    assert_eq!(view.first_after(seq(2)), Some(2), "past what isn't held");
+    assert_eq!(view.first_after(seq(6)), None, "nothing newer");
+    assert_eq!(view.seq_at(2), Some(seq(5)));
+    assert_eq!(view.seq_at(4), None);
+}
+
 #[tokio::test]
 async fn adopting_a_latest_page_does_not_create_holes_below_it() {
     let f = fixture().await;

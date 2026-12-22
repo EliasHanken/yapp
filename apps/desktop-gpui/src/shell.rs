@@ -291,6 +291,10 @@ pub struct Shell {
     /// Where you had read the open channel up to when you opened it (the "New
     /// messages" line goes after it); `None` if nothing was unread.
     pub(crate) new_after: Option<Seq>,
+    /// How far you've got in what's unread here, and where the list's rows were last
+    /// drawn (`catching_up.rs`).
+    pub(crate) catching_up: crate::catching_up::CatchingUp,
+    pub(crate) drawn_rows: crate::catching_up::DrawnRows,
     /// Whether the window has focus: reading only counts while it does.
     pub(crate) window_active: bool,
     /// Files picked or dropped to go with the next message.
@@ -567,6 +571,8 @@ impl Shell {
             custom_emoji: Default::default(),
             known_stickers: Default::default(),
             new_after: None,
+            catching_up: Default::default(),
+            drawn_rows: Default::default(),
             window_active: window.is_window_active(),
             motion_checked: None,
             actions: None,
@@ -2581,6 +2587,8 @@ impl Shell {
             },
             Some(l) => {
                 let state = l.state.clone();
+                self.begin_catching_up();
+                let catching_up = self.render_catching_up(cx);
                 let messages = div()
                     .id("messages")
                     .key_context("MessageList")
@@ -2591,6 +2599,7 @@ impl Shell {
                     .role(Role::List)
                     .aria_label("Messages")
                     .aria_description(crate::message_row::keys_hint(ComposeTarget::Channel))
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -2599,12 +2608,14 @@ impl Shell {
                         list(
                             state,
                             cx.processor(|this, ix, _window, cx| {
-                                this.render_row(ComposeTarget::Channel, ix, cx)
+                                let row = this.render_row(ComposeTarget::Channel, ix, cx);
+                                this.watch_row(ix, row)
                             }),
                         )
                         .flex_1()
                         .pb(Theme::space(2)),
                     )
+                    .children(catching_up)
                     .into_any_element()
             }
         }
@@ -2658,6 +2669,11 @@ impl Render for Shell {
                 this.inspector = !this.inspector;
                 cx.notify();
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::catching_up::MarkOpenRead, _, cx| {
+                    this.mark_open_channel_read(cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleMicrophone, _, cx| {

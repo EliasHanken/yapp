@@ -12,7 +12,7 @@ use support::proxy::FaultProxy;
 use support::{Env, PW, eventually};
 use url::Url;
 use yapp_client_core::{ClientHandle, ConnectionState};
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, Seq};
 
 const T: Duration = Duration::from_secs(5);
 
@@ -87,6 +87,41 @@ async fn reading_on_one_device_clears_unread_on_the_others(pool: PgPool) {
         eventually(T, || async { unread(&tablet, ch) == Some(0) }).await,
         "and on a device that signs in later"
     );
+}
+
+/// Reading on from where you stopped: your other devices see how far you got, and a
+/// mark further back (or repeated) changes nothing.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn reading_part_of_a_channel_leaves_the_rest_unread_everywhere(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let laptop = device(&env, env.origin(), "bob", "laptop").await;
+    let phone = device(&env, env.origin(), "bob", "phone").await;
+    let ch = env.s.a_general;
+    for text in ["one", "two", "three", "four"] {
+        alice.send_message(ch, text).await.unwrap();
+    }
+    let both = |n| {
+        let (laptop, phone) = (&laptop, &phone);
+        eventually(T, move || async move {
+            unread(laptop, ch) == Some(n) && unread(phone, ch) == Some(n)
+        })
+    };
+    assert!(both(4).await);
+    assert!(laptop.holds_unread(ch).unwrap());
+    assert!(laptop.load_unread(ch).await.unwrap(), "all here already");
+
+    let second = Seq::try_from(laptop.read_up_to(ch).unwrap().get() + 2).unwrap();
+    laptop.mark_read_to(ch, second).await.unwrap();
+    assert_eq!(unread(&laptop, ch), Some(2), "at once where you read");
+    assert!(both(2).await, "and on your other devices");
+
+    let first = Seq::try_from(second.get() - 1).unwrap();
+    laptop.mark_read_to(ch, first).await.unwrap();
+    phone.mark_read_to(ch, first).await.unwrap();
+    assert_eq!(laptop.read_up_to(ch).unwrap(), second, "never back");
+    assert_eq!(phone.read_up_to(ch).unwrap(), second);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

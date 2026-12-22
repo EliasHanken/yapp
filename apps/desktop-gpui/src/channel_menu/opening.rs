@@ -168,7 +168,7 @@ impl Shell {
     }
 
     /// Mark everything in `channel` read, here and on your other devices.
-    fn mark_channel_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+    pub(crate) fn mark_channel_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = self
             .rt

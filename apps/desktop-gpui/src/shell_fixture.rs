@@ -1,0 +1,158 @@
+//! Test support: the whole shell over an offline client whose cache was filled first,
+//! for tests of what the shell does with channels and messages. Nothing connects.
+
+use std::rc::Rc;
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use time::OffsetDateTime;
+use yapp_client_core::cache::Cache;
+use yapp_domain::{
+    ChannelId, ChannelKind, ClientMessageId, MessageId, Role, Seq, UserId, WorkspaceId,
+};
+use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
+
+use crate::form::testing::{offline_client_with, run_jobs_until};
+use crate::shell::Shell;
+
+/// An open shell; keep it all for the length of the test.
+pub(crate) struct Opened<'a> {
+    pub shell: Entity<Shell>,
+    pub cx: &'a mut VisualTestContext,
+    pub rt: tokio::runtime::Runtime,
+    pub cache: Cache,
+    _dir: tempfile::TempDir,
+}
+
+impl Opened<'_> {
+    /// Do `f` to the shell, then draw.
+    pub fn shell<R>(
+        &mut self,
+        f: impl FnOnce(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>) -> R,
+    ) -> R {
+        let shell = self.shell.clone();
+        let done = self
+            .cx
+            .update(|window, cx| shell.update(cx, |s, cx| f(s, window, cx)));
+        self.cx.run_until_parked();
+        done
+    }
+
+    /// Run the shell's jobs until `done` says so; whether it did.
+    pub fn until(&mut self, mut done: impl FnMut(&mut Shell) -> bool) -> bool {
+        let shell = self.shell.clone();
+        run_jobs_until(&self.rt, self.cx, |cx| {
+            cx.update(|_, cx| shell.update(cx, |s, _| done(s)))
+        })
+    }
+}
+
+/// The shell over a cache holding `workspaces`, and `messages` in their channels.
+pub(crate) fn open(
+    cx: &mut TestAppContext,
+    workspaces: Vec<WorkspaceDto>,
+    messages: Vec<MessageDto>,
+) -> Opened<'_> {
+    cx.update(|cx| {
+        crate::form::bind_keys(cx);
+        crate::text_input::bind_keys(cx);
+        crate::confirm::bind_keys(cx);
+        crate::ui::menu::bind_keys(cx);
+        crate::message_row::bind_keys(cx);
+        crate::bind_keys(cx);
+    });
+    let mut kept = None;
+    let slot = &mut kept;
+    let (rt, client, dir) = offline_client_with(move |cache| {
+        *slot = Some(cache.clone());
+        async move {
+            cache
+                .upsert_directory(workspaces, Vec::new())
+                .await
+                .expect("workspaces kept");
+            cache.apply_messages(messages).await.expect("messages kept");
+        }
+    });
+    let handle = rt.handle().clone();
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        Shell::new(handle, client, false, None, Rc::default(), window, cx)
+    });
+    cx.run_until_parked();
+    Opened {
+        shell,
+        cx,
+        rt,
+        cache: kept.expect("the cache was opened"),
+        _dir: dir,
+    }
+}
+
+pub(crate) fn person(name: &str) -> UserDto {
+    UserDto {
+        id: UserId::new(),
+        username: name.to_lowercase(),
+        display_name: name.into(),
+        avatar: None,
+        bot: false,
+    }
+}
+
+/// A workspace you're a `role` of, with public text channels called `channels`.
+pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceDto {
+    let id = WorkspaceId::new();
+    let channel = |name: &&str| ChannelDto {
+        id: ChannelId::new(),
+        workspace_id: id,
+        name: (*name).into(),
+        kind: ChannelKind::Public,
+        medium: Default::default(),
+        latest_seq: Seq::ZERO,
+        last_read_seq: Seq::ZERO,
+        topic: String::new(),
+        muted: false,
+        muted_until: None,
+        slow_mode_s: 0,
+    };
+    WorkspaceDto {
+        id,
+        name: name.into(),
+        role,
+        sign_up_allowed: false,
+        channels: channels.iter().map(channel).collect(),
+        lockdown: None,
+        timed_out_until: None,
+        rules_pending: false,
+    }
+}
+
+pub(crate) fn seq(n: i64) -> Seq {
+    Seq::try_from(n).expect("a seq")
+}
+
+/// The `n`th message of `channel`, a minute after the one before it.
+pub(crate) fn message(channel: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
+    MessageDto {
+        forum_post: None,
+        forwarded: None,
+        components: Vec::new(),
+        id: MessageId::new(),
+        channel_id: channel,
+        seq: Some(seq(n)),
+        author: author.clone(),
+        client_message_id: ClientMessageId::new(),
+        body: body.into(),
+        created_at: OffsetDateTime::UNIX_EPOCH + time::Duration::minutes(29_000_000 + n),
+        edited_at: None,
+        deleted: false,
+        rev: 0,
+        attachments: Vec::new(),
+        reply_to: None,
+        reactions: None,
+        gif: None,
+        call: None,
+        thread_root: None,
+        thread_seq: None,
+        thread: None,
+        poll: None,
+        silent: false,
+    }
+}

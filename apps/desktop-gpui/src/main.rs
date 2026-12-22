@@ -24,6 +24,7 @@ mod bridge;
 mod call_controls;
 mod call_details;
 mod calls;
+mod catching_up;
 mod channel_editor;
 mod channel_menu;
 mod codes_step;
@@ -118,6 +119,8 @@ mod share;
 mod share_picker;
 mod share_video;
 mod shell;
+#[cfg(test)]
+mod shell_fixture;
 mod sign_in;
 mod sounds;
 mod stage;
@@ -338,6 +341,11 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, shell),
         KeyBinding::new("cmd-i", ToggleInspector, shell),
         KeyBinding::new("ctrl-i", ToggleInspector, shell),
+        KeyBinding::new(
+            catching_up::MARK_READ_KEYS,
+            catching_up::MarkOpenRead,
+            shell,
+        ),
         KeyBinding::new("cmd-z", UndoToast, shell),
         KeyBinding::new("ctrl-z", UndoToast, shell),
         KeyBinding::new("cmd-c", CopyMessage, Some("MessageList")),
