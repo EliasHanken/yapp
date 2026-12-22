@@ -144,6 +144,9 @@ yc channels
 yc send "Dev Collective/general" "hello from the CLI"
 yc tail "Dev Collective/general"                   # live; Ctrl-C to stop
 yc history "Dev Collective/general" --json --all
+yc inbox                                           # Activity: all that needs you
+yc inbox done <id> …                               # finish rows by the ids it prints
+yc inbox back <message id> …                       # put mentions and replies back
 yc logout                                          # revokes the session, deletes local data
 ```
 
@@ -162,6 +165,9 @@ Global options:
 - `1` if the server rejects it;
 - `2` if it is still queued when `--wait-s` runs out. A queued message is delivered the
   next time this account runs.
+
+`inbox` works offline too: it shows what was there last, and `done` and `back` exit with
+`2` when what they changed is saved but not sent yet. `inbox --json` is for scripts.
 
 ## Two-client demo
 
