@@ -1,0 +1,401 @@
+//! Your passkeys (`passkeys.v1`, docs/plans/2026-12-22-passkeys.md): signing in with
+//! Touch ID, Windows Hello or a security key. Here: adding one, the list, naming and
+//! removing, and hearing that one was added elsewhere.
+//!
+//! Adding goes through a page of the server's in the person's own browser:
+//! [`ClientHandle::start_adding_passkey`] asks for the page and listens on this computer
+//! ([`hand_back`]); the app opens [`AddingPasskey::page`]; and
+//! [`ClientHandle::finish_adding_passkey`] waits for what the page hands back.
+//!
+//! The list is held here, read on connecting and again whenever the server says it
+//! changed. This device remembers the passkeys its owner knows of, so one added on
+//! another device is told once ([`ClientHandle::take_passkey_added`]), also if this one
+//! was away when it happened.
+
+mod hand_back;
+mod whose;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use reqwest::Method;
+use tokio::time::Instant;
+use yapp_domain::{DisplayName, DisplayNameError, PasskeyId};
+use yapp_protocol::http::ErrorCode;
+use yapp_protocol::passkeys::{
+    AddPasskeyRequest, MAX_NAME_CHARS, PAGE_SECONDS, PasskeyDto, PasskeyPageResponse,
+    PasskeysResponse, RemovePasskeyRequest, RenamePasskeyRequest,
+};
+
+use crate::api::ApiError;
+use crate::cache::Cache;
+use crate::client::{ClientEvent, ClientHandle};
+use crate::engine::Shared;
+use crate::error::{ClientError, Result};
+use crate::fetching::fetch_until_held;
+use hand_back::Listener;
+
+/// The preference holding the ids of the passkeys the owner knows of, as JSON.
+const KNOWN: &str = "passkeys.known";
+
+/// How much longer than the page lasts the app listens: what was pressed at the last
+/// moment still arrives.
+const GRACE: Duration = Duration::from_secs(10);
+
+/// Your passkeys as last heard.
+pub(crate) struct Passkeys {
+    held: Mutex<Held>,
+    /// One read of the list at a time, so an older answer never replaces a newer one,
+    /// and none while one is being added here, so it's known before it's read.
+    reading: tokio::sync::Mutex<()>,
+    /// Signing in with a recovery code removed them; taken once.
+    pub(crate) removed: AtomicBool,
+}
+
+#[derive(Default)]
+struct Held {
+    /// The list; `None` until read.
+    list: Option<Vec<PasskeyDto>>,
+    /// The ones the owner knows of; `None` on a device that never read the list.
+    known: Option<Vec<PasskeyId>>,
+}
+
+impl Passkeys {
+    /// What this device knew last time, from `cache`.
+    pub(crate) fn restored(cache: &Cache) -> Self {
+        let known = cache.pref(KNOWN).unwrap_or_else(|e| {
+            tracing::debug!(error = %e, "reading the known passkeys failed");
+            None
+        });
+        let known = known.and_then(|ids| serde_json::from_str(&ids).ok());
+        Passkeys {
+            held: Mutex::new(Held { list: None, known }),
+            reading: Default::default(),
+            removed: Default::default(),
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl Shared {
+    async fn refresh_passkeys(&self) -> Result<Vec<PasskeyDto>> {
+        let _turn = self.passkeys.reading.lock().await;
+        self.read_passkeys().await
+    }
+
+    /// Read the list, hold it, and say if it changed. The caller holds `reading`.
+    async fn read_passkeys(&self) -> Result<Vec<PasskeyDto>> {
+        let read: PasskeysResponse = self.api.get_json("/v1/account/passkeys").await?;
+        let list = read.passkeys;
+        let mut held = self.passkeys.held();
+        if held.known.is_none() {
+            // The first time on this device, nothing in the list is news.
+            self.know(&mut held, ids(&list));
+        }
+        if held.list.as_ref() != Some(&list) {
+            held.list = Some(list.clone());
+            let _ = self.events.send(ClientEvent::PasskeysChanged);
+        }
+        Ok(list)
+    }
+
+    /// The owner knows of `ids` now, and no others. One that can't be written is told
+    /// again after a restart: better twice than never.
+    fn know(&self, held: &mut Held, ids: Vec<PasskeyId>) {
+        let written = serde_json::to_string(&ids)
+            .map_err(|e| ClientError::Corrupt(e.to_string()))
+            .and_then(|json| self.cache.queue_pref(KNOWN, &json));
+        if let Err(e) = written {
+            tracing::debug!(error = %e, "keeping the known passkeys failed");
+        }
+        held.known = Some(ids);
+    }
+
+    /// After a change of yours, read the list so it's current when the change returns. A
+    /// failed read doesn't undo the change: `passkeys.changed` brings the list soon.
+    async fn passkeys_after_change(&self) {
+        if let Err(e) = self.refresh_passkeys().await {
+            tracing::debug!(error = %e, "reading passkeys after a change failed");
+        }
+    }
+}
+
+fn ids(list: &[PasskeyDto]) -> Vec<PasskeyId> {
+    list.iter().map(|p| p.id).collect()
+}
+
+/// After `ready`: note whether the server has passkeys (`has`), and read the list in the
+/// background, since a change made while away wasn't heard.
+pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
+    sh.server_passkeys.store(has, Ordering::Relaxed);
+    if has {
+        fetch_until_held(sh, "passkeys", |sh| async move {
+            sh.refresh_passkeys().await.map(drop)
+        });
+    }
+}
+
+/// The server said the list changed: read it again in the background.
+pub(crate) fn changed(sh: &Arc<Shared>) {
+    let sh = sh.clone();
+    tokio::spawn(async move { sh.passkeys_after_change().await });
+}
+
+/// Adding a passkey, under way: this computer listens for its page. Dropped, it stops.
+pub struct AddingPasskey {
+    page: String,
+    listener: Listener,
+    until: Instant,
+}
+
+impl AddingPasskey {
+    /// What to open in the person's browser. Secret while it lasts: never show or log it,
+    /// and open it with the system's own call, not a command of ours.
+    pub fn page(&self) -> &str {
+        &self.page
+    }
+}
+
+impl std::fmt::Debug for AddingPasskey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AddingPasskey").finish_non_exhaustive()
+    }
+}
+
+/// `address` if it's one to open for a passkey: https, or this computer's own. Browsers
+/// give passkeys to nothing else, and a server mustn't have the app open what it likes.
+fn page_to_open(address: String) -> Result<String> {
+    let opens = url::Url::parse(&address).is_ok_and(|url| {
+        let local = match url.host() {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        };
+        let plain = url.username().is_empty() && url.password().is_none();
+        plain && (url.scheme() == "https" || (url.scheme() == "http" && local))
+    });
+    match opens {
+        true => Ok(address),
+        false => Err(ClientError::Server(
+            "it gave an address that can't be opened".into(),
+        )),
+    }
+}
+
+/// A passkey's name as the server takes it, or why not.
+fn checked_name(typed: &str) -> Result<String> {
+    let too_long = || format!("Keep the name to {MAX_NAME_CHARS} characters.");
+    let name = DisplayName::parse(typed).map_err(|e| {
+        ClientError::Refused(match e {
+            DisplayNameError::Empty => "Give the passkey a name.".into(),
+            DisplayNameError::TooLong => too_long(),
+            DisplayNameError::Control => "The name can't hold hidden characters.".into(),
+        })
+    })?;
+    match name.as_str().chars().count() > MAX_NAME_CHARS {
+        true => Err(ClientError::Refused(too_long())),
+        false => Ok(name.as_str().to_owned()),
+    }
+}
+
+/// A wrong password says so; the rest as usual.
+fn refusal(e: ApiError) -> ClientError {
+    match e {
+        ApiError::Status {
+            code: ErrorCode::WrongPassword,
+            ..
+        } => ClientError::WrongPassword,
+        other => other.into(),
+    }
+}
+
+impl ClientHandle {
+    /// Whether the server has passkeys (`passkeys.v1`: its operator set a domain for
+    /// them), as of the last connection: offer them only then; false until connected once.
+    pub fn server_has_passkeys(&self) -> bool {
+        self.shared.server_passkeys.load(Ordering::Relaxed)
+    }
+
+    /// Pretend the last connection said whether the server has them, and `list` was read,
+    /// for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_passkeys(&self, has: bool, list: Option<Vec<PasskeyDto>>) {
+        self.shared.server_passkeys.store(has, Ordering::Relaxed);
+        let mut held = self.shared.passkeys.held();
+        held.known.get_or_insert_default();
+        held.list = list;
+    }
+
+    /// Asked of a server without them, nothing is sent.
+    fn need_passkeys(&self) -> Result<()> {
+        match self.server_has_passkeys() {
+            true => Ok(()),
+            false => Err(ClientError::ServerOutdated),
+        }
+    }
+
+    /// Your passkeys, oldest first, as last heard; `None` until read.
+    /// [`ClientEvent::PasskeysChanged`] says when they changed.
+    pub fn passkeys(&self) -> Option<Vec<PasskeyDto>> {
+        self.shared.passkeys.held().list.clone()
+    }
+
+    /// Your passkeys, read from the server now.
+    pub async fn refresh_passkeys(&self) -> Result<Vec<PasskeyDto>> {
+        self.need_passkeys()?;
+        self.shared.refresh_passkeys().await
+    }
+
+    /// Start adding a passkey, with your password and, when two-step sign-in is on, your
+    /// code as typed: open its page in the browser, and wait with
+    /// [`Self::finish_adding_passkey`].
+    pub async fn start_adding_passkey(
+        &self,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<AddingPasskey> {
+        self.need_passkeys()?;
+        let code = code.map(crate::two_factor::checked_code).transpose()?;
+        let listener = Listener::open().await?;
+        let req = AddPasskeyRequest {
+            password: password.to_owned(),
+            code,
+            hand_back: listener.hand_back(),
+        };
+        let page: PasskeyPageResponse = self
+            .shared
+            .api
+            .ask_json(Method::POST, "/v1/account/passkeys/pages", &req)
+            .await
+            .map_err(refusal)?;
+        let lasts = Duration::from_secs(page.expires_in_s.min(PAGE_SECONDS));
+        Ok(AddingPasskey {
+            page: listener.way_to(page_to_open(page.url)?),
+            listener,
+            until: Instant::now() + lasts + GRACE,
+        })
+    }
+
+    /// Wait for the page to hand back, and add the passkey. Dropping this stops waiting.
+    /// The new one is in [`Self::passkeys`] when it returns, called
+    /// [`yapp_protocol::passkeys::DEFAULT_NAME`] until you name it.
+    pub async fn finish_adding_passkey(&self, adding: AddingPasskey) -> Result<PasskeyDto> {
+        let AddingPasskey {
+            listener, until, ..
+        } = adding;
+        let sh = &self.shared;
+        listener
+            .finish_with(until, |req| async move {
+                let _turn = sh.passkeys.reading.lock().await;
+                let made: PasskeyDto = sh
+                    .api
+                    .ask_json(Method::POST, "/v1/account/passkeys/finish", &req)
+                    .await?;
+                {
+                    let mut held = sh.passkeys.held();
+                    // Never read here yet: the first read knows it.
+                    if let Some(mut known) = held.known.clone() {
+                        known.push(made.id);
+                        sh.know(&mut held, known);
+                    }
+                }
+                if let Err(e) = sh.read_passkeys().await {
+                    tracing::debug!(error = %e, "reading passkeys after adding one failed");
+                }
+                Ok(made)
+            })
+            .await
+    }
+
+    /// Call the passkey `id` `name` (trimmed).
+    pub async fn rename_passkey(&self, id: PasskeyId, name: &str) -> Result<PasskeyDto> {
+        let req = RenamePasskeyRequest {
+            name: checked_name(name)?,
+        };
+        let path = format!("/v1/account/passkeys/{id}");
+        let named = self.shared.api.ask_json(Method::PATCH, &path, &req).await?;
+        self.shared.passkeys_after_change().await;
+        Ok(named)
+    }
+
+    /// Remove the passkey `id`, with your password: it signs in no more. Its other half
+    /// stays on the device or key that made it, where only its owner can delete it.
+    pub async fn remove_passkey(&self, id: PasskeyId, password: &str) -> Result<()> {
+        let req = RemovePasskeyRequest {
+            password: password.to_owned(),
+        };
+        let path = format!("/v1/account/passkeys/{id}/remove");
+        self.shared
+            .api
+            .send_json(Method::POST, &path, &req)
+            .await
+            .map_err(refusal)?;
+        self.shared.passkeys_after_change().await;
+        Ok(())
+    }
+
+    /// A passkey was added somewhere else since this device last looked: say so, once.
+    /// Then `false`. Ask when it can be seen: it counts as told from here on.
+    pub fn take_passkey_added(&self) -> bool {
+        let mut held = self.shared.passkeys.held();
+        let (Some(list), Some(known)) = (&held.list, &held.known) else {
+            return false;
+        };
+        let added = list.iter().any(|p| !known.contains(&p.id));
+        if added {
+            let all = ids(list);
+            self.shared.know(&mut held, all);
+        }
+        added
+    }
+
+    /// Signing in with a recovery code just now removed your passkeys (whoever took the
+    /// account may have added one): say so, once. Then `false`.
+    pub fn take_passkeys_removed(&self) -> bool {
+        self.shared.passkeys.removed.swap(false, Ordering::AcqRel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_page_a_browser_would_take_a_passkey_on_is_opened() {
+        for opens in [
+            "https://chat.example.org/passkeys/abc",
+            "http://localhost:7411/passkeys/abc",
+            "http://127.0.0.1:7411/passkeys/abc",
+        ] {
+            assert_eq!(page_to_open(opens.into()).unwrap(), opens);
+        }
+        for not in [
+            "http://chat.example.org/passkeys/abc",
+            "file:///etc/hosts",
+            "yapp://join/abc",
+            "https://chat.example.org@other.example/passkeys/abc",
+            "/passkeys/abc",
+            "",
+        ] {
+            assert!(page_to_open(not.into()).is_err(), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_trimmed_and_short() {
+        assert_eq!(checked_name(" Desk ").unwrap(), "Desk");
+        assert_eq!(checked_name(&"é".repeat(40)).unwrap(), "é".repeat(40));
+        for (typed, why) in [
+            ("", "Give the passkey a name."),
+            (&*"é".repeat(41), "Keep the name to 40 characters."),
+            ("a\u{7}b", "The name can't hold hidden characters."),
+        ] {
+            assert_eq!(checked_name(typed).unwrap_err().to_string(), why);
+        }
+    }
+}

@@ -1,0 +1,252 @@
+//! Settings › Account › Passkeys as assistive technology and the keyboard get it: each
+//! step, what every answer shows, and the ticked list of a password change. No server:
+//! the answers are given to the section, and its jobs aren't run.
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use time::macros::datetime;
+use yapp_domain::PasskeyId;
+
+use super::super::tests::{everything_on, panel};
+use super::super::{SettingsPanel, SettingsTab};
+use super::*;
+use crate::a11y_tree;
+
+fn passkey(name: &str) -> PasskeyDto {
+    PasskeyDto {
+        id: PasskeyId::new(),
+        name: name.into(),
+        created_at: datetime!(2026-12-22 09:00:00 UTC),
+        last_used_at: None,
+        works: true,
+    }
+}
+
+struct Page<'a> {
+    panel: Entity<SettingsPanel>,
+    cx: &'a mut VisualTestContext,
+    client: ClientHandle,
+    _rt: tokio::runtime::Runtime,
+}
+
+fn page(cx: &mut TestAppContext, list: Vec<PasskeyDto>) -> Page<'_> {
+    let (panel, cx, rt, client) = panel(cx, SettingsTab::Account);
+    everything_on(&panel, cx, &rt, &client);
+    let mut page = Page {
+        panel,
+        cx,
+        client,
+        _rt: rt,
+    };
+    page.hold(list);
+    page
+}
+
+impl Page<'_> {
+    fn hold(&mut self, list: Vec<PasskeyDto>) {
+        self.client.pretend_passkeys(true, Some(list));
+        self.on(|p, _, cx| p.follow_list(cx));
+    }
+
+    fn on<R>(
+        &mut self,
+        f: impl FnOnce(&mut PasskeysSection, &mut Window, &mut Context<PasskeysSection>) -> R,
+    ) -> R {
+        let section = (self.cx).update(|_, cx| self.panel.read(cx).passkeys.clone());
+        let done = (self.cx).update(|window, cx| section.update(cx, |p, cx| f(p, window, cx)));
+        self.cx.run_until_parked();
+        done
+    }
+
+    fn buttons(&mut self) -> Vec<String> {
+        a11y_tree::tree(self.cx).buttons_in("Passkeys")
+    }
+
+    fn notice(&mut self) -> Option<Result<String, String>> {
+        self.on(|p, _, _| p.notice.clone())
+    }
+
+    /// The page open in the browser, and what waits for it.
+    fn open_browser(&mut self) -> AbortHandle {
+        self.on(|p, window, cx| {
+            let waiting = p.rt.spawn(std::future::pending::<()>()).abort_handle();
+            let page = "https://chat.example.org/passkeys/secret-address".to_owned();
+            let _waiting = Waiting(waiting.clone());
+            p.go(Step::Browser { page, _waiting }, window, cx);
+            waiting
+        })
+    }
+}
+
+#[gpui::test]
+fn each_passkey_can_be_named_and_removed(cx: &mut TestAppContext) {
+    let mut p = page(cx, vec![passkey("Desk"), passkey("Blue key")]);
+    assert_eq!(
+        p.buttons(),
+        [
+            "Rename Desk",
+            "Remove Desk",
+            "Rename Blue key",
+            "Remove Blue key",
+            "Add a passkey"
+        ]
+    );
+    let blue = p.on(|p, _, _| p.list.loaded().unwrap()[1].id);
+    p.on(|p, window, cx| p.open_rename(blue, window, cx));
+    assert_eq!(
+        p.on(|p, _, cx| p.name.read(cx).text().to_owned()),
+        "Blue key"
+    );
+    p.on(|p, window, cx| p.open(Step::Remove(blue), window, cx));
+    p.on(|p, window, cx| p.submit(window, cx));
+    assert_eq!(p.notice(), Some(Err("Enter your password.".into())));
+
+    // Removed on another device meanwhile: there's nothing left to remove.
+    p.hold(vec![passkey("Desk")]);
+    assert!(p.on(|p, _, _| matches!(p.step, Step::List)));
+}
+
+#[gpui::test]
+fn a_server_without_them_shows_nothing_of_them(cx: &mut TestAppContext) {
+    let mut p = page(cx, vec![passkey("Desk")]);
+    let shown = |p: &mut Page, what| a11y_tree::tree(p.cx).has("Group", what);
+    assert!(shown(&mut p, "Passkeys") && shown(&mut p, "Passkeys to keep"));
+    p.client.pretend_passkeys(false, None);
+    p.on(|_, _, cx| cx.notify());
+    assert!(!shown(&mut p, "Passkeys") && !shown(&mut p, "Passkeys to keep"));
+}
+
+#[gpui::test]
+fn the_most_there_can_be_offers_no_more(cx: &mut TestAppContext) {
+    let mut p = page(cx, (0..10).map(|n| passkey(&n.to_string())).collect());
+    assert!(!p.buttons().contains(&"Add a passkey".to_owned()));
+}
+
+#[gpui::test]
+fn adding_asks_for_the_password_and_for_the_code_when_its_on(cx: &mut TestAppContext) {
+    let mut p = page(cx, Vec::new());
+    p.on(|p, window, cx| p.open(Step::Password, window, cx));
+    assert_eq!(p.buttons(), ["Continue", "Cancel"]);
+    let code_asked = |p: &mut Page| a11y_tree::tree(p.cx).has("TextInput", "Two-step code");
+    assert!(!code_asked(&mut p));
+    p.on(|p, window, cx| {
+        p.password.update(cx, |i, cx| i.set_text("right", cx));
+        p.needs_code = true;
+        p.failed(&ClientError::TwoFactorRequired, window, cx);
+    });
+    assert!(code_asked(&mut p));
+    let typed = |p: &mut Page| p.on(|p, _, cx| p.password.read(cx).text().to_owned());
+    assert_eq!(typed(&mut p), "right", "only the code is missing");
+    p.on(|p, window, cx| p.failed(&ClientError::WrongPassword, window, cx));
+    assert_eq!(typed(&mut p), "");
+    assert_eq!(p.notice(), Some(Err("That password is wrong.".into())));
+}
+
+#[gpui::test]
+fn back_from_the_browser_the_new_one_gets_a_name(cx: &mut TestAppContext) {
+    let mut p = page(cx, Vec::new());
+    p.open_browser();
+    assert_eq!(p.buttons(), ["Open the page again", "Cancel"]);
+    let nodes = a11y_tree::tree(p.cx).nodes;
+    let shown = |text: &Option<String>| text.as_ref().is_some_and(|t| t.contains("secret-address"));
+    assert!(!nodes.iter().any(|n| shown(&n.label) || shown(&n.value)));
+
+    let made = passkey("Passkey");
+    let id = made.id;
+    p.client.pretend_passkeys(true, Some(vec![made]));
+    p.on(|p, window, cx| p.browser_answered(Ok((id, true)), window, cx));
+    assert!(p.on(|p, _, _| matches!(p.step, Step::Name { new: true, .. })));
+    let said = p.notice().unwrap().unwrap();
+    assert!(said.contains("make new ones below"), "{said}");
+    assert!(!added_note(false).contains("recovery"));
+    assert!(
+        p.buttons()
+            .ends_with(&["Save".into(), "Not now".into(), "Remove it".into()])
+    );
+}
+
+#[gpui::test]
+fn giving_up_stops_the_wait_and_says_nothing_later(cx: &mut TestAppContext) {
+    let mut p = page(cx, Vec::new());
+    p.open_browser();
+    let late = || ClientError::Refused("Nothing came back.".into());
+    p.on(|p, window, cx| p.browser_answered(Err(late()), window, cx));
+    assert_eq!(p.notice(), Some(Err("Nothing came back.".into())));
+    let waiting = p.open_browser();
+    assert!(!waiting.is_finished());
+    p.on(|p, window, cx| p.open(Step::List, window, cx));
+    p._rt.block_on(tokio::task::yield_now());
+    assert!(waiting.is_finished(), "it stopped listening");
+    p.on(|p, window, cx| p.browser_answered(Err(late()), window, cx));
+    assert_eq!(p.notice(), None);
+}
+
+#[gpui::test]
+fn a_password_change_keeps_the_ticked_ones(cx: &mut TestAppContext) {
+    let (desk, blue) = (passkey("Desk"), passkey("Blue key"));
+    let (desk_id, blue_id) = (desk.id, blue.id);
+    let mut p = page(cx, vec![desk, blue]);
+    let boxes = |p: &mut Page| {
+        let tree = a11y_tree::tree(p.cx);
+        let inside = tree.children_of(tree.labelled("Passkeys to keep"));
+        (inside.into_iter().filter(|n| n.role == "CheckBox"))
+            .map(|n| (n.label.clone().unwrap(), n.toggled.clone().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let ticked = |name: &str, on: &str| (name.to_owned(), on.to_owned());
+    assert_eq!(
+        boxes(&mut p),
+        [ticked("Desk", "True"), ticked("Blue key", "True")]
+    );
+    assert_eq!(p.on(|p, _, _| p.kept()), Some(vec![desk_id, blue_id]));
+    p.on(|p, _, cx| p.keep(blue_id, false, cx));
+    assert_eq!(
+        boxes(&mut p),
+        [ticked("Desk", "True"), ticked("Blue key", "False")]
+    );
+    assert_eq!(p.on(|p, _, _| p.kept()), Some(vec![desk_id]));
+}
+
+/// A password change removes every passkey it doesn't name, so one that can't name them
+/// waits, or says so.
+#[gpui::test]
+fn a_password_change_never_removes_them_unseen(cx: &mut TestAppContext) {
+    let mut p = page(cx, vec![passkey("Desk")]);
+    p.on(|p, _, _| p.list = Remote::Loading);
+    assert_eq!(p.on(|p, _, _| p.kept()), None);
+    p.cx.update(|window, cx| {
+        p.panel.update(cx, |panel, cx| {
+            for input in panel.fields() {
+                input.update(cx, |i, cx| i.set_text("a long password", cx));
+            }
+            panel.change_password(window, cx);
+            assert!(!panel.changing);
+            let said = panel.password_result.clone().unwrap().unwrap_err();
+            assert!(said.contains("still loading"), "{said}");
+        })
+    });
+    p.on(|p, _, _| p.list = Remote::Failed("Can't reach the server.".into()));
+    assert_eq!(p.on(|p, _, _| p.kept()), Some(Vec::new()));
+    let (section, cx) = (p.panel.clone(), &mut *p.cx);
+    let warned = cx.update(|_, cx| {
+        section.update(cx, |panel, cx| {
+            panel.passkeys.read(cx).keep_list(cx).is_some()
+        })
+    });
+    assert!(warned, "it says they all go: {}", view::ALL_GO);
+}
+
+#[test]
+fn a_row_says_when_it_was_added_and_used() {
+    let now = datetime!(2027-01-03 12:00:00 UTC);
+    let line = |used| {
+        let p = PasskeyDto {
+            last_used_at: used,
+            ..passkey("Desk")
+        };
+        view::when_line(&p, now, &TimeZone::UTC)
+    };
+    assert_eq!(line(None), "Added 22 Dec 2026 · never used");
+    assert_eq!(line(Some(now)), "Added 22 Dec 2026 · used today");
+    let before = datetime!(2027-01-02 23:00:00 UTC);
+    assert_eq!(line(Some(before)), "Added 22 Dec 2026 · used 2 Jan 2027");
+}

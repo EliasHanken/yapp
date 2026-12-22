@@ -43,6 +43,7 @@ mod left_at;
 pub mod link_cards;
 mod moderation;
 mod notification_prefs;
+pub mod passkeys;
 pub mod paths;
 mod peace;
 mod pictures;

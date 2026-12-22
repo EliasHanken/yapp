@@ -18,9 +18,9 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, LINK_CARDS, MCP,
-    MODERATION, MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROOMS,
-    THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST, VOICE_PING, WEBHOOKS, WELCOME,
-    app_features,
+    MODERATION, MUTE_TIMED, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
+    ROOMS, THREADS, THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST, VOICE_PING, WEBHOOKS,
+    WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -125,6 +125,8 @@ pub(crate) struct Shared {
     pub(crate) server_welcome: std::sync::atomic::AtomicBool,
     /// Whether it has two-step sign-in (`two_factor.v1`).
     pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
+    /// Whether it has passkeys (`passkeys.v1`).
+    pub(crate) server_passkeys: std::sync::atomic::AtomicBool,
     /// Whether it has incoming webhooks (`webhooks.v1`).
     pub(crate) server_webhooks: std::sync::atomic::AtomicBool,
     /// Whether it has temporary voice rooms (`rooms.v1`).
@@ -147,6 +149,8 @@ pub(crate) struct Shared {
     pub(crate) hosting: crate::voice_host::Hosting,
     /// Your friends and friend requests, as the server last said (or the cache kept).
     pub(crate) friends: crate::friends::Friends,
+    /// Your passkeys, and the ones you know of.
+    pub(crate) passkeys: crate::passkeys::Passkeys,
     /// Activity: everything that needs you.
     pub(crate) inbox: crate::inbox::InboxState,
     /// Thread states that came while the followed list was being fetched.
@@ -608,6 +612,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::dm_requests::connected(sh, ready.features.iter().any(|f| f == DM_REQUESTS));
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
+            // And passkeys: one added meanwhile is told.
+            crate::passkeys::connected(sh, ready.features.iter().any(|f| f == PASSKEYS));
             let hosting = ready.features.iter().any(|f| f == VOICE_HOST);
             sh.hosting.server_has(hosting);
             // What needs you may have changed on another device, or come, meanwhile.
@@ -955,8 +961,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
-        // Passkeys: not named yet either, until the app lists them (passkeys slice 2).
-        ServerFrame::PasskeysChanged => {}
+        ServerFrame::PasskeysChanged => crate::passkeys::changed(sh),
         ServerFrame::InboxChanged => sh.inbox.want_read(),
         // Before the seat's own word: until the app has said who moved you, your
         // microphone stays closed.

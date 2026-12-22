@@ -14,7 +14,7 @@ use url::{Host, Url};
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ChannelName, ClientMessageId,
     DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword,
-    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, UserId, Username, WorkspaceId,
+    PasskeyId, ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, UserId, Username, WorkspaceId,
     WorkspaceName,
 };
 use yapp_protocol::http::{
@@ -341,6 +341,11 @@ pub enum ClientEvent {
     /// by the other person), or the lists were fetched on connecting. Read them with
     /// [`ClientHandle::friend_lists`].
     FriendsChanged,
+    /// Your passkeys changed (`passkeys.v1`): one was added, named, used or removed, here
+    /// or on another device, or the list was read for the first time. Read them with
+    /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkey_added`] says whether to
+    /// tell of a new one.
+    PasskeysChanged,
     /// What needs you changed ([`ClientHandle::inbox`]): something came, was finished,
     /// put back, seen or taken away, on any of your devices.
     InboxChanged,
@@ -600,6 +605,7 @@ impl ClientHandle {
         let landing = resp.landing_channel_id;
         let deletion_cancelled = resp.deletion_cancelled;
         let two_factor_turned_off = resp.two_factor_turned_off;
+        let passkeys_removed = resp.passkeys_removed;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -622,6 +628,11 @@ impl ClientHandle {
             .shared
             .two_factor_turned_off
             .store(two_factor_turned_off, std::sync::atomic::Ordering::Release);
+        handle
+            .shared
+            .passkeys
+            .removed
+            .store(passkeys_removed, std::sync::atomic::Ordering::Release);
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -731,6 +742,7 @@ impl ClientHandle {
         let (events, _) = broadcast::channel(1024);
         let (state, _) = watch::channel(initial);
         let friends = crate::friends::Friends::restored(&cache);
+        let passkeys = crate::passkeys::Passkeys::restored(&cache);
         let cancel = CancellationToken::new();
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
@@ -781,6 +793,8 @@ impl ClientHandle {
             extras: Default::default(),
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
+            server_passkeys: Default::default(),
+            passkeys,
             server_webhooks: Default::default(),
             server_rooms: Default::default(),
             server_dm_requests: Default::default(),
@@ -2030,13 +2044,18 @@ impl ClientHandle {
 
     /// Change the password. Every other session is signed out; this one stays. The
     /// server ends unused recovery codes too: [`Self::recovery_codes_needed`] then says
-    /// whether to make new ones.
-    pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {
+    /// whether to make new ones. And it removes your passkeys, except `keep_passkeys`.
+    pub async fn change_password(
+        &self,
+        current: &str,
+        new: &str,
+        keep_passkeys: Vec<PasskeyId>,
+    ) -> Result<()> {
         let new =
             NewPassword::parse(new).map_err(|e| ClientError::InvalidPassword(e.to_string()))?;
         self.shared
             .api
-            .change_password(current, new.as_str())
+            .change_password(current, new.as_str(), keep_passkeys)
             .await
             .map_err(|e| match e {
                 ApiError::Status {

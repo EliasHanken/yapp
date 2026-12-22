@@ -35,6 +35,7 @@ mod moderation;
 mod mutes;
 mod newer_server;
 mod onboarding;
+mod passkeys;
 mod peace;
 mod pictures;
 mod pins;

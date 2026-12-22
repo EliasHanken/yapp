@@ -196,6 +196,18 @@ impl KeySelection {
     }
 }
 
+/// What's beside two-step sign-in: passkeys, which ask for no code. One that somebody else
+/// added before it was turned on would go on working, so they're named.
+pub(super) fn passkeys_note(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| {
+        format!(
+            "Signing in with a passkey asks for no code. Yours: {}. Remove any you don't know \
+             under Passkeys.",
+            names.join(", ")
+        )
+    })
+}
+
 /// Words for a failed step.
 fn problem_text(e: &ClientError) -> String {
     match e {
@@ -493,6 +505,8 @@ impl SettingsPanel {
                 )),
             Stage::On(since) => {
                 let since = *since;
+                let passkeys = self.client.passkeys().unwrap_or_default();
+                let passkeys: Vec<_> = passkeys.into_iter().map(|p| p.name).collect();
                 div()
                     .flex()
                     .flex_col()
@@ -504,6 +518,7 @@ impl SettingsPanel {
                         )
                         .into(),
                     ))
+                    .children(passkeys_note(&passkeys).map(|note| muted(note.into())))
                     .child(div().flex().child(
                         button::secondary_button("two-factor-turn-off", "Turn off", &t).on_click(
                             cx.listener(move |this, _, window, cx| {
@@ -677,5 +692,15 @@ mod tests {
         let stage = Stage::Scan(Shown::new(&setup));
         let printed = format!("{stage:?}");
         assert!(!printed.contains("JBSW"), "{printed}");
+    }
+
+    #[test]
+    fn passkeys_that_need_no_code_are_named_beside_it() {
+        assert_eq!(passkeys_note(&[]), None);
+        let note = passkeys_note(&["Desk".into(), "Blue key".into()]).unwrap();
+        assert!(
+            note.contains("no code") && note.contains("Desk, Blue key"),
+            "{note}"
+        );
     }
 }

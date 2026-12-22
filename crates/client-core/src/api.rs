@@ -1363,7 +1363,12 @@ impl Api {
         Ok(())
     }
 
-    pub(crate) async fn change_password(&self, current: &str, new: &str) -> Result<(), ApiError> {
+    pub(crate) async fn change_password(
+        &self,
+        current: &str,
+        new: &str,
+        keep_passkeys: Vec<yapp_domain::PasskeyId>,
+    ) -> Result<(), ApiError> {
         let resp = self
             .http
             .post(join(&self.base, "/v1/account/password"))
@@ -1371,7 +1376,7 @@ impl Api {
             .json(&ChangePasswordRequest {
                 current_password: current.to_owned(),
                 new_password: new.to_owned(),
-                keep_passkeys: Vec::new(),
+                keep_passkeys,
             })
             .send()
             .await

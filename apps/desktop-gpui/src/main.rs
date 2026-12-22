@@ -104,6 +104,7 @@ mod new_item;
 mod notifications;
 mod offline_banner;
 mod palette;
+mod passkey_added;
 mod peace;
 mod people;
 mod person_menu;

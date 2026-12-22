@@ -402,6 +402,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::RemindersChanged { .. }
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
+                        | ClientEvent::PasskeysChanged
                         | ClientEvent::InboxChanged
                         | ClientEvent::InboxChangeRefused { .. }
                         | ClientEvent::ExportChanged(_)
