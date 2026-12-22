@@ -11,8 +11,10 @@
 //!
 //! The list is held here, read on connecting and again whenever the server says it
 //! changed. This device remembers the passkeys its owner knows of, so one added on
-//! another device is told once ([`ClientHandle::take_passkey_added`]), also if this one
-//! was away when it happened.
+//! another device is told once ([`ClientHandle::take_passkeys_added`]), also if this one
+//! was away when it happened. A device that never read the list tells of those added
+//! lately ([`NEWS`]): signing a device out makes it forget, so nobody can hide a new
+//! passkey by signing out the owner's other devices.
 
 mod hand_back;
 mod sign_in;
@@ -23,6 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use reqwest::Method;
+use time::OffsetDateTime;
 use tokio::time::Instant;
 use yapp_domain::{DisplayName, DisplayNameError, PasskeyId};
 use yapp_protocol::http::ErrorCode;
@@ -42,6 +45,9 @@ pub use sign_in::PasskeySignIn;
 
 /// The preference holding the ids of the passkeys the owner knows of, as JSON.
 const KNOWN: &str = "passkeys.known";
+
+/// How long a passkey is news on a device that never read the list.
+const NEWS: time::Duration = time::Duration::days(7);
 
 /// How much longer than the page lasts the app listens: what was pressed at the last
 /// moment still arrives.
@@ -63,6 +69,8 @@ struct Held {
     list: Option<Vec<PasskeyDto>>,
     /// The ones the owner knows of; `None` on a device that never read the list.
     known: Option<Vec<PasskeyId>>,
+    /// The ones added here before the list was first read.
+    added_here: Vec<PasskeyId>,
 }
 
 impl Passkeys {
@@ -74,7 +82,10 @@ impl Passkeys {
         });
         let known = known.and_then(|ids| serde_json::from_str(&ids).ok());
         Passkeys {
-            held: Mutex::new(Held { list: None, known }),
+            held: Mutex::new(Held {
+                known,
+                ..Held::default()
+            }),
             reading: Default::default(),
             removed: Default::default(),
         }
@@ -97,8 +108,8 @@ impl Shared {
         let list = read.passkeys;
         let mut held = self.passkeys.held();
         if held.known.is_none() {
-            // The first time on this device, nothing in the list is news.
-            self.know(&mut held, ids(&list));
+            let known = known_at_first(&list, &held.added_here, OffsetDateTime::now_utc());
+            self.know(&mut held, known);
         }
         if held.list.as_ref() != Some(&list) {
             held.list = Some(list.clone());
@@ -128,8 +139,17 @@ impl Shared {
     }
 }
 
-fn ids(list: &[PasskeyDto]) -> Vec<PasskeyId> {
-    list.iter().map(|p| p.id).collect()
+/// What the owner knows of `list` on a device that never read it: what was `added_here`,
+/// and what isn't [`NEWS`] any more.
+fn known_at_first(
+    list: &[PasskeyDto],
+    added_here: &[PasskeyId],
+    now: OffsetDateTime,
+) -> Vec<PasskeyId> {
+    list.iter()
+        .filter(|p| added_here.contains(&p.id) || now - p.created_at > NEWS)
+        .map(|p| p.id)
+        .collect()
 }
 
 /// After `ready`: note whether the server has passkeys (`has`), and read the list in the
@@ -305,10 +325,12 @@ impl ClientHandle {
                     .await?;
                 {
                     let mut held = sh.passkeys.held();
-                    // Never read here yet: the first read knows it.
-                    if let Some(mut known) = held.known.clone() {
-                        known.push(made.id);
-                        sh.know(&mut held, known);
+                    match held.known.clone() {
+                        Some(mut known) => {
+                            known.push(made.id);
+                            sh.know(&mut held, known);
+                        }
+                        None => held.added_here.push(made.id),
                     }
                 }
                 if let Err(e) = sh.read_passkeys().await {
@@ -346,16 +368,18 @@ impl ClientHandle {
         Ok(())
     }
 
-    /// A passkey was added somewhere else since this device last looked: say so, once.
-    /// Then `false`. Ask when it can be seen: it counts as told from here on.
-    pub fn take_passkey_added(&self) -> bool {
+    /// The passkeys added somewhere else since this device last looked, or lately if it
+    /// never did: say so, once. Then none. Ask when it can be seen: they count as told
+    /// from here on.
+    pub fn take_passkeys_added(&self) -> Vec<PasskeyDto> {
         let mut held = self.shared.passkeys.held();
         let (Some(list), Some(known)) = (&held.list, &held.known) else {
-            return false;
+            return Vec::new();
         };
-        let added = list.iter().any(|p| !known.contains(&p.id));
-        if added {
-            let all = ids(list);
+        let is_new = |p: &&PasskeyDto| !known.contains(&p.id);
+        let added: Vec<_> = list.iter().filter(is_new).cloned().collect();
+        if !added.is_empty() {
+            let all = list.iter().map(|p| p.id).collect();
             self.shared.know(&mut held, all);
         }
         added
@@ -391,6 +415,22 @@ mod tests {
         ] {
             assert!(page_to_open(not.into()).is_err(), "{not}");
         }
+    }
+
+    #[test]
+    fn a_first_read_leaves_out_only_what_was_added_lately_elsewhere() {
+        let now = OffsetDateTime::UNIX_EPOCH + time::Duration::days(1_000);
+        let added = |days| PasskeyDto {
+            id: PasskeyId::new(),
+            name: "Desk".into(),
+            created_at: now - time::Duration::days(days),
+            last_used_at: None,
+            works: true,
+        };
+        // The last one by a server whose clock is ahead.
+        let list = [added(8), added(6), added(0), added(-1)];
+        let here = [list[2].id];
+        assert_eq!(known_at_first(&list, &here, now), [list[0].id, list[2].id]);
     }
 
     #[test]

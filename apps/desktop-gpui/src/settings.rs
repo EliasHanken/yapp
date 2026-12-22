@@ -55,6 +55,7 @@ mod voice;
 mod webhooks;
 mod your_data;
 
+pub(crate) use ai_tools::day;
 use find::Findable as _;
 pub(crate) use voice::devices::device_to_open;
 

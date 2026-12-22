@@ -136,10 +136,13 @@ async fn a_passkey_is_added_named_and_removed(pool: PgPool) {
     let made = add(&env, &desk).await;
     assert_eq!((made.name.as_str(), made.works), ("Passkey", true));
     assert_eq!(desk.passkeys().unwrap(), std::slice::from_ref(&made));
-    assert!(!desk.take_passkey_added(), "it knows: it was added here");
+    assert!(
+        desk.take_passkeys_added().is_empty(),
+        "it knows: it was added here"
+    );
     holds(&laptop, 1).await;
-    assert!(laptop.take_passkey_added(), "the other device says so");
-    assert!(!laptop.take_passkey_added(), "once");
+    assert_eq!(laptop.take_passkeys_added().len(), 1, "the other says so");
+    assert!(laptop.take_passkeys_added().is_empty(), "once");
 
     let e = desk.rename_passkey(made.id, "  ").await.unwrap_err();
     assert_eq!(e.to_string(), "Give the passkey a name.");
@@ -155,7 +158,7 @@ async fn a_passkey_is_added_named_and_removed(pool: PgPool) {
     desk.remove_passkey(made.id, PW).await.unwrap();
     assert_eq!(desk.passkeys().unwrap(), []);
     holds(&laptop, 0).await;
-    assert!(!laptop.take_passkey_added());
+    assert!(laptop.take_passkeys_added().is_empty());
 }
 
 /// T97: the hand-back names no origin, so anything on this computer can send one. Only
@@ -282,14 +285,45 @@ async fn a_device_that_was_away_says_so_when_its_back(pool: PgPool) {
     proxy.set_accepting(true);
     back_online(&[&phone]).await;
     holds(&phone, 1).await;
-    assert!(phone.take_passkey_added());
+    assert_eq!(phone.take_passkeys_added().len(), 1);
+}
 
-    // A device signing in now finds it there: nothing new.
-    let new = ClientHandle::login(env.config(env.origin(), "new"), "alice", PW, None)
+/// Signing a device out makes it forget what it knew. Whoever adds a passkey and then
+/// signs out the owner's devices is still told of, when they sign in again.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_device_signed_out_meanwhile_still_says_one_was_added(pool: PgPool) {
+    let env = env(pool.clone()).await;
+    let desk = ClientHandle::login(env.config(env.origin(), "desk"), "alice", PW, None)
         .await
         .unwrap();
-    holds(&new, 1).await;
-    assert!(!new.take_passkey_added());
+    back_online(&[&desk]).await;
+    let old = add(&env, &desk).await;
+    sqlx::query("UPDATE passkeys SET created_at = created_at - interval '8 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let new = add(&env, &desk).await;
+    assert!(desk.take_passkeys_added().is_empty(), "added here");
+
+    // The phone knew of neither, or was signed out: the same to it.
+    let phone = || ClientHandle::login(env.config(env.origin(), "phone"), "alice", PW, None);
+    let phone_now = phone().await.unwrap();
+    holds(&phone_now, 2).await;
+    let told: Vec<_> = (phone_now.take_passkeys_added().iter())
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(told, [new.id], "not {}, from last week", old.id);
+    assert!(phone_now.take_passkeys_added().is_empty(), "once");
+
+    let sessions = desk.sessions().await.unwrap();
+    for other in sessions.iter().filter(|s| !s.current) {
+        desk.revoke_session(other.id).await.unwrap();
+    }
+    // What the app does when the server signs it out: nothing is kept.
+    phone_now.logout().await.unwrap();
+    let again = phone().await.unwrap();
+    holds(&again, 2).await;
+    assert_eq!(again.take_passkeys_added().len(), 1);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

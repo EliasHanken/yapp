@@ -343,7 +343,7 @@ pub enum ClientEvent {
     FriendsChanged,
     /// Your passkeys changed (`passkeys.v1`): one was added, named, used or removed, here
     /// or on another device, or the list was read for the first time. Read them with
-    /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkey_added`] says whether to
+    /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkeys_added`] says whether to
     /// tell of a new one.
     PasskeysChanged,
     /// What needs you changed ([`ClientHandle::inbox`]): something came, was finished,
