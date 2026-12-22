@@ -106,6 +106,21 @@ pub async fn create_channel(
     }
     let mut tx = pool.begin().await?;
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageChannels).await?;
+    let made = insert_channel(&mut tx, actor, workspace, name, kind, medium).await?;
+    tx.commit().await?;
+    Ok(made)
+}
+
+/// The part of [`create_channel`] that makes it, in the caller's transaction: the caller
+/// has decided that `maker` may.
+pub(crate) async fn insert_channel(
+    tx: &mut PgConnection,
+    maker: UserId,
+    workspace: WorkspaceId,
+    name: &ChannelName,
+    kind: ChannelKind,
+    medium: ChannelMedium,
+) -> Result<(ChannelDto, Vec<UserId>), AppError> {
     // Serialize channel creation per workspace so the cap holds under concurrency.
     sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE")
         .bind(workspace.as_uuid())
@@ -140,14 +155,13 @@ pub async fn create_channel(
         ChannelKind::Private | ChannelKind::Unknown => {
             sqlx::query("INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)")
                 .bind(id.as_uuid())
-                .bind(actor.as_uuid())
+                .bind(maker.as_uuid())
                 .execute(&mut *tx)
                 .await?;
-            vec![actor]
+            vec![maker]
         }
-        ChannelKind::Public => member_ids(&mut tx, workspace).await?,
+        ChannelKind::Public => member_ids(&mut *tx, workspace).await?,
     };
-    tx.commit().await?;
     let channel = ChannelDto {
         id,
         workspace_id: workspace,
@@ -160,6 +174,7 @@ pub async fn create_channel(
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     Ok((channel, can_see))
 }

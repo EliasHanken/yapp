@@ -160,6 +160,13 @@ pub const CAMERA: &str = "camera.v1";
 /// `inbox.changed` frame. A server without it has none of these; an app without it is
 /// answered as on an unknown route, and never sent the frame.
 pub const INBOX: &str = "inbox.v1";
+/// Temporary voice rooms (docs/plans/2026-12-22-temporary-rooms.md, see
+/// [`crate::rooms`]): `POST /v1/workspaces/{id}/rooms`, `PUT /v1/rooms/{channel}/name`,
+/// `DELETE /v1/rooms/{channel}`, `GET`/`PUT /v1/workspaces/{id}/room-settings`, `room` on
+/// channels and `may_start_rooms` on workspaces. A server without it has none of these; an
+/// app without it is answered as on an unknown route, and shows a room as the voice
+/// channel it is.
+pub const ROOMS: &str = "rooms.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -194,6 +201,7 @@ pub const FEATURES: &[&str] = &[
     CALLS_DIRECT,
     CAMERA,
     INBOX,
+    ROOMS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

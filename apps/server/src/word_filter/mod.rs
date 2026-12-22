@@ -51,20 +51,51 @@ pub async fn screen(
     texts: &[&str],
     may_hold: bool,
 ) -> Result<Verdict, AppError> {
-    let rows: Vec<(String, String, String, Option<String>, bool)> = sqlx::query_as(
+    let rules = rules(conn, author, Some(channel), None).await?;
+    judge(&rules, texts, may_hold)
+}
+
+/// Screen `texts` that `author` would name something in `workspace` with, as [`screen`]
+/// does a message: `Filtered` if any has a filtered word, since a name can't be held.
+pub async fn screen_name(
+    conn: &mut PgConnection,
+    author: UserId,
+    workspace: WorkspaceId,
+    texts: &[&str],
+) -> Result<(), AppError> {
+    let rules = rules(conn, author, None, Some(workspace)).await?;
+    judge(&rules, texts, false).map(drop)
+}
+
+/// A pattern and what it does, with the workspace's note and who's writing: their role
+/// and whether they're a bot.
+type Rule = (String, String, String, Option<String>, bool);
+
+/// The filter that holds for `author` in `workspace`, or else in `channel`'s.
+async fn rules(
+    conn: &mut PgConnection,
+    author: UserId,
+    channel: Option<ChannelId>,
+    workspace: Option<WorkspaceId>,
+) -> Result<Vec<Rule>, AppError> {
+    Ok(sqlx::query_as(
         "SELECT f.pattern, f.action, w.filter_note, m.role, u.kind = 'bot' \
-         FROM channels c \
-         JOIN workspaces w ON w.id = c.workspace_id \
-         JOIN word_filters f ON f.workspace_id = c.workspace_id \
+         FROM workspaces w \
+         JOIN word_filters f ON f.workspace_id = w.id \
          JOIN users u ON u.id = $2 \
-         LEFT JOIN memberships m ON m.workspace_id = c.workspace_id AND m.user_id = $2 \
-         WHERE c.id = $1 \
+         LEFT JOIN memberships m ON m.workspace_id = w.id AND m.user_id = $2 \
+         WHERE w.id = COALESCE($3, (SELECT workspace_id FROM channels WHERE id = $1)) \
          ORDER BY f.action, f.created_at",
     )
-    .bind(channel.as_uuid())
+    .bind(channel.map(|c| c.as_uuid()))
     .bind(author.as_uuid())
+    .bind(workspace.map(|w| w.as_uuid()))
     .fetch_all(conn)
-    .await?;
+    .await?)
+}
+
+/// What the filter `rows` makes of `texts`.
+fn judge(rows: &[Rule], texts: &[&str], may_hold: bool) -> Result<Verdict, AppError> {
     let Some((_, _, note, role, bot)) = rows.first() else {
         return Ok(Verdict::Pass);
     };
@@ -78,7 +109,7 @@ pub async fn screen(
     }
     let text = matcher::Text::new(&texts.join("\n"));
     // Blocks first ("block" sorts before "hold").
-    for (typed, action, ..) in &rows {
+    for (typed, action, ..) in rows {
         let Some(pattern) = Pattern::new(typed) else {
             continue;
         };

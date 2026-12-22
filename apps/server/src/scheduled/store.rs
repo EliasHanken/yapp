@@ -101,6 +101,12 @@ pub async fn create(
             ));
         }
     }
+    // It may well have ended by then, and the message with it.
+    if crate::rooms::is_room(&mut tx, channel).await? {
+        return Err(AppError::InvalidRequest(
+            "a message to a temporary room can't be scheduled: the room may be gone by then".into(),
+        ));
+    }
     // One author's schedules in turn, so the count below holds.
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
         .bind(author.as_uuid())

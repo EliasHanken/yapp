@@ -169,10 +169,12 @@ fn golden_workspaces() {
                     muted: false,
                     muted_until: None,
                     slow_mode_s: 0,
+                    room: None,
                 }],
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                may_start_rooms: false,
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -477,7 +479,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::INBOX),
+        Some(&yapp_protocol::version::ROOMS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -488,6 +490,8 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::FRIENDS, "friends.v1");
     assert_eq!(yapp_protocol::version::CALLS_DIRECT, "calls.direct.v1");
     assert_eq!(yapp_protocol::version::INBOX, "inbox.v1");
+    assert_eq!(yapp_protocol::version::CAMERA, "camera.v1");
+    assert_eq!(yapp_protocol::version::ROOMS, "rooms.v1");
 }
 
 #[test]
@@ -757,6 +761,7 @@ fn workspace_management_types() {
         muted: false,
         muted_until: None,
         slow_mode_s: 0,
+        room: None,
     };
     check(
         "create_workspace_request",
@@ -777,6 +782,7 @@ fn workspace_management_types() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                may_start_rooms: false,
             },
         },
     );
@@ -791,6 +797,7 @@ fn workspace_management_types() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: false,
+            may_start_rooms: false,
         },
     );
     check(
@@ -852,6 +859,7 @@ fn timed_mute_types() {
             muted: true,
             muted_until: Some(datetime!(2026-12-18 17:00 UTC)),
             slow_mode_s: 0,
+            room: None,
         },
     );
     check(
@@ -1335,6 +1343,7 @@ fn voice_types() {
             muted: false,
             muted_until: None,
             slow_mode_s: 0,
+            room: None,
         },
     );
     check(
@@ -2629,11 +2638,13 @@ fn keep_the_peace_types() {
                 muted: false,
                 muted_until: None,
                 slow_mode_s: 30,
+                room: None,
             }],
             sign_up_allowed: false,
             lockdown: Some(lockdown),
             timed_out_until: Some(since),
             rules_pending: false,
+            may_start_rooms: false,
         },
     );
 }
@@ -2840,6 +2851,7 @@ fn golden_welcome() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: true,
+            may_start_rooms: false,
         },
     );
     check(
@@ -3561,4 +3573,61 @@ fn an_older_app_reads_a_direct_offer_as_a_plain_join_and_skips_its_frames() {
         );
         assert_eq!(ServerFrame::decode(&text).unwrap(), Some(frame));
     }
+}
+
+// Temporary voice rooms (`rooms.v1`, docs/plans/2026-12-22-temporary-rooms.md).
+
+#[test]
+fn room_types() {
+    use yapp_domain::RoomMakers;
+    use yapp_protocol::rooms::{
+        RoomDto, RoomSettingsDto, StartRoomRequest, StartRoomResponse, UpdateRoomSettingsRequest,
+    };
+    check("start_room_request", &StartRoomRequest::default());
+    check(
+        "start_room_request_private",
+        &StartRoomRequest { private: true },
+    );
+    check(
+        "start_room_response",
+        &StartRoomResponse {
+            channel: ChannelDto {
+                id: ChannelId::from_uuid(uid(3)),
+                workspace_id: WorkspaceId::from_uuid(uid(2)),
+                name: "adas-room".into(),
+                kind: ChannelKind::Public,
+                medium: ChannelMedium::Voice,
+                latest_seq: Seq::ZERO,
+                last_read_seq: Seq::ZERO,
+                topic: "A room for now.".into(),
+                muted: false,
+                muted_until: None,
+                slow_mode_s: 0,
+                room: Some(RoomDto {
+                    made_by: Some(UserId::from_uuid(uid(1))),
+                }),
+            },
+        },
+    );
+    check(
+        "room_settings",
+        &RoomSettingsDto {
+            who: RoomMakers::Moderators,
+            max_open: 10,
+        },
+    );
+    check(
+        "audit_actions_rooms",
+        &[AuditAction::RoomSettingsChanged, AuditAction::RoomEnded],
+    );
+    check("rate_limit_rooms", &RateLimitKind::Rooms);
+
+    // Asking is strict: a choice this server doesn't know isn't taken for another.
+    let set = |who: &str| {
+        serde_json::from_value::<UpdateRoomSettingsRequest>(
+            serde_json::json!({ "who": who, "max_open": 5 }),
+        )
+    };
+    assert_eq!(set("nobody").unwrap().who, RoomMakers::Nobody);
+    assert!(set("robots").is_err());
 }

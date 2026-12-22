@@ -1,0 +1,376 @@
+//! Temporary voice rooms (docs/plans/2026-12-22-temporary-rooms.md): a voice channel any
+//! member may make, one at a time, which ends with everything in it once nobody has been
+//! in it for a while ([`ending`]).
+//!
+//! A room is a channel with a row in `temporary_rooms`: who reads it, joins it and writes
+//! in it is a channel's business ([`crate::authz`], [`crate::voice`]). What's here is who
+//! may make one ([`start`]) and what its maker may do with it.
+
+mod ending;
+pub mod http;
+
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelMedium, ChannelName, Power, RoomMakers, UserId, WorkspaceId,
+    room_name,
+};
+use yapp_protocol::http::{AuditAction, ChannelDto};
+use yapp_protocol::rooms::{EMPTY_FOR_MINUTES, MAX_MAX_OPEN, RoomDto, RoomSettingsDto};
+
+use crate::authz;
+use crate::blocks;
+use crate::channel_settings;
+use crate::error::AppError;
+use crate::moderation;
+use crate::peace;
+use crate::standing::{self, Standing};
+use crate::word_filter;
+use crate::workspaces;
+
+pub use ending::{DEFAULT_EMPTY_FOR, LOOK_EVERY, spawn_keeper};
+
+/// Names tried for a new room before giving up: more than a workspace may have open.
+const NAMES_TRIED: u32 = MAX_MAX_OPEN + 1;
+
+/// What a new room's topic says: every app shows a channel's topic, older ones too, so
+/// nobody writes there without having been told.
+fn topic() -> String {
+    format!(
+        "A room for now. {EMPTY_FOR_MINUTES} minutes after everyone has left it, it ends and \
+         its messages are deleted."
+    )
+}
+
+/// A room as its maker and moderators act on it.
+struct Room {
+    workspace: WorkspaceId,
+    made_by: Option<UserId>,
+    name: String,
+    public: bool,
+}
+
+/// The room `channel`, if it is one `actor` can read; `NotFound` otherwise.
+async fn find(
+    conn: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+) -> Result<Room, AppError> {
+    if !authz::can_read(conn, actor, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    let found: Option<(Uuid, Option<Uuid>, String, bool)> = sqlx::query_as(
+        "SELECT r.workspace_id, r.made_by, c.name, c.kind = 'public' \
+         FROM temporary_rooms r JOIN channels c ON c.id = r.channel_id WHERE r.channel_id = $1",
+    )
+    .bind(channel.as_uuid())
+    .fetch_optional(conn)
+    .await?;
+    let (workspace, made_by, name, public) = found.ok_or(AppError::NotFound)?;
+    Ok(Room {
+        workspace: WorkspaceId::from_uuid(workspace),
+        made_by: made_by.map(UserId::from_uuid),
+        name,
+        public,
+    })
+}
+
+/// `actor` may change `room` now: it's theirs, or their role has `power`.
+async fn ensure_runs(
+    conn: &mut PgConnection,
+    actor: UserId,
+    room: &Room,
+    power: Power,
+) -> Result<(), AppError> {
+    if room.made_by == Some(actor) {
+        return Standing::of(conn, actor, room.workspace).await?.may_act();
+    }
+    standing::ensure_may(conn, actor, room.workspace, power).await?;
+    Ok(())
+}
+
+/// A room to join: made just now, with who can see it to tell them, or the maker's own
+/// from before.
+pub(crate) struct Started {
+    pub channel: ChannelDto,
+    pub told: Vec<UserId>,
+}
+
+/// Make a room in `workspace` as its member `me`, if the workspace lets them; the one
+/// they have open there already, if they do.
+pub(crate) async fn start(
+    pool: &PgPool,
+    me: UserId,
+    workspace: WorkspaceId,
+    private: bool,
+) -> Result<Started, AppError> {
+    let kind = match private {
+        true => ChannelKind::Private,
+        false => ChannelKind::Public,
+    };
+    let mut tx = pool.begin().await?;
+    let standing = Standing::of(&mut tx, me, workspace).await?;
+    standing.may_act()?;
+    // Serialize rooms per workspace, so the limits hold under concurrency.
+    let settings = settings_of(&mut tx, workspace, true).await?;
+    if let Some(channel) = open_already(&mut tx, me, workspace, kind).await? {
+        return Ok(Started {
+            channel,
+            told: Vec::new(),
+        });
+    }
+    if !settings.who.include(standing.role()) {
+        return Err(AppError::Forbidden);
+    }
+    let open: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM temporary_rooms WHERE workspace_id = $1")
+            .bind(workspace.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+    if open >= i64::from(settings.max_open) {
+        return Err(AppError::Conflict(
+            "this workspace has as many rooms open as it may: join one, or wait until one ends",
+        ));
+    }
+    let started = open_room(&mut tx, me, workspace, kind).await?;
+    // The gate answers for someone in a channel, so it's asked about this one before
+    // anything is kept: lockdowns and rules not agreed to hold here as they do for posts.
+    peace::ensure_may_act(&mut tx, me, started.channel.id).await?;
+    tx.commit().await?;
+    Ok(started)
+}
+
+/// The room `maker` has open in `workspace`, if any: `Conflict` when it isn't of `kind`,
+/// since nobody should end up in an open room having asked for a private one.
+async fn open_already(
+    tx: &mut PgConnection,
+    maker: UserId,
+    workspace: WorkspaceId,
+    kind: ChannelKind,
+) -> Result<Option<ChannelDto>, AppError> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT channel_id FROM temporary_rooms WHERE workspace_id = $1 AND made_by = $2",
+    )
+    .bind(workspace.as_uuid())
+    .bind(maker.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(id) = id.map(ChannelId::from_uuid) else {
+        return Ok(None);
+    };
+    let (name, stored, topic, last_seq, slow): (String, String, String, i64, i32) = sqlx::query_as(
+        "SELECT name, kind, topic, last_seq, slow_mode_s FROM channels WHERE id = $1",
+    )
+    .bind(id.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
+    // They may have left it, or been taken out, while others stayed.
+    if !authz::can_read(tx, maker, id).await? {
+        return Err(AppError::Conflict(
+            "you left the private room you made, and it's still open: wait until it ends",
+        ));
+    }
+    if stored != kind.as_str() {
+        return Err(AppError::Conflict(
+            "you have a room open here already: end it first",
+        ));
+    }
+    Ok(Some(ChannelDto {
+        id,
+        workspace_id: workspace,
+        name,
+        kind,
+        medium: ChannelMedium::Voice,
+        latest_seq: yapp_domain::Seq::try_from(last_seq)
+            .map_err(|e| AppError::Internal(e.into()))?,
+        last_read_seq: yapp_domain::Seq::ZERO,
+        topic,
+        muted: false,
+        muted_until: None,
+        slow_mode_s: u32::try_from(slow).unwrap_or(0),
+        room: Some(RoomDto {
+            made_by: Some(maker),
+        }),
+    }))
+}
+
+/// Make a room in `workspace` for `maker`, named after them, in the caller's transaction.
+/// The caller has decided that they may: a bot's right to will be its own, asked before
+/// this.
+async fn open_room(
+    tx: &mut PgConnection,
+    maker: UserId,
+    workspace: WorkspaceId,
+    kind: ChannelKind,
+) -> Result<Started, AppError> {
+    let display_name: String = sqlx::query_scalar("SELECT display_name FROM users WHERE id = $1")
+        .bind(maker.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+    // A name the word filter blocks isn't a reason to refuse: the room goes without it.
+    let first = room_name(&display_name, 1).ok_or(AppError::NameTaken)?;
+    let texts = [display_name.as_str(), &words(&first)];
+    let owner = match word_filter::screen_name(tx, maker, workspace, &texts).await {
+        Ok(()) => display_name.as_str(),
+        Err(AppError::Filtered(_)) => "",
+        Err(e) => return Err(e),
+    };
+    let mut attempt = 1;
+    let (mut channel, told) = loop {
+        let name = room_name(owner, attempt).ok_or(AppError::NameTaken)?;
+        match workspaces::insert_channel(tx, maker, workspace, &name, kind, ChannelMedium::Voice)
+            .await
+        {
+            Err(AppError::NameTaken) if attempt < NAMES_TRIED => attempt += 1,
+            made => break made?,
+        }
+    };
+    sqlx::query(
+        "INSERT INTO temporary_rooms (channel_id, workspace_id, made_by) VALUES ($1, $2, $3)",
+    )
+    .bind(channel.id.as_uuid())
+    .bind(workspace.as_uuid())
+    .bind(maker.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    channel.topic = topic();
+    sqlx::query("UPDATE channels SET topic = $2 WHERE id = $1")
+        .bind(channel.id.as_uuid())
+        .bind(&channel.topic)
+        .execute(&mut *tx)
+        .await?;
+    channel.room = Some(RoomDto {
+        made_by: Some(maker),
+    });
+    Ok(Started { channel, told })
+}
+
+/// The words of `name`, as the word filter reads them.
+fn words(name: &ChannelName) -> String {
+    name.as_str().replace(['-', '_'], " ")
+}
+
+/// Rename the room `channel` as `actor`: its maker, or someone who manages channels.
+/// Returns who can see it, to tell them.
+pub(crate) async fn rename(
+    pool: &PgPool,
+    actor: UserId,
+    channel: ChannelId,
+    name: &ChannelName,
+) -> Result<Vec<UserId>, AppError> {
+    let mut tx = pool.begin().await?;
+    let room = find(&mut tx, actor, channel).await?;
+    ensure_runs(&mut tx, actor, &room, Power::ManageChannels).await?;
+    word_filter::screen_name(&mut tx, actor, room.workspace, &[&words(name)]).await?;
+    channel_settings::set_name(&mut tx, channel, name).await?;
+    let can_see = channel_settings::audience(&mut tx, channel, room.workspace, room.public).await?;
+    tx.commit().await?;
+    Ok(can_see)
+}
+
+/// Whether `channel` is a temporary room.
+pub(crate) async fn is_room(conn: &mut PgConnection, channel: ChannelId) -> Result<bool, AppError> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM temporary_rooms WHERE channel_id = $1)")
+            .bind(channel.as_uuid())
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+/// Whether `channel` is a room `user` made.
+pub(crate) async fn is_theirs(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM temporary_rooms WHERE channel_id = $1 AND made_by = $2)",
+    )
+    .bind(channel.as_uuid())
+    .bind(user.as_uuid())
+    .fetch_one(conn)
+    .await?)
+}
+
+/// `actor` may add `target` to the private `channel`: always, unless it's a room and
+/// either has blocked the other. Anyone makes a room, so adding someone to one mustn't be
+/// a way to reach a person who blocked you.
+pub(crate) async fn ensure_may_add(
+    conn: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+    target: UserId,
+) -> Result<(), AppError> {
+    if is_room(&mut *conn, channel).await?
+        && blocks::any_between(conn, actor, &[target.as_uuid()]).await?
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
+/// `workspace`'s choice, holding its row until the transaction ends when `lock`.
+async fn settings_of(
+    conn: &mut PgConnection,
+    workspace: WorkspaceId,
+    lock: bool,
+) -> Result<RoomSettingsDto, AppError> {
+    let sql = match lock {
+        true => "SELECT room_makers, max_open_rooms FROM workspaces WHERE id = $1 FOR UPDATE",
+        false => "SELECT room_makers, max_open_rooms FROM workspaces WHERE id = $1",
+    };
+    let (who, max_open): (String, i32) = sqlx::query_as(sql)
+        .bind(workspace.as_uuid())
+        .fetch_one(conn)
+        .await?;
+    Ok(RoomSettingsDto {
+        // An unknown spelling can't be stored (a CHECK); reading it as off fails closed.
+        who: RoomMakers::parse(&who).unwrap_or(RoomMakers::Nobody),
+        max_open: u32::try_from(max_open).unwrap_or(0),
+    })
+}
+
+/// `workspace`'s choice, for those who manage its settings.
+pub(crate) async fn settings(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+) -> Result<RoomSettingsDto, AppError> {
+    let mut conn = pool.acquire().await?;
+    standing::ensure_may_view(&mut conn, actor, workspace, Power::ManageSettings).await?;
+    settings_of(&mut conn, workspace, false).await
+}
+
+/// Set `workspace`'s choice as `actor`, who manages its settings; a change is audited.
+/// Rooms open already go on until they empty. Returns its members when it changed, to
+/// tell them.
+pub(crate) async fn set_settings(
+    pool: &PgPool,
+    actor: UserId,
+    workspace: WorkspaceId,
+    new: RoomSettingsDto,
+) -> Result<Vec<UserId>, AppError> {
+    if !(1..=MAX_MAX_OPEN).contains(&new.max_open) {
+        return Err(AppError::InvalidRequest(format!(
+            "between 1 and {MAX_MAX_OPEN} rooms may be open at once"
+        )));
+    }
+    let mut tx = pool.begin().await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageSettings).await?;
+    if settings_of(&mut tx, workspace, true).await? == new {
+        return Ok(Vec::new());
+    }
+    sqlx::query("UPDATE workspaces SET room_makers = $2, max_open_rooms = $3 WHERE id = $1")
+        .bind(workspace.as_uuid())
+        .bind(new.who.as_str())
+        .bind(i32::try_from(new.max_open).unwrap_or(i32::MAX))
+        .execute(&mut *tx)
+        .await?;
+    let detail = format!("{}, at most {} open", new.who.as_str(), new.max_open);
+    let action = AuditAction::RoomSettingsChanged;
+    moderation::record(&mut tx, workspace, actor, action, None, &detail).await?;
+    let members = workspaces::member_ids(&mut tx, workspace).await?;
+    tx.commit().await?;
+    Ok(members)
+}

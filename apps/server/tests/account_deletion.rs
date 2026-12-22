@@ -607,6 +607,8 @@ const EMPTIED: &[(&str, &str)] = &[
     ("friendships", "user_hi"),
     ("friend_requests", "from_id"),
     ("friend_requests", "to_id"),
+    // A temporary voice room goes on for whoever is in it, as nobody's.
+    ("temporary_rooms", "made_by"),
 ];
 
 #[sqlx::test(migrations = "./migrations")]
@@ -630,6 +632,7 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
         "INSERT INTO member_timeouts (workspace_id, user_id, until) \
          VALUES ($3, $1, now() + interval '1 day')",
         "INSERT INTO slow_mode_posts (channel_id, user_id, posted_at) VALUES ($2, $1, now())",
+        "INSERT INTO temporary_rooms (channel_id, workspace_id, made_by) VALUES ($2, $3, $1)",
         "INSERT INTO app_developer_actions (developer_id, action) \
          SELECT $1, 'register' WHERE $2::uuid IS NOT NULL AND $3::uuid IS NOT NULL",
         "INSERT INTO inbox_items (user_id, message_id, kind) \
@@ -687,6 +690,17 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     c.delete_account(&bob, delete_bob()).await;
     c.asked_days_ago(c.s.bob, 7).await;
     eventually(3, || c.deleted(c.s.bob)).await;
+
+    let room: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
+        .bind(c.s.a_general.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        room,
+        format!("room-{}", c.s.a_general),
+        "a room isn't named after them any more"
+    );
 
     let pointing: Vec<(String, String)> = sqlx::query_as(
         "SELECT cl.relname::text, a.attname::text FROM pg_constraint k \

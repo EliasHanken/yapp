@@ -64,6 +64,8 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::AiToolsDisabled => "ai_tools_disabled",
         AuditAction::AiTokenCreated => "ai_token_created",
         AuditAction::AiTokenRevoked => "ai_token_revoked",
+        AuditAction::RoomSettingsChanged => "room_settings_changed",
+        AuditAction::RoomEnded => "room_ended",
         AuditAction::Unknown => "unknown",
     }
 }

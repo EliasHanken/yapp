@@ -1452,6 +1452,9 @@ struct ChannelRow {
     muted: bool,
     muted_until: Option<time::OffsetDateTime>,
     slow_mode_s: i32,
+    /// It's a temporary room, and who made it.
+    is_room: bool,
+    room_maker: Option<Uuid>,
 }
 
 /// A workspace as listed for its viewer.
@@ -1467,6 +1470,7 @@ struct WorkspaceRow {
     /// The rules' version, 0 while there are none, and the one `viewer` agreed to.
     rules_version: i32,
     rules_accepted: i32,
+    room_makers: String,
 }
 
 /// What the app asking for the workspace list is told, beyond what every app is.
@@ -1497,7 +1501,7 @@ pub async fn list_workspaces(
         "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted FROM workspaces w \
+         m.rules_accepted_version AS rules_accepted, w.room_makers FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
@@ -1510,14 +1514,17 @@ pub async fn list_workspaces(
     let channels: Vec<ChannelRow> = sqlx::query_as(concat!(
         "SELECT c.id, c.workspace_id, c.name, c.kind, c.medium, c.last_seq, \
          coalesce(rs.seq, 0) AS last_read, c.topic, c.slow_mode_s, \
-         cm.user_id IS NOT NULL AS muted, cm.until AS muted_until \
+         cm.user_id IS NOT NULL AS muted, cm.until AS muted_until, \
+         r.channel_id IS NOT NULL AS is_room, r.made_by AS room_maker \
          FROM channels c \
+         LEFT JOIN temporary_rooms r ON r.channel_id = c.id \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          LEFT JOIN channel_mutes cm ON cm.channel_id = c.id AND cm.user_id = $1 \
              AND (cm.until IS NULL OR cm.until > now()) \
          WHERE c.kind <> 'direct' AND ",
         authz::readable_predicate!("$1"),
-        " ORDER BY c.created_at, c.name"
+        // Temporary rooms last, whatever is made after them.
+        " ORDER BY r.channel_id IS NOT NULL, c.created_at, c.name"
     ))
     .bind(viewer.as_uuid())
     .fetch_all(pool)
@@ -1555,6 +1562,9 @@ pub async fn list_workspaces(
                             true => u32::try_from(c.slow_mode_s).unwrap_or(0),
                             false => 0,
                         },
+                        room: c.is_room.then(|| yapp_protocol::rooms::RoomDto {
+                            made_by: c.room_maker.map(UserId::from_uuid),
+                        }),
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
@@ -1577,6 +1587,8 @@ pub async fn list_workspaces(
                         u32::try_from(w.rules_version).unwrap_or(0),
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
+                may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
+                    .is_some_and(|who| who.include(role)),
             })
         })
         .collect()

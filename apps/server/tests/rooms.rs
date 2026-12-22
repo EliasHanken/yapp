@@ -1,0 +1,614 @@
+//! Temporary voice rooms (docs/plans/2026-12-22-temporary-rooms.md): any member makes
+//! one, one at a time; it's a voice channel in every way, until nobody has been in it for
+//! a while; admins turn them off or limit them.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/peace.rs"]
+mod peace;
+mod support;
+
+use std::time::Duration;
+
+use reqwest::{Method, Response, StatusCode};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use support::{Ctx, Ws, error_code, next_matching};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId, WorkspaceId};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{
+    AuditAction, AuditLogResponse, ChannelDto, ListWorkspacesResponse, WorkspaceDto,
+};
+use yapp_protocol::rooms::{RoomSettingsDto, StartRoomResponse};
+use yapp_server::app::Config;
+
+/// Rooms that stay `empty_for` once empty, looked at often.
+fn emptying(empty_for: Duration) -> Config {
+    Config {
+        room_empty_for: empty_for,
+        rooms_every: Duration::from_millis(20),
+        voice_grace: Duration::from_millis(50),
+        ..Config::default()
+    }
+}
+
+/// Long enough that no room ends by itself during a test.
+const LONG: Duration = Duration::from_secs(600);
+/// Short enough to wait for.
+const SHORT: Duration = Duration::from_millis(400);
+const VOICE: &[&str] = &["resume.v1", "directory.v1", "voice.v1"];
+
+impl Ctx {
+    /// A request from an app that speaks `rooms.v1`.
+    async fn call(&self, token: &str, method: Method, path: &str, body: Option<Value>) -> Response {
+        let mut request = self
+            .http
+            .request(method, self.url(path))
+            .header("yapp-features", "rooms.v1")
+            .bearer_auth(token);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        request.send().await.unwrap()
+    }
+
+    async fn start(&self, token: &str, ws: WorkspaceId, private: bool) -> Response {
+        let path = format!("/v1/workspaces/{ws}/rooms");
+        let body = json!({ "private": private });
+        self.call(token, Method::POST, &path, Some(body)).await
+    }
+
+    async fn room(&self, token: &str, ws: WorkspaceId, private: bool) -> ChannelDto {
+        let r = self.start(token, ws, private).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<StartRoomResponse>().await.unwrap().channel
+    }
+
+    async fn end(&self, token: &str, room: ChannelId) -> StatusCode {
+        let path = format!("/v1/rooms/{room}");
+        self.call(token, Method::DELETE, &path, None).await.status()
+    }
+
+    async fn name(&self, token: &str, room: ChannelId, name: &str) -> Response {
+        let path = format!("/v1/rooms/{room}/name");
+        let body = json!({ "name": name });
+        self.call(token, Method::PUT, &path, Some(body)).await
+    }
+
+    async fn set_rooms(&self, token: &str, ws: WorkspaceId, who: &str, max: u32) -> Response {
+        let path = format!("/v1/workspaces/{ws}/room-settings");
+        let body = json!({ "who": who, "max_open": max });
+        self.call(token, Method::PUT, &path, Some(body)).await
+    }
+
+    async fn workspace(&self, token: &str, ws: WorkspaceId) -> WorkspaceDto {
+        let r = self.get(token, "/v1/workspaces").await;
+        let all: ListWorkspacesResponse = r.json().await.unwrap();
+        all.workspaces.into_iter().find(|w| w.id == ws).unwrap()
+    }
+
+    async fn sees(&self, token: &str, channel: ChannelId) -> bool {
+        let channels = self.workspace(token, self.s.ws_a).await.channels;
+        channels.iter().any(|c| c.id == channel)
+    }
+
+    async fn join(&self, token: &str, channel: ChannelId) -> StatusCode {
+        let path = format!("/v1/channels/{channel}/voice");
+        let body = json!({ "self_mute": true, "self_deaf": false });
+        self.call(token, Method::PUT, &path, Some(body))
+            .await
+            .status()
+    }
+
+    async fn leave(&self, token: &str) {
+        self.delete(token, "/v1/voice").await;
+    }
+
+    async fn add_to(&self, token: &str, channel: ChannelId, user: UserId) -> StatusCode {
+        let path = format!("/v1/channels/{channel}/members/{user}");
+        self.call(token, Method::PUT, &path, None).await.status()
+    }
+
+    async fn audit_of(&self, token: &str, ws: WorkspaceId) -> Vec<(AuditAction, String)> {
+        let r = self.get(token, &format!("/v1/workspaces/{ws}/audit")).await;
+        let log: AuditLogResponse = r.json().await.unwrap();
+        let said = |e: yapp_protocol::http::AuditEntryDto| (e.action, e.detail);
+        log.entries.into_iter().map(said).collect()
+    }
+
+    /// Wait until `token` no longer sees `channel`.
+    async fn gone(&self, token: &str, channel: ChannelId) {
+        for _ in 0..100 {
+            if !self.sees(token, channel).await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the room is still there");
+    }
+}
+
+async fn told_to_refetch(ws: &mut Ws) {
+    next_matching(ws, "directory.changed", |f| {
+        matches!(f, ServerFrame::DirectoryChanged).then_some(())
+    })
+    .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn any_member_makes_a_room_everyone_sees_and_joins(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let mut alices = c.gateway_with(&alice, VOICE).await;
+    let _bobs = c.gateway_with(&bob, VOICE).await;
+    assert!(c.workspace(&bob, ws).await.may_start_rooms);
+
+    let room = c.room(&bob, ws, false).await;
+    assert_eq!(room.name, "bobs-room");
+    assert_eq!(
+        (room.kind, room.medium),
+        (ChannelKind::Public, ChannelMedium::Voice)
+    );
+    assert_eq!(room.room.unwrap().made_by, Some(c.s.bob));
+    assert!(
+        room.topic.contains("deleted"),
+        "every app shows what becomes of its messages: {:?}",
+        room.topic
+    );
+
+    told_to_refetch(&mut alices).await;
+    let seen = c.workspace(&alice, ws).await.channels;
+    assert_eq!(seen.last(), Some(&room), "last, and marked as a room");
+    assert_eq!(c.join(&bob, room.id).await, StatusCode::OK);
+    assert_eq!(c.join(&alice, room.id).await, StatusCode::OK);
+    // The connection that was open when it was made hears what happens in it.
+    next_matching(&mut alices, "voice.joined", |f| {
+        matches!(f, ServerFrame::VoiceJoined(s) if s.user_id == c.s.bob).then_some(())
+    })
+    .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_at_a_time_and_a_taken_name_gets_a_number(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let bob = c.login("bob").await;
+    let ws = c.s.ws_a;
+    let first = c.room(&bob, ws, false).await;
+    assert_eq!(c.room(&bob, ws, false).await.id, first.id, "the same one");
+    let private = c.start(&bob, ws, true).await;
+    assert_eq!(private.status(), StatusCode::CONFLICT, "yours is open");
+
+    let (_, twin) = c.joined("bob2", ws, "member").await;
+    sqlx::query("UPDATE users SET display_name = 'Bob' WHERE username = 'bob2'")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(c.room(&twin, ws, false).await.name, "bobs-room-2");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn outsiders_and_older_apps_cant_make_one(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (bob, carol) = (c.login("bob").await, c.login("carol").await);
+    let ws = c.s.ws_a;
+    let outside = c.start(&carol, ws, false).await;
+    assert_eq!(outside.status(), StatusCode::NOT_FOUND);
+    let path = format!("/v1/workspaces/{ws}/rooms");
+    let older = c.post_json(&bob, &path, &json!({})).await;
+    assert_eq!(error_code(older).await, "unknown_endpoint");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_private_room_is_for_those_added(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let (dan_id, dan) = c.joined("dan", ws, "member").await;
+    let (eve_id, _) = c.joined("eve", ws, "member").await;
+    let _alices = c.gateway_with(&alice, VOICE).await;
+
+    let room = c.room(&bob, ws, true).await;
+    assert_eq!(room.kind, ChannelKind::Private);
+    assert!(!c.sees(&alice, room.id).await, "not even the owner");
+    assert_eq!(c.join(&alice, room.id).await, StatusCode::NOT_FOUND);
+    assert_eq!(c.end(&alice, room.id).await, StatusCode::NOT_FOUND);
+
+    assert_eq!(
+        c.add_to(&bob, room.id, dan_id).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(c.sees(&dan, room.id).await);
+    assert_eq!(
+        c.add_to(&dan, room.id, eve_id).await,
+        StatusCode::NO_CONTENT,
+        "anyone in it adds people"
+    );
+    // Its maker takes people out; others in it can't.
+    let member = |who: UserId| format!("/v1/channels/{}/members/{who}", room.id);
+    let r = c.delete(&dan, &member(eve_id)).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = c.delete(&bob, &member(dan_id)).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert!(!c.sees(&dan, room.id).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_is_added_to_a_room_across_a_block(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let bob = c.login("bob").await;
+    let ws = c.s.ws_a;
+    let (dan_id, dan) = c.joined("dan", ws, "member").await;
+    let room = c.room(&bob, ws, true).await;
+    let path = format!("/v1/account/blocks/{}", c.s.bob);
+    let r = c.call(&dan, Method::PUT, &path, None).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(c.add_to(&bob, room.id, dan_id).await, StatusCode::FORBIDDEN);
+    assert!(!c.sees(&dan, room.id).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn it_ends_after_the_last_person_leaves_with_everything_in_it(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(SHORT)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let mut alices = c.gateway_with(&alice, VOICE).await;
+    let _bobs = c.gateway_with(&bob, VOICE).await;
+    let room = c.room(&bob, ws, false).await;
+    assert_eq!(c.join(&bob, room.id).await, StatusCode::OK);
+    let sent = c.said(&bob, room.id, "only here").await;
+    let r = c
+        .http
+        .post(c.url(&format!("/v1/channels/{}/attachments", room.id)))
+        .query(&[("name", "cat.txt")])
+        .bearer_auth(&bob)
+        .body("meow")
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    let file: Value = r.json().await.unwrap();
+    let file = file["id"].as_str().unwrap().to_owned();
+
+    tokio::time::sleep(SHORT * 2).await;
+    assert!(c.sees(&alice, room.id).await, "someone is in it");
+    told_to_refetch(&mut alices).await;
+
+    c.leave(&bob).await;
+    c.gone(&alice, room.id).await;
+    told_to_refetch(&mut alices).await;
+    assert!(!c.sees(&bob, room.id).await);
+    assert_eq!(c.join(&bob, room.id).await, StatusCode::NOT_FOUND);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE id = $1")
+        .bind(sent.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    let mut stored = true;
+    for _ in 0..40 {
+        stored = c.srv.state().objects.open(&file).await.unwrap().is_some();
+        if !stored {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!stored, "its files go too");
+    // Free to make another.
+    assert_ne!(c.room(&bob, ws, false).await.id, room.id);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_nobody_joined_ends_too_and_a_channel_never_does(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(SHORT)).await;
+    let bob = c.login("bob").await;
+    let room = c.room(&bob, c.s.ws_a, false).await;
+    c.gone(&bob, room.id).await;
+    assert!(c.sees(&bob, c.s.a_general).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_restart_leaves_no_dead_room(pool: PgPool) {
+    let mut c = Ctx::with_config(pool, emptying(LONG)).await;
+    let bob = c.login("bob").await;
+    let _bobs = c.gateway_with(&bob, VOICE).await;
+    let room = c.room(&bob, c.s.ws_a, false).await;
+    assert_eq!(c.join(&bob, room.id).await, StatusCode::OK);
+    c.srv = yapp_server::app::spawn(
+        yapp_server::app::AppState::with_config(c.pool.clone(), emptying(SHORT)),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(c.sees(&bob, room.id).await, "a fresh wait");
+    c.gone(&bob, room.id).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn ending_one_takes_everyone_out_and_is_audited_when_it_isnt_yours(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let (_, dan) = c.joined("dan", ws, "member").await;
+    let (_, mod_) = c.joined("mona", ws, "moderator").await;
+    let mut dans = c.gateway_with(&dan, VOICE).await;
+
+    let room = c.room(&bob, ws, false).await;
+    assert_eq!(c.join(&dan, room.id).await, StatusCode::OK);
+    assert_eq!(c.end(&dan, room.id).await, StatusCode::FORBIDDEN);
+    assert_eq!(c.end(&mod_, c.s.a_general).await, StatusCode::NOT_FOUND);
+    assert_eq!(c.end(&mod_, room.id).await, StatusCode::NO_CONTENT);
+    next_matching(&mut dans, "voice.seat nowhere", |f| {
+        matches!(f, ServerFrame::VoiceSeat { channel_id: None }).then_some(())
+    })
+    .await;
+    assert!(!c.sees(&dan, room.id).await);
+    let log = c.audit_of(&mod_, ws).await;
+    assert_eq!(log, [(AuditAction::RoomEnded, "bobs-room".to_owned())]);
+
+    // Your own isn't moderation.
+    let again = c.room(&bob, ws, false).await;
+    assert_eq!(c.end(&bob, again.id).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.audit_of(&alice, ws).await.len(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn its_maker_and_admins_rename_it(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let (_, dan) = c.joined("dan", ws, "member").await;
+    let room = c.room(&bob, ws, false).await.id;
+    let named = async |token: &str| {
+        let channels = c.workspace(token, ws).await.channels;
+        let found = channels.into_iter().find(|ch| ch.id == room);
+        found.unwrap().name
+    };
+    let r = c.name(&bob, room, "Movie night").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(named(&dan).await, "movie-night");
+    let taken = c.name(&bob, room, "general").await;
+    assert_eq!(error_code(taken).await, "name_taken");
+    let r = c.name(&dan, room, "mine").await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = c.name(&alice, room, "late-show").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = c.name(&alice, c.s.a_general, "lobby").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "not a room");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_word_filter_reads_names(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    for word in ["darn", "bobs"] {
+        let path = format!("/v1/workspaces/{ws}/word-filter");
+        let body = json!({ "pattern": word, "action": "block" });
+        let r = c.post_json(&alice, &path, &body).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    let room = c.room(&bob, ws, false).await;
+    assert_eq!(room.name, "room", "a display name it blocks is left out");
+    let r = c.name(&bob, room.id, "darn it").await;
+    assert_eq!(error_code(r).await, "filtered");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn time_outs_lockdowns_and_rules_hold_here_too(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let room = c.room(&bob, ws, false).await.id;
+    c.time_out(&alice, ws, c.s.bob, 5).await;
+    for r in [
+        c.start(&bob, ws, false).await,
+        c.name(&bob, room, "quiet").await,
+    ] {
+        assert_eq!(error_code(r).await, "timed_out");
+    }
+    assert_eq!(c.end(&bob, room).await, StatusCode::FORBIDDEN);
+    assert!(c.sees(&alice, room).await, "it goes on for the others");
+
+    let (_, dan) = c.joined("dan", ws, "member").await;
+    c.lock_down(&alice, ws).await;
+    let r = c.start(&dan, ws, false).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "joined just before it");
+    c.lift_lockdown(&alice, ws).await;
+    sqlx::query("UPDATE workspaces SET rules = 'be kind', rules_version = 1 WHERE id = $1")
+        .bind(ws.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = c.start(&dan, ws, false).await;
+    assert_eq!(error_code(r).await, "rules_not_accepted");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn admins_choose_who_makes_them_and_how_many(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let (_, mod_) = c.joined("mona", ws, "moderator").await;
+    let mut bobs = c.gateway_with(&bob, VOICE).await;
+    let path = format!("/v1/workspaces/{ws}/room-settings");
+    let r = c.call(&alice, Method::GET, &path, None).await;
+    let settings: RoomSettingsDto = r.json().await.unwrap();
+    assert_eq!(
+        (settings.who.as_str(), settings.max_open),
+        ("everyone", 10),
+        "how it starts"
+    );
+    for (token, method, body) in [
+        (&bob, Method::GET, None),
+        (
+            &mod_,
+            Method::PUT,
+            Some(json!({ "who": "nobody", "max_open": 1 })),
+        ),
+    ] {
+        let r = c.call(token, method, &path, body).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    }
+    for max in [0, 51] {
+        let r = c.set_rooms(&alice, ws, "everyone", max).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{max}");
+    }
+
+    // One open at most.
+    assert_eq!(
+        c.set_rooms(&alice, ws, "everyone", 1).await.status(),
+        StatusCode::OK
+    );
+    told_to_refetch(&mut bobs).await;
+    let room = c.room(&mod_, ws, false).await;
+    let full = c.start(&bob, ws, false).await;
+    assert_eq!(full.status(), StatusCode::CONFLICT);
+    c.end(&mod_, room.id).await;
+
+    c.set_rooms(&alice, ws, "moderators", 5).await;
+    assert!(!c.workspace(&bob, ws).await.may_start_rooms);
+    assert_eq!(
+        c.start(&bob, ws, false).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let room = c.room(&mod_, ws, false).await;
+
+    // Off: no new ones, and those open go on.
+    c.set_rooms(&alice, ws, "nobody", 5).await;
+    assert_eq!(
+        c.start(&alice, ws, false).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(c.sees(&bob, room.id).await);
+    // Saying the same again isn't a change.
+    c.set_rooms(&alice, ws, "nobody", 5).await;
+    let log: Vec<String> = c
+        .audit_of(&alice, ws)
+        .await
+        .into_iter()
+        .filter(|(a, _)| *a == AuditAction::RoomSettingsChanged)
+        .map(|(_, detail)| detail)
+        .collect();
+    assert_eq!(
+        log,
+        [
+            "nobody, at most 5 open",
+            "moderators, at most 5 open",
+            "everyone, at most 1 open"
+        ]
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn it_outlives_its_makers_leaving(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let _bobs = c.gateway_with(&bob, VOICE).await;
+    let _alices = c.gateway_with(&alice, VOICE).await;
+    let room = c.room(&bob, ws, false).await.id;
+    c.join(&bob, room).await;
+    c.join(&alice, room).await;
+    let ban = format!("/v1/workspaces/{ws}/bans/{}", c.s.bob);
+    c.put_json(&alice, &ban, &json!({})).await;
+    assert_eq!(c.srv.state().hub.voice_channel_of(c.s.bob), None);
+    assert!(c.sees(&alice, room).await);
+    assert_eq!(c.srv.state().hub.voice_channel_of(c.s.alice), Some(room));
+    assert_eq!(c.end(&bob, room).await, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_from_before_live_lists_is_closed_to_resync(pool: PgPool) {
+    use futures_util::StreamExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let room = c.room(&bob, c.s.ws_a, false).await.id;
+    let mut old = c.gateway(&alice).await;
+    assert_eq!(c.end(&bob, room).await, StatusCode::NO_CONTENT);
+    let closed = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match old.next().await {
+                Some(Ok(Message::Close(_))) | None => return,
+                Some(_) => {}
+            }
+        }
+    });
+    closed.await.expect("it fetches its list again");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sending_later_into_a_room_is_refused(pool: PgPool) {
+    let c = Ctx::with_config(pool, emptying(LONG)).await;
+    let bob = c.login("bob").await;
+    let room = c.room(&bob, c.s.ws_a, false).await.id;
+    let at = time::OffsetDateTime::now_utc() + time::Duration::hours(1);
+    let at = at
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let body = json!({
+        "client_message_id": yapp_domain::ClientMessageId::new(),
+        "body": "later",
+        "send_at": at,
+    });
+    let later = async |channel: ChannelId| {
+        let path = format!("/v1/channels/{channel}/scheduled");
+        c.post_json(&bob, &path, &body).await.status()
+    };
+    assert_eq!(later(room).await, StatusCode::BAD_REQUEST);
+    assert_eq!(later(c.s.a_general).await, StatusCode::CREATED);
+}
+
+#[test]
+fn a_visit_between_two_looks_starts_the_wait_again() {
+    use std::time::Instant;
+    use yapp_server::hub::{Hub, KillSwitch, Registration};
+    const WAIT: Duration = Duration::from_secs(180);
+    let hub = Hub::new(16);
+    let (user, session) = (UserId::new(), yapp_domain::SessionId::new());
+    let room = ChannelId::new();
+    let (tx, _rx) = tokio::sync::mpsc::channel(16);
+    hub.register(Registration {
+        conn: hub.next_conn_id(),
+        user,
+        session,
+        channels: vec![room],
+        channels_as_of: Instant::now(),
+        tx,
+        kill: KillSwitch::new(),
+        chosen: Default::default(),
+        presence_rev: 0,
+        blocks: Default::default(),
+        wants_presence: false,
+        wants_voice: true,
+        wants_typing: false,
+        wants_directory: false,
+        wants_calls: false,
+        wants_threads: false,
+        wants_thread_follows: false,
+        wants_forums: false,
+        wants_moderation: false,
+        wants_reminders: false,
+        wants_account: false,
+        wants_profile_extras: false,
+        wants_dm_requests: false,
+        wants_voice_pings: false,
+        wants_friends: false,
+        wants_direct_calls: false,
+    });
+    let made = Instant::now();
+    assert!(hub.empty_rooms(&[room], made, WAIT).is_empty());
+    assert_eq!(hub.empty_rooms(&[room], made + WAIT, WAIT), [room]);
+
+    // No look falls between the two.
+    hub.join_voice(user, session, room, false, false).unwrap();
+    hub.leave_voice_in(user, room);
+    assert!(hub.empty_rooms(&[room], made + WAIT, WAIT).is_empty());
+    let later = made + WAIT + Duration::from_secs(5);
+    assert_eq!(hub.empty_rooms(&[room], later, WAIT), [room]);
+
+    // Someone in it keeps it, however long they stay.
+    hub.join_voice(user, session, room, false, false).unwrap();
+    let much_later = made + 10 * WAIT;
+    assert!(hub.empty_rooms(&[room], much_later, WAIT).is_empty());
+}

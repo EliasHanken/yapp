@@ -46,6 +46,9 @@ pub enum Power {
     ManageWordFilter,
     /// Make, renew and delete incoming webhooks (docs/plans/2026-12-19-webhooks.md).
     ManageWebhooks,
+    /// End someone else's temporary voice room, and make one where only moderators may
+    /// ([`crate::RoomMakers`], docs/plans/2026-12-22-temporary-rooms.md).
+    EndRooms,
 }
 
 impl Power {
@@ -77,6 +80,7 @@ impl Role {
                     | TimeOut
                     | SetSlowMode
                     | Lockdown
+                    | EndRooms
             ),
             Role::Member | Role::Unknown => false,
         }
@@ -125,6 +129,7 @@ mod tests {
             TimeOut,
             SetSlowMode,
             Lockdown,
+            EndRooms,
         ] {
             assert!(Role::Moderator.may(power), "{power:?}");
         }

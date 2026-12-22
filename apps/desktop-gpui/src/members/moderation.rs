@@ -403,6 +403,12 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AiTokenRevoked => {
             format!("{actor} revoked {target}'s AI token “{}”", entry.detail)
         }
+        AuditAction::RoomSettingsChanged => {
+            format!("{actor} set who makes voice rooms: {}", entry.detail)
+        }
+        AuditAction::RoomEnded => {
+            format!("{actor} ended {target}'s voice room {}", entry.detail)
+        }
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",

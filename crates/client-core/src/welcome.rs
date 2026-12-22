@@ -154,6 +154,7 @@ mod tests {
                     lockdown: None,
                     timed_out_until: None,
                     rules_pending,
+                    may_start_rooms: false,
                 })
                 .collect(),
             direct: Vec::new(),

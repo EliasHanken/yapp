@@ -1,6 +1,6 @@
 //! Who is in a private channel (M1 slice 4c). Anyone in a private channel may add people
-//! from its workspace; the owner and admins (when in the channel) may remove them; anyone
-//! may leave. While timed out you may only leave. Public channels include the whole
+//! from its workspace; the owner and admins (when in the channel) may remove them, and so
+//! may a temporary room's maker ([`crate::rooms`]); anyone may leave. While timed out you may only leave. Public channels include the whole
 //! workspace, and a direct-message conversation's people are fixed (another set of people
 //! is another conversation).
 
@@ -12,6 +12,7 @@ use yapp_protocol::http::UserDto;
 use crate::authz;
 use crate::error::AppError;
 use crate::profiles::user_dto;
+use crate::rooms;
 use crate::standing::{self, Standing};
 
 /// The people who can read `channel`, by username.
@@ -54,6 +55,7 @@ pub async fn add(
     let workspace = private_channel(&mut tx, actor, channel).await?;
     // Being in the channel is enough, but not while timed out.
     Standing::of(&mut tx, actor, workspace).await?.may_act()?;
+    rooms::ensure_may_add(&mut tx, actor, channel, target).await?;
     // Share-lock the target's workspace membership until commit, so a concurrent removal
     // from the workspace either waits and then deletes this row too, or wins and makes
     // this find no membership. Otherwise a row could outlive the membership and come
@@ -89,7 +91,12 @@ pub async fn remove(
     let mut tx = pool.begin().await?;
     let workspace = private_channel(&mut tx, actor, channel).await?;
     if target != actor {
-        standing::ensure_may(&mut tx, actor, workspace, Power::ManageChannels).await?;
+        match rooms::is_theirs(&mut tx, actor, channel).await? {
+            true => Standing::of(&mut tx, actor, workspace).await?.may_act()?,
+            false => {
+                standing::ensure_may(&mut tx, actor, workspace, Power::ManageChannels).await?;
+            }
+        }
     }
     let done = sqlx::query("DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2")
         .bind(channel.as_uuid())

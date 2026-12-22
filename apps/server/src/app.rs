@@ -93,6 +93,12 @@ pub struct Config {
     pub sign_ups_per_workspace_per_hour: usize,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
+    /// How long a temporary room stays with nobody in voice in it, and how often the open
+    /// ones are looked at (docs/plans/2026-12-22-temporary-rooms.md).
+    pub room_empty_for: Duration,
+    pub rooms_every: Duration,
+    /// Rooms one person may make or rename: each redraws everyone's channel list.
+    pub rooms_per_user: (usize, Duration),
     /// The media server carrying voice audio (M2a slice 2); without one, voice seats
     /// come without a way to connect audio.
     pub media: Option<Arc<dyn MediaBackend>>,
@@ -217,6 +223,9 @@ impl Default for Config {
             workspace_sign_ups_per_hour: 30,
             sign_ups_per_workspace_per_hour: 10,
             voice_grace: crate::voice::DEFAULT_GRACE,
+            room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
+            rooms_every: crate::rooms::LOOK_EVERY,
+            rooms_per_user: (10, Duration::from_secs(10 * 60)),
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
             gifs: None,
@@ -295,6 +304,7 @@ pub struct AppState {
     pub friend_request_limiter: Arc<LoginLimiter>,
     /// Small changes per account ([`Config::changes`]).
     pub change_limiter: Arc<LoginLimiter>,
+    pub room_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
     /// Crash reports kept from each account, and from every account together, over a
     /// rolling day; and which crashes each account sent today.
@@ -421,6 +431,10 @@ impl AppState {
             friend_request_limiter: Arc::new(LoginLimiter::new(
                 config.friend_requests_per_user.0,
                 config.friend_requests_per_user.1,
+            )),
+            room_limiter: Arc::new(LoginLimiter::new(
+                config.rooms_per_user.0,
+                config.rooms_per_user.1,
             )),
             crash_report_limiter: Arc::new(LoginLimiter::new(
                 config.crash_reports_per_user.0,
@@ -583,6 +597,7 @@ impl AppState {
             RateLimitKind::ForumPosts => &self.forum_post_limiter,
             RateLimitKind::Reports => &self.report_limiter,
             RateLimitKind::FriendRequests => &self.friend_request_limiter,
+            RateLimitKind::Rooms => &self.room_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -690,6 +705,13 @@ pub fn router(state: AppState) -> Router {
             get(http::list_workspaces).post(http::create_workspace),
         )
         .route("/v1/workspaces/{id}/channels", post(http::create_channel))
+        .route("/v1/workspaces/{id}/rooms", post(crate::rooms::http::start))
+        .route(
+            "/v1/workspaces/{id}/room-settings",
+            get(crate::rooms::http::settings).put(crate::rooms::http::set_settings),
+        )
+        .route("/v1/rooms/{id}", delete(crate::rooms::http::end))
+        .route("/v1/rooms/{id}/name", put(crate::rooms::http::rename))
         .route("/v1/dms", post(http::open_direct))
         .route("/v1/dms/requests", get(crate::dm_requests::http::list))
         .route(
@@ -1217,6 +1239,7 @@ async fn spawn_inner(
     crate::friends::spawn_sweeper(state.clone());
     crate::inbox::spawn_sweeper(state.clone());
     crate::media::spawn_revoker(state.clone());
+    crate::rooms::spawn_keeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());

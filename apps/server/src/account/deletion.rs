@@ -359,6 +359,10 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM member_timeouts WHERE user_id = $1",
         "DELETE FROM slow_mode_posts WHERE user_id = $1",
         "DELETE FROM app_developer_actions WHERE developer_id = $1",
+        // A temporary room goes on for whoever is in it, without their name.
+        "UPDATE channels c SET name = 'room-' || c.id FROM temporary_rooms r \
+         WHERE r.channel_id = c.id AND r.made_by = $1",
+        "UPDATE temporary_rooms SET made_by = NULL WHERE made_by = $1",
     ] {
         sqlx::query(table).bind(id).execute(&mut *tx).await?;
     }
