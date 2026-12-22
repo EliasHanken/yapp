@@ -40,7 +40,6 @@ use crate::{Audio, LiveKitEngine};
 
 mod leaving;
 mod microphone;
-mod reception;
 
 use microphone::{Microphone, may_speak};
 
@@ -158,9 +157,11 @@ impl LiveKitCall {
         };
         let devices_opened = devices.is_some().then(|| started.elapsed());
         let track = LocalAudioTrack::create_audio_track("microphone", source);
+        // Muted before it is published, so a muted join never sends a sound.
+        let microphone = Microphone::new(track.clone(), controls.send);
         let set_chain: SetChain = if devices.is_some() {
-            let track = track.clone();
-            Box::new(move |chain| set_chain(&track, chain))
+            let microphone = microphone.clone();
+            Box::new(move |chain| microphone.set_chain(chain))
         } else {
             // Headless: libwebrtc processes nothing; there is nothing to set.
             Box::new(|_| {})
@@ -171,14 +172,9 @@ impl LiveKitCall {
             controls.noise_suppression,
             events.clone(),
         );
-        // Muted before it is published, so a muted join never sends a sound.
-        let microphone = Microphone::new(track.clone(), controls.send);
         let mut options = room_options();
         if pass.microphone {
-            options.publish_tracks = vec![(
-                LocalTrack::Audio(track.clone()),
-                microphone_publish_options(),
-            )];
+            options.publish_tracks = vec![(LocalTrack::Audio(track), microphone_publish_options())];
         }
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
@@ -225,7 +221,8 @@ impl LiveKitCall {
                 events.clone(),
             )
         });
-        let meter = meter::watch(track, events.clone());
+        let measured = microphone.clone();
+        let meter = meter::watch(move || measured.track(), events.clone());
         let keeper = tokio::spawn(microphone.clone().keep(room.clone(), events.clone()));
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
@@ -343,7 +340,7 @@ impl Call for LiveKitCall {
                 let switched = devices::select(&platform, kind, device.as_ref(), IfGone::Fail);
                 if kind == DeviceKind::Input {
                     microphone.with_sending(|sending| {
-                        if !*sending && platform.is_recording_initialized() {
+                        if !sending && platform.is_recording_initialized() {
                             let _ = platform.stop_recording();
                         }
                     });
@@ -639,9 +636,7 @@ async fn follow(
             }
             RoomEvent::LocalTrackRepublished { publication, .. } => {
                 if publication.source() == TrackSource::Microphone {
-                    microphone.republished();
-                    // This may come after the reconnect's end, and nothing after it.
-                    microphone.look();
+                    microphone.republished(&room, &publication).await;
                 }
                 for sent in &sent {
                     sent.republished(&room, &publication).await;

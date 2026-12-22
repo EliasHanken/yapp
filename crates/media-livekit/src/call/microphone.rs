@@ -13,9 +13,13 @@
 //! A track can also be in the room as far as the SDK knows, and not as far as the media
 //! server does. So after each reconnect, [`reception`] looks whether the server receives
 //! it; one that isn't goes out, and is brought back the same way.
+//!
+//! What's brought back is a new track of the same sound ([`Microphone::renew`]). The one
+//! before is closed for good, and goes out if the SDK still puts it back late: others
+//! never get you twice.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use livekit::prelude::*;
@@ -23,8 +27,9 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
 
-use super::microphone_publish_options;
-use super::reception::{self, Numbers, Reception};
+use super::{microphone_publish_options, set_chain};
+use crate::noise::Chain;
+use crate::reception::{self, Numbers, Reception, Unanswered};
 use crate::taking_out::take_out;
 
 /// The waits before each try to bring the microphone back.
@@ -39,85 +44,143 @@ const WAITS: [Duration; 4] = [
 /// you should soon hear that it's no use, and can try again yourself.
 const TRYING: Duration = Duration::from_secs(10);
 
+/// The wait after taking out one the server doesn't know, before another is published. The
+/// SDK tells of it 150 ms later. A track announced before that is taken for the one that
+/// goes: LiveKit (1.14) gives what came unasked to the next of its kind.
+const UNTIL_GONE: Duration = Duration::from_secs(1);
+
+/// The wait before looking again at one that should send and doesn't.
+const AGAIN: Duration = Duration::from_secs(5);
+
 /// Cheap to clone.
 #[derive(Clone)]
 pub(super) struct Microphone {
-    track: LocalAudioTrack,
-    /// Whether it should send, as last applied. Held while carrying that out, so nothing
-    /// that finishes late can undo a mute.
-    sending: Arc<Mutex<bool>>,
+    /// Held while carrying out whether it sends, so nothing that finishes late can undo a
+    /// mute.
+    now: Arc<Mutex<Now>>,
     /// How often the right to speak was taken away: a track published meanwhile is dead.
     silenced: Arc<AtomicU64>,
     /// Asks [`Microphone::keep`] to look whether it's still in the room.
     look: Arc<Notify>,
-    /// Muted when it was looked at, so whether the server receives it is still to be seen.
+    /// It sent nothing when it was looked at, muted as a rule: whether the server receives
+    /// it is still to be seen.
     unseen: Arc<AtomicBool>,
-    /// See [`reception::watch`].
-    unanswered: Arc<AtomicU32>,
-    /// The server was sent it without being told of it, and still holds what came: see
-    /// [`Microphone::publish`].
-    held: Arc<AtomicBool>,
+    /// For the connection there is now.
+    pub(super) unanswered: Arc<Mutex<Unanswered>>,
+}
+
+/// The track that is your microphone now, and how it is to be.
+struct Now {
+    track: LocalAudioTrack,
+    /// Whether it should send, as last applied.
+    sending: bool,
+    /// Libwebrtc's part of the noise suppression, once it was set.
+    chain: Option<Chain>,
+}
+
+impl Now {
+    fn carry_out(&self) {
+        if self.sending {
+            self.track.unmute();
+        } else {
+            close(&self.track);
+        }
+    }
+
+    fn set_chain(&self) {
+        if let Some(chain) = self.chain {
+            set_chain(&self.track, chain);
+        }
+    }
+
+    fn id(&self) -> String {
+        self.track.rtc_track().id()
+    }
+}
+
+fn close(track: &LocalAudioTrack) {
+    track.mute();
+    // Muting a muted track does nothing, and publishing may have enabled this one just as
+    // it was muted.
+    track.disable();
 }
 
 impl Microphone {
     /// `track`, muted from here on unless it's to `send`.
     pub(super) fn new(track: LocalAudioTrack, send: bool) -> Self {
         let microphone = Microphone {
-            track,
-            sending: Arc::new(Mutex::new(send)),
+            now: Arc::new(Mutex::new(Now {
+                track,
+                sending: send,
+                chain: None,
+            })),
             silenced: Arc::default(),
             look: Arc::default(),
             unseen: Arc::default(),
             unanswered: Arc::default(),
-            held: Arc::default(),
         };
         microphone.send(send);
         microphone
     }
 
-    #[cfg(test)]
-    pub(super) fn track(&self) -> &LocalAudioTrack {
-        &self.track
+    /// The track that is your microphone now; another may take its place.
+    pub(super) fn track(&self) -> LocalAudioTrack {
+        self.lock().track.clone()
     }
 
     pub(super) fn send(&self, send: bool) {
-        self.with_sending(|sending| {
-            *sending = send;
-            self.carry_out(send);
-        });
+        {
+            let mut now = self.lock();
+            now.sending = send;
+            now.carry_out();
+        }
         if send && self.unseen.swap(false, Ordering::SeqCst) {
             self.look();
         }
     }
 
     /// Runs `f` with whether it should send, which doesn't change meanwhile.
-    pub(super) fn with_sending<R>(&self, f: impl FnOnce(&mut bool) -> R) -> R {
-        f(&mut self.sending.lock().unwrap_or_else(|p| p.into_inner()))
+    pub(super) fn with_sending<R>(&self, f: impl FnOnce(bool) -> R) -> R {
+        f(self.lock().sending)
     }
 
-    fn carry_out(&self, send: bool) {
-        if send {
-            self.track.unmute();
-        } else {
-            self.track.mute();
-            // Muting a muted track does nothing, and publishing may have enabled this one
-            // just as it was muted.
-            self.track.disable();
+    /// Libwebrtc's part of the noise suppression is `chain` from now on.
+    pub(super) fn set_chain(&self, chain: Chain) {
+        let mut now = self.lock();
+        now.chain = Some(chain);
+        now.set_chain();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What was counted for another connection, or another track, says nothing of this one.
+    fn count_anew(&self) {
+        *(self.unanswered.lock()).unwrap_or_else(PoisonError::into_inner) = Unanswered::default();
+    }
+
+    /// The SDK put it back into `room` as `publication`: it sends only if it should by now.
+    /// One that has been replaced meanwhile goes out.
+    pub(super) async fn republished(&self, room: &Room, publication: &LocalTrackPublication) {
+        self.count_anew();
+        self.lock().carry_out();
+        if id_of(publication).is_some_and(|id| id != self.lock().id()) {
+            tracing::debug!("a microphone that has been replaced came back");
+            take_out(&room.local_participant(), &publication.sid()).await;
         }
-    }
-
-    /// It was published anew: it sends only if it should by now.
-    pub(super) fn republished(&self) {
-        self.with_sending(|sending| self.carry_out(*sending));
+        // This may come after the reconnect's end, and nothing after it.
+        self.look();
     }
 
     /// A reconnect is over: say so if it left the microphone out of `room`, and have it
     /// brought back.
     pub(super) fn reconnected(&self, room: &Room, events: &CallEvents) {
-        if standing(room) == Standing::Missing {
+        if self.standing(room) == Standing::Missing {
             tracing::warn!("the microphone isn't in the room after a reconnect");
             events.send(CallEvent::Microphone(MicrophoneState::GettingBack));
         }
+        self.count_anew();
         self.look();
     }
 
@@ -130,7 +193,7 @@ impl Microphone {
             // Before looking what's published: `publish` looks at this after publishing,
             // so one of the two finds the track.
             self.silenced.fetch_add(1, Ordering::SeqCst);
-            self.take_out(room).await;
+            self.take_out(room, |_| true).await;
         }
         self.look();
     }
@@ -142,75 +205,95 @@ impl Microphone {
 
     /// Brings the microphone back into `room` whenever it's asked to look and it's
     /// missing, until aborted.
+    ///
+    /// When in doubt, it leaves the microphone alone. One that's in the room goes out only
+    /// if the server is demonstrably answering and demonstrably not getting it: a repair of
+    /// one that works silences you, and holds up the SDK's own reconnect.
     pub(super) async fn keep(self, room: Arc<Room>, events: CallEvents) {
-        loop {
-            self.look.notified().await;
-            let found = bring_back(
-                || self.stands(&room),
-                || self.publish(&room),
-                |state| events.send(CallEvent::Microphone(state)),
-            );
-            found.await;
-        }
+        look_after(
+            &self.look,
+            || self.is_unseen(),
+            || self.stands(&room),
+            || self.publish(&room),
+            |state| events.send(CallEvent::Microphone(state)),
+        )
+        .await
+    }
+
+    /// Whether it should send, and it's still to be seen whether the server receives it.
+    /// Looked at after that is noted down, as [`Microphone::send`] does the other way
+    /// around: so an unmute just before isn't missed.
+    fn is_unseen(&self) -> bool {
+        self.unseen.load(Ordering::SeqCst) && self.lock().sending
+    }
+
+    fn standing(&self, room: &Room) -> Standing {
+        standing(room, &self.lock().id())
     }
 
     /// How it stands with `room`, going by what the server receives. One it doesn't is
     /// taken out: then nobody hears you, as the app says, until it's published again.
     async fn stands(&self, room: &Room) -> Standing {
-        if standing(room) != Standing::InTheRoom {
-            self.unanswered.store(0, Ordering::SeqCst);
-            return standing(room);
-        }
+        self.unseen.store(false, Ordering::SeqCst);
+        let session = room.local_participant().sid();
         let sent = || async {
             let stats = room.get_stats().await.ok()?;
-            let there = standing(room) == Standing::InTheRoom;
-            there.then(|| Numbers::of(&stats.publisher_stats))
+            let there = self.standing(room) == Standing::InTheRoom
+                && room.local_participant().sid() == session;
+            there.then(|| Numbers::of(&stats.publisher_stats, &self.lock().id()))
         };
         match reception::watch(sent, &self.unanswered).await {
             Reception::Received => {}
-            Reception::Unknown => self.unseen.store(true, Ordering::SeqCst),
+            Reception::Unknown => {
+                let there = self.standing(room) == Standing::InTheRoom;
+                self.unseen.store(there, Ordering::SeqCst);
+            }
             Reception::NotReceived => {
                 tracing::warn!("the media server doesn't receive the microphone");
-                self.held.store(true, Ordering::SeqCst);
-                self.take_out(room).await;
+                self.take_out(room, |_| true).await;
+                tokio::time::sleep(UNTIL_GONE).await;
             }
         }
-        standing(room)
+        self.standing(room)
     }
 
-    async fn take_out(&self, room: &Room) {
+    /// Take the microphones out of `room` whose track's id is `which`.
+    async fn take_out(&self, room: &Room, which: impl Fn(&str) -> bool) {
         let me = room.local_participant();
         for (sid, publication) in &me.track_publications() {
-            if publication.source() == TrackSource::Microphone {
+            if publication.source() == TrackSource::Microphone
+                && id_of(publication).is_none_or(|id| which(&id))
+            {
                 take_out(&me, sid).await;
             }
         }
     }
 
-    /// Publish it. LiveKit keeps a stream it wasn't told of, and gives it to the next
-    /// track announced under the same name: that one is in the room and as silent as
-    /// before. So after such a stream, a first publication takes it and goes out with it.
-    async fn publish(&self, room: &Room) {
-        if self.held.load(Ordering::SeqCst) {
-            self.publish_once(room).await;
-            if standing(room) != Standing::InTheRoom {
-                return;
-            }
-            self.held.store(false, Ordering::SeqCst);
-            self.take_out(room).await;
-        }
-        if standing(room) == Standing::Missing {
-            self.publish_once(room).await;
-        }
+    /// Have a new track of the same sound take the place of the one so far, which is closed
+    /// for good. It sends only if the one before did, and is processed the same.
+    fn renew(&self) -> LocalAudioTrack {
+        let mut now = self.lock();
+        close(&now.track);
+        let (name, source) = (now.track.name(), now.track.rtc_source());
+        now.track = LocalAudioTrack::create_audio_track(&name, source);
+        self.count_anew();
+        now.set_chain();
+        now.carry_out();
+        now.track.clone()
     }
 
-    async fn publish_once(&self, room: &Room) {
+    async fn publish(&self, room: &Room) {
         let me = room.local_participant();
         let session = me.sid();
         let silenced = self.silenced.load(Ordering::SeqCst);
-        let track = LocalTrack::Audio(self.track.clone());
-        let published = me.publish_track(track, microphone_publish_options()).await;
-        self.republished();
+        let track = self.renew();
+        let id = track.rtc_track().id();
+        let published = me
+            .publish_track(LocalTrack::Audio(track), microphone_publish_options())
+            .await;
+        self.lock().carry_out();
+        // The SDK may have put the one before back meanwhile.
+        self.take_out(room, |other| other != id).await;
         match published {
             // A full reconnect came in between: the server may know nothing of it.
             Ok(publication) if me.sid() != session => {
@@ -228,6 +311,14 @@ impl Microphone {
     }
 }
 
+/// The id of the track `publication` carries, which stays when it's published again.
+fn id_of(publication: &LocalTrackPublication) -> Option<String> {
+    match publication.track()? {
+        LocalTrack::Audio(track) => Some(track.rtc_track().id()),
+        LocalTrack::Video(_) => None,
+    }
+}
+
 /// How the microphone stands with the room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Standing {
@@ -239,10 +330,10 @@ pub(super) enum Standing {
     Away,
 }
 
-pub(super) fn standing(room: &Room) -> Standing {
+/// `track`: the id of the one that is your microphone.
+pub(super) fn standing(room: &Room, track: &str) -> Standing {
     let me = room.local_participant();
-    let published =
-        (me.track_publications().values()).any(|p| p.source() == TrackSource::Microphone);
+    let published = (me.track_publications().values()).any(|p| id_of(p).as_deref() == Some(track));
     if room.connection_state() != ConnectionState::Connected {
         Standing::Away
     } else if published {
@@ -267,6 +358,28 @@ pub(super) fn allowed(me: &LocalParticipant) -> bool {
 pub(super) fn may_speak(can_publish: bool, sources: impl Iterator<Item = TrackSource>) -> bool {
     let mut sources = sources.peekable();
     can_publish && (sources.peek().is_none() || sources.any(|s| s == TrackSource::Microphone))
+}
+
+/// Bring the microphone back whenever it's `asked` for, and look at one still `unseen` every
+/// [`AGAIN`], without a word unless it's not in the room after all.
+async fn look_after<S: Future<Output = Standing>, P: Future<Output = ()>>(
+    asked: &Notify,
+    unseen: impl Fn() -> bool,
+    standing: impl Fn() -> S,
+    publish: impl Fn() -> P,
+    say: impl Fn(MicrophoneState),
+) {
+    loop {
+        tokio::select! {
+            () = asked.notified() => {}
+            () = tokio::time::sleep(AGAIN), if unseen() => {
+                if standing().await == Standing::InTheRoom {
+                    continue;
+                }
+            }
+        }
+        bring_back(&standing, &publish, &say).await;
+    }
 }
 
 /// Publish the microphone until `standing` finds it in the room or there's no use, a try
@@ -303,6 +416,9 @@ async fn bring_back<S: Future<Output = Standing>, P: Future<Output = ()>>(
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+
+    use livekit::webrtc::audio_source::native::NativeAudioSource;
+    use livekit::webrtc::prelude::{AudioSourceOptions, RtcAudioSource};
 
     use super::*;
 
@@ -371,6 +487,64 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn while_reconnecting_it_waits_for_the_end() {
         assert_eq!(goes(|_| Standing::Away).await, (vec![], 0));
+    }
+
+    /// Unmuted, and nothing goes out yet as it's looked at: the first look can't tell.
+    #[tokio::test(start_paused = true)]
+    async fn one_that_should_send_and_doesnt_yet_is_looked_at_again() {
+        use MicrophoneState::{GettingBack, InTheCall};
+        let (asked, unseen, looks) = (Notify::new(), Cell::new(false), Cell::new(0));
+        let said = RefCell::new(Vec::new());
+        let published = Cell::new(false);
+        let standing = || {
+            looks.set(looks.get() + 1);
+            // It sends by the third look, which finds the server doesn't receive it.
+            unseen.set(looks.get() < 3);
+            let there = looks.get() < 3 || published.get();
+            std::future::ready(if there {
+                Standing::InTheRoom
+            } else {
+                Standing::Missing
+            })
+        };
+        let publish = || {
+            published.set(true);
+            std::future::ready(())
+        };
+        let say = |state| said.borrow_mut().push(state);
+        asked.notify_one();
+        let looking = look_after(&asked, || unseen.get(), standing, publish, say);
+        let a_minute = tokio::time::timeout(Duration::from_secs(60), looking);
+        assert!(a_minute.await.is_err(), "looks after it until the end");
+        let mut said = said.into_inner();
+        said.dedup();
+        assert_eq!(said, [InTheCall, GettingBack, InTheCall]);
+        assert!(looks.get() < 10, "and rests once it's seen: {looks:?}");
+    }
+
+    fn microphone(send: bool) -> Microphone {
+        let source = RtcAudioSource::Native(NativeAudioSource::new(
+            AudioSourceOptions::default(),
+            48_000,
+            1,
+            1000,
+        ));
+        let track = LocalAudioTrack::create_audio_track("microphone", source);
+        Microphone::new(track, send)
+    }
+
+    /// Whichever comes first, the unmute or the look that ends without having seen it send.
+    #[tokio::test]
+    async fn an_unmute_as_a_look_ends_isnt_missed() {
+        let microphone = microphone(false);
+        microphone.unseen.store(true, Ordering::SeqCst);
+        assert!(!microphone.is_unseen(), "muted: nothing to see");
+        microphone.send(true);
+        microphone.look.notified().await;
+
+        microphone.send(true);
+        microphone.unseen.store(true, Ordering::SeqCst);
+        assert!(microphone.is_unseen(), "looked at again by itself");
     }
 
     #[test]
