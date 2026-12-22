@@ -11,6 +11,7 @@ use yapp_protocol::share::MediaSource;
 use super::microphone::{Standing, allowed, standing};
 use super::reconnect_tests::{Placed, T, Turn, livekit, pass, placed_in, placed_with, turn};
 use super::*;
+use crate::taking_out::take_out;
 use crate::{Headless, Pace};
 
 /// As quiet as a muted microphone sounds: a tone's loudest sample is 8000.
@@ -266,15 +267,10 @@ async fn a_microphone_isnt_brought_back_into_a_call_you_left() {
     Box::new(heard.listener.call).hang_up().await;
 }
 
-/// Connections dropping in a row can leave the call with a microphone whose sender is gone
-/// already, and the SDK panics when it takes that one out of the room. Here another room
-/// had the same track, and gave its sender up as it closed.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_microphone_whose_sender_is_gone_doesnt_keep_you_in_the_call() {
-    let Some(heard) = heard().await else {
-        return;
-    };
-    let you = heard.you;
+/// Leave your microphone in the call without its sender, which connections dropping in a
+/// row can do and the SDK panics at when it takes the track out. Here another room had the
+/// same track, and gave its sender up as it closed.
+async fn lose_its_sender(you: &Placed) {
     let elsewhere = pass(&you.media, ChannelId::new(), &[MediaSource::Microphone]);
     let mut options = room_options();
     let track = LocalTrack::Audio(you.call.microphone.track().clone());
@@ -283,13 +279,48 @@ async fn a_microphone_whose_sender_is_gone_doesnt_keep_you_in_the_call() {
         .await
         .unwrap();
     other.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_whose_sender_is_gone_doesnt_keep_you_in_the_call() {
+    let Some(heard) = heard().await else {
+        return;
+    };
+    let you = heard.you;
+    lose_its_sender(&you).await;
 
     let room = you.call.room.clone();
     Box::new(you.call).hang_up().await;
     assert_eq!(room.connection_state(), ConnectionState::Disconnected);
-    let tracks = you.media.published(&you.channel).await.unwrap();
-    assert_eq!(tracks.len(), 1, "the listener's own: {tracks:?}");
+    // You've told LiveKit you left; it takes you off its list a moment later.
+    let until = Instant::now() + T;
+    loop {
+        let tracks = you.media.published(&you.channel).await.unwrap();
+        if tracks.len() == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "not only the listener's: {tracks:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     Box::new(heard.listener.call).hang_up().await;
+}
+
+/// The task that brings your microphone back takes one out too, and has to outlive that.
+#[tokio::test(flavor = "multi_thread")]
+async fn taking_out_a_microphone_whose_sender_is_gone_ends_nothing() {
+    let Some(heard) = heard().await else {
+        return;
+    };
+    lose_its_sender(&heard.you).await;
+    let me = heard.you.call.room.local_participant();
+    for sid in heard.you.sids(TrackSource::Microphone) {
+        take_out(&me, &sid).await;
+    }
+    assert!(heard.you.sids(TrackSource::Microphone).is_empty());
+    heard.over().await;
 }
 
 /// A right to speak taken away and given back while you're in the call, as a mute for
