@@ -24,6 +24,8 @@ const AHEAD_MS: u32 = 240;
 /// Decoded before the place it's to play from, and not heard: the decoder needs what came
 /// before to sound right (RFC 7845, section 4.6, asks for 80 ms).
 const RUN_UP: u64 = RATE as u64 * 80 / 1_000;
+/// What's cut off fades out this fast, and what begins fades in: a cut would click.
+const FADE_MS: f32 = 5.0;
 
 /// The decoding side.
 pub struct Player {
@@ -67,6 +69,10 @@ struct Heard {
 pub struct Speakers {
     queue: rtrb::Consumer<f32>,
     heard: Arc<Heard>,
+    /// How loud it is now, from 0 to 1, and how much that changes per sample in a fade.
+    loud: f32,
+    fade: f32,
+    stopped: bool,
 }
 
 impl Player {
@@ -105,6 +111,9 @@ impl Player {
         let speakers = Speakers {
             queue: waiting,
             heard,
+            loud: 0.0,
+            fade: 1_000.0 / (FADE_MS * rate as f32),
+            stopped: false,
         };
         Ok((player, speakers))
     }
@@ -224,20 +233,44 @@ impl Player {
 }
 
 impl Speakers {
+    /// Fades what plays out, and plays nothing after it. Real-time safe.
+    pub fn stop(&mut self) {
+        self.stopped = true;
+    }
+
     /// Fills `out` (interleaved frames of `channels`), the same on every channel, with
     /// silence where nothing is ready. Real-time safe.
     pub fn play(&mut self, out: &mut [f32], channels: usize) {
         let mut taken = self.heard.taken.load(Ordering::Relaxed);
         let dropped = self.heard.dropped.load(Ordering::Acquire);
-        // At most what the queue holds, and nothing is waited for.
-        while taken < dropped && self.queue.pop().is_ok() {
-            taken += 1;
-        }
         for frame in out.chunks_mut(channels.max(1)) {
-            let sample = self.queue.pop();
-            taken += u64::from(sample.is_ok());
-            frame.fill(sample.unwrap_or(0.0));
+            frame.fill(self.next(&mut taken, dropped));
         }
         self.heard.taken.store(taken, Ordering::Relaxed);
+    }
+
+    /// The next sample, `taken` having been taken before it.
+    fn next(&mut self, taken: &mut u64, dropped: u64) -> f32 {
+        let leaves = self.stopped || *taken < dropped;
+        if leaves && self.loud <= 0.0 {
+            if self.stopped {
+                return 0.0;
+            }
+            // At most what the queue holds, and nothing is waited for.
+            while *taken < dropped && self.queue.pop().is_ok() {
+                *taken += 1;
+            }
+        }
+        let Ok(sample) = self.queue.pop() else {
+            return 0.0;
+        };
+        *taken += 1;
+        let change = if *taken <= dropped || self.stopped {
+            -self.fade
+        } else {
+            self.fade
+        };
+        self.loud = (self.loud + change).clamp(0.0, 1.0);
+        sample * self.loud
     }
 }

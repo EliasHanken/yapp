@@ -232,11 +232,73 @@ fn what_was_decoded_ahead_is_not_heard_after_a_jump() {
     speakers.play(&mut out, 1);
     assert!(peak(&out) > 0.01);
     player.seek(Duration::from_millis(2_200)).unwrap();
+    // It fades out.
+    speakers.play(&mut out[..240], 1);
     for _ in 0..20 {
         speakers.play(&mut out, 1);
         assert!(peak(&out) < 0.01);
         player.decode_ahead();
     }
+}
+
+/// The most the sound moves from one sample to the next, `last` having come before it.
+fn steepest(last: f32, sound: &[f32]) -> f32 {
+    let before = std::iter::once(&last).chain(sound);
+    let steps = before.zip(sound).map(|(a, b)| (b - a).abs());
+    steps.fold(0.0, f32::max)
+}
+
+/// Cut off where the sound is loud, it would click: also where it begins in the middle.
+#[test]
+fn a_jump_and_a_stop_do_not_click() {
+    let recording = read(&tone_in_the_middle()).unwrap();
+    let (mut player, mut speakers) = Player::new(recording, 48_000, 1.0).unwrap();
+    let until_loud = |player: &mut Player, speakers: &mut Speakers| {
+        let mut last = [0.0];
+        for _ in 0..48_000 {
+            player.decode_ahead();
+            speakers.play(&mut last, 1);
+            if last[0].abs() > 0.2 {
+                return last[0];
+            }
+        }
+        panic!("it never gets loud");
+    };
+    // A tone of 300 Hz this loud moves by 0.02.
+    let smooth = 0.05;
+    let mut out = [0.0; 480];
+    player.seek(Duration::from_millis(1_200)).unwrap();
+    let last = until_loud(&mut player, &mut speakers);
+    // To silence, and to somewhere as loud.
+    player.seek(Duration::from_millis(2_200)).unwrap();
+    player.decode_ahead();
+    speakers.play(&mut out, 1);
+    assert!(steepest(last, &out) < smooth, "{}", steepest(last, &out));
+    player.seek(Duration::from_millis(1_376)).unwrap();
+    player.decode_ahead();
+    speakers.play(&mut out, 1);
+    assert!(steepest(0.0, &out) < smooth, "{}", steepest(0.0, &out));
+
+    let last = until_loud(&mut player, &mut speakers);
+    speakers.stop();
+    speakers.play(&mut out, 1);
+    assert!(steepest(last, &out) < smooth, "{}", steepest(last, &out));
+    assert!(peak(&out[240..]) < 1e-4, "and then nothing");
+    speakers.play(&mut out, 1);
+    assert_eq!(peak(&out), 0.0);
+}
+
+/// Stopped before the speakers were open: not a sound.
+#[test]
+fn stopped_before_it_began_it_is_silent() {
+    let recording = read(&tone_in_the_middle()).unwrap();
+    let (mut player, mut speakers) = Player::new(recording, 48_000, 1.0).unwrap();
+    player.seek(Duration::from_millis(1_376)).unwrap();
+    player.decode_ahead();
+    speakers.stop();
+    let mut out = [1.0; 480];
+    speakers.play(&mut out, 1);
+    assert_eq!(peak(&out), 0.0);
 }
 
 #[test]
