@@ -97,6 +97,9 @@ Each vendor fact is either cited or marked *to verify*.
    - `YAPP_UPDATE_SOURCE=https://<chat domain>/desktop/`
    - `YAPP_UPDATE_UPLOAD=ops@yapp-1:/srv/yapp-updates/`
 
+   After a move to a new domain, this folder keeps the **old** chat domain as its source: the
+   apps that look here have it built in (`deployment/hetzner/README.md`, section 11).
+
    Either way, it's a static HTTPS host the apps fetch from:
    - `<source>stable/<platform>.json` and `<source>beta/<platform>.json`, each with a
      `.json.sig` beside it;
