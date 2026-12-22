@@ -43,6 +43,11 @@ impl A11yTree {
         self.nodes.iter().filter(|n| n.role == role).collect()
     }
 
+    /// Whether there's a node with `role` labelled `label`.
+    pub fn has(&self, role: &str, label: &str) -> bool {
+        (self.nodes.iter()).any(|n| n.role == role && n.label.as_deref() == Some(label))
+    }
+
     /// The only node with `role`; panics if there isn't exactly one.
     pub fn one(&self, role: &str) -> &A11yNode {
         let found = self.with_role(role);

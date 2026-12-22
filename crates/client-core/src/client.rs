@@ -276,6 +276,8 @@ pub enum ClientEvent {
     /// Your camera effect changed, or why it isn't running as chosen (see
     /// [`ClientHandle::camera_effect`] and [`ClientHandle::camera_effect_fallback`]).
     CameraEffectChanged,
+    /// Your choices about cameras changed (see [`ClientHandle::camera_settings`]).
+    CameraSettingsChanged,
     /// Whose cameras are received changed: someone turned theirs on or off, or the
     /// [bounded](crate::call::MAX_CAMERAS) choice moved (see
     /// [`ClientHandle::received_cameras`]).
@@ -722,6 +724,7 @@ impl ClientHandle {
         let (events, _) = broadcast::channel(1024);
         let (state, _) = watch::channel(initial);
         let friends = crate::friends::Friends::restored(&cache);
+        let cancel = CancellationToken::new();
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
         Arc::new(Shared {
@@ -734,7 +737,8 @@ impl ClientHandle {
             pending_reads: PendingReads::default(),
             reads_wake: Notify::new(),
             reads_turn: Default::default(),
-            cancel: CancellationToken::new(),
+            calls_end: cancel.child_token(),
+            cancel,
             request_timeout,
             link_check,
             cache_path,
@@ -2001,7 +2005,15 @@ impl ClientHandle {
     /// Revoke the session on the server (best effort), then delete all local data for
     /// this account: cache rows, cache files and the saved session. An offline handle
     /// (a fixture or benchmark cache) has no session and owns no files: it only closes.
-    pub async fn logout(self) -> Result<()> {
+    ///
+    /// Your call ends when this is called, not once the server has answered: with it go
+    /// your microphone, camera and share, and a preview of your camera.
+    pub fn logout(self) -> impl Future<Output = Result<()>> + Send {
+        self.shared.calls_end.cancel();
+        self.sign_out()
+    }
+
+    async fn sign_out(self) -> Result<()> {
         if self.shared.offline {
             self.shutdown().await;
             return Ok(());

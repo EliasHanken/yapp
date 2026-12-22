@@ -11,6 +11,7 @@ use super::check::Check;
 use super::{SettingsPanel, helper_text, section};
 use crate::form;
 use crate::quick_capture;
+use crate::settings::find::QUICK_CAPTURE;
 use crate::theme::Theme;
 
 /// What the group remembers while Settings is open.
@@ -141,7 +142,7 @@ impl SettingsPanel {
                         })),
                 )
             });
-        let group = section(&t, "Send part of your screen")
+        let group = section(&t, QUICK_CAPTURE)
             .child(toggle)
             .child(row)
             .children(trouble.map(|why| {

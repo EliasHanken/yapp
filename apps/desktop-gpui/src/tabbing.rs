@@ -4,6 +4,7 @@
 
 use gpui::{App, Context, KeyBinding, Window, actions};
 
+use crate::escape::Layer;
 use crate::shell::Shell;
 
 actions!(yapp_shell_tabs, [NextControl, PreviousControl]);
@@ -39,6 +40,12 @@ impl Shell {
     /// push-to-talk still work. Not to the message box, where a second Enter would send
     /// what's written there.
     pub(crate) fn keep_the_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_open(Layer::EnlargedShare, cx) {
+            // Something enlarged covers it: given back when that closes (`return_keys`).
+            self.keys_before_enlarged = window.focused(cx);
+            window.focus(&self.focus, cx);
+            return;
+        }
         let held_it = window.focus_lost_restore_target(cx);
         window.focus(&held_it.unwrap_or_else(|| self.focus.clone()), cx);
     }

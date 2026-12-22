@@ -21,6 +21,8 @@ pub(super) mod tests;
 
 /// Under Voice's Advanced, which opens for it.
 pub(crate) const SENSITIVITY: &str = "Input sensitivity";
+/// On Sharing, where there is quick capture.
+pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
 
 /// How many are offered at most.
 const MAX_FOUND: usize = 8;
@@ -40,10 +42,16 @@ pub(crate) fn known_pages(client: &ClientHandle, role: Option<WorkspaceRole>) ->
     if role.is_some_and(|r| r.may(Power::ManageWebhooks)) && client.server_has_webhooks() {
         workspace.push(SettingsTab::Webhooks);
     }
-    SettingsTab::groups(false, false, client.server_has_apps_dev(), workspace)
-        .into_iter()
-        .flat_map(|group| group.tabs)
-        .collect()
+    SettingsTab::groups(
+        false,
+        false,
+        client.server_has_apps_dev(),
+        crate::camera::camera_shown(),
+        workspace,
+    )
+    .into_iter()
+    .flat_map(|group| group.tabs)
+    .collect()
 }
 
 /// A setting on a page: its name there, and other words to find it by.
@@ -103,10 +111,25 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "threshold gate cut off automatic manual activity mic",
             ),
         ],
-        SettingsTab::Sharing => &[(
-            "Screen sharing",
-            "stream window screenshare present sound quality",
-        )],
+        SettingsTab::Video => &[
+            ("Camera", "webcam video device picture preview test my"),
+            ("Effect", "blur background face track tracking filter"),
+            ("Quality", "resolution hd 720p data saver bandwidth"),
+            ("In calls", ""),
+            ("Mirror my view", "flip camera reversed"),
+            ("Show others' cameras", "hide video turn off webcams data"),
+            ("Always show the preview first", "camera before call check"),
+        ],
+        SettingsTab::Sharing => &[
+            (
+                "Screen sharing",
+                "stream window screenshare present sound quality",
+            ),
+            (
+                QUICK_CAPTURE,
+                "quick capture screenshot snip region shortcut hotkey keys",
+            ),
+        ],
         SettingsTab::Sounds => &[
             ("Play sounds", "mute silence off effects"),
             ("Volume", "louder quieter loud quiet"),
@@ -166,10 +189,19 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         (SettingsTab::Voice, "Microphone" | "Speakers" | "Make everyone equally loud") => {
             client.has_audio_devices()
         }
+        // Without a camera of yours, others' still show.
+        (SettingsTab::Video, "In calls" | "Show others' cameras") => true,
+        (SettingsTab::Video, _) => client.has_camera(),
         (SettingsTab::Privacy, "Who can message me") => client.server_has_dm_requests(),
         (SettingsTab::Privacy, "Who can send me friend requests") => client.server_has_friends(),
         _ => true,
     }
+}
+
+/// Whether the search offers it: it's there ([`available`]), in the app as it runs now too.
+pub(crate) fn offered(client: &ClientHandle, tab: SettingsTab, name: &str, cx: &App) -> bool {
+    let running = name != QUICK_CAPTURE || crate::quick_capture::available(cx);
+    running && available(client, tab, name)
 }
 
 /// Other words to find `tab`'s page by.
@@ -184,6 +216,7 @@ fn page_words(tab: SettingsTab) -> &'static str {
         SettingsTab::Appearance => "display",
         SettingsTab::Messages => "chat sending",
         SettingsTab::Voice => "audio call",
+        SettingsTab::Video => "camera webcam",
         SettingsTab::Sharing => "screen",
         SettingsTab::Sounds => "audio",
         SettingsTab::Notifications => "alerts",

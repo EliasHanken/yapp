@@ -100,6 +100,7 @@ pub(crate) enum ModalKind {
     Pins,
     ChannelEditor,
     SharePicker,
+    Camera,
     Forward,
     Report,
     Reminders,
@@ -123,6 +124,8 @@ pub struct SwitchWorkspace {
 
 /// Below this window width the inspector collapses.
 const INSPECTOR_MIN_WINDOW: f32 = 900.0;
+/// Where a dialog starts, from the top of the window.
+pub(crate) const MODAL_TOP: f32 = 96.0;
 /// Start loading older history when the first visible row is this close to the top.
 const LOAD_OLDER_WITHIN: usize = 10;
 
@@ -394,9 +397,17 @@ pub struct Shell {
     /// Your screen share, as the "You're sharing" bar follows it (see `share.rs`).
     pub(crate) your_share: crate::share::YourShare,
     /// The newest picture of each share you watch (see `share_video.rs`).
-    pub(crate) share_videos: crate::share_video::ShareVideos,
+    pub(crate) share_videos: crate::share_video::Videos,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
     pub(crate) enlarged_share: Option<UserId>,
+    /// Your camera, as the app tells you why it stopped (see `camera.rs`).
+    pub(crate) your_camera: crate::camera::YourCameraNote,
+    /// The newest picture of each camera drawn in your call (see `camera_view.rs`).
+    pub(crate) camera_videos: crate::share_video::Videos,
+    /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
+    pub(crate) enlarged_camera: Option<UserId>,
+    /// What had the keys before something was enlarged over it (`escape.rs`).
+    pub(crate) keys_before_enlarged: Option<FocusHandle>,
     /// The rail, the sidebar, the messages and what's beside them, each drawn again only
     /// when something changed (see `sections.rs`).
     pub(crate) sections: crate::sections::Sections,
@@ -463,6 +474,15 @@ impl Shell {
                 this.mark_seen_if_watching(cx);
             }),
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
+            // Out of sight nothing is drawn, so this is said here: others' cameras pause,
+            // and come back with the redraw.
+            cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.follow_cameras(window);
+                cx.notify();
+            }),
+            cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
+                this.camera_put_away(*cx.global(), cx)
+            }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
                 // In a command's form or after its chip, ↑ in an empty field isn't "edit
                 // your last".
@@ -645,6 +665,10 @@ impl Shell {
             your_share: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
+            your_camera: Default::default(),
+            camera_videos: Default::default(),
+            enlarged_camera: None,
+            keys_before_enlarged: None,
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
@@ -750,6 +774,10 @@ impl Shell {
         crate::quick_capture::end(cx);
         let client = self.client.clone();
         let username = client.user().username.clone();
+        // Settings' Voice page may have the microphone open, and the camera's dialog shows
+        // you: neither stays while the server takes its time.
+        self.modal
+            .take_if(|modal| matches!(modal.kind, ModalKind::Settings | ModalKind::Camera));
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
             if let Ok(Err(e)) = job.await {
@@ -894,6 +922,7 @@ impl Shell {
             Some(ClientEvent::VoiceChanged) => {
                 self.observe_sounds(cx);
                 self.forget_unwatched_videos(cx);
+                self.camera_dialog_follows_call(cx);
             }
             // Many times a second: the rings alone are drawn again.
             Some(ClientEvent::SpeakingChanged) => return self.speaking_changed(cx),
@@ -945,14 +974,26 @@ impl Shell {
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
             }
-            // Cameras and their effects aren't drawn yet (camera slices 6 and 7): nothing
-            // to redraw.
-            Some(
-                ClientEvent::CameraChanged
-                | ClientEvent::CameraEffectChanged
-                | ClientEvent::CamerasChanged
-                | ClientEvent::CameraFrame { .. },
-            ) => return,
+            // Your camera's button, tile and voice bar mark are read while rendering; one
+            // that stopped by itself says why.
+            Some(ClientEvent::CameraChanged) => {
+                self.your_camera.changed(self.client.camera());
+                // About's "Restart to update" waits for the call to end.
+                self.redraw_modal(cx);
+            }
+            // Whose cameras are drawn is read while rendering, which lets go of the
+            // pictures of those no longer drawn.
+            Some(ClientEvent::CamerasChanged) => {}
+            // Settings and the camera dialog read both while rendering.
+            Some(ClientEvent::CameraEffectChanged) => {
+                (self.your_camera).effect_changed(self.client.camera_effect_fallback());
+                self.redraw_modal(cx);
+            }
+            Some(ClientEvent::CameraSettingsChanged) => self.redraw_modal(cx),
+            // Many a second: redraws only for a camera on screen (it notifies itself).
+            Some(ClientEvent::CameraFrame { user_id }) => {
+                return self.camera_frame_came(user_id, cx);
+            }
             Some(ClientEvent::CustomEmojiChanged { workspace_id }) => {
                 self.custom_emoji_changed(workspace_id, cx)
             }
@@ -1003,6 +1044,8 @@ impl Shell {
                         self.load_channel_widgets(channel, cx);
                     }
                     self.your_share.changed(self.client.screen_share());
+                    self.your_camera.changed(self.client.camera());
+                    self.camera_dialog_follows_call(cx);
                     self.forget_unwatched_videos(cx);
                 }
             }
@@ -1292,7 +1335,9 @@ impl Shell {
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
-            Layer::EnlargedShare => self.enlarged_share_here().is_some(),
+            Layer::EnlargedShare => {
+                self.enlarged_share_here().is_some() || self.enlarged_camera_here().is_some()
+            }
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::Confirm => self.confirming.is_some(),
@@ -1386,11 +1431,14 @@ impl Shell {
     }
 
     /// The Settings panel, while it's open.
-    fn settings_panel(&self) -> Option<Entity<SettingsPanel>> {
-        self.modal
-            .as_ref()
-            .filter(|m| m.kind == ModalKind::Settings)
-            .and_then(|m| m.view.clone().downcast::<SettingsPanel>().ok())
+    pub(crate) fn settings_panel(&self) -> Option<Entity<SettingsPanel>> {
+        self.modal_view(ModalKind::Settings)
+    }
+
+    /// The view of the modal of `kind`, while it's open.
+    pub(crate) fn modal_view<V: 'static>(&self, kind: ModalKind) -> Option<Entity<V>> {
+        let modal = self.modal.as_ref().filter(|m| m.kind == kind)?;
+        modal.view.clone().downcast::<V>().ok()
     }
 
     #[cfg(test)]
@@ -1876,6 +1924,7 @@ impl Shell {
             Command::ToggleDeafen => self.toggle_deafen(cx),
             Command::LeaveVoice => self.leave_call(cx),
             Command::CaptureScreen => crate::quick_capture::start(cx),
+            Command::Camera => self.open_camera_dialog(window, cx),
         }
     }
 
@@ -2715,6 +2764,7 @@ impl Render for Shell {
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
+        self.return_keys(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = div()
@@ -2803,12 +2853,24 @@ impl Render for Shell {
                 self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
+                let camera_note = self.render_camera_note(cx);
+                let effect_note = self.render_camera_effect_note(cx);
                 self.catch_up_share_videos(cx);
                 self.follow_your_preview(window);
-                // An enlarged share takes the place of the stage, messages and composer.
-                let enlarged =
-                    (self.enlarged_share_here()).map(|tile| self.render_enlarged_share(tile, cx));
-                let stage = self.render_stage(window, cx);
+                self.catch_up_camera_videos(cx);
+                self.follow_cameras(window);
+                // An enlarged share or camera takes the place of the stage, messages and
+                // composer.
+                let enlarged = match self.enlarged_share_here() {
+                    Some(tile) => Some(self.render_enlarged_share(tile, cx)),
+                    None => (self.enlarged_camera_here())
+                        .map(|user| self.render_enlarged_camera(user, cx)),
+                };
+                // Not drawn behind it either: a camera's one picture is fitted to one place.
+                let stage = match enlarged {
+                    Some(_) => None,
+                    None => self.render_stage(window, cx),
+                };
                 // Rules that wait for you open their page once, and close the composer.
                 self.welcome_when_due(window, cx);
                 let composer = match self.composer_note(cx) {
@@ -2859,6 +2921,8 @@ impl Render for Shell {
                             .flex()
                             .flex_col()
                             .children(sharing_bar)
+                            .children(camera_note)
+                            .children(effect_note)
                             .map(|d| {
                                 if let Some(open) = &self.requests {
                                     d.children(banner).child(open.page.clone())
@@ -2910,7 +2974,7 @@ impl Render for Shell {
                     .bg(c.scrim)
                     .flex()
                     .justify_center()
-                    .pt(px(96.0))
+                    .pt(px(MODAL_TOP))
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,

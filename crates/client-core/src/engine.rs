@@ -55,6 +55,9 @@ pub(crate) struct Shared {
     /// before it reach it in the order made.
     pub(crate) reads_turn: tokio::sync::Mutex<()>,
     pub(crate) cancel: CancellationToken,
+    /// Ends your call, your camera's preview and all they have open: with `cancel`, and
+    /// before it when you sign out, which has more to do first.
+    pub(crate) calls_end: CancellationToken,
     pub(crate) request_timeout: Duration,
     /// How often the gateway link is checked ([`crate::ClientConfig::link_check`]).
     pub(crate) link_check: Duration,

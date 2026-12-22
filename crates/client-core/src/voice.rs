@@ -270,6 +270,8 @@ impl ClientHandle {
     /// in the room until a leave gets through, so the app should offer to try again.
     pub async fn leave_voice(&self) -> Result<(), ClientError> {
         let me = self.shared.user.id;
+        // Not even in this same call, should you be back in it soon.
+        self.shared.calls.take_back_camera();
         self.shared.voice.leave_here(me);
         self.voice_changed();
         let _turn = self.shared.voice.turn().lock().await;

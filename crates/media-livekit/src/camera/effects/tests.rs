@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use livekit::webrtc::prelude::I420Buffer;
 
+use yapp_client_core::call::CameraHold;
+
 use super::masks::Segmenter;
 use super::*;
 
@@ -313,7 +315,7 @@ fn no_effect_is_sent_as_captured_only_when_chosen() {
 }
 
 mod through_the_stage {
-    use yapp_client_core::call::{Picture, PreviewSize, ShareFrame, ShareFrames};
+    use yapp_client_core::call::{Picture, PreviewSize, SelfView, ShareFrame, ShareFrames};
 
     use super::*;
     use crate::camera::stage::Stage;
@@ -358,12 +360,17 @@ mod through_the_stage {
             fps: 30,
         };
         preview.set(Some((
-            size,
+            SelfView {
+                size,
+                mirrored: false,
+            },
             ShareFrames::new(move |f| keep.lock().unwrap().push(f)),
         )));
         let (stage, _track) = Stage::new(HD, preview, effects);
         let camera = TestCamera::default();
-        let capture = camera.start(None, stage.input(30, |_| {})).unwrap();
+        let capture = camera
+            .start(None, stage.input(30, |_| {}), CameraHold::new())
+            .unwrap();
         tokio::time::sleep(long).await;
         drop(capture);
         std::mem::take(&mut *seen.lock().unwrap())
@@ -489,7 +496,9 @@ mod through_the_stage {
             let effects = Effects::new(effects_looks, selfie(), Arc::new(|_| {}));
             let (stage, _track) = Stage::new(HD, Preview::default(), effects);
             let camera = TestCamera::default();
-            let capture = camera.start(None, stage.input(30, |_| {})).unwrap();
+            let capture = camera
+                .start(None, stage.input(30, |_| {}), CameraHold::new())
+                .unwrap();
             tokio::time::sleep(Duration::from_secs(2)).await;
             let (cpu0, _) = cpu_and_memory();
             let t = Instant::now();
