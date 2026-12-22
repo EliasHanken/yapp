@@ -80,6 +80,8 @@ actions!(
         OpenSettings,
         /// Undo what the toast showing offers to undo.
         UndoToast,
+        /// ⌘[: back to Activity from what you opened there.
+        BackToActivity,
         /// Escape: close the topmost open thing (see `escape.rs`).
         CloseTopmost,
         Quit
@@ -241,6 +243,8 @@ pub struct Shell {
     pub(crate) requests_waiting: usize,
     /// The Friends page, while it has the main area (see `friends.rs`).
     pub(crate) friends: Option<crate::friends::OpenFriends>,
+    /// What needs you: its number, and the page over the main area (see `activity.rs`).
+    pub(crate) activity: crate::activity::Activity,
     /// Your friends and friend requests, as client-core last held them.
     pub(crate) friend_lists: yapp_protocol::friends::FriendsResponse,
     /// Whether friends show at all (see `friends::shown`).
@@ -594,6 +598,7 @@ impl Shell {
             directs: Vec::new(),
             requests: None,
             friends: None,
+            activity: Default::default(),
             friend_lists: crate::friends::no_lists(),
             friends_shown: false,
             friend_acting: HashSet::new(),
@@ -712,6 +717,7 @@ impl Shell {
         shell.reload_workspaces();
         shell.requests_changed(cx);
         shell.friends_changed(cx);
+        shell.activity_changed(cx);
         // What sounds compare against: opening the app plays nothing, and mentions
         // from before it opened aren't news.
         shell.observe_sounds(cx);
@@ -936,8 +942,11 @@ impl Shell {
             Some(ClientEvent::ExportChanged(_)) => {}
             // The sidebar's count and the open requests page.
             Some(ClientEvent::DmRequestsChanged) => self.requests_changed(cx),
-            // Activity isn't on screen yet (its slice 4).
-            Some(ClientEvent::InboxChanged | ClientEvent::InboxChangeRefused { .. }) => {}
+            // The sidebar's Activity row, red counts and the open Activity page.
+            Some(ClientEvent::InboxChanged) => self.activity_changed(cx),
+            Some(ClientEvent::InboxChangeRefused { messages, done }) => {
+                self.activity_refused(&messages, done, cx)
+            }
             // The sidebar's Friends and the open Friends page.
             Some(ClientEvent::FriendsChanged) => self.friends_changed(cx),
             // Who is in voice is read while rendering; it may call for a sound. A share
@@ -1053,10 +1062,12 @@ impl Shell {
                 // Whether this server has requests and friends is known once connected.
                 self.requests_changed(cx);
                 self.friends_changed(cx);
+                self.activity_changed(cx);
             }
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
                     self.follows_changed(cx);
+                    self.activity_changed(cx);
                 }
                 // Who can read a channel may have changed with it, and roles.
                 self.channel_members.forget();
@@ -1116,7 +1127,11 @@ impl Shell {
             && let Some((ws, ch)) = self.initial_channel()
         {
             self.ws_ix = ws;
-            self.select_channel(ch, cx);
+            // Nobody asked for it, so Activity stays, with it underneath.
+            match self.activity_open() {
+                true => self.show_channel(ch, cx),
+                false => self.select_channel(ch, cx),
+            }
         }
         self.open_landing(cx);
         if let Some(members) = self.members_panel() {
@@ -1166,8 +1181,13 @@ impl Shell {
     }
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
-        // A channel takes the main area back from the requests or Friends page.
+        // A channel takes the main area back from Activity, the requests or Friends page.
         self.close_pages();
+        self.show_channel(channel, cx);
+    }
+
+    /// Have `channel` open, under a page if one is.
+    fn show_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.gone = None;
         if self.channel != Some(channel) {
             self.swap_drafts(self.channel, channel, cx);
@@ -1476,6 +1496,7 @@ impl Shell {
         }
         self.retheme_requests(cx);
         self.retheme_friends(cx);
+        self.retheme_activity(cx);
         cx.notify();
     }
 
@@ -1968,6 +1989,7 @@ impl Shell {
             Command::JoinWorkspace => self.open_new_item(NewItem::Join, window, cx),
             Command::Members => self.open_members(window, cx),
             Command::WelcomePage => self.open_welcome(window, cx),
+            Command::Activity => self.open_activity(window, cx),
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
             Command::Pins => self.open_pins(window, cx),
@@ -1998,7 +2020,8 @@ impl Shell {
         }
     }
 
-    /// A search hit that isn't cached: load the channel's history back to it, then show it.
+    /// Show a message the server told of, loading the channel's history back to it if it
+    /// isn't here.
     pub(crate) fn reveal_remote(
         &mut self,
         channel: ChannelId,
@@ -2006,6 +2029,13 @@ impl Shell {
         seq: Seq,
         cx: &mut Context<Self>,
     ) {
+        // Held here: before anything is drawn, as a glimpse of the newest messages would
+        // count as having seen them.
+        if let Ok(Some(local_id)) = self.client.revealed(channel, message, seq) {
+            self.refresh_list();
+            self.reveal_row(local_id);
+            return cx.notify();
+        }
         let client = self.client.clone();
         let job = self
             .rt
@@ -2123,7 +2153,7 @@ impl Shell {
                     .filter_map(|p| p.chars().next())
                     .take(2)
                     .collect();
-                let attention = unread::workspace_attention(&w.channels);
+                let attention = unread::workspace_attention(&w.channels, self.counts_on_tiles());
                 let aria = match &attention {
                     unread::Attention::None => format!("Workspace {}", w.name),
                     unread::Attention::Unread => format!("Workspace {}, unread", w.name),
@@ -2401,9 +2431,9 @@ impl Shell {
             .child(card)
     }
 
-    /// The top of the sidebar: search (⌘K), your mentions, your saved messages and the
-    /// threads you follow (with how many have new replies), each a row that opens its
-    /// panel.
+    /// The top of the sidebar: search (⌘K), Activity (or your mentions, on a server
+    /// without it), your saved messages and the threads you follow (with how many have new
+    /// replies), each a row that opens its page or panel.
     fn render_places(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -2432,15 +2462,18 @@ impl Shell {
             // Mentions and saved messages come from the server; the offline fixture
             // has neither.
             .when(!self.fixture, |d| {
-                d.child(
-                    place(
+                // Activity takes the place of your mentions, on a server that has it.
+                d.child(match self.client.server_has_inbox() {
+                    true => self.render_activity_place(cx),
+                    false => place(
                         "open-mentions",
                         Icon::AtSign,
                         "Your mentions",
                         "Your mentions",
                     )
-                    .on_click(cx.listener(|this, _, window, cx| this.open_mentions(window, cx))),
-                )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_mentions(window, cx)))
+                    .into_any_element(),
+                })
                 .child(
                     place("open-saved", Icon::Save, "Saved messages", "Saved messages")
                         .on_click(cx.listener(|this, _, window, cx| this.open_saved(window, cx))),
@@ -2509,7 +2542,7 @@ impl Shell {
         } = item;
         let t = self.theme;
         let c = t.colors;
-        // Under the requests or Friends page, the channel isn't the one on screen.
+        // Under Activity, the requests or Friends page, the channel isn't on screen.
         let active = self.channel == Some(channel) && !self.page_open();
         let aria = match (unread::badge(unread), unread::badge(mentions)) {
             (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
@@ -2676,6 +2709,7 @@ impl Shell {
             .gap(Theme::space(2))
             .border_b_1()
             .border_color(c.line)
+            .children(self.render_back_to_activity(cx))
             .children(place.map(|place| {
                 div()
                     .flex_none()
@@ -2910,6 +2944,11 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
             .on_action(
+                cx.listener(|this, _: &BackToActivity, window, cx| {
+                    this.back_to_activity(window, cx)
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleMicrophone, _, cx| {
                     this.toggle_microphone(cx)
                 }),
@@ -3015,8 +3054,12 @@ impl Render for Shell {
                             .children(camera_note)
                             .children(effect_note)
                             .map(|d| {
-                                if let Some(open) = &self.requests {
-                                    d.children(banner).child(open.page.clone())
+                                if let Some(page) = self.activity_page() {
+                                    d.children(banner).child(page.clone())
+                                } else if let Some(open) = &self.requests {
+                                    d.children(banner)
+                                        .children(self.render_back_bar(cx))
+                                        .child(open.page.clone())
                                 } else if let Some(open) = &self.friends {
                                     d.children(banner).child(open.page.clone())
                                 } else if crate::welcome::welcome_shown(
@@ -3025,7 +3068,9 @@ impl Render for Shell {
                                 ) {
                                     d.children(banner).child(self.render_welcome(cx))
                                 } else if let Some(gone) = gone {
-                                    d.children(banner).child(gone)
+                                    d.children(banner)
+                                        .children(self.render_back_bar(cx))
+                                        .child(gone)
                                 } else if let Some(share) = enlarged {
                                     d.child(header).children(banner).child(share)
                                 } else {
@@ -3037,7 +3082,7 @@ impl Render for Shell {
                                 }
                             }),
                     )
-                    // The requests and Friends pages have neither a thread nor details, nor
+                    // Activity, requests and Friends have neither a thread nor details, nor
                     // has a channel that went.
                     .when(!self.page_open() && self.gone.is_none(), |d| {
                         // The thread takes the details panel's place while open.

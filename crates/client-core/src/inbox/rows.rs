@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::inbox::InboxItemDto;
 use yapp_protocol::reminders::ReminderDto;
@@ -88,6 +88,19 @@ pub enum InboxKey {
     Requests,
     Reports(WorkspaceId),
     Thread(MessageId),
+}
+
+/// How to take back what finished a row ([`ClientHandle::undo_inbox_done`]).
+///
+/// [`ClientHandle::undo_inbox_done`]: crate::ClientHandle::undo_inbox_done
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboxUndo {
+    /// Put these mentions and replies back.
+    Items(Vec<MessageId>),
+    /// Mark the conversation unread from there on.
+    Conversation { channel: ChannelId, from: Seq },
+    /// Show the workspace's hidden reports row.
+    Reports(WorkspaceId),
 }
 
 /// What a row is about.
