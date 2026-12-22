@@ -3,9 +3,10 @@
 //! nothing real is opened then:
 //! - `1`: something like speech, for as long as it's open;
 //! - `silent`: nothing but silence, as from a microphone the system doesn't let us have;
-//! - `unplug`: speech, and it's pulled out after three seconds;
+//! - `unplug`: speech, and it's pulled out after three seconds, as the speakers are;
 //! - `none`: there's no microphone (and no speakers);
-//! - `stuck`: the microphone opens and never gives a sound, not even silence.
+//! - `stuck`: the microphone opens and never gives a sound, not even silence, and the
+//!   speakers never take one.
 
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -28,6 +29,12 @@ pub(super) enum Pretend {
     /// Speech at fifty times its speed, for what takes minutes.
     #[cfg(test)]
     Hurried,
+    /// Speakers that never finish opening.
+    #[cfg(test)]
+    Hanging,
+    /// Speakers whose opening panics.
+    #[cfg(test)]
+    Panicking,
 }
 
 #[cfg(test)]
@@ -123,8 +130,19 @@ impl Pretend {
         if self == Pretend::None {
             return Err("there are no speakers".into());
         }
-        run("yapp-pretend-speakers", None, move || {
-            fill(&mut [0.0; BLOCK * 2], 2);
+        #[cfg(test)]
+        match self {
+            Pretend::Hanging => loop {
+                std::thread::park();
+            },
+            Pretend::Panicking => panic!("as this test asked"),
+            _ => {}
+        }
+        let unplugged = (self == Pretend::Unplug).then_some(UNPLUGGED_AFTER);
+        run("yapp-pretend-speakers", unplugged, move || {
+            if self != Pretend::Stuck {
+                fill(&mut [0.0; BLOCK * 2], 2);
+            }
         })
     }
 }

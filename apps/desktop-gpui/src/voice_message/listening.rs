@@ -511,18 +511,21 @@ impl Shell {
         let out_of_view = heard.is_some() && !in_thread && !in_channel;
         let listener = &mut self.voice_messages.listener;
         listener.out_of_view = out_of_view;
-        let Some(now) = &listener.now else {
+        let Some(now) = &mut listener.now else {
             return;
         };
-        let State::Playing(playing) = &now.state else {
+        let State::Playing(playing) = &mut now.state else {
             if listener.looks_different() {
                 cx.notify();
             }
             return;
         };
+        playing.look(Instant::now());
         let end = playing.end().cloned();
-        if let Some(heard) = heard.as_ref().filter(|heard| listener.is_new(heard))
-            && (playing.has_sounded() || end == Some(Ok(())))
+        let sounded = playing.has_sounded() || end == Some(Ok(()));
+        if let Some(heard) = heard
+            .as_ref()
+            .filter(|heard| sounded && listener.is_new(heard))
         {
             listener.played.insert(heard.file.id);
             if let Err(e) = self.client.voice_message_played(heard.file.id) {

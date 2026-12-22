@@ -79,6 +79,14 @@ pub(super) fn heard(shell: &Shell, n: usize) -> Rc<Heard> {
     shell.heard_in(&row, channel, file, file.voice.expect("a voice message"))
 }
 
+/// One of half a second from Kim, already here.
+pub(super) fn open_short(cx: &mut TestAppContext) -> Opened<'_> {
+    let (kim, sound) = (person("Kim"), sound(0.5));
+    let mut o = open_with(cx, true, |channel| vec![said(channel, 1, &kim, &sound)]);
+    keep(&mut o, 0, sound.file);
+    o
+}
+
 pub(super) fn is_playing(o: &mut Opened<'_>) -> bool {
     o.update(|s, _, _| s.voice_messages.listener.is_playing())
 }
@@ -106,6 +114,13 @@ fn play(o: &mut Opened<'_>, n: usize) {
         place(o, n) > from + Duration::from_millis(200)
     });
     assert_eq!(standing(o, n), Standing::Playing);
+}
+
+/// Play `n` on speakers that take nothing yet, so it stays where it is.
+fn play_held(o: &mut Opened<'_>, n: usize) {
+    Pretend::Stuck.in_this_test();
+    press(o, n);
+    o.wait_until("the speakers", |o| standing(o, n) == Standing::Playing);
 }
 
 fn go_to(o: &mut Opened<'_>, n: usize, seconds: u64) {
@@ -232,24 +247,25 @@ fn the_keyboard_plays_moves_and_stops(cx: &mut TestAppContext) {
     o.cx.simulate_keystrokes("right");
     assert_eq!(value(&mut o), "0:06 of 0:08");
     assert_eq!(standing(&mut o, 0), Standing::Stopped, "it only moved");
-    press(&mut o, 0);
-    o.wait_until("the sound", |o| place(o, 0) > Duration::from_millis(6_200));
+    play_held(&mut o, 0);
+    assert_eq!(place(&mut o, 0), Duration::from_secs(6));
     o.cx.simulate_keystrokes("home");
-    assert!(place(&mut o, 0) < Duration::from_secs(1));
+    assert_eq!(place(&mut o, 0), Duration::ZERO);
     assert_eq!(standing(&mut o, 0), Standing::Playing);
     o.cx.simulate_keystrokes("right");
-    assert!(place(&mut o, 0) >= Duration::from_secs(5));
+    assert_eq!(place(&mut o, 0), Duration::from_secs(5));
 }
 
 #[gpui::test]
 fn a_click_on_the_drawing_plays_from_there(cx: &mut TestAppContext) {
     let mut o = open(cx);
+    Pretend::Stuck.in_this_test();
     // The last one drawn: the newest.
     let drawn = o.cx.debug_bounds("voice-place").expect("the drawing");
     let at = |part: f32| point(drawn.left() + drawn.size.width * part, drawn.center().y);
     o.cx.simulate_click(at(0.75), Modifiers::none());
     assert_eq!(place(&mut o, 1).as_secs(), 6);
-    o.wait_until("the sound", |o| place(o, 1) > Duration::from_millis(6_200));
+    o.wait_until("the speakers", |o| standing(o, 1) == Standing::Playing);
     o.cx.simulate_click(at(0.25), Modifiers::none());
     assert_eq!(place(&mut o, 1).as_secs(), 2);
     assert_eq!(standing(&mut o, 1), Standing::Playing);
@@ -263,17 +279,23 @@ fn a_click_on_the_drawing_plays_from_there(cx: &mut TestAppContext) {
 fn the_speed_holds_for_all_and_is_kept(cx: &mut TestAppContext) {
     let mut o = open(cx);
     play(&mut o, 0);
-    let from = (place(&mut o, 0), Instant::now());
     o.update(|s, _, cx| s.change_voice_speed(cx));
     o.update(|s, _, cx| s.change_voice_speed(cx));
     assert_eq!(labels(&mut o, "Speed"), ["Speed: 2×", "Speed: 2×"]);
-    o.wait_until("more of it", |o| {
-        place(o, 0) > from.0 + Duration::from_secs(3)
+    // On a busy machine it may stand still at times, so not in every second.
+    let mut from = (place(&mut o, 0), Instant::now());
+    o.wait_until("a second at twice the speed", |o| {
+        let (at, took) = (place(o, 0), from.1.elapsed());
+        if took < Duration::from_secs(1) {
+            return false;
+        }
+        let was = std::mem::replace(&mut from, (at, Instant::now())).0;
+        if at > Duration::from_secs(5) {
+            go_to(o, 0, 0);
+            from.0 = Duration::ZERO;
+        }
+        at.saturating_sub(was) > took.mul_f32(1.5)
     });
-    assert!(
-        from.1.elapsed() < Duration::from_millis(2_900),
-        "twice as fast"
-    );
     o.wait_until("it's kept", |o| {
         o.client.voice_speed() == VoiceSpeed::Double
     });
@@ -298,7 +320,8 @@ fn one_that_isnt_here_loads_first_and_says_when_it_cant(cx: &mut TestAppContext)
     let (kim, sound) = (person("Kim"), sound(1.0));
     let mut o = open_with(cx, true, |channel| vec![said(channel, 1, &kim, &sound)]);
     press(&mut o, 0);
-    assert_eq!(standing(&mut o, 0), Standing::Fetching { slow: false });
+    // The download gets no further until this test waits for it.
+    assert!(matches!(standing(&mut o, 0), Standing::Fetching { .. }));
     std::thread::sleep(Duration::from_millis(320));
     o.cx.executor().advance_clock(TICK);
     assert!(o.says("Loading"));
@@ -343,6 +366,22 @@ fn without_speakers_it_says_so_and_stays_new(cx: &mut TestAppContext) {
         Some("Couldn't play it: there are no speakers")
     );
     assert_eq!(labels(&mut o, NEW).len(), 2);
+}
+
+/// Pulled out on the way: it says so, and goes on from there the next time.
+#[gpui::test]
+fn speakers_that_go_midway_are_said_and_it_keeps_its_place(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    Pretend::Unplug.in_this_test();
+    press(&mut o, 0);
+    o.wait_until("the failure", |o| standing(o, 0) == Standing::Stopped);
+    assert_eq!(
+        o.toast().as_deref(),
+        Some("Couldn't play it: the speakers stopped")
+    );
+    assert!(!place(&mut o, 0).is_zero());
+    Pretend::Speech.in_this_test();
+    play(&mut o, 0);
 }
 
 /// It goes on while you read elsewhere, and a line on top stops it or leads to it.
@@ -510,8 +549,7 @@ fn it_stops_when_you_lose_the_channel(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn half_a_second_is_shown_as_a_second(cx: &mut TestAppContext) {
-    let (kim, sound) = (person("Kim"), sound(0.5));
-    let o = open_with(cx, true, |channel| vec![said(channel, 1, &kim, &sound)]);
+    let o = open_short(cx);
     let tree = a11y_tree::tree(o.cx);
     let place = tree.labelled("Place in the voice message");
     assert_eq!(place.value.as_deref(), Some("0:00 of 0:01"));

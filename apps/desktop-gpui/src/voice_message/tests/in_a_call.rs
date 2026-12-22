@@ -6,6 +6,7 @@ use yapp_client_core::call::CallQuiet;
 use yapp_protocol::http::VoiceStateDto;
 
 use super::super::LAST_SOUND;
+use super::super::pretend::Pretend;
 use super::*;
 
 /// You, in a call.
@@ -115,4 +116,50 @@ fn it_doesnt_hear_a_message_you_play(cx: &mut TestAppContext) {
     });
     o.update(|s, _, cx| s.stop_listening(cx));
     o.wait_until("the call", |o| o.client.call_quiet().is_none());
+}
+
+/// Play a message in a call on `speakers` until that ends by itself.
+fn played_to_an_end(o: &mut Opened<'_>, speakers: Pretend) {
+    speakers.in_this_test();
+    o.update(|s, window, cx| s.press_play(&listening::heard(s, 0), window, cx));
+    o.wait_until("the speakers", |o| {
+        o.client.call_quiet() == Some(CallQuiet::Microphone)
+    });
+    assert!(!o.client.mic_open(), "{speakers:?}");
+    o.wait_until("its end", |o| o.client.call_quiet().is_none());
+    assert!(!listening::is_playing(o), "{speakers:?}");
+}
+
+/// However it ends, the call hears you again.
+#[gpui::test]
+fn it_hears_you_again_however_playing_ends(cx: &mut TestAppContext) {
+    let mut o = listening::open_short(cx);
+    join(&mut o);
+    assert!(o.client.mic_open());
+    for (speakers, says) in [
+        (Pretend::Speech, None),
+        (Pretend::Stuck, Some("no sound got to the speakers")),
+        (Pretend::Hanging, Some("no sound got to the speakers")),
+        (Pretend::Panicking, Some("something went wrong")),
+    ] {
+        played_to_an_end(&mut o, speakers);
+        assert!(o.client.mic_open(), "{speakers:?}");
+        let says = says.map(|why| format!("Couldn't play it: {why}"));
+        assert_eq!(o.toast(), says, "{speakers:?}");
+        o.update(|s, _, _| s.toasts = Default::default());
+    }
+}
+
+/// Not if you muted yourself meanwhile.
+#[gpui::test]
+fn it_doesnt_hear_you_after_that_if_you_muted_yourself(cx: &mut TestAppContext) {
+    let mut o = listening::open_short(cx);
+    join(&mut o);
+    Pretend::Stuck.in_this_test();
+    o.update(|s, window, cx| s.press_play(&listening::heard(s, 0), window, cx));
+    o.wait_until("the speakers", |o| listening::is_playing(o));
+    o.update(|s, _, cx| s.toggle_microphone(cx));
+    o.wait_until("the mute", |o| o.client.voice_choice().self_mute);
+    o.wait_until("its end", |o| o.client.call_quiet().is_none());
+    assert!(!o.client.mic_open());
 }

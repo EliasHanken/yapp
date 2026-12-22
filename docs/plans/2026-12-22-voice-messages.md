@@ -139,6 +139,13 @@ Tests feed the recorder generated sound; none opens a microphone.
 - **In a call** your microphone is off to the call while one plays and for 300 ms after, while
   its last sound is in the air, and the message says so. It costs you being heard meanwhile;
   piece B removes that.
+- However playing ends, your microphone comes back: also when the speakers take no sound for 3
+  seconds, never finish opening, or playing itself fails. Time asleep doesn't count.
+- A jump and a stop fade within 5 ms, so they don't click.
+- No more than the size limit is downloaded, whatever size the server states.
+- **Not solved here:** the file of a voice message that's deleted, whose sender you block or whose
+  channel you lose stays on your disk until you sign out, as every downloaded file does. It stops
+  playing, but isn't removed. That is a task of its own, for all files.
 - Keys: Space on a message plays it, Left and Right on the waveform move five seconds, Home and
   End go to its ends. Moving in one that's stopped doesn't play it.
 - An app that didn't know voice messages kept them as plain files. Once updated (cache v35) it
