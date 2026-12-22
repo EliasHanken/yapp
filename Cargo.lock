@@ -10647,6 +10647,7 @@ dependencies = [
  "yapp-domain",
  "yapp-protocol",
  "yapp-server",
+ "yapp-terminal",
  "yapp-updater",
  "zbus-secret-service-keyring-store",
 ]
@@ -10762,6 +10763,7 @@ dependencies = [
  "yapp-media-livekit",
  "yapp-protocol",
  "yapp-single-instance",
+ "yapp-terminal",
 ]
 
 [[package]]
@@ -10835,6 +10837,7 @@ dependencies = [
  "yapp-domain",
  "yapp-protocol",
  "yapp-server",
+ "yapp-terminal",
 ]
 
 [[package]]

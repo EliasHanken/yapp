@@ -272,6 +272,15 @@ pub enum ClientEvent {
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,
+    /// Sharing your terminal got further, or who watches it changed
+    /// ([`ClientHandle::your_terminal`]).
+    TerminalChanged,
+    /// The terminal you watch of `user_id` shows something else, or how watching it goes
+    /// changed ([`ClientHandle::with_terminal`], [`ClientHandle::terminal_watch`]). Said
+    /// again only once you looked.
+    TerminalScreen {
+        user_id: UserId,
+    },
     /// A new frame of a share you watch is waiting (see [`ClientHandle::share_frame`]).
     /// Said once until it's taken, however many frames come meanwhile.
     ShareFrame {
@@ -708,6 +717,7 @@ impl ClientHandle {
                 call_engine,
                 commands,
             )));
+            tasks.extend(crate::call::terminals::start(&shared));
         }
         Ok(ClientHandle {
             shared,
@@ -782,6 +792,7 @@ impl ClientHandle {
             server_dm_requests: Default::default(),
             server_voice_ping: Default::default(),
             server_camera: Default::default(),
+            server_terminal: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
             dm_requests: Default::default(),

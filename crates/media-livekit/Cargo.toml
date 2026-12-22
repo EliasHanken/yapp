@@ -68,6 +68,7 @@ windows = { version = "0.62", default-features = false, features = ["std", "Win3
 # this crate's distributed form, so its licence is unaffected (ADR-0001).
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-domain = { path = "../domain" }
+yapp-terminal = { path = "../terminal" }
 anyhow = "1"
 hound = "3.5"
 # For the server's own test helpers (apps/server/tests/support), as the server has them.

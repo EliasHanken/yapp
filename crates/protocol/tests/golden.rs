@@ -1745,7 +1745,10 @@ fn terminal_types() {
     use yapp_protocol::version::{FEATURES, TERMINAL, app_features};
     assert_eq!(TERMINAL, "terminal.v1");
     assert!(FEATURES.contains(&TERMINAL));
-    assert!(!app_features().contains(&TERMINAL), "no app shows one yet");
+    assert!(
+        app_features().contains(&TERMINAL),
+        "apps show and share one"
+    );
 }
 
 #[test]
@@ -3682,10 +3685,8 @@ fn direct_call_types() {
 
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
-    use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, TERMINAL, app_features,
-    };
-    let not_yet = [CALLS_DIRECT, TERMINAL];
+    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
+    let not_yet = [CALLS_DIRECT];
     assert_eq!(SERVER_ONLY_FEATURES, not_yet);
     let named = app_features();
     assert!(!named.iter().any(|f| not_yet.contains(f)));

@@ -18,8 +18,9 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, MCP, MODERATION,
-    MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST, VOICE_PING, WEBHOOKS, WELCOME, app_features,
+    MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, TERMINAL, THREADS,
+    THREADS_ALSO, THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST, VOICE_PING, WEBHOOKS, WELCOME,
+    app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -129,6 +130,8 @@ pub(crate) struct Shared {
     pub(crate) server_voice_ping: std::sync::atomic::AtomicBool,
     /// Whether it carries cameras in calls (`camera.v1`).
     pub(crate) server_camera: std::sync::atomic::AtomicBool,
+    /// Whether it knows terminals shared in calls (`terminal.v1`).
+    pub(crate) server_terminal: std::sync::atomic::AtomicBool,
     /// Whether it has personal AI tokens and AI tools (`mcp.v1`).
     pub(crate) server_mcp: std::sync::atomic::AtomicBool,
     /// Whether it has the Developer page's routes (`apps.dev.v1`).
@@ -550,6 +553,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                     .any(|f| f == yapp_protocol::version::CAMERA),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_terminal.store(
+                ready.features.iter().any(|f| f == TERMINAL),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             sh.server_mcp.store(
                 ready.features.iter().any(|f| f == MCP),
                 std::sync::atomic::Ordering::Relaxed,
@@ -964,8 +971,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.voice.set_held_back(channel_id, why);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
         }
-        // Shared terminals (`terminal.v1`): not named yet either, until the app can show one.
-        ServerFrame::TerminalWatchers { .. } | ServerFrame::TerminalUnwatched { .. } => {}
+        ServerFrame::TerminalWatchers {
+            id,
+            watchers,
+            fresh,
+        } => {
+            crate::voice::learn_unknown(sh, watchers.iter().copied());
+            crate::call::terminals::listed(sh, id, watchers, fresh);
+        }
+        ServerFrame::TerminalUnwatched { id, .. } => crate::call::terminals::unwatched(sh, id),
     }
     None
 }

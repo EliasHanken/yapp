@@ -17,6 +17,8 @@
 //! server before it's published, and others' cameras received without a click, bounded
 //! to what the app draws.
 //!
+//! A shared terminal rides on it as packets of text ([`terminals`]).
+//!
 //! Each person's delay (fast voice slice 2a) comes from the call's samples and the round
 //! trips the others' apps report through the server ([`delay`]).
 
@@ -40,6 +42,7 @@ mod report;
 mod share;
 mod speaking;
 mod stats;
+pub(crate) mod terminals;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -85,6 +88,9 @@ pub use stats::{
     CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
     Reception, ShareRecovery, ShareStats, ShareVideo,
 };
+#[cfg(all(feature = "testing", unix))]
+pub use terminals::PretendAnswers;
+pub use terminals::{PacketLine, TerminalStop, TerminalWatch, YourTerminal};
 
 use crate::client::ClientHandle;
 
@@ -202,6 +208,13 @@ pub trait Call: Send {
     /// Bring the microphone back into the call now, if it isn't in it
     /// ([`CallEvent::Microphone`] says how that goes). Fine if it is.
     fn bring_microphone_back(&self) {}
+
+    /// The way to send packets of a terminal ([`terminals`]) to people in the call. What
+    /// others send comes as [`CallEvent::Packet`]. `None` where the engine can't (the
+    /// default).
+    fn packets(&self) -> Option<Arc<dyn PacketLine>> {
+        None
+    }
 
     /// Leave the room and release the microphone and speakers. Stops any share.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
@@ -376,6 +389,12 @@ pub enum CallEvent {
     /// Why your camera's effect isn't running as chosen (`None`: it is again), as it
     /// changes. Your camera stays on.
     CameraEffect(Option<CameraEffectFallback>),
+    /// A packet of a terminal that `from` shares, by the media server's own word for who
+    /// sent it ([`PacketLine`]).
+    Packet {
+        from: String,
+        packet: Arc<Vec<u8>>,
+    },
 }
 
 /// Someone speaking, as the engine names them: for our rooms the identity is a user id.
@@ -434,6 +453,9 @@ pub enum CallError {
     /// The system doesn't let this app use the camera.
     #[error("this app may not use the camera")]
     CameraDenied,
+    /// A packet of a terminal couldn't be sent.
+    #[error("couldn't send a packet: {0}")]
+    Packet(String),
 }
 
 /// The audio connection for the voice seat this device holds.
@@ -481,6 +503,8 @@ pub(crate) struct Calls {
     pub(crate) camera_frames: Arc<share::FrameSlots>,
     /// Each person's delay in the call, and what it's worked out from.
     pub(crate) delays: delay::Delays,
+    /// Terminals shared in the call.
+    pub(crate) terminals: terminals::Terminals,
 }
 
 /// What the app asks of the driver.

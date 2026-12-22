@@ -52,6 +52,7 @@ mod scheduled;
 mod search;
 mod sharing;
 mod stickers;
+mod terminals;
 mod threads;
 mod tls;
 mod topics;
