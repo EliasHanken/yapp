@@ -203,6 +203,77 @@ rtc:
     downstream_enabled: true
 ```
 
+### YAPP's own bots (optional)
+
+YAPP comes with a few bots of its own, which a workspace's admin adds with one click. They
+run beside the server as a second process of the same program, `yapp-server bots`, with a
+user of its own, so a bot that fails can't stop chat. This version's list is still empty:
+the process then ends by itself, and you can set this up now or later. Without it, the
+server runs as before and offers no such bots.
+
+At each start the server writes a new key to a file, and the bots' process reads it. The key
+lets its holder act as every one of those bots, so only the two users may read the file.
+Make the second user and the folder:
+
+```sh
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin yapp-bots
+echo 'd /run/yapp-bots 2750 yapp yapp-bots -' | sudo tee /etc/tmpfiles.d/yapp-bots.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/yapp-bots.conf
+```
+
+(`2750`: only `yapp` writes there, and the files get the group `yapp-bots`, which may read
+them. The server refuses a folder others can write in.) Tell the server, in
+`/etc/yapp/yapp.env`:
+
+```sh
+YAPP_BOTS_KEY_FILE=/run/yapp-bots/key
+```
+
+and in `yapp.service` let it write there: `ReadWritePaths=/var/lib/yapp -/run/yapp-bots`.
+Then the second unit, `/etc/systemd/system/yapp-bots.service`:
+
+```ini
+[Unit]
+Description=YAPP's official bots
+After=yapp.service
+PartOf=yapp.service
+
+[Service]
+User=yapp-bots
+Group=yapp-bots
+Environment=YAPP_BOTS_KEY_FILE=/run/yapp-bots/key
+ExecStart=/usr/local/bin/yapp-server bots
+Restart=on-failure
+RestartSec=5
+MemoryMax=128M
+CPUQuota=20%
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_INET AF_INET6
+InaccessiblePaths=-/etc/yapp -/var/lib/yapp
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=yapp.service
+```
+
+```sh
+sudo systemctl daemon-reload && sudo systemctl enable yapp-bots
+sudo systemctl restart yapp          # starts both
+journalctl -u yapp -u yapp-bots -n 20
+```
+
+The bots reach the server on 127.0.0.1 alone, at a port the server picks at each start and
+writes beside the key; your proxy and your firewall need no change. This unit hasn't been
+tried on a real machine yet: report anything that doesn't match.
+
+To turn the bots off, set `YAPP_NO_OFFICIAL_BOTS=1` (or `--no-official-bots`) and restart
+the server: nobody can add one, and those already added stop answering until you turn them
+on again.
+
 ## 6. The first account
 
 ```sh
@@ -294,7 +365,9 @@ Run it after changing anything about backups.
 ## 8. Upgrading
 
 Back up, install the new binary, then `sudo systemctl restart yapp`. `--migrate` in the
-unit applies database changes on start. Desktop apps reconnect by themselves.
+unit applies database changes on start. Desktop apps reconnect by themselves. Your unit
+file keeps working as it is: YAPP's own bots need [a second one](#yapps-own-bots-optional),
+and without it the server runs without them.
 
 Going back to an older binary after a migration means restoring the backup you made
 first: an older binary refuses the newer schema. That matters for one release in

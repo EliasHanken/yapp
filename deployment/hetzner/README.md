@@ -26,6 +26,7 @@ end.
 | `box/setup.sh` | Postgres, Caddy, LiveKit 1.14.0 (pinned, SHA-256 checked), Borg, the users and units, the YAPP server's settings | On the server as root, once or again |
 | `Caddyfile`, `systemd/caddy-yapp.conf` | TLS, security headers, request size limits; logs without credentials or query strings, and without invite paths | `/etc/caddy/` |
 | `livekit.yaml`, `systemd/livekit.service` | LiveKit on its documented ports, TURN off, no secrets in the file | `/etc/livekit/`, `/etc/systemd/system/` |
+| `systemd/yapp-bots.service`, `systemd/yapp-bots.conf`, `box/setup-bots.sh` | YAPP's official bots beside the server: a user of their own that reaches the server on this machine and nothing else, and the folder their key goes in | `/etc/systemd/system/`, `/etc/tmpfiles.d/` |
 | `systemd/yapp-server.service` | The YAPP server on 127.0.0.1:7171 behind Caddy, sandboxed, blind to the backup's credentials | `/etc/systemd/system/` |
 | `box/deploy.sh`, `box/rollback.sh` | Deploy a CI-built release (SHA-256 checked, unpacked as root's, backup first); go back | On the server |
 | `box/backup-nightly.sh`, `box/borg-env.sh`, `box/borg.sh`, `systemd/yapp-backup.*` | A nightly Borg archive (database and uploads) on a Storage Box, as the `yapp-backup` user, with an append-only key | On the server |
@@ -386,6 +387,15 @@ database. The team's data must go in **before** that, while the database is stil
   the first release that has it installs no unit: run `sudo
   /opt/yapp/current/deployment/hetzner/box/deploy.sh` once more afterwards with the same
   tag and digest. Check with `systemctl show yapp-server -p LimitNOFILE -p MemoryMax`.
+- **Official bots:** `yapp-bots.service` runs YAPP's own bots with the same program
+  (`yapp-server bots`), starting and restarting with the server. A server set up before
+  them gets a place for them once: `sudo
+  /opt/yapp/current/deployment/hetzner/box/setup-bots.sh` from the first release that has
+  it, then the deploy command again with the same tag and digest, which installs the
+  unit. Until then the server runs as before, without them. A release that carries no
+  bots ends the process at once, which is right: `systemctl status yapp-bots` says it
+  exited with 0. To turn them off, put `YAPP_NO_OFFICIAL_BOTS=1` in `yapp.env` and restart
+  the server. Logs: `journalctl -u yapp-bots`.
 - **The Caddyfile** isn't part of a deploy. When a release changes it: `sudo install -o
   root -g caddy -m 0640 /opt/yapp/current/deployment/hetzner/Caddyfile
   /etc/caddy/Caddyfile && sudo systemctl reload caddy`.
@@ -441,6 +451,12 @@ Each of these is an assumption in the files above, not a checked fact:
 8. GitHub: on the release workflow's first run, that its asset names match `deploy.sh`
    (`yapp-server-<version>-x86_64-linux.tar.gz` and `…-aarch64-linux.tar.gz`), and that
    the server builds on the `ubuntu-24.04-arm` runner.
-9. systemd: that units in `/etc/systemd/system` can't be masked (so `rollback.sh` stops
+9. The official bots' unit, **not tried on a machine yet**: that it starts under its
+   sandbox (`systemd-analyze security yapp-bots`, `journalctl -u yapp-bots`); that from it
+   the internet and Postgres's socket can't be reached; that the server may write in
+   `/run/yapp-bots` and the key file comes out `-rw-r----- yapp yapp-bots`; that a restart
+   of the server restarts it; and its memory (`systemctl show yapp-bots -p MemoryPeak`),
+   which should be under 30 MB.
+10. systemd: that units in `/etc/systemd/system` can't be masked (so `rollback.sh` stops
    the backup timer instead). Borg: `--exclude` on an absolute path matches the archived
    path without its leading `/`.

@@ -107,6 +107,7 @@ fi
 . "$(dirname "$0")/unit.sh"
 echo "==> switch to $tag"
 install_server_unit "$dest"
+install_bots_unit "$dest"
 [ -n "$current" ] && [ "$current" != "$dest" ] && ln -sfn "$current" /opt/yapp/previous
 ln -sfn "$dest" /opt/yapp/current
 ln -sfn /opt/yapp/current/yapp-server /usr/local/bin/yapp-server

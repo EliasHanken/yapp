@@ -78,7 +78,7 @@ assert "policy drop" in nft and "dport 22" not in nft
 assert 'iifname "tailscale0" accept' in nft
 print("  host firewall: ok")
 
-units = {"yapp-server": "yapp", "livekit": "livekit", "yapp-backup": "yapp-backup"}
+units = {"yapp-server": "yapp", "yapp-bots": "yapp-bots", "livekit": "livekit", "yapp-backup": "yapp-backup"}
 for name, user in units.items():
     u = open(f"systemd/{name}.service").read()
     assert f"User={user}\n" in u and "NoNewPrivileges=true" in u and "ProtectSystem=strict" in u, name
@@ -90,8 +90,21 @@ assert inaccessible and {"/etc/yapp/backup", "/var/lib/yapp-backup", "/var/lib/y
 assert "UMask=0027" in server, "uploads must stay readable by the backup's group, by nobody else"
 assert re.search(r"^LimitNOFILE=65536$", server, re.M) and re.search(r"^MemoryMax=\d+%$", server, re.M), \
     "the server may hold many sockets, and only its share of the memory"
+# The official bots (T94): the server on this machine, a key and nothing else.
+bots = open("systemd/yapp-bots.service").read()
+for line in ("IPAddressDeny=any", "IPAddressAllow=localhost", "RestrictAddressFamilies=AF_INET AF_INET6",
+             "MemoryMax=128M", "CPUQuota=20%", "PartOf=yapp-server.service", "WantedBy=yapp-server.service"):
+    assert f"\n{line}\n" in bots, f"yapp-bots.service lacks {line}"
+assert "EnvironmentFile" not in bots and "ReadWritePaths" not in bots, "the bots get no settings and write nothing"
+key = "Environment=YAPP_BOTS_KEY_FILE=/run/yapp-bots/key\n"
+assert key in bots and key in server, "both processes name one key file"
+assert "ReadWritePaths=/var/lib/yapp -/run/yapp-bots\n" in server, "a server without the bots' folder still starts"
+assert "\nd /run/yapp-bots 2750 yapp yapp-bots -\n" in open("systemd/yapp-bots.conf").read(), \
+    "only the server writes the key, only the bots' group reads it"
 for script in ("box/deploy.sh", "box/rollback.sh"):
     s = open(script).read()
+    assert s.index("\ninstall_bots_unit ") < s.index("\nsystemctl restart yapp-server"), \
+        f"{script} brings the bots' unit before the restart that starts them"
     assert 0 < s.index("\ninstall_server_unit ") < s.index("\nsystemctl restart yapp-server"), \
         f"{script} installs the release's unit before restarting"
 print("  units: ok")
