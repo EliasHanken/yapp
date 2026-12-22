@@ -42,6 +42,7 @@ pub mod reports;
 pub mod rooms;
 pub mod scheduled;
 pub mod share;
+pub mod soundboard;
 pub mod strict;
 pub mod two_factor;
 pub mod version;

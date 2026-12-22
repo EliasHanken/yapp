@@ -22,6 +22,7 @@ mod reaction;
 mod release;
 mod rooms;
 mod scheduling;
+mod sound;
 mod sticker;
 mod template;
 mod text;
@@ -44,7 +45,7 @@ pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId,
     FriendRequestId, HeldMessageId, IdParseError, InstallationId, InteractionId, InviteId,
     MessageId, PollOptionId, ProfileImageId, RecoveryBatchId, ReportId, ScheduledMessageId,
-    SessionId, StickerId, UserId, WebhookId, WordFilterEntryId, WorkspaceId,
+    SessionId, SoundId, StickerId, UserId, WebhookId, WordFilterEntryId, WorkspaceId,
 };
 pub use known::Known;
 pub use mention::{
@@ -71,6 +72,7 @@ pub use rooms::{RoomMakers, room_name};
 pub use scheduling::{
     MAX_REMINDERS, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at,
 };
+pub use sound::{MAX_SOUND_NAME_CHARS, MAX_SOUNDS_PER_WORKSPACE, SoundName, SoundNameError};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
     StickerNameError,

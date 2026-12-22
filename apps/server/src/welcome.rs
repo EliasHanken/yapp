@@ -93,6 +93,12 @@ pub(crate) async fn apply_template(
             .execute(&mut *tx)
             .await?;
     }
+    if template.soundboard {
+        sqlx::query("UPDATE workspaces SET soundboard = true WHERE id = $1")
+            .bind(workspace.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+    }
     if !template.rules.is_empty() {
         // Stored as parsed, so saving them unchanged later isn't a new version.
         let rules = Rules::parse(template.rules)

@@ -48,6 +48,9 @@ pub struct Template {
     /// Every member may move people between voice rooms, not only moderators and up
     /// (`voice.host.v1`); the workspace can change it.
     pub everyone_moves: bool,
+    /// Sounds can be played in its voice rooms (`soundboard.v1`); the workspace can change
+    /// it.
+    pub soundboard: bool,
 }
 
 const fn text(name: &'static str, topic: &'static str) -> TemplateChannel {
@@ -92,6 +95,7 @@ const BLANK: Template = Template {
     channels: &[text("general", "")],
     rules: "",
     everyone_moves: false,
+    soundboard: false,
 };
 
 const FRIENDS: Template = Template {
@@ -106,6 +110,7 @@ const FRIENDS: Template = Template {
     ],
     rules: "",
     everyone_moves: true,
+    soundboard: true,
 };
 
 const GAMING: Template = Template {
@@ -128,6 +133,7 @@ const GAMING: Template = Template {
             No cheats, exploits for sale, or spam.\n\
             Moderators have the last word.",
     everyone_moves: true,
+    soundboard: true,
 };
 
 const STUDY: Template = Template {
@@ -146,6 +152,7 @@ const STUDY: Template = Template {
             Share notes you're allowed to share, and say where they're from.\n\
             Moderators have the last word.",
     everyone_moves: false,
+    soundboard: false,
 };
 
 const OPEN_SOURCE: Template = Template {
@@ -171,6 +178,7 @@ const OPEN_SOURCE: Template = Template {
             Bugs and features go to the issue tracker; here is for talking.\n\
             Moderators have the last word.",
     everyone_moves: false,
+    soundboard: false,
 };
 
 impl WorkspaceTemplate {
@@ -228,6 +236,18 @@ mod tests {
             assert!(suggested <= MAX_SUGGESTED_CHANNELS);
             assert_eq!(Rules::parse(t.rules).unwrap().as_str(), t.rules);
         }
+    }
+
+    #[test]
+    fn only_the_playful_templates_start_with_a_soundboard() {
+        let with: Vec<_> = WorkspaceTemplate::ALL
+            .into_iter()
+            .filter(|kind| kind.template().soundboard)
+            .collect();
+        assert_eq!(
+            with,
+            [WorkspaceTemplate::Friends, WorkspaceTemplate::Gaming]
+        );
     }
 
     #[test]

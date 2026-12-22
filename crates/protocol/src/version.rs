@@ -204,6 +204,13 @@ pub const LINK_CARDS: &str = "link_cards.v1";
 /// ignores the field and shows a file to save.
 pub const VOICE_MESSAGES: &str = "voice_messages.v1";
 
+/// The soundboard (docs/plans/2026-12-22-soundboard.md, see [`crate::soundboard`]): a
+/// workspace's sounds, `POST /v1/voice/sound`, `soundboard` on `WorkspaceDto`, and the
+/// `voice.sound` and `sounds.changed` frames, which reach only connections that name this.
+/// A server without it has no such routes; an app without it is answered as on an unknown
+/// route, and hears nothing.
+pub const SOUNDBOARD: &str = "soundboard.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -243,6 +250,7 @@ pub const FEATURES: &[&str] = &[
     LINK_CARDS,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
+    SOUNDBOARD,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -250,7 +258,8 @@ pub const FEATURES: &[&str] = &[
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
 /// `official_apps.v1` leaves it when the app shows From YAPP and the Official badge.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, OFFICIAL_APPS];
+/// `soundboard.v1` leaves it when the app plays sounds in a call (its slice 2).
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, OFFICIAL_APPS, SOUNDBOARD];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

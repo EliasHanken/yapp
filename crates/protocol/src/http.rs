@@ -529,6 +529,9 @@ pub struct WorkspaceDto {
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
+    /// Sounds can be played in the workspace's voice rooms (`soundboard.v1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub soundboard: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1361,6 +1364,13 @@ pub enum AuditAction {
     /// A moderator left only the links on someone's message; `target` is its author,
     /// `detail` the channel.
     LinkCardsHidden,
+    /// A sound was added to the workspace's soundboard, renamed ("Horn to Airhorn"), or
+    /// removed; `detail` is its name (`soundboard.v1`). Who plays them is never recorded.
+    SoundAdded,
+    SoundRenamed,
+    SoundRemoved,
+    /// The soundboard was turned `on` or `off`, as the detail says.
+    SoundboardChanged,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1474,6 +1484,9 @@ pub enum RateLimitKind {
     VoiceHost,
     /// Making and renaming temporary rooms (`rooms.v1`).
     Rooms,
+    /// Playing sounds in a call (`soundboard.v1`): your own, and everyone's in the room
+    /// together, one at a time.
+    Sounds,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

@@ -77,6 +77,7 @@ mod saved;
 mod scheduled;
 mod search;
 mod slow_mode;
+mod soundboard;
 mod stickers;
 mod thread_follows;
 mod threads;

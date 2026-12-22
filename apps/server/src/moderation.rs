@@ -75,6 +75,10 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::LinkCardsEnabled => "link_cards_enabled",
         AuditAction::LinkCardsDisabled => "link_cards_disabled",
         AuditAction::LinkCardsHidden => "link_cards_hidden",
+        AuditAction::SoundAdded => "sound_added",
+        AuditAction::SoundRenamed => "sound_renamed",
+        AuditAction::SoundRemoved => "sound_removed",
+        AuditAction::SoundboardChanged => "soundboard_changed",
         AuditAction::Unknown => "unknown",
     }
 }

@@ -69,6 +69,7 @@ fn two_workspaces(last: impl FnOnce(WorkspaceId) -> ChannelDto) -> ListWorkspace
         may_start_rooms: true,
         everyone_moves: false,
         link_cards_off: false,
+        soundboard: false,
     };
     let (first, second) = (WorkspaceId::new(), WorkspaceId::new());
     let general = channel(first, "general", ChannelKind::Public);

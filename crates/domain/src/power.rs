@@ -22,7 +22,7 @@ pub enum Power {
     ManageInvites,
     /// Install, upgrade and remove apps.
     ManageApps,
-    /// Custom emoji and stickers.
+    /// Custom emoji, stickers and the soundboard's sounds.
     ManageEmoji,
     /// Delete someone else's message.
     DeleteOthersMessages,

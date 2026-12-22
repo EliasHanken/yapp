@@ -77,6 +77,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::FriendRequests) => "Too many friend requests for now",
         Some(RateLimitKind::VoiceHost) => "Too many moves, disconnects and mutes",
         Some(RateLimitKind::Rooms) => "Too many rooms made or renamed for now",
+        Some(RateLimitKind::Sounds) => "Too many sounds in this call for now",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }
 }

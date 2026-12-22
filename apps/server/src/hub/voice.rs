@@ -199,6 +199,18 @@ impl Seats {
         seated.map(|(u, _)| *u).collect()
     }
 
+    /// Whether `user` may speak in `channel`, where their device `session` holds their
+    /// seat; `None` if it doesn't.
+    pub(super) fn may_speak(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+    ) -> Option<bool> {
+        let seat = self.by_user.get(&user)?;
+        (seat.session == session && seat.channel == channel).then(|| seat.may(|r| r.speak))
+    }
+
     /// How many in `channel` have their camera on.
     fn cameras_in(&self, channel: ChannelId) -> usize {
         let on = |s: &&Seat| s.channel == channel && s.camera;
@@ -235,16 +247,24 @@ pub(super) struct Outbox {
 }
 
 impl Inner {
-    /// `user`'s connections from `session` that speak `voice.host.v1`.
-    fn hosting_conns(
+    /// `user`'s connections from their device `session`.
+    pub(super) fn device_conns(
         &self,
         user: UserId,
         session: SessionId,
     ) -> impl Iterator<Item = (&ConnId, &Conn)> {
         let conns = self.by_user.get(&user).into_iter().flatten();
-        conns.filter(move |(id, c)| {
-            c.voice_host && self.conns.get(id).is_some_and(|e| e.session == session)
-        })
+        conns.filter(move |(id, _)| self.conns.get(id).is_some_and(|e| e.session == session))
+    }
+
+    /// Those of them that speak `voice.host.v1`.
+    fn hosting_conns(
+        &self,
+        user: UserId,
+        session: SessionId,
+    ) -> impl Iterator<Item = (&ConnId, &Conn)> {
+        let conns = self.device_conns(user, session);
+        conns.filter(|(_, c)| c.voice_host)
     }
 
     /// Whether `user`'s device `session` speaks `voice.host.v1` now.

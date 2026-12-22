@@ -105,6 +105,23 @@ Between two people with a **block**, neither hears the other's sounds.
 | 4 | Adding: cut, hear, record, rights line; Report; our starter sounds | 1 day |
 
 It needs slice 1 of voice messages (piece A), and piece B from its slice 5, or builds B itself.
+**Slice 1 as built, where the plan left it open** (`crates/protocol/src/soundboard.rs` has the
+routes):
+- The switch is `soundboard` on a workspace, its owner's and admins'. Off stops playing; the
+  sounds stay, and can be added and tidied up before it's turned on.
+- A sound may be 64 KB, a little over the 40 of 5 seconds at 64 kbit/s, as a short one can go
+  over its rate. Its emoji is a standard one: a custom one could be removed under it.
+- Whoever added a sound can remove it as long as they're in the workspace, but not rename it
+  once they may not add any more: a name is something new for everyone to read.
+- "One at a time" holds until the sound playing is over, by the length the server read. Leaving
+  and coming back doesn't start a room's minute over.
+- A press counts for 10 seconds even when it's refused, or trying would be free. Only having had
+  to wait for someone else's sound gives the turn back, once in those 10 seconds.
+- The frame carries no time, so an app measures "over a second late" from when it came. If
+  connections that catch up turn out to play old sounds, the frame needs the server's time.
+- `soundboard.v1` is in `SERVER_ONLY_FEATURES` until slice 2: no app names it before it can
+  even a sound out and mute it.
+
 **Tests:** a full-scale square wave and a whisper-quiet clip end at the same loudness; two presses
 at once give one sound; someone muted for everyone is refused; a blocked pair gets no frame.
 

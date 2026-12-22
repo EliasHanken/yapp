@@ -871,6 +871,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             });
             let _ = sh.events.send(ClientEvent::StickersChanged(which));
         }
+        // Sent only to apps that name `soundboard.v1`, which this one doesn't yet.
+        ServerFrame::VoiceSound { .. } | ServerFrame::SoundsChanged { .. } => {}
         ServerFrame::ReactionChanged(change) => {
             let channel = change.channel_id;
             match sh.cache.apply_reaction_change(change, sh.user.id).await {

@@ -3,12 +3,15 @@
 //! Opus's: the server has no codec.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/recordings.rs"]
+mod recordings;
 #[path = "support/mod.rs"]
 mod support;
 
 use std::path::Path;
 use std::time::Duration;
 
+use recordings::{DELAY, RATE, recording, recording_of};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -22,24 +25,6 @@ use yapp_server::account::export::ExportConfig;
 use yapp_server::app::Config;
 
 const WAVE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const RATE: u64 = 48_000;
-/// The encoder's delay, as libopus has it.
-const DELAY: u16 = 312;
-
-/// A recording of `samples`, in packets of 20 ms and `size` bytes.
-fn recording_of(samples: u64, size: usize) -> Vec<u8> {
-    let mut packet = vec![0; size];
-    packet[0] = 31 << 3;
-    let mut file = Writer::new(DELAY);
-    for _ in 0..(samples + u64::from(DELAY)).div_ceil(960) {
-        file.push(&packet).unwrap();
-    }
-    file.finish(samples).unwrap()
-}
-
-fn recording(samples: u64) -> Vec<u8> {
-    recording_of(samples, 80)
-}
 
 /// Two seconds of `packet`, two frames of 20 ms, in a file right in all else. `Writer`
 /// wouldn't take a broken one, so it goes in afterwards and the checksums with it.

@@ -164,6 +164,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         everyone_moves: false,
         may_start_rooms: false,
         link_cards_off: false,
+        soundboard: false,
     }
 }
 

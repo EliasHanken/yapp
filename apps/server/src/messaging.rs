@@ -1507,6 +1507,7 @@ struct WorkspaceRow {
     everyone_moves: bool,
     room_makers: String,
     link_cards: bool,
+    soundboard: bool,
 }
 
 /// What the app asking for the workspace list is told, beyond what every app is.
@@ -1540,7 +1541,8 @@ pub async fn list_workspaces(
         "SELECT w.id, w.name, m.role, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted, w.everyone_moves, w.room_makers, w.link_cards FROM workspaces w \
+         m.rules_accepted_version AS rules_accepted, w.everyone_moves, w.room_makers, w.link_cards, \
+         w.soundboard FROM workspaces w \
          JOIN memberships m ON m.workspace_id = w.id \
          LEFT JOIN workspace_lockdowns l ON l.workspace_id = w.id \
          LEFT JOIN member_timeouts t ON t.workspace_id = w.id AND t.user_id = $1 \
@@ -1630,6 +1632,7 @@ pub async fn list_workspaces(
                 may_start_rooms: yapp_domain::RoomMakers::parse(&w.room_makers)
                     .is_some_and(|who| who.include(role)),
                 link_cards_off: !w.link_cards,
+                soundboard: w.soundboard,
             })
         })
         .collect()
