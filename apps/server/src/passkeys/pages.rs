@@ -18,8 +18,7 @@ use webauthn_rs::prelude::{DiscoverableAuthentication, Passkey, PasskeyRegistrat
 use yapp_domain::{SessionId, UserId};
 use yapp_protocol::passkeys::HandBack as HandBackRequest;
 
-use super::Recognized;
-use crate::account::CheckedPassword;
+use super::{Proven, Recognized};
 use crate::auth::random_token;
 use crate::error::AppError;
 
@@ -29,13 +28,12 @@ const IN_ALL: usize = 5_000;
 /// Longest secret an app may finish with.
 const MAX_SECRET: usize = 128;
 
-/// Who's adding a passkey, from which of their sessions, and the password they gave for
-/// it: if it changes before the passkey is saved, the adding ends.
+/// Who's adding a passkey, from which of their sessions, and what they proved to start.
 pub struct Adding {
     pub user: UserId,
     pub session: SessionId,
     pub username: String,
-    pub(super) checked: CheckedPassword,
+    pub(super) proven: Proven,
 }
 
 /// What a page is for, with the challenge its answer must be to.

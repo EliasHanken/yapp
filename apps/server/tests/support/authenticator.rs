@@ -4,7 +4,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use ring::rand::SystemRandom;
+use ring::rand::{SecureRandom as _, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -25,6 +25,8 @@ pub struct SoftPasskey {
     pub verified: bool,
     /// Counts up at each use; 0 for one that doesn't count.
     pub counter: u32,
+    /// The browser says the page was in a frame of another site's.
+    pub framed: bool,
 }
 
 fn bytes(v: &Value) -> Vec<u8> {
@@ -44,7 +46,7 @@ impl SoftPasskey {
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
         let pair = EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).unwrap();
         let mut id = vec![0u8; 32];
-        getrandom::fill(&mut id).unwrap();
+        rng.fill(&mut id).unwrap();
         let mut key = SoftPasskey {
             pair,
             id,
@@ -53,6 +55,7 @@ impl SoftPasskey {
             domain: options["rp"]["id"].as_str().unwrap().to_owned(),
             verified: true,
             counter: 0,
+            framed: false,
         };
         let answer = key.register(options);
         (key, answer)
@@ -133,7 +136,7 @@ impl SoftPasskey {
             "type": kind,
             "challenge": options["challenge"],
             "origin": self.origin,
-            "crossOrigin": false,
+            "crossOrigin": self.framed,
         })
         .to_string()
         .into_bytes()

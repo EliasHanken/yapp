@@ -182,6 +182,13 @@ impl Ctx {
         .await
     }
 
+    /// Adding one, up to the code the page handed back: only finishing is left.
+    async fn answered_adding(&self, token: &str) -> String {
+        let page = self.open(self.start_adding(token, PW, None).await).await;
+        let (_, answer) = SoftPasskey::create(&page.options, ORIGIN);
+        self.code(&page, &answer).await
+    }
+
     async fn add(&self, token: &str) -> (SoftPasskey, PasskeyDto) {
         let r = self.start_adding(token, PW, None).await;
         let page = self.open(r).await;
@@ -518,6 +525,7 @@ async fn only_our_own_page_domain_and_a_checked_person_are_accepted(pool: PgPool
     for origin in [
         "https://example.org",
         "https://evil.example.org",
+        "https://x.chat.example.org",
         "https://chat.example.org:8443",
         "http://chat.example.org",
         "https://chat.example.com",
@@ -527,7 +535,11 @@ async fn only_our_own_page_domain_and_a_checked_person_are_accepted(pool: PgPool
         refused(c.answer(&page, &answer).await, StatusCode::UNAUTHORIZED).await;
     }
     let (mut key, _) = c.add(&bob).await;
-    for origin in ["https://example.org", "https://evil.example.org"] {
+    for origin in [
+        "https://example.org",
+        "https://evil.example.org",
+        "https://x.chat.example.org",
+    ] {
         key.origin = origin.into();
         refused(c.sign_in_with(&mut key).await, StatusCode::UNAUTHORIZED).await;
     }
@@ -538,6 +550,9 @@ async fn only_our_own_page_domain_and_a_checked_person_are_accepted(pool: PgPool
     key.verified = false;
     refused(c.sign_in_with(&mut key).await, StatusCode::UNAUTHORIZED).await;
     key.verified = true;
+    key.framed = true;
+    refused(c.sign_in_with(&mut key).await, StatusCode::UNAUTHORIZED).await;
+    key.framed = false;
     assert_eq!(c.sign_in_with(&mut key).await.status(), StatusCode::OK);
 }
 
@@ -597,6 +612,31 @@ async fn a_counter_running_backwards_is_refused(pool: PgPool) {
     refused(c.sign_in_with(&mut key).await, StatusCode::UNAUTHORIZED).await;
 }
 
+/// A copy that answered from the same count, before the first was finished.
+#[sqlx::test(migrations = "./migrations")]
+async fn two_answers_with_one_count_sign_in_once(pool: PgPool) {
+    let c = Ctx::passkeys(pool).await;
+    let bob = c.login("bob").await;
+    let (mut key, _) = c.add(&bob).await;
+    let mut codes = Vec::new();
+    for _ in 0..2 {
+        key.counter = 10;
+        let page = c.sign_in_page().await;
+        codes.push(c.code(&page, &key.sign_in(&page.options)).await);
+    }
+    let first = c.finish(None, &codes[0], SECRET).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let second = c.finish(None, &codes[1], SECRET).await;
+    refused(second, StatusCode::UNAUTHORIZED).await;
+    // One that doesn't count, as synced ones don't, may be used on two devices at once.
+    let (mut synced, _) = c.add(&bob).await;
+    for page in [c.sign_in_page().await, c.sign_in_page().await] {
+        let code = c.code(&page, &synced.sign_in(&page.options)).await;
+        let r = c.finish(None, &code, SECRET).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn only_the_session_that_started_adding_can_finish_it(pool: PgPool) {
     let c = Ctx::passkeys(pool).await;
@@ -622,6 +662,88 @@ async fn only_the_session_that_started_adding_can_finish_it(pool: PgPool) {
     )
     .await;
     assert!(c.list(&bob).await.is_empty());
+}
+
+/// The session ends while the finish is at work: what's checked on the way in isn't enough.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_session_ended_meanwhile_adds_nothing(pool: PgPool) {
+    let c = Ctx::passkeys(pool).await;
+    let bob = c.login("bob").await;
+    let code = c.answered_adding(&bob).await;
+    let mut tx = c.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(c.s.bob.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let sign_out = async {
+        // Until the finish is past its own look at the session, waiting for the account.
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1")
+            .bind(c.s.bob.as_uuid())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let (r, ()) = tokio::join!(c.finish(Some(&bob), &code, SECRET), sign_out);
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let bob = c.login("bob").await;
+    assert!(c.list(&bob).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn turning_on_two_step_sign_in_ends_an_adding_under_way(pool: PgPool) {
+    let c = Ctx::passkeys(pool).await;
+    let bob = c.login("bob").await;
+    // Started with the password alone, by someone who couldn't give a code.
+    let code = c.answered_adding(&bob).await;
+    c.two_factor_on(&bob).await;
+    let r = c.finish(Some(&bob), &code, SECRET).await;
+    refused(r, StatusCode::BAD_REQUEST).await;
+    assert!(c.list(&bob).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn guessing_the_password_here_is_limited(pool: PgPool) {
+    let c = Ctx::with_config(
+        pool,
+        Config {
+            login_attempts: (3, Duration::from_secs(60)),
+            ..config()
+        },
+    )
+    .await;
+    let (bob, alice) = (c.login("bob").await, c.login("alice").await);
+    let (_, made) = c.add(&alice).await;
+    for _ in 0..3 {
+        let r = c.start_adding(&bob, "a guess", None).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    }
+    let r = c.start_adding(&bob, PW, None).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let path = format!("/v1/account/passkeys/{}/remove", made.id);
+    let remove = |password: &'static str| {
+        let body = json!({ "password": password });
+        c.ask(Method::POST, Some(&alice), &path, body)
+    };
+    // Adding hers counted as one.
+    for _ in 0..2 {
+        assert_eq!(remove("a guess").await.status(), StatusCode::FORBIDDEN);
+    }
+    assert_eq!(remove(PW).await.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -685,6 +807,19 @@ async fn an_account_has_at_most_ten(pool: PgPool) {
     // Nor by a page started while there was room (adding again replaced it).
     let (_, answer) = SoftPasskey::create(&waiting.options, ORIGIN);
     refused(c.answer(&waiting, &answer).await, StatusCode::UNAUTHORIZED).await;
+    let list = c.list(&bob).await;
+    assert_eq!(list.len(), MAX_PASSKEYS);
+
+    // Nor by two answered while there was room for one.
+    let path = format!("/v1/account/passkeys/{}/remove", list[0].id);
+    c.ask(Method::POST, Some(&bob), &path, json!({"password": PW}))
+        .await;
+    let codes = [c.answered_adding(&bob).await, c.answered_adding(&bob).await];
+    let [first, second] = codes.each_ref();
+    let r = c.finish(Some(&bob), first, SECRET).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let r = c.finish(Some(&bob), second, SECRET).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
     assert_eq!(c.list(&bob).await.len(), MAX_PASSKEYS);
 }
 

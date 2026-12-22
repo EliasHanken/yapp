@@ -11,8 +11,9 @@
 //! All of someone's go when a recovery code is used ([`crate::recovery::recover`]), the
 //! ones not named go when the password changes ([`crate::auth::change_password`]), and
 //! they go with the account. Page addresses, codes and secrets never reach a log
-//! (`webauthn-rs` writes what it's sent at its trace level, off unless asked for: by then a
-//! challenge is used up); changes are logged with the account's and the passkey's id.
+//! (`webauthn-rs` writes authenticator data it can't read as an error, and all it's sent at
+//! its trace level: by then a challenge is used up, and nothing in it is secret); changes
+//! are logged with the account's and the passkey's id.
 
 pub mod http;
 mod page;
@@ -95,6 +96,31 @@ async fn has_room(conn: &mut PgConnection, user: UserId) -> Result<(), AppError>
     }
 }
 
+/// What someone proved to start adding a passkey: their password, and with a code that
+/// it's them, if two-step sign-in was on.
+pub(crate) struct Proven {
+    password: CheckedPassword,
+    /// When two-step sign-in was turned on; `None` if no code was asked.
+    two_factor: Option<OffsetDateTime>,
+}
+
+impl Proven {
+    /// Lock the account until the transaction ends, if all of it still holds: a new
+    /// password, or two-step sign-in turned on since, ends an adding under way. Without
+    /// that, one started with only the password would sign in without the code from now on.
+    async fn lock(&self, conn: &mut PgConnection) -> Result<(), AppError> {
+        self.password.lock(conn).await.map_err(|e| match e {
+            AppError::WrongPassword => REFUSED_ADDING,
+            other => other,
+        })?;
+        let user = self.password.user();
+        match two_factor::status(conn, user).await? {
+            Some(on) if self.two_factor != Some(on) => Err(REFUSED_ADDING),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// What to ask the browser for so `user` gets a new passkey, if `password` and the
 /// two-step code (used up) are theirs.
 pub(crate) async fn start_adding(
@@ -103,14 +129,7 @@ pub(crate) async fn start_adding(
     user: &UserDto,
     password: &str,
     code: SignInCode<'_>,
-) -> Result<
-    (
-        CreationChallengeResponse,
-        PasskeyRegistration,
-        CheckedPassword,
-    ),
-    AppError,
-> {
+) -> Result<(CreationChallengeResponse, PasskeyRegistration, Proven), AppError> {
     let checked = account::check_password(pool, user.id, password).await?;
     let mut tx = pool.begin().await?;
     checked.lock(&mut tx).await?;
@@ -121,6 +140,10 @@ pub(crate) async fn start_adding(
             AppError::InvalidTwoFactor { .. } => AppError::InvalidTwoFactor { signing_in: false },
             other => other,
         })?;
+    let proven = Proven {
+        password: checked,
+        two_factor: two_factor::status(&mut *tx, user.id).await?,
+    };
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("os rng failed: {e}"))?;
     let handle: Uuid = sqlx::query_scalar(
@@ -151,11 +174,11 @@ pub(crate) async fn start_adding(
         .get_or_insert_default();
     choice.resident_key = Some(ResidentKeyRequirement::Required);
     choice.require_resident_key = true;
-    Ok((asked, state, checked))
+    Ok((asked, state, proven))
 }
 
-/// Save the passkey `by` added. Their password must still be the one they gave, and their
-/// session live: a password change or a sign-out that came first ends the adding too.
+/// Save the passkey `by` added, if what they proved still holds and their session is live:
+/// a sign-out that came first ends the adding too.
 pub(crate) async fn add(
     pool: &PgPool,
     site: &Site,
@@ -164,10 +187,7 @@ pub(crate) async fn add(
 ) -> Result<PasskeyDto, AppError> {
     let (user, session) = (by.user, by.session);
     let mut tx = pool.begin().await?;
-    by.checked.lock(&mut tx).await.map_err(|e| match e {
-        AppError::WrongPassword => REFUSED_ADDING,
-        other => other,
-    })?;
+    by.proven.lock(&mut tx).await?;
     let live: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL \
          AND expires_at > now() FOR SHARE",
@@ -317,6 +337,18 @@ fn start_signing_in(
         .map_err(cant_ask)
 }
 
+/// Whether the browser says the page was in a frame of another site's, or doesn't say what
+/// it signed. Our page is in no frame; `webauthn-rs` looks at this only when adding.
+fn framed(answer: &PublicKeyCredential) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Signed {
+        #[serde(default, rename = "crossOrigin")]
+        cross_origin: bool,
+    }
+    let signed = serde_json::from_slice(answer.response.client_data_json.as_ref());
+    signed.map_or(true, |s: Signed| s.cross_origin)
+}
+
 /// Whose passkey signed `answer`. Every reason it isn't accepted is one error, so an
 /// answer tells nothing of which passkeys there are.
 async fn recognize(
@@ -325,6 +357,9 @@ async fn recognize(
     state: DiscoverableAuthentication,
     answer: &PublicKeyCredential,
 ) -> Result<Recognized, AppError> {
+    if framed(answer) {
+        return Err(REFUSED_SIGN_IN);
+    }
     let (handle, credential_id) = site
         .webauthn
         .identify_discoverable_authentication(answer)
@@ -375,14 +410,23 @@ async fn sign_in(
     .fetch_optional(&mut *tx)
     .await?;
     let (username, display_name, avatar) = account.ok_or(REFUSED_SIGN_IN)?;
-    let stored: Option<Json<Passkey>> = sqlx::query_scalar(
-        "SELECT credential FROM passkeys WHERE id = $1 AND user_id = $2 FOR UPDATE",
+    // The count beside it, which webauthn-rs keeps to itself.
+    let stored: Option<(Json<Passkey>, i64)> = sqlx::query_as(
+        "SELECT credential, (credential #>> '{cred,counter}')::bigint FROM passkeys \
+         WHERE id = $1 AND user_id = $2 FOR UPDATE",
     )
     .bind(who.passkey.as_uuid())
     .bind(who.user.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let Json(mut passkey) = stored.ok_or(REFUSED_SIGN_IN)?;
+    let (Json(mut passkey), count) = stored.ok_or(REFUSED_SIGN_IN)?;
+    // The answer was checked against the count before; another with the same one may have
+    // signed in since. Passkeys that sync always say 0, and count for nothing.
+    let answered = i64::from(who.result.counter());
+    if (answered, count) != (0, 0) && answered <= count {
+        tracing::info!(passkey = %who.passkey, "passkey refused: it was used since");
+        return Err(REFUSED_SIGN_IN);
+    }
     passkey.update_credential(&who.result);
     sqlx::query("UPDATE passkeys SET credential = $2, last_used_at = now() WHERE id = $1")
         .bind(who.passkey.as_uuid())

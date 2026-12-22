@@ -181,7 +181,7 @@ pub async fn start_adding(
         key: &state.config.two_factor_key,
         code: req.code.as_deref(),
     };
-    let (asked, pending, checked) =
+    let (asked, pending, proven) =
         super::start_adding(&state.pool, site, &session.user, &req.password, code).await?;
     let purpose = Purpose::Add {
         state: pending,
@@ -189,7 +189,7 @@ pub async fn start_adding(
             user: session.user.id,
             session: session.session_id,
             username: session.user.username,
-            checked,
+            proven,
         },
     };
     start(&state, site, purpose, hand_back, &asked.public_key)
