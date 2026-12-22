@@ -27,9 +27,10 @@ use super::camera::{RecentSpeakers, TileSize};
 use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
-    CallState, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, NoiseSuppressionState,
-    PICK_WAIT, PreviewSize, ScreenShare, ShareError, ShareFrames, ShareStarted, ShareStop,
-    ShareTarget, Speaker, delay, devices, effects, even_voices, noise, share, stats,
+    CallState, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, MicrophoneState,
+    NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, ShareError, ShareFrames,
+    ShareStarted, ShareStop, ShareTarget, Speaker, delay, devices, effects, even_voices,
+    microphone, noise, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -415,8 +416,9 @@ impl Driver {
                         }
                         Some(CallEvent::YouSpeaking(level)) => {
                             if let Some(live) = self.live.as_mut() {
-                                // Muted, you never show, whatever the engine says.
-                                let you = level.filter(|_| live.controls.send).map(|level| {
+                                // Unheard, you never show, whatever the engine says.
+                                let heard = heard(&self.sh, live);
+                                let you = level.filter(|_| heard).map(|level| {
                                     Speaker {
                                         user: self.sh.user.id,
                                         level,
@@ -425,6 +427,10 @@ impl Driver {
                                 live.speaking.you(you, Instant::now());
                                 set_speakers(&self.sh, live.speaking.shown());
                             }
+                        }
+                        // Followed once this returns: you go dark ([`hush`]).
+                        Some(CallEvent::Microphone(state)) => {
+                            microphone::set(&self.sh, state);
                         }
                         Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
                         Some(CallEvent::NoiseSuppression { running, fallback }) => {
@@ -494,6 +500,11 @@ impl Driver {
             }
             // Followed once this returns.
             CallCommand::Follow => {}
+            CallCommand::BringMicrophoneBack => {
+                if let Some(live) = &self.live {
+                    live.call.bring_microphone_back();
+                }
+            }
             CallCommand::CameraOn(reply) => self.start_camera(reply),
             CallCommand::CameraOff(reply) => {
                 self.stop_camera(super::CameraStop::You).await;
@@ -868,6 +879,7 @@ async fn hang_up(sh: &Shared, live: Option<Live>, why: ShareStop) {
         }
     }
     set_speakers(sh, Vec::new());
+    microphone::set(sh, MicrophoneState::InTheCall);
     noise::set_active(sh, None);
     stats::ended(sh);
     delay::ended(sh);
@@ -977,8 +989,14 @@ fn muted(sh: &Shared, user: UserId) -> bool {
         .is_some_and(|state| state.self_mute || state.self_deaf)
 }
 
-/// Whoever is muted now goes dark at once, without the hold: you when not sending
-/// (muted, or push-to-talk let go), others by their voice state.
+/// Whether others can hear you in `live`: you're sending (not muted, nor push-to-talk let
+/// go), and your microphone is in the call.
+fn heard(sh: &Shared, live: &Live) -> bool {
+    live.controls.send && sh.calls.microphone() == MicrophoneState::InTheCall
+}
+
+/// Whoever can't be heard now goes dark at once, without the hold: you when not
+/// [`heard`], others when muted by their voice state.
 fn hush(sh: &Shared, live: &mut Live) {
     let quiet: Vec<UserId> = live
         .speaking
@@ -987,7 +1005,7 @@ fn hush(sh: &Shared, live: &mut Live) {
         .map(|s| s.user)
         .filter(|&user| {
             if user == sh.user.id {
-                !live.controls.send
+                !heard(sh, live)
             } else {
                 muted(sh, user)
             }

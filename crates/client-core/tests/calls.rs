@@ -28,8 +28,8 @@ use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallState, CallStats,
     ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
-    MeasuredStats, MediaPass, NoiseFrames, PersonDelay, PersonStats, Reception, Speaker,
-    VoiceDelays,
+    MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, Reception,
+    Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -97,6 +97,8 @@ struct Placed {
     /// Each switch asked for, whether it worked or not.
     switches: Vec<(DeviceKind, Option<String>)>,
     hung_up: bool,
+    /// Times it was asked to bring the microphone back.
+    brought_back: u32,
     events: CallEvents,
 }
 
@@ -213,6 +215,7 @@ impl CallEngine for FakeEngine {
                 devices: vec![ids_of(&devices)],
                 switches: Vec::new(),
                 hung_up: false,
+                brought_back: 0,
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -283,6 +286,10 @@ impl Call for FakeCall {
             devices.push(now);
             Ok(())
         })
+    }
+
+    fn bring_microphone_back(&self) {
+        self.calls.lock().unwrap()[self.index].brought_back += 1;
     }
 
     fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>> {
@@ -825,6 +832,49 @@ async fn muted_you_never_show_as_speaking(pool: PgPool) {
         eventually(T, || async { alice.is_speaking(a) }).await,
         "unmuted"
     );
+}
+
+/// A reconnect that ends without the microphone: the call goes on, and while nobody can
+/// hear you, you never show as speaking.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_microphone_lost_in_a_call_is_said_and_can_be_brought_back(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let becomes = async |want| eventually(T, || async { alice.microphone_state() == want }).await;
+    let speaks = async || eventually(T, || async { alice.is_speaking(env.s.alice) }).await;
+    assert_eq!(alice.microphone_state(), MicrophoneState::InTheCall);
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    assert!(speaks().await);
+
+    let mut events = alice.events();
+    engine.report(0, CallEvent::Microphone(MicrophoneState::GettingBack));
+    assert!(becomes(MicrophoneState::GettingBack).await);
+    told(&mut events, ClientEvent::CallChanged).await;
+    assert!(!alice.is_speaking(env.s.alice), "dark at once");
+    engine.report(0, CallEvent::YouSpeaking(Some(0.75)));
+    engine.report(0, CallEvent::Microphone(MicrophoneState::Lost));
+    assert!(becomes(MicrophoneState::Lost).await);
+    assert!(!alice.is_speaking(env.s.alice), "whatever the engine says");
+    assert_eq!(alice.call_state(), CallState::Connected, "you still listen");
+
+    alice.bring_microphone_back();
+    let asked = || async { engine.calls.lock().unwrap()[0].brought_back == 1 };
+    assert!(eventually(T, asked).await);
+    engine.report(0, CallEvent::Microphone(MicrophoneState::InTheCall));
+    assert!(becomes(MicrophoneState::InTheCall).await);
+    engine.report(0, CallEvent::YouSpeaking(Some(0.5)));
+    assert!(speaks().await, "heard again");
+
+    // It goes with the call it was lost from.
+    engine.report(0, CallEvent::Microphone(MicrophoneState::Lost));
+    assert!(becomes(MicrophoneState::Lost).await);
+    alice.leave_voice().await.unwrap();
+    assert!(becomes(MicrophoneState::InTheCall).await);
+    assert_eq!(engine.placed(), 1, "never connected anew for it");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

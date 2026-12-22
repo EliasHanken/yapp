@@ -28,6 +28,7 @@ mod devices;
 mod driver;
 mod effects;
 mod even_voices;
+mod microphone;
 mod noise;
 mod report;
 mod share;
@@ -56,6 +57,7 @@ pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
     CameraEffectFallback, CameraLook,
 };
+pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
@@ -150,6 +152,10 @@ pub trait Call: Send {
     /// must be cheap and never block; what it can't measure is `None`, not zero. Rates
     /// cover the time since it was last asked.
     fn stats(&self) -> BoxFuture<'static, Result<MeasuredStats, CallError>>;
+
+    /// Bring the microphone back into the call now, if it isn't in it
+    /// ([`CallEvent::Microphone`] says how that goes). Fine if it is.
+    fn bring_microphone_back(&self) {}
 
     /// Leave the room and release the microphone and speakers. Stops any share.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
@@ -298,6 +304,9 @@ pub enum CallEvent {
     /// to 1 (loudest), or `None` when you aren't. Sent when it changes. Never `Some`
     /// while muted.
     YouSpeaking(Option<f32>),
+    /// Whether your microphone is in the call, as that changes. It is when the call
+    /// connects; a reconnect may lose it.
+    Microphone(MicrophoneState),
     /// The microphones and speakers there are changed (one was plugged in or out, or
     /// the system's default moved): all of them now. Client-core switches the call if
     /// that changes what it should use.
@@ -421,7 +430,7 @@ pub(crate) struct Calls {
     pub(crate) delays: delay::Delays,
 }
 
-/// What the app asks of the driver about sharing.
+/// What the app asks of the driver.
 pub(crate) enum CallCommand {
     Start(ShareTarget, oneshot::Sender<Result<(), ShareError>>),
     Stop(oneshot::Sender<()>),
@@ -430,12 +439,15 @@ pub(crate) enum CallCommand {
     Follow,
     CameraOn(oneshot::Sender<Result<(), CameraError>>),
     CameraOff(oneshot::Sender<()>),
+    BringMicrophoneBack,
 }
 
 #[derive(Debug, Default)]
 struct CallsInner {
     state: CallState,
     speakers: Vec<Speaker>,
+    /// Whether your microphone is in the call.
+    microphone: MicrophoneState,
     /// As last listed; `None` until then.
     devices: Option<AudioDeviceLists>,
     /// Why the call couldn't switch the microphone, and the speakers.

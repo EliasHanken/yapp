@@ -35,38 +35,49 @@ async fn placed() -> Option<Placed> {
     placed_in(ChannelId::new(), silent).await
 }
 
-/// A call in `channel` that says and hears as `audio` does.
-pub(super) async fn placed_in(channel: ChannelId, audio: Headless) -> Option<Placed> {
+/// The LiveKit under test, if there is one.
+pub(super) fn livekit() -> Option<LiveKit> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let Some(url) = var("YAPP_TEST_LIVEKIT_URL") else {
         eprintln!("skipped: set YAPP_TEST_LIVEKIT_URL (see tests/calls.rs's header)");
         return None;
     };
-    let media = LiveKit::new(LiveKitConfig {
+    let livekit = LiveKit::new(LiveKitConfig {
         api_url: url.replacen("ws", "http", 1),
         public_url: url,
         api_key: var("YAPP_TEST_LIVEKIT_KEY").expect("its key"),
         api_secret: ApiSecret::new(var("YAPP_TEST_LIVEKIT_SECRET").expect("its secret")),
-    })
-    .unwrap();
+    });
+    Some(livekit.unwrap())
+}
+
+/// A pass into `channel` for someone new, to send `sources`.
+pub(super) fn pass(media: &LiveKit, channel: ChannelId, sources: &[MediaSource]) -> MediaPass {
     let now = time::OffsetDateTime::now_utc();
     let pass = media.admit(&Pass {
         user: UserId::new(),
         channel,
         not_before: now - time::Duration::seconds(5),
         expires_at: now + time::Duration::minutes(5),
-        sources: vec![
-            MediaSource::Microphone,
-            MediaSource::ScreenShare,
-            MediaSource::Camera,
-        ],
+        sources: sources.to_vec(),
     });
-    let (events, heard) = CallEvents::channel();
-    let pass = MediaPass {
+    MediaPass {
         url: pass.url,
         token: pass.token,
-        microphone: true,
-    };
+        microphone: sources.contains(&MediaSource::Microphone),
+    }
+}
+
+/// A call in `channel` that says and hears as `audio` does.
+pub(super) async fn placed_in(channel: ChannelId, audio: Headless) -> Option<Placed> {
+    let media = livekit()?;
+    let sources = [
+        MediaSource::Microphone,
+        MediaSource::ScreenShare,
+        MediaSource::Camera,
+    ];
+    let pass = pass(&media, channel, &sources);
+    let (events, heard) = CallEvents::channel();
     let (call, _) = LiveKitCall::connect(
         LiveKitEngine::headless(audio),
         pass,
