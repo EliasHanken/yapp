@@ -659,9 +659,9 @@ Today's look. No permission matrix with 40 rows of ticks and crosses.
 
 ## Security: threat-model row drafts
 
-T83 is the next free number on main. They go into the four columns when built.
+T84 is being built with slice 3. The other row takes the next free number when slice 6 is.
 
-| T83 | Roles and channel access (`roles.v1`): someone giving themselves or a friend more than they have; a role used to enter a private channel unseen; acting on someone above; a path that doesn't know the new rule (search, a file, an app's queue, an AI tool, a list of readers written by hand); access kept after it was taken (an open connection, a voice seat, a queued event, a cache); a deleted role opening a channel; a channel ban dodged by rejoining or a role; the "why" view telling about channels or bans |
+| next | Roles and channel access (`roles.v1`): someone giving themselves or a friend more than they have; a role used to enter a private channel unseen; acting on someone above; a path that doesn't know the new rule (search, a file, an app's queue, an AI tool, a list of readers written by hand); access kept after it was taken (an open connection, a voice seat, a queued event, a cache); a deleted role opening a channel; a channel ban dodged by rejoining or a role; the "why" view telling about channels or bans |
 |---|---|
 | **Planned** | One predicate and `readers!` made from it; no hand-written audience. Roles only add; unknown switches count for nothing; a limit stays when its last role goes. You can't give a switch you lack or a role that opens a private channel you can't read, the owner included; "Manage roles" only from the owner or an admin; Everyone never gets staff switches. Tenant keys on every table. Every change works out who lost access in its transaction and rechecks connections, seats and passes. Bans have no key to the membership. "Why" answers `404` for a channel the asker can't read, and doesn't name who banned you. All changes audited, channel ones only to those who can read it. |
 | **Residual** | What was seen or saved can't be recalled, and an offline device keeps its copy until it connects. Anyone in a private channel who can give out a listed role can let people in (the app says who). The refusal to give a role tells you a private channel exists. Two people with "Manage roles" can give each other what each has. A server rolled back to before slice 5 forgets channel bans. |
@@ -680,13 +680,13 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 
 | # | PR | Size |
 |---|---|---|
-| 1 | `fix(server): a timed-out moderator can't remove people` (and the other management calls that forget to ask, below; `set_role` in one transaction) | S |
+| ✅ 1 | Every management call asks about a time-out too, and `set_role` is one transaction (#373) | S |
 | 2 | `feat(server): a time-out reaches a call already going` (`recheck` on `media_rights`, `MediaBackend::restrict`, `voice.rights`; T66's residual closed) | M |
 | 3 | `feat(server): move, disconnect and mute people in voice` (three powers for moderators up, `voice_mutes`, `Hub::move_seat`, limits, audit, `voice.host.v1`, T84) | M |
 | 4 | `feat(desktop): drag people between voice rooms` (client-core, the toast and the one-second wait, dragging, person menu, ⌘J, screen readers), walked with two accounts | M |
 | 5 | `feat(server): keep someone out of a channel` (`channel_bans` in the predicate, `readers!` replacing the hand-written audiences, measurements). With `feat(desktop)`: menu, dialog, list | M + S |
 | 6 | `feat(server): custom roles` (first commit: every check asks for its own power through `Standing`, no behaviour change; then tables, giving, levels, limits, `roles.v1`) | L |
-| 7 | `feat(server): who can see and use a channel` (`channel_roles`, `limited`, closing a channel, `can_post` and what isn't posting, `mcp_reach!`, "why", measurements, T83) | M |
+| 7 | `feat(server): who can see and use a channel` (`channel_roles`, `limited`, closing a channel, `can_post` and what isn't posting, `mcp_reach!`, "why", measurements, its threat row) | M |
 | 8 | `feat(client-core): standing and roles`, and moving the app's checks to it | S–M |
 | 9 | `feat(desktop): the Roles page`, then `feat(desktop): who can see and use this channel, and why`, walked on screen | M + M |
 | 10 | `feat: guests` (fork 7) | S–M |
