@@ -71,8 +71,9 @@ impl OptionKind {
 }
 
 /// `text` (what follows a command's name) as one value per option of `kinds`, in order:
-/// a word each, a time as many words as read as one (at `now`, local), and the last
-/// option the rest of the line if it's text. Words left over go to the last value, so
+/// a word each, a time as many words as read as one (at `now`, local), text before a time
+/// every word up to it ([`words_before_time`]), and the last option the rest of the line
+/// if it's text. Words left over go to the last value, so
 /// a check of that value says what's wrong. Options nothing was typed for are empty.
 pub fn split_line(kinds: &[OptionKind], text: &str, now: PrimitiveDateTime) -> Vec<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -84,6 +85,9 @@ pub fn split_line(kinds: &[OptionKind], text: &str, now: PrimitiveDateTime) -> V
         let take = match kind {
             _ if rest.is_empty() => 0,
             OptionKind::Text if last => rest.len(),
+            OptionKind::Text if kinds[i + 1] == OptionKind::Time => {
+                words_before_time(rest, &kinds[i + 2..], now)
+            }
             OptionKind::Time => time_words(rest, now),
             _ => 1,
         };
@@ -101,6 +105,26 @@ pub fn split_line(kinds: &[OptionKind], text: &str, now: PrimitiveDateTime) -> V
         };
     }
     values
+}
+
+/// How many of `words` (at least one) come before the time that ends the line, with at
+/// most a word for each kind in `after`: "Rocket League 21:00 5" is two. All of them if
+/// it ends in none; a number alone at the end ("Portal 2") is part of the text.
+fn words_before_time(words: &[&str], after: &[OptionKind], now: PrimitiveDateTime) -> usize {
+    let ends_line = |rest: &[&str]| {
+        let Some(time) = time_prefix(rest, now) else {
+            return false;
+        };
+        let bare = rest.len() == 1 && rest[0].chars().all(|c| c.is_ascii_digit());
+        let left = &rest[time..];
+        let last_is_text = after.last() == Some(&OptionKind::Text);
+        let fits = (after.iter().zip(left))
+            .all(|(kind, word)| *kind != OptionKind::Number || number_of(word).is_ok());
+        !bare && fits && (last_is_text || left.len() <= after.len())
+    };
+    (1..words.len())
+        .find(|&n| ends_line(&words[n..]))
+        .unwrap_or(words.len())
 }
 
 /// How many of `words` (at least one) read as a time.
@@ -292,6 +316,42 @@ mod tests {
 
     /// A Wednesday afternoon.
     const NOW: PrimitiveDateTime = datetime!(2026-12-16 14:10);
+
+    #[test]
+    fn text_before_a_time_is_every_word_up_to_it() {
+        let split = |line| split_line(&[Text, Time, Number], line, NOW);
+        for (line, what, when, number) in [
+            ("Valorant 21:00 5", "Valorant", "21:00", "5"),
+            ("Rocket League 21:00 5", "Rocket League", "21:00", "5"),
+            (
+                "Rocket League tomorrow 21:00",
+                "Rocket League",
+                "tomorrow 21:00",
+                "",
+            ),
+            (
+                "Left 4 Dead 2 in 2 hours 4",
+                "Left 4 Dead 2",
+                "in 2 hours",
+                "4",
+            ),
+            ("Rocket League", "Rocket League", "", ""),
+            ("Portal 2", "Portal 2", "", ""),
+            ("Valorant", "Valorant", "", ""),
+            // What it can't make sense of is all text, rather than a wrong time.
+            (
+                "Valorant 21:00 with friends",
+                "Valorant 21:00 with friends",
+                "",
+                "",
+            ),
+        ] {
+            assert_eq!(split(line), [what, when, number], "{line}");
+        }
+        // Text at the end still takes the rest.
+        let split = split_line(&[Text, Time, Text], "bins tomorrow 9:00 put them out", NOW);
+        assert_eq!(split, ["bins", "tomorrow 9:00", "put them out"]);
+    }
 
     #[test]
     fn a_word_that_cant_go_on_a_time_ends_it() {
