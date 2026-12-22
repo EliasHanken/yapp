@@ -234,6 +234,10 @@ a workspace's open games. What the plan left open, or the code decided:
   the open channel, about 210 kB with 2,000 members. The server spreads it rather than
   each app waiting, because an app can't tell this from a new channel, which mustn't
   wait, and because it helps apps already out there.
+- **A bot stays Official on what it wrote**, removed or switched off: the server keeps
+  which bots its official apps had (migration 0074) and names them with a workspace's apps.
+  An app that shows a bot it doesn't know asks again, once for each, so a badge is right
+  also where nothing told it of the change.
 - **Known gap:** a person who joins by invite is only told themselves; other members' apps
   show them after the next change to a channel, or when another channel is opened. Joins
   can come many a minute, so telling everyone each time costs too much. The idea: one

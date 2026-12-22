@@ -152,6 +152,11 @@ pub async fn install(
         ));
     }
     let token = if official {
+        sqlx::query("INSERT INTO official_bots (bot_id, workspace_id) VALUES ($1, $2)")
+            .bind(bot.as_uuid())
+            .bind(workspace.as_uuid())
+            .execute(&mut *tx)
+            .await?;
         String::new()
     } else {
         set_token(&mut tx, id).await?

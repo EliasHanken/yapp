@@ -259,8 +259,9 @@ pub async fn workspace_apps(
     Path(workspace): Path<String>,
 ) -> Result<Json<WorkspaceAppsResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    let apps = directory::for_members(&state.pool, session.user.id, workspace).await?;
-    Ok(Json(WorkspaceAppsResponse { apps }))
+    Ok(Json(
+        directory::for_members(&state.pool, session.user.id, workspace).await?,
+    ))
 }
 
 pub async fn approve(
