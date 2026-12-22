@@ -41,6 +41,36 @@ fn recording(samples: u64) -> Vec<u8> {
     recording_of(samples, 80)
 }
 
+/// Two seconds of `packet`, two frames of 20 ms, in a file right in all else. `Writer`
+/// wouldn't take a broken one, so it goes in afterwards and the checksums with it.
+fn recording_with(packet: [u8; 4]) -> Vec<u8> {
+    const GOOD: [u8; 4] = [31 << 3 | 3, 2, 0xA5, 0x5A];
+    let mut file = Writer::new(DELAY);
+    for _ in 0..50 {
+        file.push(&GOOD).unwrap();
+    }
+    let mut bytes = file.finish(2 * RATE - u64::from(DELAY)).unwrap();
+    while let Some(at) = bytes.windows(4).position(|four| four == GOOD) {
+        bytes[at..at + 4].copy_from_slice(&packet);
+    }
+    let mut start = 0;
+    while start < bytes.len() {
+        let segments = usize::from(bytes[start + 26]);
+        let table = &bytes[start + 27..][..segments];
+        let body: usize = table.iter().copied().map(usize::from).sum();
+        let page = &mut bytes[start..][..27 + segments + body];
+        page[22..26].fill(0);
+        let sum = page.iter().fold(0_u32, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte) << 24, |crc, _| {
+                crc << 1 ^ if crc >> 31 == 1 { 0x04C1_1DB7 } else { 0 }
+            })
+        });
+        page[22..26].copy_from_slice(&sum.to_le_bytes());
+        start += page.len();
+    }
+    bytes
+}
+
 impl Ctx {
     async fn send_voice(
         &self,
@@ -216,8 +246,8 @@ async fn what_is_no_voice_message_is_refused_and_not_kept(pool: PgPool) {
         let r = c.send_voice(&alice, ch, waveform, good.clone()).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{waveform:?}");
     }
-    // Ten seconds, but far too large for them.
-    let large = recording_of(10 * RATE, 3_300);
+    // Half a minute, but far too large for it.
+    let large = recording_of(30 * RATE, 1_276);
     assert!(large.len() as u64 > MAX_BYTES);
     let r = c.send_voice(&alice, ch, WAVE, large).await;
     assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -232,6 +262,26 @@ async fn what_is_no_voice_message_is_refused_and_not_kept(pool: PgPool) {
     assert_eq!(longest.voice.unwrap().duration_ms, 300_000);
     assert!(longest.size < MAX_BYTES);
     assert_eq!((c.kept_rows().await, files_under(dir.path())), (1, 1));
+}
+
+/// Whole files, right in everything but the frames inside their packets: no app could
+/// play them.
+#[sqlx::test(migrations = "./migrations")]
+async fn packets_no_app_can_play_are_refused(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    // Two frames alike in three bytes, and one that ends after its packet.
+    for bad in [[31 << 3 | 1, 1, 2, 3], [31 << 3 | 2, 200, 1, 1]] {
+        let r = c
+            .send_voice(&alice, c.s.a_general, WAVE, recording_with(bad))
+            .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad:?}");
+    }
+    assert_eq!(c.kept_rows().await, 0);
+    // Built the same way with frames that fit, it passes.
+    let fine = recording_with([31 << 3 | 3, 2, 1, 1]);
+    let r = c.send_voice(&alice, c.s.a_general, WAVE, fine).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
 }
 
 /// The server's own limit on files holds for voice messages too when it's smaller.

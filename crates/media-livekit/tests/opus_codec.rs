@@ -182,6 +182,38 @@ fn any_bytes_can_be_decoded_or_refused() {
     assert!(decoded > 1_000, "{decoded}");
 }
 
+/// A packet goes into a file exactly when libopus finds frames in it: what the server lets
+/// through as a voice message, an app can play.
+#[test]
+fn a_file_takes_the_packets_libopus_takes() {
+    let mut rng = fastrand::Rng::with_seed(0x5EED_0905);
+    let mut decoder = OpusDecoder::new().unwrap();
+    let mut pcm = [0; MAX_PACKET_SAMPLES];
+    let mut taken = [0; 4];
+    for _ in 0..200_000 {
+        // Mostly short, so sizes run past the end, and sometimes longer than a frame.
+        let size = match rng.u8(..8) {
+            0 => rng.usize(1..4_000),
+            _ => rng.usize(1..24),
+        };
+        let mut packet = vec![0; size];
+        rng.fill(&mut packet);
+        if size > 1 && rng.bool() {
+            // Few frames, which is what fits.
+            packet[1] = packet[1] & 0xC0 | rng.u8(..8);
+        }
+        let file = Writer::new(0).push(&packet);
+        let played = decoder.decode(&packet, &mut pcm);
+        assert_eq!(
+            file.is_ok(),
+            played.is_ok(),
+            "{file:?}, {played:?}: {packet:?}"
+        );
+        taken[usize::from(packet[0] & 3)] += usize::from(file.is_ok());
+    }
+    assert!(taken.iter().all(|kind| *kind > 3_000), "{taken:?}");
+}
+
 /// Made, used, failed and dropped many times, also on another thread than its own.
 #[test]
 fn encoders_and_decoders_come_and_go() {

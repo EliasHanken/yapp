@@ -1,10 +1,20 @@
 //! Builds Ogg files page by page, right and wrong ones, without the crate's own writer:
 //! what the tests compare it with.
 
-/// A 20 ms packet of `size` bytes.
+/// A 20 ms packet of `size` bytes: one frame, with padding after it if it's more than a
+/// frame may be.
 pub fn packet(size: usize) -> Vec<u8> {
-    let mut bytes = vec![31 << 3];
-    bytes.extend((1..size).map(|i| i as u8));
+    const CELT_20_MS: u8 = 31 << 3;
+    let mut bytes = vec![CELT_20_MS];
+    if size > 1276 {
+        const ONE_FRAME_PADDED: u8 = 0x40 | 1;
+        bytes = vec![CELT_20_MS | 3, ONE_FRAME_PADDED];
+        // The padding's size, 254 to a byte that says it goes on, and the padding itself.
+        let padding = size - 2 - 1000;
+        bytes.extend(vec![255; (padding - 1) / 255]);
+        bytes.push(((padding - 1) % 255) as u8);
+    }
+    bytes.extend((bytes.len()..size).map(|i| i as u8));
     bytes
 }
 

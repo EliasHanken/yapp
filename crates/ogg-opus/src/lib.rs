@@ -9,8 +9,9 @@
 //! - refuse whatever a voice message has no use for, though Ogg allows it: several
 //!   streams, more channels, a gain (a way to be very loud), bytes after the end.
 //!
-//! A packet's inside is not looked at beyond what says how long it plays: the decoder
-//! refuses a broken one.
+//! Of a packet's inside, how it is divided into frames is checked, by the decoder's own
+//! rules: every packet taken here is one it takes. What the frames hold is the decoder's
+//! to read.
 //!
 //! [RFC 7845]: https://www.rfc-editor.org/rfc/rfc7845
 

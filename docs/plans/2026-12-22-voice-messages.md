@@ -97,6 +97,13 @@ isn't, and CI runs the codec's tests on both. Saved to disk it's an ordinary `.o
 
 Tests feed the recorder generated sound; none opens a microphone.
 
+**For slice 4, from the review of slices 1 and 2:**
+- The player plays a packet that fails to decode as silence of the length it states, so what
+  follows stays in step with the waveform. (`clips/player.rs` does since slice 3.)
+- A voice message received by an app that didn't know them stays a plain file after that app
+  updates: the cache dropped `voice`, and replaces a message's files only for a newer `rev`
+  (`cache/mod.rs`). Refresh when the copy held lacks `voice`.
+
 ## What the three plans share, and the order
 
 | | Piece | Voice messages | Soundboard | Side talk |
