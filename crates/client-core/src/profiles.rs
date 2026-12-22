@@ -97,12 +97,7 @@ impl ClientHandle {
             return Ok(path);
         }
         let bytes = self.shared.api.download_profile_image(id).await?;
-        if let Some(dir) = path.parent() {
-            tokio::fs::create_dir_all(dir).await?;
-        }
-        let partial = path.with_extension(format!("part-{}", fastrand::u64(..)));
-        tokio::fs::write(&partial, &bytes).await?;
-        tokio::fs::rename(&partial, &path).await?;
+        self.shared.kept_files.write(&path, bytes).await?;
         Ok(path)
     }
 
