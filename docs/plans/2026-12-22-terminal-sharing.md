@@ -19,6 +19,8 @@ the right command in front of their friend, who stays the one who runs it.
 
 ## Decided by the founder (2026-12-22)
 
+The later answers are under Answered, near the end.
+
 - The first version is watch, copy and **suggest**. The command appears at the sharer's
   prompt, and only the sharer's own Enter runs it.
 - **Live typing** comes next: off by default, for one named person at a time, with a banner
@@ -425,13 +427,15 @@ small, and each needs a rule checked.
 **Fork 5: when it appears.** *A. After one key (recommended).* *B. By itself.* It can land
 under an Enter already on its way.
 
-## Crates: needs a yes
+## Crates
+
+The founder said yes to the first row and what it brings (Answered, 1).
 
 Figures from crates.io on 2026-12-22; built size and quality not checked.
 
 | Crate | For | Licence | Latest | Notes |
 |---|---|---|---|---|
-| **`alacritty_terminal`** 0.26.0 (recommended) | The grid **and** the pty (Unix and ConPTY) | Apache-2.0 | April 2026, 2.3M recent downloads | One crate for both jobs. New to our tree with it: `vte`, `home`, `miow` (Windows), `rustix-openpty`, `signal-hook`, probably `cursor-icon`. The rest we have. About 1 MB in the helper *(estimate)*, none in the app |
+| **`alacritty_terminal`** 0.26.0 (chosen) | The grid **and** the pty (Unix and ConPTY) | Apache-2.0 | April 2026, 2.3M recent downloads | One crate for both jobs. New to our tree with it: `vte`, `home`, `miow` (Windows), `rustix-openpty`, `signal-hook`, probably `cursor-icon`. The rest we have. About 1 MB in the helper *(estimate)*, none in the app |
 | `vte` 0.15.0 | The parser under it | Apache-2.0 or MIT | February 2025 | Comes along |
 | *Instead:* `vt100` 0.18.1 + `portable-pty` 0.9.0 | Grid; pty | MIT; MIT | October 2026; February 2025 | A smaller grid, but `portable-pty` brings an older `nix`, `winapi`, `serial2` and more |
 
@@ -484,22 +488,24 @@ Each a squash PR with the usual audit; 1, 6, 7 and 8 get the two-step sign-in le
 | 8 | `feat: live typing` (grant, two words, strip, stop key, log), walked between two computers | L |
 | 9 | `feat(term): Windows` (ConPTY, PowerShell) and **Open a shared terminal**. Can go before 7 | M |
 
-## Needs a yes
+## Answered
 
-- `alacritty_terminal` and what it brings (Crates).
-- A second program in the app's download, about 1–2 MB, with the size budget as it is. If
-  the budget can't move, the helper is fetched on first use, as planned for `yapp-play`.
-- Data in calls, which T22 rules out today: only for someone sharing a terminal.
+**The founder's answers (2026-12-22):**
 
-## For the founder
+1. **`alacritty_terminal` 0.26 and the small crates it brings: yes**, once every licence is
+   checked and `cargo deny` passes.
+2. **A second program, `yapp-term`, in the app's download: yes.**
+3. **Live typing, later, only for people you already talk to: yes**, after both have read two
+   matching words aloud.
 
-1. **One key before a suggestion lands on the line?** Recommended: yes, Ctrl+Y, then Enter.
-   By itself it could arrive under an Enter already on its way.
-2. **Your own terminal with a command, instead of one inside YAPP?** Recommended: yes.
-3. **Must live typing wait for two words read aloud, and only for people you already talk
-   to?** Recommended: yes to both. It costs ten seconds and stops the common scam.
-4. **macOS and Linux first, Windows after?** Recommended: yes, unless a friend you'd test
-   with is on Windows; then slice 9 comes right after 4. Windows viewers work from the start.
+**Decided by the lead (2026-12-22), on delegation; the founder may still overrule any:**
+
+4. **One key fetches a suggestion** (Ctrl+Y) onto the line, then Enter runs it. By itself it
+   could arrive under an Enter already on its way.
+5. **People share their own terminal**, not one inside YAPP (fork 1A).
+6. **macOS and Linux first**, Windows as slice 9. Windows viewers work from the start.
+7. **Data in calls is allowed only for a terminal share**, and only from its sharer. T22 rules
+   it out today; the slice that turns it on (1) updates T22 in the same PR.
 
 ## Biggest risks
 
