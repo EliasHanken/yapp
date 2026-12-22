@@ -9,8 +9,10 @@
 #   YAPP_DOMAIN=chat.example.org
 #   MEDIA_DOMAIN=media.example.org
 #   ACME_EMAIL=ops@example.org
+# To move to a new domain, run box/set-names.sh alone; it explains the optional settings.
 #
-# Safe to run again: it never overwrites a secret it made before, and only replaces the
+# Safe to run again: it never overwrites a secret it made before, never drops a name the
+# server answers on (box/set-names.sh does, when told which), and only replaces the
 # config files that come from this repository. Secrets are made here, on the server, and
 # never leave it: the LiveKit key and secret, and so the YAPP server's copy of them.
 #
@@ -31,6 +33,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)        # deployment/hetzner
 : "${YAPP_DOMAIN:?site.conf must set YAPP_DOMAIN}"
 : "${MEDIA_DOMAIN:?site.conf must set MEDIA_DOMAIN}"
 : "${ACME_EMAIL:?site.conf must set ACME_EMAIL}"
+"$here/box/set-names.sh" "$site" --check      # before anything changes
 
 LIVEKIT_VERSION=1.14.0
 case "$(uname -m)" in
@@ -157,11 +160,6 @@ ENV
 fi
 
 step "caddy"
-install -o root -g caddy -m 0640 "$here/Caddyfile" /etc/caddy/Caddyfile
-( umask 027
-  printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nACME_EMAIL=%s\n' \
-      "$YAPP_DOMAIN" "$MEDIA_DOMAIN" "$ACME_EMAIL" > /etc/caddy/site.env )
-chgrp caddy /etc/caddy/site.env
 install -d -m 0755 /etc/systemd/system/caddy.service.d
 install -m 0644 "$here/systemd/caddy-yapp.conf" /etc/systemd/system/caddy.service.d/yapp.conf
 
@@ -172,7 +170,8 @@ done
 systemctl daemon-reload
 systemctl enable --now livekit
 systemctl enable caddy
-systemctl restart caddy
+# Caddy's site.env and Caddyfile, its restart, and the names in yapp.env.
+"$here/box/set-names.sh" "$site"
 # The server starts with its first deploy (box/deploy.sh), the backup timer once
 # /etc/yapp/backup/backup.env exists (README, "Backups").
 systemctl enable yapp-server yapp-bots
