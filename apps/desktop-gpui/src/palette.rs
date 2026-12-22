@@ -25,10 +25,12 @@ pub enum Command {
     ToggleMute,
     ToggleDeafen,
     LeaveVoice,
+    StartRoom,
+    StartPrivateRoom,
 }
 
 impl Command {
-    const ALL: [Command; 16] = [
+    const ALL: [Command; 18] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -45,6 +47,8 @@ impl Command {
         Command::ToggleMute,
         Command::ToggleDeafen,
         Command::LeaveVoice,
+        Command::StartRoom,
+        Command::StartPrivateRoom,
     ];
 
     /// What it does, in words: shown in the palette and matched against the query.
@@ -66,6 +70,8 @@ impl Command {
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::LeaveVoice => "Leave voice",
+            Command::StartRoom => "Start a voice room",
+            Command::StartPrivateRoom => "Start a private voice room",
         }
     }
 
@@ -96,16 +102,28 @@ impl Command {
             Command::ToggleMute => Icon::Muted,
             Command::ToggleDeafen => Icon::Deafen,
             Command::LeaveVoice => Icon::LeaveVoice,
+            Command::StartRoom => Icon::Voice,
+            Command::StartPrivateRoom => Icon::PrivateChannel,
         }
     }
 
-    /// Only some make sense in voice.
-    fn needs_voice(self) -> bool {
-        matches!(
-            self,
-            Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice
-        )
+    /// Whether it makes sense where you are.
+    fn fits(self, here: Here) -> bool {
+        match self {
+            Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
+            Command::StartRoom | Command::StartPrivateRoom => here.rooms,
+            _ => true,
+        }
     }
+}
+
+/// What decides which commands make sense now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Here {
+    /// You're in voice.
+    pub in_voice: bool,
+    /// You may make a voice room in the workspace on screen.
+    pub rooms: bool,
 }
 
 /// Whether every word of `query` (lower case) appears in `name`.
@@ -116,10 +134,10 @@ fn matches(name: &str, query: &str) -> bool {
 }
 
 /// The commands for `query`; none for an empty one.
-pub fn commands(query: &str, in_voice: bool) -> Vec<Command> {
+pub fn commands(query: &str, here: Here) -> Vec<Command> {
     Command::ALL
         .into_iter()
-        .filter(|c| in_voice || !c.needs_voice())
+        .filter(|c| c.fits(here))
         .filter(|c| matches(c.label(), query))
         .collect()
 }
@@ -142,6 +160,11 @@ pub fn people<'a>(query: &str, everyone: &'a [UserDto], me: UserId) -> Vec<&'a U
 mod tests {
     use super::*;
 
+    const IN_VOICE: Here = Here {
+        in_voice: true,
+        rooms: false,
+    };
+
     fn person(username: &str, display: &str) -> UserDto {
         UserDto {
             id: UserId::new(),
@@ -154,10 +177,10 @@ mod tests {
 
     #[test]
     fn every_word_typed_must_appear() {
-        assert_eq!(commands("new ch", false), [Command::NewChannel]);
-        assert_eq!(commands("SETT", false), [Command::Settings]);
+        assert_eq!(commands("new ch", Here::default()), [Command::NewChannel]);
+        assert_eq!(commands("SETT", Here::default()), [Command::Settings]);
         assert_eq!(
-            commands("new", false),
+            commands("new", Here::default()),
             [
                 Command::NewChannel,
                 Command::NewConversation,
@@ -165,26 +188,39 @@ mod tests {
             ]
         );
         assert!(
-            commands("", false).is_empty(),
+            commands("", Here::default()).is_empty(),
             "the plain list stays channels"
         );
-        assert!(commands("zzz", false).is_empty());
+        assert!(commands("zzz", Here::default()).is_empty());
     }
 
     #[test]
     fn voice_commands_only_in_voice() {
-        assert!(commands("microphone", false).is_empty());
-        assert_eq!(commands("microphone", true), [Command::ToggleMute]);
+        assert!(commands("microphone", Here::default()).is_empty());
+        assert_eq!(commands("microphone", IN_VOICE), [Command::ToggleMute]);
         assert_eq!(
-            commands("mute", false),
+            commands("mute", Here::default()),
             [Command::ToggleMuted],
             "the channel's"
         );
         assert_eq!(
-            commands("mute", true),
+            commands("mute", IN_VOICE),
             [Command::ToggleMuted, Command::ToggleMute]
         );
-        assert_eq!(commands("leave", true), [Command::LeaveVoice]);
+        assert_eq!(commands("leave", IN_VOICE), [Command::LeaveVoice]);
+    }
+
+    #[test]
+    fn a_room_is_offered_only_where_you_may_make_one() {
+        let rooms = Here {
+            rooms: true,
+            ..Here::default()
+        };
+        assert_eq!(
+            commands("voice room", rooms),
+            [Command::StartRoom, Command::StartPrivateRoom]
+        );
+        assert!(commands("voice room", Here::default()).is_empty());
     }
 
     #[test]

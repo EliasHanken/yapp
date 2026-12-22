@@ -70,6 +70,22 @@ pub fn leave_channel(channel: &str) -> Ask {
     }
 }
 
+/// Ending the temporary room `name`, with `others` in voice there besides you.
+pub fn end_room(name: &str, others: usize) -> Ask {
+    let out = match others {
+        0 => String::new(),
+        1 => "1 other person in it is taken out of the call. ".to_owned(),
+        n => format!("{n} other people in it are taken out of the call. "),
+    };
+    Ask {
+        title: format!("End {name}?"),
+        detail: format!(
+            "{out}Its messages and files are deleted for everyone. This can't be undone."
+        ),
+        action: "End room",
+    }
+}
+
 pub fn block(name: &str) -> Ask {
     Ask {
         title: format!("Block {name}?"),
@@ -306,5 +322,26 @@ mod tests {
         assert!(!ask.title.contains('\n'));
         assert!(ask.title.chars().count() < QUOTE_CHARS + 15);
         assert_eq!(delete_message("  ").title, "Delete this message?");
+    }
+
+    #[test]
+    fn ending_a_room_says_what_is_lost_and_who_is_put_out() {
+        let alone = end_room("adas-room", 0);
+        assert_eq!(alone.title, "End adas-room?");
+        assert!(
+            alone
+                .detail
+                .starts_with("Its messages and files are deleted")
+        );
+        assert!(
+            end_room("adas-room", 1)
+                .detail
+                .starts_with("1 other person ")
+        );
+        assert!(
+            end_room("adas-room", 4)
+                .detail
+                .starts_with("4 other people ")
+        );
     }
 }

@@ -1458,7 +1458,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use crate::channel_editor::{ChannelEditor, ChannelEditorEvent, ChannelTarget};
-        let renames = self.may_edit(channel);
+        // A room's topic says what becomes of it; its name is its maker's to change too.
+        let room = self.room_powers(channel);
+        let renames = room.map_or_else(|| self.may_edit(channel), |r| r.rename);
         let slows = self.may_slow(channel);
         if self.fixture || (!renames && !slows) {
             return;
@@ -1472,6 +1474,7 @@ impl Shell {
             name: ch.name.clone(),
             topic: ch.topic.clone(),
             renames,
+            room: room.is_some(),
             slow_mode: slows.then(|| self.client.channel_slow_mode(ch.id)),
             focus_topic,
         };
@@ -1663,7 +1666,9 @@ impl Shell {
         let channels = self.channel_entries();
         let theme = self.theme;
         let rt = self.rt.clone();
-        let overlay = cx.new(|cx| SearchOverlay::new(client, rt, channels, theme, window, cx));
+        let workspace = self.shown_workspace();
+        let overlay =
+            cx.new(|cx| SearchOverlay::new(client, rt, channels, workspace, theme, window, cx));
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
             match ev {
@@ -1781,6 +1786,8 @@ impl Shell {
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
             Command::LeaveVoice => self.leave_call(cx),
+            Command::StartRoom => self.start_room(false, cx),
+            Command::StartPrivateRoom => self.start_room(true, cx),
         }
     }
 
@@ -1996,6 +2003,7 @@ impl Shell {
         let mut rosters = self.voice_rosters(cx);
         let direct_leads = self.direct_leads(cx);
         let friends = self.render_sidebar_friends(cx);
+        let start_room = self.render_start_room(cx);
         let ws = self.workspaces.get(self.ws_ix);
         let group = || div().flex().flex_col().gap(px(1.0));
         let label = |text: &'static str| section_label(text, &t).px(Theme::space(2)).py(px(4.0));
@@ -2010,6 +2018,9 @@ impl Shell {
                         channel: ch.id,
                         lead: Lead::Icon(voice::channel_icon(ch)),
                         aria: match ch.medium {
+                            ChannelMedium::Voice if self.client.room(ch.id).is_some() => {
+                                format!("Temporary voice room {}", ch.name)
+                            }
                             ChannelMedium::Voice => format!("Voice channel {}", ch.name),
                             ChannelMedium::Forum => format!("Forum {}", ch.name),
                             ChannelMedium::Text | ChannelMedium::Unknown => {
@@ -2146,7 +2157,8 @@ impl Shell {
                                     )
                                 },
                             ))
-                            .children(channels),
+                            .children(channels)
+                            .children(start_room),
                     )
                     .child(
                         group()
@@ -2382,7 +2394,10 @@ impl Shell {
             .current_channel()
             .map(|ch| ch.topic.clone())
             .unwrap_or_default();
-        let editable = !self.fixture && self.may_edit_channel();
+        let room = self
+            .current_channel()
+            .is_some_and(|ch| self.client.room(ch.id).is_some());
+        let editable = !self.fixture && !room && self.may_edit_channel();
         let text = match (topic.is_empty(), editable) {
             (false, _) => Some(topic),
             (true, true) => Some("Add a topic".to_owned()),

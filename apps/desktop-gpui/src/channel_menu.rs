@@ -10,7 +10,8 @@
 //! menu's pages do; Back or Escape returns. A server without `mute.timed.v1` offers Mute
 //! as plain on and off.
 //!
-//! Deleting a channel isn't offered: the server has no way to delete one yet.
+//! Deleting a channel isn't offered: the server has no way to delete one yet. A temporary
+//! room ends instead, for its maker and moderators.
 
 pub(crate) mod opening;
 
@@ -20,6 +21,7 @@ use time::PrimitiveDateTime;
 use yapp_domain::{ChannelKind, ChannelMedium, Role};
 
 use crate::icons::Icon;
+use crate::rooms::RoomPowers;
 use crate::ui::menu::{Menu, MenuItem};
 
 /// How long a mute lasts, from the menu.
@@ -110,6 +112,8 @@ pub(crate) enum ChannelAction {
     Edit,
     /// Leave a private channel (asks first).
     Leave,
+    /// End a temporary room for everyone (asks first).
+    EndRoom,
     /// Back to the first page.
     Back,
 }
@@ -145,6 +149,8 @@ pub(crate) struct ChannelFacts {
     pub seat: Seat,
     /// The server is at an address a `yapp://` link can name.
     pub linkable: bool,
+    /// What you may do with it as a temporary room, if it is one.
+    pub room: Option<RoomPowers>,
 }
 
 impl ChannelFacts {
@@ -170,17 +176,22 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
         rows.push(NotifyAbout);
     }
     // Owners and admins make invites; anyone in a private channel may add people to it.
-    if f.role.manages_channels() || f.kind == ChannelKind::Private {
+    // An invite outlives a room, so an open room has none of its own.
+    let invites = f.role.manages_channels() && f.room.is_none();
+    if invites || f.kind == ChannelKind::Private {
         rows.push(InvitePeople);
     }
     if f.linkable {
         rows.push(CopyLink);
     }
-    if f.role.manages_channels() {
+    if f.room.map_or(f.role.manages_channels(), |r| r.rename) {
         rows.push(Edit);
     }
     if f.kind == ChannelKind::Private {
         rows.push(Leave);
+    }
+    if f.room.is_some_and(|r| r.end) {
+        rows.push(EndRoom);
     }
     rows
 }
@@ -230,7 +241,7 @@ fn group(action: ChannelAction) -> Group {
         MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
         CopyLink | Edit => Group::CopyAndSettings,
-        Leave => Group::Danger,
+        Leave | EndRoom => Group::Danger,
         Back => Group::Back,
     }
 }
@@ -282,9 +293,12 @@ fn item(
         InvitePeople => (Icon::Invites, "Invite people".into()),
         CopyLink if voice => (Icon::Link, "Copy link to the call".into()),
         CopyLink => (Icon::Link, "Copy link to the channel".into()),
+        Edit if f.room.is_some() => (Icon::Edit, "Rename the room".into()),
         Edit if voice => (Icon::Edit, "Edit voice channel".into()),
         Edit => (Icon::Edit, "Edit channel".into()),
+        Leave if f.room.is_some() => (Icon::SignOut, "Leave the room".into()),
         Leave => (Icon::SignOut, "Leave the channel".into()),
+        EndRoom => (Icon::Delete, "End the room".into()),
         Back => (Icon::Previous, "Back".into()),
     };
     let item = MenuItem::new(action, label).icon(glyph);
@@ -311,7 +325,7 @@ fn item(
             None => item,
         },
         Notify(n) => item.checked((n == self::Notify::Mentions) == f.muted),
-        Leave => item.danger(),
+        Leave | EndRoom => item.danger(),
         _ => item,
     }
 }
@@ -353,6 +367,7 @@ mod tests {
             timed_mute: true,
             seat: Seat::None,
             linkable: true,
+            room: None,
         }
     }
 
@@ -398,6 +413,35 @@ mod tests {
         assert_eq!(rows, [Mute, NotifyAbout, InvitePeople, CopyLink, Leave]);
         let admin = channel_actions(&text(Role::Admin, ChannelKind::Private));
         assert_eq!(admin.last(), Some(&Leave), "the danger row is always last");
+    }
+
+    #[test]
+    fn a_room_is_renamed_and_ended_by_those_who_may() {
+        let room = |role, kind, mine| ChannelFacts {
+            kind,
+            room: Some(RoomPowers::of(mine, role)),
+            ..voice(role, Seat::Here)
+        };
+        let rows = |role, kind, mine| channel_actions(&room(role, kind, mine));
+        let public = ChannelKind::Public;
+        assert_eq!(
+            rows(Role::Member, public, true),
+            [LeaveVoice, CopyLink, Edit, EndRoom]
+        );
+        assert_eq!(rows(Role::Member, public, false), [LeaveVoice, CopyLink]);
+        assert_eq!(
+            rows(Role::Moderator, public, false),
+            [LeaveVoice, CopyLink, EndRoom]
+        );
+        assert_eq!(
+            rows(Role::Admin, public, false),
+            [LeaveVoice, CopyLink, Edit, EndRoom],
+            "no invite of its own: it would outlive the room"
+        );
+        assert_eq!(
+            rows(Role::Member, ChannelKind::Private, true),
+            [LeaveVoice, InvitePeople, CopyLink, Edit, Leave, EndRoom]
+        );
     }
 
     #[test]

@@ -13,12 +13,12 @@ use gpui::{
 use std::time::Duration;
 
 use yapp_client_core::{ClientHandle, ConnectionState, ParsedQuery, SearchScope};
-use yapp_domain::{ChannelId, MessageId, Seq, UserId};
+use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use crate::avatar::{self, ProfileImages};
 use crate::icons::{Icon, icon};
-use crate::palette::{self, Command};
+use crate::palette::{self, Command, Here};
 use crate::ui::avatar::{self as ui_avatar, AvatarSize};
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;
@@ -241,6 +241,8 @@ pub struct SearchOverlay {
     /// The pictures of the people listed.
     images: ProfileImages,
     channels: Vec<ChannelEntry>,
+    /// The workspace on screen, where an action would make a voice room.
+    workspace: Option<WorkspaceId>,
     /// People you could message, once fetched.
     people: Vec<UserDto>,
     hits: Vec<Hit>,
@@ -264,6 +266,7 @@ impl SearchOverlay {
         client: ClientHandle,
         rt: tokio::runtime::Handle,
         channels: Vec<ChannelEntry>,
+        workspace: Option<WorkspaceId>,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -296,6 +299,7 @@ impl SearchOverlay {
             _people_task: None,
             images: ProfileImages::default(),
             channels,
+            workspace,
             people: Vec::new(),
             hits: Vec::new(),
             selected: 0,
@@ -340,9 +344,14 @@ impl SearchOverlay {
             .collect();
         let me = self.client.user_id();
         // Asked each time: you may join or leave voice while the palette is open.
-        let in_voice = self.client.my_voice_channel().is_some();
+        let here = Here {
+            in_voice: self.client.my_voice_channel().is_some(),
+            rooms: self
+                .workspace
+                .is_some_and(|ws| self.client.may_start_rooms(ws)),
+        };
         hits.extend(
-            palette::commands(&query, in_voice)
+            palette::commands(&query, here)
                 .into_iter()
                 .map(Hit::Command),
         );

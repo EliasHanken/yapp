@@ -13,8 +13,8 @@ use gpui::{
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
     ATTACH, AppCommands, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, GO_TO_MESSAGES,
-    INSERT_EMOJI, MENTION, OPEN_LATEST_THREAD, REPLY_LAST, SEND_LATER, SEND_SILENTLY, STICKER,
-    THREAD_LAST,
+    INSERT_EMOJI, MENTION, OPEN_LATEST_THREAD, REPLY_LAST, SEND_LATER, SEND_SILENTLY,
+    START_PRIVATE_ROOM, START_ROOM, STICKER, THREAD_LAST,
 };
 use yapp_client_core::composer::{
     Action, Effect, ListKey, Palette, PaletteOutcome, Preview, Registry, Symbol, Visual,
@@ -157,6 +157,9 @@ impl Shell {
             if self.latest_thread().is_some() {
                 offered.push(OPEN_LATEST_THREAD);
             }
+        }
+        if self.offers_rooms() {
+            offered.extend([START_ROOM, START_PRIVATE_ROOM]);
         }
         offered
     }
@@ -362,6 +365,8 @@ impl Shell {
                     .unwrap_or_default();
                 self.open_command_form(target, yapp_client_core::commands::POLL, &typed, cx);
             }
+            b if b == START_ROOM => self.start_room(false, cx),
+            b if b == START_PRIVATE_ROOM => self.start_room(true, cx),
             b if b == SEND_SILENTLY => self.submit_as(true, window, cx),
             b if b == SEND_LATER => {
                 let page = crate::send_menu::SendPage::Later;
@@ -513,6 +518,9 @@ impl Shell {
         match self.current_channel() {
             Some(channel) if channel.medium == yapp_domain::ChannelMedium::Forum => {
                 format!("Write a new post in {}", channel.name)
+            }
+            Some(channel) if self.client.room(channel.id).is_some() => {
+                crate::rooms::placeholder(&channel.name)
             }
             Some(channel) => format!("Message #{}", channel.name),
             None => format!("Message {}", self.current_title()),
@@ -768,6 +776,8 @@ fn symbol_icon(symbol: Symbol) -> Icon {
         Symbol::Clock => Icon::Pending,
         Symbol::Silent => Icon::BellOff,
         Symbol::Poll => Icon::Poll,
+        Symbol::Voice => Icon::Voice,
+        Symbol::PrivateVoice => Icon::PrivateChannel,
     }
 }
 

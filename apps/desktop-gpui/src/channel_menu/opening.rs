@@ -101,6 +101,7 @@ impl Shell {
             timed_mute: self.client.server_has_timed_mute(),
             seat,
             linkable: self.client.channel_link(ch.id).is_some(),
+            room: self.room_powers(ch.id),
         })
     }
 
@@ -162,6 +163,7 @@ impl Shell {
             ChannelAction::CopyLink => self.copy_channel_link(channel, &facts, cx),
             ChannelAction::Edit => self.open_channel_editor_for(channel, false, window, cx),
             ChannelAction::Leave => self.ask_to_leave(channel, &facts, window, cx),
+            ChannelAction::EndRoom => self.ask_to_end_room(channel, window, cx),
             // Pages: handled above.
             ChannelAction::NotifyAbout | ChannelAction::Back => {}
         }

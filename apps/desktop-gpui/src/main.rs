@@ -104,6 +104,7 @@ mod replies;
 mod report_sheet;
 mod reporting;
 mod rich_text;
+mod rooms;
 mod root;
 mod saved;
 mod scheduling;
