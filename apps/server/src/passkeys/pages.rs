@@ -272,6 +272,24 @@ mod tests {
     }
 
     #[test]
+    fn so_many_pages_are_open_at_once_and_no_more() {
+        let pages = Pages::new(Duration::from_secs(600), Duration::from_secs(600));
+        let mut first = None;
+        for n in 0..IN_ALL {
+            let name = start(&pages, &(n / PER_ADDRESS).to_string()).unwrap();
+            first.get_or_insert(name);
+        }
+        let full = start(&pages, "one more");
+        assert!(matches!(full, Err(AppError::Unavailable(_))));
+        // It's nobody else's page that gives way.
+        let first = first.unwrap();
+        assert!(pages.view(&first).is_some());
+        // One that's done makes room.
+        assert!(pages.take(&first).is_some());
+        assert!(start(&pages, "one more").is_ok());
+    }
+
+    #[test]
     fn a_hand_back_needs_a_hash_and_an_ordinary_port() {
         let asked = |challenge: &str, port| HandBackRequest {
             challenge: challenge.into(),
