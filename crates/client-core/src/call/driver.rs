@@ -28,10 +28,10 @@ use super::person_volume::PersonVolumes;
 use super::speaking::Speaking;
 use super::{
     BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
-    CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass, MicrophoneState,
-    NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView, ShareError, ShareFrames,
-    ShareStarted, ShareStop, ShareTarget, Speaker, delay, devices, effects, even_voices,
-    microphone, noise, person_volume, share, stats,
+    CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
+    MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
+    ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, Speaker, delay, devices,
+    effects, even_voices, microphone, noise, person_volume, share, stats,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -1009,7 +1009,8 @@ async fn blocks_read(sh: &Shared) {
 fn controls(sh: &Shared) -> CallControls {
     CallControls {
         send: voice::mic_open_now(sh),
-        deafened: sh.voice.choice().self_deaf,
+        deafened: sh.voice.choice().self_deaf
+            || sh.calls.quiet.now() == Some(CallQuiet::Everything),
         noise_suppression: noise::chosen(sh),
         even_voices: even_voices::chosen(sh),
     }

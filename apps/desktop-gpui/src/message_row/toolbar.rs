@@ -300,7 +300,7 @@ impl Shell {
             .border_color(c.line)
             .bg(c.panel)
             .shadow_sm()
-            .children(tools.into_iter().map(|tool| {
+            .children(tools.into_iter().filter(|t| model::on_bar(*t)).map(|tool| {
                 let (glyph, label) = tool.look();
                 let row = row.clone();
                 IconButton::new(

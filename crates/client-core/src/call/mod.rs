@@ -19,6 +19,8 @@
 //!
 //! Each person's delay (fast voice slice 2a) comes from the call's samples and the round
 //! trips the others' apps report through the server ([`delay`]).
+//!
+//! The app can make the call quiet on this device for a while ([`quiet`]).
 
 mod announce;
 mod backgrounds;
@@ -37,6 +39,7 @@ mod noise;
 pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
+mod quiet;
 mod report;
 mod share;
 mod speaking;
@@ -80,6 +83,7 @@ use person_volume::Choices;
 pub use person_volume::PersonVolume;
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
+pub use quiet::{CallQuiet, QuietCall};
 pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
@@ -492,6 +496,8 @@ pub(crate) struct Calls {
     pub(crate) camera_frames: Arc<share::FrameSlots>,
     /// Each person's delay in the call, and what it's worked out from.
     pub(crate) delays: delay::Delays,
+    /// Whether the app keeps the call quiet on this device for now.
+    pub(crate) quiet: quiet::Quiet,
 }
 
 /// What the app asks of the driver.

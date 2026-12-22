@@ -97,13 +97,16 @@ mockup's colour keeps its other jobs:
 │ +    │ status     ├──────────────────────────────────┤             │
 │      │ profile    │ composer (delivery state visible) │             │
 └──────┴────────────┴──────────────────────────────────┴─────────────┘
-          ⌘K / Ctrl+K: search overlay (channels + local messages)
+          ⌘K / Ctrl+K: everything in the app: places, people, actions, settings, messages
 ```
 
 ## Interaction rules
 
 - Every interactive element is reachable by keyboard and has a visible focus ring.
-- `⌘K` / `Ctrl+K` opens the search overlay. `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
+- `⌘K` / `Ctrl+K` finds everything the app can do, by its name or the other words people
+  use for it. Before you type it shows where you were last and what fits right now.
+  `⌘J` / `Ctrl+J` is the same list over the composer, starting at the composer's part.
+  `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
   `⇧Esc` marks the open channel read. `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
 - Messages are grouped by author when consecutive and less than 5 minutes apart, with day
   separators.

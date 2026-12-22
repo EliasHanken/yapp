@@ -27,7 +27,6 @@ use crate::avatar::ProfileImages;
 use crate::bench;
 use crate::channel_menu::opening::Place;
 use crate::composer::ComposeTarget;
-use crate::confirm::Confirmation;
 use crate::editing::Editing;
 use crate::icons::{Icon, icon};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
@@ -336,6 +335,8 @@ pub struct Shell {
     /// Where a draft with files or a GIF is being sent (another send from there waits
     /// for it): a channel, or a thread.
     pub(crate) sending: HashSet<Timeline>,
+    /// The voice message being recorded, listened to or sent.
+    pub(crate) voice_messages: crate::voice_message::VoiceMessages,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// Local copies of profile pictures and banners, as fetched.
@@ -497,10 +498,12 @@ impl Shell {
             // and come back with the redraw.
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
+                this.mind_voice_message_sight(window, cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
+                this.voice_message_out_of_sight(cx);
                 this.sight_changed(true, cx);
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
@@ -660,6 +663,7 @@ impl Shell {
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
             sending: HashSet::new(),
+            voice_messages: crate::voice_message::VoiceMessages::new(cx.focus_handle()),
             local_files: HashMap::new(),
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
@@ -710,6 +714,7 @@ impl Shell {
             },
             _tasks: Vec::new(),
         };
+        crate::quitting::asked_by(cx.weak_entity(), window.window_handle(), cx);
         shell.listen(window, cx);
         if !fixture {
             shell.watch_idle(cx);
@@ -787,7 +792,7 @@ impl Shell {
     }
 
     /// Sign out here: revoke the session, delete local data, back to sign-in.
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.end_session(None, cx);
     }
 
@@ -801,6 +806,7 @@ impl Shell {
         self.signing_out = true;
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
+        self.voice_messages.drop_it();
         let client = self.client.clone();
         let username = client.user().username.clone();
         // Settings' Voice page may have the microphone open, and the camera's dialog shows
@@ -1412,6 +1418,7 @@ impl Shell {
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.reacting.is_some(),
             Layer::Confirm => self.confirming.is_some(),
+            Layer::Recording => self.is_recording(),
             Layer::Suggestions => self
                 .composer(self.writing_in)
                 .is_some_and(|c| c.suggesting()),
@@ -1578,16 +1585,11 @@ impl Shell {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Dismiss => this.close_modal(window, cx),
-                SettingsEvent::SignOut => {
-                    let ask = crate::confirm::asks::sign_out();
-                    let confirmation = Confirmation::new(ask, cx, |this: &mut Self, window, cx| {
-                        this.close_modal(window, cx);
-                        this.sign_out(cx);
-                    });
-                    this.ask(confirmation, window, cx);
-                }
+                SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
-                SettingsEvent::RestartToUpdate => this.restart_to_update(cx),
+                SettingsEvent::RestartToUpdate => {
+                    this.before_quitting(window, cx, |this, cx| this.restart_to_update(cx))
+                }
                 SettingsEvent::WhatsNew => {
                     this.close_modal(window, cx);
                     this.open_whats_new(window, cx);
@@ -1877,10 +1879,12 @@ impl Shell {
         let rt = self.rt.clone();
         let role = self.workspaces.get(self.ws_ix).map(|w| w.role);
         let pages = crate::settings::find::known_pages(&client, role);
-        let workspace = self.shown_workspace();
+        let workspace = self.workspace_and_role();
+        let (been, in_composer) = (self.been(), self.composers_actions(cx));
         let overlay = cx.new(|cx| {
             SearchOverlay::new(client, rt, channels, workspace, theme, window, cx)
                 .with_settings(pages)
+                .with_actions_and_places(in_composer, been, cx)
         });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
@@ -1981,8 +1985,13 @@ impl Shell {
         .detach();
     }
 
-    /// Run an action picked in the ⌘K palette.
-    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    /// Run an action picked in the ⌘K or ⌘J palette.
+    pub(crate) fn run_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match command {
             Command::Settings => self.toggle_settings(window, cx),
             Command::NewChannel => self.new_channel(window, cx),
@@ -2005,6 +2014,22 @@ impl Shell {
             Command::Camera => self.open_camera_dialog(window, cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
+            Command::InvitePeople => self.invite_people(self.ws_ix, window, cx),
+            Command::Friends => self.open_friends(window, cx),
+            Command::AddFriend => self.add_friend(window, cx),
+            Command::Requests => self.open_requests(window, cx),
+            Command::Threads => self.open_threads(window, cx),
+            Command::Reminders => self.open_reminders(window, cx),
+            Command::Details => self.toggle_details(cx),
+            Command::ShareScreen | Command::StopSharing => self.share_or_stop(window, cx),
+            Command::Status(presence) => self.set_presence(presence, cx),
+            Command::StatusSentence => self.open_status_editor(window, cx),
+            Command::Theme(choice) => self.set_theme_to(choice, cx),
+            Command::WhatsNew => self.open_whats_new(window, cx),
+            Command::SignOut => self.ask_to_sign_out(window, cx),
+            Command::InComposer(builtin) => {
+                self.run_builtin(self.writing_in(), builtin, window, cx)
+            }
         }
     }
 
@@ -2908,7 +2933,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(this.writing_in(), cx)),
             )
             .on_action(
-                cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_on_last(window, cx)),
+                cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_key(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &crate::message_row::FocusRows, window, cx| {
@@ -2945,6 +2970,11 @@ impl Render for Shell {
                 }),
             )
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
+            .on_action(cx.listener(
+                |this, _: &crate::voice_message::RecordVoiceMessage, window, cx| {
+                    this.toggle_voice_message(window, cx)
+                },
+            ))
             .on_action(
                 cx.listener(|this, _: &BackToActivity, window, cx| {
                     this.back_to_activity(window, cx)
@@ -2962,7 +2992,10 @@ impl Render for Shell {
             )
             // Any input in the window means someone's here (for going idle on its own).
             .on_mouse_move(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
-            .capture_key_down(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                this.idle.touch(Instant::now());
+                this.voice_shortcut_down(ev.is_held, cx);
+            }))
             .size_full()
             .relative()
             .flex()

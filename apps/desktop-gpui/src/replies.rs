@@ -4,11 +4,10 @@
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder, px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder,
+    px,
 };
-use yapp_client_core::cache::{MessageView, Quote};
-use yapp_client_core::composer::ChipMessage;
+use yapp_client_core::cache::Quote;
 
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
@@ -43,27 +42,6 @@ pub(crate) fn preview(body: &str, files: usize, gif: bool) -> String {
 }
 
 impl Shell {
-    /// Answer `row` with the next message sent from `target`'s composer.
-    pub(crate) fn start_reply(
-        &mut self,
-        target: ComposeTarget,
-        row: &MessageView,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(id) = row.id else { return };
-        let Some(composer) = self.composer_mut(target) else {
-            return;
-        };
-        composer.reply_to(ChipMessage {
-            id,
-            author: row.author.display_name.clone(),
-            snippet: preview(&row.body, row.attachments.len(), row.gif.is_some()),
-        });
-        self.focus_composer_of(target, window, cx);
-        cx.notify();
-    }
-
     /// Stop answering. Returns whether a reply was being written.
     pub(crate) fn cancel_reply(&mut self, target: ComposeTarget, cx: &mut Context<Self>) -> bool {
         let was = self
@@ -77,13 +55,18 @@ impl Shell {
     }
 
     /// The reply line at the top of the composer: an accent bar, who and what it
-    /// answers, and Esc (or a click on it) to stop.
+    /// answers, where it goes (`reply_place.rs`), and Esc (or a click on ×) to stop.
     pub(crate) fn render_reply_bar(
         &self,
         composer: ComposeTarget,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let target = self.composer(composer)?.replying_to()?;
+        let answer = self.composer(composer)?.replying_to()?;
+        let target = &answer.message;
+        let whereabouts = match answer.thread_root() {
+            Some(_) => " in a thread",
+            None => "",
+        };
         let t = self.theme;
         let c = t.colors;
         Some(
@@ -91,7 +74,7 @@ impl Shell {
                 .id("reply-bar")
                 .role(Role::Status)
                 .aria_label(SharedString::from(format!(
-                    "Replying to {}: {}",
+                    "Replying to {}{whereabouts}: {}",
                     target.author, target.snippet
                 )))
                 .flex()
@@ -124,6 +107,7 @@ impl Shell {
                         .truncate()
                         .child(target.snippet.clone()),
                 )
+                .children(self.render_reply_place(composer, cx))
                 .child(
                     reply_cancel(&t).on_click(cx.listener(move |this, _, _, cx| {
                         this.cancel_reply(composer, cx);

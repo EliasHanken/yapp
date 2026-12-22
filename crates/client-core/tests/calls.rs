@@ -28,8 +28,8 @@ use tokio::sync::Notify;
 use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
-    CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallState, CallStats,
-    ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
+    CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
+    CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
     MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, PersonVolume,
     Reception, Speaker, VoiceDelays,
 };
@@ -467,14 +467,13 @@ async fn device_via(
 }
 
 async fn voice_channel(env: &Env, c: &ClientHandle) -> ChannelId {
-    c.create_channel(
-        env.s.ws_a,
-        "lounge",
-        ChannelKind::Public,
-        ChannelMedium::Voice,
-    )
-    .await
-    .unwrap()
+    voice_channel_called(env, c, "lounge").await
+}
+
+async fn voice_channel_called(env: &Env, c: &ClientHandle, name: &str) -> ChannelId {
+    c.create_channel(env.s.ws_a, name, ChannelKind::Public, ChannelMedium::Voice)
+        .await
+        .unwrap()
 }
 
 async fn state_becomes(c: &ClientHandle, state: CallState) -> bool {
@@ -556,6 +555,79 @@ async fn mute_deafen_and_push_to_talk_act_on_the_call_without_reconnecting(pool:
 
     assert_eq!(engine.placed(), 1, "all on the same call");
     assert_eq!(alice.call_state(), CallState::Connected);
+}
+
+/// While you record a voice message or listen to one, the call neither hears you nor,
+/// while you record, plays; whatever you press meanwhile counts once it's over. Others see
+/// none of it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_kept_quiet_is_quiet_whatever_you_press_and_then_as_you_chose(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let last = |call: usize| engine.calls.lock().unwrap()[call].controls.last().copied();
+    let becomes = async |call: usize, want: CallControls| {
+        eventually(T, || async { last(call) == Some(want) }).await
+    };
+    let silent = CallControls {
+        deafened: true,
+        ..MUTED
+    };
+    let sent_since = |from: usize| {
+        let calls = engine.calls.lock().unwrap();
+        calls[0].controls[from..].iter().any(|c| c.send)
+    };
+
+    let recording = alice.quiet_call(CallQuiet::Everything);
+    assert!(becomes(0, silent).await);
+    let from = engine.calls.lock().unwrap()[0].controls.len() - 1;
+    let seat = alice.voice_in(lounge)[0];
+    assert!(!seat.self_mute && !seat.self_deaf, "nobody sees it");
+    assert_eq!(alice.voice_choice(), VoiceChoice::default());
+
+    // Listening right after, with no gap between them; then muting and unmuting, and
+    // push-to-talk.
+    let playing = alice.quiet_call(CallQuiet::Microphone);
+    drop(recording);
+    assert!(becomes(0, MUTED).await, "you hear the call again");
+    alice.set_self_mute(true).await.unwrap();
+    alice.set_self_mute(false).await.unwrap();
+    alice.set_voice_input(VoiceInput::PushToTalk).await.unwrap();
+    alice.set_talking(true);
+    alice.set_talking(false);
+    alice.set_voice_input(VoiceInput::Open).await.unwrap();
+    assert!(!sent_since(from), "never heard meanwhile");
+    drop(playing);
+    assert!(becomes(0, OPEN).await, "back as you had it");
+
+    // Muted by yourself meanwhile, you stay muted; deafened, deafened.
+    let recording = alice.quiet_call(CallQuiet::Everything);
+    alice.set_self_deaf(true).await.unwrap();
+    assert!(becomes(0, silent).await);
+    drop(recording);
+    alice.set_self_mute(true).await.unwrap();
+    assert_eq!(last(0), Some(silent));
+    alice.set_self_deaf(false).await.unwrap();
+    assert!(becomes(0, MUTED).await);
+    alice.set_self_mute(false).await.unwrap();
+    assert!(becomes(0, OPEN).await);
+
+    // Another room, muted there: it starts quiet, and ends muted.
+    let recording = alice.quiet_call(CallQuiet::Everything);
+    let studio = voice_channel_called(&env, &alice, "studio").await;
+    alice.join_voice_muted(studio).await.unwrap();
+    assert!(eventually(T, || async { engine.placed() == 2 }).await);
+    drop(recording);
+    assert!(becomes(1, MUTED).await);
+    let calls = engine.calls.lock().unwrap();
+    assert!(
+        calls[1].controls.iter().all(|c| !c.send),
+        "never heard there"
+    );
+    assert_eq!(calls[1].controls[0], silent, "from its first moment");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

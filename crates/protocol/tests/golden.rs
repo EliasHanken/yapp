@@ -482,7 +482,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::OFFICIAL_APPS),
+        Some(&yapp_protocol::version::VOICE_MESSAGES),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -498,6 +498,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::MESSAGE_CARDS, "message_cards.v1");
     assert_eq!(yapp_protocol::version::LINK_CARDS, "link_cards.v1");
     assert_eq!(yapp_protocol::version::OFFICIAL_APPS, "official_apps.v1");
+    assert_eq!(yapp_protocol::version::VOICE_MESSAGES, "voice_messages.v1");
 }
 
 #[test]
@@ -1200,6 +1201,7 @@ fn attachment_types() {
             height: 600,
         }),
         sticker: false,
+        voice: None,
     };
     let file = AttachmentDto {
         id: AttachmentId::from_uuid(uid(9)),
@@ -1208,6 +1210,7 @@ fn attachment_types() {
         content_type: "application/octet-stream".into(),
         image: None,
         sticker: false,
+        voice: None,
     };
     let mut with_files = message();
     with_files.attachments = vec![photo.clone(), file];
@@ -1227,6 +1230,67 @@ fn attachment_types() {
             thread_read_seq: None,
         },
     );
+}
+
+/// A voice message (`voice_messages.v1`).
+#[test]
+fn voice_message_types() {
+    use yapp_protocol::voice_messages::{FILE_NAME, VoiceDto, Waveform};
+    let waveform: Waveform = "0123456789abcdef".repeat(4).parse().unwrap();
+    let voice = AttachmentDto {
+        id: AttachmentId::from_uuid(uid(8)),
+        name: FILE_NAME.into(),
+        size: 96_320,
+        content_type: "application/octet-stream".into(),
+        image: None,
+        sticker: false,
+        voice: Some(VoiceDto {
+            duration_ms: 23_480,
+            waveform,
+        }),
+    };
+    let mut sent = message();
+    sent.attachments = vec![voice];
+    check("message_with_voice", &sent);
+}
+
+/// What an app from before voice messages makes of one: a file to save, under a name
+/// that says what it is.
+#[test]
+fn an_older_app_reads_a_voice_message_as_a_file() {
+    #[derive(serde::Deserialize)]
+    struct Before {
+        name: String,
+        content_type: String,
+        image: Option<ImageInfo>,
+    }
+    let frozen = include_str!("golden/message_with_voice.json");
+    let mut message: serde_json::Value = serde_json::from_str(frozen).unwrap();
+    let file: Before = serde_json::from_value(message["attachments"][0].take()).unwrap();
+    assert_eq!(file.name, "Voice message.ogg");
+    assert_eq!(file.content_type, "application/octet-stream");
+    assert_eq!(file.image, None);
+}
+
+#[test]
+fn a_waveform_is_64_levels_in_64_digits() {
+    use yapp_protocol::voice_messages::Waveform;
+    let mut levels = [0; Waveform::PARTS];
+    (levels[0], levels[1], levels[63]) = (9, 200, 10);
+    let text = Waveform::new(levels).to_string();
+    assert_eq!(text, format!("9f{}a", "0".repeat(61)), "200 is the loudest");
+    assert_eq!(text.parse(), Ok(Waveform::new(levels)));
+    let not = [
+        "",
+        "f",
+        &"F".repeat(64),
+        &"0".repeat(65),
+        &"g".repeat(64),
+        &"é".repeat(32),
+    ];
+    for bad in not {
+        assert!(bad.parse::<Waveform>().is_err(), "{bad:?}");
+    }
 }
 
 #[test]
@@ -1895,6 +1959,7 @@ fn sticker_types() {
             content_type: "image/png".into(),
             image: Some(image),
             sticker: true,
+            voice: None,
         },
     );
 }

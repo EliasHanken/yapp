@@ -45,6 +45,10 @@ webrtc-sys (C++ glue and its cxx bridges):
 - `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.
+- `opus_codec.{h,cpp,rs}` (new): libopus as it is inside `libwebrtc.a`, for recordings
+  outside a call (voice messages): an encoder and a decoder, mono, 48 kHz. It uses only
+  libopus's public functions, and no libwebrtc code. Sizes are checked before and after
+  each call, failures are thrown, and the state is owned by a `unique_ptr`.
 - `build.rs`, `lib.rs`: the new files.
 - The audio jitter buffer's tuning (Fast voice slice 4), **off unless
   `YAPP_VOICE_NETEQ_TUNING=1`** is set when the process makes its first factory (read
@@ -70,6 +74,7 @@ libwebrtc (safe Rust API):
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
 - `native::playout_processing::PlayoutProcessor`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
+- `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.
 - `RtcConfiguration::audio_jitter_buffer_fast_accelerate` (default false, as
   upstream) and `PeerConnectionFactoryExt::field_trial(key)`.
 
@@ -104,15 +109,23 @@ as one PR. Once a release has it, drop the copies and the `[patch.crates-io]` li
 4. Check that `BuiltinAudioProcessingBuilder::SetCapturePostProcessing` and
    `AudioTrackInterface::SetAudioProcessingOptions` still exist (and
    `PeerConnectionFactoryDependencies::audio_mixer`) in the new libwebrtc's
-   headers (`.libwebrtc/<tag>/include/`), then run
-   `cargo test -p yapp-media-livekit --test capture_hook --test playout_hook` and the
-   noise tests.
+   headers (`.libwebrtc/<tag>/include/`), and `third_party/opus/src/include/opus.h`,
+   then run `cargo test -p yapp-media-livekit --test capture_hook --test playout_hook
+   --test opus_codec` and the noise tests. `crates/media-livekit/build.rs` fails the
+   build if the library lost a libopus function we call.
 
 ### Platforms
 
 The C++ is portable (standard library and libwebrtc headers only). Built and tested on
 macOS arm64. Windows and Linux build it the same way (webrtc-sys's own `build.rs`) but
 were not built for this change; CI's Windows and Linux jobs are the first check there.
+
+libopus on Windows and Linux: the prebuilt libraries there were not opened, but nothing
+in how they are made (`webrtc-sys/libwebrtc/build_linux.sh`, `build_windows.cmd`) takes
+it out or hides it. All systems build the same target, which holds libopus's own files;
+libwebrtc calls the same functions from another file, so they can't be private to one;
+Linux renames only BoringSSL's and FFmpeg's functions, and Windows none. The proof is
+CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there.
 
 ## deep_filter (libDF, DeepFilterNet's Rust library)
 

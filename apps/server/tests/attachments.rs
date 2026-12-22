@@ -4,15 +4,25 @@
 #[path = "support/mod.rs"]
 mod support;
 
+use std::path::Path;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use futures_util::StreamExt as _;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
 use support::Ctx;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::TcpStream;
 use yapp_domain::{AttachmentId, ChannelId, ClientMessageId};
 use yapp_protocol::http::{
     AttachmentDto, HistoryResponse, ImageInfo, MessageDto, OpenDirectResponse,
 };
+use yapp_protocol::voice_messages::Waveform;
 use yapp_server::app::Config;
+use yapp_server::attachments::{self, Upload};
 
 /// A valid 1×1 PNG.
 const PNG: &[u8] = &[
@@ -372,4 +382,213 @@ async fn files_attach_to_a_thread_reply(pool: PgPool) {
     // Carol isn't in workspace A, so the channel and its threads aren't hers to read.
     let refused = c.download(&carol, cat.id).await;
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+}
+
+/// Whoever hangs up while their upload is put away, at whatever moment: a stored file
+/// always has its row, as nothing else would ever find and delete it.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_upload_given_up_at_any_moment_leaves_no_file_without_its_row(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        objects_dir: dir.path().to_owned(),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, ch) = (c.s.alice, c.s.a_general);
+    let upload = |what: Upload<'static>, body: Body| {
+        let state = c.srv.state().clone();
+        async move { attachments::upload(&state, alice, ch, what, body).await }
+    };
+    let file = Upload::File("notes.txt");
+    let incoming = dir.path().join("incoming");
+    let objects = dir.path().join("objects");
+
+    // Half of it came.
+    let half = futures_util::stream::iter([Ok::<_, std::io::Error>("half")])
+        .chain(futures_util::stream::pending());
+    let under_way = tokio::spawn(upload(file, Body::from_stream(half)));
+    until("it's being taken in", || !files_under(&incoming).is_empty()).await;
+    under_way.abort();
+    assert!(under_way.await.unwrap_err().is_cancelled());
+    assert_eq!(files_under(&incoming).len(), 0);
+    assert_eq!(files_under(&objects).len(), 0);
+
+    // It's stored, and its row can't be written yet.
+    let mut lock = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE attachments IN SHARE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let under_way = tokio::spawn(upload(file, Body::from("notes")));
+    until("it's stored", || !files_under(&objects).is_empty()).await;
+    under_way.abort();
+    assert!(under_way.await.unwrap_err().is_cancelled());
+    assert_eq!(files_under(&objects).len(), 1, "not without its row");
+    lock.commit().await.unwrap();
+    let start = Instant::now();
+    loop {
+        let (files, rows) = files_and_rows(&c, dir.path()).await;
+        if (files.len(), &files) == (1, &rows) {
+            break;
+        }
+        assert!(start.elapsed() < PATIENCE, "files {files:?}, rows {rows:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    // And wherever else it waits, however often that is on this machine: each round gives
+    // up one step later than the last, until one is let finish.
+    for (what, taken) in [(file, true), (Upload::Voice(Waveform::FLAT), false)] {
+        let mut given_up = 0;
+        let answer = loop {
+            let work = upload(what, Body::from("not a recording"));
+            match give_up_after(given_up, work).await {
+                Some(answer) => break answer,
+                None => given_up += 1,
+            }
+        };
+        assert_eq!(answer.is_ok(), taken, "{what:?}");
+    }
+    // What was under way when its uploader left ends by itself.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (files, rows) = files_and_rows(&c, dir.path()).await;
+    assert_eq!(files, rows, "stored files, and rows");
+    assert_eq!(files_under(&incoming).len(), 0);
+}
+
+/// Long enough for a busy machine.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < PATIENCE, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Goes on with `work` until it has waited `steps` times, then drops it once what it
+/// waits for has happened.
+async fn give_up_after<T>(steps: usize, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut waited = 0;
+    let done = std::future::poll_fn(|cx| match work.as_mut().poll(cx) {
+        Poll::Ready(done) => Poll::Ready(Some(done)),
+        Poll::Pending if waited == steps => Poll::Ready(None),
+        Poll::Pending => {
+            waited += 1;
+            Poll::Pending
+        }
+    })
+    .await;
+    if done.is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    done
+}
+
+/// The names of the stored files, and of the rows about them.
+async fn files_and_rows(c: &Ctx, dir: &Path) -> (Vec<String>, Vec<String>) {
+    let mut rows: Vec<String> = sqlx::query_scalar("SELECT id::text FROM attachments")
+        .fetch_all(&c.pool)
+        .await
+        .unwrap();
+    rows.sort();
+    (files_under(&dir.join("objects")), rows)
+}
+
+/// The names of the files anywhere under `dir`, in order.
+fn files_under(dir: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            names.extend(files_under(&path));
+        } else {
+            names.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    names
+}
+
+/// Sends the head of an upload of `length` bytes to `path`, without them.
+async fn begin_upload(c: &Ctx, token: &str, path: &str, length: usize) -> TcpStream {
+    let mut stream = TcpStream::connect(c.srv.addr).await.unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: yapp\r\nAuthorization: Bearer {token}\r\n\
+         Content-Length: {length}\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream
+}
+
+/// The status of the next answer on `stream`, and that answer's end read.
+async fn answer(stream: &mut BufReader<TcpStream>) -> u16 {
+    let (mut status, mut length) = (0, 0);
+    loop {
+        let mut line = String::new();
+        let read = stream.read_line(&mut line).await.expect("an answer");
+        assert!(read > 0, "closed without an answer");
+        let line = line.trim_end().to_ascii_lowercase();
+        if let Some(rest) = line.strip_prefix("http/1.1 ") {
+            status = rest[..3].parse().unwrap();
+        } else if let Some(rest) = line.strip_prefix("content-length: ") {
+            length = rest.parse().unwrap();
+        } else if line.is_empty() {
+            break;
+        }
+    }
+    stream.read_exact(&mut vec![0; length]).await.unwrap();
+    status
+}
+
+/// Refused before the server read all of it: what was sent is read out all the same, so
+/// the connection isn't reset with the answer on it. That it still works is the proof.
+#[sqlx::test(migrations = "./migrations")]
+async fn who_sent_a_refused_upload_hears_why(pool: PgPool) {
+    let config = Config {
+        max_attachment_bytes: 1_000_000,
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let (ours, not_ours) = (c.s.a_general, c.s.b_general);
+    let to = |ch: ChannelId, more: &str| format!("/v1/channels/{ch}/attachments?name=a{more}");
+    for (path, length, status) in [
+        (to(ours, ""), 2_000_000, 413),
+        (to(ours, "&voice=0"), 900_000, 400),
+        (to(not_ours, ""), 900_000, 404),
+    ] {
+        let mut stream = begin_upload(&c, &alice, &path, length).await;
+        let sent = stream.write_all(&vec![7; length]).await;
+        assert!(sent.is_ok(), "{path}: {sent:?}");
+        let mut stream = BufReader::new(stream);
+        assert_eq!(answer(&mut stream).await, status, "{path}");
+        let next = b"GET /healthz HTTP/1.1\r\nHost: yapp\r\n\r\n";
+        stream.write_all(next).await.unwrap();
+        assert_eq!(answer(&mut stream).await, 200, "{path}: the next request");
+    }
+}
+
+/// Only so much is read out, and only for so long: nobody holds a connection that way.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refused_upload_is_not_waited_for_without_end(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let path = format!("/v1/channels/{}/attachments?name=a", c.s.a_general);
+    let at_once = Duration::from_secs(4);
+    for (token, length, within, status) in [
+        // Far too large to read out, and someone we don't know.
+        (alice.as_str(), 1 << 40, at_once, 413),
+        ("nobody", 1_000, at_once, 401),
+    ] {
+        let mut stream = BufReader::new(begin_upload(&c, token, &path, length).await);
+        let answered = tokio::time::timeout(within, answer(&mut stream)).await;
+        assert_eq!(answered.expect("at once"), status);
+    }
+    // One who then sends nothing.
+    let path = format!("{path}&voice=0");
+    let mut stream = BufReader::new(begin_upload(&c, &alice, &path, 1_000).await);
+    let answered = tokio::time::timeout(PATIENCE, answer(&mut stream)).await;
+    assert_eq!(answered.expect("in the end"), 400);
 }

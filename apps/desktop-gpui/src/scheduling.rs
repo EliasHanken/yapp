@@ -55,9 +55,11 @@ impl Shell {
         };
         self.drop_problem();
         self.composer.input.update(cx, |c, cx| c.clear(window, cx));
+        let goes = self.goes(ComposeTarget::Channel);
         let replying_to = self.composer.take_reply();
         let options = SendOptions {
-            reply_to: replying_to.as_ref().map(|r| r.id),
+            reply_to: goes.reply_to,
+            thread_root: goes.thread_root,
             ..SendOptions::default()
         };
         let client = self.client.clone();
@@ -89,9 +91,11 @@ impl Shell {
 
     /// Why the draft in `channel` can't be sent later, if it can't: only text can.
     fn why_not_later(&self, channel: ChannelId) -> Option<&'static str> {
+        let timeline = Timeline::Channel(channel);
         let carries = !self.composer.model().attachments().is_empty()
-            || self.draft_gifs.get(Timeline::Channel(channel)).is_some();
-        carries.then_some("Files and GIFs go at once: only text can be sent later")
+            || self.draft_gifs.get(timeline).is_some()
+            || self.voice_message_ready(timeline);
+        carries.then_some("Files, GIFs and voice messages go at once: only text can be sent later")
     }
 
     /// "Pick a time…": the draft becomes the form's message, the caret waits for when.
