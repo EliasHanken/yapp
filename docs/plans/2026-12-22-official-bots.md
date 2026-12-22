@@ -74,8 +74,19 @@ version, and there is nothing more to download. The bots are a library,
   without `AF_UNIX` it can't open Postgres's socket. It gets no database address, media
   key or uploads. What else listens on loopback needs secrets it doesn't have.
 - **Memory:** a hard limit of 128 MB (`MemoryMax`) and a fifth of one processor. The goal
-  is under 30 MB; **not measured yet**, slice 3 does it on Linux. The box's 4 GB also
-  holds Postgres and LiveKit, so the limit is what counts.
+  is under 30 MB. On a Mac (release build, 2026-12-22) it used at most 10.4 MB of resident
+  memory and a footprint of 7.3 MB:
+
+  | | Resident | Footprint |
+  |---|---|---|
+  | No workspace has a bot | 6.6 MB | 3.3 MB |
+  | 10 workspaces, no games | 7.3 MB | 6.1 MB |
+  | 200 games open, 20 a workspace | 7.3 MB | 6.9 MB |
+  | Right after 1,400 presses in 102 seconds | 10.4 MB | 7.3 MB |
+  | Restarted with the 200 games | 9.5 MB | 6.9 MB |
+
+  All of that took it under a second of processor time. **Linux isn't measured yet.** The
+  box's 4 GB also holds Postgres and LiveKit, so the limit is what counts.
 - **Its key:** at each start the server writes a new random key to a file in `/run` that
   only the two users can read, so there's nothing to set up or back up. The process trades
   it for each installation's bot token (`GET /v1/app/installations`, which waits for
