@@ -83,7 +83,13 @@ playout processor, leaves audio as it is.
 The jitter buffer trial is the exception when switched on: it applies to every factory,
 so to all received audio.
 
-A fix to upstream code, to offer to LiveKit as its own PR:
+Fixes to upstream code. The first is offered to LiveKit as
+[livekit/rust-sdks#1828](https://github.com/livekit/rust-sdks/pull/1828); drop ours once a
+release has it. The second is to offer as its own PR.
+- libwebrtc's `src/stats.rs` (`parse_report`, new) and the `get_stats` of
+  `src/native/{peer_connection,rtp_sender,rtp_receiver}.rs`: a stats report that can't be
+  read is an `RtcError`. Upstream unwraps it in a callback from C++, where a panic aborts
+  the whole app (#41). Tested in `crates/media-livekit/tests/stats_report.rs`.
 - `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the
   remote SDP's `profile-level-id` with `parameters.at(...)`, which throws (and, uncaught,
   crashes the app) when a peer's SDP leaves it out. Both now use
@@ -111,8 +117,9 @@ as one PR. Once a release has it, drop the copies and the `[patch.crates-io]` li
    `PeerConnectionFactoryDependencies::audio_mixer`) in the new libwebrtc's
    headers (`.libwebrtc/<tag>/include/`), and `third_party/opus/src/include/opus.h`,
    then run `cargo test -p yapp-media-livekit --test capture_hook --test playout_hook
-   --test opus_codec` and the noise tests. `crates/media-livekit/build.rs` fails the
-   build if the library lost a libopus function we call.
+   --test opus_codec --test stats_report` and the noise tests.
+   `crates/media-livekit/build.rs` fails the build if the library lost a libopus function
+   we call.
 
 ### Platforms
 
