@@ -597,3 +597,69 @@ fn why_nobody_hears_you_stands_over_the_bars_buttons(cx: &mut TestAppContext) {
     let words = r.cx.debug_bounds("voice-bar-words").expect("in a call");
     assert!(words.bottom() <= under.top());
 }
+
+const LOST: &str = "The call ended because the server restarted";
+
+fn lose_the_call(r: &mut Rooms<'_>) {
+    let (shell, lounge) = (r.shell.clone(), r.lounge);
+    r.cx.update(|_, cx| shell.update(cx, |s, cx| s.tell_of_lost_call(lounge, cx)));
+    r.cx.run_until_parked();
+}
+
+fn shows(r: &mut Rooms<'_>, role: &str, start: &str) -> bool {
+    r.labels(role).iter().any(|l| l.starts_with(start))
+}
+
+#[gpui::test]
+fn a_call_lost_to_a_restart_is_said_with_a_way_to_join_again(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.with_notifications();
+    lose_the_call(&mut r);
+    assert_eq!(r.notified(), [LOST], "behind another app");
+    r.wait(60);
+    r.come_back();
+    assert!(shows(&mut r, "Status", LOST), "still to read");
+    assert!(!r.client.mic_open());
+    // Offline it can't work, and says why right there.
+    let join = r.at("call-lost-join".into());
+    r.cx.simulate_click(join, Modifiers::none());
+    let failed = run_jobs_until(&r.rt, r.cx, |cx| {
+        let tree = a11y_tree::tree(cx);
+        let said = tree.with_role("Status");
+        (said.iter().filter_map(|n| n.label.clone()))
+            .any(|l| l.starts_with(LOST) && l.contains("Couldn't join. "))
+    });
+    assert!(failed, "{:?}", r.labels("Status"));
+    r.wait(21);
+    assert!(!shows(&mut r, "Status", LOST), "read by now");
+}
+
+#[gpui::test]
+fn theres_no_joining_again_in_a_room_that_is_gone(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.come_back();
+    lose_the_call(&mut r);
+    assert!(shows(&mut r, "Button", "Join again"));
+    let shell = r.shell.clone();
+    r.cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.workspaces.clear();
+            cx.notify();
+        })
+    });
+    r.cx.run_until_parked();
+    assert!(shows(&mut r, "Status", LOST));
+    assert!(!shows(&mut r, "Button", "Join again"));
+}
+
+#[gpui::test]
+fn back_in_a_call_the_lost_one_is_no_news(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.come_back();
+    lose_the_call(&mut r);
+    r.client.pretend_my_seat(seat(r.client.user_id(), r.studio));
+    let shell = r.shell.clone();
+    r.cx.update(|_, cx| shell.update(cx, |s, cx| s.lost_call_follows_voice(cx)));
+    r.cx.run_until_parked();
+    assert!(!shows(&mut r, "Status", LOST));
+}

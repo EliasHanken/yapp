@@ -16,6 +16,8 @@ use gpui::{
 };
 use std::time::Instant;
 
+use yapp_client_core::ConnectionState;
+use yapp_client_core::call::CallState;
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
@@ -47,6 +49,17 @@ pub(crate) fn stage_mode(voice_room: bool, here: bool, going: bool) -> Option<St
         (true, _) => Some(StageMode::Live),
         (false, true) => Some(StageMode::Preview),
         (false, false) => None,
+    }
+}
+
+/// Who's in a call isn't known: the server is away, or (`online`) only just back. `call`
+/// is how the call itself is doing, if you're in it.
+fn unknown_line(online: bool, call: Option<CallState>) -> &'static str {
+    match (online, call) {
+        (true, _) => "Seeing who's here…",
+        (false, Some(CallState::Connected)) => "The server is away. Your call goes on.",
+        (false, Some(_)) => "Reconnecting…",
+        (false, None) => "Can't see who's here right now",
     }
 }
 
@@ -162,8 +175,11 @@ impl Shell {
             .id("stage")
             .role(Role::Region)
             .aria_label(SharedString::from(format!(
-                "{place}, {} in it",
-                people.len()
+                "{place}, {}",
+                match people.len() {
+                    0 => self.nobody_shown(channel).to_owned(),
+                    n => format!("{n} in it"),
+                }
             )))
             .flex_none()
             .flex()
@@ -203,7 +219,7 @@ impl Shell {
                 .flex_row()
                 .items_center()
                 .gap(Theme::space(3))
-                .child(self.render_stage_strip(&people, cx))
+                .child(self.render_stage_strip(channel, &people, cx))
                 .children(declined)
                 .child(div().flex_1())
                 .child(self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx)),
@@ -256,7 +272,7 @@ impl Shell {
                 )
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
-                .child(self.render_stage_tiles(&people, shares, &ghosts, cx))
+                .child(self.render_stage_tiles(channel, &people, shares, &ghosts, cx))
                 .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
                     self.render_call_controls(mode, channel, voice_room, people.is_empty(), cx),
@@ -298,6 +314,7 @@ impl Shell {
     /// isn't yet (`ghosts`). An empty room says so.
     fn render_stage_tiles(
         &mut self,
+        channel: ChannelId,
         people: &[VoiceStateDto],
         shares: Vec<ShareTile>,
         ghosts: &[(UserId, Ghost)],
@@ -312,7 +329,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .text_color(c.muted)
-                .child("Nobody's here yet")
+                .child(self.nobody_shown(channel))
                 .into_any_element();
         }
         let face = tile_face(people.len() + ghosts.len());
@@ -442,9 +459,21 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Why no one is shown in `channel`.
+    fn nobody_shown(&self, channel: ChannelId) -> &'static str {
+        let client = &self.client;
+        if client.voice_known() {
+            return "Nobody's here yet";
+        }
+        let online = client.connection() == ConnectionState::Online;
+        let here = client.voice_here() == Some(channel);
+        unknown_line(online, here.then(|| client.call_state()))
+    }
+
     /// The folded stage: a row of small faces, each ringed while they speak.
     fn render_stage_strip(
         &mut self,
+        channel: ChannelId,
         people: &[VoiceStateDto],
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -472,7 +501,7 @@ impl Shell {
             })
             .collect();
         let count = match people.len() {
-            0 => "Nobody's here yet".to_owned(),
+            0 => self.nobody_shown(channel).to_owned(),
             1 => "1 in the call".to_owned(),
             n => format!("{n} in the call"),
         };
@@ -494,6 +523,18 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Nobody's here yet" is only for a call known to be empty.
+    #[test]
+    fn a_call_you_cant_see_into_says_so() {
+        let away = |call| unknown_line(false, call);
+        let on = "The server is away. Your call goes on.";
+        assert_eq!(away(Some(CallState::Connected)), on);
+        assert_eq!(away(Some(CallState::Reconnecting)), "Reconnecting…");
+        assert_eq!(away(None), "Can't see who's here right now");
+        let back = unknown_line(true, Some(CallState::Connected));
+        assert_eq!(back, "Seeing who's here…");
+    }
 
     fn in_voice(mute: bool, deaf: bool, sharing: bool) -> VoiceStateDto {
         VoiceStateDto {

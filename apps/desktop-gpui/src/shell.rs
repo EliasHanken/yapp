@@ -350,6 +350,7 @@ pub struct Shell {
     pub(crate) person_dragging: Option<crate::voice_host::PersonDragging>,
     /// Someone moved you: the notice that says so.
     pub(crate) moved: crate::moved::MoveNotice,
+    pub(crate) call_lost: Option<crate::call_lost::CallLost>,
     /// The open channel's workspace's apps, for their cards.
     pub(crate) workspace_apps: crate::workspace_apps::WorkspaceApps,
     /// GIF files, in memory only, shared with the picker.
@@ -484,6 +485,7 @@ impl Shell {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);
+                this.run_lost_call_notice(cx);
                 if this.window_active {
                     this.sight_changed(false, cx);
                     crate::motion::refresh(&mut this.motion_checked, cx);
@@ -671,6 +673,7 @@ impl Shell {
             room_members: Default::default(),
             person_dragging: None,
             moved: Default::default(),
+            call_lost: None,
             workspace_apps: Default::default(),
             gif_images,
             gif_library,
@@ -961,12 +964,16 @@ impl Shell {
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
+                self.lost_call_follows_voice(cx);
                 self.load_roles_in_voice(cx);
                 self.forget_unwatched_videos(cx);
                 self.camera_dialog_follows_call(cx);
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
                 self.tell_of_disconnect(by, channel_id, cx);
+            }
+            Some(ClientEvent::CallLostToRestart { channel_id }) => {
+                self.tell_of_lost_call(channel_id, cx);
             }
             // Many times a second: the rings alone are drawn again.
             Some(ClientEvent::SpeakingChanged) => return self.speaking_changed(cx),
@@ -3163,6 +3170,7 @@ impl Render for Shell {
         .children(confirm)
         // Over everything: your microphone waits for you to have seen it.
         .children(self.render_moved(cx))
+        .children(self.render_lost_call(cx))
     }
 }
 
