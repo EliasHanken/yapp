@@ -122,7 +122,11 @@ Tests feed the recorder generated sound; none opens a microphone.
 - When a recording ends by itself, Play has the keyboard, so an Enter meant for Stop sends
   nothing. One left in another channel, or in one you lost, can be deleted from anywhere:
   recording again asks.
-- A microphone that gives nothing at all for 5 seconds, not even silence, is closed.
+- A microphone that gives nothing at all for 5 seconds, not even silence, is closed. One that
+  hangs in opening is given up after 6 seconds, or 1 second after Stop; one that hangs in closing
+  isn't waited for. If recording itself fails, what was said before is kept. Each time the call
+  hears you again, and a line says what happened. What still opens later records nothing and is
+  closed at once; one that never closes may keep the system's microphone light on until you quit.
 - What the system ends (Quit in the Dock's menu, shutting down) can't ask first.
 
 **Slice 4 as built, where the plan left it open:**

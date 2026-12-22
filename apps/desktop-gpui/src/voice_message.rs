@@ -16,6 +16,7 @@ mod bar;
 mod bubble;
 mod devices;
 mod listening;
+mod patience;
 mod playing;
 #[cfg(any(test, debug_assertions))]
 mod pretend;
@@ -492,6 +493,7 @@ impl Shell {
                 under_way.levels.pop_front();
             }
             (under_way.levels).push_back(under_way.recording.take_level());
+            under_way.recording.look(Instant::now());
             ended = under_way.recording.take_outcome();
             cx.notify();
         }

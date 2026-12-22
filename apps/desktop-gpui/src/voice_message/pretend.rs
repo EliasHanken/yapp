@@ -6,7 +6,8 @@
 //! - `unplug`: speech, and it's pulled out after three seconds, as the speakers are;
 //! - `none`: there's no microphone (and no speakers);
 //! - `stuck`: the microphone opens and never gives a sound, not even silence, and the
-//!   speakers never take one.
+//!   speakers never take one;
+//! - `hangs`: neither ever finishes opening.
 
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -18,6 +19,9 @@ pub(super) const RATE: u32 = 48_000;
 const BLOCK: usize = RATE as usize / 100;
 const BLOCK_TIME: Duration = Duration::from_millis(10);
 const UNPLUGGED_AFTER: Duration = Duration::from_secs(3);
+/// [`Pretend::Late`] opens once this is set. One test uses it.
+#[cfg(test)]
+pub(super) static MAY_OPEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pretend {
@@ -29,12 +33,20 @@ pub(super) enum Pretend {
     /// Speech, and all but the last second of a whole recording is there from the start.
     #[cfg(test)]
     NearlyFull,
-    /// Speakers that never finish opening.
-    #[cfg(test)]
+    /// They never finish opening.
     Hanging,
-    /// Speakers whose opening panics.
+    /// They finish opening when [`MAY_OPEN`] says so.
+    #[cfg(test)]
+    Late,
+    /// Opening them panics.
     #[cfg(test)]
     Panicking,
+    /// Speech, and soon a panic in the thread that records it.
+    #[cfg(test)]
+    PanickingLater,
+    /// A microphone that never finishes closing.
+    #[cfg(test)]
+    Unclosing,
 }
 
 #[cfg(test)]
@@ -46,11 +58,16 @@ thread_local! {
 pub(super) struct Running {
     stop: Arc<AtomicBool>,
     broken: Arc<AtomicBool>,
+    #[cfg(test)]
+    kind: Pretend,
 }
 
 impl Running {
     pub(super) fn is_broken(&self) -> bool {
-        self.broken.load(Ordering::Relaxed)
+        let broken = self.broken.load(Ordering::Relaxed);
+        #[cfg(test)]
+        assert!(!broken || self.kind != Pretend::PanickingLater, "asked for");
+        broken
     }
 }
 
@@ -65,6 +82,10 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
+        #[cfg(test)]
+        if self.kind == Pretend::Unclosing {
+            hang();
+        }
         self.stop.store(true, Ordering::Relaxed);
     }
 }
@@ -94,6 +115,7 @@ impl Pretend {
             "unplug" => Some(Pretend::Unplug),
             "none" => Some(Pretend::None),
             "stuck" => Some(Pretend::Stuck),
+            "hangs" => Some(Pretend::Hanging),
             _ => Some(Pretend::Speech),
         }
     }
@@ -102,12 +124,12 @@ impl Pretend {
         self,
         mut heard: impl FnMut(&[f32], usize) + Send + 'static,
     ) -> Result<Running, String> {
-        let unplugged = (self == Pretend::Unplug).then_some(UNPLUGGED_AFTER);
         if self == Pretend::None {
             return Err("there's no microphone".into());
         }
+        self.before_it_opens();
         let mut at = 0;
-        run("yapp-pretend-mic", unplugged, move || {
+        self.run("yapp-pretend-mic", move || {
             let block: Vec<f32> = match self {
                 Pretend::Stuck => return,
                 Pretend::Silent => vec![0.0; BLOCK],
@@ -125,52 +147,73 @@ impl Pretend {
         if self == Pretend::None {
             return Err("there are no speakers".into());
         }
-        #[cfg(test)]
-        match self {
-            Pretend::Hanging => loop {
-                std::thread::park();
-            },
-            Pretend::Panicking => panic!("as this test asked"),
-            _ => {}
-        }
-        let unplugged = (self == Pretend::Unplug).then_some(UNPLUGGED_AFTER);
-        run("yapp-pretend-speakers", unplugged, move || {
+        self.before_it_opens();
+        self.run("yapp-pretend-speakers", move || {
             if self != Pretend::Stuck {
                 fill(&mut [0.0; BLOCK * 2], 2);
             }
         })
     }
+
+    fn before_it_opens(self) {
+        match self {
+            Pretend::Hanging => hang(),
+            #[cfg(test)]
+            Pretend::Late => {
+                while !MAY_OPEN.load(Ordering::Relaxed) {
+                    std::thread::sleep(BLOCK_TIME);
+                }
+            }
+            #[cfg(test)]
+            Pretend::Panicking => panic!("asked for"),
+            _ => {}
+        }
+    }
+
+    fn broken_after(self) -> Option<Duration> {
+        match self {
+            Pretend::Unplug => Some(UNPLUGGED_AFTER),
+            #[cfg(test)]
+            Pretend::PanickingLater => Some(Duration::from_millis(300)),
+            _ => None,
+        }
+    }
+
+    /// Runs `block` every 10 ms, catching up when it's late, as a device does.
+    fn run(self, name: &str, mut block: impl FnMut() + Send + 'static) -> Result<Running, String> {
+        let running = Running {
+            stop: Arc::default(),
+            broken: Arc::default(),
+            #[cfg(test)]
+            kind: self,
+        };
+        let (stop, broken) = (running.stop.clone(), running.broken.clone());
+        let work = move || {
+            let start = Instant::now();
+            let mut done = Duration::ZERO;
+            while !stop.load(Ordering::Relaxed) {
+                if self.broken_after().is_some_and(|after| done >= after) {
+                    return broken.store(true, Ordering::Relaxed);
+                }
+                while done <= start.elapsed() {
+                    block();
+                    done += BLOCK_TIME;
+                }
+                std::thread::sleep(BLOCK_TIME);
+            }
+        };
+        (std::thread::Builder::new().name(name.into()))
+            .spawn(work)
+            .map_err(|e| e.to_string())?;
+        Ok(running)
+    }
 }
 
-/// Runs `block` every 10 ms, catching up when it's late, as a device does.
-fn run(
-    name: &str,
-    broken_after: Option<Duration>,
-    mut block: impl FnMut() + Send + 'static,
-) -> Result<Running, String> {
-    let running = Running {
-        stop: Arc::default(),
-        broken: Arc::default(),
-    };
-    let (stop, broken) = (running.stop.clone(), running.broken.clone());
-    let work = move || {
-        let start = Instant::now();
-        let mut done = Duration::ZERO;
-        while !stop.load(Ordering::Relaxed) {
-            if broken_after.is_some_and(|after| done >= after) {
-                return broken.store(true, Ordering::Relaxed);
-            }
-            while done <= start.elapsed() {
-                block();
-                done += BLOCK_TIME;
-            }
-            std::thread::sleep(BLOCK_TIME);
-        }
-    };
-    (std::thread::Builder::new().name(name.into()))
-        .spawn(work)
-        .map_err(|e| e.to_string())?;
-    Ok(running)
+/// Never comes back.
+fn hang() -> ! {
+    loop {
+        std::thread::park();
+    }
 }
 
 /// Sample `at` of something like speech: a voice's overtones in syllables, and a breath

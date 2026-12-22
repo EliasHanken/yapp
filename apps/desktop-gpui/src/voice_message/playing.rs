@@ -11,14 +11,12 @@ use std::time::{Duration, Instant};
 use yapp_media_livekit::clips::{self, Player};
 
 use super::devices::Devices;
+use super::patience::Patience;
 
 /// How often it decodes ahead: less than the player decodes at once.
 const TICK: Duration = Duration::from_millis(50);
 /// Speakers that took no sound for this long, opening them included, won't.
 const STUCK_AFTER: Duration = Duration::from_secs(3);
-/// The most that one look at it counts for: after a longer time without one the computer
-/// slept or the app was paused, and the speakers had no chance either.
-const LONGEST_LOOK: Duration = Duration::from_millis(500);
 /// How long the speakers stay open once it's stopped, for its last sound to fade out.
 const FADES_OUT: Duration = Duration::from_millis(50);
 
@@ -64,36 +62,6 @@ impl Drop for EndsAnyhow {
     fn drop(&mut self) {
         // Said already, unless it panicked.
         let _ = (self.0.end).set(Err(CantPlay::Speakers("something went wrong".into())));
-    }
-}
-
-/// How long the speakers may take no sound. Counted where it's looked at, not on the
-/// thread that plays: opening them may never come back.
-struct Patience {
-    moved: u64,
-    looked: Instant,
-    waited: Duration,
-}
-
-impl Patience {
-    fn new(now: Instant) -> Patience {
-        Patience {
-            moved: 0,
-            looked: now,
-            waited: Duration::ZERO,
-        }
-    }
-
-    /// Whether it's over, `moved` being how often they took more.
-    fn is_over(&mut self, moved: u64, now: Instant) -> bool {
-        let since = now.saturating_duration_since(self.looked);
-        self.looked = now;
-        if moved == self.moved {
-            self.waited += since.min(LONGEST_LOOK);
-        } else {
-            (self.moved, self.waited) = (moved, Duration::ZERO);
-        }
-        self.waited >= STUCK_AFTER
     }
 }
 
@@ -145,7 +113,7 @@ impl Playing {
     /// Look at it now and then while it plays: it ends if the speakers do nothing.
     pub(super) fn look(&mut self, now: Instant) {
         let moved = self.shared.moved.load(Ordering::Relaxed);
-        if self.patience.is_over(moved, now) {
+        if self.patience.is_over(moved, STUCK_AFTER, now) {
             let why = "no sound got to the speakers".to_owned();
             // Ended by itself just now: that stands.
             let _ = self.shared.end.set(Err(CantPlay::Speakers(why)));
@@ -246,36 +214,4 @@ fn run(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MS: fn(u64) -> Duration = Duration::from_millis;
-
-    #[test]
-    fn speakers_that_take_nothing_are_given_up_after_three_seconds() {
-        let start = Instant::now();
-        let mut patience = Patience::new(start);
-        let over = |at: u64, moved, patience: &mut Patience| {
-            (patience).is_over(moved, start + MS(at * 100))
-        };
-        assert!((1..30).all(|at| !over(at, 0, &mut patience)));
-        assert!(over(30, 0, &mut patience));
-        // Each time they take some, they have as long again.
-        let mut patience = Patience::new(start);
-        assert!((1..200).all(|at| !over(at, at / 25, &mut patience)));
-    }
-
-    #[test]
-    fn a_computer_that_slept_is_no_reason_to_give_up() {
-        let start = Instant::now();
-        let mut patience = Patience::new(start);
-        assert!(!patience.is_over(1, start + MS(100)));
-        let woke = start + Duration::from_secs(3_600);
-        // They get time to come back too.
-        assert!((0..25).all(|n| !patience.is_over(1, woke + MS(n * 100))));
-        assert!((25..32).any(|n| patience.is_over(1, woke + MS(n * 100))));
-    }
 }
