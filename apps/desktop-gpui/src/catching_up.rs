@@ -301,7 +301,7 @@ impl Shell {
     }
 
     /// How many are new, and since when if the first of them is here to say.
-    fn news_since(&mut self, channel: ChannelId) -> String {
+    pub(crate) fn news_since(&mut self, channel: ChannelId) -> String {
         let n = badge(self.unread_of(channel)).unwrap_or_default();
         match self.first_new_at(channel) {
             Some(ms) => format!("{n} new since {}", past_label(ms, now_ms(), &self.tz)),
@@ -334,7 +334,12 @@ impl Shell {
 
     /// Scroll to the first message you haven't read, loading back to it if it isn't here
     /// yet. `keys`: from the keyboard, which then stays on that message.
-    fn go_to_first_new(&mut self, keys: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn go_to_first_new(
+        &mut self,
+        keys: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(channel) = self.channel.filter(|_| !self.catching_up.fetching) else {
             return;
         };
@@ -393,8 +398,12 @@ impl Shell {
         let Some(ix) = list.view.first_after(read) else {
             return;
         };
+        let before = match self.is_dealt(channel) {
+            true => crate::catch_up::BEFORE,
+            false => 0,
+        };
         list.state.scroll_to(ListOffset {
-            item_ix: ix,
+            item_ix: ix.saturating_sub(before),
             offset_in_item: px(0.0),
         });
         self.new_after = Some(read);

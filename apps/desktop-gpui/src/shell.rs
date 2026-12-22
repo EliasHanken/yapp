@@ -213,6 +213,7 @@ pub struct Shell {
     pub(crate) remind_unless_replied: bool,
     /// The open channel you marked unread: it isn't marked read again while you stay.
     pub(crate) kept_unread: Option<ChannelId>,
+    pub(crate) catch_up: crate::catch_up::CatchUp,
     /// Around the channel's composer and the thread's: whether the keys are inside.
     pub(crate) composer_focus: FocusHandle,
     pub(crate) thread_composer_focus: FocusHandle,
@@ -608,6 +609,7 @@ impl Shell {
             remind_unless_replied: false,
             row_menu_keys: crate::ui::menu::MenuState::new(cx),
             kept_unread: None,
+            catch_up: crate::catch_up::CatchUp::new(cx),
             composer_focus: cx.focus_handle(),
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
@@ -1157,7 +1159,7 @@ impl Shell {
     }
 
     /// Every channel and conversation in the sidebar.
-    fn known_channels(&self) -> impl Iterator<Item = ChannelId> + '_ {
+    pub(crate) fn known_channels(&self) -> impl Iterator<Item = ChannelId> + '_ {
         self.workspaces
             .iter()
             .flat_map(|w| w.channels.iter().map(|c| c.id))
@@ -1206,6 +1208,7 @@ impl Shell {
     /// Have `channel` open, under a page if one is.
     fn show_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.gone = None;
+        self.deck_follows(channel);
         if self.channel != Some(channel) {
             self.swap_drafts(self.channel, channel, cx);
         }
@@ -1269,6 +1272,9 @@ impl Shell {
                 self.list_error = None;
                 self.return_to_place(channel);
                 self.note_new_after(channel);
+                if self.is_dealt(channel) {
+                    self.kept_unread = Some(channel);
+                }
                 self.mark_seen_if_watching(cx);
             }
             Err(e) => {
@@ -1411,6 +1417,7 @@ impl Shell {
         use crate::escape::Layer;
         match layer {
             Layer::Panel => self.modal.is_some(),
+            Layer::CatchUp => self.catching_up_in_view(),
             Layer::ImageViewer => self.image_viewer.is_some(),
             Layer::Actions => self.actions.is_some(),
             Layer::StatusMenu => self.status_menu.is_open() || self.status_editor.is_some(),
@@ -2013,6 +2020,7 @@ impl Shell {
             Command::Members => self.open_members(window, cx),
             Command::WelcomePage => self.open_welcome(window, cx),
             Command::Activity => self.open_activity(window, cx),
+            Command::CatchUp => self.catch_up(window, cx),
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
             Command::Pins => self.open_pins(window, cx),
@@ -3062,6 +3070,7 @@ impl Render for Shell {
                         .collect();
                 self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
+                let catch_up = self.render_catch_up(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
@@ -3159,6 +3168,8 @@ impl Render for Shell {
                             .map(|d| {
                                 if let Some(page) = self.activity_page() {
                                     d.children(banner).child(page.clone())
+                                } else if let Some(end) = self.render_caught_up(cx) {
+                                    d.children(banner).child(end)
                                 } else if let Some(open) = &self.requests {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
@@ -3177,11 +3188,13 @@ impl Render for Shell {
                                 } else if let Some(large) = enlarged {
                                     d.children((!alone).then_some(header))
                                         .children(banner)
+                                        .children(catch_up)
                                         .child(large)
                                         .children(under_picture)
                                 } else {
                                     d.child(header)
                                         .children(banner)
+                                        .children(catch_up)
                                         .children(stage)
                                         .children(chat.into_iter().flatten())
                                 }

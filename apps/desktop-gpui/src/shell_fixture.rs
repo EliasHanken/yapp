@@ -104,6 +104,7 @@ pub(crate) fn open(
         crate::ui::menu::bind_keys(cx);
         crate::message_row::bind_keys(cx);
         crate::tabbing::bind_keys(cx);
+        crate::catch_up::bind_keys(cx);
         crate::bind_keys(cx);
     });
     let (rt, client, dir) = offline_client_with(|cache| async move {

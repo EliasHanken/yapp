@@ -202,7 +202,7 @@ impl Shell {
     /// Whether a page (Activity, Friends, or message requests) covers the open channel:
     /// it isn't on screen, read or marked read meanwhile.
     pub(crate) fn page_open(&self) -> bool {
-        self.activity_open() || self.requests_open() || self.friends_open()
+        self.activity_open() || self.requests_open() || self.friends_open() || self.caught_up()
     }
 
     /// Put away whichever page covers the channel (choosing a channel does).
@@ -210,6 +210,7 @@ impl Shell {
         self.close_requests();
         self.friends = None;
         self.close_activity();
+        self.close_caught_up();
     }
 
     /// The lists (may) have changed, or whether this server has friends: read them again
@@ -264,6 +265,7 @@ impl Shell {
         self.row_menu = None;
         self.close_requests();
         self.close_activity();
+        self.close_caught_up();
         window.focus(&page.focus_handle(cx), cx);
         self.friends = Some(OpenFriends { page, _sub: sub });
         cx.notify();

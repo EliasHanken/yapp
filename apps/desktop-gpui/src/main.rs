@@ -31,6 +31,7 @@ mod camera_choice;
 mod camera_dialog;
 mod camera_pane;
 mod camera_view;
+mod catch_up;
 mod catching_up;
 mod channel_editor;
 mod channel_gone;
@@ -295,6 +296,7 @@ fn main() {
         install_quick_capture(cx);
         activity::bind_keys(cx);
         quitting::listen(cx);
+        catch_up::bind_keys(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),

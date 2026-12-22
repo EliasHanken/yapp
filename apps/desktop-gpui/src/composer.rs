@@ -462,6 +462,7 @@ impl Shell {
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
+        self.replied_while_catching_up(target, window, cx);
         self.show_answered_thread(target, goes, window, cx);
     }
 
@@ -536,6 +537,7 @@ impl Shell {
                         };
                         s.clear_sent(timeline, sent, window, cx);
                         if s.composer_showing(timeline) == Some(target) {
+                            s.replied_while_catching_up(target, window, cx);
                             s.show_answered_thread(target, goes, window, cx);
                         }
                     }

@@ -96,7 +96,7 @@ impl Shell {
     }
 
     /// How a toast names `channel`: `#general`, or the conversation's people.
-    fn muted_name(&self, channel: ChannelId) -> String {
+    pub(crate) fn muted_name(&self, channel: ChannelId) -> String {
         let channels = self.workspaces.iter().flat_map(|w| &w.channels);
         match channels.into_iter().find(|c| c.id == channel) {
             Some(ch) => crate::voice::prose_name(ch),

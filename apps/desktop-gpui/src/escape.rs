@@ -51,10 +51,12 @@ pub(crate) enum Layer {
     Highlight,
     /// An answer only you see, above an empty composer: the newest goes.
     AnswerCard,
+    /// Catching up on what's unread (`catch_up.rs`).
+    CatchUp,
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 25] = [
+    const TOP_FIRST: [Layer; 26] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -80,6 +82,7 @@ impl Layer {
         Layer::Selection,
         Layer::Highlight,
         Layer::AnswerCard,
+        Layer::CatchUp,
     ];
 
     /// Whether it's something the composer holds (what's being written, or about to
@@ -196,6 +199,7 @@ impl Shell {
             Layer::AnswerCard => {
                 self.dismiss_newest_card();
             }
+            Layer::CatchUp => self.leave_catch_up(window, cx),
         }
         cx.notify();
     }

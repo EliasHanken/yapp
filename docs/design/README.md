@@ -136,6 +136,9 @@ mockup's colour keeps its other jobs:
 - The details panel answers "what's going on here?": who's in voice nearby, what's pinned,
   the latest files and links, apps' cards, then people. It keeps still: what comes while
   you're here waits for "Show new", or for you to look at another window.
+- Catch up deals what's unread one conversation at a time, people first. It's a button you
+  choose, never how the app opens, and has no streaks or scores. Nothing dealt counts as
+  read before you say Done.
 - Every view has empty, loading, error, offline and permission-denied states. No
   misleading disabled controls in demos.
 
