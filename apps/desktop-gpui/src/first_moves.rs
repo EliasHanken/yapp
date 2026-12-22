@@ -252,7 +252,7 @@ impl Shell {
                         }
                         if let Some(until) = queued.undo_until {
                             let timeline = Timeline::Channel(channel);
-                            this.offer_undo_send(timeline, queued.message, until, cx);
+                            this.offer_undo_send(timeline, queued.message, until, None, cx);
                         }
                     }
                     Ok(Err(e)) => this.show_failure(Some("Not queued"), &e, cx),

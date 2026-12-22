@@ -771,6 +771,10 @@ pub struct AttachmentDto {
     /// Sent as a sticker (M1.5): shown on its own, without a frame.
     #[serde(default, skip_serializing_if = "is_false")]
     pub sticker: bool,
+    /// Present only on a voice message (`voice_messages.v1`, [`crate::voice_messages`]),
+    /// which the server checked: played in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::voice_messages::VoiceDto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1251,6 +1255,9 @@ pub enum ErrorCode {
     /// Unmuting while a moderator's mute holds (`voice.host.v1`); the message says until
     /// when.
     VoiceMuted,
+    /// A bot keeps as many keys, or as much, as one installation may
+    /// ([`crate::bot_storage`]): it must delete some first. `409`.
+    StorageFull,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

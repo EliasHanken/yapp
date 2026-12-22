@@ -341,10 +341,10 @@ fn undo_doesnt_say_sent_of_what_went_with_its_channel(cx: &mut TestAppContext) {
     let (message, _) = wrote(&mut o, room, "oops", true);
     o.listed(&without_the_last(list));
     let shell = o.shell.clone();
-    o.cx.update(|window, cx| {
+    o.cx.update(|_, cx| {
         shell.update(cx, |s, cx| {
             s.show_toast("Sending", None, cx);
-            s.undo_send(Timeline::Channel(room), message, window, cx);
+            s.undo_send(Timeline::Channel(room), message, None, cx);
         })
     });
     let answered = |cx: &mut VisualTestContext| {

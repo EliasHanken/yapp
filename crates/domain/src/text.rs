@@ -66,32 +66,6 @@ impl MessageBody {
     }
 }
 
-/// Longest stored file name, in bytes.
-pub const MAX_FILE_NAME_BYTES: usize = 255;
-
-/// A file name safe to store and show: no directories, control or bidi-override
-/// characters, or surrounding spaces; at most [`MAX_FILE_NAME_BYTES`]; "file" if nothing
-/// is left.
-pub fn clean_file_name(input: &str) -> String {
-    let last = input.rsplit(['/', '\\']).next().unwrap_or_default();
-    let kept: String = last
-        .chars()
-        .filter(|c| !c.is_control() && !is_bidi_control(*c))
-        .collect();
-    let mut name = kept.trim();
-    if name.len() > MAX_FILE_NAME_BYTES {
-        let mut cut = MAX_FILE_NAME_BYTES;
-        while !name.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        name = name[..cut].trim_end();
-    }
-    match name {
-        "" | "." | ".." => "file".to_owned(),
-        n => n.to_owned(),
-    }
-}
-
 /// Characters that reorder text on screen (they can disguise `exe.txt` as `txt.exe`).
 fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
@@ -291,21 +265,28 @@ pub(crate) enum LineError {
 /// Anything else in Cf is refused, and so is a joiner or tag out of place (at either end,
 /// doubled, next to a space, a lone tag).
 pub fn has_hidden_characters(text: &str) -> bool {
+    without_hidden_characters(text).len() < text.len()
+}
+
+/// `text` less what [`has_hidden_characters`] finds in it.
+pub(crate) fn without_hidden_characters(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
+    let mut kept = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == BLACK_FLAG
             && let Some(end) = flag_tags_end(&chars, i + 1)
         {
+            kept.extend(&chars[i..end]);
             i = end;
             continue;
         }
-        if is_hidden_char(chars[i]) && !is_joining(&chars, i) {
-            return true;
+        if !is_hidden_char(chars[i]) || is_joining(&chars, i) {
+            kept.push(chars[i]);
         }
         i += 1;
     }
-    false
+    kept
 }
 
 const ZWJ: char = '\u{200D}';

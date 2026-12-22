@@ -1,4 +1,4 @@
-//! Keeping someone out of one channel (`channel.bans.v1`, T97): it holds however they'd
+//! Keeping someone out of one channel (`channel.bans.v1`, T100): it holds however they'd
 //! get in and at every door, from the moment it's done, for a bot as for a person; they
 //! are told where and until when, never by whom; it ends by itself or when it's lifted.
 #![allow(clippy::unwrap_used, clippy::expect_used)]

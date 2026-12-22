@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use crate::downloaded;
 use crate::error::{ClientError, Result};
 
 /// Writes them. Clones share one end.
@@ -14,8 +15,8 @@ pub(crate) struct KeptFiles {
 }
 
 impl KeptFiles {
-    /// Write `bytes` to `path` whole or not at all (via a temporary file beside it),
-    /// making its directory if needed. [`ClientError::Closed`] after [`end`](Self::end).
+    /// Write `bytes` to `path` as a downloaded file ([`downloaded::write`]), making its
+    /// directory if needed. [`ClientError::Closed`] after [`end`](Self::end).
     pub(crate) async fn write(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
         let (ended, path) = (self.ended.clone(), path.to_owned());
         // One job under one lock: a caller that gives up doesn't stop a write, so `end`
@@ -28,10 +29,7 @@ impl KeptFiles {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            let partial = path.with_extension(format!("part-{}", fastrand::u64(..)));
-            std::fs::write(&partial, bytes)?;
-            std::fs::rename(&partial, &path)?;
-            Ok(())
+            Ok(downloaded::write(&path, &bytes[..])?)
         });
         writing.await.map_err(|_| ClientError::Closed)?
     }

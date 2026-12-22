@@ -7,6 +7,7 @@
 //! lists that show it (AI needs its own decision record first).
 
 mod action;
+mod answer;
 mod args;
 mod context;
 mod list;
@@ -23,6 +24,7 @@ pub mod sources;
 mod suggesting;
 
 pub use action::{Action, ActionKey, Effect, Section, Symbol, Visual};
+pub use answer::Answer;
 pub use args::{ArgForm, ArgKind, ArgSpec, ArgValue, Field, FormSpec};
 pub use context::{ActionContext, Chip, ChipMessage, SeenPresence};
 pub use list::{ListKey, ListNav, ListOutcome, Start};

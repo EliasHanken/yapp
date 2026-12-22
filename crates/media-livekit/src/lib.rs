@@ -64,6 +64,7 @@ mod awake;
 mod call;
 mod camera;
 pub mod capture;
+pub mod clips;
 mod devices;
 mod even;
 mod headless;
@@ -74,6 +75,7 @@ mod receiving;
 mod sent;
 mod share;
 mod stats;
+mod taking_out;
 
 use std::fmt;
 use std::sync::Arc;

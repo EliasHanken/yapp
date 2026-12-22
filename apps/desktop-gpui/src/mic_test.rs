@@ -20,7 +20,7 @@
 
 pub mod level;
 pub mod session;
-mod streams;
+pub(crate) mod streams;
 pub mod through;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

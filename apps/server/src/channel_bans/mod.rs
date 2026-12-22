@@ -1,4 +1,4 @@
-//! Keeping someone out of one channel (`channel.bans.v1`, T97): set by those with
+//! Keeping someone out of one channel (`channel.bans.v1`, T100): set by those with
 //! `BanFromChannel` on someone they outrank, in a channel they can read themselves;
 //! lifted by them too, or over on its own.
 //!

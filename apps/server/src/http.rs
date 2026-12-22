@@ -39,11 +39,13 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::ping::VoicePingRequest;
 use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::voice_messages::Waveform;
 
 use crate::account;
 use crate::invites::{self, Registration};
 
 use crate::app::AppState;
+use crate::attachments::Upload;
 use crate::auth::{self, AuthedSession};
 use crate::client_addr::{Client, ClientKey};
 use crate::error::AppError;
@@ -1297,6 +1299,8 @@ pub async fn delete_message(
 #[derive(Debug, Deserialize)]
 pub struct UploadParams {
     name: String,
+    /// It's a voice message, and this its waveform (`voice_messages.v1`).
+    voice: Option<String>,
 }
 
 /// `POST /v1/channels/{id}/attachments?name=...`: the raw file as the body.
@@ -1309,15 +1313,22 @@ pub async fn upload_attachment(
     body: Body,
 ) -> Result<(StatusCode, Json<AttachmentDto>), AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
+    let what = match &params.voice {
+        None => Upload::File(&params.name),
+        Some(waveform) => {
+            let waveform = waveform.parse::<Waveform>();
+            Upload::Voice(waveform.map_err(|e| AppError::InvalidRequest(e.to_string()))?)
+        }
+    };
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
-    if declared.is_some_and(|n| n > state.config.max_attachment_bytes) {
+    if declared.is_some_and(|n| n > what.max_bytes(&state)) {
         return Err(AppError::PayloadTooLarge);
     }
     state.limit(RateLimitKind::Uploads, session.user.id)?;
-    let file = attachments::upload(&state, session.user.id, channel, &params.name, body).await?;
+    let file = attachments::upload(&state, session.user.id, channel, what, body).await?;
     Ok((StatusCode::CREATED, Json(file)))
 }
 

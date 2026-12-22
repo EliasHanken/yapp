@@ -11,14 +11,18 @@ autotests = false
 license.workspace = true
 
 [features]
-# Test-support helpers (seeding). Used by this crate's tests and client-core's e2e tests.
-testing = []
+# Test-support helpers (seeding), and an official bot made for tests. Used by this crate's
+# tests, client-core's e2e tests and to measure the bots' process; never in a release.
+testing = ["yapp-official-bots/probe"]
 
 [dependencies]
 yapp-domain = { path = "../../crates/domain" }
 yapp-protocol = { path = "../../crates/protocol" }
 yapp-crash = { path = "../../crates/crash" }
 yapp-app-manifest = { path = "../../crates/app-manifest" }
+yapp-official-bots = { path = "../../crates/official-bots" }
+# Reads the recording in a voice message; no codec.
+yapp-ogg-opus = { path = "../../crates/ogg-opus" }
 anyhow = "1"
 argon2 = "0.6"
 base64 = "0.23"

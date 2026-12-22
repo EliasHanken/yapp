@@ -3,6 +3,8 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, RateLimitKind};
 
+use crate::storage::PutError;
+
 /// Errors surfaced to API callers (ADR-0007). `Internal` details are logged, never sent.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -144,6 +146,9 @@ pub enum AppError {
     /// A call has this many cameras on, as many as one call may (`camera.v1`).
     #[error("{0} cameras are on in this call: that's as many as a call may have")]
     CamerasFull(usize),
+    /// A bot keeps as much as one installation may ([`crate::apps::storage`]).
+    #[error("this bot keeps as much as it may: 500 keys, 1 MB in all. Delete some first")]
+    StorageFull,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -160,6 +165,17 @@ pub struct ErrorFacts {
 
 /// What an app without `moderation.v1` is told about its message held for review.
 pub const HELD_FOR_OLDER_APPS: &str = "Your message is waiting for a moderator";
+
+impl From<PutError> for AppError {
+    fn from(e: PutError) -> Self {
+        match e {
+            PutError::TooLarge { .. } => AppError::PayloadTooLarge,
+            PutError::Idle => AppError::InvalidRequest("the upload stalled".into()),
+            PutError::Body(why) => AppError::InvalidRequest(why),
+            PutError::Io(e) => AppError::Internal(e.into()),
+        }
+    }
+}
 
 impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
@@ -212,6 +228,7 @@ impl AppError {
             AppError::TooManyRequestsOut => ErrorCode::TooManyRequestsOut,
             AppError::FriendsFull(_) => ErrorCode::FriendsFull,
             AppError::CamerasFull(_) => ErrorCode::CamerasFull,
+            AppError::StorageFull => ErrorCode::StorageFull,
             AppError::YouBlockedThem => ErrorCode::YouBlockedThem,
             AppError::Internal(_) => ErrorCode::Internal,
         }
@@ -262,7 +279,8 @@ impl AppError {
             | AppError::AlreadyFriends
             | AppError::TooManyRequestsOut
             | AppError::FriendsFull(_)
-            | AppError::CamerasFull(_) => StatusCode::CONFLICT,
+            | AppError::CamerasFull(_)
+            | AppError::StorageFull => StatusCode::CONFLICT,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

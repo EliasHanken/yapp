@@ -19,7 +19,7 @@ Each vendor fact is either cited or marked *to verify*.
 - **Build profile:** everything is built with `cargo build --profile dist` (`Cargo.toml`):
   fat LTO, no symbols in the shipped binary. The macOS symbols (`.dSYM`) are kept beside
   the DMG for crash reports (beta slice 8) and never shipped.
-- **Size budget:** `packaging/size-budget.env` is the one place it's set: **64 MB now,
+- **Size budget:** `packaging/size-budget.env` is the one place it's set: **110 MB now,
   target 60 or less**. MB means 1,000,000 bytes, as Finder and Explorer count. Every build
   prints its installed size and fails over the budget.
 - **Measured on 2026-12-17** (Apple silicon, `--profile dist`, shaders compiled at launch):
@@ -97,6 +97,9 @@ Each vendor fact is either cited or marked *to verify*.
    - `YAPP_UPDATE_SOURCE=https://<chat domain>/desktop/`
    - `YAPP_UPDATE_UPLOAD=ops@yapp-1:/srv/yapp-updates/`
 
+   After a move to a new domain, this folder keeps the **old** chat domain as its source: the
+   apps that look here have it built in (`deployment/hetzner/README.md`, section 11).
+
    Either way, it's a static HTTPS host the apps fetch from:
    - `<source>stable/<platform>.json` and `<source>beta/<platform>.json`, each with a
      `.json.sig` beside it;
@@ -172,8 +175,11 @@ Each vendor fact is either cited or marked *to verify*.
    <your password manager's read command> | \
      YAPP_UPDATE_SOURCE=https://<update host>/desktop/ YAPP_UPDATE_KEY=<current public key> \
      YAPP_UPDATE_UPLOAD=<user>@<update host>:/<path>/ \
-       scripts/publish-update.sh beta macos-aarch64 target/release-macos/YAPP-<version>-macos-arm64.dmg
+       scripts/publish-update.sh stable macos-aarch64 target/release-macos/YAPP-<version>-macos-arm64.dmg
    ```
+
+   Publish to `stable` and to `beta`. An app follows `stable` unless its own version is a
+   pre-release one, so with `beta` alone nobody on 0.0.2 or 0.0.3 would see the update.
 
    The script does these steps:
    - It refuses a file that isn't this version's.

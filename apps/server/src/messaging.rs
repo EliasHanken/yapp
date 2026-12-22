@@ -183,7 +183,8 @@ macro_rules! select_messages {
          coalesce((SELECT json_agg(json_build_object('id', a.id, 'name', a.name, \
              'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
-             'sticker', a.sticker) \
+             'sticker', a.sticker, 'voice', CASE WHEN a.voice_ms IS NULL THEN NULL ELSE \
+             json_build_object('duration_ms', a.voice_ms, 'waveform', a.voice_waveform) END) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
          m.thread_root, m.thread_seq, m.components, m.silent, \
@@ -840,21 +841,26 @@ async fn attach(
         return Ok(());
     }
     let ids: Vec<Uuid> = files.iter().map(|f| f.as_uuid()).collect();
-    let attached = sqlx::query(
+    let voices: Vec<bool> = sqlx::query_scalar(
         "UPDATE attachments a SET message_id = $1, position = u.ord \
          FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id, ord) \
-         WHERE a.id = u.id AND a.uploader_id = $3 AND a.channel_id = $4 AND a.message_id IS NULL",
+         WHERE a.id = u.id AND a.uploader_id = $3 AND a.channel_id = $4 AND a.message_id IS NULL \
+         RETURNING a.voice_ms IS NOT NULL",
     )
     .bind(message.as_uuid())
     .bind(&ids)
     .bind(author.as_uuid())
     .bind(channel.as_uuid())
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if attached != files.len() as u64 {
+    .fetch_all(&mut *tx)
+    .await?;
+    if voices.len() != files.len() {
         return Err(PostError::App(AppError::InvalidRequest(
             "a file is missing, already sent, or belongs to another channel".to_owned(),
+        )));
+    }
+    if voices.iter().filter(|voice| **voice).count() > 1 {
+        return Err(PostError::App(AppError::InvalidRequest(
+            "a message carries one voice message".to_owned(),
         )));
     }
     Ok(())

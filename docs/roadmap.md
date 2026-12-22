@@ -20,28 +20,33 @@ reasoning and the comparison with other apps).
 
 **The big picture.** Chat, threads, voice, screen share and the extension platform (M0–M3)
 are built, and so is the community beta's code (slices 0–9b). The public server is live
-with nightly off-site backups, and 0.0.2 is out as a pre-release. We're now on the features
+with nightly off-site backups, and 0.0.3 is out as a pre-release for Windows and Linux (macOS
+waits for Apple's notary service). We're now on the features
 planned for after the beta, while the last beta steps wait on testing by hand.
 
 **Done since 2026-12-19:** DM safety; Connect (webhooks, the Developer page, bot templates,
 AI tools over a read-only MCP server); Friends; half of Fast voice (the rig, a smaller
 jitter buffer, voice pings, the server half of direct calls); CI's stalled tests (#357).
 
-**Merged since 2026-12-21:** server 0.0.3 is live; CI takes about half the time (#380); your
+**Merged since 2026-12-21:** server 0.0.4 is live; CI takes about half the time (#380); your
 mute button holds after a full reconnect (#391, the bug is in 0.0.2); Yes on a question no
 longer closes the app (#382, also in 0.0.2); everyone equally loud (#365, not heard in a real
 call yet); the Activity inbox's server (#385); the helper for terminal sharing (#378) and its
 hiding of keys (#399); two rounds of UX improvements (#375, #387); quick capture (#374, not yet
-tried with the real Screen Recording prompt); a lost microphone comes back by itself (#395).
+tried with the real Screen Recording prompt); a lost microphone comes back by itself (#395);
+the camera with its preview, blur and backgrounds (#372, [plan](plans/2026-12-21-camera.md), not
+tried with a real camera yet); moving, disconnecting and muting people in voice (#396); temporary
+voice rooms (#392); your call stays on screen while the server is away (#405, also in 0.0.2).
 
-**Seen on screen, merging one after another:** the camera with its preview, blur and backgrounds
-(#372, [plan](plans/2026-12-21-camera.md)), moving, disconnecting and muting people in voice, with
-time-outs that count in a running call (#396), temporary rooms (#392), cards in messages for bots
-(#384) and cards for GitHub links (#388).
+Also merged: cards in messages for bots (#384), cards for GitHub links (#388), the Activity page,
+a server that answers on an old and a new name (#403), installing with one line (#411), hearing
+the others again after a lost connection (#414), and easier joining, one Reply and a search box
+that does things (#413).
 
-**Being built:** the Activity page (built, not seen on screen yet), voice messages (#401), the
-server's part of terminal sharing, running our own bots, and a server that answers on an old and
-a new name (#403).
+**Being built, for 0.0.4:** terminal sharing (reviewed, and tried on screen on a Mac), voice
+messages (#401), passkeys, "Who's in?" with adding our bots in one click, calls that go on
+through a server restart, channel bans, custom roles, volume for each person, the next UX ideas
+and the listening side of sound in screen shares.
 
 **Next, in order** (founder 2026-12-22):
 
@@ -50,8 +55,10 @@ a new name (#403).
 2. **Everyone equally loud**, **quick capture**, **terminal sharing**, **temporary rooms**,
    **roles and permissions**, and the **Who's in?** bot (see
    [the picks](#the-founders-picks-2026-12-22)).
-3. **0.0.3** to friends, and beta slice 10: measure on the server and rehearse a restore.
+3. Beta slice 10: measure on the server and rehearse a restore. (0.0.3 went out on 2026-12-22.)
 4. The rest of the picks, direct calls, events and Send a file directly.
+
+The rest of the 20 UX ideas run beside this, not after it (founder 2026-12-22).
 
 The beta has **two gates**, so friends can test long before strangers arrive:
 
@@ -137,7 +144,11 @@ and are added with one click.
 | Then | **[LAN mode, host from your own computer](plans/2026-12-22-host-and-lan.md)** | Calls and files without the internet; a server in one click | L + L |
 | Then | **[AI agents as teammates](plans/2026-12-22-ai-agents.md)** (bot) | A task in a thread, a draft you approve | L |
 | Then | **["Clip that"](plans/2026-12-22-clips.md)**, **[game-grade screen share](plans/2026-12-22-game-share.md)** | The last 30 seconds of a share, with consent for voices; 1440p at 120 fps | M + M |
-| Later | Shared notes and whiteboard, private live captions, Decisions, search by meaning | All liked; written down | L, L, S, M–L |
+| Then | **[Direct calls and files](plans/2026-12-22-direct.md)**, **[events](plans/2026-12-22-events.md)** | Voice and files straight between two devices when that's faster; a time people can join | M + M |
+| Then | **[Sound in a screen share](plans/2026-12-22-share-sound.md)** | The shared app's sound. The listening side ships one version before the sending side | M |
+| Later | **[Better search, then by meaning](plans/2026-12-22-search-by-meaning.md)** | Ordinary search first: accents, word endings, close matches, file names. Then a one-day test decides whether a model is worth it | S, then M–L |
+| Later | **[Shared notes](plans/2026-12-22-notes-and-whiteboard.md)**, a whiteboard, **[Decisions](plans/2026-12-22-decisions.md)** | Notes a channel writes together; what was decided, in one place | L, L, S |
+| Later | **[Live captions](plans/2026-12-22-captions.md)** | The plan's advice: point to the captions macOS and Windows already have | S |
 | Maybe | Copying a Discord server's setup, a Discord bridge, live translation | Discord's rules need checking first; translation models are large | M, M, L |
 | With Play | Rollback netcode | Hides lag in games; waits until there are games | L |
 
@@ -248,7 +259,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | DM safety and friends (2026-12-20) | **DM safety in the beta** (slice 9b, before the soft launch), then Connect, then **Friends** (2b) | Today anyone sharing a workspace can DM you: fine among friends, not with strangers in a community; Discord added the same controls for that reason. A friends system matters once groups mix, and Connect is already in flight | Friends after Connect means people who meet in a community can't stay in touch outside it for a few weeks; message requests may annoy people in small trusted groups, so the default for "Who can message me" stays "people in my workspaces" | After the soft launch's first reports, or if testers ask for friends sooner |
 | Connect, parts 2 and 3 (2026-12-20, [plan](plans/2026-12-20-connect.md), [friends](plans/2026-12-20-friends.md)) | **Anyone may make apps** (private to their maker until shared, with limits and an operator switch back to admins only); signed `yapp-cli` with each release; a read-only MCP server with personal AI tokens per workspace, switched on by admins, **never DMs**; public only after a security review and a week of the founder's use | Bots for anyone was the M3+ promise; TypeScript and Python developers need a CLI they can download; DMs were written to people, not their AI tools | More apps means more outbound webhook calls (the SSRF guard carries more); an owner-visible log keeps search words for 7 days | If junk apps or webhook abuse show up, or AI-tool users ask for writes |
 | Fast voice and direct calls (2026-12-20) | **Fast voice** goes between Connect and Friends; **Send directly** moves up behind it; spatial voice and game-grade screen share join item 7; our own SFU stays research (founder: "I want them all in") | The delay people feel is the product's promise; direct connections serve calls and files at once | A direct call shows each side's IP address to the other: **direct only with people you already talk to** (or friends), through our relay with anyone else, plus a "always use the relay" switch | If measurements show the relay costs little delay, or relay bandwidth gets expensive |
-| Public server address (2026-12-21) | A temporary `chat.5-222-55-99.sslip.io` (a free name that points at the server's IP) until the founder picks a domain | The founder hasn't chosen the name yet and wants friends on a real server now; a certificate needs a name, and `sslip.io` needs no account or DNS | The address changes once, so friends re-enter it; Let's Encrypt limits certificates per registered domain, and `sslip.io` is shared by many (Caddy falls back to ZeroSSL) | The domain is bought: rerun `setup.sh` with the new `site.conf` |
+| Public server address (2026-12-21) | A temporary `chat.5-222-55-99.sslip.io` (a free name that points at the server's IP) until the founder picks a domain | The founder hasn't chosen the name yet and wants friends on a real server now; a certificate needs a name, and `sslip.io` needs no account or DNS | The address changes once, so friends re-enter it; Let's Encrypt limits certificates per registered domain, and `sslip.io` is shared by many (Caddy falls back to ZeroSSL) | The domain is bought: run `box/set-names.sh` with the new names in `site.conf`; the old address keeps working beside the new one (`deployment/hetzner/README.md`, section 11) |
 | The server's place on the tailnet (2026-12-21) | Tagged `tag:yapp-server`; the policy lets the founder's devices (and shared friends) reach everything, and the tag reach nothing | The server faces the internet: if it's ever taken over, it mustn't be a way onto the founder's Mac | The founder had to edit the policy by hand (Tailscale's CLI can't); a future tagged device needs its own grant | A second operator joins, or the server needs to reach something on the tailnet |
 | Noise suppression default (2026-12-21) | **Strong stays the default** (founder: noticeably better on PC mics); the work is making it cheaper, and **Auto** (Strong for built-in and desk mics, Standard for headsets) is proposed for the founder to try | Strong costs ~42 ms (92 ms mouth to ear against 50 ms, loopback, #330), but clean sound from cheap mics is what people notice first | Headset users pay 42 ms they don't need until Auto exists; once in 14 runs Strong fell back to RNNoise unnoticed | Auto is built, or DFN3's look-ahead shrinks |
 | Usernames stay unique (2026-12-20) | No `name#1234` tags (founder asked); display names can be shared, usernames are the unique handle friends add | Tags make exact-name lookup guessable, typo-prone and easy to impersonate; Discord dropped them in 2023 | Popular names are taken first | If the founder asks again after the friends flow |
@@ -351,6 +362,18 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Native app or a web stack (2026-12-19) | Keep the native GPUI app; Play stays WebAssembly for 2D; web games in the system webview are a possible 3D path later | Native is what makes YAPP light and fast (idle CPU near zero, one process); a web stack would give 3D for free but cost the memory and startup we compete on | AGENT.md forbids rendering untrusted HTML, so web games need the founder's deliberate rule change and their own threat model; WASM 3D needs our own renderer work | The Play spec's 3D decision, or a game the WASM runtime can't carry |
 | Unwatched shares pause, not unsubscribe (2026-12-19, #309) | An unwatched screen share stays subscribed but paused; watching again resumes it with a keyframe | Unsubscribing and subscribing again at once could leave the share black for good (the media server ignored the pair); a pause has no such race and costs nothing on the wire (measured 0 bit/s) | Each share you watched once keeps an idle subscription until it ends or you leave; many sharers in one call would add signalling state | Calls with many simultaneous shares, or a LiveKit fix for the race |
 | CI time limits (2026-12-19) | Linux 80 min, Windows 100 (were 60 and 75; 45 and 60 the day before) | The suite grew with the beta: a full run took 57 min on Linux and 67 on Windows, and #284 was cancelled at 77 while saving its cache. A limit only stops a hung job | Raising limits hides a slower suite; each PR now waits about an hour. Splitting the test step (nextest, fewer per-test databases) would cut it | A run passes 70 min on Linux or 90 on Windows |
+| Passkeys (2026-12-22, founder) | `webauthn-rs` on the server, and a passkey replaces the two-step code; a password still asks for it | A passkey proves the device and the person (Touch ID, Windows Hello or the PIN); checking them is no place for our own code | About 45 more packages on the server. Whoever can unlock the device can sign in | A security advisory for the library, or a device that lets passkeys through without checking the person |
+| Recording in a call (2026-12-22) | While you record a voice message in a call, the call is silent on your own device and can't hear you | On speakers the recording would pick up the others, and nobody's voice should end up in a recording they didn't agree to | You miss what's said meanwhile, also with headphones | People ask for it, or the recorder can cancel echo |
+| Sound in shares, order (2026-12-22) | The listening side goes out one version before anyone can send | Apps today receive every audio track, so an older app would play a share's sound whether or not its person opened the share | Nothing to see in the version that carries it | Never: it's done once |
+| How roles look (2026-12-22, founder) | Permissions in five folding cards with icons, a live preview of the menu a role gives, and Undo and Save, built like Settings. A role has an icon and a colour, shown on the profile card and in lists; names in chat stay uncoloured. A role can be mentioned | The founder likes how Settings looks and works; a whole role should be readable at a glance | A role with many permissions makes a long page | People can't find a permission, or ask for coloured names |
+| The app's size (2026-12-22, founder) | Up to 110 MB installed for now (0.0.3 is 104.2 MB on Windows and 105.0 MB on Linux) | Blur, backgrounds and noise suppression run on your own computer, and that code is big | It was 64 MB, with 60 as the goal | Next on its own: noise suppression as a separate download, and smaller builds, with speed measured |
+| Restarting the live server (2026-12-22, founder) | Count who is in a call first, say it, and wait for a go | An update that day ended a call with two people in it | Updates wait for a quiet moment | Calls go on through a restart |
+| Volume for one person, muting and deafening (founder 2026-12-22) | You can set each person from 0 to 200 % and mute someone just for you. "Deafen for everyone" shares one permission with muting (proposed) | Voices differ, and that needs nobody's permission | 200 % of a loud voice is very loud; the limiter has to hold | Moderators ask to mute without being able to deafen |
+| A reply here or in a thread (2026-12-22, delegated) | One Reply. The line above your text picks Here or In a thread; the caret stays in the channel | Two buttons asked you to choose before you knew what you'd write | The thread opens beside the channel, which takes room | People reply in the wrong place |
+| Joining with an invite (2026-12-22, delegated) | The link first and nothing else, then a name and one password with an eye. YAPP suggests the username | Fewer questions, and the password is seen instead of typed twice | A mistyped password shows only at the next sign-in; the recovery codes help | People lock themselves out |
+| ⌘K does things too (2026-12-22, delegated) | Channels and people first, then actions and settings, messages last. "light" and Enter switches at once | One place to go anywhere and do anything | A quick Enter can change a setting; the same way back undoes it | People change things by accident |
+| Files you save (2026-12-22, delegated) | Marked as downloaded, your own too, with names that work on Windows everywhere | The system then checks them before they open | If the mark fails it's only in the log; files saved earlier stay unmarked | A system refuses the mark |
+| Sharing a terminal (2026-12-22, delegated) | YAPP's own terminal program offers it, and the app asks. Losing the server, locking the screen or sleep ends the share | You can't look after what you can't see | You have to share again after a break | People ask for a pause instead |
 
 ## Ideas to build, borrowed from the best apps (founder 2026-12-17: "we should have all these")
 

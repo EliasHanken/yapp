@@ -123,6 +123,10 @@ pub const DM_REQUESTS: &str = "dm_requests.v1";
 /// started with `--mcp`; without it, making a token or turning a workspace's AI tools
 /// on answers `503`.
 pub const MCP: &str = "mcp.v1";
+/// YAPP's official bots ([`crate::official`]): `GET /v1/apps/official`, and `official` on
+/// the member-readable app list, which is what an Official badge goes by. Not listed by a
+/// server started with `--no-official-bots`.
+pub const OFFICIAL_APPS: &str = "official_apps.v1";
 /// Voice pings (fast voice slice 2a, docs/plans/2026-12-20-fast-voice.md, see
 /// [`crate::ping`]): `PUT /v1/voice/ping` and the `voice.pings` frame, which reaches only
 /// the devices holding seats in that call, and only connections that name this. A server
@@ -193,6 +197,13 @@ pub const MESSAGE_CARDS: &str = "message_cards.v1";
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
 
+/// Voice messages (docs/plans/2026-12-22-voice-messages.md, see
+/// [`crate::voice_messages`]): `voice` when uploading a message's file, and
+/// [`crate::http::AttachmentDto::voice`]. A server without it would keep the recording as
+/// a plain file, so an app offers recording only on one that lists it; an app without it
+/// ignores the field and shows a file to save.
+pub const VOICE_MESSAGES: &str = "voice_messages.v1";
+
 /// Keeping someone out of one channel ([`crate::channel_bans`]): the routes under
 /// `/v1/channels/{id}/bans`, and `kept_out` on `WorkspaceDto`, which says where someone
 /// keeps you out. A server without it has no such routes; an app without it is answered
@@ -236,6 +247,8 @@ pub const FEATURES: &[&str] = &[
     ROOMS,
     MESSAGE_CARDS,
     LINK_CARDS,
+    OFFICIAL_APPS,
+    VOICE_MESSAGES,
     CHANNEL_BANS,
 ];
 
@@ -243,7 +256,8 @@ pub const FEATURES: &[&str] = &[
 /// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
 /// a call off the relay (fast voice slice 7b); named before that, a server would offer
 /// direct calls, and relay the other side's addresses, to an app that never answers.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+/// `official_apps.v1` leaves it when the app shows From YAPP and the Official badge.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, OFFICIAL_APPS];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.
