@@ -8,7 +8,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::Manifest;
-use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
+use yapp_domain::{AppId, InstallationId, Power, UserId, WorkspaceId};
 use yapp_protocol::apps::{
     Approval, DeliveryDto, DeveloperInstallationDto, InstallAppRequest, InstallationDto,
     PendingUpgradeDto,
@@ -23,6 +23,7 @@ use crate::auth::{random_token, token_hash};
 use crate::error::AppError;
 use crate::moderation;
 use crate::profiles::user_dto;
+use crate::standing;
 use crate::workspaces;
 
 /// Installations with their app, approved version, latest version and bot, filtered by
@@ -90,7 +91,7 @@ pub async fn install(
     request: &InstallAppRequest,
 ) -> Result<(InstallationDto, String), AppError> {
     let mut tx = pool.begin().await?;
-    workspaces::ensure_manager_in(&mut tx, actor, workspace).await?;
+    standing::ensure_may(&mut tx, actor, workspace, Power::ManageApps).await?;
     // Shared with other installs, exclusive with uploads, the kill switch and pausing:
     // the version approved below stays the latest until this commits.
     let app: Option<(bool, bool)> = sqlx::query_as(concat!(
@@ -314,7 +315,8 @@ async fn managed(
     .fetch_optional(&mut *db)
     .await?;
     let row = row.ok_or(AppError::NotFound)?;
-    workspaces::ensure_manager_in(db, actor, WorkspaceId::from_uuid(row.workspace_id)).await?;
+    let workspace = WorkspaceId::from_uuid(row.workspace_id);
+    standing::ensure_may(db, actor, workspace, Power::ManageApps).await?;
     Ok(row)
 }
 
@@ -471,12 +473,13 @@ pub async fn list(
     actor: UserId,
     workspace: WorkspaceId,
 ) -> Result<Vec<InstallationDto>, AppError> {
-    workspaces::ensure_manager(pool, actor, workspace).await?;
+    let mut conn = pool.acquire().await?;
+    standing::ensure_may_view(&mut conn, actor, workspace, Power::ManageApps).await?;
     let rows: Vec<InstallationRow> = sqlx::query_as(installations_where!(
         "i.workspace_id = $1 ORDER BY i.created_at, i.id"
     ))
     .bind(workspace.as_uuid())
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     rows.into_iter().map(InstallationRow::into_dto).collect()
 }
@@ -637,7 +640,8 @@ pub async fn test_event(
     let (app, workspace, developer, enabled, killed, paused) = row.ok_or(AppError::NotFound)?;
     if developer != actor.as_uuid() {
         let mut conn = pool.acquire().await?;
-        workspaces::ensure_manager_in(&mut conn, actor, WorkspaceId::from_uuid(workspace)).await?;
+        let workspace = WorkspaceId::from_uuid(workspace);
+        standing::ensure_may(&mut conn, actor, workspace, Power::ManageApps).await?;
     }
     if killed {
         return Err(AppError::AppKilled);

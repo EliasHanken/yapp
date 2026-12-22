@@ -26,6 +26,7 @@ use crate::moderation;
 use crate::polls::{self, CheckedPoll};
 use crate::profiles::user_dto;
 use crate::reactions;
+use crate::standing::Standing;
 use crate::threads;
 use crate::workspaces;
 
@@ -1145,22 +1146,13 @@ pub(crate) async fn delete_message_in(
         ));
     }
     if found.author != actor {
-        let moderates = match found.workspace {
-            Some(ws) => {
-                let role = workspaces::role_of(&mut *tx, actor, ws).await?;
-                let author_role = workspaces::role_of(&mut *tx, found.author, ws).await?;
-                role.is_some_and(|r| r.may_on(Power::DeleteOthersMessages, author_role))
-            }
-            None => false, // a conversation's messages are their authors' alone
-        };
-        if !moderates {
-            return Err(AppError::Forbidden);
-        }
-        // A moderator who is timed out reads, but doesn't act (beta slice 5b).
-        if let Some(ws) = found.workspace {
-            moderation::ensure_not_timed_out(&mut *tx, actor, ws).await?;
-        }
-        if let (Some(ws), false) = (found.workspace, found.deleted) {
+        // A conversation's messages are their authors' alone.
+        let ws = found.workspace.ok_or(AppError::Forbidden)?;
+        let author_role = workspaces::role_of(&mut *tx, found.author, ws).await?;
+        Standing::of(&mut *tx, actor, ws)
+            .await?
+            .may_on(Power::DeleteOthersMessages, author_role)?;
+        if !found.deleted {
             let name: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
                 .bind(channel.as_uuid())
                 .fetch_one(&mut *tx)

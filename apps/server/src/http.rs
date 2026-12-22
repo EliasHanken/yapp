@@ -13,8 +13,9 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelName, ClientMessageId, CustomEmojiId, DisplayName, InviteId,
-    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, ProfileImageId,
-    ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId, WorkspaceName,
+    MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword, PostTitle, Power,
+    ProfileImageId, ReactionEmoji, Role, Seq, SessionId, StickerId, UserId, Username, WorkspaceId,
+    WorkspaceName,
 };
 use yapp_protocol::account::{DeleteAccountRequest, DeleteAccountResponse};
 use yapp_protocol::forum::{CreatePostRequest, ForumPageResponse, ForumSort, MAX_FORUM_PAGE};
@@ -53,7 +54,7 @@ use crate::profiles::{self, ProfileImage};
 use crate::stickers::Collection;
 use crate::{
     attachments, blocks, calls, channel_members, custom_emoji, direct, moderation, reactions,
-    reading, search, stickers, voice, workspaces,
+    reading, search, standing, stickers, voice, workspaces,
 };
 
 impl FromRequestParts<AppState> for AuthedSession {
@@ -370,7 +371,13 @@ pub async fn create_workspace_invite(
 ) -> Result<Json<CreateInviteResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
-    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    let role = standing::ensure_may(
+        &mut *state.pool.acquire().await?,
+        session.user.id,
+        workspace,
+        Power::ManageInvites,
+    )
+    .await?;
     // The new fields are heard only from apps that name them.
     let (creates_accounts, landing) = match features.onboarding {
         true => (req.creates_accounts, req.landing_channel_id),
@@ -380,9 +387,7 @@ pub async fn create_workspace_invite(
         if !state.config.workspace_sign_up {
             return Err(AppError::SignUpOff);
         }
-        let mut conn = state.pool.acquire().await?;
-        let role = workspaces::role_of(&mut conn, session.user.id, workspace).await?;
-        if role != Some(Role::Owner) {
+        if role != Role::Owner {
             return Err(AppError::Forbidden);
         }
         // Anyone may make a workspace and own it: an instance admin decides which may
@@ -411,7 +416,13 @@ pub async fn list_workspace_invites(
     Path(workspace): Path<String>,
 ) -> Result<Json<ListInvitesResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    standing::ensure_may_view(
+        &mut *state.pool.acquire().await?,
+        session.user.id,
+        workspace,
+        Power::ManageInvites,
+    )
+    .await?;
     let invites = invites::list_for_workspace(&state.pool, workspace).await?;
     let invites = invites
         .into_iter()
@@ -427,7 +438,13 @@ pub async fn revoke_workspace_invite(
 ) -> Result<StatusCode, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let id = parse_id::<InviteId>(&id)?;
-    workspaces::ensure_manager(&state.pool, session.user.id, workspace).await?;
+    standing::ensure_may(
+        &mut *state.pool.acquire().await?,
+        session.user.id,
+        workspace,
+        Power::ManageInvites,
+    )
+    .await?;
     invites::revoke(&state.pool, session.user.id, id, Some(workspace)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
