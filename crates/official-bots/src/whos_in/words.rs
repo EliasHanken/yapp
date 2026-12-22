@@ -172,7 +172,8 @@ pub fn telling(game: &Game, kind: Kind, now: OffsetDateTime) -> Message {
 /// "in 10 minutes", "in 1 hour 30 minutes", "in 2 days 12 hours", or "now".
 fn until(at: OffsetDateTime, now: OffsetDateTime) -> String {
     let left = Duration::try_from(at - now).unwrap_or_default();
-    let minutes = left.as_secs().div_ceil(60);
+    // The nearest minute, as the app counts on the card.
+    let minutes = (left.as_secs() + 30) / 60;
     // To the minute, to five minutes, or to the hour: what matters that far ahead.
     let step = match minutes {
         0 => return "now".into(),
@@ -364,6 +365,22 @@ mod tests {
         ] {
             let at = ASKED + Duration::from_secs(minutes * 60);
             assert_eq!(until(at, ASKED), said, "{minutes}");
+        }
+    }
+
+    /// To the nearest minute, as the app counts on the card above the message
+    /// (`cards.rs` in client-core has the same moments).
+    #[test]
+    fn a_part_of_a_minute_rounds_as_on_the_card() {
+        for (seconds, said) in [
+            (29, "now"),
+            (30, "in 1 minute"),
+            (50 * 60 + 29, "in 50 minutes"),
+            (50 * 60 + 30, "in 51 minutes"),
+            (59 * 60 + 30, "in 1 hour"),
+        ] {
+            let at = ASKED + Duration::from_secs(seconds);
+            assert_eq!(until(at, ASKED), said, "{seconds}");
         }
     }
 
