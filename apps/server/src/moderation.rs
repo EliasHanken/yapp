@@ -11,6 +11,7 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
 
+use crate::calendar;
 use crate::error::AppError;
 use crate::profiles::{self, user_dto};
 use crate::standing::{self, Standing};
@@ -82,7 +83,8 @@ pub struct AuditFilter {
 
 impl AuditFilter {
     /// Read `actions` as comma-separated stored names: `InvalidRequest` for one this
-    /// server doesn't record, and for `since` after `until`.
+    /// server doesn't record, for a time that can't be told in UTC, and for `since` after
+    /// `until`.
     pub fn new(
         actions: Option<&str>,
         since: Option<OffsetDateTime>,
@@ -99,6 +101,13 @@ impl AuditFilter {
                 known => Ok(known),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let in_utc = |at: Option<OffsetDateTime>, name: &str| match at.map(calendar::in_utc) {
+            Some(None) => Err(AppError::InvalidRequest(format!(
+                "{name}: a time that can be told in UTC"
+            ))),
+            told => Ok(told.flatten()),
+        };
+        let (since, until) = (in_utc(since, "since")?, in_utc(until, "until")?);
         if let (Some(since), Some(until)) = (since, until)
             && since > until
         {
