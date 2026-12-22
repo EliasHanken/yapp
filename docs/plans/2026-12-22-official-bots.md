@@ -1,0 +1,196 @@
+# Official bots, and "Who's in?" as the first
+
+Decided by the founder (2026-12-22): YAPP runs its official bots itself, an admin adds one
+with one click, and a feature is a bot if it only posts and reacts to buttons. **Status:
+plan.** Claims about our code were read in it; claims about others are linked.
+
+## What a person does and sees
+
+1. **An admin adds it.** Settings › This workspace › Apps starts with **From YAPP**. Each
+   bot's row says what it may do, in full, beside its button, so that one click is the
+   approval. No token appears.
+
+   ```
+   From YAPP
+   Who's in?  [Official]   Gather people for a game or a call.            [ Add ]
+     May: post messages · add /whosin · open temporary voice rooms
+   ```
+2. **Someone asks**: `/whosin Valorant 21:00 5` (what, when, how many). Only *what* is
+   required: without a time it means now, without a number it means two. In a private
+   channel someone adds the bot first, as any bot.
+3. **The card fills up** as people press. Each reader sees the time in their own zone.
+
+   ```
+   Who's in?  [Official]
+   Who's in for Valorant? Asked by Ada
+     Today 21:00, in 2 hours          3 of 5  ▓▓▓▓▓▓░░░░
+     In     (A) Ada  (B) Bo  (C) Cy
+     Maybe  (D) Di
+     [ In ]  [ Maybe ]  [ Can't ]  [ Cancel it ]
+   ```
+   Pressing another button changes your answer. Only the asker can cancel; anyone else
+   who presses it is told so, privately. Five is what's needed, not a limit.
+4. **Enough are in:** one message mentions them: "It's on: Valorant at 21:00."
+5. **Ten minutes before**, a second message mentions them, with a way to the room it just
+   opened. If it only fills in the last half hour, those two messages are one.
+6. **Not enough by then:** the card says "3 of 5 said yes", and Ada gets
+   **Open the room anyway** in place of Cancel. Two hours later the card closes.
+
+## Goals, and what it leaves out
+
+- An admin needs no manifest, token or terminal, on our server or their own.
+- The bot uses only what any developer's bot may use. What it lacks becomes a general
+  feature, never a private door.
+- It never reads messages.
+
+**Left out:** repeating games, calendar entries (M4's events), direct messages (bots can't
+be in them), a waiting list.
+
+**A failure if:** a restart forgets a game, people mute it because it pings too much, a
+fake is taken for it, or it slows the server.
+
+## Three ways to run them
+
+| | For | Against |
+|---|---|---|
+| Inside the server process | Least to run | A bug in a bot stops chat, and it proves nothing about our platform |
+| All on our machines, for every server | One place to update | Self-hosters' chats would reach us, and servers without a public address couldn't use them |
+| **A small process beside each server (picked)** | Isolated, works without the internet, same for everyone | One more service for an operator to start |
+
+## How it works
+
+### The process
+
+`yapp-server bots`: a second command of **the same program**, so the two can't differ in
+version, and there is nothing more to download. The bots are a library,
+`crates/official-bots`, written on `yapp-bot`.
+
+- **Running:** its own systemd unit, `yapp-bots.service`, with its own user. `PartOf` the
+  server's unit, so a deploy or rollback restarts both; `Restart=on-failure`.
+- **What it may reach:** the server on 127.0.0.1, nothing else. systemd's
+  [`IPAddressDeny=any` with `IPAddressAllow=localhost`][sd] blocks the internet, and
+  without `AF_UNIX` it can't open Postgres's socket. It gets no database address, media
+  key or uploads. What else listens on loopback needs secrets it doesn't have.
+- **Memory:** a hard limit of 128 MB (`MemoryMax`) and a fifth of one processor. The goal
+  is under 30 MB; **not measured yet**, slice 3 does it on Linux. The box's 4 GB also
+  holds Postgres and LiveKit, so the limit is what counts.
+- **Its key:** at each start the server writes a new random key to a file in `/run` that
+  only the two users can read, so there's nothing to set up or back up. The process trades
+  it for each installation's bot token (`GET /v1/app/installations`, which waits for
+  changes, and `POST …/{id}/token`). The token never reaches the admin.
+- **Growth:** today's gateway takes one connection per installation, and each one asks the
+  database about twice a second and again whenever any bot's event is queued
+  (`apps/gateway.rs`). Fine for tens of workspaces. **Before 50 installations**, build one
+  connection for a whole app; envelopes already name their installation.
+
+**A self-hosted server** gets all this from its release: the guide gains a second unit
+file, and `--no-official-bots` turns it off. Until the process has connected, From YAPP says
+"This server isn't running YAPP's bots" with a link to the guide, not a dead button.
+
+### Knowing an official bot from a fake
+
+- The program carries the official manifests and writes them at start: `apps.official`,
+  with no developer. **No route sets it**, for anyone. Ids starting `yapp.` are refused to
+  all others, instance admins included.
+- `official` goes on the app list every member may read (`GET …/apps/summary`). The app
+  draws an **Official** badge, with a shape as well as a colour, for the authors that list
+  names. If it can't tell, it shows plain **Bot**.
+- The badge is never text from a name. A copycat "Who's in?" shows as **Bot**, and its
+  profile says who added it. Non-admins already can't use "official" or "yapp" in an app's
+  name; official bots' names join that list, webhooks' names included.
+- **What it promises:** "Comes with YAPP and runs on this server." Whoever runs a server
+  can change its program, so the badge is worth as much as the server is. The badge's
+  explanation names the server.
+
+### What the platform lacks, fixed for every bot
+
+1. **A card in a message.** Messages take text, buttons, a select and one note
+   (`ComponentDto`); progress and lists exist only in the Details panel (`WidgetNode`). Add
+   a `card` component holding the same nodes, and three nodes for both places: **`time`**
+   (drawn in the reader's zone), **`people`** (ids drawn as pictures and names, without a
+   ping) and **`channel`** (a way in, for those who can see it; today no message can link
+   to a channel). The text always shows above the card, so search, notifications and
+   reports never differ from what people see.
+2. **A place to keep things.** Bots have no storage. Add
+   `GET/PUT/DELETE /v1/bot/storage/{key}`: 500 keys, 16 KB each, 1 MB an installation, in
+   the server's database and its backups, deleted on uninstall. The process then keeps
+   nothing on disk, and a restart reads its open games back.
+3. **Presses that don't use up the bot's limit.** Updating a card takes two of the 30
+   writes a minute (`Interaction::update`). A bare "got it" stops counting; people's own
+   limit on presses holds it. The bot updates a busy card at most every 3 seconds.
+4. **The word filter reads what's typed into a command**, as it reads a message.
+
+### The permission: `rooms:open`
+
+Shown to admins as "Open temporary voice rooms". `POST /v1/bot/rooms
+{from_channel, name, people, hold_until}` and `DELETE /v1/bot/rooms/{id}` for its own.
+
+- **A room is never seen by more people than the channel it came from.** From a public
+  channel it's an open room; from a private one, a private room with only the `people`
+  named, each of whom must be able to read that channel. The server decides, not the bot.
+- The bot must be able to post in `from_channel`. It can't join, listen, move anyone, or
+  rename or end other rooms, and nobody is pulled in: people press Join.
+- Two open per installation and 20 a day, inside the workspace's own maximum. If rooms are
+  set to *nobody*, bots can't either; at *moderators and admins* they can, since an admin
+  approved the bot.
+- **Changes to temporary rooms** (`feat/temporary-rooms`): one room per maker is a unique
+  index, which must leave bots out; `open_room` names a room after its maker and must take
+  a name; and a room nobody has joined ends after 3 minutes, so `hold_until` keeps it up to
+  15 minutes.
+
+### Versions
+
+`message_cards.v1`, `official_apps.v1`, and `rooms.v1` for the room. An older app skips the
+card (`Unknown`), shows the question and working buttons, and the private answer says
+"You're in, 3 of 5". Without rooms, the last message says "Meet in a voice channel". A new
+version of a bot that asks for more waits for an admin, as today.
+
+## Privacy, abuse, limits
+
+- **It knows** who pressed what, and what was typed into `/whosin`. Games are deleted a day
+  after they end. The cards stay, as messages do.
+- **Blocked people:** the list shows everyone, as a voice channel does; knowing that
+  someone you blocked is coming is useful.
+- **Pinging:** at most two messages a game, mentioning only those In, 50 names each and
+  100 in all. An `@` in the game's name never pings. Channel mutes hold.
+- **Limits:** 3 open games a person, 20 a workspace, 14 days ahead. Timed-out people and
+  lockdowns are handled where buttons are today (`peace::ensure_may_act`).
+- **Deleting the card** ends the game: the bot updates its card before any ping or room,
+  and stops if it's gone.
+- **Offline:** the last card shows; buttons say you're offline. If the bots' process is
+  down, the app says the bot didn't answer, as today.
+- **Accessibility:** a card is a labelled group, read as "In: Ada, Bo and Cy. 3 of 5";
+  its buttons work by keyboard, as today.
+- **Stopping it:** the workspace's Disable, the operator's kill per app, or the flag.
+- **Threat model:** new rows for the key, the badge, storage and `rooms:open`; ADR-0016
+  gains an amendment, since a key that reaches every installation was turned down there.
+  It's for official bots only, new at each start, and never leaves the machine.
+
+## Slices
+
+| | What | Useful alone |
+|---|---|---|
+| 1 | Cards: protocol, server checks, SDK | Any bot can send one |
+| 2 | Cards drawn in the app; the demo bot uses one | Every bot looks better |
+| 3 | `yapp-server bots`, its key, official apps, both unit files, memory measured | Official bots can run |
+| 4 | From YAPP and the Official badge | One-click adding |
+| 5 | Storage, free acknowledgements, the word filter on commands | Bots survive a restart |
+| 6 | Who's in?: ask, answer, remind | The bot, meeting in any voice channel |
+| 7 | `rooms:open`, and the room (after `rooms.v1`) | The whole promise |
+
+## Decided here
+
+The same program rather than a second download; storage on the server rather than a file of
+the bot's; text always above a card; a number means "needed", not "at most"; rooms open ten
+minutes before, not when full, or they'd be empty and end.
+
+## Questions only the founder can answer
+
+1. **What should the badge say?** (a) *Official*, (b) *YAPP*. My pick: **Official**, since it
+   survives a new name. Costs nothing now; changing it later means teaching people twice.
+2. **Should new workspaces come with Who's in?** (a) Only when an admin adds it, (b) a box,
+   already ticked, when making a Friends or Gaming workspace, (c) always there. My pick:
+   **(b)**: people find it, and still say yes. Costs about half a day more, and one more
+   line on that sheet.
+
+[sd]: https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html

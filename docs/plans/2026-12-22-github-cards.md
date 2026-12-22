@@ -1,0 +1,196 @@
+# Live GitHub cards
+
+A pasted link to a pull request, issue or workflow run becomes a card that stays current.
+Builds on [incoming webhooks](2026-12-19-webhooks.md). **Status: plan.** Claims about our
+code were read in it. Claims about GitHub are linked, or marked **tried** (requests without
+a token to a public repository, 2026-12-22) or **to verify**.
+
+## Bot, app or built in?
+
+**Built in.** The founder's rule makes a feature a bot if it only posts and reacts to
+buttons. This does neither: it adds to *someone else's* message, and it decides who may see
+a private repository's title. A bot would also have to read every message to find the links,
+and post a second message under each. The roadmap's table says "(bot)"; this plan
+changes that.
+
+## What a person does and sees
+
+1. Ada pastes a link and sends. The message appears at once; the card follows when GitHub
+   answers.
+
+   ```
+   Ada  can someone look at this? https://github.com/acme/app/pull/412
+     ┌ acme/app #412 · Open
+     │ Make the login faster
+     │ ✓ 11 checks passed · 1 running      Bo approved · waiting for Cy
+     └ Updated a minute ago
+   ```
+2. Checks finish, Cy approves, it's merged: the card changes where it is. No new message,
+   no ping, nothing unread.
+3. An issue shows its title, state and who has it; a run its name, branch and result.
+4. Ada, or a moderator, can choose **Show only the link** on the message.
+5. If GitHub is down or the limit is used up, the card stays and says "As of 14:05". If
+   there's nothing to show, there's only the link, and no error in the channel.
+6. For a **private** repository there's a card only in channels an admin chose for it.
+   Elsewhere it's a plain link, the same as a mistyped one.
+
+## Goals, and what it leaves out
+
+- Public links work with nothing to set up.
+- A private title never shows in a channel nobody chose for it.
+- Readers' apps never contact GitHub, so GitHub never learns who reads what.
+
+**Left out:** merging or commenting from YAPP; pictures from GitHub; GitHub Enterprise
+servers; other sites' previews; cards in direct messages (question 3).
+
+**A failure if:** one private title reaches the wrong channel, a card says "passed" when it
+failed, or a link makes our server call anything but GitHub's API.
+
+## Three ways to build it
+
+| | For | Against |
+|---|---|---|
+| An official bot | Proves the platform | Reads every message, needs the internet, and can't draw on Ada's message |
+| Apps declare the sites they know and answer with a card | Would also do GitLab or Jira | An app would decide who sees private titles; a lot to design for one site |
+| **In the server (picked)** | One place for the rules, the limit and the fetching | Each new site is our work |
+
+## How it works
+
+### The link and the fetch
+
+- `link_cards/` in the server reads at most three links per message, exactly
+  `https://github.com/{owner}/{repo}/` followed by `pull`, `issues` or `actions/runs` and a
+  number. It keeps those parts and **never fetches the address itself**: each request is
+  built from the constant `https://api.github.com` and checked parts.
+- The client that follows no redirects (`tls::service_client`) and the check for private
+  addresses at connect time (`apps/guard.rs`) exist already. A renamed repository answers
+  `301` to `api.github.com/repositories/{id}/…` (**tried**); that exact shape is followed
+  once. Answers are cut off at 1 MB and 5 seconds, and "not found" is kept for an hour.
+- GitHub's text is someone else's: one line, bounded, nothing hidden, no mentions
+  (`webhooks/github.rs` has this already).
+- A pull request takes four requests: itself, its reviews, its check runs and its older
+  commit statuses. All four work without a token on public repositories (**tried**).
+
+### Staying current within the limits
+
+[GitHub allows][rl] 60 requests an hour without credentials, counted for our whole server,
+and 5,000 with an app's. With credentials, an [unchanged answer (`304`)][bp] is free.
+
+| | Without credentials | With an app's |
+|---|---|---|
+| Shows | Title and state, one request | Everything, four requests |
+| Refreshed | When someone opens the channel, at most hourly | Below |
+| Room for | 60 cards an hour | About 1,250 changed cards an hour, unchanged ones free |
+
+- **Checks running:** every minute for half an hour, then every five. **Open:** every ten
+  minutes for a day, hourly for a week, then only when someone opens the channel.
+  **Merged or closed:** only when opened, at most daily.
+- One request at a time, as GitHub asks. One card is fetched once however many channels
+  show it. When a tenth of the hour's limit is left, only new links are fetched.
+- One person's links cause at most 20 new fetches in 10 minutes; a workspace's, 100 an hour.
+- **Webhooks make it instant.** When a signed delivery reaches one of our webhooks about an
+  item with a card, that card is refreshed now, at most once a minute. Added to `push`,
+  `pull_request`, `issues` and `workflow_run`: `pull_request_review`, `check_suite` and
+  `repository`, which [repository webhooks can send][wh]. They update cards and post
+  nothing. GitHub [doesn't resend failed deliveries][rd], so the timetable stays as backup.
+
+### Private repositories: the channel decides
+
+**Whoever manages webhooks chooses the channel, and everyone who can read it sees the
+card.** The choice says so: "Everyone in # dev, 14 people now and anyone who joins later,
+will see titles, states, reviewers and checks from acme/secret." It covers the whole
+repository, since anyone in the channel can paste any number.
+
+- **First step, with no new connection:** a GitHub webhook *is* that choice; it already
+  posts private titles into its channel today. What its signed deliveries say about an item
+  is kept **for that channel only** and becomes the card there. It can't show an item
+  GitHub hasn't told us about since the webhook was made.
+- **Second step, a real connection:** a GitHub App with read-only access to pull requests,
+  issues, checks, statuses and actions, on repositories picked on GitHub. An admin then
+  picks channels for each repository in Settings › This workspace › GitHub. Tokens
+  [last an hour][it]; the app's key is sealed like webhook secrets. GitHub warns that the
+  [`installation_id` it sends back can be forged][su], so we confirm that the person
+  connecting really has that installation before linking it.
+- **A webhook's word is never used elsewhere.** Its admin knows its secret and could write
+  anything, so for public repositories a delivery only says "look again".
+
+**Why it can't leak sideways:** a card isn't part of the message. The message stores the
+link's parts, and the card is looked up **by channel** each time it's sent. So a message
+forwarded to # general loses a private card by itself. Cards aren't in search, bots'
+messages, AI tools or notifications. Taking away a channel or a connection removes its cards
+at once, and so does a public repository that stops being public, at the next look. What
+people have read can't be taken back.
+
+*Turned down:* showing it to each reader by their own GitHub account. More exact, but
+everyone must sign in to GitHub, we'd hold a token for each, and a channel would no longer
+look the same to everyone. Question 2.
+
+### Data, protocol, app
+
+- `github_items`: the channel it's for (none for public), the parts, what's shown, `ETag`s,
+  `rev`, when to look next. `message_links`: the message, the parts, whether hidden. About
+  1 KB a card; items no message links to are deleted daily.
+- **`link_cards.v1`:** `cards` on `MessageDto`, and a `link_card.changed` frame to a
+  channel's readers, applied only if its `rev` is newer, as `poll.changed` is.
+  `PUT …/messages/{id}/cards/hidden` for the sender and those who may delete messages. An
+  older app shows the link, as today; an older server sends no cards.
+- **Who may do what:** reading is `authz::can_read` on the channel; choosing channels is
+  the webhooks' power, `ManageWebhooks`, and needs access to that channel. Both are audited.
+- **client-core** keeps the last card with the message, so it shows offline with its time.
+  **The app** draws it in the look of messages' cards from the
+  [official bots plan](2026-12-22-official-bots.md), sharing its drawing code.
+- **Switches:** a workspace can turn cards off; an operator runs `--no-link-cards`, for
+  servers that mustn't call out. Self-hosters can add their own app's credentials.
+
+## Privacy, abuse, accessibility
+
+- GitHub sees our server's address and which item, never the person, channel or message.
+  Asking about a private link without a connection tells GitHub only that someone here has it.
+- **Blocked people:** the card goes with their message, and is folded away with it.
+- State is always a word and an icon, not only a colour. Read out as one line: "Pull request
+  412, open, 11 checks passed, 1 running". Changes aren't announced.
+- "Passed" shows only when every check finished well. With more than 100 it says "100+".
+- **Threat model:** new rows for our server being used to reach others, private titles,
+  forged deliveries, and using up the limit.
+
+## Slices
+
+| | What | Useful alone |
+|---|---|---|
+| 1 | Links read, public items fetched, `link_cards.v1`, tests against a stand-in for GitHub | Cards over the API |
+| 2 | The card in the app, Show only the link, the workspace's switch | Public cards |
+| 3 | Credentials, reviews and checks, the timetable | Cards that stay current |
+| 4 | Webhooks: instant updates, and private items in the webhook's channel | Private cards with no new connection |
+| 5 | The GitHub App: connecting, choosing channels | Every private item, on our server |
+| 6 | Self-hosters make their own app by [GitHub's manifest flow][mf] | The same for them |
+
+Slices 5 and 6 wait until slice 4 has been used and found too little.
+
+## Decided here
+
+Built in, not a bot; no pictures from GitHub, since they'd need another host; REST for all
+of it, because it works with and without credentials and unchanged answers are free; no hint
+in the channel that a private repository could be connected.
+
+## Questions only the founder can answer
+
+1. **May I register a GitHub App in your GitHub account, for our server?** (a) Yes, (b) no,
+   run without. My pick: **(a)**. It's free and takes about 10 minutes of yours. Without it
+   there's room for 60 lookups an hour for everyone together, and cards show no checks or
+   reviewers. That a GitHub App's id and secret raise the limit for public repositories, as
+   GitHub states for OAuth apps, is **to verify**; if not, it's an OAuth app instead.
+2. **Who may see a private repository's cards?** (a) Everyone in the channels an admin
+   chose, (b) only people who sign in to GitHub and have access there. My pick: **(a)**, the
+   same promise webhooks make today. It costs trust in the admin's choice; (b) costs about
+   a week and a sign-in for each person.
+3. **Cards in direct messages?** (a) No, (b) yes, for public links. My pick: **(a)** for
+   now. The server must read a link to make a card, and encrypted direct messages are
+   planned, so we'd be giving something we'd later take away. Costs: plain links there.
+
+[rl]: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+[bp]: https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api
+[wh]: https://docs.github.com/en/webhooks/webhook-events-and-payloads
+[rd]: https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries
+[it]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app
+[su]: https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/about-the-setup-url
+[mf]: https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest

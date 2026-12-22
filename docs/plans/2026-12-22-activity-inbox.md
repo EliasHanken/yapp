@@ -1,0 +1,205 @@
+# Activity: one place for what needs you
+
+One row, **Activity**, with everything waiting for you in every workspace. You go through
+it, answer from there, and it empties. It follows UX idea 5, "One Activity row instead of
+four", which the founder said yes to on 2026-12-22. A design only: claims about today's
+code were read at b0124956, not run.
+
+## What a person does and sees
+
+```text
+Search         ⌘K │ Activity        [ Needs you 3 ]  [ Later 5 ]     Earlier
+Activity       3  │ NEW
+                  │ ● Mira mentioned you · # design, Acme · 14:02
+Channels          │   Can you pick the cover before six?
+  # general       │   [Reply R]  [Done E]  [Later L]  [Open ↵]
+  # design        │ ● Jonas · 2 new messages
+Direct messages   │ ● Ola wants to message you                       [Open]
+  Jonas        2  │ ● Reminder due · Tom: send the invoice           [Done]
+                  │ ● 2 open reports · Board game club               [Open]
+                  │ SEEN, NOT DONE
+                  │   Ida replied to you · # build, Acme · yesterday
+                  │ ALSO NEW (never counted)
+                  │   Release plan · 4 new replies in a thread you follow
+                  │   Bob, Eve and 2 more reacted to "It's out!"  🎉 👍
+```
+
+1. The number on **Activity** counts what's new and meant for you. Click it: the page takes
+   the main area, as Requests does today.
+2. ↑ and ↓ move. **R** opens a reply box under the item that names where it goes ("Reply to
+   Mira in # design, Acme"). Sending it finishes the item.
+3. **E** finishes it without a reply, with Undo. **L** opens today's Remind me times; the
+   item leaves and comes back when due. **Enter** opens the message where it was written.
+4. Reading a mention in its channel takes it out of the number and moves it to **Seen, not
+   done**. "Done with all seen" clears that group.
+5. When nothing is left: "Nothing needs you."
+
+**Later** holds saved messages and reminders still waiting. **Earlier** holds what you
+finished, with Put back.
+
+## Goals, limits, failure
+
+**Goals:** two rows at the top of the sidebar instead of five; nothing meant for you is
+missed after a week away; done here is done on every device.
+
+**Left out:** a new look, push or email, filters, AI sorting, other servers, and the
+one-at-a-time Catch up (idea 19), which can build on this.
+
+**It failed if** people clear the same thing twice, ordinary channel talk gets in, or friends
+still open channels one by one to be sure.
+
+## Today, and what happens to each place
+
+| Place | How it works now | After |
+|---|---|---|
+| **Your mentions** | Text search for `@you` in this device's cache (`cache/mod.rs` `mentions_in`), newest 50, no done | **Replaced** |
+| **Reminders** | On the server, with due and Done (`reminders/store.rs`) | Row **goes**: due ones in Needs you, waiting ones in Later |
+| **Saved messages** | On the server (`saved.rs`) | Row **goes**: in Later. Saving works as before |
+| **Threads** | Follows and read marks on the server (`thread_follows.rs`) | Row **goes**: new replies show here; "All threads you follow" opens today's list |
+| **Requests** row | Friend and message requests (`dm_requests.rs`) | Row **goes**, the page **stays**: you read a request there before accepting |
+| **Friends** | People, and who's online | **Stays**: it's about people, not tasks |
+| **Reports** | The Members panel, with a count per workspace (`client.open_reports`) | **Stays** as the place to act; Activity has one row per workspace that opens it |
+| **Notifications** | Direct messages, mentions, calls, due reminders (`notifications/rules.rs`) | **Stay, unchanged**: they tap your shoulder; Activity is what's left afterwards |
+| **Read marks, unread counts** | One mark per channel and thread | **Stay**: they decide what counts as seen |
+
+**A gap this closes:** after a long absence a device fetches only a channel's newest page
+(ADR-0004). An older mention is then in neither the badge nor Your mentions until you scroll
+back to it. Replies to you and reactions are listed nowhere today.
+
+## Ways to build it
+
+| | For | Against |
+|---|---|---|
+| A. Work it out on the device, as Your mentions does | No server work | Misses what the device never fetched; done stays on one device |
+| B. Work it out on the server when asked | Nothing stored but done | Searches all your channels' text on every open, and gets slower as history grows |
+| **C. Store a pointer when it happens, only for what has no home yet** | Quick to read, same on every device, small | One more write for some messages |
+
+**Pick: C.** The server stores mentions, replies and reactions. Requests, due reminders,
+threads, unread conversations and reports already have a home, so the app adds them from
+there and nothing is kept twice.
+
+## How it works
+
+**Data.** `inbox_items (user_id, message_id, kind, since, done_at)`, primary key
+`(user_id, message_id)`, plus an index on `message_id`. `kind` is `mention`, `reply` or
+`reaction`. No text is copied.
+
+**Written** in the same transaction as the message (`messaging.rs` `post_within`), so
+scheduled and released messages are covered too:
+
+- **Mention:** each person named (at most 50, `MAX_MENTIONED`) who can read the channel.
+- **Reply:** the author of the quoted message. A reply that also names you is one item.
+- **Reaction** (`reactions.rs` `set`): one row per message of yours, however many react. A
+  row still open isn't written again.
+- **Not stored:** anything for bots, your own messages, forwarded copies (they mention
+  nobody today), and mentions or replies in one-to-one conversations. There, one row per
+  unread conversation says it, unless you muted it.
+- An edit that adds your name adds the item; one that removes it takes an open item back.
+
+**Done** is on the server, so it holds everywhere. Done by E, by a reply that quotes the
+message, or by writing in its thread. Requests, reminders and conversations finish as they
+do now: answered, cleared, read. **Seen** needs no storage: the message is at or before your
+read mark. The one thing kept per device is hiding a reports row until a new report comes,
+since a moderator may see a report they aren't allowed to close.
+
+**Protocol**, feature `inbox.v1`:
+
+- `GET /v1/inbox?before=…`: open mentions and replies, newest first, 100 a page; the newest
+  20 reaction rows apart, so they can't push a mention out; the ids finished lately.
+  `?done=true` is Earlier.
+- `PUT /v1/inbox/done` with up to 100 message ids and `done: true` or `false`.
+- `inbox.changed`, to your own devices, with no content. The app reads the list again, at
+  most once a second.
+
+Older apps notice nothing, a newer app on an older server keeps today's rows, and apps skip
+kinds they don't know.
+
+**Client-core:** `inbox/` keeps the list in the cache, so it opens at once and offline, and
+one pure function merges the sources into the groups above. Done takes the red @ off the
+channel's row too, so nothing is cleared twice; the channel stays unread.
+
+**App:** `activity/` holds the page and rows; the reply box is a third `ComposeTarget`.
+
+**Who may do what:** you see and change only your own items. Every write and every read asks
+`readable_predicate!` in `authz.rs`, the rule that roles and permissions will change in one
+place. Replies go through `can_post` and the peace-keeping gate like any message.
+
+## When things change
+
+| | What happens |
+|---|---|
+| Message deleted | The item goes at once and doesn't come back |
+| You lose access | Hidden; back if you return before it's tidied away |
+| You block someone | Their items and reactions are hidden; unblocking shows them again |
+| They blocked you | Nothing changes here: a gap would give the block away |
+| Sent silently | Listed, never counted |
+| Thousands of old mentions | Not brought in: Activity starts from the day it arrives. Earlier links to "Older mentions on this device", today's list |
+| Hundreds while you were away | More than five from one channel fold into "34 mentions in # general", with one Done. The number stops at 99+ |
+
+## Privacy, limits and cost
+
+- **Privacy:** nobody learns that you saw or finished something. Message requests show the
+  name only; a stranger's words wait on the Requests page. Items are in your data export and
+  deleted with your account. AI tools don't get this list. The threat model gains a row.
+- **Abuse:** strangers can't put a mention here, since you must both be in the channel. The
+  existing limits on posting and reacting bound the writes. More than three requests fold
+  into one row.
+- **Limits:** 500 open items a person. A daily sweep moves the oldest beyond that, and any
+  past the age in question 3, to Earlier. Finished ones are deleted after 30 days.
+- **Cost (estimate):** about 200 bytes an item with its indexes. 200 active people with 20 a
+  day, kept 60 days, is about 50 MB. A message that names and quotes nobody costs no extra
+  write. Measure on the beta server's size (2 vCPU, 4 GB) before release.
+- **Offline:** the last list shows; Done and replies wait and are sent later.
+- **Accessibility:** all by keyboard; letter keys work only when the list has focus. Each
+  row reads as one sentence, "new" included, never by colour alone. After Done, focus moves
+  to the next item.
+- **Calm:** the number uses the accent colour, not red. Reactions, silent messages and
+  threads others started never count.
+
+## Slices
+
+| | What | Test it by |
+|---|---|---|
+| 1 | Server: the table, writing mentions and replies, `GET`, export and account deletion | Tests for access lost, blocks, deletes, edits, one-to-one |
+| 2 | Server: done, Put back, answering finishes it, `inbox.changed`, the sweep | Two devices agree; the sweep keeps to its limits |
+| 3 | Client-core: cache, offline Done, the merge, and `yapp inbox` in the CLI | The CLI lists real items from every source |
+| 4 | App: the page and row with Open, Done and Undo; Your mentions goes | Walk it on screen |
+| 5 | Reply and Later from the page | Reply offline, then reconnect |
+| 6 | The Later tab; the Saved, Threads, Reminders and Requests rows go | Everything they did still has a way in |
+| 7 | Reactions, folding by channel, Earlier | 1,000 mentions from a test script |
+
+No row leaves the sidebar before what replaces it works.
+
+## Decided here
+
+- **One-to-one conversations are listed**, one row each, as in that idea's picture. Group
+  conversations only for mentions and replies: friends chatting all day would fill it.
+- **A thread you started counts; one you only follow doesn't.** One row per thread. *Weak
+  spot:* a busy one keeps coming back until you unfollow it.
+- **Reacting doesn't finish an item.** 👀 often means "later". *Look again* if people press
+  E right after every 👍.
+- **Muting a channel** hides its reactions here but not mentions and replies, as mentions
+  get through a mute today. Reactions leave by themselves after 7 days.
+- **Encrypted conversations, later:** the server can't read names there, so that milestone
+  must find another way.
+
+## Questions only the founder can answer
+
+1. **When you've read a mention in its channel, is it finished?**
+   (a) No: it leaves the number but stays under "Seen, not done" until you answer or press E.
+   (b) Yes: reading is enough.
+   *My pick: (a).* YAPP marks a whole channel read when you reach its newest message, so (b)
+   could drop a mention you scrolled past. *Cost:* one more key press for things you only
+   needed to see.
+2. **Do the red @ numbers stay when Activity has its own number?**
+   (a) As today, on both channels and workspace tiles.
+   (b) On channels only; a workspace tile shows its plain unread dot.
+   (c) Nowhere red.
+   *My pick: (b).* *Cost:* a tile no longer says which workspace mentioned you; Activity does.
+3. **May old, unfinished things leave by themselves?**
+   (a) After 30 days they move to Earlier, and 30 days later off the list. The messages stay
+   where they are.
+   (b) After 90 days, the same way.
+   (c) Never, up to the limit of 500.
+   *My pick: (a).* *Cost:* after more than a month away, the oldest are in Earlier, not in
+   front of you.
