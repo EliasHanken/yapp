@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use yapp_domain::{ChannelId, ClientMessageId, UserId};
 use yapp_protocol::http::{GifChange, PostMessageRequest};
 
-use crate::api::ApiError;
+use crate::api::{ApiError, Upload};
 use crate::client::{ClientHandle, checked_body};
 use crate::error::{ClientError, Result};
 
@@ -175,7 +175,7 @@ impl ClientHandle {
     ) -> Result<PictureSent> {
         let ready = async {
             let uploaded = self
-                .upload_bytes(channel, &picture.name, picture.bytes.clone())
+                .upload_bytes(channel, Upload::File(&picture.name), picture.bytes.clone())
                 .await?;
             // Text held for Undo Send goes first: a picture isn't queued behind it.
             self.let_holds_go(channel).await?;

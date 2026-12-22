@@ -87,11 +87,11 @@ impl Shell {
 
     /// Sign out of this device, once you've said yes.
     pub(crate) fn ask_to_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let confirmation =
-            Confirmation::new(asks::sign_out(), cx, |this: &mut Self, window, cx| {
-                this.close_modal(window, cx);
-                this.sign_out(cx);
-            });
+        let ask = asks::sign_out(self.voice_messages.is_unsent());
+        let confirmation = Confirmation::new(ask, cx, |this: &mut Self, window, cx| {
+            this.close_modal(window, cx);
+            this.sign_out(cx);
+        });
         self.ask(confirmation, window, cx);
     }
 }

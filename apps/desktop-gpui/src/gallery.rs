@@ -99,6 +99,7 @@ pub(crate) mod testing {
                 height: 30,
             }),
             sticker: false,
+            voice: None,
         }
     }
 }

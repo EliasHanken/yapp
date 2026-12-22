@@ -201,6 +201,7 @@ mod tests {
                 content_type: "image/png".into(),
                 image: None,
                 sticker: false,
+                voice: None,
             };
             let draft = Draft {
                 body: "look".into(),
