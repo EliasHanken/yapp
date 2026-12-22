@@ -41,6 +41,10 @@ fn a_recordings_length_is_what_its_packets_play() {
         .collect();
     let got: Vec<&[u8]> = whole.packets().collect();
     assert_eq!(got, sent);
+    for (i, packet) in got.into_iter().enumerate() {
+        assert_eq!(whole.packet(i), Some((packet, FRAME as usize)));
+    }
+    assert_eq!(whole.packet(107), None);
 }
 
 #[test]

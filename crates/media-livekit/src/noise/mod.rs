@@ -68,7 +68,7 @@ mod gain;
 pub(crate) mod monitor;
 mod offload;
 mod processor;
-mod resample;
+pub(crate) mod resample;
 mod rnnoise;
 #[cfg(test)]
 pub(crate) mod tests;

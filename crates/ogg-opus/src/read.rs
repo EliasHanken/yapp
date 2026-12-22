@@ -49,6 +49,15 @@ impl Recording {
         self.found.pre_skip
     }
 
+    /// Packet `index`, counted from 0, and how many samples it plays.
+    pub fn packet(&self, index: usize) -> Option<(&[u8], usize)> {
+        let end = *self.ends.get(index)?;
+        let start = index.checked_sub(1).map_or(0, |before| self.ends[before]);
+        let packet = &self.data[start..end];
+        let samples = packet::samples(packet).ok()?;
+        Some((packet, samples as usize))
+    }
+
     /// Its packets, in order. Decoding one may still fail.
     pub fn packets(&self) -> impl ExactSizeIterator<Item = &[u8]> {
         let mut start = 0;

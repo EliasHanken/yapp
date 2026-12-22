@@ -12,6 +12,8 @@ license = "Apache-2.0 OR MIT"
 [dependencies]
 yapp-client-core = { path = "../client-core" }
 yapp-protocol = { path = "../protocol" }
+# Voice messages' files (src/clips/).
+yapp-ogg-opus = { path = "../ogg-opus" }
 # Pinned exactly: the SDK is pre-1.0 and its API moves between minor versions
 # (docs/research/livekit-spike.md). It links LiveKit's prebuilt libwebrtc; see
 # scripts/libwebrtc.sh for how that is fetched and checked.
@@ -68,7 +70,6 @@ windows = { version = "0.62", default-features = false, features = ["std", "Win3
 # this crate's distributed form, so its licence is unaffected (ADR-0001).
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-domain = { path = "../domain" }
-yapp-ogg-opus = { path = "../ogg-opus" }
 anyhow = "1"
 fastrand = "2"
 hound = "3.5"
