@@ -420,6 +420,8 @@ async fn env(pool: PgPool, max_cameras: usize) -> Env {
         // One test signs in over and over.
         login_attempts: (1_000, Duration::from_secs(1)),
         login_attempts_per_ip: (1_000, Duration::from_secs(1)),
+        // And turns the camera on and off faster than anyone does.
+        voice_changes_per_user: (1_000, Duration::from_secs(1)),
         ..support::server_config()
     };
     Env::with_config(pool, config).await
@@ -1107,6 +1109,8 @@ enum Off {
     /// Your seat went to another device of yours.
     Moved,
     CallLost,
+    /// The camera itself is gone.
+    Unplugged,
     SignedOut,
     Quit,
 }
@@ -1220,7 +1224,9 @@ async fn off_means_off_wherever_asking_for_the_camera_got_to(pool: PgPool) {
         .flat_map(|asked| ends_a_call.iter().map(move |off| (*asked, *off)))
         .chain(
             (alone.iter()).flat_map(|asked| ends_a_preview.iter().map(move |off| (*asked, *off))),
-        );
+        )
+        // Only one that is open can go.
+        .chain([On, Preview].map(|asked| (asked, Off::Unplugged)));
     for (asked, off) in pairs {
         join(&alice, room).await;
         let to_come = ask(&alice, &engine, asked).await;
@@ -1229,7 +1235,8 @@ async fn off_means_off_wherever_asking_for_the_camera_got_to(pool: PgPool) {
         match off {
             Off::You => {
                 let closed = to_come.preview.as_ref().map(CameraPreview::close);
-                alice.stop_camera().await;
+                let stopped = tokio::time::timeout(T, alice.stop_camera()).await;
+                assert!(stopped.is_ok(), "{asked:?}: still turning off");
                 if let Some(closed) = closed.filter(|_| to_come.opens.is_none()) {
                     closed.await;
                 }
@@ -1238,6 +1245,13 @@ async fn off_means_off_wherever_asking_for_the_camera_got_to(pool: PgPool) {
             Off::JoinedAnother => join(&alice, other).await,
             Off::Moved => join(&elsewhere, room).await,
             Off::CallLost => engine.report(engine.placed() - 1, CallEvent::Ended(CallEnd::Lost)),
+            Off::Unplugged => {
+                let ended = CallEvent::CameraEnded(CaptureEnd::SourceClosed);
+                match &to_come.preview {
+                    Some(_) => engine.preview(engine.previews().0 - 1, |p| p.events.send(ended)),
+                    None => engine.report(engine.placed() - 1, ended),
+                }
+            }
             Off::SignedOut => {
                 alice.clone().logout().await.unwrap();
                 gone = true;
@@ -1251,8 +1265,9 @@ async fn off_means_off_wherever_asking_for_the_camera_got_to(pool: PgPool) {
         let _ = to_come.answer.map(|answer| answer.send(true));
         let _ = to_come.opens.map(|opens| opens.send(()));
         let off_now = || async {
+            // Said to be off too, not turning off for good.
             !engine.camera_open()
-                && !matches!(alice.camera(), YourCamera::On | YourCamera::Starting)
+                && matches!(alice.camera(), YourCamera::Off | YourCamera::Stopped(_))
         };
         assert!(eventually(T, off_now).await, "{asked:?}, then {off:?}");
         tokio::time::sleep(Duration::from_millis(60)).await;
