@@ -509,6 +509,7 @@ impl Shell {
                 this.voice_message_out_of_sight(cx);
                 this.sight_changed(true, cx);
             }),
+            cx.observe_global::<crate::screen_lock::TellsOfLocks>(|_, cx| cx.notify()),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
                 // In a command's form or after its chip, ↑ in an empty field isn't "edit
                 // your last".

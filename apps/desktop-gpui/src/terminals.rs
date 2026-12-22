@@ -9,7 +9,8 @@
 //! what was there before the strip ([`Steady`]).
 //!
 //! It ends when the screen locks, the computer sleeps or someone else's session takes over:
-//! you'd no longer see what the others see.
+//! you'd no longer see what the others see. Where the app may not be told of a lock (some
+//! desktops on Linux), the strip says so.
 
 use std::collections::HashMap;
 
@@ -26,6 +27,7 @@ use yapp_protocol::http::VoiceStateDto;
 use crate::escape::Layer;
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
+use crate::screen_lock::TellsOfLocks;
 use crate::shell::Shell;
 use crate::terminal_screen::{Place, TerminalScreen, TerminalScreenEvent, terminal_name};
 use crate::theme::Theme;
@@ -46,14 +48,24 @@ pub(crate) struct Strip {
     pub stop: Option<&'static str>,
 }
 
+/// Said to whoever shares, or is about to, where a lock could go unnoticed.
+const UNNOTICED: &str =
+    "YAPP can't tell when this screen is locked. Stop sharing before you leave.";
+
 /// The strip while your terminal asks or is shared in `place`, where `others` people are
-/// besides you, and `watching` are the names of who sees it.
+/// besides you, and `watching` are the names of who sees it. `told`: the app is told when
+/// the screen locks, which ends it.
 pub(crate) fn strip(
     terminal: &YourTerminal,
     place: &str,
     others: usize,
     watching: &[String],
+    told: bool,
 ) -> Option<Strip> {
+    let and_unnoticed = |detail: String| match told {
+        true => detail,
+        false => format!("{detail} {UNNOTICED}"),
+    };
     Some(match terminal {
         YourTerminal::Off | YourTerminal::Stopped(_) => return None,
         YourTerminal::Asking => Strip {
@@ -62,13 +74,13 @@ pub(crate) fn strip(
                 1 => format!("Share this terminal with the other person in {place}?"),
                 n => format!("Share this terminal with the {n} others in {place}?"),
             },
-            detail: Some(
+            detail: Some(and_unnoticed(
                 "Everyone in the call can open it and sees what appears here, including keys \
                  and tokens. YAPP hides the keys and passwords it recognises, and misses \
                  others, especially in split panes and editors. Stopping can't undo what \
                  people saw."
                     .to_owned(),
-            ),
+            )),
             asks: true,
             stop: Some("Don't share"),
         },
@@ -80,7 +92,7 @@ pub(crate) fn strip(
         },
         YourTerminal::On { .. } => Strip {
             title: format!("You're sharing a terminal in {place}"),
-            detail: Some(watched_by(watching)),
+            detail: Some(and_unnoticed(watched_by(watching))),
             asks: false,
             stop: Some("Stop sharing"),
         },
@@ -237,7 +249,8 @@ impl Shell {
         if covered || yours != YourTerminal::Asking {
             self.terminals.share.gone();
         }
-        let Some(strip) = strip(&yours, place, others, &watching) else {
+        let told = TellsOfLocks::now(cx);
+        let Some(strip) = strip(&yours, place, others, &watching, told) else {
             let note = self.terminals.note.clone()?;
             return Some(self.render_note_bar("terminal-note-bar", note, cx, |this| {
                 this.terminals.note = None
@@ -551,7 +564,7 @@ mod tests {
 
     #[test]
     fn the_question_says_who_could_see_it_and_what() {
-        let asks = |others| strip(&YourTerminal::Asking, "Game night", others, &[]).unwrap();
+        let asks = |others| strip(&YourTerminal::Asking, "Game night", others, &[], true).unwrap();
         assert_eq!(asks(0).title, "Share this terminal in Game night?");
         assert_eq!(
             asks(1).title,
@@ -575,7 +588,7 @@ mod tests {
     fn while_it_is_shared_everyone_who_watches_is_named() {
         let on = |names: &[String]| {
             let on = YourTerminal::On { watchers: vec![] };
-            strip(&on, "lounge", 5, names).unwrap()
+            strip(&on, "lounge", 5, names, true).unwrap()
         };
         let nobody = on(&[]);
         assert_eq!(nobody.title, "You're sharing a terminal in lounge");
@@ -591,17 +604,35 @@ mod tests {
     }
 
     #[test]
+    fn where_a_lock_could_go_unnoticed_thats_said_before_and_while_you_share() {
+        for state in [YourTerminal::Asking, YourTerminal::On { watchers: vec![] }] {
+            let says = |told| {
+                let strip = strip(&state, "lounge", 1, &[], told).unwrap();
+                strip
+                    .detail
+                    .unwrap()
+                    .contains("Stop sharing before you leave.")
+            };
+            assert!(says(false), "{state:?}");
+            assert!(!says(true), "{state:?}");
+        }
+    }
+
+    #[test]
     fn only_asking_offers_to_share() {
         for state in [
             YourTerminal::Starting,
             YourTerminal::On { watchers: vec![] },
             YourTerminal::Stopping,
         ] {
-            assert!(!strip(&state, "lounge", 1, &[]).unwrap().asks, "{state:?}");
+            assert!(
+                !strip(&state, "lounge", 1, &[], true).unwrap().asks,
+                "{state:?}"
+            );
         }
-        assert_eq!(strip(&YourTerminal::Off, "lounge", 1, &[]), None);
+        assert_eq!(strip(&YourTerminal::Off, "lounge", 1, &[], false), None);
         let stopped = YourTerminal::Stopped(TerminalStop::You);
-        assert_eq!(strip(&stopped, "lounge", 1, &[]), None);
+        assert_eq!(strip(&stopped, "lounge", 1, &[], false), None);
     }
 
     #[test]

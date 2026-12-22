@@ -13,6 +13,7 @@ use yapp_terminal::wire::{Row, Run, Update};
 use crate::a11y_tree::{A11yTree, tree};
 #[cfg(unix)]
 use crate::lifecycle::PutAway;
+use crate::screen_lock::TellsOfLocks;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
 struct InCall<'a> {
@@ -32,6 +33,7 @@ fn in_call(cx: &mut TestAppContext) -> InCall<'_> {
         .map(|(n, who)| message(room, n, who, "hi"));
     let mut app = open(cx, vec![studio], said.collect());
     app.cx.simulate_resize(size(px(1440.0), px(900.0)));
+    app.cx.update(|_, cx| cx.set_global(TellsOfLocks(true)));
     let mira_shares = mira.id;
     let others = [mira.id, ola.id];
     app.shell(move |s, _, cx| {
@@ -216,6 +218,24 @@ fn a_closed_window_or_a_mere_question_stops_nothing(cx: &mut TestAppContext) {
         .cx
         .update(|_, cx| cx.set_global(PutAway::ScreenLocked));
     assert_eq!(answers.next_answer(), None, "nothing is shared yet");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn the_strip_says_when_a_lock_could_go_unnoticed(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.yours_is(YourTerminal::Asking);
+    for tells in [true, false] {
+        call.app
+            .cx
+            .update(|_, cx| cx.set_global(TellsOfLocks(tells)));
+        call.app.cx.run_until_parked();
+        let tree = call.tree();
+        let strip = tree.labelled("Share this terminal with the 2 others in lounge?");
+        let said = strip.description.clone().unwrap();
+        let warns = said.contains("YAPP can't tell when this screen is locked.");
+        assert_eq!(warns, !tells, "{said}");
+    }
 }
 
 #[cfg(unix)]

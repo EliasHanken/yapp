@@ -289,9 +289,13 @@ in the call see it live, and Stop ends it everywhere.
   the end. Nothing is printed into the program on the screen. If the answer was no, or it was
   stopped, one line says so when the shell ends.
 - **A locked screen, sleep and another user's session stop it**, as they do the camera: you no
-  longer see what the others see, nor that anyone does. You read why when you're back. Linux
-  doesn't tell the app of these yet, so there it goes on. A closed YAPP window doesn't stop
-  it, as the terminal is still in front of you.
+  longer see what the others see, nor that anyone does. You read why when you're back. On
+  Linux logind tells of them (`apps/desktop-gpui/src/screen_lock/linux.rs`), and of a lock
+  only if the desktop tells logind, as GNOME and KDE do. On other desktops, and where there
+  is no logind, the strip says before and while you share: "YAPP can't tell when this screen
+  is locked. Stop sharing before you leave." A screen that goes dark without a lock ends it
+  only on macOS. A closed YAPP window doesn't stop it, as the terminal is still in front of
+  you.
 - **Sending** (`crates/client-core/src/call/terminals/sharing.rs`): one packet is under way at
   a time and nothing waits behind it, so a blank screen is never late. One that LiveKit
   doesn't take within 1.5 s is given up, and everyone gets a fresh screen instead. Stop

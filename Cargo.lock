@@ -10767,6 +10767,7 @@ dependencies = [
  "yapp-protocol",
  "yapp-single-instance",
  "yapp-terminal",
+ "zbus 5.19.0",
 ]
 
 [[package]]
