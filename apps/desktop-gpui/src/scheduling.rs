@@ -55,9 +55,11 @@ impl Shell {
         };
         self.drop_problem();
         self.composer.input.update(cx, |c, cx| c.clear(window, cx));
+        let goes = self.goes(ComposeTarget::Channel);
         let replying_to = self.composer.take_reply();
         let options = SendOptions {
-            reply_to: replying_to.as_ref().map(|r| r.id),
+            reply_to: goes.reply_to,
+            thread_root: goes.thread_root,
             ..SendOptions::default()
         };
         let client = self.client.clone();

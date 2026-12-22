@@ -677,7 +677,7 @@ impl Shell {
                 }))
         });
         let files = (!row.attachments.is_empty()).then(|| {
-            self.render_attachments(&row, ComposeTarget::Thread, cx)
+            self.render_attachments(row, ComposeTarget::Thread, cx)
                 .into_any_element()
         });
         let gif = row

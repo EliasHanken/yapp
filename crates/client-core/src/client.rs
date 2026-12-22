@@ -914,6 +914,15 @@ impl ClientHandle {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Pretend the last connection said whether the server has threads, as `ready` would,
+    /// for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_threads(&self, has: bool) {
+        self.shared
+            .server_threads
+            .store(has, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The message in `channel` whose thread had a reply most recently, as held here.
     pub fn latest_thread(&self, channel: ChannelId) -> Result<Option<MessageView>> {
         match self.shared.cache.latest_thread(channel)? {

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use gpui::{Context, Task, Window};
 use yapp_client_core::cache::Timeline;
-use yapp_client_core::composer::ChipMessage;
+use yapp_client_core::composer::Answer;
 use yapp_client_core::{ClientError, ConnectionState, SendOptions};
 use yapp_domain::MessageBody;
 use yapp_media_livekit::clips::Recorded;
@@ -25,7 +25,7 @@ const OFFLINE: &str = "You're offline. Your voice message stays here: send it wh
 pub(super) struct Going {
     recorded: Arc<Recorded>,
     caption: String,
-    reply: Option<ChipMessage>,
+    reply: Option<Answer>,
     options: SendOptions,
     /// Under way: the server may have it, so it's too late to take it back.
     /// It's the upload and the send after it.
@@ -90,6 +90,7 @@ impl Shell {
         };
         self.drop_problem_in(target);
         let also_in_channel = self.also_send_wanted(target);
+        let goes = self.goes(target);
         let reply = self.composer_mut(target).and_then(|composer| {
             (composer.input).update(cx, |input, cx| input.clear(window, cx));
             composer.take_reply()
@@ -117,8 +118,8 @@ impl Shell {
                 recorded,
                 caption,
                 options: SendOptions {
-                    reply_to: reply.as_ref().map(|r| r.id),
-                    thread_root: timeline.thread_root(),
+                    reply_to: goes.reply_to,
+                    thread_root: goes.thread_root,
                     also_in_channel,
                     silent: silent || still_silent,
                     // Held here instead, before anything is uploaded.
@@ -129,8 +130,10 @@ impl Shell {
                 _task: task,
             }),
         });
+        // Listening ends with it.
         self.voice_messages.listener.stop_draft();
         self.keep_call_quiet(cx);
+        self.show_answered_thread(target, goes, window, cx);
     }
 
     /// Why it can't be sent as it is, if it can't: it stays in the composer.
@@ -202,7 +205,7 @@ impl Shell {
     }
 
     /// Undo, while it's held.
-    fn take_back_voice_message(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn take_back_voice_message(&mut self, cx: &mut Context<Self>) {
         let held = self.voice_messages.now.as_ref().is_some_and(
             |voice| matches!(&voice.stage, Stage::Going(going) if !going.is_uploading()),
         );
@@ -239,11 +242,7 @@ impl Shell {
             self.put_back_draft(timeline, &going.caption, cx);
         }
         let showing = self.composer_showing(timeline);
-        // Unless another reply was begun meanwhile.
-        match showing.and_then(|target| self.composer_mut(target)) {
-            Some(composer) => composer.reply_again(going.reply),
-            None => self.parked_drafts.reply_again(timeline, going.reply),
-        }
+        self.put_back_answer(timeline, going.reply);
         say(self, notice_line(showing), cx);
         cx.notify();
     }

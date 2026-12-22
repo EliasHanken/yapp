@@ -254,6 +254,21 @@ pub(crate) fn hear_everyone(room: &Room) {
     }
 }
 
+/// Asks again for every track in `room` that was asked for and hasn't come.
+///
+/// For after a reconnect: the SDK (0.13) tells of the tracks of a connection made anew
+/// before it sends over it, so what's asked for as they're published goes to the old one,
+/// and is lost.
+pub(crate) fn ask_again(room: &Room) {
+    for person in room.remote_participants().values() {
+        for publication in person.track_publications().values() {
+            if publication.is_desired() && !publication.is_subscribed() {
+                publication.set_subscribed(true);
+            }
+        }
+    }
+}
+
 /// `identity`'s tracks from `source` in `room`.
 fn tracks_of(room: &Room, identity: &str, source: TrackSource) -> Vec<RemoteTrackPublication> {
     room.remote_participants()

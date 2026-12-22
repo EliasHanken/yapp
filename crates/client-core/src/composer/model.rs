@@ -9,7 +9,7 @@ use yapp_domain::ChannelId;
 
 use super::action::{ActionKey, Effect};
 use super::args::ArgForm;
-use super::context::{ActionContext, Chip, ChipMessage};
+use super::context::{ActionContext, Chip};
 use super::list::{ListKey, ListOutcome};
 use super::recents::Recents;
 use super::registry::Registry;
@@ -311,14 +311,11 @@ impl Drafts {
         self.change(timeline, |draft| forget_files(draft, paths));
     }
 
-    /// What was sent from `timeline` failed while you were elsewhere: its draft answers
-    /// `message` again, unless it has another chip by now.
-    pub fn reply_again(&mut self, timeline: Timeline, message: Option<ChipMessage>) {
-        let Some(message) = message else {
-            return;
-        };
+    /// `chip` is `timeline`'s draft's again, unless it has another: what it was sent with
+    /// was taken back while you were elsewhere.
+    pub fn put_back_chip(&mut self, timeline: Timeline, chip: Chip) {
         let draft = self.by_timeline.entry(timeline).or_default();
-        draft.chip.get_or_insert(Chip::Reply(message));
+        draft.chip.get_or_insert(chip);
     }
 
     /// The chip of `timeline`'s draft was sent while you were elsewhere.
@@ -359,7 +356,7 @@ mod tests {
     use super::*;
     use crate::composer::sources::People;
     use crate::composer::sources::testing::in_channel;
-    use crate::composer::{Action, ChipMessage, Section, Session, Trigger, Visual};
+    use crate::composer::{Action, Answer, ChipMessage, Section, Session, Trigger, Visual};
     use yapp_domain::{ChannelId, MessageId, UserId};
     use yapp_protocol::http::UserDto;
 
@@ -446,6 +443,7 @@ mod tests {
             spoken: "Send later".into(),
             keys: None,
             terms: vec!["Send later".into()],
+            also: "",
             effect: Effect::Run,
         };
         let session = Session {
@@ -463,11 +461,11 @@ mod tests {
     }
 
     fn reply_to(author: &str) -> Chip {
-        Chip::Reply(ChipMessage {
+        Chip::Reply(Answer::here(ChipMessage {
             id: MessageId::new(),
             author: author.into(),
             snippet: "flags show in colour now".into(),
-        })
+        }))
     }
 
     fn file(name: &str) -> Attachment {

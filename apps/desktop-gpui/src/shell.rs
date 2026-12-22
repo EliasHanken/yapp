@@ -27,7 +27,6 @@ use crate::avatar::ProfileImages;
 use crate::bench;
 use crate::channel_menu::opening::Place;
 use crate::composer::ComposeTarget;
-use crate::confirm::Confirmation;
 use crate::editing::Editing;
 use crate::icons::{Icon, icon};
 use crate::members::{MembersEvent, MembersPanel, MembersTarget};
@@ -794,7 +793,7 @@ impl Shell {
     }
 
     /// Sign out here: revoke the session, delete local data, back to sign-in.
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.end_session(None, cx);
     }
 
@@ -1588,14 +1587,7 @@ impl Shell {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Dismiss => this.close_modal(window, cx),
-                SettingsEvent::SignOut => {
-                    let ask = crate::confirm::asks::sign_out(this.voice_messages.is_unsent());
-                    let confirmation = Confirmation::new(ask, cx, |this: &mut Self, window, cx| {
-                        this.close_modal(window, cx);
-                        this.sign_out(cx);
-                    });
-                    this.ask(confirmation, window, cx);
-                }
+                SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::RestartToUpdate => {
                     this.before_quitting(window, cx, |this, cx| this.restart_to_update(cx))
@@ -1889,10 +1881,12 @@ impl Shell {
         let rt = self.rt.clone();
         let role = self.workspaces.get(self.ws_ix).map(|w| w.role);
         let pages = crate::settings::find::known_pages(&client, role);
-        let workspace = self.shown_workspace();
+        let workspace = self.workspace_and_role();
+        let (been, in_composer) = (self.been(), self.composers_actions(cx));
         let overlay = cx.new(|cx| {
             SearchOverlay::new(client, rt, channels, workspace, theme, window, cx)
                 .with_settings(pages)
+                .with_actions_and_places(in_composer, been, cx)
         });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
@@ -1993,8 +1987,13 @@ impl Shell {
         .detach();
     }
 
-    /// Run an action picked in the ⌘K palette.
-    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    /// Run an action picked in the ⌘K or ⌘J palette.
+    pub(crate) fn run_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match command {
             Command::Settings => self.toggle_settings(window, cx),
             Command::NewChannel => self.new_channel(window, cx),
@@ -2017,6 +2016,22 @@ impl Shell {
             Command::Camera => self.open_camera_dialog(window, cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
+            Command::InvitePeople => self.invite_people(self.ws_ix, window, cx),
+            Command::Friends => self.open_friends(window, cx),
+            Command::AddFriend => self.add_friend(window, cx),
+            Command::Requests => self.open_requests(window, cx),
+            Command::Threads => self.open_threads(window, cx),
+            Command::Reminders => self.open_reminders(window, cx),
+            Command::Details => self.toggle_details(cx),
+            Command::ShareScreen | Command::StopSharing => self.share_or_stop(window, cx),
+            Command::Status(presence) => self.set_presence(presence, cx),
+            Command::StatusSentence => self.open_status_editor(window, cx),
+            Command::Theme(choice) => self.set_theme_to(choice, cx),
+            Command::WhatsNew => self.open_whats_new(window, cx),
+            Command::SignOut => self.ask_to_sign_out(window, cx),
+            Command::InComposer(builtin) => {
+                self.run_builtin(self.writing_in(), builtin, window, cx)
+            }
         }
     }
 
@@ -2921,7 +2936,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(this.writing_in(), cx)),
             )
             .on_action(
-                cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_on_last(window, cx)),
+                cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_key(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &crate::message_row::FocusRows, window, cx| {

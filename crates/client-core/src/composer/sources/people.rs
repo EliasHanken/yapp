@@ -42,6 +42,7 @@ fn person(p: &UserDto) -> Action {
         keys: None,
         // The username first: it's unique, a display name may not be.
         terms: vec![p.username.clone(), p.display_name.clone()],
+        also: "",
         effect: Effect::Insert(format!("@{} ", p.username)),
     }
 }
