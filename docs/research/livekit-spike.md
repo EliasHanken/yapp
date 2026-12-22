@@ -329,6 +329,12 @@ person's audio track among `room.remote_participants()`, and applies it to track
 subscribed later as deafen does), and `ClientHandle::set_person_volume(user, gain)`
 stored per device in the preferences beside the device picks.
 
+**Update, 2026-12-22:** our glue now has a hook at the same point, for making everyone
+equally loud (`PlayoutProcessor`, third_party/README.md): a function per remote track,
+before the mixer. A volume per person should go there, after the evening out
+(`crates/media-livekit/src/even/`), not through `SetVolume`: that one applies first, and
+the evening out would undo it.
+
 ## 11. Several people, bad networks, mouth-to-ear delay (slice 6)
 
 Issue #14. Tests in `crates/media-livekit/tests/`; every participant is a headless client
