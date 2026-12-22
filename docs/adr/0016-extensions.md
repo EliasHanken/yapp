@@ -69,7 +69,11 @@ details later slices build on, so they can be built in parallel without guessing
    the bot API (`/v1/bot/...`, its WebSocket), and a session token never works there: the
    two are looked up in different tables, so neither can stand in for the other. When
    the admin isn't the developer, they hand the token over themselves; an OAuth-style
-   handover is later work.
+   handover is later work. A token reads what its bot reads, so an admin outside a private
+   channel the bot was let into can't make a new one, nor approve an upgrade that adds
+   `messages:read`, nor enable a disabled bot that has it (`409 conflict`, saying to ask
+   an admin who is in the channel, or to uninstall and install again). The app's developer
+   gets no exception. Disabling and uninstalling are always open to every admin.
 8. **Lifecycle.**
 
    | State or step | What happens |
