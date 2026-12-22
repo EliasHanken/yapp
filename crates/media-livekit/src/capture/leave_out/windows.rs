@@ -1,0 +1,161 @@
+//! This process's windows, as Windows lists them, and `SetWindowDisplayAffinity`.
+#![allow(unsafe_code)] // Win32 calls; each block says why it is sound.
+
+use std::ffi::c_void;
+use std::sync::Mutex;
+
+use windows::Wdk::System::SystemServices::RtlGetVersion;
+use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SetWindowDisplayAffinity,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_DISPLAY_AFFINITY,
+};
+use windows::core::BOOL;
+
+use super::{LeftOut, OurWindow, OurWindows, Shares};
+
+/// Windows 10 2004, the first that leaves a window out. Before it the same call paints the
+/// window black in every capture instead, hiding what is behind it.
+const FIRST_BUILD: u32 = 19041;
+
+static SHARES: Mutex<Shares> = Mutex::new(Shares::none());
+
+/// Whether this Windows can leave a window out of captures.
+pub(in crate::capture) fn supported() -> bool {
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a structure of ours that says its own size, only written during the call.
+    let answer = unsafe { RtlGetVersion(&mut version) };
+    answer.is_ok() && version.dwBuildNumber >= FIRST_BUILD
+}
+
+/// Keep this app's windows out of every capture while the answer lives; none where
+/// Windows can't.
+pub(in crate::capture) fn leave_out() -> Option<LeftOut<'static, ThisProcess>> {
+    supported().then(|| LeftOut::new(&SHARES, ThisProcess))
+}
+
+/// The top-level windows of this process.
+pub(in crate::capture) struct ThisProcess;
+
+impl OurWindows for ThisProcess {
+    fn all(&self) -> Vec<OurWindow> {
+        let mut ours: Vec<OurWindow> = Vec::new();
+        // SAFETY: `note` takes the parameter as the list it is, which outlives the call;
+        // Windows calls it on this thread, before returning.
+        let listed = unsafe { EnumWindows(Some(note), LPARAM(&raw mut ours as isize)) };
+        if let Err(e) = listed {
+            tracing::warn!(error = %e, "couldn't list this app's windows");
+        }
+        ours
+    }
+
+    fn leave_out(&self, id: isize) -> bool {
+        set(id, WDA_EXCLUDEFROMCAPTURE)
+            .inspect_err(|e| tracing::debug!(error = %e, "a window stays in the share"))
+            .is_ok()
+    }
+
+    fn put_back(&self, id: isize) {
+        // It may have closed since.
+        let _ = set(id, WDA_NONE);
+    }
+}
+
+fn set(id: isize, affinity: WINDOW_DISPLAY_AFFINITY) -> windows::core::Result<()> {
+    // SAFETY: Windows checks the handle, and refuses one that is gone or another
+    // process's.
+    unsafe { SetWindowDisplayAffinity(HWND(id as *mut c_void), affinity) }
+}
+
+/// Adds `window` to the list behind `ours`, if it is this process's.
+extern "system" fn note(window: HWND, ours: LPARAM) -> BOOL {
+    let mut process = 0;
+    // SAFETY: a window Windows just listed, and a number of ours to write to.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    if process == std::process::id() {
+        // SAFETY: the list `all` passed, which nothing else touches during its call.
+        let ours = unsafe { &mut *(ours.0 as *mut Vec<OurWindow>) };
+        ours.push(OurWindow {
+            id: window.0 as isize,
+            // SAFETY: only reads the window's state.
+            visible: unsafe { IsWindowVisible(window) }.as_bool(),
+        });
+    }
+    true.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, GetWindowDisplayAffinity, MSG, PM_REMOVE,
+        PeekMessageW, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    fn affinity(window: HWND) -> WINDOW_DISPLAY_AFFINITY {
+        let mut affinity = 0;
+        // SAFETY: a window of this test, and a number of ours to write to.
+        unsafe { GetWindowDisplayAffinity(window, &mut affinity) }.expect("the window is open");
+        WINDOW_DISPLAY_AFFINITY(affinity)
+    }
+
+    /// Run `work` on another thread, as a share does, while this one answers its window's
+    /// messages, as the app does.
+    fn meanwhile<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|s| {
+            let working = s.spawn(work);
+            while !working.is_finished() {
+                let mut message = MSG::default();
+                // SAFETY: a message of ours to write to, handed on as it came.
+                unsafe {
+                    while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&message);
+                    }
+                }
+                std::thread::yield_now();
+            }
+            working.join().expect("no panic")
+        })
+    }
+
+    #[test]
+    fn windows_leaves_a_window_of_ours_out_until_the_share_ends() {
+        // SAFETY: a plain window of a class Windows has, closed below on this thread.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("YAPP's test of leaving a window out"),
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a window opens");
+        assert_eq!(affinity(window), WDA_NONE);
+
+        let share = meanwhile(|| {
+            let share = leave_out().expect("Windows 10 2004 or later");
+            share.look_again();
+            share
+        });
+        assert_eq!(affinity(window), WDA_EXCLUDEFROMCAPTURE);
+
+        meanwhile(move || drop(share));
+        assert_eq!(affinity(window), WDA_NONE, "screenshots show it again");
+        // SAFETY: the window made above, on its own thread.
+        unsafe { DestroyWindow(window) }.expect("it closes");
+    }
+}

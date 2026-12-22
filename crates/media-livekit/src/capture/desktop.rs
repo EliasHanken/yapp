@@ -12,10 +12,10 @@
 //! only [`ShareTarget::SystemPicker`] shares, and the portal's own picker opens when
 //! the person starts it.
 //!
-//! A whole screen includes this app's own windows here: libwebrtc can leave out one
-//! window (`SetExcludedWindow`), but the SDK doesn't expose it, and the portal decides
-//! for itself. So the app doesn't draw a screen shared here, nor what the portal picked
-//! (it may be one), for you ([`shows_this_app`]).
+//! On Windows this app's own windows are left out of a screen shared, by Windows itself
+//! ([`super::leave_out`]). On Linux a screen includes them: X11 copies what is on it, and
+//! the portal has no option to leave a window out. So the app doesn't draw a screen shared
+//! there, nor what the portal picked (it may be one), for you ([`shows_this_app`]).
 //!
 //! Not yet run on Windows or Linux: the first measurements belong to #25 and #26
 //! (frame rate and CPU at 1080p60, and the watcher's H.264 decoder).
@@ -46,6 +46,9 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_EVERY: Duration = Duration::from_millis(20);
 /// Frames asked for a second.
 const FPS: u32 = 60;
+/// Between looks for windows of ours opened during a share, to leave them out too: one
+/// is in the share no longer than this.
+const LOOK_AGAIN_EVERY: Duration = Duration::from_millis(100);
 
 /// What to capture, as the capturer takes it.
 #[derive(Debug, PartialEq)]
@@ -87,6 +90,7 @@ fn support(portal: bool) -> ShareSupport {
         // Our own picker closes; the portal's request ends with its capturer. (Not yet
         // seen on screen under Wayland.)
         picker_closes: true,
+        leaves_app_out: can_leave_app_out(),
     }
 }
 
@@ -172,8 +176,8 @@ impl ScreenSource for DesktopCapture {
             ShareTarget::SystemPicker => PICK_WAIT + OPEN_TIMEOUT,
             ShareTarget::Window(_) | ShareTarget::Screen(_) => OPEN_TIMEOUT,
         };
-        let size = match answer_unless_called_off(&open, wanted, timeout) {
-            Ok(size) => size?,
+        let found = match answer_unless_called_off(&open, wanted, timeout) {
+            Ok(found) => found?,
             Err(NoAnswer::CalledOff) => {
                 // The capturer's thread stops looking and ends.
                 called_off.store(true, Ordering::SeqCst);
@@ -185,21 +189,64 @@ impl ScreenSource for DesktopCapture {
             }
         };
         Ok(Box::new(Opened {
-            size,
+            size: found.size,
             start,
-            shows_this_app: shows_this_app(target),
+            shows_this_app: found.shows_this_app,
         }))
     }
 }
 
-/// Whether sharing `target` here captures this app's own windows too. A window of this
-/// app shared on its own isn't told apart from others' (its id is the system's), so it
-/// counts as not.
-fn shows_this_app(target: ShareTarget) -> bool {
+/// Whether this system can leave this app's own windows out of a screen it captures.
+fn can_leave_app_out() -> bool {
+    #[cfg(target_os = "windows")]
+    return super::leave_out::windows::supported();
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+/// Whether sharing `target` here captures this app's own windows too, `left_out` if they
+/// were taken out of the screen. A window of this app shared on its own isn't told apart
+/// from others' (its id is the system's), so it counts as not.
+fn shows_this_app(target: ShareTarget, left_out: bool) -> bool {
     match target {
-        ShareTarget::Screen(_) | ShareTarget::SystemPicker => true,
+        ShareTarget::Screen(_) => !left_out,
+        ShareTarget::SystemPicker => true,
         ShareTarget::Window(_) => false,
     }
+}
+
+/// This app's own windows kept out of the screen being shared, where the system can.
+struct WithoutUs {
+    #[cfg(target_os = "windows")]
+    left_out: Option<super::leave_out::LeftOut<'static, super::leave_out::windows::ThisProcess>>,
+}
+
+impl WithoutUs {
+    fn sharing(target: ShareTarget) -> Self {
+        #[cfg(not(target_os = "windows"))]
+        let _ = target;
+        WithoutUs {
+            #[cfg(target_os = "windows")]
+            left_out: match target {
+                ShareTarget::Screen(_) => super::leave_out::windows::leave_out(),
+                ShareTarget::Window(_) | ShareTarget::SystemPicker => None,
+            },
+        }
+    }
+
+    /// Leave out windows opened since, too. Whether none of ours is captured.
+    fn look_again(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        return self.left_out.as_ref().is_some_and(|o| o.look_again());
+        #[cfg(not(target_os = "windows"))]
+        false
+    }
+}
+
+/// What the capturer's thread found.
+struct Found {
+    size: FrameSize,
+    shows_this_app: bool,
 }
 
 /// Starts capture on the capturer's thread; dropped unstarted, the thread ends.
@@ -246,11 +293,11 @@ struct Shared {
     gone: bool,
 }
 
-/// The capturer's thread: find `target`, say its size on `opened`, then capture once
+/// The capturer's thread: find `target`, say what it is on `opened`, then capture once
 /// told to on `start`, until stopped.
 fn run(
     target: ShareTarget,
-    opened: &mpsc::Sender<Result<FrameSize, CaptureError>>,
+    opened: &mpsc::Sender<Result<Found, CaptureError>>,
     start: &mpsc::Receiver<(FrameOut, Arc<AtomicBool>)>,
     called_off: &AtomicBool,
 ) {
@@ -297,6 +344,9 @@ fn run(
         // main loop, the `glib-main-loop` feature).
         Wanted::Picker => None,
     };
+    // Before the first frame, and until this thread ends, however it does.
+    let without_us = WithoutUs::sharing(target);
+    without_us.look_again();
     let shared = Arc::new(Mutex::new(Shared::default()));
     let on_frame = shared.clone();
     capturer.start_capture(source, move |result| {
@@ -332,18 +382,28 @@ fn run(
         }
         std::thread::sleep(PROBE_EVERY);
     };
-    let failed = size.is_err();
-    if opened.send(size).is_err() || failed {
+    let found = size.map(|size| Found {
+        size,
+        shows_this_app: shows_this_app(target, without_us.look_again()),
+    });
+    let failed = found.is_err();
+    if opened.send(found).is_err() || failed {
         return;
     }
     let Ok((out, stop)) = start.recv() else {
         return;
     };
+    without_us.look_again();
     lock().out = Some(out);
 
     let every = Duration::from_secs(1) / FPS;
     let mut next = Instant::now();
+    let mut looked = next;
     while !stop.load(Ordering::SeqCst) {
+        if looked.elapsed() >= LOOK_AGAIN_EVERY {
+            without_us.look_again();
+            looked = Instant::now();
+        }
         // Grabs and calls back before returning.
         capturer.capture_frame();
         if lock().gone {
@@ -420,16 +480,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_screen_and_what_the_portal_picks_show_this_app_and_a_window_doesnt() {
+    fn a_screen_shows_this_app_unless_its_windows_were_left_out_and_a_window_doesnt() {
+        assert!(shows_this_app(ShareTarget::Screen(0), false));
+        assert!(!shows_this_app(ShareTarget::Screen(0), true));
         assert!(
-            shows_this_app(ShareTarget::Screen(0)),
-            "its windows can't be left out"
-        );
-        assert!(
-            shows_this_app(ShareTarget::SystemPicker),
+            shows_this_app(ShareTarget::SystemPicker, false),
             "the portal may pick a screen"
         );
-        assert!(!shows_this_app(ShareTarget::Window(11)));
+        assert!(!shows_this_app(ShareTarget::Window(11), false));
     }
 
     #[test]

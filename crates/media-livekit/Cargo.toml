@@ -61,9 +61,10 @@ objc2-av-foundation = { version = "0.3", default-features = false, features = ["
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCScreenshotManager", "SCError", "SCContentSharingPicker", "block2", "dispatch2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
 
 # Camera capture on Windows (src/capture/win_camera/), through Media Foundation. The same
-# version GPUI and cpal use.
+# version GPUI and cpal use. And keeping the app's own windows out of a screen share
+# (src/capture/leave_out/windows.rs).
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", default-features = false, features = ["std", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemServices", "Win32_System_Threading"] }
+windows = { version = "0.62", default-features = false, features = ["std", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # AGPL server used only to run the end-to-end test; dev-dependencies are not part of

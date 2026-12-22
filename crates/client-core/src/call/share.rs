@@ -95,6 +95,8 @@ pub struct ShareSupport {
     /// share is called off while it is open. macOS's can't be: the person picks or
     /// cancels there.
     pub picker_closes: bool,
+    /// Whether a whole screen is shared without this app's own windows on it.
+    pub leaves_app_out: bool,
 }
 
 impl ShareSupport {
@@ -104,6 +106,7 @@ impl ShareSupport {
             picking: SharePicking::Unavailable(why.into()),
             system_audio: false,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 }
