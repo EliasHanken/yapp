@@ -223,6 +223,8 @@ impl LiveKitCall {
         let meter = meter::watch(track, events.clone());
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
+        let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
+        let sent = [Some(&sharer.sent), camera.as_ref().map(|c| &c.sent)];
         let follower = tokio::spawn(follow(
             room.clone(),
             room_events,
@@ -236,14 +238,14 @@ impl LiveKitCall {
                 voices: voices.clone(),
             },
             watchers.clone(),
-            vec![sharer.sent.clone()],
+            sent.into_iter().flatten().cloned().collect(),
         ));
         let (platform, at_start) = match devices {
             Some(opened) => (Some(opened.platform), opened.at_start),
             None => (None, (Ok(()), Ok(()))),
         };
         let call = LiveKitCall {
-            camera: cameras.map(|cameras| CameraSender::new(cameras, events_for_share)),
+            camera,
             sharer,
             watchers,
             voices,

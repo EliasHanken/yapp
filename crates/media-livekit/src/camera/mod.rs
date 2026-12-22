@@ -33,6 +33,7 @@ use yapp_client_core::call::{
 use crate::capture::{
     CameraInfo, CameraPermission, CameraSource, Capture, CaptureError, FrameSize, Preview,
 };
+use crate::sent::Sent;
 use effects::masks::MakeSegmenter;
 use effects::{Effects, Looks};
 pub(crate) use own_view::own_view;
@@ -86,6 +87,8 @@ pub(crate) struct CameraSender {
     now: Arc<Mutex<Option<Published>>>,
     /// Counts starts and stops, so a late word from an old camera doesn't end the next.
     turns: Arc<AtomicU64>,
+    /// The camera's track, as it's in the room.
+    pub(crate) sent: Sent,
     /// Where your camera is drawn for you, for each camera in this call.
     pub(crate) preview: Preview,
     /// The effect on each camera in this call: strong blur until set.
@@ -96,7 +99,6 @@ pub(crate) struct CameraSender {
 
 /// A camera that is up.
 struct Published {
-    publication: LocalTrackPublication,
     /// Dropping it closes the camera.
     _capture: Capture,
 }
@@ -108,6 +110,7 @@ impl CameraSender {
             events,
             now: Arc::default(),
             turns: Arc::default(),
+            sent: Sent::new(TrackSource::Camera),
             preview: Preview::default(),
             looks: Looks::default(),
             segmenter: effects::selfie(),
@@ -134,6 +137,7 @@ impl CameraSender {
             self.preview.clone(),
         );
         let (looks, segmenter) = (self.looks.clone(), self.segmenter.clone());
+        let sent = self.sent.clone();
         let turn = turns.fetch_add(1, Ordering::SeqCst) + 1;
         let starting = tokio::spawn(async move {
             let mut now = now.lock().await;
@@ -158,10 +162,13 @@ impl CameraSender {
                 }
             });
             let effects = Effects::new(looks, segmenter, tell);
-            let published = publish(&room, cameras, setup, preview, effects, wanted, ended).await?;
+            let size = Sending::of(setup.quality).size();
+            let (stage, track) = Stage::new(size, preview, effects);
+            let into = stage.input(FPS, ended);
+            let published = publish(&room, &sent, cameras, setup, track, into, wanted).await?;
             // Turned off, or the call closed, while this started.
             if turns.load(Ordering::SeqCst) != turn {
-                unpublish(&room, published).await;
+                unpublish(&room, &sent, published).await;
                 return Err(called_off());
             }
             *now = Some(published);
@@ -176,13 +183,13 @@ impl CameraSender {
 
     /// Unpublish the camera and close it, if there is one.
     pub(crate) fn stop(&self, room: Arc<Room>) -> impl Future<Output = ()> + Send + 'static {
-        let (now, turns) = (self.now.clone(), self.turns.clone());
+        let (now, turns, sent) = (self.now.clone(), self.turns.clone(), self.sent.clone());
         // Counted before waiting for the lock: a camera still starting holds it, and
         // sees from this that it was called off.
         turns.fetch_add(1, Ordering::SeqCst);
         let stopping = tokio::spawn(async move {
             if let Some(old) = now.lock().await.take() {
-                unpublish(&room, old).await;
+                unpublish(&room, &sent, old).await;
             }
         });
         async move {
@@ -199,38 +206,29 @@ impl CameraSender {
     }
 }
 
-/// Publish a camera track fed by a new stage with `effects`, then open the camera into
-/// that stage, if it's still `wanted`.
+/// Publish the camera's `track`, then open the camera into its stage, if it's still
+/// `wanted`.
 async fn publish(
     room: &Room,
+    sent: &Sent,
     cameras: Arc<dyn CameraSource>,
     setup: CameraSetup,
-    preview: Preview,
-    effects: Effects,
+    track: LocalVideoTrack,
+    into: CameraIn,
     wanted: impl Fn() -> bool + Send + 'static,
-    ended: impl Fn(CaptureEnd) + Send + Sync + 'static,
 ) -> Result<Published, CallError> {
     let sending = Sending::of(setup.quality);
     let size = sending.size();
-    let (stage, track) = Stage::new(size, preview, effects);
-    let publication = room
-        .local_participant()
-        .publish_track(LocalTrack::Video(track), publish_options(sending))
+    sent.publish(room, track, publish_options(sending))
         .await
         .map_err(|e| CallError::Camera(format!("couldn't send the camera: {e}")))?;
-    match open(cameras, setup.camera, stage.input(FPS, ended), wanted).await {
+    match open(cameras, setup.camera, into, wanted).await {
         Ok(capture) => {
             tracing::info!(width = size.width, height = size.height, "camera on");
-            Ok(Published {
-                publication,
-                _capture: capture,
-            })
+            Ok(Published { _capture: capture })
         }
         Err(e) => {
-            let _ = room
-                .local_participant()
-                .unpublish_track(&publication.sid())
-                .await;
+            sent.unpublish(room).await;
             Err(e)
         }
     }
@@ -312,19 +310,9 @@ pub(crate) async fn allow(cameras: Arc<dyn CameraSource>) -> Result<(), CallErro
 }
 
 /// Close the camera, then take the track out of the room.
-async fn unpublish(room: &Room, camera: Published) {
-    let Published {
-        publication,
-        _capture: capture,
-    } = camera;
-    drop(capture);
-    if let Err(e) = room
-        .local_participant()
-        .unpublish_track(&publication.sid())
-        .await
-    {
-        tracing::debug!(error = %e, "taking the camera out of the room");
-    }
+async fn unpublish(room: &Room, sent: &Sent, camera: Published) {
+    drop(camera);
+    sent.unpublish(room).await;
 }
 
 /// How a camera is published (see the top for why).

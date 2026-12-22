@@ -125,20 +125,21 @@ impl Placed {
         tokio::time::timeout(T, looking).await.expect("in time");
     }
 
-    /// Whether `source` stays gone: past the end of a reconnect still going on.
-    async fn stays_gone(&self, source: &str) -> bool {
+    /// Whether `video` stays gone, past the end of a reconnect still going on: from the
+    /// call's own list too, as LiveKit names a track only once a picture of it came.
+    async fn stays_gone(&self, video: Video) -> bool {
         self.wait(|p| p.call.room.connection_state() == ConnectionState::Connected)
             .await;
         tokio::time::sleep(Duration::from_secs(2)).await;
-        !self.carried(source).await
+        self.sids(video.source()).is_empty() && !self.carried(video.name()).await
     }
 }
 
 impl Placed {
-    /// As if the SDK couldn't publish the video from `source` anew: out of the room behind
+    /// As if the SDK couldn't publish `video` anew: out of the room behind
     /// the call's back, and a full reconnect that ends without it.
-    async fn reconnect_without(&self, source: TrackSource) {
-        for sid in self.sids(source) {
+    async fn reconnect_without(&self, video: Video) {
+        for sid in self.sids(video.source()) {
             let me = self.call.room.local_participant();
             me.unpublish_track(&sid).await.unwrap();
         }
@@ -158,73 +159,142 @@ impl Placed {
     }
 }
 
-const SCREEN: &str = "SCREEN_SHARE";
+/// What a call sends and stops: your share, or your camera.
+#[derive(Clone, Copy)]
+enum Video {
+    Share,
+    Camera,
+}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_share_stopped_after_a_full_reconnect_is_out_of_the_room() {
+impl Video {
+    fn source(self) -> TrackSource {
+        match self {
+            Video::Share => TrackSource::Screenshare,
+            Video::Camera => TrackSource::Camera,
+        }
+    }
+
+    /// LiveKit's name for it.
+    fn name(self) -> &'static str {
+        match self {
+            Video::Share => "SCREEN_SHARE",
+            Video::Camera => "CAMERA",
+        }
+    }
+
+    async fn start(self, call: &LiveKitCall) {
+        match self {
+            Video::Share => call.share(ShareTarget::Screen(1)).await.map(drop),
+            Video::Camera => call.start_camera(CameraSetup::default()).await,
+        }
+        .unwrap();
+    }
+
+    async fn stop(self, call: &LiveKitCall) {
+        match self {
+            Video::Share => call.stop_sharing().await,
+            Video::Camera => call.stop_camera().await,
+        }
+    }
+}
+
+async fn stopped_after_a_full_reconnect_its_out_of_the_room(video: Video) {
     let Some(placed) = placed().await else { return };
-    placed.call.share(ShareTarget::Screen(1)).await.unwrap();
-    assert!(placed.comes_to_carry(SCREEN, true).await);
-    let before = placed.sids(TrackSource::Screenshare);
+    video.start(&placed.call).await;
+    assert!(placed.comes_to_carry(video.name(), true).await);
+    let before = placed.sids(video.source());
 
     placed.reconnect_in_full().await;
     let anew = |p: &Placed| {
-        let now = p.sids(TrackSource::Screenshare);
+        let now = p.sids(video.source());
         !now.is_empty() && now != before
     };
     placed.wait(anew).await;
-    placed.call.stop_sharing().await;
-    assert!(placed.comes_to_carry(SCREEN, false).await, "still sent");
-    assert!(placed.stays_gone(SCREEN).await);
+    assert!(placed.comes_to_carry(video.name(), true).await);
+    video.stop(&placed.call).await;
+    assert!(
+        placed.comes_to_carry(video.name(), false).await,
+        "still sent"
+    );
+    assert!(placed.stays_gone(video).await, "still published");
     Box::new(placed.call).hang_up().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_share_stopped_during_a_full_reconnect_doesnt_come_back() {
+async fn stopped_during_a_full_reconnect_it_doesnt_come_back(video: Video) {
     let Some(placed) = placed().await else { return };
-    placed.call.share(ShareTarget::Screen(1)).await.unwrap();
-    assert!(placed.comes_to_carry(SCREEN, true).await);
+    video.start(&placed.call).await;
+    assert!(placed.comes_to_carry(video.name(), true).await);
 
     placed.reconnect_in_full().await;
     // Out of the room, and on its way back in.
-    placed
-        .wait(|p| p.sids(TrackSource::Screenshare).is_empty())
-        .await;
-    placed.call.stop_sharing().await;
-    assert!(placed.stays_gone(SCREEN).await, "came back");
+    placed.wait(|p| p.sids(video.source()).is_empty()).await;
+    video.stop(&placed.call).await;
+    assert!(placed.stays_gone(video).await, "came back");
     Box::new(placed.call).hang_up().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_share_a_reconnect_lost_is_said_to_have_ended() {
+/// Why `video` ended by itself, if `heard` says so.
+fn ended(video: Video, heard: &CallEvent) -> Option<CaptureEnd> {
+    match (video, heard) {
+        (Video::Share, CallEvent::ShareEnded(end))
+        | (Video::Camera, CallEvent::CameraEnded(end)) => Some(end.clone()),
+        _ => None,
+    }
+}
+
+async fn lost_in_a_reconnect_its_said_to_have_ended(video: Video) {
     let Some(mut placed) = placed().await else {
         return;
     };
-    placed.call.share(ShareTarget::Screen(1)).await.unwrap();
-    placed.reconnect_without(TrackSource::Screenshare).await;
-    let ended = |heard| match heard {
-        CallEvent::ShareEnded(end) => Some(end),
-        _ => None,
-    };
-    let why = placed.hears(ended).await;
+    video.start(&placed.call).await;
+    placed.reconnect_without(video).await;
+    let why = placed.hears(|heard| ended(video, &heard)).await;
     assert!(matches!(why, CaptureEnd::Failed(_)), "{why:?}");
     Box::new(placed.call).hang_up().await;
 }
 
-/// One that was sent anew goes on.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_share_sent_again_after_a_reconnect_goes_on() {
+async fn sent_again_after_a_reconnect_it_goes_on(video: Video) {
     let Some(mut placed) = placed().await else {
         return;
     };
-    placed.call.share(ShareTarget::Screen(1)).await.unwrap();
+    video.start(&placed.call).await;
     placed.reconnect_in_full().await;
     let over = |heard| matches!(heard, CallEvent::Reconnected).then_some(());
     placed.hears(over).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     while let Ok(heard) = placed.heard.try_recv() {
-        assert!(!matches!(heard, CallEvent::ShareEnded(_)), "{heard:?}");
+        assert_eq!(ended(video, &heard), None);
     }
-    assert!(placed.comes_to_carry(SCREEN, true).await);
+    assert!(placed.comes_to_carry(video.name(), true).await);
     Box::new(placed.call).hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_stopped_after_a_full_reconnect_is_out_of_the_room() {
+    stopped_after_a_full_reconnect_its_out_of_the_room(Video::Share).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_stopped_after_a_full_reconnect_is_out_of_the_room() {
+    stopped_after_a_full_reconnect_its_out_of_the_room(Video::Camera).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_stopped_during_a_full_reconnect_doesnt_come_back() {
+    stopped_during_a_full_reconnect_it_doesnt_come_back(Video::Share).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_stopped_during_a_full_reconnect_doesnt_come_back() {
+    stopped_during_a_full_reconnect_it_doesnt_come_back(Video::Camera).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_a_reconnect_lost_is_said_to_have_ended() {
+    lost_in_a_reconnect_its_said_to_have_ended(Video::Share).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_sent_again_after_a_reconnect_goes_on() {
+    sent_again_after_a_reconnect_it_goes_on(Video::Share).await;
 }
