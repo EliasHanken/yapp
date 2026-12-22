@@ -3,7 +3,8 @@
 //! the call and its buttons. Where the window is too narrow for both, the chat is its
 //! last message on one line, which brings the whole chat back: the picture is always the
 //! larger. ⇧⌘F (Ctrl+Shift+F) leaves the picture alone in the window, and gives the rest
-//! back; what says you're sharing or on camera stays all the while.
+//! back; what says you're sharing or on camera, and whether your microphone is on, stays
+//! all the while.
 
 use gpui::{
     AnyElement, Context, Div, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement as _,
@@ -23,6 +24,8 @@ use crate::thread_panel::PANEL_WIDTH;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::shortcut;
+
+mod your_microphone;
 
 #[cfg(test)]
 mod tests;
@@ -273,6 +276,9 @@ impl Shell {
             .right(Theme::space(3))
             .rounded(px(t.radius.sm))
             .bg(c.bg.opacity(0.85))
+            .flex()
+            .items_center()
+            .children(your_microphone::render(&self.client, &t))
             .child(back)
             .into_any_element()
     }
