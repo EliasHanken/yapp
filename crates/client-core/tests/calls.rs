@@ -1427,7 +1427,9 @@ async fn a_hang_up_that_never_finishes_doesnt_hold_up_shutting_down(pool: PgPool
     let lounge = voice_channel(&env, &alice).await;
     alice.join_voice(lounge).await.unwrap();
     assert!(state_becomes(&alice, CallState::Connected).await);
-    tokio::time::timeout(Duration::from_secs(4), alice.shutdown())
+    // The hang-up would hold it up for good, so any end shows it was given up. How soon
+    // isn't told apart: the cache is closed after it, which takes seconds on a busy disk.
+    tokio::time::timeout(Duration::from_secs(60), alice.shutdown())
         .await
         .expect("shutdown gives up on the hang-up");
     assert!(engine.call(0).unwrap().2, "it was asked to hang up");
