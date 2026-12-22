@@ -30,15 +30,18 @@ jitter buffer, voice pings, the server half of direct calls); CI's stalled tests
 **Merged since 2026-12-21:** server 0.0.3 is live; CI takes about half the time (#380); your
 mute button holds after a full reconnect (#391, the bug is in 0.0.2); Yes on a question no
 longer closes the app (#382, also in 0.0.2); everyone equally loud (#365, not heard in a real
-call yet); the Activity inbox's server (#385); the helper for terminal sharing (#378).
+call yet); the Activity inbox's server (#385); the helper for terminal sharing (#378) and its
+hiding of keys (#399); two rounds of UX improvements (#375, #387); quick capture (#374, not yet
+tried with the real Screen Recording prompt); a lost microphone comes back by itself (#395).
 
-**Built, waiting for a check on screen:** the camera with its preview, blur and backgrounds
-(#372, [plan](plans/2026-12-21-camera.md)), quick capture (#374), the first UX quick wins
-(#375), cards in messages for bots (#384), cards for GitHub links (#388) and temporary rooms
-(#392).
+**Seen on screen, merging one after another:** the camera with its preview, blur and backgrounds
+(#372, [plan](plans/2026-12-21-camera.md)), moving, disconnecting and muting people in voice, with
+time-outs that count in a running call (#396), temporary rooms (#392), cards in messages for bots
+(#384) and cards for GitHub links (#388).
 
-**Being built:** time-outs that count in a running call (#390) and moving people in voice, the
-next UX ideas (#387), hiding keys in a shared terminal, and the Activity inbox in the app.
+**Being built:** the Activity page (built, not seen on screen yet), voice messages (#401), the
+server's part of terminal sharing, running our own bots, and a server that answers on an old and
+a new name (#403).
 
 **Next, in order** (founder 2026-12-22):
 
@@ -131,9 +134,9 @@ and are added with one click.
 | Then | **[Side talk](plans/2026-12-22-side-talk.md)** | Hold a key to speak to one person in the room | M |
 | Then | **Passkeys** | Sign in with Touch ID or Windows Hello. Needs the permanent domain | M |
 | Then | **[Soundboard](plans/2026-12-22-soundboard.md)** | Short sounds in a call, with limits and a mute | S–M |
-| Then | **LAN mode**, **host from your own computer** | Calls and files without the internet; a server in one click | L + L |
-| Then | **AI agents as teammates** (bot) | A task in a thread, a draft you approve | L |
-| Then | **"Clip that"**, **game-grade screen share** | The last 30 seconds of a share, with consent for voices; 1440p at 120 fps | M + M |
+| Then | **[LAN mode, host from your own computer](plans/2026-12-22-host-and-lan.md)** | Calls and files without the internet; a server in one click | L + L |
+| Then | **[AI agents as teammates](plans/2026-12-22-ai-agents.md)** (bot) | A task in a thread, a draft you approve | L |
+| Then | **["Clip that"](plans/2026-12-22-clips.md)**, **[game-grade screen share](plans/2026-12-22-game-share.md)** | The last 30 seconds of a share, with consent for voices; 1440p at 120 fps | M + M |
 | Later | Shared notes and whiteboard, private live captions, Decisions, search by meaning | All liked; written down | L, L, S, M–L |
 | Maybe | Copying a Discord server's setup, a Discord bridge, live translation | Discord's rules need checking first; translation models are large | M, M, L |
 | With Play | Rollback netcode | Hides lag in games; waits until there are games | L |
@@ -186,6 +189,16 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 
 | Decision | Chosen | Why | Self-critique: what could be better or go wrong | Revisit when |
 |---|---|---|---|---|
+| Who may be moved where every member may move people (2026-12-22) | "Everyone can move people" never reaches someone ranked above you: a member can't move a moderator, an admin or the owner. The switch says so | It's the same rule as everywhere else in moderation, and an owner can't be pulled out of a talk | In a group of friends the person who made the workspace is the one nobody can move | Friends ask why they can't move the owner |
+| Hiding keys in a shared terminal (2026-12-22) | Best effort: known key shapes, passwords in addresses and what follows words like `password=`. An ordinary address with an `@` in its path stays visible, and names in capitals get no exceptions | Hiding too much makes a shared terminal useless; the plan never promises that every secret is caught | A secret in a shape we don't know is shown. A share must never be called safe for secrets | A real secret shown in a test, or too much hidden |
+| Who may send terminal text in a call (2026-12-22) | One value (`MaySend`) says all a person may send: microphone, camera, screen and data, always written together | Separate calls for each right could overwrite one another | Every change writes all four, also when one changed | LiveKit lets rights be changed one at a time |
+| When a terminal share ends (2026-12-22) | Both devices need a live connection that knows `terminal.v1`. The sharer's reconnect ends the share, and someone taken off can't watch that share again | A share that outlives its connection could show text nobody is looking after | A short network drop means sharing again | Testers lose shares to short drops |
+| Voice messages on the server (2026-12-22) | The server names the file and serves it as plain data. It takes one mono Opus stream of at most 5 minutes and 1.5 MB, and checks its shape. The waveform is the sender's | The server never has to decode sound from strangers, and a browser never plays it by itself | A changed app can send a waveform that doesn't match the sound | Voice messages get transcripts, or a decoder in a sandbox |
+| Our own bots' keys (2026-12-22) | The server hands our own bots their keys over a listener on 127.0.0.1 with a random port, opened with a start key. Without the start key's file, our bots are paused and everything else runs | No bot token on disk or in settings, and nothing new to reach from outside | One more program and two services to look after | Bots run on another machine than the server |
+| What a bot may keep (2026-12-22) | 60 changes a minute for each bot, and no way to list the keys it kept | Bounds the load, and a bot that needs a list keeps one itself | A bot that loses its list can't find its old entries | A bot needs a list |
+| Blocked words in a bot's command (2026-12-22) | A word that would hold a message for review refuses the command, and says why | A command can't wait for a moderator: the bot must answer within seconds | Someone may rephrase to get around it, as in a message | Moderators want to see refused commands |
+| Names starting with `yapp.` (2026-12-22) | Kept for our own bots from now on. An app that already has such a name stays its developer's | Nobody should pass for us, and nobody loses an app | An old app could still look like ours. It never gets the official mark | One turns up |
+| Which name `in:` means (2026-12-22) | A lasting channel before a temporary room with the same name | Rooms come and go, and a saved habit such as `in:lounge` should keep its meaning | A room with a channel's name can't be searched by name | Rooms get unique names |
 | Reading on from where you stopped (2026-12-22) | A channel still opens at its newest message. What's unread above the screen stays unread: a bar says how many and since when, with Go to the first and Mark as read (⇧Esc). From the first new message on, what has been on the screen is marked read, on all your devices; a pill counts what's left below | Opening at the bottom used to mark everything read, seen or not. Opening at the first unread instead would change every channel for someone who's up to date | "On the screen" isn't "read". A forum's posts still count as read when it opens, and a channel never opened before is read at its newest, as before | People want to open at the first unread, or a forum shows unread posts one by one |
 | Coming back to where you were (2026-12-22) | The app starts in the workspace and channel you left, with the details panel as it was, and each workspace opens its own last channel; kept on the device. The place in a channel is kept only while the app runs. A conversation is never what the app starts on | Starting in #general every day loses your place; a direct message on the screen at start can be seen by whoever is beside you | Leaving from a conversation starts on the last channel, which may surprise; the last channel isn't shared between devices | People ask to start in a conversation |
 | Search filters (2026-12-22) | A message hit shows who wrote it, where and when. From, In and When write `from:`, `in:` and `when:` (today, week, month) into the field and offer what completes them | Text in the field can be read, edited and typed by hand; a second set of controls would have to be kept in step | `when:` is applied by the app to the server's newest hits, so with more hits than one page only the newest are shown | The server searches by date |
