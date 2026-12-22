@@ -22,7 +22,9 @@ use yapp_protocol::gateway::{ClientFrame, Hello};
 use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, MediaEngine, MediaGrantDto};
 use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
-use yapp_server::media::{BoxFuture, Credential, MediaBackend, Occupant, Pass, Present};
+use yapp_server::media::{
+    BoxFuture, Connection, Credential, MediaBackend, Occupant, Pass, Present, Suspects, reconcile,
+};
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -64,10 +66,23 @@ impl MediaBackend for Recording {
             let present = self.present.lock().unwrap();
             let present = present.iter().map(|who| Present {
                 who: who.clone(),
-                camera: cameras.contains(who),
+                connection: Connection(who.identity.clone()),
+                may_send: None,
+                sends: match cameras.contains(who) {
+                    true => vec![MediaSource::Camera],
+                    false => Vec::new(),
+                },
             });
             Ok(present.collect())
         })
+    }
+
+    fn restrict<'a>(
+        &'a self,
+        _: &'a Occupant,
+        _: &'a [MediaSource],
+    ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
+        Box::pin(async { Ok(None) })
     }
 
     fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>> {
@@ -353,4 +368,41 @@ async fn a_camera_published_without_saying_so_is_taken_out(pool: PgPool) {
         !backend.evicted().contains(&bob_in),
         "an announced one stays"
     );
+}
+
+/// An honest app's camera may be seen just before it's said, whenever its connection to us
+/// comes back. Seen in order in between, that starts afresh.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_camera_seen_in_order_in_between_is_no_longer_suspected(pool: PgPool) {
+    let backend = Arc::new(Recording::default());
+    let config = Config {
+        media_reconcile: Duration::from_secs(3600),
+        ..with_backend(&backend)
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let bob = c.login("bob").await;
+    let alice = c.login("alice").await;
+    let room = c.voice_room(&alice, c.s.ws_a, "public").await;
+    let _bob_ws = connect(&c, &bob).await;
+    c.join(&bob, room).await;
+    let bob_in = Occupant::of(c.s.bob, room);
+    let mut suspects = Suspects::default();
+    let mut check = async |unsaid: bool| {
+        *backend.present.lock().unwrap() = vec![bob_in.clone()];
+        *backend.cameras.lock().unwrap() = match unsaid {
+            true => vec![bob_in.clone()],
+            false => Vec::new(),
+        };
+        let hub = &c.srv.state().hub;
+        reconcile(backend.as_ref(), hub, &mut suspects)
+            .await
+            .unwrap();
+        !backend.evicted().is_empty()
+    };
+    for _ in 0..3 {
+        assert!(!check(true).await, "once may be a moment's gap");
+        assert!(!check(false).await);
+    }
+    assert!(!check(true).await);
+    assert!(check(true).await, "twice in a row isn't");
 }

@@ -75,6 +75,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::Webhooks) => "Too many webhook posts",
         Some(RateLimitKind::Apps) => "Too many app changes for now",
         Some(RateLimitKind::FriendRequests) => "Too many friend requests for now",
+        Some(RateLimitKind::VoiceHost) => "Too many moves, disconnects and mutes",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }
 }

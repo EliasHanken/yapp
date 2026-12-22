@@ -9,7 +9,7 @@ use yapp_client_core::{ConnectionState, IncomingCall};
 use yapp_domain::{ChannelId, MessageId, Seq, Status};
 use yapp_protocol::reminders::ReminderDto;
 
-use super::rules::{Arrival, Click, DueReminder, Place, Ring, RingId, Situation};
+use super::rules::{Arrival, Click, DueReminder, Place, Post, Ring, RingId, Situation, Tag};
 use super::text::{Content, Where};
 use super::{deliver, rules};
 use crate::calls::person_name;
@@ -159,6 +159,21 @@ impl Shell {
         };
         let posts = notices.reminders(&due, cleared, &situation);
         deliver(posts, &mut **cx);
+    }
+
+    /// Someone moved you to the voice room `to`, as `line` says.
+    pub(crate) fn notify_moved(&self, to: ChannelId, line: String, cx: &mut Context<Self>) {
+        if self.notifications.is_some() {
+            let post = rules::moved(to, line, self.window_active);
+            deliver(post.into_iter().collect(), &mut **cx);
+        }
+    }
+
+    /// The notice of a move to `to` is over: its notification goes.
+    pub(crate) fn notification_of_move_over(&self, to: ChannelId, cx: &mut Context<Self>) {
+        if self.notifications.is_some() {
+            deliver(vec![Post::Dismiss(Tag::Moved(to))], &mut **cx);
+        }
     }
 
     /// You read `channel`: its notification goes, once nothing in it is unread.

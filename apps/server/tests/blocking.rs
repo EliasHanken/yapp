@@ -291,13 +291,9 @@ async fn a_block_takes_away_what_you_may_send_in_a_one_to_one_call(pool: PgPool)
         speak: true,
         share_screen: true,
         camera: true,
+        ..MediaRights::default()
     };
-    let none = MediaRights {
-        join: false,
-        speak: false,
-        share_screen: false,
-        camera: false,
-    };
+    let none = MediaRights::default();
     let rights = async |who| {
         media_rights(&mut pool.acquire().await.unwrap(), who, ch)
             .await
@@ -577,6 +573,7 @@ mod hub {
             wants_friends: false,
             wants_direct_calls: false,
             wants_inbox: false,
+            wants_voice_host: false,
         });
         rx
     }

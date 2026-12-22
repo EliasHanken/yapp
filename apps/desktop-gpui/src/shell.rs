@@ -37,6 +37,7 @@ use crate::new_direct::{MayFind, NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
 use crate::palette::Command;
 use crate::people::conversation_name;
+use crate::person_menu::MenuPlace;
 use crate::search::{ChannelEntry, EntryKind, SearchEvent, SearchOverlay, Target};
 use crate::sections::place;
 use crate::selectable_text::SelectEvent;
@@ -333,6 +334,12 @@ pub struct Shell {
     pub(crate) channel_members: crate::details::ChannelMembers,
     /// The open channel's workspace's roles, for deleting others' messages.
     pub(crate) member_roles: crate::member_roles::MemberRoles,
+    /// Who the private voice rooms are for.
+    pub(crate) room_members: crate::voice_host::RoomMembers,
+    /// Someone being dragged to another voice room.
+    pub(crate) person_dragging: Option<crate::voice_host::PersonDragging>,
+    /// Someone moved you: the notice that says so.
+    pub(crate) moved: crate::moved::MoveNotice,
     /// The open channel's workspace's apps, for their cards.
     pub(crate) workspace_apps: crate::workspace_apps::WorkspaceApps,
     /// GIF files, in memory only, shared with the picker.
@@ -464,6 +471,7 @@ impl Shell {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 if this.window_active {
+                    this.sight_changed(false, cx);
                     crate::motion::refresh(&mut this.motion_checked, cx);
                 } else {
                     this.let_go_of_talk_key();
@@ -479,7 +487,8 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
-                this.camera_put_away(*cx.global(), cx)
+                this.camera_put_away(*cx.global(), cx);
+                this.sight_changed(true, cx);
             }),
             cx.subscribe_in(&composer, window, |this, _, _: &EmptyUp, window, cx| {
                 // In a command's form or after its chip, ↑ in an empty field isn't "edit
@@ -637,6 +646,9 @@ impl Shell {
             profile_images: ProfileImages::default(),
             channel_members: Default::default(),
             member_roles: Default::default(),
+            room_members: Default::default(),
+            person_dragging: None,
+            moved: Default::default(),
             workspace_apps: Default::default(),
             gif_images,
             gif_library,
@@ -919,8 +931,16 @@ impl Shell {
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
                 self.observe_sounds(cx);
+                self.tell_of_move(cx);
+                self.load_roles_in_voice(cx);
                 self.forget_unwatched_videos(cx);
                 self.camera_dialog_follows_call(cx);
+            }
+            Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
+                let by = self.client.known_user(by);
+                let by = by.as_ref().map_or("Someone", crate::blocking::shown_name);
+                let line = format!("{by} disconnected you from {}", self.room_name(channel_id));
+                self.show_toast(line, None, cx);
             }
             // Many times a second: the rings alone are drawn again.
             Some(ClientEvent::SpeakingChanged) => return self.speaking_changed(cx),
@@ -1028,12 +1048,15 @@ impl Shell {
                 // Who can read a channel may have changed with it, and roles.
                 self.channel_members.forget();
                 self.member_roles.forget();
+                self.room_members.forget();
                 self.workspace_apps.forget();
                 self.channels_changed(cx);
                 if let Some(channel) = self.channel {
                     self.load_member_roles(channel, cx);
                 }
+                self.load_roles_in_voice(cx);
                 self.observe_sounds(cx);
+                self.tell_of_move(cx);
                 self.notify_rings(cx);
                 // Events were dropped: your share's news among them, perhaps.
                 if ev.is_none() {
@@ -1311,6 +1334,7 @@ impl Shell {
             if let Some(channel) = self.channel_left_in(index) {
                 self.select_channel(channel, cx);
             }
+            self.load_roles_in_voice(cx);
         }
     }
 
@@ -1329,6 +1353,7 @@ impl Shell {
             Layer::SendMenu => self.send_menu.is_open(),
             Layer::AddMenu => self.add_menu.is_open(),
             Layer::FormatMenu => self.format_menu.is_open(),
+            Layer::Carried => self.carries_someone(),
             Layer::ProfileCard => self.profile_card.is_open(),
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
@@ -2137,6 +2162,7 @@ impl Shell {
         let card = self.render_user_card(cx);
         let voice_bar = self.render_voice_bar(cx);
         let mut rosters = self.voice_rosters(cx);
+        let landings = self.landings();
         let direct_leads = self.direct_leads(cx);
         let friends = self.render_sidebar_friends(cx);
         let ws = self.workspaces.get(self.ws_ix);
@@ -2171,6 +2197,7 @@ impl Shell {
                 );
                 let channel = ch.id;
                 let name = ch.name.clone();
+                let voice = ch.medium == ChannelMedium::Voice;
                 div()
                     // By channel: a card or a press must not pass to the room that takes
                     // this one's place.
@@ -2188,6 +2215,9 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
+                    .when(voice, |d| {
+                        self.landing_place(d, channel, landings.get(&channel).copied(), cx)
+                    })
                     .child(
                         // Its menu: a right-click, or the Menu key or ⇧F10 on the row.
                         div()
@@ -2212,6 +2242,7 @@ impl Shell {
                             .children(self.render_channel_menu(channel, Place::Sidebar, cx)),
                     )
                     .children(rosters.remove(&ch.id))
+                    .children(self.landing_note(landings.get(&channel).copied()))
             })
             .collect::<Vec<_>>();
         let directs = self
@@ -2274,6 +2305,7 @@ impl Shell {
                     .id("channels")
                     .role(Role::List)
                     .aria_label("Channels")
+                    .on_drag_move(cx.listener(|this, e, _, cx| this.person_dragged(e, cx)))
                     .flex_1()
                     .overflow_y_scroll()
                     .px(Theme::space(2))
@@ -2493,13 +2525,24 @@ impl Shell {
                         cx.listener(move |this, press, window, cx| {
                             cx.stop_propagation();
                             let person = person.clone();
-                            this.person_right_clicked(person, Some(channel), press, window, cx)
+                            this.person_right_clicked(
+                                person,
+                                MenuPlace::Conversation(channel),
+                                press,
+                                window,
+                                cx,
+                            )
                         }),
                     )
                     .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-                        this.person_keyed(for_keys.clone(), channel, window, cx)
+                        this.person_keyed(
+                            for_keys.clone(),
+                            MenuPlace::Conversation(channel),
+                            window,
+                            cx,
+                        )
                     }))
-                    .children(self.render_person_menu(Some(channel), cx))
+                    .children(self.render_person_menu(MenuPlace::Conversation(channel), cx))
             })
     }
 
@@ -2953,7 +2996,7 @@ impl Render for Shell {
         let root = root
             .children(self.render_incoming_calls(cx))
             .children(self.render_profile_card(cx))
-            .children(self.render_person_menu(None, cx))
+            .children(self.render_person_menu(MenuPlace::Window, cx))
             .children(self.render_toast(cx))
             .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);
@@ -2983,6 +3026,8 @@ impl Render for Shell {
             )
         })
         .children(confirm)
+        // Over everything: your microphone waits for you to have seen it.
+        .children(self.render_moved(cx))
     }
 }
 

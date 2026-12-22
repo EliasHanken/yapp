@@ -13,6 +13,12 @@ use yapp_protocol::share::{ShareKind, StartShareRequest};
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::ClientError;
+use crate::voice_host::HeldBack;
+
+mod arrival;
+
+pub(crate) use arrival::cut_short;
+pub use arrival::{MOVED_PAUSE, MovedYou};
 
 /// The pass from joining is fetched afresh instead when it has less than this left
 /// (passes last a minute).
@@ -183,8 +189,9 @@ impl ClientHandle {
     /// Tell the server your mute and deafen as this device has them, again, after
     /// [`Self::voice_out_of_step`] or [`Self::voice_louder_not_told`].
     pub async fn retell_voice_choice(&self) -> Result<(), ClientError> {
+        self.shared.voice.try_again();
         let _turn = self.shared.voice.turn().lock().await;
-        tell(&self.shared, true).await
+        tell(&self.shared).await
     }
 
     /// Your mute and deafen as they act on this device: a change to quieter at once, to
@@ -219,7 +226,7 @@ impl ClientHandle {
         let joined = self.join_now(channel, muted).await;
         // Changed while the join was on its way (or, if it failed, for the seat you
         // still hold): the server has the choice from before.
-        if let Err(e) = tell(&self.shared, false).await {
+        if let Err(e) = tell(&self.shared).await {
             tracing::warn!(error = %e, "telling the server a mute made while joining failed");
         }
         joined
@@ -298,8 +305,10 @@ impl ClientHandle {
     /// seat. Going quieter (muting, deafening) acts on the call at once and stays even
     /// if the server can't be told ([`Self::voice_out_of_step`] says so); going louder
     /// waits until the server has it, so you never send while others are shown you
-    /// muted. Out of voice it's kept for the next join; while a join is on its way, the
-    /// join tells it once there. Errors are from telling the server.
+    /// muted. Louder is only ever sent by a press: one that fails, or whose connection is
+    /// lost before the server took it, isn't sent later by itself
+    /// ([`Self::voice_louder_not_told`]), and one the server refuses is over. Out of voice it's kept for the next join; while a join
+    /// is on its way, the join tells it once there. Errors are from telling the server.
     async fn change_choice(
         &self,
         change: impl FnOnce(VoiceChoice) -> VoiceChoice,
@@ -310,7 +319,7 @@ impl ClientHandle {
             return Ok(());
         }
         let _turn = self.shared.voice.turn().lock().await;
-        tell(&self.shared, false).await
+        tell(&self.shared).await
     }
 
     /// Tell the server this device started sharing, or switched to sharing `kind` (a
@@ -344,11 +353,10 @@ fn voice_changed(sh: &Shared) {
 }
 
 /// Tell the server your choice until it has the latest one (with the voice turn held,
-/// see [`Voices::turn`]); `again` sends it even if it was sent already. Stops at the
-/// first change it can't tell, which [`Voices::out_of_step`] then says.
-async fn tell(sh: &Arc<Shared>, mut again: bool) -> Result<(), ClientError> {
-    while let Some(telling) = sh.voice.next_tell(again) {
-        again = false;
+/// see [`Voices::turn`]). Stops at the first change it can't tell, which
+/// [`Voices::out_of_step`] then says.
+async fn tell(sh: &Arc<Shared>) -> Result<(), ClientError> {
+    while let Some(telling) = sh.voice.next_tell() {
         let on_its_way = OnItsWay {
             sh,
             telling,
@@ -358,9 +366,9 @@ async fn tell(sh: &Arc<Shared>, mut again: bool) -> Result<(), ClientError> {
             self_mute: Some(telling.sent.self_mute),
             self_deaf: Some(telling.sent.self_deaf),
         };
-        let told = sh.api.update_voice(&req).await;
-        on_its_way.done(told.is_ok());
-        told.map_err(ClientError::from)?;
+        let told = sh.api.update_voice(&req).await.map_err(ClientError::from);
+        on_its_way.done(&told);
+        told?;
     }
     Ok(())
 }
@@ -374,10 +382,13 @@ struct OnItsWay<'a> {
 }
 
 impl OnItsWay<'_> {
-    fn done(mut self, answered: bool) {
-        match answered {
-            true => self.sh.voice.answered(&self.telling),
-            false => self.sh.voice.not_told(&self.telling),
+    fn done<T>(mut self, told: &Result<T, ClientError>) {
+        let (voice, telling) = (&self.sh.voice, &self.telling);
+        match told {
+            Ok(_) => voice.answered(telling),
+            // You may not: timed out, say. Trying again wouldn't help.
+            Err(ClientError::Refused(_) | ClientError::Forbidden) => voice.refused(telling),
+            Err(_) => voice.not_told(telling),
         }
         self.done = true;
         expire_echoes_later(self.sh);
@@ -394,10 +405,10 @@ impl Drop for OnItsWay<'_> {
     }
 }
 
-/// Tell the server a change kept while it couldn't be told (offline, or it failed), now
-/// that the connection is back with the seats known: in the background, after any join,
-/// leave or change before it. Fail closed means your choice gets there without trying
-/// again by hand.
+/// Tell the server a change to quieter kept while it couldn't be told (offline, or it
+/// failed), now that the connection is back with the seats known: in the background,
+/// after any join, leave or change before it. Fail closed means it gets there without
+/// trying again by hand. One to louder is never kept.
 pub(crate) fn tell_kept(sh: &Arc<Shared>) {
     if !sh.voice.to_tell() {
         return;
@@ -405,7 +416,7 @@ pub(crate) fn tell_kept(sh: &Arc<Shared>) {
     let sh = sh.clone();
     tokio::spawn(async move {
         let _turn = sh.voice.turn().lock().await;
-        if let Err(e) = tell(&sh, false).await {
+        if let Err(e) = tell(&sh).await {
             tracing::debug!(error = %e, "telling the server a kept voice change failed");
         }
     });
@@ -461,7 +472,7 @@ fn voice_input(sh: &Shared) -> VoiceInput {
 
 /// Whether the microphone should send now ([`mic_open`] with this device's state).
 pub(crate) fn mic_open_now(sh: &Shared) -> bool {
-    let here = sh.voice.here().is_some();
+    let here = sh.voice.here().is_some() && !sh.voice.arriving();
     mic_open(here, sh.voice.choice(), voice_input(sh), sh.voice.talking())
 }
 
@@ -532,6 +543,8 @@ pub(crate) struct JoinTicket {
     connection: u64,
     /// The choice it carries.
     telling: Telling,
+    /// `Mine::wanted` when it began.
+    wanted: VoiceChoice,
     /// `Mine::join_words` when it began.
     join_words: u64,
 }
@@ -599,6 +612,14 @@ struct State {
     /// The room this device is leaving: the server's words on your seat there are from
     /// before the leave, until it echoes the leave (or the leave fails).
     leaving: Option<ChannelId>,
+    /// The room this device last asked to join.
+    asked: Option<ChannelId>,
+    /// Someone moved this device's seat to the room it's in, or is about to.
+    arrival: Option<arrival::Arrival>,
+    /// Counts those moves.
+    moves: u64,
+    /// Why your microphone isn't let into the room it names.
+    held_back: Option<(ChannelId, HeldBack)>,
     /// Your own mute and deafen.
     mine: Mine,
 }
@@ -614,6 +635,7 @@ struct Mine {
     /// voice; a join carries it.
     wanted: VoiceChoice,
     /// `wanted` changed since it was last sent for your seat (or the join on its way).
+    /// Once it can't be told, only if it's quieter than the server shows you.
     unsent: bool,
     /// What the server may have from this device without having answered: counted, as
     /// quieter, until it answers.
@@ -672,6 +694,11 @@ fn quieter(a: VoiceChoice, b: VoiceChoice) -> VoiceChoice {
     }
 }
 
+/// Whether `a` is louder than `b` in any way.
+fn louder(a: VoiceChoice, b: VoiceChoice) -> bool {
+    b.self_mute && !a.self_mute || b.self_deaf && !a.self_deaf
+}
+
 /// The choice `seat` shows. Deafened shows as muted too, which isn't a choice to mute:
 /// `keep`'s mute stays then.
 fn shown_choice(seat: &VoiceStateDto, keep: VoiceChoice) -> VoiceChoice {
@@ -683,6 +710,13 @@ fn shown_choice(seat: &VoiceStateDto, keep: VoiceChoice) -> VoiceChoice {
         },
         self_deaf: seat.self_deaf,
     }
+}
+
+/// Whether `seat` shows you louder than you `wanted`. With no word from the server it may
+/// be showing you in any way.
+fn shows_louder(seat: Option<&VoiceStateDto>, wanted: VoiceChoice) -> bool {
+    let (muted, deaf) = seat.map_or((false, false), |s| (s.self_mute, s.self_deaf));
+    (wanted.self_mute || wanted.self_deaf) && !muted || wanted.self_deaf && !deaf
 }
 
 /// Whether `seat` is how the server shows `sent`.
@@ -758,11 +792,24 @@ impl Mine {
             self.failed = false;
             return;
         }
-        let w = self.wanted;
-        let server_louder =
-            (w.self_mute || w.self_deaf) && !seat.self_mute || w.self_deaf && !seat.self_deaf;
-        self.unsent |= server_louder;
+        self.unsent |= shows_louder(Some(seat), self.wanted);
         self.failed = true;
+    }
+
+    /// `wanted` can't be told now. What's quieter than the server shows you, or than a
+    /// change that may have reached it, goes once it can be; what's louder doesn't: a
+    /// microphone opens when you press, not when a connection comes back.
+    fn keep_if_quieter(&mut self) {
+        let wanted = self.wanted;
+        self.unsent = shows_louder(self.server.as_ref(), wanted)
+            || self.unechoed.iter().any(|u| louder(u.sent, wanted));
+    }
+
+    /// What failed to make you louder is over: from here on you want what you are.
+    fn give_up_louder(&mut self) {
+        if self.failed {
+            self.wanted = self.choice(true);
+        }
     }
 
     /// The gateway's word on your seat (`None`: you have none). A join on its way to
@@ -771,6 +818,7 @@ impl Mine {
     fn heard(&mut self, seat: Option<VoiceStateDto>, joining: Option<ChannelId>) {
         let Some(seat) = seat else {
             self.words += 1;
+            self.give_up_louder();
             self.server = None;
             if joining.is_some() {
                 // What's still to tell stays, and so does saying it wasn't told.
@@ -828,6 +876,7 @@ impl Mine {
 
     /// Out of voice: nothing is on its way, or still to tell. Your choice stays.
     fn reset(&mut self) {
+        self.give_up_louder();
         self.server = None;
         self.unechoed.clear();
         self.floor = VoiceChoice::default();
@@ -874,6 +923,7 @@ impl Voices {
         if state.here != here {
             state.talking = false;
             state.pass_spent = false;
+            state.seat_goes(here);
         }
         // The server says this device holds no seat: nothing for one is awaited, or
         // still to tell (your choice stays, for the next join).
@@ -891,6 +941,19 @@ impl Voices {
         }
     }
 
+    /// What you may send in `room` changed: your microphone isn't let in, for `why`, or
+    /// (`None`) it is.
+    pub(crate) fn set_held_back(&self, room: ChannelId, why: Option<HeldBack>) {
+        self.lock().held_back = why.map(|why| (room, why));
+    }
+
+    /// Why your microphone isn't let into the room this device is in.
+    pub(crate) fn held_back(&self) -> Option<HeldBack> {
+        let state = self.lock();
+        let (room, why) = state.held_back?;
+        (state.here == Some(room)).then_some(why)
+    }
+
     pub(crate) fn joining(&self) -> Option<ChannelId> {
         self.lock().joining
     }
@@ -899,6 +962,15 @@ impl Voices {
     pub(crate) fn connected(&self) {
         let mut state = self.lock();
         state.connections += 1;
+        // Said again if it still holds.
+        state.held_back = None;
+        // A louder press from before the connection dropped is over, though the server may
+        // have taken it: it's told what you are.
+        let choice = state.choice();
+        if louder(state.mine.wanted, choice) {
+            state.mine.wanted = choice;
+            state.mine.unsent = true;
+        }
         state.online = true;
         state.snapshot_due = true;
         state.joined_before_snapshot = false;
@@ -921,7 +993,9 @@ impl Voices {
             state.mine.floor = VoiceChoice::default();
         }
         state.joining = Some(channel);
+        state.asked = Some(channel);
         state.joining_on = state.connections;
+        state.mine.give_up_louder();
         let wanted = state.mine.wanted;
         let carried = VoiceChoice {
             self_mute: wanted.self_mute || muted,
@@ -937,6 +1011,7 @@ impl Voices {
             here_changes: state.here_changes,
             connection: state.connections,
             telling,
+            wanted,
             join_words: state.mine.join_words,
         }
     }
@@ -962,6 +1037,8 @@ impl Voices {
         state.left = state.here.or(state.joining);
         state.leaving = state.left;
         state.joining = None;
+        state.asked = None;
+        state.seat_goes(None);
         state.here = None;
         state.here_changes += 1;
         state.pass = None;
@@ -1082,6 +1159,7 @@ impl Voices {
             if state.here != Some(channel) {
                 state.talking = false;
                 state.pass_spent = false;
+                state.seat_goes(Some(channel));
             }
             state.here = Some(channel);
             state.here_changes += 1;
@@ -1112,7 +1190,8 @@ impl Voices {
         // Stale (left meanwhile, or moved on): it says nothing of your seat now.
         if fresh {
             mine.floor = ticket.telling.sent;
-            mine.failed = false;
+            // Something louder pressed since, and lost with the connection, still is.
+            mine.failed = !mine.unsent && louder(mine.wanted, ticket.wanted);
             if !mine_newer {
                 mine.server = seat;
             }
@@ -1121,7 +1200,7 @@ impl Voices {
 
     /// You chose `change` of your latest choice. Returns whether to tell the server now:
     /// not out of voice (the next join carries it), nor while a join is on its way
-    /// (that join tells it once there).
+    /// (that join tells it once there), nor while disconnected ([`Mine::keep_if_quieter`]).
     pub(crate) fn choose(
         &self,
         me: UserId,
@@ -1129,24 +1208,35 @@ impl Voices {
     ) -> bool {
         let mut state = self.lock();
         state.mine.me = Some(me);
+        state.mine.give_up_louder();
         state.mine.wanted = change(state.mine.wanted);
         let joining = state.joining.is_some();
         let seated = state.seated();
         state.mine.unsent = seated || joining;
+        if !state.online {
+            state.mine.failed = false;
+            state.connection_gone();
+        }
         seated && !joining && state.online
     }
 
-    /// Your choice to send now, if the server doesn't have it yet (or `again`, even if
-    /// it does) and you hold a seat. Call with the turn held ([`Self::turn`]), and
-    /// report the answer.
-    pub(crate) fn next_tell(&self, again: bool) -> Option<Telling> {
+    /// You pressed Try again: your choice is to tell even if it was sent already. A press
+    /// like any other, so disconnected it's nothing to keep.
+    pub(crate) fn try_again(&self) {
+        let mut state = self.lock();
+        state.mine.unsent |= state.online && state.seated();
+    }
+
+    /// Your choice to send now, if the server doesn't have it yet and you hold a seat.
+    /// Call with the turn held ([`Self::turn`]), and report the answer.
+    pub(crate) fn next_tell(&self) -> Option<Telling> {
         let mut state = self.lock();
         if !state.seated() {
             state.mine.unsent = false;
             return None;
         }
         // Kept for when the connection is back.
-        if !state.online || !state.mine.unsent && !again {
+        if !state.online || !state.mine.unsent {
             return None;
         }
         let channel = (state.mine.server.map(|s| s.channel_id)).or(state.here);
@@ -1161,19 +1251,42 @@ impl Voices {
         state.online && state.mine.unsent && state.seated() && state.joining.is_none()
     }
 
-    /// The server took `telling`.
+    /// The server took `telling`. Louder, it opens nothing if the connection was lost
+    /// meanwhile, as one that wasn't sent yet.
     pub(crate) fn answered(&self, telling: &Telling) {
-        self.lock().mine.answered(telling);
+        let mut state = self.lock();
+        let before = state.choice();
+        let online = state.online;
+        let mine = &mut state.mine;
+        mine.answered(telling);
+        if !online {
+            mine.floor = quieter(mine.floor, before);
+            mine.failed = !mine.unsent && louder(mine.wanted, mine.floor);
+        }
     }
 
-    /// `telling` didn't reach the server (or may not have): it's still to tell, and
-    /// others may see you louder than you are ([`Self::out_of_step`]).
+    /// `telling` didn't reach the server (or may not have). Quieter, it's still to tell,
+    /// and others may see you louder than you are ([`Self::out_of_step`]); louder, you
+    /// stay as you were, and it's yours to try again ([`Self::louder_not_told`]).
     pub(crate) fn not_told(&self, telling: &Telling) {
         let mut state = self.lock();
         let mine = &mut state.mine;
+        mine.keep_if_quieter();
         mine.unechoed.retain(|u| u.id != telling.id);
-        mine.unsent = true;
         mine.failed = true;
+    }
+
+    /// The server won't have `telling`: your choice is what it shows again, or what you
+    /// chose since if that's quieter. Nothing louder is left to send or to try again.
+    pub(crate) fn refused(&self, telling: &Telling) {
+        let mut state = self.lock();
+        let mine = &mut state.mine;
+        mine.unechoed.retain(|u| u.id != telling.id);
+        mine.wanted = mine.choice(true);
+        // No word of what it shows: muted, then.
+        mine.wanted.self_mute |= mine.server.is_none();
+        mine.keep_if_quieter();
+        mine.failed = mine.unsent;
     }
 
     /// Changes whose echo didn't come within [`ECHO_WITHIN`] of their answer aren't
@@ -1216,9 +1329,8 @@ impl Voices {
     /// still quieter than you chose. Returns the choice not told.
     pub(crate) fn louder_not_told(&self) -> Option<VoiceChoice> {
         let state = self.lock();
-        let (wanted, choice) = (state.mine.wanted, state.choice());
-        let louder = choice.self_mute && !wanted.self_mute || choice.self_deaf && !wanted.self_deaf;
-        (state.mine.failed && louder).then_some(wanted)
+        let wanted = state.mine.wanted;
+        (state.mine.failed && louder(wanted, state.choice())).then_some(wanted)
     }
 
     /// A change on its way when its future was dropped: its echo is waited for a while,
@@ -1297,8 +1409,13 @@ impl Voices {
         state.seats.clear();
         state.seats_known = false;
         state.online = false;
-        // Your seat with them: until the next snapshot, a change is kept, not sent.
+        // Your seat with them: until the next snapshot, a change is kept, not sent, and
+        // you stay as quiet as you were.
+        if state.seated() {
+            state.mine.floor = state.choice();
+        }
         state.mine.server = None;
+        state.connection_gone();
         had
     }
 
@@ -1315,6 +1432,15 @@ impl State {
 
     fn choice(&self) -> VoiceChoice {
         self.mine.choice(self.seated() || self.joining.is_some())
+    }
+
+    /// Disconnected: what's still to tell is kept if it's quieter. Something louder is
+    /// over, which is said ([`Voices::louder_not_told`]): it takes another press.
+    fn connection_gone(&mut self) {
+        if self.mine.unsent {
+            self.mine.keep_if_quieter();
+            self.mine.failed |= louder(self.mine.wanted, self.choice());
+        }
     }
 
     /// The gateway's word on your seat. On the room this device is leaving, it's from
@@ -1384,6 +1510,7 @@ mod tests {
             self_deaf: deaf,
             sharing: None,
             camera: false,
+            muted_by_staff: false,
         }
     }
 
@@ -1447,7 +1574,7 @@ mod tests {
         voices.set_here(Some(room));
         assert_eq!(voices.choice(), MUTED, "the snapshot is from before it");
         assert!(voices.to_tell(), "told once back");
-        assert_eq!(voices.next_tell(false).map(|t| t.sent), Some(MUTED));
+        assert_eq!(voices.next_tell().map(|t| t.sent), Some(MUTED));
     }
 
     /// A change that couldn't be told stays said ("others may hear you") through a word
@@ -1468,7 +1595,13 @@ mod tests {
     /// `voices`' choice now `choice`, sent: returns what's on its way.
     fn tell(voices: &Voices, me: UserId, choice: VoiceChoice) -> Telling {
         assert!(voices.choose(me, |_| choice));
-        voices.next_tell(false).expect("something to tell")
+        voices.next_tell().expect("something to tell")
+    }
+
+    /// Try again, pressed.
+    fn again(voices: &Voices) -> Option<Telling> {
+        voices.try_again();
+        voices.next_tell()
     }
 
     /// Muting right after joining: the join's own seat word (unmuted) can arrive after
@@ -1582,11 +1715,11 @@ mod tests {
         assert!(voices.out_of_step());
         voices.joined(me, seat(me, room, false, false));
         assert_eq!(voices.choice(), MUTED, "the server's word isn't the choice");
-        let again = voices.next_tell(false).expect("still to tell");
+        let again = voices.next_tell().expect("still to tell");
         assert_eq!(again.sent, MUTED);
         voices.answered(&again);
         assert!(!voices.out_of_step());
-        assert!(voices.next_tell(false).is_none(), "told");
+        assert!(voices.next_tell().is_none(), "told");
     }
 
     /// A mute whose request takes longer than the echo wait: it's still on its way, so an
@@ -1615,7 +1748,7 @@ mod tests {
     fn a_change_the_server_shows_already_waits_for_no_echo() {
         let (voices, me, room) = seated();
         voices.joined(me, seat(me, room, true, false));
-        let again = voices.next_tell(true).expect("try again");
+        let again = again(&voices).expect("try again");
         voices.answered(&again);
         assert!(
             !voices.expire(Instant::now() + ECHO_WITHIN * 2),
@@ -1653,10 +1786,244 @@ mod tests {
         assert_eq!(voices.choice(), MUTED, "still muted");
         assert_eq!(voices.louder_not_told(), Some(OPEN));
         assert!(!voices.out_of_step(), "others see you as you are");
-        let again = voices.next_tell(true).unwrap();
+        let again = again(&voices).unwrap();
         voices.answered(&again);
         assert_eq!(voices.louder_not_told(), None);
         assert_eq!(voices.choice(), OPEN);
+    }
+
+    /// An unmute that failed isn't sent later by itself, nor carried along by the next
+    /// press or join: only Try again, or pressing unmute again, opens the microphone.
+    #[test]
+    fn an_unmute_not_told_never_opens_the_microphone_later() {
+        let (voices, me, room) = seated();
+        voices.joined(me, seat(me, room, true, false));
+        let unmuting = tell(&voices, me, OPEN);
+        voices.not_told(&unmuting);
+        assert!(!voices.to_tell(), "nothing waits for the connection");
+        assert!(voices.next_tell().is_none());
+        // Deafening and undeafening again leaves you as you were: muted.
+        for self_deaf in [true, false] {
+            assert!(voices.choose(me, |c| VoiceChoice { self_deaf, ..c }));
+            let telling = voices.next_tell().expect("a press");
+            assert!(telling.sent.self_mute, "{:?}", telling.sent);
+            voices.answered(&telling);
+        }
+        assert!(voices.begin_join(ChannelId::new()).telling.sent.self_mute);
+    }
+
+    /// Unmuting while the connection is away doesn't open the microphone whenever it
+    /// comes back: it's said that it didn't work.
+    #[test]
+    fn an_unmute_pressed_offline_doesnt_open_the_microphone_once_back() {
+        let (voices, me, room) = seated();
+        voices.joined(me, seat(me, room, true, false));
+        voices.forget();
+        assert!(!voices.choose(me, |_| OPEN));
+        voices.connected();
+        voices.replace(me, vec![seat(me, room, true, false)]);
+        voices.set_here(Some(room));
+        assert!(!voices.to_tell());
+        assert_eq!(voices.choice(), MUTED);
+        assert!(voices.choose(me, |c| VoiceChoice {
+            self_deaf: true,
+            ..c
+        }));
+        assert!(voices.next_tell().is_some_and(|t| t.sent.self_mute));
+    }
+
+    /// You, muted in a room as the server knows, with the connection up.
+    fn seated_muted() -> (Voices, UserId, ChannelId) {
+        let (voices, me, room) = seated();
+        voices.joined(me, seat(me, room, true, false));
+        (voices, me, room)
+    }
+
+    /// Nothing is left that could open the microphone.
+    fn stays_muted(voices: &Voices) {
+        assert_eq!(voices.choice(), MUTED);
+        assert!(voices.next_tell().is_none_or(|t| t.sent == MUTED));
+        assert_eq!(voices.choice(), MUTED);
+    }
+
+    /// The connection drops and comes back, with your seat in `room` as `shown`.
+    fn drop_and_return(voices: &Voices, me: UserId, room: ChannelId, shown: VoiceChoice) {
+        voices.forget();
+        assert_eq!(voices.choice(), MUTED, "nothing opens as it drops");
+        voices.connected();
+        voices.replace(me, vec![seat(me, room, shown.self_mute, shown.self_deaf)]);
+        voices.set_here(Some(room));
+    }
+
+    /// Unmute pressed while moving to another room, and the connection drops before the
+    /// join could tell it: it didn't take, and isn't sent once the connection is back.
+    #[test]
+    fn an_unmute_pressed_while_joining_is_over_when_the_connection_drops() {
+        let (voices, me, _) = seated_muted();
+        let studio = ChannelId::new();
+        let ticket = voices.begin_join(studio);
+        assert!(!voices.choose(me, |_| OPEN), "the join tells it");
+        voices.forget();
+        assert_eq!(voices.louder_not_told(), Some(OPEN), "it's said");
+        voices.joined_room(
+            me,
+            studio,
+            vec![seat(me, studio, true, false)],
+            None,
+            ticket,
+        );
+        assert_eq!(voices.louder_not_told(), Some(OPEN), "still");
+        voices.connected();
+        voices.replace(me, vec![seat(me, studio, true, false)]);
+        voices.set_here(Some(studio));
+        stays_muted(&voices);
+    }
+
+    /// The same for one pressed with the connection gone already, the join still on its
+    /// way.
+    #[test]
+    fn an_unmute_pressed_offline_while_joining_is_over() {
+        let (voices, me, _) = seated_muted();
+        let studio = ChannelId::new();
+        let ticket = voices.begin_join(studio);
+        voices.forget();
+        assert!(!voices.choose(me, |_| OPEN));
+        assert_eq!(voices.louder_not_told(), Some(OPEN), "it's said");
+        voices.connected();
+        voices.joined_room(
+            me,
+            studio,
+            vec![seat(me, studio, true, false)],
+            None,
+            ticket,
+        );
+        stays_muted(&voices);
+    }
+
+    /// Unmute pressed while a mute is on its way, and the connection drops: whatever
+    /// became of the mute, the unmute isn't sent later.
+    #[test]
+    fn an_unmute_waiting_its_turn_is_over_when_the_connection_drops() {
+        for answered in [true, false] {
+            let (voices, me, room) = seated();
+            let muting = tell(&voices, me, MUTED);
+            assert!(voices.choose(me, |_| OPEN));
+            drop_and_return(&voices, me, room, MUTED);
+            match answered {
+                true => voices.answered(&muting),
+                false => voices.not_told(&muting),
+            }
+            stays_muted(&voices);
+        }
+    }
+
+    /// Trying an unmute again is a press like any other.
+    #[test]
+    fn trying_again_is_over_when_the_connection_drops() {
+        let (voices, me, room) = seated_muted();
+        let unmuting = tell(&voices, me, OPEN);
+        // Pressed again meanwhile: it waits its turn.
+        voices.not_told(&unmuting);
+        let retelling = again(&voices).expect("on its way");
+        drop_and_return(&voices, me, room, MUTED);
+        voices.not_told(&retelling);
+        assert_ne!(again(&voices).map(|t| t.sent), Some(OPEN));
+    }
+
+    /// The server took an unmute as the connection dropped, and nobody heard of it. That
+    /// you're unmuted is news once it's back, not a press.
+    #[test]
+    fn an_unmute_only_the_server_knows_of_opens_nothing_once_back() {
+        for noticed_offline in [true, false] {
+            let (voices, me, room) = seated_muted();
+            let unmuting = tell(&voices, me, OPEN);
+            if noticed_offline {
+                voices.forget();
+                voices.not_told(&unmuting);
+            }
+            drop_and_return(&voices, me, room, OPEN);
+            if !noticed_offline {
+                voices.not_told(&unmuting);
+            }
+            assert_eq!(voices.choice(), MUTED);
+            assert_eq!(voices.next_tell().map(|t| t.sent), Some(MUTED));
+        }
+    }
+
+    /// The server took an unmute, but its answer comes only once the connection was lost
+    /// meanwhile: too late to open the microphone, so it's told you're muted.
+    #[test]
+    fn an_unmute_answered_after_the_connection_dropped_opens_nothing() {
+        let (voices, me, room) = seated_muted();
+        let unmuting = tell(&voices, me, OPEN);
+        drop_and_return(&voices, me, room, MUTED);
+        voices.answered(&unmuting);
+        assert_eq!(voices.choice(), MUTED);
+        assert_eq!(voices.next_tell().map(|t| t.sent), Some(MUTED));
+        voices.joined(me, seat(me, room, false, false));
+        assert_eq!(voices.choice(), MUTED, "nor does its echo");
+    }
+
+    /// Muted again while an unmute is on its way, and the connection drops: the server
+    /// may have the unmute, so the mute is still told.
+    #[test]
+    fn a_mute_after_an_unmute_on_its_way_outlives_the_connection() {
+        let (voices, me, room) = seated_muted();
+        let unmuting = tell(&voices, me, OPEN);
+        assert!(voices.choose(me, |_| MUTED));
+        drop_and_return(&voices, me, room, OPEN);
+        voices.not_told(&unmuting);
+        assert_eq!(voices.choice(), MUTED);
+        assert_eq!(voices.next_tell().map(|t| t.sent), Some(MUTED));
+    }
+
+    /// The same without a drop: the unmute's answer was lost, and its echo comes late.
+    #[test]
+    fn a_mute_after_an_unmute_that_may_have_arrived_is_told() {
+        let (voices, me, room) = seated_muted();
+        let unmuting = tell(&voices, me, OPEN);
+        assert!(voices.choose(me, |_| MUTED));
+        voices.not_told(&unmuting);
+        voices.joined(me, seat(me, room, false, false));
+        assert_eq!(voices.choice(), MUTED);
+        assert_eq!(voices.next_tell().map(|t| t.sent), Some(MUTED));
+    }
+
+    /// The server refuses an unmute (timed out, say): that press is over, with nothing to
+    /// try again. A mute made meanwhile still goes.
+    #[test]
+    fn a_refused_unmute_is_over() {
+        let (voices, me, room) = seated();
+        voices.joined(me, seat(me, room, true, false));
+        let unmuting = tell(&voices, me, OPEN);
+        voices.refused(&unmuting);
+        assert_eq!(voices.choice(), MUTED);
+        assert_eq!(voices.louder_not_told(), None);
+        assert!(!voices.to_tell() && !voices.out_of_step());
+        assert_eq!(again(&voices).map(|t| t.sent), Some(MUTED));
+
+        let (voices, me, _) = seated();
+        let undeafening = tell(&voices, me, OPEN);
+        assert!(voices.choose(me, |_| MUTED));
+        voices.refused(&undeafening);
+        assert!(voices.to_tell());
+        assert_eq!(voices.next_tell().map(|t| t.sent), Some(MUTED));
+    }
+
+    /// An unmute that failed as the connection dropped: the call may go on without it,
+    /// and stays silent.
+    #[test]
+    fn losing_the_connection_opens_nothing() {
+        let (voices, me, room) = seated();
+        voices.joined(me, seat(me, room, true, false));
+        let unmuting = tell(&voices, me, OPEN);
+        voices.forget();
+        assert_eq!(voices.choice(), MUTED);
+        voices.not_told(&unmuting);
+        assert_eq!(voices.choice(), MUTED);
+        assert_eq!(voices.louder_not_told(), Some(OPEN));
+        voices.leave_here(me);
+        assert_eq!(voices.choice(), MUTED, "nor does the next call");
     }
 
     /// Once the server has your leave (its echo), or the leave failed, its words on
@@ -1706,7 +2073,7 @@ mod tests {
         let (voices, me, _room) = seated();
         voices.forget();
         assert!(!voices.choose(me, |_| MUTED), "nothing to tell");
-        assert!(voices.next_tell(false).is_none());
+        assert!(voices.next_tell().is_none());
         assert_eq!(voices.choice(), MUTED);
     }
 
@@ -1733,11 +2100,7 @@ mod tests {
         assert!(voices.expire(Instant::now() + ECHO_WITHIN * 2));
         assert_eq!(voices.choice(), MUTED, "the server says muted");
         assert_eq!(voices.louder_not_told(), Some(OPEN), "Couldn't unmute");
-        assert_eq!(
-            voices.next_tell(true).map(|t| t.sent),
-            Some(OPEN),
-            "Try again"
-        );
+        assert_eq!(again(&voices).map(|t| t.sent), Some(OPEN), "Try again");
     }
 
     /// A late echo from the room you're moving out of doesn't make the join's answer
@@ -1768,7 +2131,7 @@ mod tests {
         voices.joined_room(me, room, vec![seat(me, room, false, false)], None, ticket);
         assert_eq!(voices.choice(), MUTED, "held against the join's word");
         assert!(voices.of(me).unwrap().self_mute, "shown muted");
-        let after = voices.next_tell(false).expect("to tell");
+        let after = voices.next_tell().expect("to tell");
         assert_eq!(after.sent, MUTED);
 
         let voices = Voices::default();
@@ -1819,7 +2182,7 @@ mod tests {
         let ticket = voices.begin_join(room);
         assert!(!voices.choose(me, |_| OPEN));
         assert!(voices.join_ended(room, &ticket));
-        assert!(voices.next_tell(false).is_none(), "no seat");
+        assert!(voices.next_tell().is_none(), "no seat");
         voices.choose(me, |_| MUTED);
         assert_eq!(voices.begin_join(room).telling.sent, MUTED);
     }
@@ -1962,9 +2325,7 @@ mod tests {
             "still shown seated"
         );
         voices.answered(&muting);
-        let unmuting = voices
-            .next_tell(false)
-            .expect("the unmute is still to send");
+        let unmuting = voices.next_tell().expect("the unmute is still to send");
         assert_eq!(unmuting.sent, OPEN);
         // The join's own word, the mute's echo, the unmute's answer and echo.
         voices.joined(me, seat(me, room, false, false));
@@ -1974,35 +2335,32 @@ mod tests {
         assert_eq!(voices.choice(), OPEN, "the last press wins");
     }
 
-    /// A word that you have no seat, while this device holds one, doesn't discard what's
-    /// on its way or still to tell; the server confirming the seat is gone does.
+    /// A word that you have no seat, while this device holds one, doesn't discard a mute
+    /// on its way or still to tell; the server confirming the seat is gone does. An unmute
+    /// was over when the connection dropped, whichever came last.
     #[test]
-    fn a_word_without_your_seat_keeps_a_press_until_the_seat_is_confirmed_gone() {
-        let (me, room) = (UserId::new(), ChannelId::new());
-        let voices = Voices::default();
-        voices.connected();
-        voices.replace(me, vec![seat(me, room, false, false)]);
-        voices.set_here(Some(room));
-        let _muting = tell(&voices, me, MUTED);
-        assert!(voices.choose(me, |_| OPEN));
-        // A new connection's snapshot without your seat.
-        voices.forget();
-        voices.connected();
-        voices.replace(me, Vec::new());
-        {
+    fn a_word_without_your_seat_keeps_a_mute_until_the_seat_is_confirmed_gone() {
+        for (first, then) in [(OPEN, MUTED), (MUTED, OPEN)] {
+            let (voices, me, room) = seated();
+            voices.joined(me, seat(me, room, !first.self_mute, false));
+            let _telling = tell(&voices, me, first);
+            assert!(voices.choose(me, |_| then));
+            // A new connection's snapshot without your seat.
+            voices.forget();
+            voices.connected();
+            voices.replace(me, Vec::new());
+            {
+                let state = voices.lock();
+                assert!(state.mine.unsent, "still to tell");
+                assert_eq!(state.mine.wanted, MUTED, "after {then:?}");
+                assert_eq!(state.mine.unechoed.len(), 1, "the first is still awaited");
+            }
+            // Its seat word: none on this device. Now it's gone.
+            voices.set_here(None);
             let state = voices.lock();
-            assert!(state.mine.unsent, "the press is kept");
-            assert_eq!(state.mine.unechoed.len(), 1, "and the mute still awaited");
+            assert!(!state.mine.unsent && state.mine.unechoed.is_empty());
+            assert_eq!(state.choice(), MUTED, "for the next join too");
         }
-        // Its seat word: none on this device. Now it's gone.
-        voices.set_here(None);
-        let state = voices.lock();
-        assert!(!state.mine.unsent && state.mine.unechoed.is_empty());
-        assert_eq!(
-            state.choice(),
-            OPEN,
-            "your latest choice, for the next join"
-        );
     }
 
     #[test]

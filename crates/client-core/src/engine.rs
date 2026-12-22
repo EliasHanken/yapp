@@ -19,7 +19,7 @@ use yapp_protocol::http::{
 use yapp_protocol::version::{
     APPS_DEV, CRASH_REPORTS, DM_REQUESTS, FORUM, FORWARD, FRIENDS, INBOX, MCP, MODERATION,
     MUTE_TIMED, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TWO_FACTOR, VOICE_PING, WEBHOOKS, WELCOME, app_features,
+    THREADS_FOLLOW, TWO_FACTOR, VOICE_HOST, VOICE_PING, WEBHOOKS, WELCOME, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -137,6 +137,8 @@ pub(crate) struct Shared {
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
     pub(crate) server_friends: std::sync::atomic::AtomicBool,
+    /// Who may move whom in voice.
+    pub(crate) hosting: crate::voice_host::Hosting,
     /// Your friends and friend requests, as the server last said (or the cache kept).
     pub(crate) friends: crate::friends::Friends,
     /// Activity: everything that needs you.
@@ -188,8 +190,11 @@ impl Shared {
             if s != ConnectionState::Online && self.presence.forget() {
                 let _ = self.events.send(ClientEvent::PresenceChanged);
             }
-            if s != ConnectionState::Online && self.voice.forget() {
-                let _ = self.events.send(ClientEvent::VoiceChanged);
+            if s != ConnectionState::Online {
+                if self.voice.forget() {
+                    let _ = self.events.send(ClientEvent::VoiceChanged);
+                }
+                crate::voice::cut_short(self);
             }
             if s != ConnectionState::Online {
                 crate::declines::forget(self);
@@ -273,6 +278,7 @@ impl Shared {
         for workspace in self.peace.take_directory(&dir) {
             crate::peace::changed(&self.events, workspace);
         }
+        self.hosting.take_directory(&dir);
         for workspace in self.welcome.take_directory(&dir) {
             crate::welcome::changed(&self.events, workspace);
         }
@@ -587,6 +593,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::dm_requests::connected(sh, ready.features.iter().any(|f| f == DM_REQUESTS));
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
+            let hosting = ready.features.iter().any(|f| f == VOICE_HOST);
+            sh.hosting.server_has(hosting);
             // What needs you may have changed on another device, or come, meanwhile.
             crate::inbox::connected(sh, ready.features.iter().any(|f| f == INBOX));
             // The server registered this connection before Ready, so changes from now on
@@ -904,6 +912,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::VoiceSeat { channel_id } => {
             sh.voice.set_here(channel_id);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
+            // Muted, if the seat went where nobody said it would.
+            crate::voice::tell_kept(sh);
         }
         ServerFrame::VoicePings { channel_id, pings } => {
             crate::call::received_pings(sh, channel_id, pings);
@@ -931,6 +941,29 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         // these; one that did is ignored, and the call stays on the relay.
         ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
         ServerFrame::InboxChanged => sh.inbox.want_read(),
+        // Before the seat's own word: until the app has said who moved you, your
+        // microphone stays closed.
+        ServerFrame::VoiceMoved { by, from, to } => {
+            crate::voice::learn_unknown(sh, [by]);
+            sh.voice.moved(by, from, to);
+            let _ = sh.events.send(ClientEvent::VoiceChanged);
+        }
+        ServerFrame::VoiceDisconnected { by, channel_id } => {
+            crate::voice::learn_unknown(sh, [by]);
+            let _ = sh
+                .events
+                .send(ClientEvent::VoiceDisconnected { by, channel_id });
+        }
+        ServerFrame::VoiceRights {
+            channel_id,
+            sources,
+            reason,
+            until,
+        } => {
+            let why = crate::voice_host::HeldBack::from_rights(&sources, reason, until);
+            sh.voice.set_held_back(channel_id, why);
+            let _ = sh.events.send(ClientEvent::VoiceChanged);
+        }
     }
     None
 }

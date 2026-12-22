@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
-use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::share::{MediaSource, StartShareRequest};
 
 mod camera;
 
@@ -802,6 +802,7 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
     let pass = MediaPass {
         url: pass.url,
         token: pass.token,
+        microphone: pass.sources.contains(&MediaSource::Microphone),
     };
     let connecting = engine.connect(pass, controls, devices.clone(), events);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {

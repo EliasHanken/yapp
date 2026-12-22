@@ -8,7 +8,7 @@
 //! The SDK tries once to publish it anew; if that fails, the track is out of the room and
 //! nobody hears you. [`Microphone::keep`] then brings it back, and says how that goes
 //! ([`CallEvent::Microphone`]). If you may not speak any more, it isn't lost: there's
-//! nothing to try.
+//! nothing to try until you may again ([`Microphone::rights_changed`]).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +18,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
 
+use super::leaving::take_out;
 use super::microphone_publish_options;
 
 /// The waits before each try to bring the microphone back.
@@ -98,6 +99,23 @@ impl Microphone {
         self.look();
     }
 
+    /// What you may send changed. A track you may not send any more is out of the room by
+    /// the server's doing, but the SDK (0.13) still counts it as published: it goes here
+    /// too, so it's published again once you may.
+    pub(super) async fn rights_changed(&self, room: &Room) {
+        let me = room.local_participant();
+        if !allowed(&me) {
+            let published = me.track_publications();
+            let mine = published
+                .values()
+                .filter(|p| p.source() == TrackSource::Microphone);
+            for publication in mine {
+                take_out(&me, &publication.sid()).await;
+            }
+        }
+        self.look();
+    }
+
     /// Look whether it's in the room, and bring it back if not.
     pub(super) fn look(&self) {
         self.look.notify_one();
@@ -154,16 +172,19 @@ pub(super) fn standing(room: &Room) -> Standing {
         Standing::Away
     } else if published {
         Standing::InTheRoom
-    } else if let Some(may) = me.permission()
-        && !may_speak(
-            may.can_publish,
-            may.can_publish_sources().map(TrackSource::from),
-        )
-    {
-        Standing::NotAllowed
-    } else {
+    } else if allowed(&me) {
         Standing::Missing
+    } else {
+        Standing::NotAllowed
     }
+}
+
+/// Whether the server lets `me` speak here, as far as it said.
+fn allowed(me: &LocalParticipant) -> bool {
+    me.permission().is_none_or(|may| {
+        let sources = may.can_publish_sources().map(TrackSource::from);
+        may_speak(may.can_publish, sources)
+    })
 }
 
 /// Whether someone may send a microphone who may publish at all, or not, and `sources`;

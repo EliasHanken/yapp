@@ -67,6 +67,11 @@ impl Shell {
         }
         let client = self.client.clone();
         let mute = !client.voice_choice().self_mute;
+        let held = client.microphone_held_back();
+        if !mute && let Some((why, how_long)) = held.and_then(crate::voice_host::held_back) {
+            self.show_toast(format!("{why}. {how_long}"), None, cx);
+            return;
+        }
         self.voice_job(async move { client.set_self_mute(mute).await }, cx)
     }
 

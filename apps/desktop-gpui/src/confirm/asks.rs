@@ -234,6 +234,17 @@ fn quote(text: &str) -> String {
     }
 }
 
+/// Before ending someone's place in a voice room.
+pub fn disconnect_from_voice(name: &str, room: &str) -> Ask {
+    Ask {
+        title: format!("Disconnect {name} from {room}?"),
+        detail: "They can join again right away. To keep them quiet, mute them for everyone \
+                 instead."
+            .into(),
+        action: "Disconnect",
+    }
+}
+
 /// Before a lockdown (beta slice 5b): everything it does, said up front.
 pub fn lock_down(workspace: &str) -> Ask {
     Ask {

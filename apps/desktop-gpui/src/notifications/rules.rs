@@ -32,6 +32,8 @@ pub enum Tag {
         channel: ChannelId,
         message: MessageId,
     },
+    /// Someone moved you to this voice room.
+    Moved(ChannelId),
 }
 
 /// One call ringing you: its conversation, and when it started ringing (the server's
@@ -48,6 +50,7 @@ impl Tag {
             Tag::Message(ch) => format!("message:{ch}"),
             Tag::Call(c) => format!("call:{}:{}", c.channel, c.since_ms),
             Tag::Reminder { channel, message } => format!("reminder:{channel}:{message}"),
+            Tag::Moved(ch) => format!("moved:{ch}"),
         }
     }
 
@@ -55,6 +58,7 @@ impl Tag {
         let (kind, rest) = tag.split_once(':')?;
         match kind {
             "message" => Some(Tag::Message(rest.parse().ok()?)),
+            "moved" => Some(Tag::Moved(rest.parse().ok()?)),
             "call" => {
                 let (channel, since) = rest.split_once(':')?;
                 Some(Tag::Call(RingId {
@@ -200,10 +204,23 @@ pub fn still_current(click: Click, ringing: &[RingId]) -> Option<Click> {
     }
 }
 
+/// Someone moved you to the voice room `to`, as `line` says: shown unless YAPP is in front,
+/// which shows it itself. Do Not Disturb and turning notifications off don't hold it back:
+/// your microphone may be about to open there.
+pub fn moved(to: ChannelId, line: String, focused: bool) -> Option<Post> {
+    (!focused).then(|| {
+        Post::Show(Notice {
+            tag: Tag::Moved(to),
+            title: line,
+            body: "Open YAPP to go back or leave voice.".into(),
+        })
+    })
+}
+
 /// What clicking the notification tagged `tag` (or its button `action`) asks for.
 pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
     match (Tag::parse(tag)?, action) {
-        (Tag::Message(ch), None) => Some(Click::Open(ch)),
+        (Tag::Message(ch) | Tag::Moved(ch), None) => Some(Click::Open(ch)),
         (Tag::Call(c), None) => Some(Click::ShowCall(c)),
         (Tag::Call(c), Some(ANSWER)) => Some(Click::Answer(c)),
         (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
@@ -378,6 +395,18 @@ fn deserves(place: &Place, a: &Arrival, me: UserId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn being_moved_is_notified_unless_yapp_is_in_front() {
+        let to = ChannelId::new();
+        let line = || "Kim moved you from Lounge to Studio".to_owned();
+        assert_eq!(moved(to, line(), true), None);
+        let Some(Post::Show(notice)) = moved(to, line(), false) else {
+            panic!("shown");
+        };
+        assert_eq!(notice.title, line());
+        assert_eq!(clicked(&notice.tag.encode(), None), Some(Click::Open(to)));
+    }
 
     fn id(n: u128) -> uuid::Uuid {
         uuid::Uuid::from_u128(n)

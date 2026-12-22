@@ -223,6 +223,7 @@ mod tests {
             self_deaf: false,
             sharing: None,
             camera,
+            muted_by_staff: false,
         }
     }
 

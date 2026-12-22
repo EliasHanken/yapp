@@ -8,11 +8,12 @@
 //!
 //! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
 //! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
-//! Mention; `opening` is the shell's side of it.
+//! Mention; `opening` is the shell's side of it. For someone in a workspace's voice room
+//! it also has what you may do with them there (`crate::voice_host`).
 
 mod opening;
 
-pub(crate) use opening::PersonMenuTarget;
+pub(crate) use opening::{MenuPlace, PersonMenuTarget};
 
 use yapp_client_core::friends::FriendState;
 use yapp_domain::{Role, UserId};
@@ -22,6 +23,7 @@ use crate::friends::FriendAction;
 use crate::icons::Icon;
 use crate::members::actions_for;
 use crate::ui::menu::{Menu, MenuItem};
+use crate::voice_host::{self, VoiceAction};
 
 /// Something to do with a person, chosen from their menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +50,8 @@ pub enum PersonAction {
     Remove,
     /// Remove them and keep them out.
     Ban,
+    /// Move, disconnect or mute them in the voice room they're in.
+    Voice(VoiceAction),
 }
 
 /// The friend actions for someone you stand with as `friend` (`None` where friends
@@ -156,27 +160,40 @@ pub fn mention_text(before: &str, username: &str) -> String {
 }
 
 /// The menu for `user` with `actions`: everyday actions first, then a separator before
-/// the moderation ones. Blocking, removing and banning are in the danger colour, and
+/// what you may do with them in voice, and one before the moderation ones. Blocking, removing and banning are in the danger colour, and
 /// each asks first when chosen.
 pub fn person_menu(user: &UserDto, actions: &[PersonAction]) -> Menu<PersonAction> {
     let name = crate::blocking::shown_name(user).to_owned();
     let mut menu = Menu::new("person-menu", name);
-    let mut moderating = false;
+    let mut last = None;
     for &action in actions {
-        let is_moderation = matches!(
-            action,
-            PersonAction::SetRole(_)
-                | PersonAction::TimeOut
-                | PersonAction::Remove
-                | PersonAction::Ban
-        );
-        if is_moderation && !moderating {
+        let group = group(action);
+        if last.is_some_and(|last| last != group) {
             menu = menu.separator();
-            moderating = true;
         }
+        last = Some(group);
         menu = menu.item(item(action, user));
     }
     menu
+}
+
+/// The menu's groups; a line goes between two.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Everyday,
+    Voice,
+    Moderation,
+}
+
+fn group(action: PersonAction) -> Group {
+    match action {
+        PersonAction::Voice(_) => Group::Voice,
+        PersonAction::SetRole(_)
+        | PersonAction::TimeOut
+        | PersonAction::Remove
+        | PersonAction::Ban => Group::Moderation,
+        _ => Group::Everyday,
+    }
 }
 
 fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
@@ -195,6 +212,7 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
         PersonAction::TimeOut => (Icon::Limited, "Time out…"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
+        PersonAction::Voice(action) => return voice_host::item(action),
     };
     let item = MenuItem::new(action, label).icon(glyph);
     match action {

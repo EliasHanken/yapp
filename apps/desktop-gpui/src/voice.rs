@@ -7,9 +7,10 @@ use std::collections::HashMap;
 use std::future::Future;
 
 use gpui::{
-    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, anchored,
-    deferred, div, point, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::call::{CallQuality, CallState, MicrophoneState};
@@ -21,13 +22,16 @@ use yapp_protocol::share::ShareKind;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::lit_faces::Face;
+use crate::person_menu::MenuPlace;
 use crate::popover;
 use crate::room_row;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::menu::ShowMenu;
 use crate::ui::tooltip::Tooltip;
+use crate::voice_host::{self, Carried, PersonDrag};
 
 const ROSTER_AVATAR: f32 = 18.0;
 
@@ -110,9 +114,13 @@ pub(crate) fn speaking_ring(
 pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
     let mut heard = match (state.self_deaf, state.self_mute) {
         (true, _) => format!("{name}, deafened"),
+        (false, _) if state.muted_by_staff => name.to_owned(),
         (false, true) => format!("{name}, muted"),
         (false, false) => name.to_owned(),
     };
+    if state.muted_by_staff {
+        heard.push_str(", muted by a moderator");
+    }
     if state.camera {
         heard.push_str(", camera on");
     }
@@ -139,7 +147,7 @@ fn stranger(id: UserId) -> UserDto {
 
 /// The mark beside someone in voice who can't hear or isn't heard: deafened, else muted.
 pub(crate) fn mute_mark(state: &VoiceStateDto) -> Option<Icon> {
-    match (state.self_deaf, state.self_mute) {
+    match (state.self_deaf, state.self_mute || state.muted_by_staff) {
         (true, _) => Some(Icon::Deafen),
         (false, true) => Some(Icon::Muted),
         (false, false) => None,
@@ -349,10 +357,51 @@ impl Shell {
             false => describe(&person.display_name, state),
         };
         let marker = mute_mark(state);
+        let marker_color = match state.muted_by_staff {
+            true => c.warning,
+            false => c.muted,
+        };
+        let place = MenuPlace::VoiceList(person.id);
+        let [for_click, for_press, for_keys] = [person.clone(), person.clone(), person.clone()];
+        let drag = self.may_drag(person.id).then(|| PersonDrag {
+            user: person.clone(),
+            from: state.channel_id,
+        });
+        let shell = cx.weak_entity();
         div()
             .id(SharedString::from(format!("in-voice-{}", state.user_id)))
             .role(Role::ListItem)
             .aria_label(SharedString::from(label))
+            .debug_selector(|| format!("in-voice-{}", state.user_id))
+            .map(reachable)
+            .relative()
+            .rounded(px(t.radius.sm))
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hover))
+            .focus_visible(|s| s.bg(c.hover))
+            // Their menu, and for those you may move, a drag to another room.
+            .on_click(cx.listener(move |this, click, window, cx| {
+                match popover::pressed_at(click) {
+                    Some(at) => this.open_person_menu_at(for_click.clone(), at, window, cx),
+                    None => this.person_keyed(for_click.clone(), place, window, cx),
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, press, window, cx| {
+                    this.person_right_clicked(for_press.clone(), place, press, window, cx)
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+                this.person_keyed(for_keys.clone(), place, window, cx)
+            }))
+            .when_some(drag, |d, drag| {
+                d.on_drag(drag, move |who, _, window, cx| {
+                    let (who, at) = (who.clone(), window.mouse_position());
+                    let picked_up = shell.update(cx, |this, cx| this.pick_up(who, at, cx));
+                    picked_up.unwrap_or_else(|_| cx.new(|_| Carried::nobody()))
+                })
+            })
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -371,7 +420,8 @@ impl Shell {
                 d.child(icon(Icon::Share, 13.0, c.accent_text))
             })
             .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
-            .children(marker.map(|m| icon(m, 13.0, c.muted)))
+            .children(marker.map(|m| icon(m, 13.0, marker_color)))
+            .children(self.render_person_menu(place, cx))
             .into_any_element()
     }
 
@@ -461,10 +511,18 @@ impl Shell {
         let call = self.client.call_state();
         let microphone = self.client.microphone_state();
         let CallLine {
-            heading,
+            mut heading,
             mut detail,
-            tone,
+            mut tone,
         } = microphone_line(here, call, microphone).unwrap_or_else(|| call_line(here, call, &name));
+        // Someone else keeps you quiet: that says more than what it does to the call.
+        let held = (here && call == CallState::Connected)
+            .then(|| self.client.microphone_held_back())
+            .flatten()
+            .and_then(voice_host::held_back);
+        if let Some((why, how_long)) = held {
+            (heading, detail, tone) = (why.to_owned(), how_long, Tone::Warn);
+        }
         // In a working call with push-to-talk, the second line says how to talk instead.
         if tone == Tone::Good && here && self.client.voice_input() == VoiceInput::PushToTalk {
             detail = match self.client.push_to_talk_key() {
@@ -521,7 +579,11 @@ impl Shell {
                         .when(lost, |d| d.child(self.render_lost_microphone_action(cx)))
                         .when_some(here.then(|| self.not_told()).flatten(), |d, line| {
                             d.child(self.render_not_told(line, cx))
-                        }),
+                        })
+                        .children(
+                            here.then(|| self.render_call_rules_note(channel, cx))
+                                .flatten(),
+                        ),
                 )
                 .children(quality.map(|q| self.render_signal(signal(q), cx)))
                 .children(camera)
@@ -726,6 +788,24 @@ mod tests {
     }
 
     #[test]
+    fn someone_a_moderator_muted_is_read_out_as_that() {
+        let seat = |self_deaf| VoiceStateDto {
+            user_id: UserId::new(),
+            channel_id: ChannelId::new(),
+            self_mute: true,
+            self_deaf,
+            sharing: None,
+            camera: false,
+            muted_by_staff: true,
+        };
+        assert_eq!(describe("Kim", &seat(false)), "Kim, muted by a moderator");
+        assert_eq!(
+            describe("Kim", &seat(true)),
+            "Kim, deafened, muted by a moderator"
+        );
+    }
+
+    #[test]
     fn a_mute_the_server_never_heard_says_what_others_may_see() {
         let muted = VoiceChoice {
             self_mute: true,
@@ -905,6 +985,7 @@ mod tests {
             self_deaf: deaf,
             sharing: None,
             camera: false,
+            muted_by_staff: false,
         };
         assert_eq!(describe("Ada", &state(false, false)), "Ada");
         assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");

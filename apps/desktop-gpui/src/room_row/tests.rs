@@ -27,6 +27,7 @@ fn seat(room: ChannelId, sharing: Option<ShareKind>) -> VoiceStateDto {
             since: time::OffsetDateTime::UNIX_EPOCH,
         }),
         camera: false,
+        muted_by_staff: false,
     }
 }
 

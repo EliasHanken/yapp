@@ -391,6 +391,21 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             format!("{actor} gave the webhook {} a new URL", entry.detail)
         }
         AuditAction::WebhookDeleted => format!("{actor} deleted the webhook {}", entry.detail),
+        // Voice: the detail of a move is "out of <room>" or "into <room>".
+        AuditAction::VoiceMoved => format!("{actor} moved {target} {}", entry.detail),
+        AuditAction::VoiceDisconnected => {
+            format!("{actor} disconnected {target} from {}", entry.detail)
+        }
+        AuditAction::VoiceMuted => {
+            format!(
+                "{actor} muted {target} for everyone in voice ({})",
+                entry.detail
+            )
+        }
+        AuditAction::VoiceUnmuted => format!("{actor} lifted {target}'s mute in voice"),
+        AuditAction::VoiceSettingsChanged => {
+            format!("{actor} changed voice settings: {}", entry.detail)
+        }
         // AI tools (ADR-0020): the target owns the token, the detail is its name.
         AuditAction::AiToolsEnabled => format!("{actor} turned AI tools on"),
         AuditAction::AiToolsDisabled => {
