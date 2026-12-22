@@ -17,8 +17,9 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 impl Shell {
-    /// Move the keys to the next control, or the one before. Not from a dialog that
-    /// doesn't take Tab itself: they'd go to what it covers.
+    /// Move the keys to the next control, or the one before, but never to what's covered:
+    /// under a dialog they stay (it takes Tab itself), under the image viewer they go
+    /// back into it.
     pub(crate) fn step_control(
         &mut self,
         forward: bool,
@@ -26,7 +27,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match forward {
-            _ if self.has_modal() => {}
+            _ if self.has_modal() || self.confirming.is_some() => {}
+            _ if self.step_in_image_viewer(forward, window, cx) => {}
             true => window.focus_next(cx),
             false => window.focus_prev(cx),
         }
@@ -35,11 +37,13 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Focusable as _, TestAppContext};
+    use gpui::{FocusHandle, Focusable as _, TestAppContext};
     use yapp_domain::Role;
 
     use crate::a11y_tree;
-    use crate::shell_fixture::{Opened, open, workspace};
+    use crate::composer::ComposeTarget;
+    use crate::gallery::testing::image;
+    use crate::shell_fixture::{COVERS, Opened, message, open, person, workspace};
 
     fn focused(o: &mut Opened<'_>) -> Option<String> {
         let tree = a11y_tree::tree(o.cx);
@@ -81,5 +85,82 @@ mod tests {
         let before = focused(&mut o);
         o.shell(|s, window, cx| s.step_control(true, window, cx));
         assert_eq!(focused(&mut o), before);
+    }
+
+    /// Where Tab (or `key`) goes in `presses`, from where the keys are now.
+    fn walk(o: &mut Opened<'_>, key: &'static str, presses: usize) -> Vec<FocusHandle> {
+        (0..presses)
+            .filter_map(|_| {
+                o.cx.simulate_keystrokes(key);
+                o.cx.update(|window, cx| window.focused(cx))
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn tab_never_leaves_what_covers_the_window(cx: &mut TestAppContext) {
+        let mut o = open(
+            cx,
+            vec![workspace("Home", Role::Owner, &["general"])],
+            vec![],
+        );
+        o.shell(|s, window, cx| s.focus_composer(window, cx));
+        let behind = walk(&mut o, "tab", 60);
+        for (name, cover) in COVERS {
+            o.shell(cover);
+            for key in ["tab", "shift-tab"] {
+                let stops = walk(&mut o, key, 60);
+                assert!(!stops.iter().any(|f| behind.contains(f)), "{key} in {name}");
+            }
+            o.shell(|s, window, cx| s.escape(window, cx));
+        }
+    }
+
+    /// As after the control that had the keys went away.
+    #[gpui::test]
+    fn tab_goes_back_into_the_image_viewer(cx: &mut TestAppContext) {
+        let mut o = open(
+            cx,
+            vec![workspace("Home", Role::Owner, &["general"])],
+            vec![],
+        );
+        o.shell(|s, window, cx| {
+            s.open_image_viewer(image("cat.png"), window, cx);
+            s.focus_composer(window, cx);
+        });
+        o.cx.simulate_keystrokes("tab");
+        assert_eq!(focused(&mut o).as_deref(), Some("Download…"));
+    }
+
+    #[gpui::test]
+    fn the_viewer_keeps_the_keys_when_its_button_goes(cx: &mut TestAppContext) {
+        let home = workspace("Home", Role::Member, &["general"]);
+        let mut sent = message(home.channels[0].id, 1, &person("Mira"), "two");
+        sent.attachments = vec![image("cat.png"), image("dog.png")];
+        let first = sent.attachments[0].clone();
+        let mut o = open(cx, vec![home], vec![sent]);
+        o.shell(|s, window, cx| s.open_image_viewer(first, window, cx));
+        while focused(&mut o).as_deref() != Some("Next image") {
+            o.cx.simulate_keystrokes("tab");
+        }
+        o.press("enter");
+        a11y_tree::tree(o.cx).labelled("Image: dog.png");
+        o.cx.simulate_keystrokes("left");
+        a11y_tree::tree(o.cx).labelled("Image: cat.png");
+    }
+
+    #[gpui::test]
+    fn tab_goes_on_from_the_edit_box(cx: &mut TestAppContext) {
+        let home = workspace("Home", Role::Member, &["general"]);
+        let sent = message(home.channels[0].id, 1, &person("Mira"), "helo");
+        let mut o = open(cx, vec![home], vec![sent]);
+        o.shell(|s, window, cx| {
+            let row = s.list.as_mut().unwrap().row(0).unwrap().clone();
+            s.start_edit(ComposeTarget::Channel, &row, window, cx);
+        });
+        o.cx.simulate_keystrokes("tab");
+        assert_eq!(focused(&mut o).as_deref(), Some("Add or swap the GIF"));
+        o.cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(&mut o).as_deref(), Some("Edit message"));
     }
 }
