@@ -14,6 +14,7 @@ use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
 use crate::apps::components::{custom, label};
+use crate::calendar;
 use crate::error::AppError;
 
 /// How much one tree may hold. A card sits among people's messages, so it gets less than
@@ -290,7 +291,7 @@ fn node_ok<'a>(
         }
         WidgetNode::Divider => Ok(()),
         WidgetNode::Time { label, at: moment } => {
-            if !YEARS.contains(&moment.to_offset(time::UtcOffset::UTC).year()) {
+            if !calendar::in_utc(*moment).is_some_and(|at| YEARS.contains(&at.year())) {
                 let (first, last) = YEARS.into_inner();
                 return Err(format!("{at}.at: a time from {first} to {last}"));
             }
@@ -574,5 +575,19 @@ mod tests {
             words,
             "Valorant\nAsked by: Ada\nBring snacks\nPlayers: 3 of 5\nIn"
         );
+    }
+
+    /// Told in UTC, a time near either end of the calendar may fall off it.
+    #[test]
+    fn a_time_off_the_calendar_is_refused() {
+        for at in [
+            datetime!(9999-12-31 23:59 -1),
+            datetime!(9999-12-31 23:59 UTC),
+            datetime!(-9999-01-01 00:01 +1),
+            datetime!(0000-01-01 00:01 +1),
+        ] {
+            let why = card_ok(&[WidgetNode::Time { label: None, at }], "card");
+            assert_eq!(why, Err("card[0].at: a time from 2000 to 2199".to_owned()));
+        }
     }
 }
