@@ -20,17 +20,6 @@ pub fn cache_path(data_dir: &Path, origin: &Url, user: UserId) -> PathBuf {
     instance_dir(data_dir, origin).join(format!("{user}.sqlite3"))
 }
 
-/// Write `bytes` to `path` whole or not at all (via a temporary file beside it), making
-/// its directory if needed.
-pub(crate) async fn keep_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        tokio::fs::create_dir_all(dir).await?;
-    }
-    let partial = path.with_extension(format!("part-{}", fastrand::u64(..)));
-    tokio::fs::write(&partial, bytes).await?;
-    tokio::fs::rename(&partial, path).await
-}
-
 /// Where an account's downloaded and sent files are kept, beside its cache.
 pub fn attachments_dir(cache_path: &Path) -> PathBuf {
     let stem = cache_path

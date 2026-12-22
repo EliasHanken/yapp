@@ -746,6 +746,8 @@ impl Shell {
             return;
         }
         self.signing_out = true;
+        // Before the server is asked: from here on no picture is taken or sent.
+        crate::quick_capture::end(cx);
         let client = self.client.clone();
         let username = client.user().username.clone();
         let job = self.rt.spawn(client.logout());
@@ -1873,6 +1875,7 @@ impl Shell {
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
             Command::LeaveVoice => self.leave_call(cx),
+            Command::CaptureScreen => crate::quick_capture::start(cx),
         }
     }
 

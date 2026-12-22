@@ -5,7 +5,7 @@
 //! counts only when it was meant ([`Steady`]).
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, FontWeight,
+    AccessibleAction, AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
@@ -137,7 +137,15 @@ impl Shell {
             .on_click(cx.listener(move |this, click, _, cx| {
                 cx.stop_propagation();
                 this.join_clicked(room, click, cx)
-            }));
+            }))
+            // A screen reader presses the button it named, wherever the pointer is. GPUI
+            // would make that a click before Join has shown, which only opens the room.
+            .on_a11y_action(AccessibleAction::Click, {
+                let shell = cx.weak_entity();
+                move |_, _, cx| {
+                    let _ = shell.update(cx, |this, cx| this.join_voice(room, cx));
+                }
+            });
         let button = match steady {
             Some(steady) => steady.watch(button),
             None => button,

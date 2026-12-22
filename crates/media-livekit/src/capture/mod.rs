@@ -27,9 +27,12 @@ pub mod desktop;
 pub mod mac;
 #[cfg(target_os = "macos")]
 pub mod mac_camera;
+#[cfg(target_os = "macos")]
+mod mac_still;
 mod pattern;
 pub(crate) mod preview;
 pub mod stamp;
+pub mod still;
 // Its plain-data parts are tested on every platform.
 #[cfg(any(target_os = "windows", test))]
 mod win_camera;
