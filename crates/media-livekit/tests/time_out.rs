@@ -3,8 +3,8 @@
 //! What the server decides is tested without one, in `apps/server/tests/voice_rights.rs`.
 //!
 //! Skipped unless a LiveKit is running; see tests/calls.rs's header.
-//! With `--test-threads=1`: each test's server takes out everyone in the LiveKit who has
-//! no seat with it, the other tests' people too.
+//! The tests here run one at a time: each test's server takes out everyone in the LiveKit
+//! who has no seat with it, the other tests' people too.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
@@ -24,6 +24,8 @@ use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
 use yapp_server::media::{MediaBackend, Occupant, Pass};
 
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const ALL: &[MediaSource] = &[
     MediaSource::Microphone,
     MediaSource::ScreenShare,
@@ -35,6 +37,7 @@ const SHARE: &[MediaSource] = &[MediaSource::ScreenShare, MediaSource::ScreenSha
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_time_out_silences_someone_already_speaking(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
     let stack = Stack::start(pool, &lk).await;
     let a = stack.sign_in("alice", 440.0).await;
     let b = stack.sign_in("bob", 660.0).await;
@@ -79,6 +82,7 @@ async fn a_time_out_silences_someone_already_speaking(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn someone_timed_out_can_join_and_listen(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
     let stack = Stack::start(pool, &lk).await;
     let a = stack.sign_in("alice", 440.0).await;
     let b = stack.sign_in("bob", 660.0).await;
@@ -107,6 +111,7 @@ async fn someone_timed_out_can_join_and_listen(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn passes_from_before_a_time_out_end_without_dropping_who_stays(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
     let stack = Stack::start(pool, &lk).await;
     let a = stack.sign_in("alice", 440.0).await;
     let b = stack.sign_in("bob", 660.0).await;
@@ -166,6 +171,7 @@ fn media(env: &LiveKitEnv) -> LiveKit {
 #[tokio::test]
 async fn livekit_holds_someone_connected_to_less_until_told_otherwise() {
     let Some(env) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
     let media = media(&env);
     let (bob, lounge) = (UserId::new(), ChannelId::new());
     let who = Occupant::of(bob, lounge);
@@ -239,6 +245,7 @@ async fn a_new_second() {
 #[tokio::test]
 async fn a_pass_renewed_in_the_second_someone_is_taken_out_ends_too() {
     let Some(env) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
     let media = media(&env);
     let mut measured = 0;
     for _ in 0..10 {
@@ -283,6 +290,7 @@ async fn a_pass_renewed_in_the_second_someone_is_taken_out_ends_too() {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn someone_taken_out_is_back_by_themselves_with_a_fresh_pass(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
     let stack = Stack::start(pool, &lk).await;
     let a = stack.sign_in("alice", 440.0).await;
     let b = stack.sign_in("bob", 660.0).await;

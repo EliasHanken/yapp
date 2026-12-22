@@ -221,7 +221,7 @@ impl RequestsPage {
     }
 
     /// Read the request `id`: fetch its newest messages.
-    pub(super) fn open(&mut self, id: ChannelId, cx: &mut Context<Self>) {
+    pub(crate) fn open(&mut self, id: ChannelId, cx: &mut Context<Self>) {
         let Some(seq) = self.request(id).map(|r| r.latest_seq) else {
             return;
         };
