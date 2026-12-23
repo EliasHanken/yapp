@@ -92,7 +92,7 @@ impl Shared {
     }
 
     /// You blocked `user` (`on`) or unblocked them.
-    fn set_blocked(&self, user: UserId, on: bool) {
+    pub(crate) fn set_blocked(&self, user: UserId, on: bool) {
         self.change_blocks(|held| {
             held.changes += 1;
             match on {

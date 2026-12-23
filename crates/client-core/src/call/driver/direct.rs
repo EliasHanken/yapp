@@ -265,6 +265,24 @@ fn failed(e: CallError) -> Unmade {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::ClientHandle;
+
+    /// However late it's taken back: nothing with an address in it is sent any more.
+    #[tokio::test]
+    async fn before_a_signal_goes_its_asked_again_whether_it_may() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ClientHandle::open_offline(&dir.path().join("c.sqlite3"), UserId::new())
+            .await
+            .unwrap();
+        let (room, them) = (ChannelId::new(), UserId::new());
+        let answer = || Signal::new(SignalId::new(), SignalKind::Answer, "answer".into());
+        let leave = c.shared.calls.calling_off.leave().unwrap();
+        let sent = send(&c.shared, Pair { room, them }, leave, answer()).await;
+        assert_eq!(sent, Err(Unmade::Failed), "it's offline");
+        c.shared.set_blocked(them, true);
+        let sent = send(&c.shared, Pair { room, them }, leave, answer()).await;
+        assert_eq!(sent, Err(Unmade::NotAllowed), "it wasn't tried");
+    }
 
     #[test]
     fn friends_only_waits_for_the_list_and_the_rest_is_final() {

@@ -26,7 +26,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_media_livekit::{Headless, LiveKitEngine, Pace};
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{MediaBackend as _, Occupant, Pass};
+use yapp_server::media::{MaySend, MediaBackend as _, Occupant, Pass};
 
 const TRY: DirectTry = DirectTry(1);
 /// A word every half second, 200 ms long: with a pause to change in.
@@ -351,7 +351,8 @@ async fn who_may_not_speak_any_more_isnt_heard_directly() {
         room: two.room.to_string(),
         identity: two.ada.id.to_string(),
     };
-    assert!(two.media.restrict(&ada, &[]).await.unwrap().is_some());
+    let nothing = MaySend::default();
+    assert!(two.media.restrict(&ada, &nothing).await.unwrap().is_some());
     assert_eq!(two.bob.news().await, DirectNews::Over);
     assert_eq!(two.ada.news().await, DirectNews::Over);
     two.bob.hears_nothing().await;
