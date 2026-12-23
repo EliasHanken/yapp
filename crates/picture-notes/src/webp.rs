@@ -70,8 +70,11 @@ fn frame(inside: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// The next chunk's name and what it holds; `None` at the end.
-fn chunk<'a>(reader: &mut Reader<'a>) -> Result<Option<([u8; 4], &'a [u8])>, Error> {
+/// A chunk's name and what it holds.
+type Chunk<'a> = ([u8; 4], &'a [u8]);
+
+/// The next chunk; `None` at the end.
+fn chunk<'a>(reader: &mut Reader<'a>) -> Result<Option<Chunk<'a>>, Error> {
     if reader.rest().is_empty() {
         return Ok(None);
     }

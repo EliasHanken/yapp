@@ -211,7 +211,7 @@ impl QuickCapture {
         capture
     }
 
-    /// Keep the card right about the connection and where you can write.
+    /// Keep the card right about the connection, where you can write and who sees it.
     fn follow(client: &ClientHandle, cx: &mut Context<Self>) -> Task<()> {
         let mut events = client.events();
         cx.spawn(async move |this, cx| {
@@ -220,7 +220,8 @@ impl QuickCapture {
                     Ok(
                         ClientEvent::Connection(_)
                         | ClientEvent::ChannelsChanged
-                        | ClientEvent::BlocksChanged,
+                        | ClientEvent::BlocksChanged
+                        | ClientEvent::ShareChanged,
                     )
                     | Err(RecvError::Lagged(_)) => {}
                     Ok(_) => continue,

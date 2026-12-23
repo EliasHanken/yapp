@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Toggled,
-    Window, div, prelude::FluentBuilder as _, px,
+    Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Toggled, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::{ChannelMedium, ChannelUse, MAX_ROLES_PER_USE, RoleId};
 use yapp_protocol::http::MemberDto;
@@ -25,9 +25,13 @@ use crate::theme::Theme;
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::way_back::{self, GoBack, back_to};
+
+/// How high the cards are before they scroll.
+const CARDS_HIGH: Pixels = px(460.0);
 
 /// How many people to add are offered before a name is typed further.
 const SHOWN_CHOICES: usize = 8;
@@ -66,7 +70,7 @@ fn about(what: ChannelUse) -> About {
 }
 
 impl Render for AccessPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
         let title: SharedString = format!("Who can see and use #{}", self.target.name).into();
@@ -103,17 +107,24 @@ impl Render for AccessPage {
             .on_action(cx.listener(|_, _: &GoBack, _, cx| cx.emit(AccessEvent::Back)))
             .child(self.render_header(title, cx))
             .children(notice_line("access-notice", self.notice.clone(), &t))
-            .child(
+            .child(in_view(
+                "access-cards-part",
                 div()
+                    .on_children_prepainted(follow(&self.scroll))
                     .id("access-cards")
                     .flex()
                     .flex_col()
                     .gap(Theme::space(3))
-                    .max_h(px(460.0))
+                    // Never higher than what's seen of the dialog in a low window.
+                    .max_h(CARDS_HIGH.min(window.viewport_size().height - px(48.0)))
                     .overflow_y_scroll()
-                    .children(cards),
-            )
-            .children(self.render_save_bar(cx))
+                    .track_scroll(&self.scroll)
+                    .children(
+                        (cards.into_iter().enumerate())
+                            .map(|(at, card)| in_view(("access-card", at), card)),
+                    ),
+            ))
+            .children((self.render_save_bar(cx)).map(|bar| in_view("access-save-part", bar)))
     }
 }
 
