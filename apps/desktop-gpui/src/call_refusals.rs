@@ -10,6 +10,16 @@ pub(crate) const NO_SHARE: &str = "You can't share in this call.";
 pub(crate) const NO_CAMERA: &str = "You can't turn your camera on in this call.";
 pub(crate) const NO_TERMINAL: &str = "You can't share a terminal in this call.";
 
+/// Whom `what` is for, in as few words as [`ShareError::NotAllowed`] has.
+///
+/// [`ShareError::NotAllowed`]: yapp_client_core::call::ShareError::NotAllowed
+fn by_role(what: ChannelUse) -> String {
+    match what {
+        ChannelUse::Share => "Only some roles may share here.".to_owned(),
+        _ => sentence(&what.refusal()),
+    }
+}
+
 /// `note` as it stands now, if it's `refused` or what that came to: your roles `may` do
 /// `what` in the call you're in, or not (`None`: you're in none).
 fn stands(
@@ -18,7 +28,7 @@ fn stands(
     what: ChannelUse,
     may: Option<bool>,
 ) -> Option<String> {
-    let only_some = sentence(&what.refusal());
+    let only_some = by_role(what);
     let said = note.as_deref()?;
     let by_role = said == only_some;
     if said != refused && !by_role {
@@ -51,12 +61,16 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use yapp_client_core::call::ShareError;
+
     use super::*;
 
     #[test]
     fn a_refusal_is_said_while_its_so() {
         let then = |note: &str, may| stands(Some(note.into()), NO_SHARE, ChannelUse::Share, may);
         let only_some = "Only some roles may share here.";
+        let refused_at_once = crate::share::start_error(&ShareError::NotAllowed);
+        assert_eq!(refused_at_once.as_deref(), Some(only_some), "it goes too");
         assert_eq!(
             then(NO_SHARE, Some(true)).as_deref(),
             Some(NO_SHARE),
