@@ -53,6 +53,7 @@ async fn cache_with_channel() -> (tempfile::TempDir, Cache, ChannelId, UserDto) 
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 standing: None,
+                sections: Vec::new(),
             }],
             vec![],
         )

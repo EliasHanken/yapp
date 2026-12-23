@@ -103,6 +103,7 @@ impl Shell {
             linkable: self.client.channel_link(ch.id).is_some(),
             room: self.room_powers(ch.id),
             kept_out: self.sees_kept_out(ch.id),
+            arrange: self.arrange_facts(ch.id),
         })
     }
 
@@ -163,8 +164,12 @@ impl Shell {
             ChannelAction::KeptOut => self.open_kept_out(channel, window, cx),
             ChannelAction::Leave => self.ask_to_leave(channel, &facts, window, cx),
             ChannelAction::EndRoom => self.ask_to_end_room(channel, window, cx),
+            ChannelAction::MoveUp => self.move_channel(channel, true, cx),
+            ChannelAction::MoveDown => self.move_channel(channel, false, cx),
+            ChannelAction::MoveTo(section) => self.move_channel_to(channel, section, cx),
+            ChannelAction::MoveToNew => self.new_section(Some(channel), window, cx),
             // Pages: handled above.
-            ChannelAction::NotifyAbout | ChannelAction::Back => {}
+            ChannelAction::NotifyAbout | ChannelAction::Move | ChannelAction::Back => {}
         }
     }
 
@@ -255,6 +260,8 @@ impl Shell {
         }
         self.person_menu.settle(window, cx);
         self.settle_workspace_menu(window, cx);
+        self.settle_section_menu(window, cx);
+        self.settle_list_keys(window, cx);
     }
 
     /// The open menu, if it's `channel`'s and was opened at `place`: draw it in what was

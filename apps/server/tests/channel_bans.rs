@@ -334,6 +334,12 @@ async fn every_door_is_shut(pool: PgPool) {
         (Method::PUT, format!("{at}/unread"), json!({ "from": 1 })),
         (Method::POST, format!("{at}/typing"), json!({})),
         (Method::PUT, format!("{at}/mute"), json!({})),
+        (Method::PUT, format!("{at}/place"), json!({})),
+        (
+            Method::PUT,
+            format!("/v1/channels/{elsewhere}/place"),
+            json!({ "before": here }),
+        ),
         (Method::GET, format!("{at}/pins"), json!({})),
         (Method::GET, format!("{at}/files-and-links"), json!({})),
         (Method::GET, format!("{at}/commands"), json!({})),

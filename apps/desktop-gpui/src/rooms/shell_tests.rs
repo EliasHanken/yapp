@@ -74,6 +74,7 @@ pub(crate) fn two_workspaces(
         kept_out: Vec::new(),
         tone: Default::default(),
         standing: None,
+        sections: Vec::new(),
     };
     let (first, second) = (WorkspaceId::new(), WorkspaceId::new());
     let general = channel(first, "general", ChannelKind::Public);

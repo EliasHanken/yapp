@@ -372,6 +372,23 @@ pub(crate) async fn ensure_may(
     Ok(standing)
 }
 
+/// [`ensure_may`], and theirs is the only change to `workspace` until `tx` ends: what they
+/// may do is read again once it's their turn.
+pub(crate) async fn take_turn(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    power: Power,
+) -> Result<Standing, AppError> {
+    // First without waiting: only those who may change something hold others up.
+    ensure_may(&mut *tx, actor, workspace, power).await?;
+    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(workspace.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    ensure_may(tx, actor, workspace, power).await
+}
+
 /// `actor` may see what `power` manages in `workspace`, which a time-out leaves them:
 /// for reads only. Anything that changes something asks [`ensure_may`].
 pub(crate) async fn ensure_may_view(

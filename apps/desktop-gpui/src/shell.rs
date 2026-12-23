@@ -113,6 +113,7 @@ pub(crate) enum ModalKind {
     Welcome,
     KeepOut,
     KeptOut,
+    SectionName,
 }
 
 /// A panel over the chat (search, account). Clicking outside or Escape closes it.
@@ -224,6 +225,8 @@ pub struct Shell {
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
     pub(crate) channel_menu:
         crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
+    /// The channels in their sections: what's folded, dragged and quiet.
+    pub(crate) channel_list: crate::channel_sections::ChannelList,
     /// When the soonest mute for a while ends, and the timer that reads the lists then.
     pub(crate) mute_end_watch: Option<(time::OffsetDateTime, Task<()>)>,
     /// The polls whose voters are shown ("See who voted").
@@ -582,6 +585,7 @@ impl Shell {
         let your_share_hidden = client.your_share_hidden();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
+        let channel_list = crate::channel_sections::ChannelList::new(&client, cx);
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
         let mut shell = Shell {
             theme,
@@ -622,6 +626,7 @@ impl Shell {
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
+            channel_list,
             mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
@@ -1193,6 +1198,7 @@ impl Shell {
                 self.workspaces = ws;
                 self.directs = directs;
                 self.ws_ix = self.ws_ix.min(self.workspaces.len().saturating_sub(1));
+                self.channel_list.reload(&self.client, &self.workspaces);
             }
             Err(e) => self.load_error = Some(format!("Reading workspaces failed: {e}")),
         }
@@ -1254,6 +1260,7 @@ impl Shell {
             self.keep_place();
         }
         self.note_left_at(channel);
+        self.note_opened(channel);
         let client = &self.client;
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
         if let (Some(prev), Some(list)) = (self.channel, self.list.take()) {
@@ -1384,23 +1391,23 @@ impl Shell {
     }
 
     fn step_channel(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let chans = self.channels_in_workspace();
+        let chans = self.channel_rows();
         if chans.is_empty() {
             return;
         }
         let cur = self
             .channel
-            .and_then(|id| chans.iter().position(|c| c.id == id))
+            .and_then(|id| chans.iter().position(|c| *c == id))
             .unwrap_or(0);
         let n = chans.len() as isize;
-        let next = chans[((cur as isize + delta).rem_euclid(n)) as usize].id;
+        let next = chans[((cur as isize + delta).rem_euclid(n)) as usize];
         self.select_channel(next, cx);
     }
 
     /// Open the next (or previous) row in the sidebar with something for you: the open
     /// workspace's channels, then conversations, as listed.
     fn step_unread(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let channels = self.channels_in_workspace().iter().map(|c| {
+        let channels = self.channels_as_listed().into_iter().map(|c| {
             (
                 c.id,
                 unread::row_badge(c.unread, c.mentions, c.muted).is_some(),
@@ -1442,7 +1449,7 @@ impl Shell {
             Layer::SendMenu => self.send_menu.is_open(),
             Layer::AddMenu => self.add_menu.is_open(),
             Layer::FormatMenu => self.format_menu.is_open(),
-            Layer::Carried => self.carries_someone(),
+            Layer::Carried => self.carries_someone() || self.carries_from_list(),
             Layer::ProfileCard => self.profile_card.is_open(),
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
@@ -2333,14 +2340,17 @@ impl Shell {
         let ws = self.workspaces.get(self.ws_ix);
         let group = || div().flex().flex_col().gap(px(1.0));
         let label = |text: &'static str| section_label(text, &t).px(Theme::space(2)).py(px(4.0));
+        let blocks = self.channel_blocks();
+        let shown = crate::channel_sections::shown(&blocks);
         let channels = ws
             .into_iter()
             .flat_map(|w| w.channels.iter())
-            .enumerate()
-            .map(|(i, ch)| {
+            .filter(|ch| shown.contains(&ch.id))
+            .map(|ch| {
                 let row = self.sidebar_item(
                     SidebarItem {
-                        id: ("channel", i),
+                        // Its place says nothing: a row that moves keeps the keys.
+                        id: ("channel", 0),
                         channel: ch.id,
                         lead: Lead::Icon(voice::channel_icon(ch)),
                         aria: match ch.medium {
@@ -2366,7 +2376,7 @@ impl Shell {
                 );
                 let channel = ch.id;
                 let voice = ch.medium == ChannelMedium::Voice;
-                div()
+                let row = div()
                     // By channel: a card or a press must not pass to the room that takes
                     // this one's place.
                     .id(SharedString::from(format!("room-{channel}")))
@@ -2385,9 +2395,11 @@ impl Shell {
                     .when(voice, |d| {
                         self.landing_place(d, channel, landings.get(&channel).copied(), cx)
                     })
-                    .child(
+                    .child({
                         // Its menu: a right-click, or the Menu key or ⇧F10 on the row.
-                        div()
+                        let row = div()
+                            .id("channel-row")
+                            .debug_selector(|| format!("channel-row-{channel}"))
                             .relative()
                             .on_mouse_down(
                                 MouseButton::Right,
@@ -2406,12 +2418,16 @@ impl Shell {
                             }))
                             .child(row)
                             .children(self.render_room_join(channel, cx))
-                            .children(self.render_channel_menu(channel, Place::Sidebar, cx)),
-                    )
+                            .children(self.render_channel_menu(channel, Place::Sidebar, cx));
+                        self.row_to_pick_up(row, ch, cx)
+                    })
                     .children(rosters.remove(&ch.id))
-                    .children(self.landing_note(landings.get(&channel).copied()))
+                    .children(self.landing_note(landings.get(&channel).copied()));
+                let row = self.arranged_row(row, ch, &blocks, cx);
+                (channel, row.into_any_element())
             })
-            .collect::<Vec<_>>();
+            .collect();
+        let channels = self.render_channel_blocks(blocks, channels, start_room, cx);
         let directs = self
             .directs
             .iter()
@@ -2499,8 +2515,7 @@ impl Shell {
                                     )
                                 },
                             ))
-                            .children(channels)
-                            .children(start_room),
+                            .child(channels),
                     )
                     .child(
                         group()
@@ -2698,6 +2713,9 @@ impl Shell {
             row = row.end(badge);
         }
         row.build(&t)
+            .when_some(self.channel_list.row_keys(channel), |row, keys| {
+                row.track_focus(keys)
+            })
             .debug_selector(|| selector)
             .role(Role::ListItem)
             .aria_label(SharedString::from(aria))

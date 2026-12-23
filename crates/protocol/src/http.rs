@@ -541,6 +541,10 @@ pub struct WorkspaceDto {
     /// ignore it.
     #[serde(default, skip_serializing_if = "Tone::is_default")]
     pub tone: Tone,
+    /// Its sections of channels, in order, each with those of its channels you can see.
+    /// Only to apps with `sections.v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<crate::sections::SectionDto>,
 }
 
 /// Body of `PUT /v1/workspaces/{id}/tone` (`tone.v1`), for its owner and admins.
@@ -1419,6 +1423,15 @@ pub enum AuditAction {
     /// Someone was given a custom role, or it was taken from them; `detail` is its name.
     RoleGiven,
     RoleTaken,
+    /// A section of channels was made, renamed ("Work to Projects") or deleted; `detail` is
+    /// its name (`sections.v1`). Only those who manage channels see these: a section can
+    /// hold nothing but channels the reader can't see.
+    SectionCreated,
+    SectionRenamed,
+    SectionDeleted,
+    /// A channel was moved to another section, or out of one ("#design to Work"). Only
+    /// those who can read it see it.
+    ChannelMoved,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

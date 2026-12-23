@@ -85,6 +85,7 @@ pub(crate) struct Shared {
     pub(crate) link_cards: crate::link_cards::LinkCards,
     /// The channels someone keeps you out of.
     pub(crate) kept_out: crate::channel_bans::KeptOut,
+    pub(crate) sections: crate::sections::ServerSections,
     /// Your scheduled messages, as the server last said.
     pub(crate) scheduled: crate::scheduled::Scheduled,
     /// Your reminders, as the server last said.
@@ -564,6 +565,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.tones.connected(ready.features.iter().any(|f| f == TONE));
             sh.waves
                 .connected(ready.features.iter().any(|f| f == WAVES));
+            sh.sections.connected(&ready.features);
             sh.server_welcome.store(
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,

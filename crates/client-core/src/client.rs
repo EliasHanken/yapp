@@ -772,6 +772,7 @@ impl ClientHandle {
             waves: Default::default(),
             link_cards: Default::default(),
             kept_out: Default::default(),
+            sections: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),

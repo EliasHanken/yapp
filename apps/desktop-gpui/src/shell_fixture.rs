@@ -105,6 +105,7 @@ pub(crate) fn open(
         crate::message_row::bind_keys(cx);
         crate::tabbing::bind_keys(cx);
         crate::catch_up::bind_keys(cx);
+        crate::channel_sections::bind_keys(cx);
         crate::bind_keys(cx);
     });
     let (rt, client, dir) = offline_client_with(|cache| async move {
@@ -171,6 +172,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         kept_out: Vec::new(),
         tone: Default::default(),
         standing: None,
+        sections: Vec::new(),
     }
 }
 

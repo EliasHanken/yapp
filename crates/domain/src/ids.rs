@@ -70,6 +70,10 @@ id_type!(
     ChannelId
 );
 id_type!(
+    /// A named group of a workspace's channels.
+    SectionId
+);
+id_type!(
     /// A server-assigned message identifier.
     MessageId
 );

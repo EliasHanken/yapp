@@ -88,6 +88,7 @@ fn belongs(
         kept_out: Vec::new(),
         tone: Default::default(),
         standing: None,
+        sections: Vec::new(),
     };
     let cache = Cache::open(path).unwrap();
     rt.block_on(cache.upsert_directory(vec![workspace], directs))

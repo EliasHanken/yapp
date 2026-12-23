@@ -326,6 +326,7 @@ mod tests {
             kept_out: Vec::new(),
             tone: Default::default(),
             standing: None,
+            sections: Vec::new(),
         };
         let list = ListWorkspacesResponse {
             workspaces: vec![workspace],

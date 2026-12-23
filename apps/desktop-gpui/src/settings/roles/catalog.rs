@@ -139,7 +139,7 @@ pub(super) fn about(switch: Switch) -> About {
         Switch::ManageChannels => (
             Icon::Channel,
             "Manage channels",
-            Some("Make, change and delete them"),
+            Some("Make, change, arrange and delete them"),
         ),
         Switch::ManageApps => (Icon::Apps, "Manage apps and webhooks", None),
         Switch::ManageWorkspace => (

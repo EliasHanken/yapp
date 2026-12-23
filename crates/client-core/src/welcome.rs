@@ -167,6 +167,7 @@ mod tests {
                     kept_out: Vec::new(),
                     tone: Default::default(),
                     standing: None,
+                    sections: Vec::new(),
                 })
                 .collect(),
             direct: Vec::new(),

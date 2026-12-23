@@ -1503,6 +1503,7 @@ struct ChannelRow {
     /// It's a temporary room, and who made it.
     is_room: bool,
     room_maker: Option<Uuid>,
+    section_id: Option<Uuid>,
 }
 
 /// A workspace as listed for its viewer.
@@ -1542,6 +1543,8 @@ pub struct Listing {
     pub channel_bans: bool,
     /// The app speaks `roles.v1`: where the viewer stands.
     pub roles: bool,
+    /// The app speaks `sections.v1`: the sections channels are in.
+    pub sections: bool,
 }
 
 /// Workspaces `viewer` belongs to, each with only the channels `viewer` may read, and
@@ -1558,6 +1561,7 @@ pub async fn list_workspaces(
         voice_host,
         channel_bans,
         roles,
+        sections,
     } = listing;
     let workspaces: Vec<WorkspaceRow> = sqlx::query_as(concat!(
         "SELECT w.id, w.name, w.sign_up_allowed, l.started_at AS lockdown_since, \
@@ -1583,16 +1587,21 @@ pub async fn list_workspaces(
         "SELECT c.id, c.workspace_id, c.name, c.kind, c.medium, c.last_seq, \
          coalesce(rs.seq, 0) AS last_read, c.topic, c.slow_mode_s, \
          cm.user_id IS NOT NULL AS muted, cm.until AS muted_until, \
-         r.channel_id IS NOT NULL AS is_room, r.made_by AS room_maker \
+         r.channel_id IS NOT NULL AS is_room, r.made_by AS room_maker, \
+         p.section_id \
          FROM channels c \
          LEFT JOIN temporary_rooms r ON r.channel_id = c.id \
+         LEFT JOIN channel_places p ON p.channel_id = c.id \
+         LEFT JOIN channel_sections s ON s.id = p.section_id \
          LEFT JOIN read_states rs ON rs.channel_id = c.id AND rs.user_id = $1 \
          LEFT JOIN channel_mutes cm ON cm.channel_id = c.id AND cm.user_id = $1 \
              AND (cm.until IS NULL OR cm.until > now()) \
          WHERE c.kind <> 'direct' AND ",
         authz::readable_predicate!("$1"),
-        // Temporary rooms last, whatever is made after them.
-        " ORDER BY r.channel_id IS NOT NULL, c.created_at, c.name"
+        // As they were arranged: those in no section, then by section; what nobody moved in
+        // the order it was made. Temporary rooms last, whatever is made after them.
+        " ORDER BY r.channel_id IS NOT NULL, s.position NULLS FIRST, s.id, \
+         p.position NULLS LAST, c.created_at, c.name"
     ))
     .bind(viewer.as_uuid())
     .fetch_all(pool)
@@ -1600,6 +1609,10 @@ pub async fn list_workspaces(
 
     let mut kept_out = match channel_bans {
         true => crate::channel_bans::kept_out_of(pool, viewer).await?,
+        false => Default::default(),
+    };
+    let mut all_sections = match sections {
+        true => crate::sections::of_workspaces_of(pool, viewer).await?,
         false => Default::default(),
     };
 
@@ -1644,7 +1657,14 @@ pub async fn list_workspaces(
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
+            let places: Vec<_> = channels
+                .iter()
+                .filter(|c| c.workspace_id == id)
+                .map(|c| (ChannelId::from_uuid(c.id), c.section_id))
+                .collect();
+            let sections = all_sections.remove(&id).unwrap_or_default();
             Ok(WorkspaceDto {
+                sections: crate::sections::listed(sections, &places, &who),
                 id: WorkspaceId::from_uuid(id),
                 name,
                 sign_up_allowed: sign_up && w.sign_up_allowed && who.level() == Level::Owner,

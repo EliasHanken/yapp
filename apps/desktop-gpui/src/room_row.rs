@@ -269,6 +269,7 @@ impl Shell {
             || self.channel_menu.target().is_some()
             || self.person_menu.target().is_some()
             || self.workspace_menu.target().is_some()
+            || self.channel_list.menu_open()
             || self.row_menu.is_some()
             || self.poll_menu.is_some()
             || !self.client.incoming_calls().is_empty()

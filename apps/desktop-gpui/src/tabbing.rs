@@ -68,9 +68,21 @@ impl Shell {
         cx: &mut Context<Self>,
         open: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
+        match pressed.is_keyboard() {
+            true => open(self, cx),
+            false => self.go_by_click(window, cx, open),
+        }
+    }
+
+    /// Go somewhere as a click on its row does ([`Self::go_and_write_unless_keyed`]).
+    pub(crate) fn go_by_click(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
         open(self, cx);
-        let stays = self.channel_covered(cx) || self.writing_beside(window, cx);
-        if !pressed.is_keyboard() && !stays {
+        if !self.channel_covered(cx) && !self.writing_beside(window, cx) {
             self.focus_composer(window, cx);
         }
     }

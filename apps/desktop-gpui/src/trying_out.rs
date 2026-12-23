@@ -167,6 +167,7 @@ mod tests {
         let private = staff.id;
         let list = ListWorkspacesResponse {
             workspaces: vec![WorkspaceDto {
+                sections: Vec::new(),
                 id: workspace,
                 name: "Gamers".into(),
                 role: Role::Owner,

@@ -688,6 +688,7 @@ pub async fn list_workspaces(
         voice_host: features.voice_host,
         channel_bans: features.channel_bans,
         roles: features.roles,
+        sections: features.sections,
     };
     let workspaces = messaging::list_workspaces(&state.pool, session.user.id, listing).await?;
     let direct = direct::list(&state.pool, session.user.id).await?;

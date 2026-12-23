@@ -24,6 +24,7 @@ mod release;
 mod role_look;
 mod rooms;
 mod scheduling;
+mod section;
 mod standing;
 mod sticker;
 mod switch;
@@ -49,7 +50,7 @@ pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelId, ClientMessageId, CustomEmojiId, DeliveryId,
     FriendRequestId, HeldMessageId, IdParseError, InstallationId, InteractionId, InviteId,
     MessageId, PollOptionId, ProfileImageId, RecoveryBatchId, ReportId, RoleId, ScheduledMessageId,
-    SessionId, StickerId, UserId, WebhookId, WordFilterEntryId, WorkspaceId,
+    SectionId, SessionId, StickerId, UserId, WebhookId, WordFilterEntryId, WorkspaceId,
 };
 pub use known::Known;
 pub use mention::{
@@ -77,6 +78,7 @@ pub use rooms::{RoomMakers, room_name};
 pub use scheduling::{
     MAX_REMINDERS, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at,
 };
+pub use section::{MAX_SECTION_NAME_CHARS, SectionName, SectionNameError};
 pub use standing::{Level, MAX_CUSTOM_ROLES, MAX_ROLES_PER_PERSON, Standing};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,

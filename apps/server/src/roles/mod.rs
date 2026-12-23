@@ -245,13 +245,7 @@ pub(crate) async fn take_turn(
     actor: UserId,
     workspace: WorkspaceId,
 ) -> Result<Standing, AppError> {
-    // First without waiting: only those who may change something hold others up.
-    standing::ensure_may(&mut *tx, actor, workspace, Power::ManageRoles).await?;
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(workspace.as_uuid())
-        .execute(&mut *tx)
-        .await?;
-    standing::ensure_may(tx, actor, workspace, Power::ManageRoles).await
+    standing::take_turn(tx, actor, workspace, Power::ManageRoles).await
 }
 
 /// `actor` has everything `switches` holds: nobody gives, takes or changes what they lack.

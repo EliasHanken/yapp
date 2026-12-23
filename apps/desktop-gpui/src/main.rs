@@ -36,6 +36,7 @@ mod catching_up;
 mod channel_editor;
 mod channel_gone;
 mod channel_menu;
+mod channel_sections;
 mod codes_step;
 mod coming_back;
 mod command_chip;
@@ -299,6 +300,7 @@ fn main() {
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
         tabbing::bind_keys(cx);
+        channel_sections::bind_keys(cx);
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);
         activity::bind_keys(cx);

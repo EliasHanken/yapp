@@ -70,6 +70,11 @@ async fn you_see_what_they_would_and_nothing_you_do_counts(pool: PgPool) {
         matches!(refused, Err(ClientError::Refused(_))),
         "{refused:?}"
     );
+    let refused = alice.create_section(ws, "Work").await;
+    assert!(
+        matches!(refused, Err(ClientError::Refused(_))),
+        "{refused:?}"
+    );
     alice.roles(ws).await.expect("looking is fine");
 
     alice.stop_trying_out();

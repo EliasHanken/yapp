@@ -80,6 +80,7 @@ mod rooms;
 mod saved;
 mod scheduled;
 mod search;
+mod sections;
 mod slow_mode;
 mod stickers;
 mod thread_follows;
