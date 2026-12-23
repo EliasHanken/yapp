@@ -13,9 +13,9 @@ use gpui::{
 };
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
-    ATTACH, AppCommands, Builtin, Builtins, CREATE_POLL, EDIT_LAST, GIF, GO_TO_MESSAGES,
-    INSERT_EMOJI, MENTION, OPEN_LATEST_THREAD, REPLY_LAST, SEND_LATER, SEND_SILENTLY,
-    START_PRIVATE_ROOM, START_ROOM, STICKER, THREAD_LAST,
+    ATTACH, AppCommands, Builtin, Builtins, CREATE_EVENT, CREATE_POLL, EDIT_LAST, GIF,
+    GO_TO_MESSAGES, INSERT_EMOJI, MENTION, OPEN_LATEST_THREAD, REPLY_LAST, SEND_LATER,
+    SEND_SILENTLY, START_PRIVATE_ROOM, START_ROOM, STICKER, THREAD_LAST,
 };
 use yapp_client_core::composer::{
     Action, Effect, ListKey, Palette, PaletteOutcome, Preview, Registry, Symbol, Visual,
@@ -139,6 +139,9 @@ impl Shell {
     /// silently are the channel composer's, as its Send ▾ menu is; so are stickers.
     pub(crate) fn builtins_here(&mut self, target: ComposeTarget) -> Vec<Builtin> {
         let mut offered = vec![CREATE_POLL, ATTACH, INSERT_EMOJI, GIF];
+        if self.may_make_event_in(target) {
+            offered.insert(1, CREATE_EVENT);
+        }
         if target == ComposeTarget::Channel {
             offered.push(STICKER);
         }
@@ -384,6 +387,10 @@ impl Shell {
                     .unwrap_or_default();
                 self.open_command_form(target, yapp_client_core::commands::POLL, &typed, cx);
             }
+            // After the palette's close has put the caret back in the composer.
+            b if b == CREATE_EVENT => cx.defer_in(window, move |this, window, cx| {
+                this.new_event(target, window, cx)
+            }),
             b if b == START_ROOM => self.start_room(false, window, cx),
             b if b == START_PRIVATE_ROOM => self.start_room(true, window, cx),
             b if b == SEND_SILENTLY => self.submit_as(true, window, cx),
@@ -802,6 +809,7 @@ pub(crate) fn symbol_icon(symbol: Symbol) -> Icon {
         Symbol::Clock => Icon::Pending,
         Symbol::Silent => Icon::BellOff,
         Symbol::Poll => Icon::Poll,
+        Symbol::Event => Icon::Calendar,
         Symbol::Voice => Icon::Voice,
         Symbol::PrivateVoice => Icon::PrivateChannel,
     }

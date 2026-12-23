@@ -9,7 +9,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::commands::BUILTIN_COMMANDS;
+use yapp_client_core::commands::builtin_commands;
 use yapp_client_core::composer::sources::{AppCommands, BuiltinCommands, Emoji, People};
 use yapp_client_core::composer::{
     Action, ActionContext, Effect, Empty, ListKey, ListOutcome, Registry, SeenPresence, Trigger,
@@ -45,7 +45,7 @@ impl Shell {
             tone: self.client.skin_tone(),
         });
         registry = registry.with(BuiltinCommands {
-            commands: BUILTIN_COMMANDS,
+            commands: builtin_commands(false, self.may_make_event_in(ComposeTarget::Channel)),
         });
         if let Some(commands) = self.commands_here() {
             registry = registry.with(AppCommands::new(commands));

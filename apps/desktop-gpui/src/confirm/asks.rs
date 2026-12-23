@@ -52,6 +52,14 @@ pub fn remove_from_channel(name: &str, channel: &str) -> Ask {
     }
 }
 
+pub fn cancel_event(name: &str) -> Ask {
+    Ask {
+        title: format!("Cancel {name}?"),
+        detail: "Everyone who answered is told, and it can’t be brought back.".into(),
+        action: "Cancel event",
+    }
+}
+
 pub fn leave_workspace(workspace: &str) -> Ask {
     Ask {
         title: format!("Leave {workspace}?"),

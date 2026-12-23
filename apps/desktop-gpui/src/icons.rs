@@ -62,6 +62,7 @@ icons! {
     BellOff => "bell-off",
     Bell => "bell",
     Unpin => "pin-off",
+    Calendar => "calendar",
     Channel => "hash",
     Check => "check",
     Fold => "chevron-up",

@@ -137,8 +137,11 @@ impl Shell {
         let link_cards = (!collapsed && !being_edited)
             .then(|| self.render_link_cards(&row, cx))
             .flatten();
-        // A poll's question is its card's heading.
-        let has_poll = poll.is_some();
+        let event = (!collapsed && !being_edited)
+            .then(|| self.render_event(&row, cx))
+            .flatten();
+        // A poll's question is its card's heading, and an event's name its.
+        let has_card = poll.is_some() || event.is_some();
         // A root's summary line, or under a reply also sent here, the way to its thread.
         let thread_summary = (in_channel && !collapsed)
             .then(|| {
@@ -180,7 +183,7 @@ impl Shell {
             .text_size(px(t.size.body))
             .line_height(relative(1.45))
             .when(
-                row.body.is_empty() || being_edited || collapsed || has_poll,
+                row.body.is_empty() || being_edited || collapsed || has_card,
                 |d| d.hidden(),
             )
             .children(rich_body)
@@ -320,6 +323,7 @@ impl Shell {
                             .children(components)
                             .children(answers)
                             .children(poll)
+                            .children(event)
                             .children(link_cards)
                             .children(reactions)
                             .children(quick_reactions)

@@ -166,10 +166,12 @@ mod tests {
         });
         o.cx.simulate_input("half a thought");
         type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
-        let pages: [(&str, Page); 3] = [
+        client.pretend_events(Some(Vec::new()), &[]);
+        let pages: [(&str, Page); 4] = [
             ("Activity", |s, window, cx| s.open_activity(window, cx)),
             ("Requests", |s, window, cx| s.open_requests(window, cx)),
             ("Friends", |s, window, cx| s.open_friends(window, cx)),
+            ("Events", |s, window, cx| s.open_events(window, cx)),
         ];
         for (page, open) in pages {
             o.shell(open);

@@ -90,6 +90,20 @@ pub fn reminder(
     (title, body)
 }
 
+/// An event you answered that starts soon: the title and the body. With previews off,
+/// neither what it's called nor where it is.
+pub fn event(name: &str, place: &Where, when: &str, previews: bool) -> (String, String) {
+    if !previews {
+        return ("An event starts soon".into(), when.to_owned());
+    }
+    let body = match place {
+        Where::Direct => when.to_owned(),
+        Where::Group(people) => format!("{when}, in {people}"),
+        Where::Channel { name, workspace } => format!("{when}, in #{name} ({workspace})"),
+    };
+    (format!("Coming up: {name}"), body)
+}
+
 /// A call ringing you: the title and the body.
 pub fn ring(caller: &str, group: Option<&str>) -> (String, String) {
     let body = match group {

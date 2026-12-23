@@ -16,10 +16,11 @@ use yapp_protocol::reminders::ReminderDto;
 
 use super::board::{Board, Change, Group, Line};
 use super::page::{ActivityEvent, ActivityPage, bind_keys};
-use super::words::{GONE, Words};
+use super::words::{Face, GONE, Words};
 use crate::a11y_tree::{self, A11yTree};
 use crate::form::testing::offline_client;
 use crate::friends::tests::person;
+use crate::icons::Icon;
 use crate::theme::Theme;
 
 fn place(name: &str) -> Option<Arc<InboxPlace>> {
@@ -88,6 +89,7 @@ fn view(from: &UserDto, body: &str) -> MessageView {
         thread_seq: None,
         thread: None,
         poll: None,
+        event: None,
         silent: false,
         deleted: false,
         forwarded: None,
@@ -395,6 +397,59 @@ fn what_the_core_left_out_is_said_in_neutral_words() {
     assert!(!gone.contains("Zed"), "nor who wrote it");
     // Words of only spaces are no words.
     assert!(said(&mention("Mira", " ")).ends_with(". Open it to see it"));
+}
+
+#[test]
+fn news_of_an_event_has_its_time_and_nobodys_face() {
+    let at = OffsetDateTime::now_utc() + time::Duration::days(3);
+    let tz = jiff::tz::TimeZone::system();
+    let when = crate::channel_events::words::moment(at, OffsetDateTime::now_utc(), &tz);
+    let news = |kind, body: &str, deleted| {
+        let mut m = message(&person("Mira"), body);
+        m.deleted = deleted;
+        let mut item = item(m, kind);
+        item.event_at = Some(at);
+        row(InboxAbout::Message(Arc::new(item)), place("design"))
+    };
+    let moved = news(InboxKind::EventMoved, "Board games", false);
+    assert_eq!(
+        said(&moved),
+        format!("An event moved to {when} in # design, Acme. Board games")
+    );
+    assert_eq!(Words::of(&moved).face, Face::Icon(Icon::Calendar));
+    let off = said(&news(InboxKind::EventCancelled, "Board games", false));
+    assert!(
+        off.starts_with(&format!("An event on {when} is cancelled")),
+        "{off}"
+    );
+    // Someone took it away: not a word of it, nor who made it.
+    let gone = said(&news(InboxKind::EventRemoved, "", true));
+    assert_eq!(
+        gone,
+        format!(
+            "An event you were going to on {when} was removed in # design, Acme. \
+             There’s nothing you need to do"
+        )
+    );
+}
+
+#[test]
+fn an_event_coming_up_says_when_and_whether_youre_going() {
+    let at = OffsetDateTime::now_utc() + time::Duration::minutes(10);
+    let mut event = crate::channel_events::testing::an_event("Board games", at);
+    if let Some(mine) = event.mine.as_mut() {
+        mine.interested = true;
+    }
+    let about = InboxAbout::Event {
+        event: Arc::new(event),
+        item: None,
+    };
+    let said = said(&row(about, place("design")));
+    assert!(
+        said.starts_with("Coming up: Board games in # design, Acme. "),
+        "{said}"
+    );
+    assert!(said.ends_with(" · Interested"), "{said}");
 }
 
 #[test]

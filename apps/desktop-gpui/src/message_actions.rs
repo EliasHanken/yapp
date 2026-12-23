@@ -23,9 +23,14 @@ pub fn toolbar_shown(
     [hovered, over_toolbar, keyboard_row].contains(&Some(row))
 }
 
-/// May `me` edit `row`? Not a forwarded copy: its words are someone else's.
+/// May `me` edit `row`? Not a forwarded copy: its words are someone else's. Nor an
+/// event's message, which says what the event does: that's changed instead.
 pub fn can_edit(row: &MessageView, me: UserId) -> bool {
-    row.author.id == me && is_on_server(row) && !row.deleted && row.forwarded.is_none()
+    row.author.id == me
+        && is_on_server(row)
+        && !row.deleted
+        && row.forwarded.is_none()
+        && row.event.is_none()
 }
 
 /// Sent, so the server knows it (pending and failed rows aren't there yet). A deleted
@@ -72,6 +77,7 @@ pub fn can_forward(row: &MessageView, server_forwards: bool) -> bool {
         && !row.deleted
         && row.call.is_none()
         && row.poll.is_none()
+        && row.event.is_none()
         && row.attachments.iter().all(|a| a.sticker)
         && (!row.body.trim().is_empty() || row.gif.is_some() || !row.attachments.is_empty())
 }
@@ -167,6 +173,7 @@ mod tests {
             thread_seq: None,
             thread: None,
             poll: None,
+            event: None,
             silent: false,
             deleted: false,
             forwarded: None,

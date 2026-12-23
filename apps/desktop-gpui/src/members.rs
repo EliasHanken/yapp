@@ -49,6 +49,7 @@ const LANDING_GONE: &str =
     "The channel the link was to open in is gone. Pick another, or leave the app's default.";
 
 mod emoji;
+mod event_settings;
 mod invite_form;
 mod moderation;
 mod peace;
@@ -140,6 +141,7 @@ pub struct MembersPanel {
     welcome_editor: Option<gpui::Entity<welcome_editor::WelcomeEditor>>,
     /// Who may make temporary voice rooms, for owners and admins.
     room_settings: Option<gpui::Entity<room_settings::RoomSettings>>,
+    event_settings: Option<gpui::Entity<event_settings::EventSettings>>,
     tz: TimeZone,
     busy: bool,
     error: Option<String>,
@@ -228,6 +230,7 @@ impl MembersPanel {
             welcome,
             welcome_editor: None,
             room_settings: None,
+            event_settings: None,
             tz: TimeZone::system(),
             target,
             members: Remote::Loading,
@@ -1117,6 +1120,9 @@ impl MembersPanel {
             self.render_tone(cx),
             self.render_voice(cx),
             self.room_settings
+                .clone()
+                .map(IntoElement::into_any_element),
+            self.event_settings
                 .clone()
                 .map(IntoElement::into_any_element),
             reports_later,

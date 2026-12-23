@@ -271,6 +271,7 @@ impl Shell {
             || self.workspace_menu.target().is_some()
             || self.row_menu.is_some()
             || self.poll_menu.is_some()
+            || self.event_menu_open()
             || !self.client.incoming_calls().is_empty()
     }
 

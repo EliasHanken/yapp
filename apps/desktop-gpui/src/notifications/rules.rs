@@ -32,6 +32,11 @@ pub enum Tag {
         channel: ChannelId,
         message: MessageId,
     },
+    /// A reminder of an event you answered: the message it's on, and where.
+    Event {
+        channel: ChannelId,
+        message: MessageId,
+    },
     /// Someone moved you to this voice room.
     Moved(ChannelId),
     /// Someone disconnected you from this voice room.
@@ -52,6 +57,7 @@ impl Tag {
             Tag::Message(ch) => format!("message:{ch}"),
             Tag::Call(c) => format!("call:{}:{}", c.channel, c.since_ms),
             Tag::Reminder { channel, message } => format!("reminder:{channel}:{message}"),
+            Tag::Event { channel, message } => format!("event:{channel}:{message}"),
             Tag::Moved(ch) => format!("moved:{ch}"),
             Tag::Disconnected(ch) => format!("disconnected:{ch}"),
         }
@@ -70,11 +76,12 @@ impl Tag {
                     since_ms: since.parse().ok()?,
                 }))
             }
-            "reminder" => {
+            "reminder" | "event" => {
                 let (channel, message) = rest.split_once(':')?;
-                Some(Tag::Reminder {
-                    channel: channel.parse().ok()?,
-                    message: message.parse().ok()?,
+                let (channel, message) = (channel.parse().ok()?, message.parse().ok()?);
+                Some(match kind {
+                    "event" => Tag::Event { channel, message },
+                    _ => Tag::Reminder { channel, message },
                 })
             }
             _ => None,
@@ -166,6 +173,17 @@ pub struct DueReminder {
     pub content: Content,
 }
 
+/// An event you answered that starts soon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueEvent {
+    pub channel: ChannelId,
+    pub message: MessageId,
+    pub name: String,
+    pub at: Where,
+    /// When it is, on your clock.
+    pub when: String,
+}
+
 /// What a click on a notification asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Click {
@@ -177,6 +195,11 @@ pub enum Click {
     Decline(RingId),
     /// Go to the message a reminder is about.
     Reminder {
+        channel: ChannelId,
+        message: MessageId,
+    },
+    /// Go to the message that shows an event.
+    Event {
         channel: ChannelId,
         message: MessageId,
     },
@@ -199,7 +222,7 @@ pub const DECLINE: &str = "decline";
 pub fn still_current(click: Click, ringing: &[RingId]) -> Option<Click> {
     let ringing_now = |id: RingId| ringing.contains(&id);
     match click {
-        Click::Open(_) | Click::Reminder { .. } => Some(click),
+        Click::Open(_) | Click::Reminder { .. } | Click::Event { .. } => Some(click),
         Click::ShowCall(id) | Click::Answer(id) if !ringing_now(id) => {
             Some(Click::Open(id.channel))
         }
@@ -242,6 +265,7 @@ pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
         (Tag::Call(c), Some(ANSWER)) => Some(Click::Answer(c)),
         (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
         (Tag::Reminder { channel, message }, None) => Some(Click::Reminder { channel, message }),
+        (Tag::Event { channel, message }, None) => Some(Click::Event { channel, message }),
         _ => None,
     }
 }
@@ -266,6 +290,8 @@ pub struct Notices {
     rings_shown: HashSet<RingId>,
     /// Reminders whose notification may still be up, and where each is.
     reminders_shown: HashMap<MessageId, ChannelId>,
+    /// The same for events.
+    events_shown: HashMap<MessageId, ChannelId>,
 }
 
 impl Notices {
@@ -381,6 +407,31 @@ impl Notices {
                 tag: Tag::Reminder {
                     channel: r.channel,
                     message: r.message,
+                },
+                title,
+                body,
+            }));
+        }
+        posts
+    }
+
+    /// Events you answered that start soon (`due`, each told once) and those whose reminder
+    /// is over anywhere (`cleared`), by the rules of [`Self::reminders`].
+    pub fn events(&mut self, due: &[DueEvent], cleared: &[MessageId], s: &Situation) -> Vec<Post> {
+        let mut posts: Vec<Post> = (cleared.iter())
+            .filter_map(|m| Some((*m, self.events_shown.remove(m)?)))
+            .map(|(message, channel)| Post::Dismiss(Tag::Event { channel, message }))
+            .collect();
+        if s.dnd || !s.prefs.on {
+            return posts;
+        }
+        for e in due {
+            let (title, body) = text::event(&e.name, &e.at, &e.when, s.prefs.previews);
+            self.events_shown.insert(e.message, e.channel);
+            posts.push(Post::Show(Notice {
+                tag: Tag::Event {
+                    channel: e.channel,
+                    message: e.message,
                 },
                 title,
                 body,
@@ -1111,6 +1162,66 @@ mod tests {
                 message: MessageId::from_uuid(id(7))
             }
         );
+        assert_eq!(still_current(click, &[]), Some(click));
+    }
+
+    fn starting(n: u128) -> DueEvent {
+        DueEvent {
+            channel: channel(50),
+            message: MessageId::from_uuid(id(n)),
+            name: "Board games".into(),
+            at: general().at,
+            when: "Fri 8 January, 20:00–23:00".into(),
+        }
+    }
+
+    #[test]
+    fn an_event_you_answered_is_told_like_a_reminder() {
+        let (mut n, _) = online();
+        let posts = n.events(&[starting(1)], &[], &away());
+        assert_eq!(
+            shown(&posts),
+            [(
+                "Coming up: Board games".to_owned(),
+                "Fri 8 January, 20:00–23:00, in #general (Acme)".to_owned()
+            )]
+        );
+        let gone = MessageId::from_uuid(id(1));
+        let tag = Tag::Event {
+            channel: channel(50),
+            message: gone,
+        };
+        assert_eq!(n.events(&[], &[gone], &away()), [Post::Dismiss(tag)]);
+        let dnd = Situation {
+            dnd: true,
+            ..away()
+        };
+        assert!(n.events(&[starting(2)], &[], &dnd).is_empty());
+        let mut off = away();
+        off.prefs.on = false;
+        assert!(n.events(&[starting(3)], &[], &off).is_empty());
+    }
+
+    #[test]
+    fn an_event_without_previews_isnt_named() {
+        let (mut n, _) = online();
+        let mut quiet = away();
+        quiet.prefs.previews = false;
+        let posts = n.events(&[starting(1)], &[], &quiet);
+        let (title, body) = &shown(&posts)[0];
+        assert!(
+            !title.contains("Board") && !body.contains("general"),
+            "{title} {body}"
+        );
+    }
+
+    #[test]
+    fn an_events_notification_opens_it() {
+        let (channel, message) = (channel(50), MessageId::from_uuid(id(7)));
+        let tag = Tag::Event { channel, message };
+        assert_eq!(Tag::parse(&tag.encode()), Some(tag));
+        let click = clicked(&tag.encode(), None).unwrap();
+        assert_eq!(click, Click::Event { channel, message });
         assert_eq!(still_current(click, &[]), Some(click));
     }
 }

@@ -467,6 +467,7 @@ mod tests {
             thread: None,
             components: Vec::new(),
             poll: None,
+            event: None,
             silent: false,
             deleted: false,
             forwarded: None,
