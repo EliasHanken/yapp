@@ -5,7 +5,6 @@ use gpui::{Focusable as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, 
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, Role, WorkspaceId};
-use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto};
 use yapp_protocol::channel_events::{EventDto, MyEventDto};
 use yapp_protocol::http::{MessageDto, ReplyRef, UserDto};
 
@@ -13,7 +12,7 @@ use super::testing::an_event;
 use crate::a11y_tree;
 use crate::composer::ComposeTarget;
 use crate::shell::ModalKind;
-use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::shell_fixture::{Opened, message, not_for_you, open, person, workspace};
 
 struct Fx<'a> {
     o: Opened<'a>,
@@ -332,18 +331,6 @@ fn slash_event_opens_the_dialog_with_its_name(cx: &mut TestAppContext) {
     let left =
         f.o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
     assert_eq!(left, "", "nothing is left to send");
-}
-
-/// `what` is for others in a channel.
-fn not_for_you(what: ChannelUse) -> ChannelAccessDto {
-    ChannelAccessDto {
-        limits: vec![LimitDto {
-            what,
-            roles: Vec::new(),
-            you_may: false,
-        }],
-        ..ChannelAccessDto::default()
-    }
 }
 
 #[gpui::test]
