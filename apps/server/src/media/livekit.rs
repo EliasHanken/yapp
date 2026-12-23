@@ -277,10 +277,27 @@ fn person_in(room: &str, person: &Value) -> Option<Present> {
         },
         connection: connection(person),
         may_send: may_send(&person["permission"]),
-        sends: sends
-            .filter_map(|track| media_source(track["source"].as_str()?))
-            .collect(),
+        sends: sends.map(sent).collect(),
     })
+}
+
+/// What `track` of a `ListParticipants` reply sends, if it is what its source says: sound
+/// from a microphone or of a share, a picture from a camera or of a share.
+/// [`MediaSource::Unknown`] if it isn't, or has no source we know.
+fn sent(track: &Value) -> MediaSource {
+    // Protobuf's JSON leaves out a field at its default: AUDIO, and UNKNOWN for a source.
+    let kind = track["type"].as_str().unwrap_or("AUDIO");
+    let named = track["source"].as_str().and_then(media_source);
+    let source = named.unwrap_or(MediaSource::Unknown);
+    let as_it_says = match source {
+        MediaSource::Microphone | MediaSource::ScreenShareAudio => kind == "AUDIO",
+        MediaSource::ScreenShare | MediaSource::Camera => kind == "VIDEO",
+        MediaSource::Unknown => true,
+    };
+    match as_it_says {
+        true => source,
+        false => MediaSource::Unknown,
+    }
 }
 
 /// LiveKit's id for the connection `person` has: a new one each time they connect.

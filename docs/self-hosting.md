@@ -220,9 +220,9 @@ rtc:
 
 YAPP comes with a few bots of its own, which a workspace's admin adds with one click. They
 run beside the server as a second process of the same program, `yapp-server bots`, with a
-user of its own, so a bot that fails can't stop chat. This version's list is still empty:
-the process then ends by itself, and you can set this up now or later. Without it, the
-server runs as before and offers no such bots.
+user of its own, so a bot that fails can't stop chat. The first is **Who's in?**, which
+gathers people for a game or a call (`/whosin Valorant 21:00 5`). Without this, the server
+runs as before, and Settings › Apps says it isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
 lets its holder act as every one of those bots, so only the two users may read the file.

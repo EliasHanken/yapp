@@ -39,7 +39,7 @@ macro_rules! installations_where {
     ($where:literal) => {
         concat!(
             "SELECT i.id, i.app_id, i.workspace_id, i.enabled, i.created_at, ",
-            "a.killed_at IS NOT NULL AS killed, a.paused_at IS NOT NULL AS paused, ",
+            "a.killed_at IS NOT NULL AS killed, a.paused_at IS NOT NULL AS paused, a.official, ",
             "v.version, v.manifest, v.scopes, ",
             "l.version AS latest_version, l.scopes AS latest_scopes, l.id <> v.id AS pending, ",
             "u.id AS bot_id, u.username AS bot_username, u.display_name AS bot_display_name, ",
@@ -552,6 +552,7 @@ struct InstallationRow {
     created_at: OffsetDateTime,
     killed: bool,
     paused: bool,
+    official: bool,
     version: String,
     manifest: String,
     scopes: Vec<String>,
@@ -595,6 +596,7 @@ impl InstallationRow {
                 error: self.last_delivery_error,
             }),
             needs_newer_server: needs_newer_server(&self.manifest),
+            official: self.official,
         })
     }
 }

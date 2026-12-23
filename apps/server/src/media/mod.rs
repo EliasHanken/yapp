@@ -173,7 +173,8 @@ pub struct Present {
     pub connection: Connection,
     /// What the media server lets them send, if it says.
     pub may_send: Option<MaySend>,
-    /// What they publish.
+    /// What they publish; [`MediaSource::Unknown`], which nobody may, for a track that
+    /// isn't what its source says.
     pub sends: Vec<MediaSource>,
 }
 
@@ -356,7 +357,8 @@ impl Suspects {
 ///
 /// Going past the seat at two checks (`suspects` remembers the first) gets someone taken
 /// out, which voids the passes they hold:
-/// - They may publish what their seat says they may not. Once may be a time-out
+/// - They may publish what their seat says they may not, or publish something that isn't
+///   what it says it is, which nobody may. Once may be a time-out
 ///   on its way to the media server. Passes from before one are ended sooner than this
 ///   notices ([`OlderPasses`]), unless this server was restarted meanwhile.
 /// - They may send data and share no terminal, at two checks in a row. It is taken back

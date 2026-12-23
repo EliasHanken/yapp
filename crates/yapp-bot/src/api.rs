@@ -15,11 +15,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 use url::Url;
-use yapp_domain::{ChannelId, ClientMessageId, InteractionId, MessageId, Seq};
+use yapp_domain::{ChannelId, ClientMessageId, InteractionId, MessageId, Seq, UserId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMemberDto, BotMembersResponse, BotMessageDto,
-    BotPostRequest,
+    BotPostRequest, BotReadersRequest, BotReadersResponse,
 };
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto, is_storage_key};
 use yapp_protocol::http::{ErrorBody, ErrorCode};
@@ -183,15 +183,40 @@ impl Client {
         decode(self.send(Method::GET, url, None::<&()>).await?).await
     }
 
+    /// Which of `people` can read `channel` now, at most 100 at a time (`commands`). A bot
+    /// isn't told when someone leaves the workspace or loses the channel: one that keeps
+    /// who answered it asks before it counts or mentions them.
+    pub async fn readers(&self, channel: ChannelId, people: &[UserId]) -> Result<Vec<UserId>> {
+        let req = BotReadersRequest {
+            ids: people.to_vec(),
+        };
+        let url = self.url(&["channels", &channel.to_string(), "readers"]);
+        let there = decode(self.send(Method::POST, url, Some(&req)).await?).await;
+        there.map(|r: BotReadersResponse| r.ids)
+    }
+
     /// Post `message` in `channel` (`messages:write`; buttons also need `commands`).
     pub async fn post(
         &self,
         channel: ChannelId,
         message: impl Into<Message>,
     ) -> Result<BotMessageDto> {
+        self.post_once(channel, ClientMessageId::new(), message)
+            .await
+    }
+
+    /// [`Self::post`], once however often it's tried: posted again with the same `id`, it
+    /// comes back as it was posted. Keep the id before the first try, and a message sent
+    /// just before a restart isn't sent twice.
+    pub async fn post_once(
+        &self,
+        channel: ChannelId,
+        id: ClientMessageId,
+        message: impl Into<Message>,
+    ) -> Result<BotMessageDto> {
         let message = self.fitted(message.into()).await;
         let req = BotPostRequest {
-            client_message_id: ClientMessageId::new(),
+            client_message_id: id,
             body: message.body,
             reply_to: None,
             thread_root: None,
