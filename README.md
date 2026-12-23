@@ -22,19 +22,17 @@ Linux. It will have flaws: don't run it where a security flaw would hurt anyone
 irm https://raw.githubusercontent.com/EliasHanken/yapp/main/install.ps1 | iex
 ```
 
-**Linux** (x86-64):
+**Mac** (Apple silicon) **and Linux** (x86-64):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/EliasHanken/yapp/main/install.sh | sh
 ```
 
-**macOS:** no download yet; [build it](#build-it-yourself) for now.
-
 Then sign in with a server address and an invite from someone on that server. Both lines
 install for your user only, without an administrator, and check the download's SHA-256. The
-builds for Windows aren't signed yet. You can read the scripts first
-([install.ps1](install.ps1), [install.sh](install.sh)), or take a file from
-[the releases](https://github.com/EliasHanken/yapp/releases).
+Mac app is signed and checked by Apple; the builds for Windows aren't signed yet. You can
+read the scripts first ([install.ps1](install.ps1), [install.sh](install.sh)), or take a file
+from [the releases](https://github.com/EliasHanken/yapp/releases).
 
 **To update,** run the same line again. YAPP also looks for updates by itself every six
 hours and offers **Restart to update** in Settings › About, where you can check by hand too.
@@ -62,7 +60,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 
 | | macOS (Apple silicon) | Windows (x86-64) | Linux (x86-64) |
 |---|---|---|---|
-| Download | Not yet | Yes, not signed yet | Yes |
+| Download | Yes, checked by Apple | Yes, not signed yet | Yes |
 | Tried by people | Every day | Yes, chat and calls, less than on macOS | **Not on a real desktop yet**; CI opens its window on X11 and Wayland |
 | Sharing your screen | Yes | Yes | Built, not tried on a real desktop |
 | Sending your camera | Built, not tried with a real camera yet | Built, not tried with a real camera yet | Not yet; you can watch others |

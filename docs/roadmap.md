@@ -23,16 +23,13 @@ one's look.
 | **People** | Friends, message requests, profiles, two-step sign-in, passkeys, export and delete your account |
 | **Running a place** | Roles of your own, reports, word filter, slow mode, time-outs, lockdown, bans (also from one channel), a welcome page with rules |
 | **Building on it** | Bots in Rust, TypeScript and Python, the Developer page, webhooks, GitHub cards, a read-only MCP server for your own AI tools, two official bots |
-| **Around it** | Installers for Windows and Linux, signed updates, crash reports if you say yes, a public server with nightly backups |
+| **Around it** | Downloads for Windows, Linux and Mac, signed updates, crash reports if you say yes, a public server with nightly backups |
 
-**Released:** app 0.0.3 (Windows and Linux) and server 0.0.4, both as pre-releases.
+**Released:** app 0.0.4 (Windows, Linux and, for the first time, Mac) and server 0.0.5 on
+2026-12-23, both as pre-releases ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.4.md)).
 What was tried on which system is in the [README](../README.md#what-works-where).
 
 ## Now
-
-**About to be released:** app 0.0.4 and server 0.0.5
-([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.4.md)). A Mac download waits for
-Apple's check of the app.
 
 **Built, waiting for a last check before they go to `main`:**
 
@@ -135,6 +132,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Who may move people (founder 2026-12-22) | Moderators and up; everyone in workspaces made from the Friends or Gaming template; one switch | Friends drag each other around for fun, a community doesn't want that | A template now decides a permission, which people may not notice | Custom roles are in |
 | Roles, the smaller choices (2026-12-22, delegated) | Admins manage roles but can't make admins; the owner still can't enter every private channel; guests come last | Keeps today's promise about private channels, and an admin can already remove anyone they could appoint | A private channel everyone has left can't be opened again | A workspace loses a channel that way |
 | Terminal sharing, what it's made of (founder 2026-12-22) | `alacritty_terminal` with the small crates it brings, and a small helper program in the download; live typing only for people you already talk to, after reading two matching words aloud. macOS and Linux first | A proven terminal instead of our own, and typing is as strong as handing over your keyboard | A second program to sign and update; licences are checked before it goes in | The prototype is measured |
+| Terminal sharing, the order (2026-12-23, delegated) | Suggesting a command first, then sharing from Windows, then live typing | Most of the people who use YAPP today are on Windows and can only watch | Live typing comes later | The founder wants typing sooner |
 | Linux windows (founder 2026-12-22) | Turn on GPUI's X11 and Wayland support for Linux builds, with an automatic test that a window opens | We build for Linux but never opened a window there in a test | The test uses a virtual screen, not a real desktop | A friend runs it on Linux |
 | UX ideas (founder 2026-12-22) | Yes to all 20. Quick wins first, then the ones people meet every day; channel sections and the moderators' page together with permissions | Small daily annoyances cost more than missing features | Twenty changes at once would be hard to judge, so they go in small groups | Each group has been used by friends |
 | Everyone equally loud (2026-12-22) | On by default, on the listener's side, at most 12 dB up or down; a switch in Settings › Voice | The sender's own gain already lifts quiet voices but leaves loud ones loud | Judged on recordings, not yet by ear in a real call; background noise rises with a boost | After the first real calls with it |
