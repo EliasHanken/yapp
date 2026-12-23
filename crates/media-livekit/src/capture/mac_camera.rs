@@ -146,7 +146,7 @@ fn video() -> Result<&'static AVMediaType, CaptureError> {
     unsafe { AVMediaTypeVideo }.ok_or_else(|| CaptureError::Failed("no video media type".into()))
 }
 
-fn permission_from(status: AVAuthorizationStatus) -> CameraPermission {
+pub(super) fn permission_from(status: AVAuthorizationStatus) -> CameraPermission {
     match status {
         AVAuthorizationStatus::Authorized => CameraPermission::Granted,
         AVAuthorizationStatus::NotDetermined => CameraPermission::NotAsked,

@@ -559,6 +559,9 @@ async fn a_conversation_finished_by_mistake_is_unread_again(pool: PgPool) {
     desk.finish_inbox_row(row).await.unwrap();
     say(&bob, dm, "two").await;
     say(&bob, dm, "three").await;
+    // Both are here: what comes after it's finished is new again.
+    let both = || async { desk.unread(dm).unwrap() == 2 };
+    assert!(eventually(T, both).await, "both came");
     shows(&desk, &[row], &[], &[]).await;
     let undo = desk.finish_inbox_row(row).await.unwrap().unwrap();
     shows(&desk, &[], &[], &[]).await;

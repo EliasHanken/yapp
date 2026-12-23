@@ -10,11 +10,14 @@ mod app_support;
 #[path = "support/mod.rs"]
 mod support;
 
+use std::time::Duration;
+
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::Ctx;
+use support::{Ctx, Ws};
 use yapp_protocol::apps::{AppCommandDto, InstallAppResponse, WorkspaceAppsResponse};
+use yapp_protocol::gateway::ServerFrame;
 
 const WEBHOOK: &str = "https://bot.example.com/never-shown-to-members";
 
@@ -213,4 +216,56 @@ async fn installs_from_before_know_who_added_them_from_the_audit_log(pool: PgPoo
         listed.apps[0].added_by.as_ref().map(|u| u.id),
         Some(c.s.alice)
     );
+}
+
+/// How many times `ws` was told to fetch what it can see again, until it's been quiet
+/// for `quiet`.
+async fn told(ws: &mut Ws, quiet: Duration) -> usize {
+    use futures_util::StreamExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+    let mut times = 0;
+    while let Ok(frame) = tokio::time::timeout(quiet, ws.next()).await {
+        match frame {
+            Some(Ok(Message::Text(t))) => {
+                let frame = ServerFrame::decode(&t).unwrap();
+                times += usize::from(matches!(frame, Some(ServerFrame::DirectoryChanged)));
+            }
+            Some(Ok(_)) => {}
+            closed => panic!("the connection closed: {closed:?}"),
+        }
+    }
+    times
+}
+
+/// Whoever has the workspace open learns that its apps changed, once a change and
+/// without losing the connection. Nobody else does.
+#[sqlx::test(migrations = "./migrations")]
+async fn members_hear_when_an_app_comes_goes_or_is_switched(pool: PgPool) {
+    const QUIET: Duration = Duration::from_millis(1500);
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let (bob, carol) = (c.login("bob").await, c.login("carol").await);
+    let mut bobs = c.gateway_with(&bob, &["resume.v1", "directory.v1"]).await;
+    let mut carols = c.gateway_with(&carol, &["resume.v1", "directory.v1"]).await;
+
+    let id = poll_app(&c, &alice).await.installation.id;
+    assert_eq!(told(&mut bobs, QUIET).await, 1, "installed");
+    for (what, times) in [("disable", 1), ("disable", 0), ("enable", 1), ("enable", 0)] {
+        assert_eq!(c.act(&alice, id, what).await.status(), StatusCode::OK);
+        assert_eq!(told(&mut bobs, QUIET).await, times, "{what}");
+    }
+    // Bob may do none of it, and trying tells nobody.
+    assert!(!c.act(&bob, id, "disable").await.status().is_success());
+    assert_eq!(told(&mut bobs, QUIET).await, 0, "refused");
+    let r = c
+        .http
+        .delete(c.url(&format!("/v1/installations/{id}")))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(told(&mut bobs, QUIET).await, 1, "uninstalled");
+    // carol is in another workspace.
+    assert_eq!(told(&mut carols, QUIET).await, 0);
 }

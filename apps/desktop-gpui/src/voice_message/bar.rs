@@ -140,8 +140,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let timeline = self.timeline_of(target)?;
-        let Stage::Recording(_) = self.voice_messages.stage_in(timeline)? else {
-            return None;
+        let label = match self.voice_messages.stage_in(timeline)? {
+            Stage::Asking(_) => "Waiting for the microphone",
+            Stage::Recording(_) => "Recording a voice message",
+            _ => return None,
         };
         let stop = &self.voice_messages.main_button;
         let line = cx.processor(move |this, with_hint, _, cx| {
@@ -151,7 +153,7 @@ impl Shell {
             frame(&self.theme, stop.is_focused(window))
                 .id("voice-recording")
                 .role(Role::Group)
-                .aria_label("Recording a voice message")
+                .aria_label(label)
                 .child(fitting(&[true, false], RECORDING_LINE, line))
                 .into_any_element(),
         )
@@ -165,17 +167,44 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let timeline = self.timeline_of(target)?;
-        let Stage::Recording(under_way) = self.voice_messages.stage_in(timeline)? else {
-            return None;
-        };
         let t = self.theme;
         let c = t.colors;
+        let (goes_on, shows) = match self.voice_messages.stage_in(timeline)? {
+            Stage::Asking(asking) => (
+                !asking.is_over,
+                vec![
+                    // The hint goes before any of this is cut off.
+                    div()
+                        .flex_grow(1.0)
+                        .min_w_0()
+                        .truncate()
+                        .text_color(c.muted)
+                        .child("Waiting for your answer…"),
+                ],
+            ),
+            Stage::Recording(under_way) => {
+                let length = under_way.recording.length();
+                let quiet = LEVELS - under_way.levels.len();
+                // Even in decibels, as the meter in Settings is.
+                let levels = std::iter::repeat_n(0.0, quiet).chain(
+                    (under_way.levels.iter()).map(|level| level::fraction(level::db(*level))),
+                );
+                (
+                    under_way.ending.is_none(),
+                    vec![
+                        div().flex_none().size(px(8.0)).rounded_full().bg(c.danger),
+                        time(clock(length), &t),
+                        bars(levels.map(|level| (level, c.text)))
+                            .debug_selector(|| "voice-meter".into())
+                            .flex_grow(1.0)
+                            .w(px(METER))
+                            .justify_end(),
+                    ],
+                )
+            }
+            _ => return None,
+        };
         let stop = &self.voice_messages.main_button;
-        let length = under_way.recording.length();
-        let quiet = LEVELS - under_way.levels.len();
-        // Even in decibels, as the meter in Settings is.
-        let levels = std::iter::repeat_n(0.0, quiet)
-            .chain((under_way.levels.iter()).map(|level| level::fraction(level::db(*level))));
         Some(
             div()
                 .w_full()
@@ -185,15 +214,7 @@ impl Shell {
                 .gap(Theme::space(3))
                 .pl(px(14.0))
                 .pr(px(8.0))
-                .child(div().flex_none().size(px(8.0)).rounded_full().bg(c.danger))
-                .child(time(clock(length), &t))
-                .child(
-                    bars(levels.map(|level| (level, c.text)))
-                        .debug_selector(|| "voice-meter".into())
-                        .flex_grow(1.0)
-                        .w(px(METER))
-                        .justify_end(),
-                )
+                .children(shows)
                 .when(with_hint, |d| {
                     d.child(key_hint("escape", "stop", &t).flex_none())
                 })
@@ -207,7 +228,7 @@ impl Shell {
                         ),
                 )
                 .child(
-                    primary_button("voice-stop", "Stop", under_way.ending.is_none(), &t)
+                    primary_button("voice-stop", "Stop", goes_on, &t)
                         .debug_selector(|| "voice-stop".into())
                         .track_focus(stop)
                         .on_click(cx.listener(|this, _, _, cx| this.stop_voice_message(cx))),
@@ -297,6 +318,10 @@ impl Shell {
     /// to say. Read out as it changes.
     pub(crate) fn render_voice_message_status(&self, target: ComposeTarget) -> Option<AnyElement> {
         let says = match self.voice_messages.stage_in(self.timeline_of(target)?)? {
+            Stage::Asking(_) => Says {
+                calm: Some("Allow the microphone to record."),
+                ..Says::default()
+            },
             Stage::Recording(under_way) => {
                 let recording = &under_way.recording;
                 recording_says(recording.length(), recording.heard_anything())
