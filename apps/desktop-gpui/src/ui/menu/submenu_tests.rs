@@ -11,6 +11,8 @@ use crate::a11y_tree;
 
 const NAMES: [&str; 8] = ["Ada", "Bo", "Cy", "Di", "Eli", "Flo", "Gus", "Hal"];
 
+const LONG: &str = "Remove from the workspace";
+
 /// A menu at `at`: Copy, Names (with one of eight), Mute (with An hour, and Longer, with
 /// Never and Always), and after a line Delete.
 struct Nest {
@@ -18,6 +20,8 @@ struct Nest {
     at: Point<Pixels>,
     /// How often each name is there.
     names: usize,
+    /// [`LONG`] is among them.
+    long_name: bool,
     /// Mute is there, and may be chosen.
     mutes: bool,
     /// What's above Copy.
@@ -33,6 +37,10 @@ impl Render for Nest {
         let names = names.fold(Menu::new("names", "Names"), |menu, name| {
             menu.item(plain(name))
         });
+        let names = match self.long_name {
+            true => names.item(plain(LONG)),
+            false => names,
+        };
         let longer = Menu::new("longer", "Longer")
             .item(plain("Never").enabled(false))
             .item(plain("Always"));
@@ -80,6 +88,7 @@ fn nest(x: f32, wide: f32, cx: &mut TestAppContext) -> Nested<'_> {
         keys: MenuState::new(cx),
         at: point(px(x), px(40.0)),
         names: 1,
+        long_name: false,
         mutes: true,
         more: Vec::new(),
         heard: Vec::new(),
@@ -98,6 +107,23 @@ impl Nested<'_> {
 
     fn drawn(&mut self, label: &'static str) -> Option<gpui::Bounds<Pixels>> {
         self.cx.debug_bounds(format!("menu: {label}").leak())
+    }
+
+    /// How wide `label` is in a menu, uncut.
+    fn words(&mut self, label: &'static str) -> Pixels {
+        self.cx.update(|window, _| {
+            let run = gpui::TextRun {
+                len: label.len(),
+                font: crate::ui_font::ui_font(),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let size = px(Theme::load(false).size.body);
+            let line = window.text_system().layout_line(label, size, &[run], None);
+            line.width
+        })
     }
 
     fn move_to(&mut self, at: Point<Pixels>) {
@@ -307,6 +333,34 @@ fn it_opens_on_the_left_where_there_is_no_room_on_the_right(cx: &mut TestAppCont
         12,
     );
     assert_eq!(n.lit().as_deref(), Some("Hal"));
+}
+
+#[gpui::test]
+fn a_menu_is_wide_enough_for_its_widest_item(cx: &mut TestAppContext) {
+    let mut n = nest(20.0, 900.0, cx);
+    let narrow = n.row("Copy").size.width;
+    n.change(|v| v.more = vec![LONG]);
+    let (wide, words) = (n.row("Copy").size.width, n.words(LONG));
+    assert!(wide > narrow);
+    assert!(
+        wide >= words + px(48.0),
+        "with the icon's place and the ends"
+    );
+    n.change(|v| v.more = vec!["Keep out of a channel with a name that never seems to end"]);
+    assert_eq!(n.row("Copy").size.width, px(fit::MAX_WIDTH - 2.0));
+}
+
+/// The narrowest would fit on the right here.
+#[gpui::test]
+fn a_wide_one_opens_where_there_is_room_for_all_of_it(cx: &mut TestAppContext) {
+    let mut n = nest(330.0, 748.0, cx);
+    n.click("Names");
+    assert!(n.row("Ada").left() > n.row("Copy").left());
+    n.keys("escape");
+    n.change(|v| v.long_name = true);
+    n.click("Names");
+    assert_eq!(n.menus(), ["First", "Names"]);
+    assert!(n.row(LONG).right() <= n.row("Copy").left() + px(2.0));
 }
 
 #[gpui::test]
