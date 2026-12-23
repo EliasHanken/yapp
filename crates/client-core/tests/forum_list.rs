@@ -303,6 +303,8 @@ async fn migration_29_to_30_keeps_unsent_messages() {
              DROP TABLE forum_posts;
              ALTER TABLE messages DROP COLUMN post_title;
              DROP TABLE voice_played;
+             ALTER TABLE messages DROP COLUMN event;
+             ALTER TABLE messages DROP COLUMN event_rev;
              ALTER TABLE workspaces DROP COLUMN standing;
              PRAGMA user_version = 29;",
         )

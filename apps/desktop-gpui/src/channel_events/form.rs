@@ -480,12 +480,12 @@ mod tests {
     use super::*;
     use crate::form::testing::{distinct, offline_client, tab_stops};
 
-    fn open<'a>(
-        cx: &'a mut TestAppContext,
+    fn open(
+        cx: &mut TestAppContext,
         subject: Subject,
     ) -> (
         Entity<EventForm>,
-        &'a mut VisualTestContext,
+        &mut VisualTestContext,
         (tokio::runtime::Runtime, tempfile::TempDir),
     ) {
         cx.update(|cx| {
