@@ -27,7 +27,7 @@ macro_rules! select_rows {
          q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
          m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers, \
          m.components, m.poll, m.silent, coalesce(u.bot, 0), coalesce(qu.bot, 0), m.deleted, \
-         m.forwarded, m.link_cards \
+         m.forwarded, m.link_cards, m.event, q.event \
          FROM messages m \
          LEFT JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages q ON q.id = m.reply_to \
@@ -86,6 +86,9 @@ pub struct MessageView {
     /// A poll (#161), as held: its question is `body`. Show it through
     /// `ClientHandle::poll_shown`, which adds a vote of yours on its way.
     pub poll: Option<yapp_protocol::polls::PollDto>,
+    /// An event (`events.v1`), as held. Show it through `ClientHandle::event_shown`,
+    /// which knows more of what's coming.
+    pub event: Option<yapp_protocol::channel_events::EventDto>,
     /// The cards of its links, in their order, where the server has them and the
     /// workspace lets them show (`ClientHandle::link_cards_show_in`).
     pub link_cards: Vec<yapp_protocol::link_cards::LinkCardDto>,
@@ -137,6 +140,14 @@ impl Timeline {
         match *self {
             Timeline::Channel(_) => None,
             Timeline::Thread { root, .. } => Some(root),
+        }
+    }
+
+    /// Where the server placed `row` in this timeline; `None` for one still being sent.
+    pub fn place_of(&self, row: &MessageView) -> Option<Seq> {
+        match self {
+            Timeline::Channel(_) => row.seq,
+            Timeline::Thread { .. } => row.thread_seq,
         }
     }
 }
@@ -239,6 +250,9 @@ pub struct Quoted {
     pub files: usize,
     /// Whether it's a GIF.
     pub gif: bool,
+    /// Its event, as held: what's said of it is hidden with it
+    /// (`ClientHandle::event_is_hidden`).
+    pub event: Option<yapp_protocol::channel_events::EventDto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,6 +311,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         thread: map_thread(r)?,
         components: super::components_from(r.get(33)?),
         poll: super::polls::poll_from(r.get(34)?),
+        event: super::channel_events::event_from(r.get(41)?),
         silent: r.get(35)?,
         deleted: r.get(38)?,
         forwarded: super::forwarded_from(r.get(39)?),
@@ -316,7 +331,7 @@ fn map_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ThreadSummary>> 
     }))
 }
 
-/// Columns 14 to 23, and 37, of [`SELECT_ROWS`].
+/// Columns 14 to 23, 26, 37 and 42 of [`SELECT_ROWS`].
 fn map_quote(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Quote>> {
     let Some(id) = opt_uuid_at(r, 14)? else {
         return Ok(None);
@@ -337,6 +352,7 @@ fn map_quote(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Quote>> {
             deleted: r.get(22)?,
             files: super::attachments_from(&r.get::<_, String>(23)?).len(),
             gif: r.get(26)?,
+            event: super::channel_events::event_from(r.get(42)?),
         }),
     };
     Ok(Some(Quote {

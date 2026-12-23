@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, a profile card, a menu (status, Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
+//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, what you write on your card, a profile card, a menu (Send ▾, +, Aa), an enlarged share, an edit, quick reactions,
 //! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight, a role being tried out). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -22,7 +22,6 @@ pub(crate) enum Layer {
     ImageViewer,
     Actions,
     ProfileCard,
-    StatusMenu,
     /// The Send ▾ menu (#165).
     SendMenu,
     /// The composer's + menu.
@@ -58,14 +57,13 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 27] = [
+    const TOP_FIRST: [Layer; 26] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
         Layer::ImageViewer,
         Layer::Actions,
         Layer::ProfileCard,
-        Layer::StatusMenu,
         Layer::SendMenu,
         Layer::AddMenu,
         Layer::FormatMenu,
@@ -179,11 +177,7 @@ impl Shell {
             Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::Actions => self.close_actions(window, cx),
             Layer::Carried => self.put_back(window, cx),
-            Layer::ProfileCard => self.close_profile_card(window, cx),
-            Layer::StatusMenu => {
-                self.status_menu.close();
-                self.close_status_editor(window, cx);
-            }
+            Layer::ProfileCard => self.step_back_on_card(window, cx),
             Layer::SendMenu => self.close_send_menu(window, cx),
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),

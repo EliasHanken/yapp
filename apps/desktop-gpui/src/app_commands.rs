@@ -267,8 +267,11 @@ impl Shell {
     /// the channel's apps' in the channel itself (a command isn't a reply in a thread).
     pub(crate) fn commands_in(&self, target: ComposeTarget) -> Commands<'_> {
         let (builtins, apps) = match target {
-            ComposeTarget::Channel => (builtin_commands(false), self.commands_here()),
-            ComposeTarget::Thread => (builtin_commands(true), None),
+            ComposeTarget::Channel => {
+                let events = self.may_make_event_in(target);
+                (builtin_commands(false, events), self.commands_here())
+            }
+            ComposeTarget::Thread => (builtin_commands(true, false), None),
         };
         Commands::new(builtins, apps.unwrap_or_default())
     }
@@ -304,7 +307,7 @@ impl Shell {
     /// `command` was picked for `target`'s composer (Tab, a click, the palette): it's
     /// the one the draft uses, even if another has the same name. An app's becomes the
     /// draft's chip, what was typed after the name its argument. The app's own runs:
-    /// `/poll` opens its form, `/gif` the GIF picker.
+    /// `/poll` opens its form, `/event` its dialog, `/gif` the GIF picker.
     pub(crate) fn use_command(
         &mut self,
         target: ComposeTarget,
@@ -348,6 +351,12 @@ impl Shell {
             // In the composer it was typed in: a thread's `/gif` goes into the thread.
             let into = crate::emoji_picker::EmojiTarget::Composer(target);
             self.open_gif_picker_for(into, window, cx);
+        } else if builtin == yapp_client_core::commands::EVENT {
+            if let Some(composer) = self.composer_mut(target) {
+                composer.drop_command(cx);
+                composer.input.update(cx, |c, cx| c.clear(window, cx));
+            }
+            self.new_event_called(target, args, window, cx);
         } else {
             self.open_command_form(target, builtin, args, cx);
         }

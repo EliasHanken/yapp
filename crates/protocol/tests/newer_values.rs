@@ -438,6 +438,16 @@ fn a_newer_choice_of_who_makes_rooms_reads_as_unknown() {
 }
 
 #[test]
+fn newer_choices_about_events_read_as_unknown() {
+    use yapp_domain::{EventMakers, RemindBefore};
+    use yapp_protocol::channel_events::{EventSettingsDto, MyEventDto};
+    let settings: EventSettingsDto = serde_json::from_str(r#"{ "who": "robots" }"#).unwrap();
+    assert_eq!(settings.who, EventMakers::Unknown);
+    let mine: MyEventDto = serde_json::from_str(r#"{ "remind": "fortnight" }"#).unwrap();
+    assert_eq!(mine.remind, RemindBefore::Unknown);
+}
+
+#[test]
 fn link_card_kinds_and_states_from_a_newer_server_are_unknown() {
     use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
     let card: LinkCardDto = decode(golden_with(
@@ -452,4 +462,23 @@ fn link_card_kinds_and_states_from_a_newer_server_are_unknown() {
         "queued_to_merge".into(),
     ));
     assert_eq!(card.state, LinkCardState::Unknown);
+}
+
+#[test]
+fn a_use_of_a_channel_from_a_newer_server_is_unknown_and_holds_nobody_back() {
+    use yapp_domain::ChannelUse;
+    use yapp_protocol::channel_access::ChannelAccessResponse;
+    let channel: ChannelDto = decode(golden_with(
+        "channel_with_access",
+        "/access/limits/0/what",
+        "whisper".into(),
+    ));
+    assert_eq!(channel.access.limits[0].what, ChannelUse::Unknown);
+    assert!(ChannelUse::ALL.iter().all(|u| channel.access.may(*u)));
+    let access: ChannelAccessResponse = decode(golden_with(
+        "channel_access_response",
+        "/limits/0/what",
+        "whisper".into(),
+    ));
+    assert_eq!(access.limits[0].what, ChannelUse::Unknown);
 }

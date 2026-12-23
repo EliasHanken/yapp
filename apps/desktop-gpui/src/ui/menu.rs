@@ -1,5 +1,5 @@
 //! A menu: a short list of actions that floats over the page, opened by a button (the
-//! status menu) or, as a context menu, at the pointer (right-click menus, #144). Items
+//! Send ▾ menu) or, as a context menu, at the pointer (right-click menus, #144). Items
 //! have an icon, words, an optional second line, a tick or a shortcut hint; separators
 //! group them; danger items are red. ↑ ↓ (or Tab, Shift-Tab) move, Home and End jump,
 //! Enter chooses, Esc closes. A [`MenuSlider`] is set in place, with ← → while it's
@@ -24,7 +24,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 
-pub use context::{ContextMenu, ShowMenu};
+pub use context::{ContextMenu, Edge, ShowMenu};
 pub use model::MenuModel;
 pub use slider::{MenuSlider, Scale};
 

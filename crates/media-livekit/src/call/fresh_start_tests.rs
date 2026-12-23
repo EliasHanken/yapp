@@ -5,123 +5,15 @@
 //! gets lost on the way, by a [`Relay`] in between, which comes to the same: what's sent
 //! already goes on, as that doesn't pass through here, and nothing new is ever offered.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
 use yapp_client_core::call::MicrophoneState;
-use yapp_domain::ChannelId;
 
 use super::microphone_tests::{Heard, heard_through};
-use super::reconnect_tests::{T, Video, livekit, pass};
+use super::reconnect_tests::{T, Video};
+use super::relay::Relay;
 use super::*;
 use crate::taking_out::take_out;
-
-/// How a message from the server begins that answers an offer: field 2 of LiveKit's
-/// `SignalResponse`.
-const ANSWER: u8 = 0x12;
-
-/// Between a call and the server's signalling, a WebSocket without TLS.
-struct Relay {
-    url: String,
-    answers: Arc<Answers>,
-}
-
-#[derive(Default)]
-struct Answers {
-    /// The next one isn't passed on.
-    lose: AtomicBool,
-    /// None is passed on for as long as this holds; everything else is.
-    held: watch::Sender<bool>,
-}
-
-impl Relay {
-    /// To the LiveKit under test, if there is one.
-    async fn start() -> Option<Relay> {
-        let there = livekit()?;
-        let server = pass(&there, ChannelId::new(), &[]).url;
-        let server = server.trim_start_matches("ws://").to_owned();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        let answers = Arc::<Answers>::default();
-        tokio::spawn(relay(listener, server, answers.clone()));
-        Some(Relay { url, answers })
-    }
-
-    /// Have the connection take nothing new from the next offer on.
-    fn jam(&self) {
-        self.answers.lose.store(true, Ordering::SeqCst);
-    }
-
-    /// Have the connection take nothing new until it's `held` no more: a slow server.
-    fn hold(&self, held: bool) {
-        self.answers.held.send_replace(held);
-    }
-}
-
-async fn relay(listener: TcpListener, server: String, answers: Arc<Answers>) {
-    while let Ok((call, _)) = listener.accept().await {
-        let server = TcpStream::connect(&server).await.unwrap();
-        let (mut from_call, to_call) = call.into_split();
-        let (from_server, mut to_server) = server.into_split();
-        let answers = answers.clone();
-        tokio::spawn(async move { tokio::io::copy(&mut from_call, &mut to_server).await });
-        tokio::spawn(async move { pass_on(from_server, to_call, &answers).await });
-    }
-}
-
-/// Frame by frame, after the handshake's reply; the server's aren't masked.
-async fn pass_on(
-    mut from: OwnedReadHalf,
-    mut to: OwnedWriteHalf,
-    answers: &Answers,
-) -> std::io::Result<()> {
-    let mut reply = Vec::new();
-    while !reply.ends_with(b"\r\n\r\n") {
-        reply.push(from.read_u8().await?);
-    }
-    to.write_all(&reply).await?;
-    if !reply.starts_with(b"HTTP/1.1 101") {
-        tokio::io::copy(&mut from, &mut to).await?;
-        return Ok(());
-    }
-    let to = Arc::new(tokio::sync::Mutex::new(to));
-    loop {
-        let mut frame = vec![from.read_u8().await?, from.read_u8().await?];
-        let more = match frame[1] {
-            126 => 2,
-            127 => 8,
-            _ => 0,
-        };
-        let mut long = [0; 8];
-        from.read_exact(&mut long[8 - more..]).await?;
-        frame.extend(&long[8 - more..]);
-        let length = match more {
-            0 => usize::from(frame[1]),
-            _ => u64::from_be_bytes(long) as usize,
-        };
-        let mut message = vec![0; length];
-        from.read_exact(&mut message).await?;
-        let is_answer = message.first() == Some(&ANSWER);
-        frame.extend(message);
-        if is_answer && answers.lose.swap(false, Ordering::SeqCst) {
-            continue;
-        }
-        let mut held = answers.held.subscribe();
-        if is_answer && *held.borrow() {
-            let to = to.clone();
-            tokio::spawn(async move {
-                let _ = held.wait_for(|held| !held).await;
-                to.lock().await.write_all(&frame).await
-            });
-            continue;
-        }
-        to.lock().await.write_all(&frame).await?;
-    }
-}
 
 impl Heard {
     /// The connection takes nothing new any more, and your microphone is out of the room.

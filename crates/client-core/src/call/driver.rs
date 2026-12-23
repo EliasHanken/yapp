@@ -115,6 +115,8 @@ enum LiveShare {
         done: BoxFuture<'static, Result<ShareStarted, CallError>>,
         /// Whoever asked, waiting for the outcome.
         reply: oneshot::Sender<Result<(), ShareError>>,
+        /// Whether it shows this app, if that changed before `done` was heard.
+        shows_this_app: Option<bool>,
     },
     On(ShareTarget),
 }
@@ -456,6 +458,9 @@ impl Driver {
                             microphone::set(&self.sh, state);
                         }
                         Some(CallEvent::DevicesChanged(lists)) => devices::listed(&self.sh, lists),
+                        Some(CallEvent::DeviceRestarted(kind, restarted)) => {
+                            restart_failed(&self.sh, kind, restarted.err());
+                        }
                         Some(CallEvent::NoiseSuppression { running, fallback }) => {
                             // Only while the call is up: hanging up says nothing runs.
                             if self.live.is_some() {
@@ -482,6 +487,7 @@ impl Driver {
                             tracing::info!(?end, "the share ended by itself");
                             self.stop_share(end.into());
                         }
+                        Some(CallEvent::ShareShowsThisApp(shows)) => self.share_shows_us(shows),
                         Some(CallEvent::CameraEffect(fallback)) => {
                             // From the camera up or coming up; a late word from one
                             // turned off is no news.
@@ -572,21 +578,44 @@ impl Driver {
             target,
             done: Box::pin(done),
             reply,
+            shows_this_app: None,
         };
         set_share(&self.sh, ScreenShare::Starting(target));
+    }
+
+    /// What your share captures includes this app's windows now, or no longer does.
+    fn share_shows_us(&mut self, shows: bool) {
+        match self.live.as_mut().map(|live| &mut live.share) {
+            Some(LiveShare::Starting { shows_this_app, .. }) => *shows_this_app = Some(shows),
+            Some(LiveShare::On(target)) => {
+                let started = ShareStarted {
+                    shows_this_app: shows,
+                    ..self.sh.calls.share_started()
+                };
+                if self.sh.calls.set_share(ScreenShare::On(*target), started) {
+                    let _ = self.sh.events.send(ClientEvent::ShareChanged);
+                }
+            }
+            Some(LiveShare::Off) | None => {}
+        }
     }
 
     fn share_started(&mut self, result: Result<ShareStarted, CallError>) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        let LiveShare::Starting { target, reply, .. } =
-            std::mem::replace(&mut live.share, LiveShare::Off)
+        let LiveShare::Starting {
+            target,
+            reply,
+            shows_this_app,
+            ..
+        } = std::mem::replace(&mut live.share, LiveShare::Off)
         else {
             return;
         };
         match result {
-            Ok(started) => {
+            Ok(mut started) => {
+                started.shows_this_app = shows_this_app.unwrap_or(started.shows_this_app);
                 live.share = LiveShare::On(target);
                 if self.sh.calls.set_share(ScreenShare::On(target), started) {
                     let _ = self.sh.events.send(ClientEvent::ShareChanged);
@@ -903,6 +932,17 @@ fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
     }
 }
 
+/// Note why the engine's own restart of `kind` didn't work (`None`: it did), and say so
+/// if that's news. Apart from a switch's failure: neither says anything about the other.
+fn restart_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
+    if let Some(why) = &why {
+        tracing::warn!(?kind, why, "the engine couldn't restart the call's device");
+    }
+    if sh.calls.set_restart_failed(kind, why) {
+        let _ = sh.events.send(ClientEvent::AudioDevicesChanged);
+    }
+}
+
 /// Hang `live` up; a share in it stops for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
     terminals::line_is(sh, None);
@@ -939,6 +979,7 @@ async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
     delay::ended(sh);
     for kind in [DeviceKind::Input, DeviceKind::Output] {
         switch_failed(sh, kind, None);
+        restart_failed(sh, kind, None);
     }
 }
 

@@ -698,6 +698,58 @@ Needs "Manage channels" and being able to read the channel.
   *Only Moderators, Announcers*". When you can't post, the composer becomes one calm line:
   "Only Announcers post here. You can react and read."
 
+### As settled for building it (slice 7, 2026-12-23)
+
+**What an admin sees.** Edit channel gets a card, "Who can see and use it", for those with
+"Manage channels" who can read the channel. It opens a page with one card per question:
+
+- **Who can see it**: *Everyone in the workspace*, or *Only some*: the roles picked, and the
+  people added by name.
+- **Who can post** and **Who can use app commands**, each *Everyone who sees it* or *Only some
+  roles*. A voice room has **Join, Speak, Share, Camera** too, folded until one is limited.
+
+**The default** is what's there today: everyone in the workspace sees and uses a public
+channel. Nothing changes until someone changes it, and no role takes anything away.
+
+**Seeing is about knowing it exists.** Without it the channel isn't in any list, count,
+search or notice, and every request about it is answered `404`. **Using** is for those who
+see it: they read, react, vote, press an app's buttons and delete their own messages whatever
+is limited, and are refused the limited thing with `403`. Speaking, sharing and the camera need
+joining; app commands need posting. "Share" covers a terminal as well as a screen.
+
+| Together with | What happens |
+|---|---|
+| **A private channel** | It *is* one: listing roles closes the channel, with the same lock. Whoever was added by name stays |
+| **Kept out of the channel** | Beats every way in, a role too |
+| **The owner and admins** | Pass every limit in a channel they see. They don't see one they aren't in, unless "Admin" is listed: only someone inside can do that |
+| **Giving a role** | One that opens a private channel is given only by someone who can read that channel. Making someone a moderator is the same if "Moderator" is listed |
+| **Bots** | Seen and limited by their roles as people are. A webhook always posts in its own channel. An app that can't post there isn't offered there |
+| **AI tools** | A token that may read private channels reads those a role opens to its person |
+| **Guests** (slice 10) | See only what lists them or a role of theirs: one more condition in the same rule |
+| **Try it out** | Shows the private channels the tried role opens, of those you can see, and its limits |
+
+**Losing it while they're there** counts from the commit. Their open apps lose the channel
+without reconnecting, their seat in its call ends and the media server puts them out, with a
+share or a terminal they watched or showed. If only speaking, sharing or the camera went, they
+stay and just that stops. A saved copy goes when the app hears of it; what they read, they read.
+
+**Closing and opening.** Closing a public channel keeps you, its webhooks and whoever you add
+in the same step. A private one is opened to everyone only to take a closing back: while
+nothing was written, edited or reacted to since. Otherwise people's words from a closed room
+would be shown to all.
+
+| Fork | Chosen | Why | Weak side | Look again |
+|---|---|---|---|---|
+| Where limits are decided | The rule reads the tables on every request | Losing a role is a commit, with no copy to go stale | More to look up for a private channel; measured below | `readable_channels` over 5 ms |
+| People and roles on one page, saved how? | Roles and limits together, with Save; people one at a time, at once, as now | Anyone inside may add people meanwhile, and a saved list would undo it | Two habits on one page | People ask why a person was added before Save |
+| Two admins at once | A change names the version it was made on | Neither undoes the other unseen | One of them has to look again | |
+| "Everyone" on a closed channel's list | Refused | It would be a public channel with a lock on it | | |
+| A temporary room | Has no such page | It's its maker's, and ends when empty | A host can't limit who speaks there | Someone asks |
+| Shutting out the owner or an admin | Refused to someone below them, with their names | It showed nowhere, and nobody above could take it back | Closing a channel takes adding them first | People close channels often and always add the same |
+| Locking yourself out | Refused: add yourself by name first | Somebody can always change it back | Leaving still can leave a channel without anyone, as today | |
+| Its own capability, `channel.access.v1` | Yes | Apps from 0.0.4 know `roles.v1` and not this | One more name | |
+| "Why can or can't they?" | Not in this slice | The page and the line in the composer say who may | Asking about someone else waits | After guests |
+
 ## The app (desktop)
 
 Today's look: the same rows, cards, pills and segmented choices. No permission matrix with
@@ -982,14 +1034,7 @@ that decides. Without a connection it says so rather than guess.
 
 ## Security: threat-model row drafts
 
-T84 was built with slice 3. The other is T105 since slice 6, there as far as it's built;
-what's about channels waits here for slice 7.
-
-| T105 | Roles and channel access (`roles.v1`): someone giving themselves or a friend more than they have; a role used to enter a private channel unseen; acting on someone above; a path that doesn't know the new rule (search, a file, an app's queue, an AI tool, a list of readers written by hand); access kept after it was taken (an open connection, a voice seat, a queued event, a cache); a deleted role opening a channel; a channel ban dodged by rejoining or a role; the "why" view telling about channels or bans |
-|---|---|
-| **Planned** | One predicate and `readers!` made from it; no hand-written audience. Roles only add; unknown switches count for nothing; a limit stays when its last role goes. You can't give a switch you lack or a role that opens a private channel you can't read, the owner included; "Manage roles" only from the owner or an admin; Everyone never gets staff switches. Tenant keys on every table. Every change works out who lost access in its transaction and rechecks connections, seats and passes. Bans have no key to the membership. "Why" answers `404` for a channel the asker can't read, and doesn't name who banned you. All changes audited, channel ones only to those who can read it. |
-| **Residual** | What was seen or saved can't be recalled, and an offline device keeps its copy until it connects. Anyone in a private channel who can give out a listed role can let people in (the app says who). The refusal to give a role tells you a private channel exists. Two people with "Manage roles" can give each other what each has. |
-| **Tests (to write)** | `apps/server/tests/roles_matrix.rs` (`every_door_asks_the_same_rule`, `a_role_never_takes_anything_away`, `nobody_gives_what_they_dont_have`, `the_owner_cant_enter_a_private_channel_through_a_role`, `deleting_the_last_listed_role_keeps_it_limited`), `migration_readers.rs`; channel bans have theirs (T100) |
+T84 was built with slice 3, and T105 with slices 6 and 7: the threat model has both as built.
 
 | T84 | Hosting voice (`voice.host.v1`): someone moved to where they're heard by people they didn't choose; a microphone, camera or share opened by someone else; being thrown between rooms; a move used to get into a room, or to find who is in a private call; a mute that a changed app ignores |
 |---|---|
@@ -1010,7 +1055,7 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 | 4 | `feat(desktop): drag people between voice rooms` (client-core, the toast and the one-second wait, dragging, person menu, ⌘J, screen readers), walked with two accounts | M |
 | ✅ 5 | `feat(server): keep someone out of a channel` (`channel_bans` in the predicate, `readers!` replacing the hand-written audiences, measurements). With `feat(desktop)`: menu, dialog, list | M + S |
 | ✅ 6 | `feat(server): custom roles` (first commit: every check asks for its own power through `Standing`, no behaviour change; then tables, giving, levels, limits, `roles.v1`) | L |
-| 7 | `feat(server): who can see and use a channel` (`channel_roles`, `limited`, closing a channel, `can_post` and what isn't posting, `mcp_reach!`, "why", measurements, its threat row) | M |
+| ✅ 7 | `feat: who can see and use a channel` (`channel_roles`, `limited`, closing a channel, what isn't posting, `mcp_reach!`, its threat row; with the app's page, which was to be part of 9). "Why" waits | M |
 | 7b | `feat(server): who can use an app, and channel sections` (`installation_roles`, commands and buttons, `channel_sections` and order) | M |
 | 8 | `feat(client-core): standing and roles`, and moving the app's checks to it | S–M |
 | 9 | `feat(desktop): the Roles page` (with the Run page around it, People, starting points, giving), then `feat(desktop): who can see and use this channel, and why`, then `feat(desktop): sections`, walked on screen | M + M + M |
@@ -1018,6 +1063,36 @@ concretely, and it needs only today's four roles. The audit runs after 2, 5, 6 a
 | 9c | `feat: mention a role` (server, core and app: who's notified, its own limit, large roles after the message, edits, Activity, the composer's list, the switch on the role's page), with a threat row | M |
 | 10 | `feat: guests` (fork 7) | S–M |
 | 11 | `feat: templates bring roles` | S |
+
+**As built, slice 7** (server, client-core and app together):
+
+- The rule is one more half in `belongs_predicate!`; `readers!` is now made from the generic
+  `those_who!`, which also answers "would they, if they weren't kept out" for a forward's name.
+- **One table for both**: `channel_roles` has a row per role and use, "see" among them, so a
+  deleted role leaves every list by its key, and `channels.limited` keeps the limit standing.
+- **Nobody shuts out someone above them.** A change that would take the channel from the
+  owner or an admin is refused to someone who only manages channels, and says who to add or
+  which kind of role to list. Taking them out by name afterwards is refused too, or it would
+  be the same in two steps. Admins may do it to each other, not to the owner.
+- **The owner and admins read that a channel closed** ("Kim closed #plans: seen by …"), if
+  they were in the workspace then. What's changed in it afterwards they don't.
+- **Being in by a role and by name** are kept apart: you don't add yourself by name, and
+  taking someone out by name counts also while a role still lets them in.
+- **Disconnecting someone** takes seeing the room, not being let into its calls. Moving takes
+  joining both, as before.
+- **Where you can't post** (a limit or a time-out) the app offers no edit, takes no dropped
+  files, and says why in place of the composer, in a thread too.
+- **A closed channel opens again** only while its last message, edit, reaction and answer to an
+  event are those it was closed with. Otherwise it stays private. That an event's card counts
+  without those who lost the channel is nothing anyone did there.
+- **Those who stay in a channel** hear that someone came or went (`directory.changed`, a few
+  people at a time), so lists of its people are asked for again. Someone who joins or leaves the
+  whole workspace isn't told of this way.
+- **The app** keeps what's limited in memory only, so nothing is held back before the first
+  connection: the server refuses it then.
+- **"Why can or can't they?"** waits until after guests.
+- **A renamed or deleted role** keeps its old name on a channel in others' apps until their
+  list is next fetched. What it lets someone do counts at once.
 
 **As built, slice 6** (server only; the app doesn't name `roles.v1` until slice 8):
 

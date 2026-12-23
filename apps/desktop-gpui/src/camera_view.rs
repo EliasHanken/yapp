@@ -6,12 +6,12 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Div, FontWeight, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{CallState, CameraError, CameraView, YourCamera};
-use yapp_domain::UserId;
+use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::camera::{
@@ -263,7 +263,8 @@ impl Shell {
         camera_button(
             camera_shown(),
             self.client.camera_available(),
-            self.client.call_state() == CallState::Connected,
+            self.client.call_state() == CallState::Connected
+                && self.client.may_here(ChannelUse::Camera),
             &self.client.camera(),
         )
     }
@@ -299,15 +300,16 @@ impl Shell {
 
     /// On the voice bar throughout your call, wherever you are in the app: turns your
     /// camera on and off (see [`bar_camera_button`]).
-    pub(crate) fn render_voice_bar_camera(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_voice_bar_camera(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (action, icon, label) =
             bar_camera_button(self.stage_camera_button(), &self.client.camera())?;
-        let element = IconButton::new("voice-bar-camera", icon, label)
-            .build(&self.theme)
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
-            );
-        Some(element.into_any_element())
+        Some(
+            IconButton::new("voice-bar-camera", icon, label)
+                .build(&self.theme)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
+                ),
+        )
     }
 
     /// Why your camera stopped or couldn't start, at the top of the main area until you
@@ -364,8 +366,8 @@ impl Shell {
                 .into_any_element(),
         };
         let mark = mute_mark(state);
-        let menu_for = person.clone();
-        div()
+        let [menu_for, for_keys] = [person.clone(), person.clone()];
+        let tile = div()
             .id(SharedString::from(format!("camera-{user}")))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{label}, enlarge")))
@@ -410,7 +412,8 @@ impl Shell {
                     .children(mark.map(|m| icon(m, 12.0, c.muted)))
                     .children(self.volume_sign("camera", user, 12.0))
                     .child(div().min_w_0().truncate().child(person.display_name)),
-            )
+            );
+        self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()
     }
 

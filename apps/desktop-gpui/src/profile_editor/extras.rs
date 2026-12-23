@@ -1,5 +1,5 @@
 //! Settings › Profile beside the card, on a server with profile extras
-//! (`profile_extras.v1`): your status sentence and when it clears, your colour, and
+//! (`profile_extras.v1`): your status sentence and when it goes, your colour, and
 //! whether your card shows your local time.
 
 use gpui::{
@@ -38,7 +38,7 @@ impl ProfileEditor {
         ))
     }
 
-    /// Beside the card: your status sentence and when it clears, your colour, and what
+    /// Beside the card: your status sentence and when it goes, your colour, and what
     /// your card shows.
     pub(super) fn render_extras(
         &self,
@@ -57,13 +57,9 @@ impl ProfileEditor {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
-        let typed = self.status.read(cx).text().to_owned();
-        let saved_end = self
-            .saved_status
-            .as_ref()
-            .and_then(|s| s.clear_at)
-            .filter(|_| self.status_end.is_none() && !typed.trim().is_empty());
         let now = time::OffsetDateTime::now_utc();
+        let planned = self.planned_status(cx);
+        let marked = planned.marked(now);
         let status = div()
             .id("profile-status")
             .role(Role::Group)
@@ -82,21 +78,22 @@ impl ProfileEditor {
             ))
             .child(status_sentence::counter_label(
                 "profile-status-counter",
-                &typed,
+                &planned.text,
                 &t,
             ))
-            .child(div().font_weight(FontWeight::MEDIUM).child("Clear it"))
-            .child(status_sentence::end_strip(
+            .child(status_sentence::ends(
                 "status-end",
-                self.status_end,
+                &marked,
                 &t,
                 cx,
                 Self::choose_status_end,
             ))
-            .children(
-                saved_end
-                    .map(|at| status_sentence::stays_note("profile-status-stays", at, now, &t)),
-            );
+            .child(status_sentence::end_note(
+                "profile-status-goes",
+                &planned,
+                now,
+                &t,
+            ));
         let chosen = self.shown_colour(profile);
         let swatches = std::iter::once(None)
             .chain(ProfileColour::ALL.into_iter().map(Some))

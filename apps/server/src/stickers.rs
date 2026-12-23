@@ -366,9 +366,7 @@ pub async fn attach(
 ) -> Result<AttachmentDto, AppError> {
     let (name, content_type) = {
         let mut conn = state.pool.acquire().await?;
-        if !authz::can_post(&mut conn, user, channel).await? {
-            return Err(AppError::NotFound);
-        }
+        authz::ensure_can_post(&mut conn, user, channel).await?;
         let stored = visible(&mut conn, user, id).await?;
         if let Some(ws) = stored.workspace_id {
             let here: Option<Uuid> =

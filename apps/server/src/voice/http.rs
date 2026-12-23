@@ -117,10 +117,13 @@ pub async fn set_settings(
     let Json(req) = body.map_err(json_error)?;
     to_the_end(async move {
         let me = session.user.id;
-        let members =
+        // Taken before the change: the hub won't let it undo a loss of access after it.
+        let as_of = std::time::Instant::now();
+        let changed =
             crate::roles::let_everyone_move(&state.pool, me, workspace, req.everyone_moves).await?;
+        changed.moved.take_hold(&state, as_of).await;
         // It's in the workspace list.
-        state.directory_changed(&members);
+        state.directory_changed(&changed.people);
         Ok(StatusCode::NO_CONTENT)
     })
     .await

@@ -40,7 +40,15 @@ impl Room {
     /// The voice room `id`, which `me` can see and may join now: `NotFound` if they
     /// can't, as for a room that doesn't exist.
     async fn open_to(conn: &mut PgConnection, me: UserId, id: ChannelId) -> Result<Room, AppError> {
-        if !authz::media_rights(&mut *conn, me, id).await?.join {
+        match authz::media_rights(&mut *conn, me, id).await?.join {
+            true => Room::seen_by(conn, me, id).await,
+            false => Err(AppError::NotFound),
+        }
+    }
+
+    /// The voice room `id`, which `me` can see now, whether or not they may join it.
+    async fn seen_by(conn: &mut PgConnection, me: UserId, id: ChannelId) -> Result<Room, AppError> {
+        if !authz::can_read(&mut *conn, me, id).await? {
             return Err(AppError::NotFound);
         }
         let room: Option<(Uuid, String)> = sqlx::query_as(
@@ -183,7 +191,8 @@ impl Mover {
     }
 }
 
-/// End `user`'s seat in the voice room `room`, as `me`. They may come back.
+/// End `user`'s seat in the voice room `room`, as `me`, who needn't be let into its calls to
+/// keep order there. They may come back.
 pub(super) async fn disconnect(
     state: &AppState,
     me: UserId,
@@ -194,7 +203,7 @@ pub(super) async fn disconnect(
         return Err(AppError::InvalidRequest("leave the call instead".into()));
     }
     let mut tx = state.pool.begin().await?;
-    let room = Room::open_to(&mut tx, me, room).await?;
+    let room = Room::seen_by(&mut tx, me, room).await?;
     let standing = Standing::of(&mut tx, me, room.workspace).await?;
     standing.may(Power::DisconnectFromVoice)?;
     state.limit(RateLimitKind::VoiceHost, me)?;
