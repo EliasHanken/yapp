@@ -9,9 +9,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::{
-    ClientError, ClientHandle, ConnectionState, ProfileImage, Stickers, StuckNotes,
-};
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState, ProfileImage, Stickers};
 use yapp_picture_notes::samples::{KINDS, PLACE, plain, png_chunk, with_notes};
 use yapp_picture_notes::{Kind, without_notes};
 use yapp_protocol::http::AttachmentDto;
@@ -85,7 +83,7 @@ async fn a_file_that_is_no_picture_goes_as_it_is(pool: PgPool) {
     let document = [b"%PDF-1.7\n", &with_notes(Kind::Jpeg)[..]].concat();
     for (name, bytes) in [("report.pdf", document), ("photo.jpg", b"not one".to_vec())] {
         let files = [file(&env, name, &bytes)];
-        let sent = alice.upload_attachments(env.s.a_general, &files, StuckNotes::Refuse);
+        let sent = alice.upload_attachments(env.s.a_general, &files, &[]);
         let sent = sent.await.unwrap();
         assert_eq!(arrives(&alice, &bob, &env, &sent[0]).await, bytes, "{name}");
     }
@@ -104,16 +102,24 @@ async fn pictures_whose_notes_stay_go_only_once_you_say_so(pool: PgPool) {
         file(&env, "notes.txt", b"hello"),
     ];
 
-    let refused = alice.upload_attachments(ch, &files, StuckNotes::Refuse);
+    let refused = alice.upload_attachments(ch, &files, &[]);
     match refused.await.unwrap_err() {
-        ClientError::NotesStay { names } => assert_eq!(names, ["boat.heic", "odd.png"]),
+        ClientError::NotesStay { files: stay } => assert_eq!(stay, files[1..3]),
         e => panic!("{e:?}"),
     }
     let alone = alice.upload_attachment(ch, &files[1]).await.unwrap_err();
     assert!(matches!(alone, ClientError::NotesStay { .. }), "{alone:?}");
     assert_eq!(uploads(&pool).await, 0, "nothing left this device");
 
-    let sent = alice.upload_attachments(ch, &files, StuckNotes::SendAsItIs);
+    // A yes to one is no yes to another.
+    let other = alice.upload_attachments(ch, &files, &files[1..2]);
+    match other.await.unwrap_err() {
+        ClientError::NotesStay { files: stay } => assert_eq!(stay, files[2..3]),
+        e => panic!("{e:?}"),
+    }
+    assert_eq!(uploads(&pool).await, 0, "still nothing");
+
+    let sent = alice.upload_attachments(ch, &files, &files[1..3]);
     let sent = sent.await.unwrap();
     assert_eq!(sent.len(), 4);
     let jpeg = arrives(&alice, &bob, &env, &sent[0]).await;

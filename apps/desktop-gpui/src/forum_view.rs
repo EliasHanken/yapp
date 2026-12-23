@@ -13,8 +13,8 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
+use yapp_client_core::ClientError;
 use yapp_client_core::cache::{DeliveryState, PostView, Timeline};
-use yapp_client_core::{ClientError, StuckNotes};
 use yapp_domain::{ChannelId, ChannelMedium, PostTitle};
 use yapp_protocol::forum::ForumSort;
 
@@ -180,7 +180,7 @@ impl Shell {
     pub(crate) fn submit_post(
         &mut self,
         silent: bool,
-        stuck: StuckNotes,
+        approved: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -208,8 +208,9 @@ impl Shell {
         }
         self.drop_problem_in(target);
         let (client, sent_files) = (self.client.clone(), files.clone());
+        let may_go = approved.clone();
         let job = self.rt.spawn(async move {
-            let uploaded = client.upload_attachments(channel, &files, stuck).await?;
+            let uploaded = client.upload_attachments(channel, &files, &may_go).await?;
             client.create_post(channel, &title, &text, uploaded).await
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -230,10 +231,10 @@ impl Shell {
                         }
                         s.refresh_forum();
                     }
-                    Ok(Err(ClientError::NotesStay { names }))
+                    Ok(Err(ClientError::NotesStay { files }))
                         if s.composer_showing(timeline) == Some(target) =>
                     {
-                        s.ask_to_send_with_notes(&names, target, silent, window, cx);
+                        s.ask_to_send_with_notes(files, approved, target, silent, window, cx);
                     }
                     Ok(Err(e)) => s.show_failure_in(at, "Not posted", &e, cx),
                     Err(e) => s.show_problem_in(at, format!("Not posted: {e}")),

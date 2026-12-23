@@ -1155,7 +1155,7 @@ impl ClientHandle {
         let name = name_of(path);
         // Before reading a file that's too large to send.
         self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
-        let bytes = ready_to_send(&name, tokio::fs::read(path).await?, stuck).await?;
+        let bytes = ready_to_send(path, tokio::fs::read(path).await?, stuck).await?;
         self.upload_bytes(channel, Upload::File(&name), bytes).await
     }
 

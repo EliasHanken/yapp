@@ -13,18 +13,17 @@ use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
 
 /// What becomes of a picture whose notes can't be taken out.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum StuckNotes {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StuckNotes {
     /// It isn't sent: [`ClientError::NotesStay`].
-    #[default]
     Refuse,
     /// It's sent as it is, as the person was asked and chose.
     SendAsItIs,
 }
 
-/// `bytes`, the file called `name`, as they may leave this device.
+/// `bytes`, the file at `path`, as they may leave this device.
 pub(crate) async fn ready_to_send(
-    name: &str,
+    path: &Path,
     bytes: Vec<u8>,
     stuck: StuckNotes,
 ) -> Result<Vec<u8>> {
@@ -40,7 +39,7 @@ pub(crate) async fn ready_to_send(
         (Err(Error::OtherKind | Error::Damaged), StuckNotes::SendAsItIs) => Ok(bytes),
         (Err(Error::OtherKind | Error::Damaged), StuckNotes::Refuse) => {
             Err(ClientError::NotesStay {
-                names: vec![name.to_owned()],
+                files: vec![path.to_owned()],
             })
         }
     }
@@ -49,39 +48,49 @@ pub(crate) async fn ready_to_send(
 /// The picture at `path`, as it may be sent.
 pub(crate) async fn read_picture(path: &Path) -> Result<Vec<u8>> {
     let bytes = tokio::fs::read(path).await?;
-    ready_to_send(&name_of(path), bytes, StuckNotes::Refuse).await
+    ready_to_send(path, bytes, StuckNotes::Refuse).await
 }
 
-pub(crate) fn name_of(path: &Path) -> String {
+/// What a file is called.
+pub fn name_of(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
+/// What `files` are called, in a row.
+pub fn names_of(files: &[PathBuf]) -> String {
+    let names: Vec<_> = files.iter().map(|f| name_of(f)).collect();
+    names.join(", ")
+}
+
 impl ClientHandle {
-    /// Upload the files at `paths`, in order, to send in `channel` as one message. With
-    /// [`StuckNotes::Refuse`] all are looked at before the first is uploaded, so the
-    /// person is asked once, about every picture whose notes stay.
+    /// Upload the files at `paths`, in order, to send in `channel` as one message. A
+    /// picture whose notes stay goes only if it's one of `approved`, which the person was
+    /// asked about. All are looked at before the first is uploaded, so they're asked once,
+    /// about every other one.
     pub async fn upload_attachments(
         &self,
         channel: ChannelId,
         paths: &[PathBuf],
-        stuck: StuckNotes,
+        approved: &[PathBuf],
     ) -> Result<Vec<AttachmentDto>> {
-        if stuck == StuckNotes::Refuse {
-            let mut names = Vec::new();
-            for path in paths {
-                self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
-                if notes_stay(path).await? {
-                    names.push(name_of(path));
-                }
+        let mut files = Vec::new();
+        for path in paths {
+            self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
+            if !approved.contains(path) && notes_stay(path).await? {
+                files.push(path.clone());
             }
-            if !names.is_empty() {
-                return Err(ClientError::NotesStay { names });
-            }
+        }
+        if !files.is_empty() {
+            return Err(ClientError::NotesStay { files });
         }
         let mut uploaded = Vec::with_capacity(paths.len());
         for path in paths {
+            let stuck = match approved.contains(path) {
+                true => StuckNotes::SendAsItIs,
+                false => StuckNotes::Refuse,
+            };
             uploaded.push(self.upload_file(channel, path, stuck).await?);
         }
         Ok(uploaded)
