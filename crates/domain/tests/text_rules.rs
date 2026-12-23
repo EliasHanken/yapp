@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use yapp_domain::{
-    Bio, BioError, BodyError, ChannelId, MAX_FILE_NAME_BYTES, MessageBody, Seq, Username,
-    clean_file_name, file_name_on_disk,
+    Bio, BioError, BodyError, ChannelId, MAX_FILE_NAME_BYTES, MessageBody, RoleName, RoleNameError,
+    Seq, Username, clean_file_name, file_name_on_disk,
 };
 
 #[test]
@@ -461,4 +461,31 @@ fn display_names_refuse_tags_outside_a_flag() {
     ] {
         assert!(!display_name_ok(name), "{name:?}");
     }
+}
+
+#[test]
+fn a_role_is_mentioned_by_the_letters_and_digits_of_its_name() {
+    let handle = |name: &str| RoleName::parse(name).unwrap().handle();
+    for (name, mentioned) in [
+        ("Raid team", "raid-team"),
+        ("raid-team", "raid-team"),
+        ("  Lag 2 (Østfold)! ", "lag-2-østfold"),
+    ] {
+        assert_eq!(handle(name).as_deref(), Some(mentioned), "{name:?}");
+    }
+    assert_eq!(handle("🎲🎲"), None);
+    for taken in [
+        "Admin",
+        "EVERYONE",
+        "«Owner»",
+        "moderator!",
+        "Аdmin",
+        "Ａｄｍｉｎ",
+    ] {
+        assert_eq!(RoleName::parse(taken), Err(RoleNameError::BuiltIn));
+    }
+    assert!(RoleName::parse("Admins").is_ok());
+    assert_eq!(RoleName::parse("a\nb"), Err(RoleNameError::Control));
+    let long = "x".repeat(33);
+    assert_eq!(RoleName::parse(&long), Err(RoleNameError::TooLong));
 }

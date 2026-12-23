@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "passkey_refused",
+    "message": "that passkey didn't work: start again"
+  }
+}

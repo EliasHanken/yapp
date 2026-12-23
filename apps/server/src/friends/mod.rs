@@ -18,6 +18,7 @@
 //! [`friend_requests`]: ../../migrations/0062_friends.sql
 
 pub mod http;
+pub mod waves;
 
 use std::collections::BTreeSet;
 

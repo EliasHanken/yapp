@@ -30,15 +30,23 @@ pub enum CardAction {
     /// The one friend action the card shows for where you stand
     /// ([`FriendAction::on_card`]); the card stays open and follows the change.
     Friend(FriendAction),
+    /// Say what their role at this place in the line lets them do, or stop saying it.
+    ExplainRole(usize),
+    /// Give them roles, or take them, on the card; or put that away.
+    SetRoles,
 }
 
 impl CardAction {
     /// Whether the card closes first: it does when the action takes you somewhere else,
-    /// not for More (its menu opens over the card) or the shared workspaces.
+    /// not for More (its menu opens over the card), the shared workspaces or their roles.
     pub fn closes_card(self) -> bool {
         !matches!(
             self,
-            CardAction::More | CardAction::ShowInCommon | CardAction::Friend(_)
+            CardAction::More
+                | CardAction::ShowInCommon
+                | CardAction::Friend(_)
+                | CardAction::ExplainRole(_)
+                | CardAction::SetRoles
         )
     }
 }
@@ -269,6 +277,8 @@ mod tests {
             "its menu opens over the card"
         );
         assert!(!CardAction::ShowInCommon.closes_card());
+        assert!(!CardAction::ExplainRole(0).closes_card());
+        assert!(!CardAction::SetRoles.closes_card());
         for action in [
             CardAction::EditProfile,
             CardAction::Message,

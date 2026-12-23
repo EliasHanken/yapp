@@ -34,6 +34,8 @@ pub async fn insert_workspace(pool: &PgPool, name: &str) -> sqlx::Result<Workspa
         .bind(name)
         .execute(pool)
         .await?;
+    let mut conn = pool.acquire().await?;
+    crate::roles::make_built_in(&mut conn, id, yapp_domain::Switches::NONE).await?;
     Ok(id)
 }
 

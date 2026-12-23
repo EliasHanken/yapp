@@ -31,7 +31,7 @@ use super::{
     CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
     MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
     ShareError, ShareFrames, ShareStarted, ShareStop, ShareTarget, Speaker, delay, devices,
-    effects, even_voices, microphone, noise, person_volume, share, stats,
+    effects, even_voices, microphone, noise, person_volume, share, stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -286,6 +286,7 @@ impl Driver {
                     match attempt {
                         Ok(live) => {
                             sh.calls.set_up_in(Some(live.room));
+                            terminals::line_is(sh, live.call.packets());
                             self.live = Some(live);
                             self.retry.reset();
                             set_state(sh, CallState::Connected);
@@ -464,9 +465,20 @@ impl Driver {
                             }
                         }
                         Some(CallEvent::Reconnecting) => {
+                            terminals::line_is(&self.sh, None);
                             set_state(&self.sh, CallState::Reconnecting);
                         }
-                        Some(CallEvent::Reconnected) => set_state(&self.sh, CallState::Connected),
+                        Some(CallEvent::Reconnected) => {
+                            if let Some(live) = &self.live {
+                                terminals::line_is(&self.sh, live.call.packets());
+                            }
+                            set_state(&self.sh, CallState::Connected);
+                        }
+                        Some(CallEvent::Packet { from, packet }) => {
+                            terminals::received(&self.sh, &from, &packet);
+                            // Nothing in the call changed.
+                            continue;
+                        }
                         Some(CallEvent::ShareEnded(end)) => {
                             tracing::info!(?end, "the share ended by itself");
                             self.stop_share(end.into());
@@ -709,7 +721,7 @@ impl Driver {
         let sh = self.sh.clone();
         self.announcing = Some(Box::pin(async move {
             let said = match claim {
-                Claim::Sharing(kind) => sh.api.start_share(&StartShareRequest { kind }).await,
+                Claim::Sharing(kind) => sh.api.share_is_on(&StartShareRequest { kind }).await,
                 Claim::NotSharing => sh.api.stop_share().await,
             };
             answer_of(said)
@@ -734,7 +746,7 @@ fn answer_of(said: Result<(), ApiError>) -> Answer {
             tracing::warn!(error = %e, "couldn't tell the server about the share or camera");
             let retry_after = match e {
                 ApiError::Status { retry_after_s, .. } => retry_after_s.map(Duration::from_secs),
-                ApiError::Transport(_) => None,
+                ApiError::Transport(_) | ApiError::TryingOut => None,
             };
             Answer::Failed { retry_after }
         }
@@ -900,6 +912,7 @@ fn switch_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
 /// Hang `live` up; a share in it stops for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
     sh.calls.set_up_in(None);
+    terminals::line_is(sh, None);
     if let Some(mut live) = live {
         camera::leave(sh, &mut live, &why);
         let shared = match live.share {

@@ -11,7 +11,9 @@
 //! media server is told too: a pass says what holds only as they connect.
 //! That check also holds cameras to what the seats say: the pass lets anyone
 //! with the right publish one, but only a seat that said its camera is on
-//! (`PUT /v1/voice/camera`, which counts the room's cap) may keep one.
+//! (`PUT /v1/voice/camera`, which counts the room's cap) may keep one. Data is for a
+//! shared terminal (`terminal.v1`, T91): no pass allows it, and the media server is told
+//! to take it from someone only for as long as their seat says they share one.
 //!
 //! Adapters: [`livekit`] (ADR-0009). Our own SFU on str0m would be another
 //! (docs/research/own-sfu.md); nothing outside an adapter names a media server.
@@ -19,7 +21,7 @@
 pub mod livekit;
 mod older_passes;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -71,19 +73,47 @@ pub trait MediaBackend: Send + Sync + fmt::Debug {
         })
     }
 
-    /// From now on `who`, connected to their room, may publish `sources` there and
+    /// From now on `who`, connected to their room, may send what `may` says there and
     /// nothing else; what they publish of the rest is taken down. They stay connected,
     /// and hear on. A pass from before still says what it said: whoever comes back with
     /// it isn't held to this. Returns the connection that is; `None` if they aren't there.
     fn restrict<'a>(
         &'a self,
         who: &'a Occupant,
-        sources: &'a [MediaSource],
+        may: &'a MaySend,
     ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>>;
 
     /// Disconnect `who` from their room, and void the passes they hold there. Someone not
     /// there is already out: not an error, and their passes are voided all the same.
     fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>>;
+}
+
+/// What someone connected to a room may send there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MaySend {
+    /// The tracks they may publish ([`sources`]).
+    pub sources: Vec<MediaSource>,
+    /// Data, to whom they address it: only while they share a terminal, which is all
+    /// it's for (`terminal.v1`). No pass ever says it.
+    pub data: bool,
+}
+
+impl MaySend {
+    /// What someone's `seat` says.
+    fn of(seat: SeatRights) -> MaySend {
+        MaySend {
+            sources: sources(seat.rights),
+            data: seat.shares_terminal,
+        }
+    }
+
+    /// Everything a seat could ever say: for someone of whom it isn't known.
+    pub(crate) fn anything() -> MaySend {
+        MaySend {
+            sources: every_source(),
+            data: true,
+        }
+    }
 }
 
 /// Permission for one person to connect to one voice channel's room, for a short time.
@@ -151,8 +181,8 @@ pub struct Connection(pub String);
 pub struct Present {
     pub who: Occupant,
     pub connection: Connection,
-    /// What the media server lets them publish, if it says.
-    pub may_send: Option<Vec<MediaSource>>,
+    /// What the media server lets them send, if it says.
+    pub may_send: Option<MaySend>,
     /// What they publish; [`MediaSource::Unknown`], which nobody may, for a track that
     /// isn't what its source says.
     pub sends: Vec<MediaSource>,
@@ -239,20 +269,52 @@ pub(crate) fn within(sources: &[MediaSource], allowed: &[MediaSource]) -> bool {
     sources.iter().all(|s| allowed.contains(s))
 }
 
-/// Bring what the media server lets `who` publish from `can` to what their `seat` says.
-/// Returns their connection if it was told and they're there.
+/// Bring what the media server lets `user` send in `channel`'s room from `can` to what
+/// their `seat` says. Returns their connection if it was told and they're there.
 async fn follow_rights(
     media: &dyn MediaBackend,
-    who: &Occupant,
-    can: &[MediaSource],
+    hub: &Hub,
+    (user, channel): (UserId, ChannelId),
+    can: &MaySend,
     seat: SeatRights,
 ) -> anyhow::Result<Option<Connection>> {
-    let may = sources(seat.rights);
-    match remedy(can, &may, seat.republishes) {
-        None => Ok(None),
+    let may = MaySend::of(seat);
+    match remedy(&can.sources, &may.sources, seat.republishes) {
+        None if can.data == may.data => Ok(None),
         // Someone not there yet gets a pass, or a check of the rooms, that says the same.
-        Some(Remedy::Restrict) => media.restrict(who, &may).await,
-        Some(Remedy::Reconnect) => media.evict(who).await.map(|()| None),
+        None | Some(Remedy::Restrict) => tell(media, hub, user, channel).await,
+        Some(Remedy::Reconnect) => {
+            let who = Occupant::of(user, channel);
+            media.evict(&who).await.map(|()| None)
+        }
+    }
+}
+
+/// Tell the media server what `user` may send in `channel`'s room, as their seat has it.
+/// Several may tell it about one person at once, and what was read first can arrive last:
+/// so whoever told it looks again, until what it was told is what holds. Returns their
+/// connection, or `None` if they aren't there or their seat isn't.
+pub(crate) async fn tell(
+    media: &dyn MediaBackend,
+    hub: &Hub,
+    user: UserId,
+    channel: ChannelId,
+) -> anyhow::Result<Option<Connection>> {
+    let who = Occupant::of(user, channel);
+    let mut told = None;
+    loop {
+        // Without a seat its end follows, which takes them out.
+        let Some(seat) = hub.seat_rights(user, channel) else {
+            return Ok(None);
+        };
+        let may = MaySend::of(seat);
+        match told {
+            Some((before, connection)) if before == may => return Ok(connection),
+            _ => {
+                let connection = media.restrict(&who, &may).await?;
+                told = Some((may, connection));
+            }
+        }
     }
 }
 
@@ -260,9 +322,10 @@ async fn follow_rights(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
     InOrder,
-    /// They publish a camera their seat says is off.
-    CameraUnsaid,
-    /// They may publish, or do, what their seat says they may not.
+    /// They publish a camera their seat says is off, or may still send data while they share
+    /// no terminal. Either may be so for a moment: we or the media server weren't told yet.
+    Unsaid,
+    /// They may publish what their seat says they may not.
     PastRights,
 }
 
@@ -273,9 +336,10 @@ pub struct Suspects(HashMap<Occupant, (Found, Instant)>);
 
 impl Suspects {
     /// Of those `found` at `now`, the ones past their seat for the second time, who start
-    /// afresh; the others past it are remembered. A camera is forgotten once its person
-    /// is seen in order. Rights aren't: whoever is held to them may still have a pass
-    /// that says more, and come back with it between checks.
+    /// afresh; the others past it are remembered. What was only [`Found::Unsaid`] is
+    /// forgotten once its person is seen in order. Rights to publish aren't: whoever is
+    /// held to them may still have a pass that says more, and come back with it between
+    /// checks.
     fn seen_twice(&mut self, found: HashMap<Occupant, Found>, now: Instant) -> Vec<Occupant> {
         let live = |first: &Instant| now.duration_since(*first) < older_passes::LIVE_FOR;
         self.0.retain(|_, (_, first)| live(first));
@@ -283,7 +347,7 @@ impl Suspects {
         for (who, how) in found {
             let before = self.0.get(&who).map(|(how, _)| *how);
             match (before, how) {
-                (Some(Found::CameraUnsaid), Found::InOrder) => {
+                (Some(Found::Unsaid), Found::InOrder) => {
                     self.0.remove(&who);
                 }
                 (_, Found::InOrder) => {}
@@ -308,10 +372,14 @@ impl Suspects {
 ///
 /// Going past the seat at two checks (`suspects` remembers the first) gets someone taken
 /// out, which voids the passes they hold:
-/// - They may publish, or do, what their seat says they may not, or publish something that
-///   isn't what it says it is, which nobody may. Once may be a time-out
+/// - They may publish what their seat says they may not, or publish something that isn't
+///   what it says it is, which nobody may. Once may be a time-out
 ///   on its way to the media server. Passes from before one are ended sooner than this
 ///   notices ([`OlderPasses`]), unless this server was restarted meanwhile.
+/// - They may send data and share no terminal, at two checks in a row. It is taken back
+///   each time. One in order between forgets the first: they stopped sharing, and the
+///   media server hadn't heard. It doesn't count at all for someone who shared as the
+///   check began: they may have stopped since.
 /// - They publish a camera while their seat says it's off, so a changed app can't get
 ///   past the room's cap by never saying it's on. An honest app says it's on before
 ///   publishing, but the seat forgets its camera when the app's connection to us drops
@@ -325,6 +393,8 @@ pub async fn reconcile(
     suspects: &mut Suspects,
 ) -> anyhow::Result<()> {
     let mut found = HashMap::new();
+    // Before asking: whoever stops while it's answered did nothing wrong.
+    let shared = hub.terminals_shared();
     for person in media.occupants().await? {
         let who = person.who;
         let seat = who
@@ -336,18 +406,24 @@ pub async fn reconcile(
         };
         let camera = person.sends.contains(&MediaSource::Camera);
         let mut how = match camera && !hub.camera_on(user, channel) {
-            true => Found::CameraUnsaid,
+            true => Found::Unsaid,
             false => Found::InOrder,
         };
         // Not read yet: they're sitting down just now.
         if let Some(seat) = hub.seat_rights(user, channel) {
-            let may = sources(seat.rights);
+            let may = MaySend::of(seat);
             let can = person.may_send.unwrap_or_else(|| may.clone());
-            if !within(&can, &may) || !within(&person.sends, &may) {
+            // It's taken back all the same.
+            let data_unsaid = can.data && !may.data && !shared.contains(&(user, channel));
+            let publishes = |sources| within(sources, &may.sources);
+            if !publishes(&can.sources) || !publishes(&person.sends) {
                 how = Found::PastRights;
+            } else if data_unsaid {
+                how = Found::Unsaid;
             }
             // Like taking out: tried again by the next check, and nobody waits for it.
-            if let Err(e) = follow_rights(media, &who, &can, seat).await {
+            let followed = follow_rights(media, hub, (user, channel), &can, seat).await;
+            if let Err(e) = followed {
                 tracing::warn!(error = %e, room = %who.room, identity = %who.identity, "holding someone in a room to their rights failed");
             }
         }
@@ -369,11 +445,14 @@ pub(crate) async fn take_out(media: &dyn MediaBackend, who: &Occupant) {
 }
 
 /// Carry a change of `user`'s seat in `channel` out on the media server; `older` is told
-/// when passes from before it say too much.
+/// when passes from before it say too much. `data_left` are those who stopped sharing a
+/// terminal without a seat that says what they may send now: if they're back before their
+/// old one's end is carried out, the media server may still take data from them.
 async fn follow_seat(
     media: &dyn MediaBackend,
     hub: &Hub,
     older: &OlderPasses,
+    data_left: &mut HashSet<Occupant>,
     user: UserId,
     channel: ChannelId,
     change: SeatChange,
@@ -385,8 +464,14 @@ async fn follow_seat(
         SeatChange::Ended => {
             media.evict(&who).await?;
             older.ended(&who);
+            data_left.remove(&who);
             Ok(())
         }
+        SeatChange::Terminal if hub.seat_rights(user, channel).is_none() => {
+            data_left.insert(who);
+            Ok(())
+        }
+        SeatChange::Terminal => tell(media, hub, user, channel).await.map(drop),
         SeatChange::TakenBack => {
             let Some(seat) = hub.seat_rights(user, channel) else {
                 return Ok(());
@@ -406,8 +491,8 @@ async fn follow_seat(
                 }
             };
             let (can, there) = there.map(|p| (p.may_send, p.connection)).unzip();
-            let can = can.flatten().unwrap_or(all);
-            let held = follow_rights(media, &who, &can, seat).await?;
+            let can = can.flatten().unwrap_or_else(MaySend::anything);
+            let held = follow_rights(media, hub, (user, channel), &can, seat).await?;
             if less {
                 older.told(&who, held.or(there));
             }
@@ -431,7 +516,13 @@ async fn follow_seat(
                 }
                 None => every_source(),
             };
-            let held = follow_rights(media, &who, &can, seat).await?;
+            // A terminal shared or stopped comes as a change of its own, unless it couldn't
+            // be told then.
+            let now = MaySend {
+                sources: can.clone(),
+                data: seat.shares_terminal || data_left.remove(&who),
+            };
+            let held = follow_rights(media, hub, (user, channel), &now, seat).await?;
             if !within(&can, &may) {
                 older.told(&who, held);
             }
@@ -535,9 +626,11 @@ impl Follower {
     }
 
     async fn one_by_one(self, mut lane: mpsc::UnboundedReceiver<Change>) {
+        let mut data_left = HashSet::new();
         while let Some((user, channel, change)) = lane.recv().await {
-            let media = self.media.as_ref();
-            let followed = follow_seat(media, &self.hub, &self.older, user, channel, change);
+            let (media, hub, older) = (self.media.as_ref(), &self.hub, &self.older);
+            let left = &mut data_left;
+            let followed = follow_seat(media, hub, older, left, user, channel, change);
             if let Err(e) = followed.await {
                 tracing::warn!(error = %e, %user, %channel, ?change, "making a media room follow a seat failed");
             }
@@ -587,16 +680,16 @@ mod tests {
     }
 
     #[test]
-    fn going_past_a_seat_twice_takes_someone_out_unless_a_camera_was_in_order_between() {
+    fn going_past_a_seat_twice_takes_someone_out_unless_what_was_unsaid_was_in_order_between() {
         use Found::*;
-        for past in [CameraUnsaid, PastRights] {
+        for past in [Unsaid, PastRights] {
             let twice = checks(&[Some(past), Some(past), Some(past)]);
             assert_eq!(twice, [false, true, false], "{past:?}, then afresh");
             let missed = checks(&[Some(past), None, Some(past)]);
             assert_eq!(missed, [false, false, true], "{past:?}, not there between");
         }
-        let camera = checks(&[Some(CameraUnsaid), Some(InOrder), Some(CameraUnsaid)]);
-        assert_eq!(camera, [false; 3], "said again a moment later, twice");
+        let unsaid = checks(&[Some(Unsaid), Some(InOrder), Some(Unsaid)]);
+        assert_eq!(unsaid, [false; 3], "said a moment later, twice");
         let rights = checks(&[Some(PastRights), Some(InOrder), Some(PastRights)]);
         assert_eq!(rights, [false, false, true], "back with an older pass");
     }
@@ -676,7 +769,7 @@ mod tests {
         fn restrict<'a>(
             &'a self,
             _: &'a Occupant,
-            _: &'a [MediaSource],
+            _: &'a MaySend,
         ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
             Box::pin(async { Ok(None) })
         }

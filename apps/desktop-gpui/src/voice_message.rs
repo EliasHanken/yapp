@@ -278,7 +278,7 @@ impl Shell {
         };
         let replaced = target == ComposeTarget::Channel
             && (self.is_open(Layer::EnlargedShare, cx)
-                || self.thread_covers_the_chat(window)
+                || self.thread_covers_the_chat()
                 || self.render_blocked_note().is_some());
         window.is_visible()
             && !self.window_covered()
@@ -452,6 +452,9 @@ impl Shell {
 
     /// Why a recording can't start in `target`'s composer, if it can't.
     fn why_not_record(&self, target: ComposeTarget, timeline: Timeline) -> Option<String> {
+        if let Err(e) = self.client.ensure_not_trying_out() {
+            return Some(e.to_string());
+        }
         if let Some(voice) = &self.voice_messages.now {
             return Some(match voice.stage {
                 Stage::Asking(_) => "First say whether YAPP may use your microphone".into(),

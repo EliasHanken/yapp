@@ -158,6 +158,24 @@ async fn a_call_still_on_its_way_back_is_waited_for(pool: PgPool) {
     n.over().await;
 }
 
+/// Trying out a role lets nothing be pressed, but the call is real and goes on: the app
+/// asks for its seat by itself.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_goes_on_through_a_restart_while_trying_out_a_role(pool: PgPool) {
+    let mut n = night(pool).await;
+    let mut events = n.bob.events();
+    let member = yapp_domain::Standing::built_in(yapp_domain::Role::Member);
+    n.bob.try_out(n.env.s.ws_a, member);
+    n.stops().await;
+    n.starts(Duration::from_secs(60)).await;
+    assert!(n.bob_is_back().await, "{}", n.bob.voice_debug());
+    assert!(n.bob.is_trying_out() && n.never_stopped() && n.bob.mic_open());
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, ClientEvent::CallLostToRestart { .. }));
+    }
+    n.over().await;
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn muted_while_the_server_was_away_stays_muted(pool: PgPool) {
     let mut n = night(pool).await;

@@ -19,7 +19,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{Connection, MediaBackend, Occupant, Pass, Present};
+use yapp_server::media::{Connection, MaySend, MediaBackend, Occupant, Pass, Present};
 
 const KEY: &str = "test-key";
 const SECRET: &str = "test-secret-that-is-long-enough-for-hs256";
@@ -347,6 +347,8 @@ async fn what_someone_may_publish_is_read_as_livekit_writes_it() {
         let told = [("a".to_owned(), permission.clone())];
         fake.permissions.lock().unwrap().extend(told);
         let seen = livekit(&api).occupants().await.unwrap();
+        let may = seen[0].may_send.clone();
+        assert!(!may.as_ref().is_some_and(|m| m.data), "{permission}");
         let sorted = |sources: Option<Vec<MediaSource>>| {
             sources.map(|s| {
                 s.iter()
@@ -355,7 +357,7 @@ async fn what_someone_may_publish_is_read_as_livekit_writes_it() {
             })
         };
         assert_eq!(
-            sorted(seen[0].may_send.clone()),
+            sorted(may.map(|m| m.sources)),
             sorted(expected),
             "{permission}"
         );
@@ -372,11 +374,18 @@ async fn restricting_replaces_what_someone_may_publish_and_keeps_them_listening(
         room: "r1".into(),
         identity: identity.into(),
     };
-    let share = [MediaSource::ScreenShare, MediaSource::ScreenShareAudio];
+    let share = MaySend {
+        sources: vec![MediaSource::ScreenShare, MediaSource::ScreenShareAudio],
+        data: false,
+    };
+    let nothing = MaySend::default();
     let there = Some(Connection("PA_a".into()));
     assert_eq!(lk.restrict(&occupant("a"), &share).await.unwrap(), there);
-    assert_eq!(lk.restrict(&occupant("a"), &[]).await.unwrap(), there);
-    assert_eq!(lk.restrict(&occupant("gone"), &[]).await.unwrap(), None);
+    assert_eq!(lk.restrict(&occupant("a"), &nothing).await.unwrap(), there);
+    assert_eq!(
+        lk.restrict(&occupant("gone"), &nothing).await.unwrap(),
+        None
+    );
 
     let updates = fake.updates.lock().unwrap();
     let permission = |i: usize| updates[i].0["permission"].clone();
@@ -394,6 +403,44 @@ async fn restricting_replaces_what_someone_may_publish_and_keeps_them_listening(
     let claims = verified_claims(updates[0].1.strip_prefix("Bearer ").unwrap());
     assert_eq!(claims["video"]["roomAdmin"], true);
     assert_eq!(claims["video"]["room"], "r1", "of that room only");
+}
+
+/// The set LiveKit is sent replaces everything it held: what it left out would go off.
+#[tokio::test]
+async fn letting_someone_send_data_says_all_the_rest_too() {
+    let (api, fake) = fake_livekit().await;
+    let there = ("r1".to_owned(), vec!["a".to_owned()]);
+    fake.rooms.lock().unwrap().extend([there]);
+    let lk = livekit(&api);
+    let a = Occupant {
+        room: "r1".into(),
+        identity: "a".into(),
+    };
+    let sharing = MaySend {
+        sources: vec![MediaSource::Microphone, MediaSource::Camera],
+        data: true,
+    };
+    lk.restrict(&a, &sharing).await.unwrap();
+    let expected = json!({
+        "canSubscribe": true,
+        "canPublish": true,
+        "canPublishData": true,
+        "canPublishSources": ["MICROPHONE", "CAMERA"],
+    });
+    assert_eq!(fake.updates.lock().unwrap()[0].0["permission"], expected);
+
+    // As it says so itself (tried on 1.14).
+    let told = json!({ "can_subscribe": true, "can_publish": true, "can_publish_data": true,
+                       "can_publish_sources": ["MICROPHONE", "CAMERA"] });
+    fake.permissions
+        .lock()
+        .unwrap()
+        .insert("a".to_owned(), told);
+    let seen = lk.occupants().await.unwrap();
+    assert_eq!(seen[0].may_send.as_ref(), Some(&sharing));
+    let pass = pass(vec![MediaSource::Microphone]);
+    let claims = verified_claims(&lk.admit(&pass).token);
+    assert_eq!(claims["video"]["canPublishData"], false, "never in a pass");
 }
 
 #[tokio::test]

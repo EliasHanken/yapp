@@ -23,6 +23,10 @@
 //! - `DELETE /v1/friends/{user_id}`: end a friendship, either side.
 //! - `GET`/`PUT /v1/account/friend-settings` ([`FriendSettingsDto`]): who can send you
 //!   requests. Requests already waiting stay.
+//! - `POST /v1/friends/{user_id}/wave` (`waves.v1`): a silent hello to a friend, whose
+//!   devices hear `friend.waved`. `404` for anyone else. One at a time: `429` with
+//!   the limit `waves` until they wave back or [`WAVE_WAITS_MINUTES`] pass. Always `204` otherwise, also when it's not
+//!   passed on because they set Do Not Disturb or show as offline. Nothing is stored.
 //! - Your devices hear of every change to your lists they can see as `friends.changed`,
 //!   a bare signal: read the list again.
 //! - Blocking someone ends your friendship and any request between you; a pending
@@ -34,6 +38,10 @@ use time::OffsetDateTime;
 use yapp_domain::{FriendRequestId, FriendRequestsFrom, UserId};
 
 use crate::http::UserDto;
+
+/// How long a wave waits for its answer, in minutes: it's shown to your friend for as long,
+/// and keeps you from waving at them again.
+pub const WAVE_WAITS_MINUTES: u32 = 60;
 
 /// Body of `POST /v1/friends/requests`: whom to ask, by `username` or `user_id` (exactly
 /// one).

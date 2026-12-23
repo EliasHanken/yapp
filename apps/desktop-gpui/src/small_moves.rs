@@ -251,6 +251,16 @@ pub(crate) fn stepping_in(who: AnyElement, user: UserId) -> AnyElement {
         .into_any_element()
 }
 
+/// The next conversation to catch up on, coming in where the last one was.
+pub(crate) fn dealing(card: Div, channel: ChannelId) -> AnyElement {
+    let id = ElementId::Name(format!("dealing-{channel}").into());
+    (card.relative())
+        .with_animation(id, once(STEP_IN), |card, at| {
+            card.left(STEP_FROM * (1.0 - at)).opacity(at)
+        })
+        .into_any_element()
+}
+
 /// A panel that just opened, coming from the window's edge. It isn't faded: what's in it
 /// is kept from one drawing to the next (`sections.rs`), faded or not. One that stands
 /// still has the same id round it, so what's inside keeps its place when it stops.

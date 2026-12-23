@@ -23,7 +23,8 @@ use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, MediaEngine,
 use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
 use yapp_server::media::{
-    BoxFuture, Connection, Credential, MediaBackend, Occupant, Pass, Present, Suspects, reconcile,
+    BoxFuture, Connection, Credential, MaySend, MediaBackend, Occupant, Pass, Present, Suspects,
+    reconcile,
 };
 
 type Ws =
@@ -84,7 +85,7 @@ impl MediaBackend for Recording {
     fn restrict<'a>(
         &'a self,
         _: &'a Occupant,
-        _: &'a [MediaSource],
+        _: &'a MaySend,
     ) -> BoxFuture<'a, anyhow::Result<Option<Connection>>> {
         Box::pin(async { Ok(None) })
     }

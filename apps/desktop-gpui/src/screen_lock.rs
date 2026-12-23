@@ -1,8 +1,9 @@
-//! Knowing when nobody at the computer can see that the camera is on: the screen locked,
-//! the computer or its screens went to sleep, or another user's session took over. The
-//! camera goes off then ([`PutAway`]), and doesn't come back by itself. A lock alone isn't
-//! enough to go by: whether sleep locks is the person's own setting. macOS and Windows tell
-//! apps; where nothing does (Linux), there is no camera button either.
+//! Knowing when nobody at the computer can see that the camera is on or a terminal is
+//! shared: the screen locked, the computer or its screens went to sleep, or another user's
+//! session took over. Both end then ([`PutAway`]), and don't come back by themselves. A lock
+//! alone isn't enough to go by: whether sleep locks is the person's own setting. macOS and
+//! Windows tell apps, and on Linux logind does, mostly. Where a lock could go unnoticed
+//! ([`TellsOfLocks`]), whoever shares a terminal is told so.
 
 #[cfg(target_os = "macos")]
 #[path = "screen_lock/mac.rs"]
@@ -10,29 +11,63 @@ mod system;
 #[cfg(windows)]
 #[path = "screen_lock/windows.rs"]
 mod system;
+// Its tests run on any Unix, against a bus of their own.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod linux;
 
-use gpui::App;
+use gpui::{App, Global};
 use tokio::sync::mpsc;
 
 use crate::lifecycle::PutAway;
 
+/// Whether the app is told each time the screen locks. Not until that's known.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TellsOfLocks(pub bool);
+
+impl Global for TellsOfLocks {}
+
+impl TellsOfLocks {
+    pub(crate) fn now(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|tells| tells.0)
+    }
+}
+
+/// What the system tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum News {
+    /// The app was put away.
+    Away(PutAway),
+    /// Whether a lock will be told from now on.
+    #[cfg_attr(windows, allow(dead_code, reason = "no terminal is shared there yet"))]
+    TellsOfLocks(bool),
+}
+
 /// Say how ([`PutAway`]) each time that happens, for as long as the app runs.
 pub fn watch(cx: &mut App) {
     let (tell, told) = mpsc::unbounded_channel();
+    #[cfg(target_os = "macos")]
+    let _ = tell.send(News::TellsOfLocks(true));
     #[cfg(any(target_os = "macos", windows))]
     system::watch(move |away| {
-        let _ = tell.send(away);
+        let _ = tell.send(News::Away(away));
     });
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    linux::watch(move |news| {
+        let _ = tell.send(news);
+    });
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     drop(tell);
     follow(told, cx);
 }
 
-/// Put the app away each time `told` says so.
-fn follow(mut told: mpsc::UnboundedReceiver<PutAway>, cx: &mut App) {
+/// Tell the app what `told` says.
+fn follow(mut told: mpsc::UnboundedReceiver<News>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        while let Some(away) = told.recv().await {
-            cx.update(|cx| cx.set_global(away));
+        while let Some(news) = told.recv().await {
+            cx.update(|cx| match news {
+                News::Away(away) => cx.set_global(away),
+                News::TellsOfLocks(tells) => cx.set_global(TellsOfLocks(tells)),
+            });
         }
     })
     .detach();
@@ -61,9 +96,24 @@ mod tests {
         assert!(heard.borrow().is_empty(), "nothing yet");
         let news = [PutAway::ScreenLocked, PutAway::Asleep, PutAway::Asleep];
         for (i, away) in news.into_iter().enumerate() {
-            tell.send(away).expect("still followed");
+            tell.send(News::Away(away)).expect("still followed");
             cx.run_until_parked();
             assert_eq!(*heard.borrow(), news[..=i]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_lock_counts_as_told_only_once_and_while_the_system_does(cx: &mut gpui::TestAppContext) {
+        let (tell, told) = mpsc::unbounded_channel();
+        cx.update(|cx| {
+            assert!(!TellsOfLocks::now(cx), "nothing known yet");
+            follow(told, cx);
+        });
+        for tells in [true, false] {
+            tell.send(News::TellsOfLocks(tells))
+                .expect("still followed");
+            cx.run_until_parked();
+            assert_eq!(cx.update(|cx| TellsOfLocks::now(cx)), tells);
         }
     }
 }

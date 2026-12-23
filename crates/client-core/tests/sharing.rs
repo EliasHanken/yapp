@@ -29,8 +29,8 @@ use yapp_client_core::call::{
     MediaPass, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
-use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
+use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareKind;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
@@ -77,7 +77,7 @@ impl MediaBackend for FakeMediaServer {
     fn restrict<'a>(
         &'a self,
         _: &'a Occupant,
-        _: &'a [yapp_protocol::share::MediaSource],
+        _: &'a yapp_server::media::MaySend,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
     {
         Box::pin(async { Ok(None) })
@@ -417,6 +417,43 @@ async fn a_share_goes_into_your_call_and_others_see_it_until_you_stop(pool: PgPo
     assert_eq!(alice.call_state(), CallState::Connected, "the call goes on");
 }
 
+/// The announcement alone being refused would leave the window captured and sent, and seen
+/// by everyone once the role isn't tried out any more.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn while_trying_out_a_role_nothing_is_captured_and_no_room_joined(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    let (ws, public) = (env.s.ws_a, ChannelKind::Public);
+    let other = alice.create_channel(ws, "balcony", public, ChannelMedium::Voice);
+    let other = other.await.unwrap();
+    join(&alice, lounge).await;
+
+    alice.try_out(ws, Standing::built_in(Role::Member));
+    let refused = alice.share_screen(WINDOW).await;
+    let why = refused.expect_err("refused").to_string();
+    assert!(why.contains("trying out"), "{why}");
+    let refused = alice.start_camera().await;
+    let why = refused.expect_err("refused").to_string();
+    assert!(why.contains("trying out"), "{why}");
+    let mut events = alice.events();
+    let refused = alice.join_voice(other).await;
+    assert!(
+        matches!(&refused, Err(ClientError::Refused(why)) if why.contains("trying out")),
+        "{refused:?}"
+    );
+    assert!(events.try_recv().is_err(), "not even for a moment");
+    engine.with(0, |c| assert!(c.shared.is_empty(), "never captured"));
+    assert_eq!(alice.screen_share(), ScreenShare::Off);
+    assert_eq!(alice.my_voice_channel(), Some(lounge));
+
+    alice.stop_trying_out();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(shown(&alice, lounge, env.s.alice), None, "nor later");
+    alice.share_screen(WINDOW).await.unwrap();
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_share_that_cant_start_says_why_and_shows_nothing(pool: PgPool) {
     let env = env(pool).await;
@@ -644,6 +681,33 @@ async fn a_share_the_server_forgot_on_reconnecting_is_told_again(pool: PgPool) {
     on_alice.with(0, |c| {
         assert_eq!(c.shared.len(), 1, "capture never restarted")
     });
+}
+
+/// The same while trying out a role: the window is still captured and sent, so others have
+/// to see that it is.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_share_that_goes_on_is_told_again_while_trying_out_a_role(pool: PgPool) {
+    let env = env(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let on_alice = Arc::new(FakeEngine::default());
+    let alice = device(&env, via_proxy, "alice", "alice", &on_alice).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    let told = || async {
+        let seats = env.hub.voice_states(&[lounge]);
+        seats.iter().any(|s| s.sharing.is_some())
+    };
+    assert!(eventually(T, told).await);
+
+    alice.try_out(env.s.ws_a, Standing::built_in(Role::Member));
+    support::cut_off(&proxy, &alice).await;
+    proxy.set_accepting(true);
+    support::back_online(&[&alice]).await;
+    assert!(eventually(T, told).await, "told again");
+    assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW));
+    on_alice.with(0, |c| assert_eq!(c.shared.len(), 1));
 }
 
 /// Since when `c` shows `user` sharing in `lounge`.

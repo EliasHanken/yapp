@@ -24,6 +24,8 @@ pub struct Env {
     /// The running server's state, to look at what it counted.
     pub state: AppState,
     pub addr: SocketAddr,
+    /// Where clients reach it.
+    origin: Url,
     pub pool: PgPool,
     pub s: Seeded,
     pub dir: tempfile::TempDir,
@@ -54,6 +56,7 @@ impl Env {
             hub,
             state,
             addr: srv.addr,
+            origin: Url::parse(&format!("http://{}", srv.addr)).unwrap(),
             srv: Some(srv),
             pool,
             s,
@@ -61,8 +64,30 @@ impl Env {
         }
     }
 
+    /// A server that knows its own address, `http://localhost:<port>`, before it starts,
+    /// for a `config` that has it in. Its clients use that one.
+    pub async fn at_own_address(pool: PgPool, config: impl Fn(&str) -> Config) -> Env {
+        let mut env = Env::new(pool).await;
+        env.stop_server().await;
+        // Another test may take the free port first: then another one.
+        for _ in 0..20 {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = free.local_addr().unwrap();
+            drop(free);
+            let origin = format!("http://localhost:{}", addr.port());
+            let state = AppState::with_config(env.pool.clone(), config(&origin));
+            if let Ok(srv) = spawn(state.clone(), addr).await {
+                env.hub = state.hub.clone();
+                (env.state, env.srv, env.addr) = (state, Some(srv), addr);
+                env.origin = Url::parse(&origin).unwrap();
+                return env;
+            }
+        }
+        panic!("no port stayed free");
+    }
+
     pub fn origin(&self) -> Url {
-        Url::parse(&format!("http://{}", self.addr)).unwrap()
+        self.origin.clone()
     }
 
     pub fn config(&self, origin: Url, name: &str) -> ClientConfig {

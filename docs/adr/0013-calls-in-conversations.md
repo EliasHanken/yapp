@@ -161,7 +161,8 @@ Until now the new server knew of no seats and took everyone out at once.
   disconnected or moved away isn't in the room any more; the server finishes such changes
   before it stops. During the moment too, every 2 s, people in rooms without a seat are
   held to what they may do: out if they may not join or send a track that isn't what it
-  says, without microphone, camera or share if they may not use them. That only ever takes
+  says, without microphone, camera or share if they may not use them, and without data,
+  which is for terminals. That only ever takes
   away. Once they have their seat, their app is always told their rights and the media
   server holds them to exactly those, so a time-out or a mute that ended around the restart
   is over.
@@ -171,7 +172,9 @@ Until now the new server knew of no seats and took everyone out at once.
   moment lasts. Every other no is `404` and final. Asking is limited to 60 times a minute
   per person, several times what an app does.
 - **What a restart keeps.** In the database: time-outs, mutes for everyone, lockdowns,
-  bans, membership, private channels, blocks. Lost: seats, whether someone is muted or
+  bans, being kept out of a channel, roles, membership, private channels, blocks. Someone
+  kept out meanwhile is out for good. A role opens no room, so someone who lost one has
+  their seat back, held to what they may do without it. Lost: seats, whether someone is muted or
   deafened, that they share or have a camera on, rings, rate limits, and which passes still
   out say more than their holder may do. The app says the first ones again as it returns;
   a pass from before is treated as if it said everything.
@@ -183,6 +186,15 @@ Until now the new server knew of no seats and took everyone out at once.
   the same share: one stopped and started again meanwhile gets a new time, and is opened
   anew. The server takes no time ahead of its own clock, and no share from someone who may
   not share.
+- **A terminal** someone shares ends, and both sides are told. Who may see it is known only
+  to the server, so the sharer's app stops as soon as it's gone, and viewers' screens are
+  cleared: the rule for any lost connection (T91), which going on through a restart would
+  have to break. The call goes on, the media server takes back the right to send, and
+  sharing again is the person's to do.
+- **Temporary rooms.** None ends while people may be on their way back; then an empty one
+  has the whole wait again.
+- **Trying out a role** refuses what you press, not this: the app asks for the seat all the
+  same, and says that a camera or share of yours is still on, as after any lost connection.
 - **Conversations.** A call someone had answered is kept over a graceful stop
   (`calls_kept`) and goes on as the same call, with one record from its real start; nobody
   is rung again. Past the moment it's no longer kept, so a crash later doesn't record it

@@ -252,7 +252,9 @@ const README: &str = "## What each file is\n\n\
      workspaces you're in that have them.\n\
      - `ai_tokens.json`: the AI tokens you made: their names, workspaces, what they \
      may read, and when they were made, last used, end or were revoked; and each \
-     one's recent use, the calls AI tools made with it in the last 7 days.\n\n\
+     one's recent use, the calls AI tools made with it in the last 7 days.\n\
+     - `passkeys.json`: your passkeys: their names, and when each was added and last \
+     used. Not the passkeys themselves: those never leave your devices.\n\n\
      Every JSON file says `\"format\": \"yapp-export-1\"`. Times are UTC.\n\n\
      ## What isn't here, and why\n\n\
      - Passwords, sessions, recovery codes, bot and AI tokens and app secrets: never \

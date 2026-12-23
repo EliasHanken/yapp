@@ -139,7 +139,8 @@ pub async fn set_settings(
     let Json(req) = body.map_err(json_error)?;
     to_the_end(async move {
         let me = session.user.id;
-        let members = host::set_everyone_moves(&state, me, workspace, req.everyone_moves).await?;
+        let members =
+            crate::roles::let_everyone_move(&state.pool, me, workspace, req.everyone_moves).await?;
         // It's in the workspace list.
         state.directory_changed(&members);
         Ok(StatusCode::NO_CONTENT)

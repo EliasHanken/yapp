@@ -12,23 +12,23 @@ use super::{CantTake, Guest, RoomFor, cant_take, moved_line, mute_length};
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
-use crate::member_roles::RoleHere;
+use crate::member_roles::LevelHere;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
 
 impl Shell {
     /// What you may do with `user` in the voice room they're in; `None` if that's
-    /// nothing, they're in none you can see, or their role isn't known yet.
+    /// nothing, they're in none you can see, or how high they stand isn't known yet.
     pub(crate) fn guest(&self, user: UserId) -> Option<Guest> {
         if user == self.client.user_id() {
             return None;
         }
         let room = self.client.voice_channel_of(user)?;
         let workspace = self.workspace_of(room)?;
-        let RoleHere::Known(role) = self.member_roles.role_here(workspace, user) else {
+        let LevelHere::Known(level) = self.member_roles.level_here(workspace, user) else {
             return None;
         };
-        let powers = self.client.voice_powers(workspace, role);
+        let powers = self.client.voice_powers(workspace, level);
         let seat = self.client.voice_in(room);
         let muted = seat.iter().any(|s| s.user_id == user && s.muted_by_staff);
         (powers != VoicePowers::default()).then_some(Guest {
@@ -81,17 +81,22 @@ impl Shell {
     }
 
     /// Who the people in voice are to you decides what you may do with them: fetch the
-    /// roles in the open workspace, if someone's in voice there and you may do anything.
+    /// roles of those in voice in the open workspace, if you may do anything there.
     pub(crate) fn load_roles_in_voice(&mut self, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspaces.get(self.ws_ix) else {
             return;
         };
-        let someone = (workspace.channels.iter())
-            .any(|ch| ch.medium == ChannelMedium::Voice && !self.client.voice_in(ch.id).is_empty());
+        let me = self.client.user_id();
+        let there: Vec<UserId> = (workspace.channels.iter())
+            .filter(|ch| ch.medium == ChannelMedium::Voice)
+            .flat_map(|ch| self.client.voice_in(ch.id))
+            .map(|seat| seat.user_id)
+            .filter(|user| *user != me)
+            .collect();
         // Someone who isn't a member any more is the least of people to act on.
         let any = self.client.voice_powers(workspace.id, None) != VoicePowers::default();
-        if someone && any {
-            self.load_roles_of(workspace.id, cx);
+        if any {
+            self.load_roles_of(workspace.id, &there, cx);
         }
     }
 

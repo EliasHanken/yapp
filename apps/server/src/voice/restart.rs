@@ -26,7 +26,7 @@ use crate::authz;
 use crate::calls;
 use crate::error::AppError;
 use crate::hub::Arrival;
-use crate::media::{MediaBackend, Occupant, Present, every_source, sources, take_out, within};
+use crate::media::{MaySend, MediaBackend, Occupant, Present, sources, take_out, within};
 
 /// How long people have. An app in a call tries again at least every 3 s; one attempt may
 /// hang for 10 s on a server that went away; what's left is for signing in and asking.
@@ -80,6 +80,11 @@ impl Restart {
     async fn open(&self) -> Option<RwLockReadGuard<'_, bool>> {
         let open = self.open.read().await;
         open.then_some(open)
+    }
+
+    /// Whether people may still be on their way back to where they sat.
+    pub(crate) async fn is_open(&self) -> bool {
+        *self.open.read().await
     }
 
     async fn close(&self) {
@@ -191,7 +196,8 @@ pub(crate) async fn moment(state: &AppState, media: &dyn MediaBackend) {
 }
 
 /// Hold those in a room without a seat there to what the database says they may do now:
-/// out if they may not be there, and sending no more than they may.
+/// out if they may not be there, and sending no more than they may. No data either: that's
+/// for a terminal shared from a seat, and none is shared across a restart.
 async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError> {
     let present = media.occupants().await.map_err(AppError::Internal)?;
     let mut unseated: Vec<(Present, (UserId, ChannelId))> = Vec::new();
@@ -222,10 +228,11 @@ async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError
             continue;
         }
         let may = sources(rights);
-        let mut left = person.may_send.unwrap_or_else(every_source);
-        if !within(&left, &may) || !within(&person.sends, &may) {
+        let mut left = person.may_send.unwrap_or_else(MaySend::anything);
+        if left.data || !within(&left.sources, &may) || !within(&person.sends, &may) {
             // Only ever less than they could.
-            left.retain(|source| may.contains(source));
+            left.sources.retain(|source| may.contains(source));
+            left.data = false;
             if let Err(e) = media.restrict(&person.who, &left).await {
                 tracing::warn!(error = %e, room = %person.who.room, identity = %person.who.identity, "holding someone still in a call to their rights failed");
             }

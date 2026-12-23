@@ -31,6 +31,7 @@ use crate::ui::button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::icon_button::IconButton;
 use crate::ui::section_label::section_label;
+use crate::ui::tooltip::Tooltip;
 
 /// Every row is as tall, so one whose words change moves nothing.
 const ROW_HEIGHT: f32 = 52.0;
@@ -67,6 +68,8 @@ pub(crate) enum ActivityEvent {
     /// Finish these; they've left the list already. [`ActivityPage::finished`] or
     /// [`ActivityPage::put_back`] answers.
     Finish(Vec<InboxRow>),
+    /// What's unread, one conversation at a time.
+    CatchUp,
     /// Say this, in a toast.
     Say(&'static str),
 }
@@ -358,18 +361,32 @@ impl ActivityPage {
                     .font_weight(FontWeight::MEDIUM)
                     .child("Activity"),
             )
-            .children(fresh_words(&self.board).map(|words| {
-                button::secondary_button("activity-fresh", words.clone(), &t)
-                    .aria_label(match self.board.waiting() {
-                        0 => SharedString::from("Tidy up: put every row where it belongs"),
-                        _ => format!("Show what's new, {words}").into(),
-                    })
-                    .debug_selector(|| "activity-fresh".to_owned())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        window.focus(&this.rows, cx);
-                        this.bring_in(cx)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .children(fresh_words(&self.board).map(|words| {
+                        button::secondary_button("activity-fresh", words.clone(), &t)
+                            .aria_label(match self.board.waiting() {
+                                0 => SharedString::from("Tidy up: put every row where it belongs"),
+                                _ => format!("Show what's new, {words}").into(),
+                            })
+                            .debug_selector(|| "activity-fresh".to_owned())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                window.focus(&this.rows, cx);
+                                this.bring_in(cx)
+                            }))
                     }))
-            }))
+                    .child(
+                        button::ghost_button("activity-catch-up", "Catch up", &t)
+                            .tooltip(Tooltip::builder(
+                                "What's unread, one conversation at a time",
+                                t,
+                            ))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ActivityEvent::CatchUp))),
+                    ),
+            )
     }
 
     fn render_line(&mut self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {

@@ -25,7 +25,8 @@ A room ends when **nobody has been in voice in it for 3 minutes**. One rule for 
 - *Everyone left*: 3 minutes from the last one leaving. A dropped connection holds its seat
   for 30 s first, as in any call.
 - *Nobody ever joined*: 3 minutes from when it was made.
-- *The server restarted*: every room gets a fresh 3 minutes, since seats live in memory.
+- *The server restarted*: every room gets a fresh 3 minutes, since seats live in memory, once
+  those who were in a call had their moment to come back to it (ADR-0013).
 - *Its maker or a moderator ends it*: at once, for everyone in it, after a question.
 - *Its maker leaves, is removed or banned, or deletes their account*: they leave the call as
   they do today. The room carries on for the others; moderators can still end it. When a

@@ -10,7 +10,7 @@ use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
-use super::{After, MembersPanel, person_row, section};
+use super::{After, MembersPanel, person_row, section, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::errors;
@@ -34,16 +34,34 @@ pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
             AuditAction::MemberBanned,
             AuditAction::MemberUnbanned,
             AuditAction::MemberRemoved,
+            AuditAction::ChannelBanAdded,
+            AuditAction::ChannelBanLifted,
         ],
     ),
     ("Deleted", &[AuditAction::MessageDeleted]),
-    ("Roles", &[AuditAction::RoleChanged]),
+    (
+        "Roles",
+        &[
+            AuditAction::RoleChanged,
+            AuditAction::RoleGiven,
+            AuditAction::RoleTaken,
+            AuditAction::RoleCreated,
+            AuditAction::RoleEdited,
+            AuditAction::RoleDeleted,
+        ],
+    ),
     ("Reports", &[AuditAction::ReportResolved]),
 ];
 
 impl LogKinds {
-    pub fn actions(self) -> &'static [AuditAction] {
-        LOG_KINDS.get(self.0).map_or(&[], |(_, a)| a)
+    /// The actions to ask for. A server from before `channel_bans` would refuse to look
+    /// for one it doesn't know.
+    pub fn actions(self, channel_bans: bool) -> Vec<AuditAction> {
+        use AuditAction::{ChannelBanAdded, ChannelBanLifted};
+        let kinds = LOG_KINDS.get(self.0).map_or(&[][..], |(_, a)| a);
+        let known =
+            |a: &&AuditAction| channel_bans || !matches!(a, ChannelBanAdded | ChannelBanLifted);
+        kinds.iter().filter(known).copied().collect()
     }
 }
 
@@ -85,7 +103,7 @@ impl MembersPanel {
             kinds: self.log_kinds,
             before: None,
         };
-        let kinds = page.kinds.actions();
+        let kinds = page.kinds.actions(self.client.server_has_channel_bans());
         let job = self.rt.spawn(async move {
             (
                 match bans {
@@ -93,7 +111,7 @@ impl MembersPanel {
                     false => None,
                 },
                 match log {
-                    true => Some(client.audit_log(ws, None, kinds).await),
+                    true => Some(client.audit_log(ws, None, &kinds).await),
                     false => None,
                 },
                 match reports {
@@ -107,17 +125,11 @@ impl MembersPanel {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((bans, log, reports)) => {
-                        if let Some(r) = bans {
-                            this.bans = Some(Remote::from_result(Ok(r)));
+                        standing::fill(&mut this.bans, bans);
+                        if page.fits(this.log_kinds, this.log.as_ref()) {
+                            standing::fill(&mut this.log, log);
                         }
-                        if let Some(r) = log
-                            && page.fits(this.log_kinds, this.log.as_ref())
-                        {
-                            this.log = Some(Remote::from_result(Ok(r)));
-                        }
-                        if let Some(r) = reports {
-                            this.reports = Some(Remote::from_result(Ok(r)));
-                        }
+                        standing::fill(&mut this.reports, reports);
                     }
                     Err(e) => this.error = Some(e.to_string()),
                 }
@@ -137,11 +149,11 @@ impl MembersPanel {
             kinds,
             before: None,
         };
-        let actions = kinds.actions();
+        let actions = kinds.actions(self.client.server_has_channel_bans());
         self.log = Some(Remote::Loading);
         let job = self
             .rt
-            .spawn(async move { client.audit_log(ws, None, actions).await });
+            .spawn(async move { client.audit_log(ws, None, &actions).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -218,10 +230,10 @@ impl MembersPanel {
             kinds: self.log_kinds,
             before: Some(before),
         };
-        let kinds = asked.kinds.actions();
+        let kinds = asked.kinds.actions(self.client.server_has_channel_bans());
         let job = self
             .rt
-            .spawn(async move { client.audit_log(ws, Some(before), kinds).await });
+            .spawn(async move { client.audit_log(ws, Some(before), &kinds).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let page = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -246,7 +258,7 @@ impl MembersPanel {
 
     pub(super) fn render_bans(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let bans = self.bans.as_ref()?;
-        let lifts = self.target.my_role.may(Power::LiftBan);
+        let lifts = self.target.standing.may(Power::LiftBan);
         let t = self.theme;
         let c = t.colors;
         let body = match bans {
@@ -369,6 +381,11 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::MemberBanned if entry.detail.is_empty() => format!("{actor} banned {target}"),
         AuditAction::MemberBanned => format!("{actor} banned {target}: “{}”", entry.detail),
         AuditAction::MemberUnbanned => format!("{actor} lifted {target}'s ban"),
+        // The detail says where, for how long and why: "#general for 1 hour: spam".
+        AuditAction::ChannelBanAdded => format!("{actor} kept {target} out of {}", entry.detail),
+        AuditAction::ChannelBanLifted => {
+            format!("{actor} let {target} back into {}", entry.detail)
+        }
         AuditAction::TimedOut => format!("{actor} timed {target} out for {}", entry.detail),
         AuditAction::TimeoutLifted => format!("{actor} lifted {target}'s time-out"),
         AuditAction::SlowModeChanged => format!("{actor} set slow mode to {}", entry.detail),
@@ -419,6 +436,12 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             "{actor} took the card off a message by {target} in {}",
             entry.detail
         ),
+        // Custom roles: the detail is the role, and what was turned on or off.
+        AuditAction::RoleCreated => format!("{actor} made the role {}", entry.detail),
+        AuditAction::RoleEdited => format!("{actor} changed the role {}", entry.detail),
+        AuditAction::RoleDeleted => format!("{actor} deleted the role {}", entry.detail),
+        AuditAction::RoleGiven => format!("{actor} gave {target} the role {}", entry.detail),
+        AuditAction::RoleTaken => format!("{actor} took the role {} from {target}", entry.detail),
         AuditAction::AiTokenCreated => format!("{actor} made the AI token “{}”", entry.detail),
         AuditAction::AiTokenRevoked if same => {
             format!("{actor} revoked their AI token “{}”", entry.detail)
@@ -542,6 +565,14 @@ mod tests {
             (
                 entry(MemberUnbanned, Some("Bob"), ""),
                 "Alice lifted Bob's ban",
+            ),
+            (
+                entry(ChannelBanAdded, Some("Bob"), "#general for 1 hour: spam"),
+                "Alice kept Bob out of #general for 1 hour: spam",
+            ),
+            (
+                entry(ChannelBanLifted, Some("Bob"), "#general"),
+                "Alice let Bob back into #general",
             ),
             (
                 entry(RoleChanged, Some("Bob"), "admin"),

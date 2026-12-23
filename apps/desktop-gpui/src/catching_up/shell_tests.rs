@@ -1,7 +1,7 @@
 //! Reading on from where you stopped, in the shell: what opening, scrolling and the bar
 //! mark read.
 
-use gpui::{FollowMode, ListOffset, TestAppContext, px};
+use gpui::{FollowMode, ListOffset, TestAppContext, px, size};
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, Role};
 use yapp_protocol::http::{MessageDto, UserDto};
@@ -291,4 +291,24 @@ fn behind_what_covers_the_window_nothing_is_read_until_it_closes(cx: &mut TestAp
         settle(&mut o, channel);
         assert_eq!(unread(&mut o, channel), 0, "{name} closed");
     }
+}
+
+/// In a small window a thread stands where the messages were.
+#[gpui::test]
+fn behind_a_thread_in_its_place_nothing_is_read_until_it_closes(cx: &mut TestAppContext) {
+    let (mut o, channel, mira) = open_read_to(cx, MANY);
+    o.cx.simulate_resize(size(px(720.0), px(800.0)));
+    o.shell(|s, window, cx| {
+        let row = s.list.as_mut().and_then(|l| l.row(0)).expect("a message");
+        s.open_thread(&row, window, cx);
+    });
+    arrive(&mut o, channel, &mira, MANY + 1..=MANY + 1);
+    settle(&mut o, channel);
+    assert_eq!(unread(&mut o, channel), 1);
+    o.cx.simulate_keystrokes("shift-escape");
+    settle(&mut o, channel);
+    assert_eq!(unread(&mut o, channel), 1, "Shift+Escape");
+    o.shell(|s, window, cx| s.close_thread(window, cx));
+    settle(&mut o, channel);
+    assert_eq!(unread(&mut o, channel), 0, "closed");
 }

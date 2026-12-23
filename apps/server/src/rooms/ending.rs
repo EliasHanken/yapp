@@ -4,8 +4,9 @@
 //!
 //! One task looks at the open rooms now and then and asks the hub which have been empty
 //! that long ([`crate::hub::Hub::empty_rooms`]). Seats live in the hub, in memory, so a
-//! server that starts again finds every room empty and gives each the whole wait. The same
-//! task deletes the files of rooms that ended when that couldn't be done at once.
+//! server that starts again finds every room empty and gives each the whole wait, once those
+//! who were in one had their moment to take their seats back. The same task deletes the files
+//! of rooms that ended when that couldn't be done at once.
 
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,7 @@ use super::{Room, ensure_runs, find};
 use crate::app::AppState;
 use crate::apps::outbox;
 use crate::attachments;
-use crate::channel_settings;
+use crate::authz;
 use crate::db;
 use crate::error::AppError;
 use crate::inbox;
@@ -79,18 +80,16 @@ async fn delete(tx: &mut PgConnection, channel: ChannelId) -> Result<Option<Ende
     if !db::lock_channel(&mut *tx, channel).await? {
         return Ok(None);
     }
-    let found: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT c.workspace_id, c.kind = 'public' FROM channels c \
-         JOIN temporary_rooms r ON r.channel_id = c.id WHERE c.id = $1",
-    )
-    .bind(channel.as_uuid())
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((workspace, public)) = found else {
+    let found: Option<Uuid> =
+        sqlx::query_scalar("SELECT workspace_id FROM temporary_rooms WHERE channel_id = $1")
+            .bind(channel.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(workspace) = found else {
         return Ok(None);
     };
     let workspace = WorkspaceId::from_uuid(workspace);
-    let readers = channel_settings::audience(&mut *tx, channel, workspace, public).await?;
+    let readers = authz::readers_of(&mut *tx, channel).await?;
     let files: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM attachments WHERE channel_id = $1")
         .bind(channel.as_uuid())
         .fetch_all(&mut *tx)
@@ -149,8 +148,12 @@ async fn end_empty(state: &AppState, channel: ChannelId) -> Result<(), AppError>
     db::commit_then(tx, after(state.clone(), ended)).await
 }
 
-/// End every room that has been empty long enough.
+/// End every room that has been empty long enough. None while those who were in voice as the
+/// server stopped may still be on their way back ([`crate::voice::restart`]).
 async fn look(state: &AppState) -> Result<(), AppError> {
+    if state.media.is_some() && state.voice_restart.is_open().await {
+        return Ok(());
+    }
     let open: Vec<Uuid> = sqlx::query_scalar("SELECT channel_id FROM temporary_rooms")
         .fetch_all(&state.pool)
         .await?;

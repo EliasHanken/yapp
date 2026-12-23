@@ -9,6 +9,8 @@
 mod media;
 #[path = "support/peace.rs"]
 mod peace;
+#[path = "support/roles.rs"]
+mod roles;
 #[path = "support/mod.rs"]
 mod support;
 #[path = "support/voice.rs"]
@@ -26,10 +28,12 @@ use support::{Ctx, Ws, next_matching};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use voice::state_where;
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, Switch, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{CallRecordDto, JoinVoiceResponse, MediaGrantDto, OpenDirectResponse};
+use yapp_protocol::rooms::StartRoomResponse;
 use yapp_protocol::share::{MediaSource, ShareDto, ShareKind};
+use yapp_protocol::terminal::TerminalShareDto;
 use yapp_server::app::{AppState, Config, spawn};
 
 /// Rooms aren't checked against the seats, but for what the restart itself does.
@@ -43,6 +47,7 @@ const APP: &[&str] = &[
     "moderation.v1",
     "voice.host.v1",
     "voice.reclaim.v1",
+    "terminal.v1",
 ];
 
 /// Alice (the owner of workspace A) and bob, and a server that can restart under them.
@@ -83,6 +88,15 @@ impl Night {
     /// The server stops, `meanwhile` happens to the database, and a new one starts, which
     /// lets seats be taken back for `moment`.
     async fn restarts(self, moment: Duration, meanwhile: &[&str]) -> Night {
+        let config = Config {
+            voice_reclaim: moment,
+            ..self.media.config(NEVER)
+        };
+        self.restarts_as(config, meanwhile).await
+    }
+
+    /// [`Self::restarts`], with the new one set up as `config` says.
+    async fn restarts_as(self, config: Config, meanwhile: &[&str]) -> Night {
         let Ctx { srv, http, s, pool } = self.c;
         srv.shutdown().await.unwrap();
         for sql in meanwhile {
@@ -93,10 +107,6 @@ impl Night {
             .await
             .unwrap();
         }
-        let config = Config {
-            voice_reclaim: moment,
-            ..self.media.config(NEVER)
-        };
         let state = AppState::with_config(pool.clone(), config);
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
         let c = Ctx { srv, http, s, pool };
@@ -234,6 +244,155 @@ async fn losing_the_room_during_the_restart_ends_it(pool: PgPool) {
     assert_eq!(back, StatusCode::NOT_FOUND);
     assert_eq!(night.seat_of(night.c.s.bob), None);
     assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+}
+
+/// Kept out of this one room, still a member of everything else.
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_kept_out_of_the_room_during_the_restart_is_out(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _in_it = (
+        night.sits(&night.alice, room).await,
+        night.sits(&night.bob, room).await,
+    );
+    let ban = "INSERT INTO channel_bans (channel_id, user_id) \
+               SELECT id, :bob FROM channels WHERE medium = 'voice'";
+    let night = night.restarts(LONG, &[ban]).await;
+    let (_bob_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::NOT_FOUND, "for good");
+    assert_eq!(night.seat_of(night.c.s.bob), None);
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+    let (_alice_ws, back) = night.comes_back(&night.alice, room).await;
+    assert_eq!(back, StatusCode::OK, "the others go on");
+}
+
+/// No role opens a room, so losing one closes none: the seat comes back. But what the role
+/// spared bob holds now, before he's back and after.
+#[sqlx::test(migrations = "./migrations")]
+async fn losing_the_role_that_spared_him_a_lockdown_quiets_him_through_the_restart(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let (c, bob) = (&night.c, night.c.s.bob);
+    let steward = c.role(&night.alice, "Steward", &[Switch::SlowDown]).await;
+    let given = c.give(&night.alice, bob, steward).await;
+    assert_eq!(given, StatusCode::NO_CONTENT);
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let locked = c.lock_down(&night.alice, c.s.ws_a).await;
+    assert!(locked.status().is_success());
+
+    let night = night.restarts(LONG, &[]).await;
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::OK);
+    assert!(!night.c.seat(room, bob).unwrap().self_mute, "still spared");
+    assert_eq!(night.bob_may_send(room).as_deref(), Some(&ALL[..]));
+
+    let taken = "DELETE FROM member_roles WHERE user_id = :bob";
+    let night = night.restarts(LONG, &[taken]).await;
+    let silent = || night.bob_may_send(room).is_some_and(|may| may.is_empty());
+    assert!(before_long(silent).await, "before he's back");
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::OK);
+    assert!(night.c.seat(room, bob).unwrap().self_mute);
+    assert!(silent());
+}
+
+/// A terminal isn't shared across a restart: who may see it was known only to the server.
+/// Bob may send none of it any more, back in his seat or not, and shares it again if he
+/// wants to.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_shared_terminal_ends_with_the_restart(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _in_it = (
+        night.sits(&night.alice, room).await,
+        night.sits(&night.bob, room).await,
+    );
+    let (alice, bob) = (night.c.s.alice, night.c.s.bob);
+    let none = json!({});
+    let share = async |night: &Night| -> TerminalShareDto {
+        let path = "/v1/voice/terminal";
+        let r = night.c.ask(&night.bob, Method::PUT, path, &none).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    };
+    let watch = async |night: &Night| {
+        let path = format!("/v1/voice/terminal/{bob}/watch");
+        let r = night.c.ask(&night.alice, Method::PUT, &path, &none).await;
+        r.status()
+    };
+    let sends_data = |night: &Night| night.media.may_send_data(bob, room);
+    let before = share(&night).await;
+    assert_eq!(watch(&night).await, StatusCode::NO_CONTENT);
+    assert_eq!(sends_data(&night), Some(true));
+
+    let night = night.restarts(LONG, &[]).await;
+    assert_eq!(sends_data(&night), Some(false), "it was over as it stopped");
+    let (_alice_ws, back) = night.comes_back(&night.alice, room).await;
+    assert_eq!(back, StatusCode::OK);
+
+    // A server that crashed told nobody: it's taken back before he's back,
+    night.media.let_send_data(bob, room);
+    let taken_back = before_long(|| sends_data(&night) == Some(false)).await;
+    assert!(taken_back, "before he's back");
+    // or as he comes back, whichever is first.
+    night.media.let_send_data(bob, room);
+    let (_bob_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::OK);
+    assert!(eventually(|| sends_data(&night) == Some(false)).await);
+    assert_eq!(night.c.seat(room, bob).unwrap().terminal, None);
+    assert_eq!(watch(&night).await, StatusCode::NOT_FOUND);
+    let path = format!("/v1/voice/terminal/shares/{}", before.id);
+    let go_on = night.c.ask(&night.bob, Method::PUT, &path, &none).await;
+    assert_eq!(go_on.status(), StatusCode::NOT_FOUND, "the old one is over");
+
+    assert_ne!(share(&night).await.id, before.id);
+    assert_eq!(sends_data(&night), Some(true));
+    assert_eq!(watch(&night).await, StatusCode::NO_CONTENT);
+    assert!(night.c.seat(room, alice).is_some());
+}
+
+/// A room nobody has been in for a while ends, but not while those who were in it may be
+/// on their way back, however short that while is.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_temporary_room_waits_for_those_coming_back(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let start = async |token: &str| {
+        let path = format!("/v1/workspaces/{}/rooms", night.c.s.ws_a);
+        let public = json!({ "private": false });
+        let r = night.c.ask(token, Method::POST, &path, &public).await;
+        let started: StartRoomResponse = r.json().await.unwrap();
+        started.channel.id
+    };
+    let (his, hers) = (start(&night.bob).await, start(&night.alice).await);
+    let _in_them = (
+        night.sits(&night.bob, his).await,
+        night.sits(&night.alice, hers).await,
+    );
+    let soon = Duration::from_millis(100);
+    let config = Config {
+        voice_reclaim: Duration::from_secs(6),
+        room_empty_for: soon,
+        rooms_every: soon / 5,
+        ..night.media.config(NEVER)
+    };
+    let night = night.restarts_as(config, &[]).await;
+    let open = async || -> Vec<uuid::Uuid> {
+        let open = sqlx::query_scalar("SELECT channel_id FROM temporary_rooms");
+        open.fetch_all(&night.c.pool).await.unwrap()
+    };
+    tokio::time::sleep(soon * 10).await;
+    assert_eq!(open().await.len(), 2, "both may be on their way");
+    let (_bob_ws, back) = night.comes_back(&night.bob, his).await;
+    assert_eq!(back, StatusCode::OK);
+
+    // Alice doesn't come back: hers ends once the moment is over, and his goes on.
+    let give_up = tokio::time::Instant::now() + LONG;
+    while open().await.len() > 1 && tokio::time::Instant::now() < give_up {
+        tokio::time::sleep(soon).await;
+    }
+    tokio::time::sleep(soon * 5).await;
+    assert_eq!(open().await, [his.as_uuid()]);
+    assert_eq!(night.seat_of(night.c.s.bob), Some(his));
 }
 
 #[sqlx::test(migrations = "./migrations")]

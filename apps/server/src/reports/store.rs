@@ -7,7 +7,7 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, MessageId, Power, ReportId, Role, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Level, MessageId, Power, ReportId, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::interactions::ComponentDto;
 use yapp_protocol::reports::{
@@ -163,7 +163,7 @@ async fn above_everyone(
     target: UserId,
 ) -> Result<Queue, AppError> {
     Ok(match queue {
-        Queue::Workspace(ws) if role_of(db, target, ws).await? == Some(Role::Owner) => {
+        Queue::Workspace(ws) if standing::level_of(db, target, ws).await? == Some(Level::Owner) => {
             Queue::Instance
         }
         queue => queue,
@@ -287,7 +287,7 @@ pub struct Worker {
     pub user: UserId,
     /// An admin or the owner: they also see a message report from a channel no
     /// moderator can read.
-    pub staff: bool,
+    pub above_staff: bool,
 }
 
 /// Whether report `r`'s target is someone moderators outrank: a member, or no longer
@@ -296,7 +296,9 @@ macro_rules! about_a_member {
     () => {
         concat!(
             "NOT EXISTS (SELECT 1 FROM memberships tm WHERE tm.workspace_id = r.workspace_id ",
-            "AND tm.user_id = r.target_user_id AND tm.role <> 'member')"
+            "AND tm.user_id = r.target_user_id AND ",
+            $crate::standing::is_staff!("tm"),
+            ")"
         )
     };
 }
@@ -308,7 +310,9 @@ macro_rules! about_a_member {
 /// - to moderators only reports about members (whom they outrank); the rest go to the
 ///   admins and the owner;
 /// - a report about a message only to those who can read its channel, or, when no
-///   moderator is shown it, to the admins and the owner.
+///   moderator is shown it, to the admins and the owner, except one kept out of it.
+///   That's looked for among the channel's own people: a public one is read by whoever
+///   works the queue.
 macro_rules! shown_to {
     ($v:literal, $s:literal) => {
         concat!(
@@ -325,11 +329,16 @@ macro_rules! shown_to {
             $s,
             "::boolean AND NOT (",
             about_a_member!(),
-            " AND EXISTS (SELECT 1 FROM memberships mo ",
-            "JOIN channels c ON c.id = r.channel_id ",
-            "WHERE mo.workspace_id = r.workspace_id AND mo.role = 'moderator' AND ",
+            " AND EXISTS (SELECT 1 FROM channel_members among ",
+            "JOIN memberships mo ON mo.workspace_id = r.workspace_id AND mo.user_id = among.user_id ",
+            "JOIN channels c ON c.id = among.channel_id ",
+            "WHERE among.channel_id = r.channel_id AND ",
+            $crate::standing::holds!("mo", "'handle_reports'"),
+            " AND mo.role NOT IN ('owner', 'admin') AND ",
             crate::authz::readable_predicate!("mo.user_id"),
-            "))))))"
+            ")) AND EXISTS (SELECT 1 FROM channels c WHERE c.id = r.channel_id AND ",
+            crate::authz::kept_out_predicate!($v),
+            ") IS NOT TRUE))))"
         )
     };
 }
@@ -342,8 +351,8 @@ pub async fn ensure_works(
 ) -> Result<Worker, AppError> {
     match queue {
         Queue::Workspace(ws) => {
-            let role = standing::ensure_may_view(db, actor, ws, Power::WorkReports).await?;
-            Ok(worker(actor, role))
+            let standing = standing::ensure_may_view(db, actor, ws, Power::WorkReports).await?;
+            Ok(worker(actor, standing.level()))
         }
         Queue::Instance => {
             let admin: Option<bool> =
@@ -354,7 +363,7 @@ pub async fn ensure_works(
             if admin == Some(true) {
                 Ok(Worker {
                     user: actor,
-                    staff: true,
+                    above_staff: true,
                 })
             } else {
                 Err(AppError::Forbidden)
@@ -441,7 +450,7 @@ pub async fn queue(
     .bind(before.map(|b| b.as_uuid()))
     .bind(MAX_REPORTS_PAGE as i64)
     .bind(worker.user.as_uuid())
-    .bind(worker.staff)
+    .bind(worker.above_staff)
     .fetch_all(&mut *conn)
     .await?;
     let messages: Vec<Uuid> = rows.iter().filter_map(|r| r.message_id).collect();
@@ -652,7 +661,7 @@ pub async fn claim(pool: &PgPool, actor: UserId, id: ReportId) -> Result<Claim, 
     ))
     .bind(&open)
     .bind(worker.user.as_uuid())
-    .bind(worker.staff)
+    .bind(worker.above_staff)
     .fetch_all(&mut *tx)
     .await?;
     Ok(Claim {
@@ -744,12 +753,12 @@ pub async fn ensure_outranks(
     let Queue::Workspace(workspace) = report.queue else {
         return Ok(());
     };
-    let role = role_of(&mut *db, actor, workspace).await?;
-    let target_role = match report.target {
-        Some(target) => role_of(&mut *db, target, workspace).await?,
+    let level = standing::level_of(&mut *db, actor, workspace).await?;
+    let target_level = match report.target {
+        Some(target) => standing::level_of(&mut *db, target, workspace).await?,
         None => None,
     };
-    if role.is_some_and(|r| r.outranks(target_role)) {
+    if level.is_some_and(|l| l.outranks(target_level)) {
         Ok(())
     } else {
         Err(AppError::Forbidden)
@@ -775,7 +784,7 @@ async fn shown(db: &mut PgConnection, worker: Worker, id: ReportId) -> Result<bo
     ))
     .bind(id.as_uuid())
     .bind(worker.user.as_uuid())
-    .bind(worker.staff)
+    .bind(worker.above_staff)
     .fetch_one(db)
     .await?)
 }
@@ -790,33 +799,25 @@ pub async fn open_groups(pool: &PgPool, queue: Queue, worker: Worker) -> Result<
     ))
     .bind(queue.workspace())
     .bind(worker.user.as_uuid())
-    .bind(worker.staff)
+    .bind(worker.above_staff)
     .fetch_one(pool)
     .await?;
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-fn worker(user: UserId, role: Role) -> Worker {
+fn worker(user: UserId, level: Level) -> Worker {
     Worker {
         user,
-        // Admins and the owner: those above the moderators.
-        staff: role.outranks(Some(Role::Moderator)),
+        above_staff: level.above(Level::Staff),
     }
 }
 
 /// The people who work `workspace`'s reports.
 pub async fn workers(pool: &PgPool, workspace: WorkspaceId) -> Result<Vec<Worker>, AppError> {
-    let rows: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT user_id, role FROM memberships WHERE workspace_id = $1")
-            .bind(workspace.as_uuid())
-            .fetch_all(pool)
-            .await?;
-    Ok(rows
+    let holders = standing::holders(pool, workspace, Power::WorkReports).await?;
+    Ok(holders
         .into_iter()
-        .filter_map(|(id, role)| {
-            let role = Role::parse(&role).filter(|r| r.may(Power::WorkReports))?;
-            Some(worker(UserId::from_uuid(id), role))
-        })
+        .map(|(user, who)| worker(user, who.level()))
         .collect())
 }
 
@@ -825,17 +826,10 @@ pub async fn queues_of(
     pool: &PgPool,
     user: UserId,
 ) -> Result<Vec<(WorkspaceId, Worker)>, AppError> {
-    let rows: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT workspace_id, role FROM memberships WHERE user_id = $1")
-            .bind(user.as_uuid())
-            .fetch_all(pool)
-            .await?;
-    Ok(rows
+    let held = standing::held_by(pool, user, Power::WorkReports).await?;
+    Ok(held
         .into_iter()
-        .filter_map(|(ws, role)| {
-            let role = Role::parse(&role).filter(|r| r.may(Power::WorkReports))?;
-            Some((WorkspaceId::from_uuid(ws), worker(user, role)))
-        })
+        .map(|(ws, who)| (ws, worker(user, who.level())))
         .collect())
 }
 

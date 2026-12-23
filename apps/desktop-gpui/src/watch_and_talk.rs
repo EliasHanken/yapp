@@ -1,4 +1,4 @@
-//! Watching and talking at once (idea 11). A share (or camera) made large keeps the chat
+//! Watching and talking at once (idea 11). A share (or camera, or terminal) made large keeps the chat
 //! beside it, in the place threads and details use, and a strip under it with who's in
 //! the call and its buttons. Where the window is too narrow for both, the chat is its
 //! last message on one line, which brings the whole chat back: the picture is always the
@@ -82,16 +82,20 @@ fn in_a_line(message: &MessageView) -> String {
 }
 
 impl Shell {
-    /// Whether a share or a camera fills the main area.
+    /// Whether a share, a camera or a terminal fills the main area.
     pub(crate) fn watching_large(&self) -> bool {
         !self.page_open()
-            && (self.enlarged_share_here().is_some() || self.enlarged_camera_here().is_some())
+            && (self.enlarged_share_here().is_some()
+                || self.enlarged_camera_here().is_some()
+                || self.opened_terminal_here().is_some())
     }
 
-    /// Before drawing: whether the chat is in sight beside something large, and no
-    /// picture alone once there is none, so the next one opens with everything around it.
-    /// While it isn't known who shares, the picture may be back in a moment, alone again.
+    /// Before drawing: whether the chat is in sight beside something large and has room
+    /// beside a thread, and no picture alone once there is none, so the next one opens
+    /// with everything around it. While it isn't known who shares, the picture may be back
+    /// in a moment, alone again.
     pub(crate) fn settle_watching(&mut self, window: &Window) {
+        self.room_for_both = self.thread_beside_the_chat(window).is_some();
         self.only_picture &= self.watching_large() || !self.client.voice_complete();
         self.chat_beside = match self.chat_while_watching(window) {
             Some(Chat::Beside(_)) => self.thread.is_none(),
@@ -130,6 +134,7 @@ impl Shell {
         }
         self.enlarged_share = None;
         self.enlarged_camera = None;
+        self.terminals.opened = None;
         cx.notify();
     }
 

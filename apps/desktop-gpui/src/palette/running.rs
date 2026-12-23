@@ -5,7 +5,7 @@ use gpui::{App, Context, Window};
 use yapp_client_core::Appearance;
 use yapp_client_core::call::CallState;
 use yapp_client_core::composer::sources::Builtin;
-use yapp_domain::{Presence, Role, WorkspaceId};
+use yapp_domain::{Presence, Standing, WorkspaceId};
 
 use super::Here;
 use crate::confirm::{Confirmation, asks};
@@ -16,7 +16,7 @@ impl Shell {
     pub(crate) fn here(&self, in_composer: &[Builtin], cx: &App) -> Here {
         Here {
             watching: self.watching_large(),
-            ..Here::now(&self.client, self.workspace_and_role(), in_composer, cx)
+            ..Here::now(&self.client, self.workspace_and_standing(), in_composer, cx)
         }
     }
 
@@ -32,9 +32,9 @@ impl Shell {
         self.builtins_here(target)
     }
 
-    /// The workspace on screen, and what you are there.
-    pub(crate) fn workspace_and_role(&self) -> Option<(WorkspaceId, Role)> {
-        self.workspaces.get(self.ws_ix).map(|w| (w.id, w.role))
+    /// The workspace on screen, and where you stand there.
+    pub(crate) fn workspace_and_standing(&self) -> Option<(WorkspaceId, Standing)> {
+        self.workspaces.get(self.ws_ix).map(|w| (w.id, w.standing))
     }
 
     /// Set your status, saying so if it didn't take: no menu is open to say it.

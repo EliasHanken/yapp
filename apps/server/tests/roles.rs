@@ -1,5 +1,5 @@
-//! The moderator role (beta slice 5a, docs/plans/2026-12-17-beta-slice5.md): only the
-//! owner makes one; a moderator deletes members' messages, removes and bans members and
+//! The moderator role (beta slice 5a, docs/plans/2026-12-17-beta-slice5.md): only admins
+//! and the owner make one; a moderator deletes members' messages, removes and bans members and
 //! reads the audit log, never acting on another moderator, an admin or the owner, and
 //! manages nothing; every action is audited.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -169,12 +169,12 @@ async fn a_role_never_changes_without_its_audit_entry(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn only_the_owner_makes_moderators(pool: PgPool) {
+async fn only_admins_and_the_owner_make_moderators(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let staff = c.staff().await;
     let ws = c.s.ws_a;
     let bob = c.s.bob;
-    for token in [&staff.erin, &staff.dave, &staff.bob] {
+    for token in [&staff.dave, &staff.bob] {
         assert_eq!(
             c.set_role(token, ws, bob, "moderator").await,
             StatusCode::FORBIDDEN

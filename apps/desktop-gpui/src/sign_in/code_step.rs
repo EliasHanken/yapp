@@ -13,9 +13,21 @@ use yapp_client_core::two_factor;
 use crate::errors;
 use crate::shell::Shell;
 
-/// What the chat says after a recovery code turned two-step sign-in off.
-pub(crate) const TURNED_OFF: &str =
-    "Two-step sign-in was turned off. Turn it on again in Settings › Account.";
+/// What the chat says after signing in with a recovery code, which turns two-step sign-in
+/// off and removes the passkeys; nothing if there were neither.
+fn after_recovery(two_factor_off: bool, passkeys_removed: bool) -> Option<&'static str> {
+    match (two_factor_off, passkeys_removed) {
+        (true, true) => Some(
+            "Two-step sign-in was turned off and your passkeys were removed. Set them up \
+             again in Settings › Account.",
+        ),
+        (true, false) => {
+            Some("Two-step sign-in was turned off. Turn it on again in Settings › Account.")
+        }
+        (false, true) => Some("Your passkeys were removed. Add new ones in Settings › Account."),
+        (false, false) => None,
+    }
+}
 
 /// Which part of signing in a failure came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,11 +72,13 @@ pub(super) fn complete(typed: &str) -> Option<String> {
 }
 
 impl Shell {
-    /// Signing in with a recovery code just now turned two-step sign-in off: say so,
-    /// once, for long enough to read where to turn it on again.
-    pub(crate) fn say_if_two_factor_turned_off(&mut self, cx: &mut Context<Self>) {
-        if self.client.take_two_factor_turned_off() {
-            self.show_toast_for(TURNED_OFF, None, Some(Duration::from_secs(15)), cx);
+    /// Signing in with a recovery code just now turned off other ways to sign in: say so,
+    /// once, for long enough to read where to turn them on again.
+    pub(crate) fn say_what_recovery_ended(&mut self, cx: &mut Context<Self>) {
+        let two_factor_off = self.client.take_two_factor_turned_off();
+        let passkeys_removed = self.client.take_passkeys_removed();
+        if let Some(said) = after_recovery(two_factor_off, passkeys_removed) {
+            self.show_toast_for(said, None, Some(Duration::from_secs(15)), cx);
         }
     }
 }
@@ -77,6 +91,17 @@ mod tests {
 
     fn wrong_code() -> ClientError {
         ClientError::Refused(two_factor::WRONG_CODE.into())
+    }
+
+    #[test]
+    fn a_recovery_code_says_all_it_ended() {
+        assert_eq!(after_recovery(false, false), None);
+        for (two_factor, passkeys) in [(true, true), (true, false), (false, true)] {
+            let said = after_recovery(two_factor, passkeys).unwrap();
+            assert_eq!(said.contains("wo-step sign-in"), two_factor, "{said}");
+            assert_eq!(said.contains("passkeys"), passkeys, "{said}");
+            assert!(said.ends_with("in Settings › Account."), "{said}");
+        }
     }
 
     #[test]

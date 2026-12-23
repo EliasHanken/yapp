@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, ClientMessageId, CustomEmojiId,
-    CustomEmojiName, InviteId, MessageId, Presence, ProfileColour, ProfileImageId, ReactionEmoji,
-    RecoveryBatchId, Role, Seq, SessionId, StickerId, StickerName, UserId, WorkspaceId,
+    CustomEmojiName, InviteId, MessageId, PasskeyId, Presence, ProfileColour, ProfileImageId,
+    ReactionEmoji, RecoveryBatchId, Role, Seq, SessionId, StickerId, StickerName, Tone, UserId,
+    WorkspaceId,
 };
 
 use crate::profile::StatusTextDto;
@@ -65,6 +66,10 @@ pub struct LoginResponse {
     /// say so and offer to turn it on again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub two_factor_turned_off: bool,
+    /// A recovery code was used, so the account's passkeys were removed: whoever took the
+    /// account may have added one. Only to apps with `passkeys.v1`, which say so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passkeys_removed: bool,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -77,6 +82,7 @@ impl std::fmt::Debug for LoginResponse {
             .field("recovery_codes", &Redacted)
             .field("deletion_cancelled", &self.deletion_cancelled)
             .field("two_factor_turned_off", &self.two_factor_turned_off)
+            .field("passkeys_removed", &self.passkeys_removed)
             .finish()
     }
 }
@@ -167,12 +173,16 @@ pub struct ListSessionsResponse {
 
 /// `POST /v1/account/password`. On success every other session of the user is revoked,
 /// and their unused recovery codes end: [`AccountDto::recovery_codes_left`] says 0 until
-/// they save new ones.
+/// they save new ones. Passkeys not in `keep_passkeys` are removed.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
+    /// The passkeys the person looked at and keeps (`passkeys.v1`): send it only to a
+    /// server that lists that. Without it, all of them are removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_passkeys: Vec<PasskeyId>,
 }
 
 impl std::fmt::Debug for ChangePasswordRequest {
@@ -180,6 +190,7 @@ impl std::fmt::Debug for ChangePasswordRequest {
         f.debug_struct("ChangePasswordRequest")
             .field("current_password", &Redacted)
             .field("new_password", &Redacted)
+            .field("keep_passkeys", &self.keep_passkeys)
             .finish()
     }
 }
@@ -529,6 +540,26 @@ pub struct WorkspaceDto {
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
+    /// Where you stand here and all you may do, custom roles included. Only to apps with
+    /// `roles.v1`; without it, go by `role`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<crate::roles::StandingDto>,
+    /// The channels here someone keeps you out of, which `channels` leaves out; only
+    /// those you could read otherwise. Only to apps with `channel.bans.v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_out: Vec<crate::channel_bans::KeptOutDto>,
+    /// How lively it is here (`tone.v1`), unless someone chose their own. Older apps
+    /// ignore it.
+    #[serde(default, skip_serializing_if = "Tone::is_default")]
+    pub tone: Tone,
+}
+
+/// Body of `PUT /v1/workspaces/{id}/tone` (`tone.v1`), for its owner and admins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetToneRequest {
+    #[serde(deserialize_with = "crate::strict::known")]
+    pub tone: Tone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -661,15 +692,32 @@ pub struct CreateChannelResponse {
 pub struct MemberDto {
     pub user: UserDto,
     pub role: Role,
+    /// The custom roles they hold. Only to apps with `roles.v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<yapp_domain::RoleId>,
+    /// How high they stand. Only to apps with `roles.v1`, and only to staff: it tells what
+    /// their roles turn on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<yapp_domain::Level>,
+    /// Those of `roles` that you gave them, which are yours to take back even once they're
+    /// level with you. Only to those who may manage roles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given_by_you: Vec<yapp_domain::RoleId>,
 }
 
-/// `GET /v1/workspaces/{id}/members` (members).
+/// The most people `GET /v1/workspaces/{id}/members?of=` may name.
+pub const MAX_MEMBERS_NAMED: usize = 100;
+
+/// `GET /v1/workspaces/{id}/members` (members). With `?of=`, their ids with commas between
+/// (at most [`MAX_MEMBERS_NAMED`]), only those of them who are members; a server from before
+/// that answers with everyone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListMembersResponse {
     pub members: Vec<MemberDto>,
 }
 
-/// `PUT /v1/workspaces/{id}/members/{user_id}/role` (the owner): admin or member.
+/// `PUT /v1/workspaces/{id}/members/{user_id}/role`: a built-in role but the owner's, below
+/// your own. The owner, and admins where there are custom roles (`roles.v1`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetRoleRequest {
@@ -1009,16 +1057,17 @@ pub struct StickerDto {
 
 /// `GET /v1/workspaces/{id}/stickers` (members) and `GET /v1/account/stickers` (yours).
 /// Add one with `POST` to the same path, the image as the body and `?name=`; remove one
-/// with `DELETE …/stickers/{sticker_id}`. A workspace's are kept by its owner and admins.
+/// with `DELETE …/stickers/{sticker_id}`. In a workspace that takes "Add emoji and stickers",
+/// which removes your own and those of people below you; "Manage the workspace" any.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StickerListResponse {
     pub stickers: Vec<StickerDto>,
 }
 
 /// `GET /v1/workspaces/{id}/emoji`: the workspace's custom emoji, by name.
-/// `PUT /v1/workspaces/{id}/emoji/{name}` (the image as the body; owners and admins)
-/// answers with the new one as a [`CustomEmojiDto`]; `DELETE
-/// /v1/workspaces/{id}/emoji/{emoji_id}` removes one.
+/// `PUT /v1/workspaces/{id}/emoji/{name}` (the image as the body) answers with the
+/// new one as a [`CustomEmojiDto`]; `DELETE /v1/workspaces/{id}/emoji/{emoji_id}` removes
+/// one. Who may is as for stickers ([`StickerListResponse`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomEmojiListResponse {
     pub emoji: Vec<CustomEmojiDto>,
@@ -1115,6 +1164,15 @@ pub struct RenameChannelRequest {
 /// `DELETE` there: owners and admins in a workspace's channels, anyone in a conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinsResponse {
+    pub messages: Vec<MessageDto>,
+}
+
+/// `GET /v1/channels/{id}/files-and-links` (`files_and_links.v1`): the messages in the
+/// channel itself, not in its threads, that bring a file or a web address, newest first:
+/// at most 30, of its last 2000. A sticker isn't a file. Which of a message's words are
+/// links is for the app to say, as when it draws the message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesAndLinksResponse {
     pub messages: Vec<MessageDto>,
 }
 
@@ -1254,6 +1312,10 @@ pub enum ErrorCode {
     /// A bot keeps as many keys, or as much, as one installation may
     /// ([`crate::bot_storage`]): it must delete some first. `409`.
     StorageFull,
+    /// A passkey, or the page's hand-back, wasn't accepted (`passkeys.v1`): one answer
+    /// for every reason, an unknown passkey too. `401` when signing in, `400` when adding
+    /// one. Start again.
+    PasskeyRefused,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1361,6 +1423,18 @@ pub enum AuditAction {
     /// A moderator left only the links on someone's message; `target` is its author,
     /// `detail` the channel.
     LinkCardsHidden,
+    /// Kept `target` out of a channel: which, for how long and why.
+    ChannelBanAdded,
+    /// Let `target` back into a channel.
+    ChannelBanLifted,
+    /// A custom role was made, changed or deleted, or a built-in one changed
+    /// (`roles.v1`); `detail` is its name, and what changed.
+    RoleCreated,
+    RoleEdited,
+    RoleDeleted,
+    /// Someone was given a custom role, or it was taken from them; `detail` is its name.
+    RoleGiven,
+    RoleTaken,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1474,6 +1548,10 @@ pub enum RateLimitKind {
     VoiceHost,
     /// Making and renaming temporary rooms (`rooms.v1`).
     Rooms,
+    /// Waving at a friend who hasn't answered your last wave yet (`waves.v1`).
+    Waves,
+    /// Changing roles, and giving and taking them (`roles.v1`), all together.
+    Roles,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,
@@ -1519,6 +1597,10 @@ pub struct VoiceStateDto {
     /// whatever they do; left out when not. Older apps show them as muted.
     #[serde(default, skip_serializing_if = "is_false")]
     pub muted_by_staff: bool,
+    /// They share a terminal (`terminal.v1`, see [`crate::terminal`]), beside or without
+    /// `sharing`; left out when not. Ends with the seat, like the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<crate::terminal::TerminalShareDto>,
 }
 
 fn is_false(b: &bool) -> bool {

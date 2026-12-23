@@ -12,7 +12,9 @@ use gpui::{
 use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
 use yapp_client_core::call::YourCamera;
 use yapp_client_core::{ClientHandle, HeldBack};
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Seq, UserId, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelKind, ChannelMedium, Level, Role, Seq, Standing, UserId, WorkspaceId,
+};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::voice_host::HeldBackBy;
 
@@ -46,6 +48,7 @@ fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
         sharing: None,
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     }
 }
 
@@ -58,6 +61,7 @@ fn open(cx: &mut TestAppContext, me: Role) -> Rooms<'_> {
         crate::ui::menu::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("escape", CloseTopmost, Some("Shell"))]);
     });
+    let me = Standing::before_roles(me);
     let kim = UserId::new();
     let person = UserDto {
         id: kim,
@@ -102,11 +106,11 @@ fn open(cx: &mut TestAppContext, me: Role) -> Rooms<'_> {
             s.workspaces = vec![WorkspaceView {
                 id: workspace,
                 name: "Games".into(),
-                role: me,
+                standing: me,
                 channels,
             }];
             s.member_roles
-                .arrived_for_tests(workspace, &[(kim, Role::Member)]);
+                .arrived_for_tests(workspace, &[(kim, Level::Member)]);
             s.room_members
                 .arrived_for_tests(office, &[s.client.user_id()]);
             cx.notify();
@@ -277,7 +281,8 @@ fn someone_you_may_not_move_cant_be_dragged(cx: &mut TestAppContext) {
     r.let_go(studio);
     assert!(!r.tried_to_move());
     // Until the workspace lets everyone.
-    r.client.pretend_hosting(r.workspace, Role::Member, true);
+    let me = Standing::before_roles(Role::Member);
+    r.client.pretend_hosting(r.workspace, me, true);
     let shell = r.shell.clone();
     r.cx.update(|_, cx| shell.update(cx, |_, cx| cx.notify()));
     r.cx.run_until_parked();
@@ -554,6 +559,7 @@ fn unmuting_while_muted_by_a_moderator_says_why_it_wont_work(cx: &mut TestAppCon
     let mine = VoiceStateDto {
         self_mute: true,
         muted_by_staff: true,
+        terminal: None,
         ..seat(r.client.user_id(), r.lounge)
     };
     r.client.pretend_my_seat(mine);

@@ -15,15 +15,15 @@ use yapp_domain::UserId;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::camera::{
-    CAMERA_TILE_HEIGHT, CAMERA_TILE_WIDTH, CameraAction, CameraButton, bar_camera_button,
-    camera_button, camera_name, camera_shown, camera_view, draws_camera, previews_first,
-    start_error,
+    CameraAction, CameraButton, bar_camera_button, camera_button, camera_name, camera_shown,
+    camera_view, draws_camera, previews_first, start_error,
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_video::Fit;
 use crate::shell::{ModalKind, Shell};
+use crate::stage::TileSize;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
@@ -72,6 +72,7 @@ impl Shell {
             && self.stage_folded != self.channel
             && self.enlarged_camera.is_none()
             && self.enlarged_share_here().is_none()
+            && self.opened_terminal_here().is_none()
     }
 
     /// The camera filling the main area: one you enlarged in your call, open here,
@@ -87,6 +88,7 @@ impl Shell {
         self.enlarged_camera = user;
         if user.is_some() {
             self.enlarged_share = None;
+            self.terminals.opened = None;
         }
         cx.notify();
     }
@@ -335,10 +337,12 @@ impl Shell {
         state: &VoiceStateDto,
         level: Option<f32>,
         label: String,
+        size: TileSize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
+        let (width, height) = size.picture();
         let user = person.id;
         let ring = match level.is_some() {
             true => self.voice_ring(user),
@@ -356,7 +360,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(self.render_avatar(&person, WAITING_FACE, cx))
+                .child(self.render_avatar(&person, WAITING_FACE.min(height * 0.5), cx))
                 .into_any_element(),
         };
         let mark = mute_mark(state);
@@ -375,8 +379,9 @@ impl Shell {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.enlarge_camera(Some(user), cx)))
             .relative()
-            .w(px(CAMERA_TILE_WIDTH))
-            .h(px(CAMERA_TILE_HEIGHT))
+            .debug_selector(move || format!("tile-{user}"))
+            .w(px(width))
+            .h(px(height))
             .flex_none()
             .overflow_hidden()
             .rounded(px(t.radius.md))
@@ -391,7 +396,7 @@ impl Shell {
                     .absolute()
                     .left(Theme::space(1))
                     .bottom(Theme::space(1))
-                    .max_w(px(CAMERA_TILE_WIDTH - 16.0))
+                    .max_w(px(width - 8.0))
                     .flex()
                     .items_center()
                     .gap(Theme::space(1))

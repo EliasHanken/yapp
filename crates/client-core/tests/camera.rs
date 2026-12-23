@@ -37,6 +37,32 @@ use yapp_protocol::http::MediaEngine;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass, Present};
 
 const T: Duration = Duration::from_secs(10);
+/// The server forgets a camera when the app's connection to it drops, and takes out whoever
+/// goes on sending one it doesn't know of. So the app says that it's on while trying out a
+/// role, too.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_camera_that_is_on_is_told_again_while_trying_out_a_role(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let proxy = support::proxy::FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device_via(&env, via_proxy, "alice", &engine).await;
+    let room = lounge(&env, &alice).await;
+    join(&alice, room).await;
+    alice.start_camera().await.unwrap();
+    assert!(env.hub.camera_on(env.s.alice, room));
+
+    let member = yapp_domain::Standing::built_in(yapp_domain::Role::Member);
+    alice.try_out(env.s.ws_a, member);
+    support::cut_off(&proxy, &alice).await;
+    proxy.set_accepting(true);
+    support::back_online(&[&alice]).await;
+    let told = || async { env.hub.camera_on(env.s.alice, room) };
+    assert!(eventually(T, told).await, "told again");
+    assert_eq!(alice.camera(), YourCamera::On);
+    engine.with(0, |c| assert_eq!((c.starts, c.stops), (1, 0)));
+}
+
 const TILE: TileSize = TileSize {
     width: 320,
     height: 180,
@@ -68,7 +94,7 @@ impl MediaBackend for FakeMediaServer {
     fn restrict<'a>(
         &'a self,
         _: &'a Occupant,
-        _: &'a [yapp_protocol::share::MediaSource],
+        _: &'a yapp_server::media::MaySend,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
     {
         Box::pin(async { Ok(None) })

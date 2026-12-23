@@ -34,3 +34,21 @@ where
         Err(D::Error::custom("a value this server doesn't know"))
     }
 }
+
+/// [`known_all`] for a list that may be left out (`#[serde(default)]` says so when it is).
+pub fn some_known_all<'de, D, T>(d: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Known,
+{
+    known_all(d).map(Some)
+}
+
+/// [`known`] for a value that may be left out, as [`some_known_all`].
+pub fn some_known<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Known,
+{
+    known(d).map(Some)
+}
