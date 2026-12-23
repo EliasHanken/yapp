@@ -391,6 +391,56 @@ left in the person's temporary folder, read once (chosen).* Weak spot: two such 
 one within the same second can mix them up. *B. A script that sets the variable.* That is a
 line for a shell made from a path.
 
+## Slice 9: Windows
+
+Written 2026-12-23, before the code. Nobody here has a Windows computer: *(CI)* marks what
+GitHub's Windows runner proves, *(person)* what only someone at one can.
+
+**The pty.** Our own small use of ConPTY, as `shell.rs` is our own use of a pty on macOS and
+Linux. `alacritty_terminal`'s loads a `conpty.dll` from wherever `PATH` leads, can't tell "no
+output" from "the end", and panics where we want to go on. `windows-sys` 0.61 is in the tree.
+- `yapp-term` starts the shell it was started from (PowerShell 7, Windows PowerShell, cmd,
+  Nushell, bash), else Windows PowerShell; programs by their full path, never from the current
+  folder, where anyone's download may lie.
+- The console hands keys over as text (`ENABLE_VIRTUAL_TERMINAL_INPUT`) and says when its size
+  changes. Ctrl+C goes to the shell as a key. ConPTY starts at the person's cursor, so what
+  was in the window stays.
+- Two processes here too: the outer one puts the console's modes and title back. If it dies,
+  the inner one ends.
+
+**The local channel.** A named pipe with a random name, which stands in `terminal/<process>` in
+the data folder.
+- Its access list names this user and nobody else, and programs of low integrity are kept
+  out. No remote clients. The first instance is made with the flag that fails if the name is
+  taken. So the system asks who it is as someone opens it, the counterpart of 0600 and the
+  app's check.
+- `yapp-term` takes only a name of our shape on this computer, and asks who owns the pipe: only
+  this user or an administrator could have made that so. It lets the pipe know who it is, not
+  act for it.
+
+**Lock, sleep, another user.** The app hears of all three already, for the camera
+(`screen_lock/windows.rs`). If Windows refuses to tell it, the strip says "YAPP can't tell when
+this screen is locked", as on Linux.
+
+**Packaging.** `yapp-term.exe` beside `YAPP.exe` in the zip and in the installer; both count
+for the 110 MB. The update inside the app brings it along from this version on. Whoever updates
+from 0.0.4 inside the app gets `YAPP.exe` alone, as that version's updater knows only that: the
+button then says that `yapp-term` is missing, and the installer puts it there.
+
+**The button** shows the line for PowerShell, with **Copy**. A path with a blank needs `& '…'`
+there, which Command Prompt doesn't take: the dialog says where to run it.
+
+**What isn't the same on Windows**
+- Not byte for byte: ConPTY draws the shell's screen again by its own idea of it.
+- It draws the whole screen anew when the window changes size, and on some versions after a
+  full-screen program. So the rest of a wrapped key whose first row has scrolled off can show
+  then, as in a split `tmux`; and lines hidden with **Hide last lines** would come back. There
+  is no such button yet: it needs an answer to this before it comes to Windows.
+- A screen that goes dark without a lock doesn't end the share, as on Linux.
+- Git Bash in its own window (mintty) has no Windows console: `yapp-term` says to use Windows
+  Terminal. In an old console window, a change of height alone is seen at the next key.
+- Colours, the mouse, input in Chinese or Japanese, and speed: *(person)*.
+
 ## Suggest
 
 The viewer types a command under the terminal and presses **Suggest**. The sharer gets a
