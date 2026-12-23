@@ -232,6 +232,16 @@ impl Shell {
         .detach();
     }
 
+    /// Whether a change is still under way, so another can't be asked for; says so. Not
+    /// for the keys: one held down asks again and again.
+    pub(super) fn still_changing(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.channel_list.changing {
+            let still = "Still saving the last change. Try again in a moment.";
+            self.show_toast(still, None, cx);
+        }
+        self.channel_list.changing
+    }
+
     /// Move `channel` to `section`, or to none, right before `before` there, or last.
     pub(super) fn place_channel(
         &mut self,
@@ -294,7 +304,7 @@ impl Shell {
         section: Option<SectionId>,
         cx: &mut Context<Self>,
     ) {
-        if self.place_of(channel).is_none_or(|(is, _)| is == section) {
+        if self.place_of(channel).is_none_or(|(is, _)| is == section) || self.still_changing(cx) {
             return;
         }
         let name = self.channel_said(channel);

@@ -166,6 +166,9 @@ impl Shell {
                 Cargo::Section(section) => self.toggle_fold(section, cx),
             };
         }
+        if carrying.over.is_some() && self.still_changing(cx) {
+            return;
+        }
         match (carrying.cargo, carrying.over) {
             (Cargo::Channel(moving), Some(Over::Into(section))) => {
                 let first = self.channels_of(section).first().copied();

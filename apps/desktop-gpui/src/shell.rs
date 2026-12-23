@@ -2335,9 +2335,10 @@ impl Shell {
                     .when(voice, |d| {
                         self.landing_place(d, channel, landings.get(&channel).copied(), cx)
                     })
-                    .child(
+                    .child({
                         // Its menu: a right-click, or the Menu key or ⇧F10 on the row.
-                        div()
+                        let row = div()
+                            .id("channel-row")
                             .debug_selector(|| format!("channel-row-{channel}"))
                             .relative()
                             .on_mouse_down(
@@ -2357,8 +2358,9 @@ impl Shell {
                             }))
                             .child(row)
                             .children(self.render_room_join(channel, cx))
-                            .children(self.render_channel_menu(channel, Place::Sidebar, cx)),
-                    )
+                            .children(self.render_channel_menu(channel, Place::Sidebar, cx));
+                        self.row_to_pick_up(row, ch, cx)
+                    })
                     .children(rosters.remove(&ch.id))
                     .children(self.landing_note(landings.get(&channel).copied()));
                 let row = self.arranged_row(row, ch, &blocks, cx);
@@ -2648,6 +2650,9 @@ impl Shell {
             row = row.end(badge);
         }
         row.build(&t)
+            .when_some(self.channel_list.row_keys(channel), |row, keys| {
+                row.track_focus(keys)
+            })
             .debug_selector(|| selector)
             .role(Role::ListItem)
             .aria_label(SharedString::from(aria))

@@ -2,8 +2,8 @@
 //! Nothing connects, so what's asked of the server is looked at, not answered.
 
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
-use yapp_domain::{ChannelId, Role, SectionId};
-use yapp_protocol::http::WorkspaceDto;
+use yapp_domain::{ChannelId, ChannelMedium, Role, SectionId, UserId};
+use yapp_protocol::http::{VoiceStateDto, WorkspaceDto};
 use yapp_protocol::sections::SectionDto;
 
 use super::Asked;
@@ -66,6 +66,33 @@ fn listed(o: &mut Opened<'_>) -> Vec<String> {
                 .any(|p| l.starts_with(p))
         })
         .collect()
+}
+
+/// What has the keys, as a screen reader hears it.
+fn focused(o: &mut Opened<'_>) -> Option<String> {
+    let tree = a11y_tree::tree(o.cx);
+    let on = tree.focus?;
+    tree.nodes.into_iter().find(|n| n.key == on)?.label
+}
+
+fn toast(o: &mut Opened<'_>) -> Option<String> {
+    o.shell(|s, _, _| s.toasts.showing().map(|(said, _)| said.to_string()))
+}
+
+/// Put `user` in the voice channel `channel`.
+fn seat(o: &mut Opened<'_>, user: UserId, channel: ChannelId) {
+    o.shell(|s, _, cx| {
+        s.client.pretend_my_seat(VoiceStateDto {
+            user_id: user,
+            channel_id: channel,
+            self_mute: false,
+            self_deaf: false,
+            sharing: None,
+            camera: false,
+            muted_by_staff: false,
+        });
+        cx.notify();
+    });
 }
 
 fn asked(o: &mut Opened<'_>) -> Vec<Asked> {
@@ -350,4 +377,117 @@ fn quiet_is_turned_on_from_the_workspaces_menu_and_opening_brings_back(cx: &mut 
     let now = listed(&mut o);
     assert!(!now.iter().any(|l| l.starts_with("Quiet")), "{now:?}");
     assert_eq!(now.last().unwrap(), "Channel build", "back in Work");
+}
+
+#[gpui::test]
+fn dragging_someone_in_a_voice_room_never_moves_the_room(cx: &mut TestAppContext) {
+    let mut home = home(Role::Admin);
+    for channel in &mut home.dto.channels[..2] {
+        channel.medium = ChannelMedium::Voice;
+    }
+    let mut o = home.open(cx);
+    let [general, random] = ["general", "random"].map(|n| home.channel(n));
+    let (ws, kim) = (home.dto.id, person("Kim"));
+    o.rt.block_on(o.cache.store_user(kim.clone()))
+        .expect("kept");
+    o.shell(|s, _, _| s.client.pretend_hosting(ws, Role::Admin, false));
+    seat(&mut o, kim.id, general);
+    let drag_kim = |o: &mut Opened<'_>| {
+        let from = at(o, format!("in-voice-{}", kim.id), 0.5);
+        let to = row(o, random, 0.8);
+        carry(o, from, to);
+        let_go(o, to);
+    };
+
+    drag_kim(&mut o);
+    assert!(asked(&mut o).is_empty(), "their role isn't known yet");
+    for role in [Role::Owner, Role::Member] {
+        o.shell(|s, _, cx| {
+            s.member_roles.arrived_for_tests(ws, &[(kim.id, role)]);
+            cx.notify();
+        });
+        drag_kim(&mut o);
+        assert!(asked(&mut o).is_empty(), "{role:?}");
+        if role == Role::Owner {
+            assert_eq!(toast(&mut o), None, "nobody was moved");
+        }
+    }
+    // Offline it fails, and says so: it was Kim that was to move.
+    assert!(o.until(|s| {
+        let said = s.toasts.showing();
+        said.is_some_and(|(said, _)| said.starts_with("Kim wasn't moved"))
+    }));
+
+    let (from, to) = (row(&mut o, general, 0.5), row(&mut o, random, 0.8));
+    carry(&mut o, from, to);
+    let_go(&mut o, to);
+    let last = Asked::Channel(general, None, None);
+    assert_eq!(asked(&mut o), [last], "by its own row it still moves");
+}
+
+#[gpui::test]
+fn a_folded_section_still_shows_the_voice_room_youre_in(cx: &mut TestAppContext) {
+    let mut home = home(Role::Member);
+    home.dto.channels[3].medium = ChannelMedium::Voice;
+    let mut o = home.open(cx);
+    let me = o.shell(|s, _, _| s.client.user_id());
+    let rooms = |o: &mut Opened<'_>| {
+        let tree = a11y_tree::tree(o.cx);
+        let labels = tree.nodes.iter().filter_map(|n| n.label.as_ref());
+        labels.filter(|l| l.starts_with("Voice channel")).count()
+    };
+    o.tab_to("Section Work");
+    o.press("enter");
+    assert_eq!(rooms(&mut o), 0, "you aren't in it");
+    seat(&mut o, me, home.channel("build"));
+    assert_eq!(rooms(&mut o), 1);
+    at(&mut o, format!("in-voice-{me}"), 0.5);
+    let design = listed(&mut o).iter().any(|l| l.contains("design"));
+    assert!(!design, "the rest stays folded away");
+}
+
+#[gpui::test]
+fn a_drag_while_another_change_is_under_way_says_so(cx: &mut TestAppContext) {
+    let home = home(Role::Admin);
+    let mut o = home.open(cx);
+    let [general, random] = ["general", "random"].map(|n| home.channel(n));
+    o.shell(|s, _, _| s.channel_list.changing = true);
+    o.tab_to("Channel general");
+    o.cx.simulate_keystrokes("cmd-shift-down");
+    assert_eq!(toast(&mut o), None, "a held key is no news");
+
+    let (from, to) = (row(&mut o, general, 0.5), row(&mut o, random, 0.8));
+    carry(&mut o, from, to);
+    let_go(&mut o, to);
+    assert!(asked(&mut o).is_empty());
+    let still = "Still saving the last change. Try again in a moment.";
+    assert_eq!(toast(&mut o).as_deref(), Some(still));
+}
+
+#[gpui::test]
+fn the_keys_go_to_the_section_their_channel_was_folded_into(cx: &mut TestAppContext) {
+    let mut home = home(Role::Admin);
+    let mut o = home.open(cx);
+    let mut to_work = |o: &mut Opened<'_>, name: &str| {
+        let channel = home.channel(name);
+        home.dto.sections[0].channels.push(channel);
+        let held = o.cache.upsert_directory(vec![home.dto.clone()], Vec::new());
+        o.rt.block_on(held).expect("kept");
+        o.shell(|s, _, cx| {
+            s.channels_changed(cx);
+            cx.notify();
+        });
+    };
+    o.tab_to("Channel general");
+    to_work(&mut o, "general");
+    assert_eq!(focused(&mut o).as_deref(), Some("Channel general"));
+
+    o.tab_to("Section Work");
+    o.press("enter");
+    o.tab_to("Channel random");
+    to_work(&mut o, "random");
+    let on = focused(&mut o).expect("something has the keys");
+    assert!(on.starts_with("Section Work"), "{on}");
+    o.press("enter");
+    assert!(listed(&mut o).contains(&"Channel random".to_owned()));
 }

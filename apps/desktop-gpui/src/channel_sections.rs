@@ -2,8 +2,8 @@
 //! (docs/plans/2026-12-22-channel-sections.md): those in no section first, then each
 //! section under its name, then temporary rooms, then Quiet. A press on a section's name
 //! folds it, for you on this device; folded it still says how much is unread in it, and
-//! still shows the channel you're in. Without sections and with Quiet off it's the flat
-//! list it always was.
+//! still shows the channel on screen and the voice room you're in. Without sections and
+//! with Quiet off it's the flat list it always was.
 //!
 //! What goes where is plain data ([`arrange`]), so the tests check it without drawing.
 //! `drawing` draws it, `carrying` drags channels and sections, `moving` moves them from
@@ -18,7 +18,7 @@ mod shell_tests;
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::{App, Context, KeyBinding, actions};
+use gpui::{App, Context, FocusHandle, KeyBinding, Window, actions};
 use yapp_client_core::cache::{ChannelSummary, SectionView, WorkspaceView};
 use yapp_client_core::{ChannelListPrefs, ClientHandle};
 use yapp_domain::{ChannelId, SectionId, WorkspaceId};
@@ -57,6 +57,7 @@ pub(crate) struct ChannelList {
     /// What you folded or opened since the start: said here before it's written.
     folds: HashMap<SectionId, bool>,
     menu: ContextMenu<SectionId>,
+    keys: Keys,
     carrying: Option<carrying::Carrying>,
     /// A change waits for the server; another isn't asked for meanwhile, so a held key
     /// doesn't send a row flying.
@@ -64,6 +65,14 @@ pub(crate) struct ChannelList {
     /// The moves asked of the server, for tests.
     #[cfg(test)]
     asked: Vec<Asked>,
+}
+
+/// What takes the keys in the list, to know which row has them and to give them to a name.
+#[derive(Default)]
+struct Keys {
+    rows: HashMap<ChannelId, FocusHandle>,
+    /// Each section's name, and Quiet's as `None`.
+    names: HashMap<Option<SectionId>, FocusHandle>,
 }
 
 #[cfg(test)]
@@ -88,6 +97,7 @@ impl ChannelList {
             prefs: client.channel_list_prefs(),
             folds: HashMap::new(),
             menu: ContextMenu::new(cx),
+            keys: Keys::default(),
             carrying: None,
             changing: false,
             #[cfg(test)]
@@ -135,6 +145,11 @@ impl ChannelList {
     pub(crate) fn menu_open(&self) -> bool {
         self.menu.target().is_some()
     }
+
+    /// What takes the keys in `channel`'s row.
+    pub(crate) fn row_keys(&self, channel: ChannelId) -> Option<&FocusHandle> {
+        self.keys.rows.get(&channel)
+    }
 }
 
 /// One part of the list.
@@ -176,8 +191,9 @@ impl Block {
         }
     }
 
-    fn take(&mut self, channel: &ChannelSummary, open: Option<ChannelId>) {
-        if !self.folded || open == Some(channel.id) {
+    /// Put `channel` in; `stays`: shown even if this is folded.
+    fn take(&mut self, channel: &ChannelSummary, stays: bool) {
+        if !self.folded || stays {
             self.shown.push(channel.id);
             return;
         }
@@ -202,8 +218,8 @@ struct Listing<'a> {
     /// The channels you haven't opened for a while, with Quiet on.
     unopened: Option<&'a HashSet<ChannelId>>,
     quiet_open: bool,
-    /// The channel on screen.
-    open: Option<ChannelId>,
+    /// Where you are: the channel on screen, and the voice room you're in.
+    here: Vec<ChannelId>,
     /// You may move channels, so a section with none is there to be filled.
     arranges: bool,
 }
@@ -222,17 +238,17 @@ fn arrange(l: &Listing<'_>) -> Vec<Block> {
         .collect();
     for channel in l.channels {
         let id = channel.id;
+        let here = l.here.contains(&id);
         // Someone needs you there, or you're there: not quiet.
-        let is_quiet = l.unopened.is_some_and(|u| u.contains(&id))
-            && channel.mentions == 0
-            && l.open != Some(id);
+        let is_quiet =
+            l.unopened.is_some_and(|u| u.contains(&id)) && channel.mentions == 0 && !here;
         let block = match place.get(&id) {
             _ if l.rooms.contains(&id) => &mut rooms,
             _ if is_quiet => &mut quiet,
             Some(i) => &mut sections[*i],
             None => &mut loose,
         };
-        block.take(channel, l.open);
+        block.take(channel, here);
     }
     sections.retain(|s| l.arranges || !s.is_empty());
     let mut blocks = vec![loose];
@@ -272,7 +288,9 @@ impl Shell {
                 .filter(|_| list.prefs.quiet)
                 .map(|h| &h.unopened),
             quiet_open: list.prefs.quiet_open,
-            open: self.channel,
+            here: (self.channel.into_iter())
+                .chain(self.client.my_voice_channel())
+                .collect(),
             arranges: self.may_arrange(ws),
         })
     }
@@ -301,6 +319,35 @@ impl Shell {
             for held in self.channel_list.held.values_mut() {
                 held.unopened.remove(&opened);
             }
+        }
+    }
+
+    /// Before each draw: if the row with the keys is folded away by now (moved into a
+    /// folded section, say), they go to the name it's under.
+    pub(crate) fn settle_list_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspaces.get(self.ws_ix) else {
+            return;
+        };
+        let list = &mut self.channel_list;
+        let sections = list.held.get(&ws.id).map_or(&[][..], |h| &h.sections);
+        let names = sections.iter().map(|s| Some(s.id)).chain([None]);
+        let new = || cx.focus_handle().tab_stop(true);
+        for channel in &ws.channels {
+            list.keys.rows.entry(channel.id).or_insert_with(new);
+        }
+        for name in names {
+            list.keys.names.entry(name).or_insert_with(new);
+        }
+
+        let mut rows = list.keys.rows.iter();
+        let Some((&on, _)) = rows.find(|(_, keys)| keys.is_focused(window)) else {
+            return;
+        };
+        let blocks = self.channel_blocks();
+        let away = blocks.iter().find(|b| b.hidden.contains(&on));
+        let name = away.and_then(|b| self.channel_list.keys.names.get(&moving::section_of(b)));
+        if let Some(name) = name.cloned() {
+            window.focus(&name, cx);
         }
     }
 
@@ -405,7 +452,7 @@ mod tests {
             rooms: HashSet::new(),
             unopened: None,
             quiet_open: false,
-            open: None,
+            here: Vec::new(),
             arranges: false,
         }
     }
@@ -442,7 +489,7 @@ mod tests {
         let sections = [section("Work", &channels.each_ref())];
         let mut l = listing(&channels, &sections);
         l.sections[0].1 = true;
-        l.open = Some(channels[2].id);
+        l.here = vec![channels[2].id];
         assert_eq!(said(&l), [":", "Work: focus …3"]);
         let work = &arrange(&l)[1];
         assert_eq!(
@@ -468,7 +515,7 @@ mod tests {
         let mut l = listing(&channels, &sections);
         assert_eq!(said(&l).len(), 2, "off until you turn it on");
         l.unopened = Some(&unopened);
-        l.open = Some(channels[3].id);
+        l.here = vec![channels[3].id];
         assert_eq!(said(&l), [": general here", "Work: asked", "Quiet: …1"]);
         let quiet = arrange(&l).pop().unwrap();
         assert_eq!((quiet.folded, quiet.unread), (true, 2));

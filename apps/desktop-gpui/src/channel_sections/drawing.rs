@@ -174,6 +174,9 @@ impl Shell {
             .aria_label(SharedString::from(aria))
             .aria_expanded(!block.folded)
             .map(reachable)
+            .when_some(self.channel_list.keys.names.get(&section), |d, keys| {
+                d.track_focus(keys)
+            })
             .flex_1()
             .min_w_0()
             .flex()
@@ -279,9 +282,31 @@ impl Shell {
         .into_any_element()
     }
 
-    /// `row`, the row of `ch`, for someone who may move it: to pick up, to let
-    /// others go beside, and to move with the keys. A temporary room, or anyone else's
-    /// row, as it is.
+    /// Whether you may move `channel`; a temporary room keeps its place.
+    fn may_move(&self, channel: ChannelId) -> bool {
+        self.may_arrange_here() && self.client.room(channel).is_none()
+    }
+
+    /// `row`, the row of `ch` itself, for someone who may move it: to pick up. Without
+    /// the people in a voice room under it: dragging one of them never moves the room.
+    pub(crate) fn row_to_pick_up(
+        &self,
+        row: gpui::Stateful<Div>,
+        ch: &ChannelSummary,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        if !self.may_move(ch.id) {
+            return row;
+        }
+        let drag = ListDrag {
+            cargo: Cargo::Channel(ch.id),
+            name: ch.name.clone(),
+        };
+        self.picks_up(row, drag, cx)
+    }
+
+    /// `row`, all that's drawn of `ch`, for someone who may move it: to let others go
+    /// beside, and to move with the keys. A temporary room, or anyone else's row, as it is.
     pub(crate) fn arranged_row(
         &self,
         row: gpui::Stateful<Div>,
@@ -291,7 +316,7 @@ impl Shell {
     ) -> gpui::Stateful<Div> {
         let channel = ch.id;
         let row = row.relative();
-        if !self.may_arrange_here() || self.client.room(channel).is_some() {
+        if !self.may_move(channel) {
             return row;
         }
         let line = match self.carried_over() {
@@ -302,16 +327,11 @@ impl Shell {
             }) if over == channel => Some(after),
             _ => None,
         };
-        let drag = ListDrag {
-            cargo: Cargo::Channel(channel),
-            name: ch.name.clone(),
-        };
         let section = self.section_holding(channel);
         // Not from Quiet's own rows: what's beside them there isn't where they are.
         let mut under_quiet = blocks.iter().filter(|b| b.group == Group::Quiet);
         let quiet = under_quiet.any(|b| b.shown.contains(&channel));
-        self.picks_up(row, drag, cx)
-            .key_context(ARRANGED)
+        row.key_context(ARRANGED)
             .on_action(
                 cx.listener(move |this, _: &MoveUp, _, cx| this.move_channel(channel, true, cx)),
             )

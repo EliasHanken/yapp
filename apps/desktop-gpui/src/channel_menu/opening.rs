@@ -255,6 +255,7 @@ impl Shell {
         self.person_menu.settle(window, cx);
         self.settle_workspace_menu(window, cx);
         self.settle_section_menu(window, cx);
+        self.settle_list_keys(window, cx);
     }
 
     /// The open menu, if it's `channel`'s and was opened at `place`: draw it in what was
