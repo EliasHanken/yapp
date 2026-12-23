@@ -414,9 +414,9 @@ pub struct Ready {
     /// when the server wasn't told, and from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_origin: Option<String>,
-    /// The server's release, such as `0.0.1` or `0.0.1 (abc1234)`, for Settings → About
-    /// and bug reports: said only to signed-in connections, never on a public endpoint.
-    /// Missing from older servers.
+    /// The server's release, such as `0.0.1` or `0.0.1 (abc1234)`, for Settings › About and
+    /// updates and for bug reports: said only to signed-in connections, never on a public
+    /// endpoint. Missing from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_version: Option<String>,
 }

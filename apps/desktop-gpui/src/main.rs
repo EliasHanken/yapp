@@ -195,6 +195,7 @@ mod ui_font;
 mod undo_send;
 mod unread;
 mod unsent;
+mod update_notice;
 mod updates;
 mod user_card;
 mod views;

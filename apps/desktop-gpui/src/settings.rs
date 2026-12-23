@@ -226,7 +226,7 @@ impl SettingsTab {
             SettingsTab::GitHub => "Cards for links to pull requests, issues and runs.",
             SettingsTab::Invites => "Invite links that let people join this server.",
             SettingsTab::RateLimits => "Who ran into this server's limits lately.",
-            SettingsTab::About => "This version of YAPP, the server it talks to, and updates.",
+            SettingsTab::About => "New versions, this one, and the server it talks to.",
         }
     }
 
@@ -252,7 +252,7 @@ impl SettingsTab {
             SettingsTab::GitHub => "GitHub",
             SettingsTab::Invites => "Invites",
             SettingsTab::RateLimits => "Rate limits",
-            SettingsTab::About => "About",
+            SettingsTab::About => "About and updates",
         }
     }
 }
@@ -267,7 +267,7 @@ pub enum SettingsEvent {
     RestartToUpdate,
     /// See the app as someone with only this role would (Settings › Roles).
     TryOut(crate::trying_out::Trial),
-    /// Show this version's notes again (Settings › About).
+    /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
     /// Deleting the account was asked for: the server ends this session as it answers,
     /// so the shell waits for that answer before signing out.
@@ -364,7 +364,7 @@ pub struct SettingsPanel {
     workspace_ai: Option<Entity<ai_tools::workspace::WorkspaceAiToolsPage>>,
     /// Cards for links to GitHub, on a server that has them.
     github: Option<Entity<github::GitHubPage>>,
-    /// The app's updater, for About (none in tests).
+    /// The app's updater, for About and updates (none in most tests).
     updates: Option<Entity<crate::updates::Updates>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,

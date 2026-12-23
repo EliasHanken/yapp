@@ -292,6 +292,11 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("blur", Video, "Effect"),
         ("mirror", Video, "Mirror my view"),
         ("screenshot", Sharing, QUICK_CAPTURE),
+        ("update", About, "Updates"),
+        ("new version", About, "Updates"),
+        ("restart", About, "Updates"),
+        ("version", About, "Version"),
+        ("about", About, "About and updates"),
     ] {
         let first = found(query).first().copied();
         assert_eq!(first, Some(Found { tab, name }), "{query}");

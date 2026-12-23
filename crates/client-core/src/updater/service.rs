@@ -1,6 +1,6 @@
 //! The updater as the app runs it (beta slice 3, step 6; ADR-0018): on its schedule or
 //! when asked, check the chosen channel, download a newer version, swap it in and then
-//! wait for a restart. What happened is an [`UpdateStatus`] for Settings › About. A
+//! wait for a restart. What happened is an [`UpdateStatus`] for Settings › About and updates. A
 //! refused manifest is never "up to date": each refusal says what it is.
 
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use yapp_updater::{
 use super::swap::{Install, Installer, ManualReason, SwapError, System, can_swap, finish_previous};
 use super::{CheckError, DownloadFailure, SerialStore, StoreError, UpdateCheck, UpdateCheckConfig};
 
-/// What the updater last did, as Settings › About says it.
+/// What the updater last did, as Settings › About and updates says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateStatus {
     /// No check yet since the app started.

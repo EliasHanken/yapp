@@ -172,13 +172,13 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             ("Crash reports", "telemetry diagnostics send errors bugs"),
         ],
         SettingsTab::About => &[
-            ("YAPP", "app version what's new changelog"),
-            ("Server", "address url host"),
-            ("Server version", ""),
             (
                 "Updates",
-                "upgrade version check new download beta stable channel",
+                "upgrade version check new download restart beta stable channel",
             ),
+            ("Version", "yapp app this what's new changelog release"),
+            ("Server", "address url host"),
+            ("Server version", ""),
         ],
         SettingsTab::Blocked
         | SettingsTab::AiTools
