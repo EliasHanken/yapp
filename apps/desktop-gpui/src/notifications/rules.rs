@@ -95,8 +95,8 @@ pub struct Notice {
     pub tag: Tag,
     pub title: String,
     pub body: String,
-    /// It offers Join: an event whose voice channel people gather in.
-    pub joins: bool,
+    /// The word that joins the voice channel people gather in for an event, if it offers it.
+    pub joins: Option<&'static str>,
 }
 
 /// What to do with the system's notifications.
@@ -184,8 +184,10 @@ pub struct DueEvent {
     pub at: Where,
     /// When it is, on your clock.
     pub when: String,
-    /// There's a way into its voice channel now.
-    pub joins: bool,
+    /// It's on already: you answered late, or this device was off.
+    pub started: bool,
+    /// What joins its voice channel, if there's a way in now.
+    pub joins: Option<&'static str>,
 }
 
 /// What a click on a notification asks for.
@@ -207,10 +209,11 @@ pub enum Click {
         channel: ChannelId,
         message: MessageId,
     },
-    /// Join the event's voice channel.
+    /// Join the event's voice channel, with a button that said `said`.
     JoinEvent {
         channel: ChannelId,
         message: MessageId,
+        said: &'static str,
     },
 }
 
@@ -224,8 +227,18 @@ impl Click {
 /// The action ids of a call notification's buttons.
 pub const ANSWER: &str = "answer";
 pub const DECLINE: &str = "decline";
-/// And of an event's.
-pub const JOIN: &str = "join";
+/// And of an event's, by what they say (`room_row::join_word`): a press may come much later,
+/// when joining would do something else.
+const JOINS: [(&str, &str); 3] = [
+    ("join", "Join"),
+    ("join-here", "Join here"),
+    ("switch", "Switch"),
+];
+
+/// The button that joins an event's voice channel and says `word`: its id, and that.
+pub fn join_button(word: &str) -> Option<(&'static str, &'static str)> {
+    JOINS.into_iter().find(|(_, says)| *says == word)
+}
 
 /// `click` as it stands with the calls ringing you now: one for a call that has stopped
 /// ringing (an old notification left behind) at most opens its conversation, so it can
@@ -266,7 +279,7 @@ fn of_your_seat(tag: Tag, line: String, body: &str, focused: bool) -> Option<Pos
             tag,
             title: line,
             body: body.into(),
-            joins: false,
+            joins: None,
         })
     })
 }
@@ -302,8 +315,13 @@ pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
         (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
         (Tag::Reminder { channel, message }, None) => Some(Click::Reminder { channel, message }),
         (Tag::Event { channel, message }, None) => Some(Click::Event { channel, message }),
-        (Tag::Event { channel, message }, Some(JOIN)) => {
-            Some(Click::JoinEvent { channel, message })
+        (Tag::Event { channel, message }, Some(button)) => {
+            let (_, said) = JOINS.into_iter().find(|(id, _)| *id == button)?;
+            Some(Click::JoinEvent {
+                channel,
+                message,
+                said,
+            })
         }
         _ => None,
     }
@@ -394,7 +412,7 @@ impl Notices {
             tag: Tag::Message(place.channel),
             title: text::title(&a.sender, &place.at),
             body: text::body(&a.content, a.mentions_you, s.prefs.previews),
-            joins: false,
+            joins: None,
         })]
     }
 
@@ -417,7 +435,7 @@ impl Notices {
                 tag: Tag::Call(ring.id),
                 title,
                 body,
-                joins: false,
+                joins: None,
             }));
         }
         self.ringing = ringing;
@@ -451,7 +469,7 @@ impl Notices {
                 },
                 title,
                 body,
-                joins: false,
+                joins: None,
             }));
         }
         posts
@@ -468,7 +486,7 @@ impl Notices {
             return posts;
         }
         for e in due {
-            let (title, body) = text::event(&e.name, &e.at, &e.when, s.prefs.previews);
+            let (title, body) = text::event(&e.name, e.started, &e.at, &e.when, s.prefs.previews);
             self.events_shown.insert(e.message, e.channel);
             posts.push(Post::Show(Notice {
                 tag: Tag::Event {
@@ -685,7 +703,7 @@ mod tests {
                 tag: Tag::Message(channel(7)),
                 title: "Bob".into(),
                 body: "lunch?".into(),
-                joins: false,
+                joins: None,
             })]
         );
     }
@@ -866,7 +884,7 @@ mod tests {
                 tag: Tag::Message(channel(7)),
                 title: "Bob".into(),
                 body: "d".into(),
-                joins: false,
+                joins: None,
             })],
             "same tag: it replaces the first"
         );
@@ -1022,7 +1040,7 @@ mod tests {
                 tag: Tag::Call(call(7, 1000)),
                 title: "Bob is calling you".into(),
                 body: "Voice call".into(),
-                joins: false,
+                joins: None,
             })]
         );
         assert_eq!(n.rings(&[ring(7)], &s), vec![], "still the same ring");
@@ -1256,7 +1274,8 @@ mod tests {
             name: "Board games".into(),
             at: general().at,
             when: "Fri 8 January, 20:00–23:00".into(),
-            joins: false,
+            started: false,
+            joins: None,
         }
     }
 
@@ -1319,6 +1338,21 @@ mod tests {
     }
 
     #[test]
+    fn one_told_of_after_its_start_is_on_now() {
+        let (mut n, _) = online();
+        let mut title = |name: &str| {
+            let late = DueEvent {
+                name: name.into(),
+                started: true,
+                ..starting(1)
+            };
+            shown(&n.events(&[late], &[], &away()))[0].0.clone()
+        };
+        assert_eq!(title("Board games"), "On now: Board games");
+        assert_eq!(title(""), "An event is on now");
+    }
+
+    #[test]
     fn an_events_notification_opens_it() {
         let (channel, message) = (channel(50), MessageId::from_uuid(id(7)));
         let tag = Tag::Event { channel, message };
@@ -1326,9 +1360,18 @@ mod tests {
         let click = clicked(&tag.encode(), None).unwrap();
         assert_eq!(click, Click::Event { channel, message });
         assert_eq!(still_current(click, &[]), Some(click));
-        let click = clicked(&tag.encode(), Some(JOIN)).unwrap();
-        assert_eq!(click, Click::JoinEvent { channel, message });
-        assert_eq!(still_current(click, &[]), Some(click));
-        assert!(click.brings_back());
+        for word in ["Join", "Join here", "Switch"] {
+            let (id, said) = join_button(word).unwrap();
+            let click = clicked(&tag.encode(), Some(id)).unwrap();
+            let join = Click::JoinEvent {
+                channel,
+                message,
+                said,
+            };
+            assert_eq!((click, said), (join, word));
+            assert_eq!(still_current(click, &[]), Some(click));
+            assert!(click.brings_back());
+        }
+        assert_eq!(clicked(&tag.encode(), Some("else")), None);
     }
 }

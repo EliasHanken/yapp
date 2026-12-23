@@ -12,7 +12,7 @@ pub mod rules;
 pub mod text;
 
 pub use rules::Notices;
-use rules::{ANSWER, DECLINE, JOIN, Post, Tag};
+use rules::{ANSWER, DECLINE, Post, Tag, join_button};
 
 /// The Windows AppUserModelID and the name the system shows for the app.
 pub const APP_ID: &str = "YAPP.Desktop";
@@ -52,17 +52,13 @@ pub fn deliver(posts: Vec<Post>, out: &mut impl Notifier) {
 
 /// The notice as GPUI posts it, with its buttons: a call's, and an event's you can join.
 fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotification {
-    let buttons: &'static [(&'static str, &'static str)] = match notice.tag {
-        Tag::Call(_) => &[(ANSWER, "Answer"), (DECLINE, "Decline")],
-        Tag::Event { .. } if notice.joins => &[(JOIN, "Join")],
-        Tag::Message(_)
-        | Tag::Reminder { .. }
-        | Tag::Event { .. }
-        | Tag::Moved(_)
-        | Tag::Disconnected(_) => &[],
+    let buttons = match notice.tag {
+        Tag::Call(_) => vec![(ANSWER, "Answer"), (DECLINE, "Decline")],
+        Tag::Event { .. } => (notice.joins.and_then(join_button)).into_iter().collect(),
+        Tag::Message(_) | Tag::Reminder { .. } | Tag::Moved(_) | Tag::Disconnected(_) => Vec::new(),
     };
-    let actions = (buttons.iter())
-        .map(|&(id, label)| SystemNotificationAction {
+    let actions = (buttons.into_iter())
+        .map(|(id, label)| SystemNotificationAction {
             id: SharedString::new_static(id),
             label: SharedString::new_static(label),
         })
@@ -108,7 +104,7 @@ mod tests {
             tag,
             title: "Bob".into(),
             body: body.into(),
-            joins: false,
+            joins: None,
         }
     }
 
@@ -157,7 +153,7 @@ mod tests {
             message: yapp_domain::MessageId::new(),
         };
         let mut out = Fake::default();
-        for joins in [true, false] {
+        for joins in [Some("Join"), Some("Switch"), None] {
             let notice = Notice {
                 joins,
                 ..notice(tag, "Fri 8 January")
@@ -168,8 +164,12 @@ mod tests {
             n.actions.iter().map(|a| a.label.to_string()).collect()
         };
         assert_eq!(labels(&out.shown[0]), ["Join"]);
-        assert_eq!(out.shown[0].actions[0].id.as_ref(), JOIN);
-        assert!(labels(&out.shown[1]).is_empty());
+        assert_eq!(
+            labels(&out.shown[1]),
+            ["Switch"],
+            "it takes you out of a call"
+        );
+        assert!(labels(&out.shown[2]).is_empty());
     }
 
     #[test]
@@ -199,7 +199,7 @@ mod tests {
             tag: Tag::Message(ChannelId::new()),
             title: r#"<image src="x"/>Bob & co"#.into(),
             body: "</text><action content='x'/>".into(),
-            joins: false,
+            joins: None,
         }
     }
 

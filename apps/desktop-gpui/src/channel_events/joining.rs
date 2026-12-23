@@ -32,12 +32,45 @@ pub(crate) enum Door {
     OnlySome,
 }
 
-/// The voice channel an event is in, if you can see it.
+/// The voice channel an event is in, one you can see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VoiceRoom {
+    pub(super) room: ChannelId,
+    pub(super) name: String,
+}
+
+/// The same as it's drawn now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VoicePlace {
     /// Its name; and that you can't join it, if so and the door doesn't say it.
     pub(crate) name: String,
     pub(crate) door: Door,
+}
+
+impl VoiceRoom {
+    /// It and its door at `now`: that changes by the time, and with where you are.
+    pub(super) fn at(
+        &self,
+        event: &EventDto,
+        now: OffsetDateTime,
+        client: &ClientHandle,
+    ) -> VoicePlace {
+        let door = door(event, now, client);
+        let unsaid = door != Door::OnlySome && !client.may_use(self.room, ChannelUse::Join);
+        let name = match unsaid {
+            true => format!("{}, which only some roles may join", self.name),
+            false => self.name.clone(),
+        };
+        VoicePlace { name, door }
+    }
+}
+
+impl WayIn {
+    /// Whether a press on a button that said `said`, maybe a while ago, meant this: one that
+    /// said Join doesn't take you out of a call.
+    pub(crate) fn is_as_said(self, said: &str) -> bool {
+        self.word == said || self.word == join_word(self.room, None)
+    }
 }
 
 /// Whether people gather for `event`, or it's on.
@@ -46,11 +79,12 @@ fn gathers(event: &EventDto, now: OffsetDateTime) -> bool {
     answerable(event, now) && event.dates.first().is_some_and(|d| near(d.starts_at))
 }
 
-/// The door of `room`, which `event` is in.
-fn door(room: ChannelId, event: &EventDto, now: OffsetDateTime, client: &ClientHandle) -> Door {
-    if !gathers(event, now) || client.voice_here() == Some(room) {
+/// The door of the voice channel `event` is in.
+fn door(event: &EventDto, now: OffsetDateTime, client: &ClientHandle) -> Door {
+    let room = client.event_room(event).filter(|_| gathers(event, now));
+    let Some(room) = room.filter(|room| client.voice_here() != Some(*room)) else {
         return Door::Quiet;
-    }
+    };
     if !client.may_use(room, ChannelUse::Join) {
         return Door::OnlySome;
     }
@@ -60,14 +94,14 @@ fn door(room: ChannelId, event: &EventDto, now: OffsetDateTime, client: &ClientH
     })
 }
 
-/// The way into `event`'s voice channel, if you can see it and there's one now.
+/// The way into `event`'s voice channel, if you can see it and there's one now. Asked again
+/// at the press.
 pub(crate) fn way_in(
     event: &EventDto,
     now: OffsetDateTime,
     client: &ClientHandle,
 ) -> Option<WayIn> {
-    let room = event.mine.as_ref()?.voice_channel?;
-    match door(room, event, now, client) {
+    match door(event, now, client) {
         Door::Open(way) => Some(way),
         Door::Quiet | Door::OnlySome => None,
     }
@@ -75,17 +109,11 @@ pub(crate) fn way_in(
 
 impl Shell {
     /// The voice channel `event` is in, if you can see it.
-    pub(super) fn voice_place_of(&self, event: &EventDto) -> Option<VoicePlace> {
+    pub(super) fn event_room_of(&self, event: &EventDto) -> Option<VoiceRoom> {
         let room = event.mine.as_ref()?.voice_channel?;
         let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
         let name = channels.find(|c| c.id == room)?.name.clone();
-        let door = door(room, event, OffsetDateTime::now_utc(), &self.client);
-        let unsaid = door != Door::OnlySome && !self.client.may_use(room, ChannelUse::Join);
-        let name = match unsaid {
-            true => format!("{name}, which only some roles may join"),
-            false => name,
-        };
-        Some(VoicePlace { name, door })
+        Some(VoiceRoom { room, name })
     }
 }
 

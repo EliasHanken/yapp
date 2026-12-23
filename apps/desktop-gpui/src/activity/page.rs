@@ -36,6 +36,7 @@ use crate::ui::button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::icon_button::IconButton;
 use crate::ui::section_label::section_label;
+use crate::ui::steady::steady_button;
 use crate::ui::tooltip::Tooltip;
 
 /// Every row is as tall, so one whose words change moves nothing.
@@ -91,7 +92,7 @@ pub(crate) struct ActivityPage {
     /// The pointer is on the list.
     pointed_at: bool,
     images: ProfileImages,
-    /// When people start or stop gathering for an event on a row.
+    /// When an event's row says something else, or people start or stop gathering for it.
     next_look: NextLook,
 }
 
@@ -273,11 +274,17 @@ impl ActivityPage {
         cx.notify();
     }
 
+    fn time_passed(&mut self, cx: &mut Context<Self>) {
+        self.board.reword_events();
+        cx.notify();
+    }
+
     /// The way into the voice channel of the event `row` is about, while there is one.
     fn way_in(&self, row: &InboxRow) -> Option<WayIn> {
         match &row.about {
             InboxAbout::Event { event, .. } => {
-                way_in(event, OffsetDateTime::now_utc(), &self.client)
+                let event = self.client.event_shown(event);
+                way_in(&event, OffsetDateTime::now_utc(), &self.client)
             }
             _ => None,
         }
@@ -517,22 +524,24 @@ impl ActivityPage {
         });
         if let InboxAbout::Event { event, .. } = &listed.row.about {
             let at = (OffsetDateTime::now_utc(), &self.tz);
-            (self.next_look).after(event, at, |_: &mut Self, cx| cx.notify(), cx);
+            (self.next_look).after(event, at, Self::time_passed, cx);
         }
         let join = self.way_in(&listed.row).map(|way| {
             let name = format!("{}: {}", way.word, listed.words.title);
-            button::secondary_button(("activity-join", ix), way.word, &t)
+            let button = button::secondary_button(("activity-join", ix), way.word, &t)
                 .flex_none()
                 // The list's own J does it.
                 .tab_stop(false)
                 .aria_label(SharedString::from(name))
-                .debug_selector(move || format!("activity-join-{ix}"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    // Not also a click on the row.
-                    cx.stop_propagation();
+                .debug_selector(move || format!("activity-join-{ix}"));
+            let page = cx.entity().downgrade();
+            let id = SharedString::from(format!("activity-join-{key:?}"));
+            steady_button(id, button, move |window, cx| {
+                let _ = page.update(cx, |this, cx| {
                     window.focus(&this.rows, cx);
                     this.join(key, cx)
-                }))
+                });
+            })
         });
         let face = listed.words.face.clone();
         row.child(self.render_face(&face, cx))

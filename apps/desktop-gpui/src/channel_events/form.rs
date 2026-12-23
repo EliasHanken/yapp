@@ -60,6 +60,8 @@ pub(crate) enum EventFormEvent {
 #[derive(Clone)]
 pub(crate) struct Place {
     pub(crate) channel: ChannelId,
+    /// Before its name in the list: a voice channel's, which has no `#`.
+    pub(crate) sign: Option<Icon>,
     /// `#general`.
     pub(crate) name: String,
     /// The same among those of other workspaces: `#general, Acme`.
@@ -77,8 +79,9 @@ pub(crate) struct EventForm {
     places: Vec<Place>,
     at: usize,
     place: Entity<Dropdown>,
-    /// The same for every try, so one whose answer got lost isn't made twice.
-    key: ClientMessageId,
+    /// One for each of `places`, the same for every try there: one whose answer got lost
+    /// isn't made twice.
+    keys: Vec<ClientMessageId>,
     name: Entity<TextInput>,
     when: Entity<TextInput>,
     /// What's in `when`, as it was read when it was written.
@@ -174,6 +177,7 @@ impl EventForm {
         subs.push(cx.subscribe(&when, |this, when, _: &Changed, cx| {
             this.starts.read(when.read(cx).text(), Timestamp::now());
         }));
+        let keys = places.iter().map(|_| ClientMessageId::new()).collect();
         let place = cx.new(|cx| Dropdown::new("event-channel", "Channel", theme, cx));
         subs.push(cx.subscribe(&place, |this, _, Picked(ix), cx| this.move_to(*ix, cx)));
         let length = cx.new(|cx| Dropdown::new("event-length", "How long", theme, cx));
@@ -200,7 +204,7 @@ impl EventForm {
             places,
             at,
             place,
-            key: ClientMessageId::new(),
+            keys,
             name,
             when,
             starts,
@@ -232,8 +236,6 @@ impl EventForm {
             return;
         }
         self.at = ix;
-        // One made there is another than one that may have been made where it was.
-        self.key = ClientMessageId::new();
         let there = |id: &ChannelId| self.voice_channels().iter().any(|(c, _)| c == id);
         self.in_voice = self.in_voice.filter(there);
         self.error = None;
@@ -273,7 +275,10 @@ impl EventForm {
         self.voice
             .update(cx, |d, cx| d.set_options(labels, Some(at), cx));
         let places = self.places.iter();
-        let labels = places.map(|p| DropdownOption::new(p.full_name.clone()));
+        let labels = places.map(|p| DropdownOption {
+            sign: p.sign,
+            ..DropdownOption::new(p.full_name.clone())
+        });
         let (labels, at) = (labels.collect(), Some(self.at));
         self.place.update(cx, |d, cx| d.set_options(labels, at, cx));
         cx.notify();
@@ -303,7 +308,7 @@ impl EventForm {
         let Ok(input) = self.filled_in(Timestamp::now(), cx) else {
             return cx.notify();
         };
-        let (client, key) = (self.client.clone(), self.key);
+        let (client, key) = (self.client.clone(), self.keys[self.at]);
         let job = match &self.subject {
             Subject::New { .. } => {
                 let channel = self.places[self.at].channel;
@@ -600,6 +605,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let place = Place {
                 channel: ChannelId::new(),
+                sign: None,
                 name: "#general".to_owned(),
                 full_name: "#general, Acme".to_owned(),
                 voice_channels: voice,
@@ -615,6 +621,25 @@ mod tests {
         Subject::New {
             name: String::new(),
         }
+    }
+
+    /// Create, whose answer was lost, another channel, and back again.
+    #[gpui::test]
+    fn going_to_another_channel_and_back_doesnt_make_it_twice(cx: &mut TestAppContext) {
+        let (view, cx, _kept) = open(cx, a_new_one());
+        view.update(cx, |f, cx| {
+            let other = Place {
+                channel: ChannelId::new(),
+                ..f.places[0].clone()
+            };
+            f.places.push(other);
+            f.keys.push(ClientMessageId::new());
+            let first = f.keys[f.at];
+            f.move_to(1, cx);
+            assert_ne!(f.keys[f.at], first, "that would be another event");
+            f.move_to(0, cx);
+            assert_eq!(f.keys[f.at], first);
+        });
     }
 
     #[gpui::test]

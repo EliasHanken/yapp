@@ -207,7 +207,8 @@ impl Shell {
                     name: e.name.clone(),
                     at,
                     when: crate::channel_events::words::when(date, e.minutes, now, &self.tz),
-                    joins: way_in(e, now, &self.client).is_some(),
+                    started: crate::channel_events::words::has_started(e, now),
+                    joins: way_in(e, now, &self.client).map(|way| way.word),
                 })
             })
             .collect();
@@ -287,12 +288,18 @@ impl Shell {
                     }
                 }
             }
-            Click::JoinEvent { channel, message } => {
-                // Its notification may be from a while ago: it may be over, or the channel
-                // closed to you. Then it's as good as a click on it.
+            Click::JoinEvent {
+                channel,
+                message,
+                said,
+            } => {
+                // Its notification may be from a while ago: it may be over, the channel closed
+                // to you, or you in a call that Join didn't speak of. Then it's as good as a
+                // click on it.
                 let now = time::OffsetDateTime::now_utc();
                 let event = self.coming_event(message);
-                match event.and_then(|e| way_in(&e, now, &self.client)) {
+                let way = event.and_then(|e| way_in(&e, now, &self.client));
+                match way.filter(|way| way.is_as_said(said)) {
                     Some(way) => self.join_voice(way.room, cx),
                     None => self.notification_clicked(Click::Event { channel, message }, cx),
                 }

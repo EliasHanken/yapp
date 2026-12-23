@@ -122,7 +122,7 @@ fn about(about: &InboxAbout) -> (Face, String, String) {
             };
             (
                 Face::Icon(Icon::Calendar),
-                event_words::coming_up(&event.name),
+                event_words::coming_up(&event.name, event_words::has_started(event, now)),
                 text,
             )
         }

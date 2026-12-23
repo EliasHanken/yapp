@@ -90,18 +90,25 @@ pub fn reminder(
     (title, body)
 }
 
-/// An event you answered that starts soon: the title and the body. With previews off,
-/// neither what it's called nor where it is. `name` is empty if you blocked its maker.
-pub fn event(name: &str, place: &Where, when: &str, previews: bool) -> (String, String) {
+/// An event you answered that starts soon, or has `started`: the title and the body. With
+/// previews off, neither what it's called nor where it is. `name` is empty if you blocked
+/// its maker.
+pub fn event(
+    name: &str,
+    started: bool,
+    place: &Where,
+    when: &str,
+    previews: bool,
+) -> (String, String) {
     if !previews {
-        return (coming_up(""), when.to_owned());
+        return (coming_up("", started), when.to_owned());
     }
     let body = match place {
         Where::Direct => when.to_owned(),
         Where::Group(people) => format!("{when}, in {people}"),
         Where::Channel { name, workspace } => format!("{when}, in #{name} ({workspace})"),
     };
-    (coming_up(name), body)
+    (coming_up(name, started), body)
 }
 
 /// A call ringing you: the title and the body.

@@ -24,6 +24,7 @@ use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::menu::{Menu, MenuItem};
 use crate::ui::pill;
+use crate::ui::steady::steady_button;
 
 /// The widest an event's card gets, as a poll's.
 pub(super) const CARD_WIDTH: f32 = 420.0;
@@ -38,7 +39,7 @@ pub(crate) enum Act {
     Cancel,
     Delete,
     ShowInChannel,
-    /// Join its voice channel.
+    /// Join its voice channel, this one.
     Join(ChannelId),
 }
 
@@ -258,14 +259,17 @@ fn answers(event: &EventDto, around: &Around<'_>, act: OnAct) -> Option<AnyEleme
                 .into_any_element(),
         ),
         Door::Open(way) => {
-            let (id, act) = (format!("event-join-{}", event.message_id), act.clone());
-            let selector = id.clone();
+            let id = SharedString::from(format!("event-join-{}", event.message_id));
+            let (selector, act) = (id.to_string(), act.clone());
             let name = format!("{} {}, {}", way.word, voice.name, event.name);
-            let button = button::primary_button(SharedString::from(id), way.word, true, &t)
+            let button = button::primary_button(id.clone(), way.word, true, &t)
                 .aria_label(SharedString::from(name))
-                .debug_selector(move || selector)
-                .on_click(move |_, window, cx| act(Act::Join(way.room), window, cx));
-            Some(button.into_any_element())
+                .debug_selector(move || selector);
+            // It comes by itself, and moves when an answer beside it goes.
+            let steady = steady_button(id, button, move |window, cx| {
+                act(Act::Join(way.room), window, cx)
+            });
+            Some(steady.into_any_element())
         }
     });
     Some(
