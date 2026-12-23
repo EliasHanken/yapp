@@ -2,7 +2,7 @@
 //! Going, about one date and shown to everyone who reads the channel.
 
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
-use time::Date;
+use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 use yapp_domain::{ChannelEventId, ChannelId, MessageId, RemindBefore, UserId};
 use yapp_protocol::channel_events::EventDto;
@@ -59,6 +59,9 @@ async fn lock(
 }
 
 const CANCELLED: AppError = AppError::Conflict("this event was cancelled");
+/// They answered for a time it no longer has. The app says it to people as it is.
+const MOVED: AppError =
+    AppError::Conflict("this event has a new time, so answer again for that one");
 
 /// Say whether `who` is interested in `event`, and how long before it they want to be
 /// reminded of the dates they come to.
@@ -103,26 +106,29 @@ pub(super) async fn interest(
     finish(tx, who, channel, found, false).await
 }
 
-/// Say whether `who` is going to `event` on `day`. Saying so is said to everyone there, so
+/// Say whether `who` is going to `event` on `day`, which started `at` when they saw it: a
+/// yes is to that time and no other, a no is a no. Saying so is said to everyone there, so
 /// it stops when posting does; taking it back never does.
 pub(super) async fn going(
     pool: &PgPool,
     who: UserId,
     channel: ChannelId,
     event: ChannelEventId,
-    day: Date,
+    (day, at): (Date, OffsetDateTime),
     going: bool,
 ) -> Result<Answered, AppError> {
     let mut tx = pool.begin().await?;
     let found = lock(&mut tx, who, channel, event).await?;
-    let over: Option<bool> = sqlx::query_scalar(
-        "SELECT ends_at <= now() FROM channel_event_dates WHERE event_id = $1 AND day = $2",
+    let date: Option<(OffsetDateTime, bool)> = sqlx::query_as(
+        "SELECT starts_at, ends_at <= now() FROM channel_event_dates \
+         WHERE event_id = $1 AND day = $2",
     )
     .bind(event.as_uuid())
     .bind(day)
     .fetch_optional(&mut *tx)
     .await?;
-    let over = over.ok_or(AppError::NotFound)?;
+    // Moved to another day, this one is gone.
+    let (starts_at, over) = date.ok_or(MOVED)?;
     let changed = match going {
         true => {
             if found.cancelled {
@@ -130,6 +136,9 @@ pub(super) async fn going(
             }
             if over {
                 return Err(AppError::Conflict("this event is over"));
+            }
+            if starts_at != at {
+                return Err(MOVED);
             }
             peace::ensure_may_act(&mut tx, who, channel).await?;
             say_going(&mut tx, who, event, found.workspace, day).await?

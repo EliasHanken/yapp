@@ -13,12 +13,14 @@
 //!   isn't set, `conflict` with too many coming up. Not in conversations, forums or
 //!   temporary rooms.
 //! - Change it: `PUT /v1/channels/{id}/events/{event}` ([`ChangeEventRequest`], answered
-//!   with the message). Its maker, and those who manage events and outrank its maker. `conflict` if it changed
-//!   since the version you say you saw. A new time asks those going again
-//!   ([`MyEventDto::asked_again`]), and tells everyone who had answered.
+//!   with the message). Its maker, and those who manage events unless its maker is above
+//!   them. `conflict` if it changed since the version you say you saw. A new time asks
+//!   those going again ([`MyEventDto::asked_again`]), but for whoever moved it, and tells
+//!   everyone who had answered.
 //! - Cancel it: `POST …/{event}/cancel`, answered with the message. It stays on its card.
 //! - Interested: `PUT …/{event}/interest` ([`InterestRequest`]); going, one date at a time:
-//!   `PUT …/{event}/going/{day}` ([`GoingRequest`]). Both answer [`EventResponse`].
+//!   `PUT …/{event}/going/{day}` ([`GoingRequest`], `conflict` if it moved
+//!   since you saw it). Both answer [`EventResponse`].
 //! - Everyone going on a date: `GET …/{event}/going/{day}` ([`EventPeopleResponse`]).
 //! - Put your reminder away: `DELETE …/{event}/reminder`, `204`.
 //! - Who may make one: `GET`/`PUT /v1/workspaces/{id}/event-settings`
@@ -36,7 +38,7 @@
 use serde::{Deserialize, Serialize};
 use time::{Date, OffsetDateTime, Time};
 use yapp_domain::{
-    ChannelEventId, ChannelId, ClientMessageId, EventMakers, MessageId, RemindBefore,
+    ChannelEventId, ChannelId, ClientMessageId, EventMakers, MessageId, RemindBefore, Seq,
 };
 
 use crate::http::UserDto;
@@ -71,8 +73,9 @@ pub struct EventTimeDto {
 pub struct EventDto {
     pub id: ChannelEventId,
     pub channel_id: ChannelId,
-    /// The message it's shown by.
+    /// The message it's shown by, and where that is in the channel.
     pub message_id: MessageId,
+    pub message_seq: Seq,
     pub made_by: UserDto,
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -225,6 +228,11 @@ pub struct InterestRequest {
 #[serde(deny_unknown_fields)]
 pub struct GoingRequest {
     pub going: bool,
+    /// When it starts, as you saw it ([`EventDateDto::starts_at`]): a yes to another time
+    /// than it has now is refused with `conflict`. Taking one back asks only
+    /// that it's still on that day.
+    #[serde(with = "time::serde::rfc3339")]
+    pub starts_at: OffsetDateTime,
 }
 
 /// An event after your answer, with `mine`.

@@ -5,8 +5,12 @@
 
 #[path = "support/peace.rs"]
 mod peace;
+#[path = "support/roles.rs"]
+mod roles;
 #[path = "support/mod.rs"]
 mod support;
+#[path = "support/voice.rs"]
+mod voice;
 
 use std::time::Duration;
 
@@ -17,7 +21,7 @@ use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
 use time::OffsetDateTime;
 use time::macros::format_description;
-use yapp_domain::{ChannelId, ClientMessageId, RemindBefore, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, ClientMessageId, RemindBefore, Switch, UserId, WorkspaceId};
 use yapp_protocol::channel_events::{
     EventChange, EventDto, EventPeopleResponse, EventReminderDto, EventResponse, EventsResponse,
     MyEventDto,
@@ -125,8 +129,9 @@ impl Ctx {
     async fn go(&self, token: &str, e: &EventDto, yes: bool) -> Response {
         let day = json!(e.starts)["day"].as_str().unwrap().to_owned();
         let path = format!("/going/{day}");
-        self.at(token, Method::PUT, e, &path, json!({ "going": yes }))
-            .await
+        let starts_at = &json!(e.dates[0])["starts_at"];
+        let body = json!({ "going": yes, "starts_at": starts_at });
+        self.at(token, Method::PUT, e, &path, body).await
     }
 
     async fn going(&self, token: &str, e: &EventDto) -> Vec<String> {
@@ -497,10 +502,7 @@ async fn an_event_is_for_a_time_ahead_and_a_place_you_can_use(pool: PgPool) {
     );
     assert_eq!(c.mine(&bob).await.voice_channel, Some(private_voice));
     let now = c.event(&bob).await;
-    assert_eq!(
-        c.change(&bob, &now, games()).await.status(),
-        StatusCode::OK
-    );
+    assert_eq!(c.change(&bob, &now, games()).await.status(), StatusCode::OK);
     assert!(!c.event(&bob).await.in_voice);
 }
 
@@ -791,27 +793,101 @@ async fn only_its_maker_and_those_who_manage_events_change_it(pool: PgPool) {
     assert_eq!(c.activity(&bob).await[0].kind, InboxKind::EventCancelled);
 }
 
-/// As with someone's message: their event is changed only by someone above them.
+/// Those who manage events change anyone's but of someone above them.
 #[sqlx::test(migrations = "./migrations")]
-async fn nobody_changes_the_event_of_someone_not_below_them(pool: PgPool) {
+async fn nobody_changes_the_event_of_someone_above_them(pool: PgPool) {
     let c = Ctx::quick(pool).await;
     let alice = c.login("alice").await;
     let (_, mona) = c.joined("mona", c.s.ws_a, "moderator").await;
     let (_, milo) = c.joined("milo", c.s.ws_a, "moderator").await;
     let new = || with(games_in(HOUR), "name", "Chess");
-    for (maker, who) in [(&alice, "the owner's"), (&milo, "another moderator's")] {
+    for (maker, whose, answer) in [
+        (&alice, "the owner's", StatusCode::FORBIDDEN),
+        (&milo, "another moderator's", StatusCode::OK),
+        (&mona, "their own", StatusCode::OK),
+    ] {
         let made = c.make(maker, c.s.a_general, games_in(HOUR)).await;
         let changed = c.change(&mona, &made, new()).await.status();
         let cancelled = c.cancel(&mona, &made).await.status();
-        assert_eq!(
-            (changed, cancelled),
-            (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN),
-            "{who}"
-        );
+        assert_eq!((changed, cancelled), (answer, answer), "{whose}");
     }
-    let own = c.make(&mona, c.s.a_general, games_in(HOUR)).await;
-    assert_eq!(c.change(&mona, &own, new()).await.status(), StatusCode::OK);
-    assert_eq!(c.cancel(&mona, &own).await.status(), StatusCode::OK);
+}
+
+/// The switch makes nobody staff: it opens members' and other hosts' events, and shields its
+/// holder from nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_event_host_is_no_moderator(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (_, mona) = c.joined("mona", c.s.ws_a, "moderator").await;
+    let host = c.role(&alice, "Event host", &[Switch::ManageEvents]).await;
+    let (hana_id, hana) = c.joined("hana", c.s.ws_a, "member").await;
+    let (hugo_id, hugo) = c.joined("hugo", c.s.ws_a, "member").await;
+    for id in [hana_id, hugo_id] {
+        assert_eq!(c.give(&alice, id, host).await, StatusCode::NO_CONTENT);
+    }
+    let new = || with(games_in(HOUR), "name", "Chess");
+    for (maker, whose, answer) in [
+        (&bob, "a member's", StatusCode::OK),
+        (&hugo, "another host's", StatusCode::OK),
+        (&mona, "a moderator's", StatusCode::FORBIDDEN),
+        (&alice, "the owner's", StatusCode::FORBIDDEN),
+    ] {
+        let made = c.make(maker, c.s.a_general, games_in(HOUR)).await;
+        let changed = c.change(&hana, &made, new()).await.status();
+        let cancelled = c.cancel(&hana, &made).await.status();
+        assert_eq!((changed, cancelled), (answer, answer), "{whose}");
+    }
+    let theirs = c.make(&hana, c.s.a_general, games_in(HOUR)).await;
+    c.delete_message_of(&mona, &theirs).await;
+    let timed_out = c.time_out(&mona, c.s.ws_a, hana_id, 10).await;
+    assert!(timed_out.is_success(), "{timed_out}");
+}
+
+/// They saw one time and it has another: also when that's the same day, or a day later.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_yes_to_the_old_time_isnt_one_to_the_new(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let mut seen = c.make(&alice, c.s.a_general, games_in(2 * HOUR)).await;
+    for hours in [3, 4 + 24] {
+        let now = c.event(&alice).await;
+        let moved = c.change(&alice, &now, games_in(hours * HOUR)).await;
+        assert_eq!(moved.status(), StatusCode::OK);
+        // As Bob's app has it until it hears of the move.
+        let r = c.go(&bob, &seen, true).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT, "{hours}");
+        let now = c.event(&bob).await;
+        assert_eq!(now.dates[0].going_count, 0);
+        assert!(now.mine.as_ref().unwrap().going.is_empty());
+        let said = answer(c.go(&bob, &now, true).await).await.event;
+        assert_eq!(said.dates[0].going_count, 1);
+        seen = now;
+    }
+    // A new name alone is no reason to ask twice.
+    let now = c.event(&alice).await;
+    let (_, dora) = c.joined("dora", c.s.ws_a, "member").await;
+    let mut new = json!({ "name": "Chess", "starts": now.starts, "minutes": 120 });
+    new["text"] = json!("");
+    assert_eq!(c.change(&alice, &now, new).await.status(), StatusCode::OK);
+    answer(c.go(&dora, &now, true).await).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_moves_it_isnt_asked_about_their_own_move(pool: PgPool) {
+    let c = Ctx::quick(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let made = c.make(&alice, c.s.a_general, games_in(2 * HOUR)).await;
+    for token in [&alice, &bob] {
+        answer(c.go(token, &made, true).await).await;
+    }
+    let r = c.change(&alice, &made, games_in(3 * HOUR)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let now = c.event(&alice).await;
+    assert_eq!(c.going(&alice, &now).await, ["alice"]);
+    let mine = now.mine.unwrap();
+    assert_eq!((mine.going.len(), mine.asked_again.len()), (1, 0));
+    assert_eq!(c.mine(&bob).await.asked_again.len(), 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -889,13 +965,25 @@ async fn deleting_a_cancelled_one_tells_whoever_didnt_know_yet(pool: PgPool) {
     let c = Ctx::quick(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let (_, dora) = c.joined("dora", c.s.ws_a, "member").await;
+    let (kim_id, kim) = c.joined("kim", c.s.ws_a, "member").await;
     let off = c.make(&alice, c.s.a_general, games_in(2 * HOUR)).await;
     for token in [&bob, &dora] {
         answer(c.go(token, &off, true).await).await;
     }
     assert_eq!(c.cancel(&alice, &off).await.status(), StatusCode::OK);
     c.finish_all(&dora).await;
+    // Kim's line about it is of an earlier move, as they said no since.
+    sqlx::query(
+        "INSERT INTO inbox_items (user_id, message_id, kind, event_at) \
+         VALUES ($1, $2, 'event_moved', now())",
+    )
+    .bind(kim_id.as_uuid())
+    .bind(off.message_id.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
     c.delete_message_of(&alice, &off).await;
+    assert!(c.activity(&kim).await.is_empty(), "they weren't coming");
     let news = c.activity(&bob).await;
     assert_eq!((news.len(), news[0].kind), (1, InboxKind::EventRemoved));
     assert_eq!(news[0].event_at, Some(off.dates[0].starts_at));
@@ -1055,10 +1143,10 @@ async fn going_is_said_to_everyone_and_interested_to_nobody(pool: PgPool) {
             Method::PUT,
             &made,
             "/going/2031-01-01",
-            json!({ "going": true }),
+            json!({ "going": true, "starts_at": "2031-01-01T20:00:00Z" }),
         )
         .await;
-    assert_eq!(r.status(), StatusCode::NOT_FOUND, "a day it isn't on");
+    assert_eq!(r.status(), StatusCode::CONFLICT, "a day it isn't on");
 }
 
 #[sqlx::test(migrations = "./migrations")]

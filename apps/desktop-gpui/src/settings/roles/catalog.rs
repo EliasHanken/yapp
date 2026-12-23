@@ -64,9 +64,8 @@ impl Category {
                 Switch::DisconnectPeople,
                 Switch::MutePeople,
             ],
-            Category::Community => &[Switch::InvitePeople, Switch::AddEmoji],
+            Category::Community => &[Switch::InvitePeople, Switch::AddEmoji, Switch::ManageEvents],
             Category::Messages => &[
-                Switch::ManageEvents,
                 Switch::DeleteMessages,
                 Switch::SlowDown,
                 Switch::HandleReports,
@@ -208,7 +207,7 @@ mod tests {
         let find = |typed| matching(typed, &Category::ALL);
         assert_eq!(find(" BAN "), [Switch::RemovePeople, Switch::LiftBans]);
         assert_eq!(find("who did"), [Switch::ReadAuditLog]);
-        let community = [Switch::InvitePeople, Switch::AddEmoji];
+        let community = [Switch::InvitePeople, Switch::AddEmoji, Switch::ManageEvents];
         assert_eq!(find("community"), community);
         assert!(find("pizza").is_empty());
         assert!(matching("ban", &[Category::Voice]).is_empty());

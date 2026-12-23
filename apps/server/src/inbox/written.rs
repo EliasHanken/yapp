@@ -97,15 +97,18 @@ pub(crate) async fn needed_by(
     Ok(users(people))
 }
 
-/// Those who have `message` in Activity and haven't finished it.
-pub(crate) async fn unfinished_by(
+/// Those whose Activity says the event of `message` was cancelled and who haven't finished
+/// that line. Any other line about it, such as an earlier move's, is no sign they'd come.
+pub(crate) async fn unfinished_cancelling(
     tx: &mut PgConnection,
     message: MessageId,
 ) -> Result<Vec<UserId>, AppError> {
     let people: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM inbox_items WHERE message_id = $1 AND done_at IS NULL",
+        "SELECT user_id FROM inbox_items \
+         WHERE message_id = $1 AND kind = $2 AND done_at IS NULL",
     )
     .bind(message.as_uuid())
+    .bind(EventNews::Cancelled.kind())
     .fetch_all(tx)
     .await?;
     Ok(users(people))

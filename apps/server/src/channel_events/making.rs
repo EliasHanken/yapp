@@ -20,7 +20,7 @@ use crate::inbox::{self, EventNews};
 use crate::messaging;
 use crate::moderation;
 use crate::peace;
-use crate::standing::{self, Standing};
+use crate::standing::Standing;
 use crate::word_filter;
 
 /// What someone filled in about an event, checked, with the moment it says.
@@ -324,7 +324,8 @@ pub(super) struct Changed {
 }
 
 /// Make `event` what `new` says, as `actor`, who saw it at `version`. A new moment asks
-/// those going again, and is told to those who had answered; anything else is told to nobody.
+/// those going again, but for `actor`, and is told to those who had answered; anything else
+/// is told to nobody.
 pub(super) async fn change(
     pool: &PgPool,
     actor: UserId,
@@ -388,11 +389,15 @@ pub(super) async fn change(
     .await?;
     if moved {
         // They said yes to another time: they don't count until they say it again, and
-        // what becomes of it stays news to them.
-        sqlx::query("UPDATE channel_event_going SET asked_again = true WHERE event_id = $1")
-            .bind(event.as_uuid())
-            .execute(&mut *tx)
-            .await?;
+        // what becomes of it stays news to them. Whoever moved it chose this one.
+        sqlx::query(
+            "UPDATE channel_event_going SET asked_again = true \
+             WHERE event_id = $1 AND user_id <> $2",
+        )
+        .bind(event.as_uuid())
+        .bind(actor.as_uuid())
+        .execute(&mut *tx)
+        .await?;
         reminders::plan(&mut tx, event, None, reminders::Again::No).await?;
     }
     let news = moved.then_some((EventNews::Moved, new.starts_at));
@@ -542,7 +547,7 @@ pub(crate) async fn before_message_goes(
     };
     let mut who = match (over, cancelled) {
         (true, _) => Vec::new(),
-        (false, true) => inbox::unfinished_by(&mut *tx, message).await?,
+        (false, true) => inbox::unfinished_cancelling(&mut *tx, message).await?,
         (false, false) => who_answered(&mut *tx, ChannelEventId::from_uuid(event)).await?,
     };
     who.retain(|w| *w != actor);

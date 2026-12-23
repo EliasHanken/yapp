@@ -1058,7 +1058,7 @@ pub(crate) async fn may_delete_anothers(
 }
 
 /// `actor` may use `power` on `found`, someone else's message, and in which workspace:
-/// they have it there and outrank its author.
+/// they have it there and stand high enough for its author.
 pub(crate) async fn may_on_author(
     tx: &mut PgConnection,
     actor: UserId,

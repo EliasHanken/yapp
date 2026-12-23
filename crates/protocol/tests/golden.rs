@@ -4376,6 +4376,7 @@ fn golden_channel_events() {
         id: ChannelEventId::from_uuid(uid(7)),
         channel_id: ChannelId::from_uuid(uid(2)),
         message_id: MessageId::from_uuid(uid(3)),
+        message_seq: Seq::try_from(12).unwrap(),
         made_by: user(),
         name: "Board games".into(),
         text: "Bring snacks".into(),
@@ -4444,6 +4445,11 @@ fn golden_channel_events() {
     };
     assert_eq!(interest("day").unwrap().remind, RemindBefore::Day);
     assert!(interest("fortnight").is_err());
+    let going = GoingRequest {
+        going: true,
+        starts_at,
+    };
+    check("going_request", &going);
     let left_out: InterestRequest = serde_json::from_str(r#"{"interested":false}"#).unwrap();
     assert_eq!(left_out.remind, RemindBefore::TenMinutes);
     assert!(serde_json::from_str::<GoingRequest>(r#"{"going":true,"day":"x"}"#).is_err());

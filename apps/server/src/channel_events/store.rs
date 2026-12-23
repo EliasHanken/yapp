@@ -8,7 +8,7 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
-use yapp_domain::{ChannelEventId, ChannelId, MessageId, RemindBefore, UserId};
+use yapp_domain::{ChannelEventId, ChannelId, MessageId, RemindBefore, Seq, UserId};
 use yapp_protocol::channel_events::{
     EventDateDto, EventDay, EventDto, EventReminderDto, EventTimeDto, MAX_EVENTS_LISTED,
     MAX_GOING_LISTED, MyEventDto,
@@ -26,7 +26,7 @@ use crate::profiles::user_dto;
 macro_rules! event_column {
     () => {
         concat!(
-            "(SELECT json_build_object('id', e.id, 'name', e.name, 'text', e.text, \
+            "(SELECT json_build_object('id', e.id, 'seq', m.seq, 'name', e.name, 'text', e.text, \
                  'starts', json_build_object('day', e.day, \
                      'clock', to_char(e.clock, 'HH24:MI'), 'zone', e.zone), \
                  'minutes', e.minutes, 'in_voice', e.voice_channel_id IS NOT NULL, \
@@ -89,6 +89,7 @@ pub(super) use comes;
 #[derive(Debug, Deserialize)]
 pub(crate) struct StoredEvent {
     id: Uuid,
+    seq: Seq,
     name: String,
     text: String,
     starts: EventTimeDto,
@@ -151,6 +152,7 @@ impl StoredEvent {
             id: ChannelEventId::from_uuid(self.id),
             channel_id: channel,
             message_id: message,
+            message_seq: self.seq,
             made_by,
             name: self.name,
             text: self.text,

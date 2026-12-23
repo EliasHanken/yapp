@@ -162,7 +162,15 @@ pub async fn set_going(
     let Json(req) = body.map_err(json_error)?;
     let me = session.user.id;
     state.limit(RateLimitKind::Votes, me)?;
-    let answered = answers::going(&state.pool, me, channel, event, day, req.going).await?;
+    let answered = answers::going(
+        &state.pool,
+        me,
+        channel,
+        event,
+        (day, req.starts_at),
+        req.going,
+    )
+    .await?;
     Ok(answered_by(&state, &session, answered))
 }
 

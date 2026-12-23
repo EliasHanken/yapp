@@ -97,7 +97,6 @@ impl Power {
         matches!(
             self,
             Power::DeleteOthersMessages
-                | Power::ManageEvents
                 | Power::RemoveMember
                 | Power::BanMember
                 | Power::TimeOut
@@ -105,12 +104,15 @@ impl Power {
         )
     }
 
-    /// Powers used on a person in a voice room: only on someone the actor
-    /// [reaches there](Role::reaches_in_voice).
-    pub fn acts_in_voice(self) -> bool {
+    /// Powers used on a person in a voice room, or on their event: on anyone not above the
+    /// actor ([`Role::reaches_in_voice`]). Those who have one needn't be staff.
+    pub fn acts_on_equals(self) -> bool {
         matches!(
             self,
-            Power::MovePeople | Power::DisconnectFromVoice | Power::MuteInVoice
+            Power::MovePeople
+                | Power::DisconnectFromVoice
+                | Power::MuteInVoice
+                | Power::ManageEvents
         )
     }
 }
@@ -173,7 +175,7 @@ impl Role {
     pub fn may_on(self, power: Power, target: Option<Role>) -> bool {
         self.may(power)
             && (!power.acts_on_someone() || self.outranks(target))
-            && (!power.acts_in_voice() || self.reaches_in_voice(target))
+            && (!power.acts_on_equals() || self.reaches_in_voice(target))
     }
 }
 
@@ -261,11 +263,10 @@ mod tests {
         assert!(!on(Member, Some(Member)) && !on(Member, None));
         assert!(Moderator.may_on(Power::BanFromChannel, Some(Member)));
         assert!(!Moderator.may_on(Power::BanFromChannel, Some(Moderator)));
-        // Someone's event is theirs, as their message is.
-        for power in [Power::ManageEvents, Power::DeleteOthersMessages] {
-            assert!(Moderator.may_on(power, Some(Member)), "{power:?}");
-            assert!(!Moderator.may_on(power, Some(Owner)), "{power:?}");
-        }
+        // Someone's event is changed by anyone not below them who manages events.
+        let events = |target| Moderator.may_on(Power::ManageEvents, Some(target));
+        assert!(events(Member) && events(Moderator));
+        assert!(!events(Admin) && !events(Owner));
         // An unknown target role counts as a member's.
         assert!(on(Moderator, Some(Unknown)));
         // In voice, someone level with you is fine.
