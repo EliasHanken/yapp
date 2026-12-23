@@ -16,45 +16,65 @@ pub(crate) fn clean(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let mut timing: &[u8] = &[];
     let mut drawn = false;
     loop {
-        let whole = reader.rest();
-        match reader.next() {
-            Some(0x2C) => {
-                let place: [u8; 9] = reader.array()?;
-                colours(&mut reader, place[8])?;
-                reader.take(1)?;
-                sub_blocks(&mut reader)?;
+        match block(&mut reader) {
+            Ok(Block::Frame(frame)) => {
                 out.extend(timing);
-                out.extend(read_of(whole, &reader));
+                out.extend(frame);
                 (timing, drawn) = (&[], true);
             }
-            Some(0x21) => {
-                let [label] = reader.array()?;
-                let inside = reader.rest();
-                sub_blocks(&mut reader)?;
-                let block = read_of(whole, &reader);
-                match label {
-                    0xF9 => timing = block,
-                    0xFF if KEPT.iter().any(|name| {
-                        inside.first() == Some(&11) && inside[1..].starts_with(*name)
-                    }) =>
-                    {
-                        out.extend(block);
-                    }
-                    // Text drawn over it, which nothing shows any more.
-                    0x01 => timing = &[],
-                    _ => {}
-                }
-            }
+            Ok(Block::Timing(block)) => timing = block,
+            Ok(Block::Kept(block)) => out.extend(block),
+            // Text drawn over it, which nothing shows any more.
+            Ok(Block::Text) => timing = &[],
+            Ok(Block::Note) => {}
             // Anything after its end is none of the picture; some leave the end out.
-            Some(0x3B) => {
-                out.push(0x3B);
-                break;
-            }
-            None => break,
-            Some(_) => return Err(Error::Damaged),
+            Ok(Block::End) => break,
+            // Cut off, or bytes that are no block: what was drawn so far is what's shown.
+            Err(_) if drawn => break,
+            Err(e) => return Err(e),
         }
     }
+    out.push(0x3B);
     drawn.then_some(out).ok_or(Error::Damaged)
+}
+
+enum Block<'a> {
+    Frame(&'a [u8]),
+    Timing(&'a [u8]),
+    Kept(&'a [u8]),
+    Text,
+    Note,
+    End,
+}
+
+/// The next block, whole.
+fn block<'a>(reader: &mut Reader<'a>) -> Result<Block<'a>, Error> {
+    let whole = reader.rest();
+    match reader.next() {
+        Some(0x2C) => {
+            let place: [u8; 9] = reader.array()?;
+            colours(reader, place[8])?;
+            reader.take(1)?;
+            sub_blocks(reader)?;
+            Ok(Block::Frame(read_of(whole, reader)))
+        }
+        Some(0x21) => {
+            let [label] = reader.array()?;
+            let inside = reader.rest();
+            sub_blocks(reader)?;
+            let block = read_of(whole, reader);
+            let named =
+                |name: &&[u8; 11]| inside.first() == Some(&11) && inside[1..].starts_with(*name);
+            Ok(match label {
+                0xF9 => Block::Timing(block),
+                0xFF if KEPT.iter().any(named) => Block::Kept(block),
+                0x01 => Block::Text,
+                _ => Block::Note,
+            })
+        }
+        Some(0x3B) | None => Ok(Block::End),
+        Some(_) => Err(Error::Damaged),
+    }
 }
 
 /// The table of colours that `flags` announce, if any.

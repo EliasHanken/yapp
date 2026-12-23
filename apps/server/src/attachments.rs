@@ -114,20 +114,25 @@ pub(crate) fn screen_image(
     size: u64,
     needed: &str,
 ) -> Result<(Screened, ImageInfo), AppError> {
-    let mut screened = screen(path, size);
-    let Some(image) = screened.image else {
-        return Err(AppError::InvalidRequest(format!(
-            "{needed} must be a PNG, JPEG, GIF or WebP image"
-        )));
+    let check = |size| {
+        let screened = screen(path, size);
+        let image = screened.image.ok_or_else(|| {
+            AppError::InvalidRequest(format!("{needed} must be a PNG, JPEG, GIF or WebP image"))
+        })?;
+        Ok((screened, image))
     };
+    let as_sent = check(size)?;
     let cleaned = picture_notes::take_out(path).map_err(|e| AppError::Internal(e.into()))?;
     let cleaned = cleaned.map_err(|_| {
         AppError::InvalidRequest(format!(
             "{needed} must be a whole image: this one is damaged"
         ))
     })?;
-    screened.size = cleaned.unwrap_or(size);
-    Ok((screened, image))
+    match cleaned {
+        // What's stored is what counts, and that's another file now.
+        Some(size) => check(size),
+        None => Ok(as_sent),
+    }
 }
 
 /// What an upload is to be.
@@ -420,5 +425,41 @@ mod tests {
             content_disposition(true, "café.png"),
             "inline; filename=\"caf_.png\"; filename*=UTF-8''caf%C3%A9.png"
         );
+    }
+
+    /// `bytes` as a profile picture: how large it's said to be, or that it's refused.
+    fn measured(bytes: &[u8]) -> Option<(u32, u32)> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picture");
+        std::fs::write(&path, bytes).unwrap();
+        let (screened, image) = screen_image(&path, bytes.len() as u64, "it").ok()?;
+        assert_eq!(screened.size, std::fs::metadata(&path).unwrap().len());
+        Some((image.width, image.height))
+    }
+
+    /// The first part of a file says how large the picture is, so it must be one that stays.
+    #[test]
+    fn a_picture_is_measured_as_it_is_stored() {
+        use yapp_picture_notes::Kind;
+        use yapp_picture_notes::samples::{plain, png_chunk, webp, webp_chunk};
+        let large = |side: u32| {
+            let side = (side - 1).to_le_bytes();
+            [&[0; 4], &side[..3], &side[..3]].concat()
+        };
+        // Where a size is looked for, this says 1 by 1.
+        let other = webp_chunk(b"ABCX", &large(1));
+        let pixels = plain(Kind::WebP)[12..].to_vec();
+        let small = webp(&[other.clone(), pixels.clone()]);
+        assert_eq!(measured(&small), Some((6, 4)));
+        let huge = webp(&[other, webp_chunk(b"VP8X", &large(1 << 24)), pixels]);
+        assert_eq!(measured(&huge), None);
+
+        let (start, rest) = plain(Kind::Png).split_at(8);
+        let one = [0, 0, 0, 1, 0, 0, 0, 1];
+        for name in [b"abCd", b"gAMA"] {
+            let photo = [start, &png_chunk(name, &one), rest].concat();
+            assert_eq!(measured(&photo), None, "{}", String::from_utf8_lossy(name));
+        }
+        assert_eq!(measured(plain(Kind::Png)), Some((6, 4)));
     }
 }
