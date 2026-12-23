@@ -24,7 +24,7 @@ use yapp_client_core::call::{
     SelfView, ShareFrames, ShareStarted, ShareTarget, TileSize,
 };
 
-use crate::arriving::{keep_claimed, silent_until_ours};
+use crate::arriving::{keep_claimed, silent_until_ours, wanted};
 use crate::camera::CameraSender;
 use crate::devices::{self, IfGone, devices_error};
 use crate::even::{EvenVoices, is_voice};
@@ -245,7 +245,13 @@ impl LiveKitCall {
         let measured = microphone.0.clone();
         let meter = meter::watch(move || measured.track(), events.clone());
         let keeper = tokio::spawn(microphone.0.clone().keep(room.clone(), events.clone()));
-        let claimer = tokio::spawn(keep_claimed(room.clone(), always_heard));
+        let claimer = tokio::spawn({
+            let room = room.clone();
+            keep_claimed(
+                move || wanted(&room, always_heard),
+                crate::arriving::silenced,
+            )
+        });
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
