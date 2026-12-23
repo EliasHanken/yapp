@@ -7,20 +7,13 @@
 //! - **Cards and private answers** stop short of the limits, and wait or are left out.
 //! - **Messages about a game** never wait here. They're counted, so the others make room.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::time::Instant;
 use yapp_bot::types::UserId;
 
-const MINUTE: Duration = Duration::from_secs(60);
-
-/// `most` at once, and one more `every` so often.
-struct Rate {
-    most: f64,
-    every: Duration,
-}
+use crate::kit::rate::{Lately, MINUTE, Rate, Used};
 
 /// One person's changes of their answers.
 const CHANGES: Rate = Rate {
@@ -54,71 +47,6 @@ const WRITES_FOR_TELLS: usize = 24;
 /// How many changes of storage the last minute may have had for an answer to be stored at
 /// once: of 60. Above it answers wait for the keeper, which stores many as one.
 const STORED_FOR_ANSWERS: usize = 40;
-
-/// What's left of a [`Rate`]. Starts full.
-#[derive(Debug, Clone, Copy, Default)]
-struct Used {
-    /// How much was used, and as of when.
-    much: f64,
-    at: Option<Instant>,
-}
-
-impl Used {
-    fn now(&self, rate: &Rate) -> f64 {
-        let back = self.at.map_or(0.0, |at| {
-            at.elapsed().as_secs_f64() / rate.every.as_secs_f64()
-        });
-        (self.much - back).max(0.0)
-    }
-
-    fn has_room(&self, rate: &Rate) -> bool {
-        self.now(rate) + 1.0 <= rate.most
-    }
-
-    fn take(&mut self, rate: &Rate) {
-        self.much = self.now(rate) + 1.0;
-        self.at = Some(Instant::now());
-    }
-
-    /// Take one if there's room.
-    fn try_take(&mut self, rate: &Rate) -> bool {
-        let room = self.has_room(rate);
-        if room {
-            self.take(rate);
-        }
-        room
-    }
-
-    /// How long until there's room.
-    fn wait(&self, rate: &Rate) -> Duration {
-        let over = self.now(rate) + 1.0 - rate.most;
-        rate.every.mul_f64(over.max(0.0))
-    }
-}
-
-/// When something was done in the last minute.
-#[derive(Default)]
-struct Lately(VecDeque<Instant>);
-
-impl Lately {
-    fn count(&mut self) {
-        self.forget();
-        self.0.push_back(Instant::now());
-    }
-
-    fn forget(&mut self) {
-        while self.0.front().is_some_and(|at| at.elapsed() >= MINUTE) {
-            self.0.pop_front();
-        }
-    }
-
-    /// How long until fewer than `most` are in the last minute.
-    fn wait(&mut self, most: usize) -> Duration {
-        self.forget();
-        (self.0.iter().rev().nth(most - 1))
-            .map_or(Duration::ZERO, |at| MINUTE.saturating_sub(at.elapsed()))
-    }
-}
 
 #[derive(Default)]
 struct OfOne {

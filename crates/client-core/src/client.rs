@@ -271,6 +271,9 @@ pub enum ClientEvent {
     /// Your choice to make everyone equally loud changed (see
     /// [`ClientHandle::even_voices`]).
     EvenVoicesChanged,
+    /// How loud someone is for you changed, or whether you've muted them for yourself
+    /// (see [`ClientHandle::person_volume`]).
+    PersonVolumesChanged,
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,

@@ -4,7 +4,8 @@
   [docs/research/livekit-spike.md](../research/livekit-spike.md)). LiveKit for M2a and
   M2b; our own SFU on str0m stays a research track
   ([docs/research/own-sfu.md](../research/own-sfu.md)). Carried open: echo cancellation
-  quality on a real microphone, and per-person volume (not in the SDK).
+  quality on a real microphone. Per-person volume isn't in the SDK; built since in our own
+  playout hook ([plan](../plans/2026-12-22-person-volume.md)).
 - Date: 2026-12-13
 
 ## Direction

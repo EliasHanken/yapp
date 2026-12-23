@@ -2,7 +2,8 @@
 //! status menu) or, as a context menu, at the pointer (right-click menus, #144). Items
 //! have an icon, words, an optional second line, a tick or a shortcut hint; separators
 //! group them; danger items are red. ↑ ↓ (or Tab, Shift-Tab) move, Home and End jump,
-//! Enter chooses, Esc closes.
+//! Enter chooses, Esc closes. A [`MenuSlider`] is set in place, with ← → while it's
+//! highlighted.
 //!
 //! The owner keeps a [`MenuState`] (the highlight and focus) and builds the menu with
 //! each draw, so its items always show the current state. Focus the state when the menu
@@ -12,6 +13,7 @@
 
 mod context;
 mod model;
+mod slider;
 
 use std::rc::Rc;
 
@@ -24,12 +26,17 @@ use gpui::{
 
 pub use context::{ContextMenu, ShowMenu};
 pub use model::MenuModel;
+pub use slider::{MenuSlider, Scale};
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::shortcut;
+use slider::Move;
 
-actions!(yapp_menu, [Up, Down, First, Last, Choose, Dismiss]);
+actions!(
+    yapp_menu,
+    [Up, Down, Less, More, First, Last, Choose, Dismiss]
+);
 
 const KEY_CONTEXT: &str = "Menu";
 
@@ -44,6 +51,8 @@ pub fn bind_keys(cx: &mut App) {
         // Tab moves through the items too, so focus can't wander off an open menu.
         KeyBinding::new("tab", Down, context),
         KeyBinding::new("shift-tab", Up, context),
+        KeyBinding::new("left", Less, context),
+        KeyBinding::new("right", More, context),
         KeyBinding::new("home", First, context),
         KeyBinding::new("end", Last, context),
         KeyBinding::new("enter", Choose, context),
@@ -83,7 +92,8 @@ impl MenuState {
 /// What the menu tells its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuEvent<A> {
-    /// An item was chosen: its action.
+    /// An item was chosen: its action. Or a slider was moved: the owner keeps the menu
+    /// open for those.
     Chose(A),
     /// Escape: close without choosing.
     Dismissed,
@@ -180,6 +190,7 @@ impl<A> MenuItem<A> {
 
 enum Entry<A> {
     Item(MenuItem<A>),
+    Slider(MenuSlider<A>),
     Separator,
     Note(SharedString, Hsla),
 }
@@ -205,6 +216,12 @@ impl<A: Clone + 'static> Menu<A> {
 
     pub fn item(mut self, item: MenuItem<A>) -> Self {
         self.entries.push(Entry::Item(item));
+        self
+    }
+
+    /// Something set in place, while the menu stays open.
+    pub fn slider(mut self, slider: MenuSlider<A>) -> Self {
+        self.entries.push(Entry::Slider(slider));
         self
     }
 
@@ -241,16 +258,43 @@ impl<A: Clone + 'static> Menu<A> {
         let choosable: Rc<[bool]> = self
             .entries
             .iter()
-            .map(|e| matches!(e, Entry::Item(item) if item.enabled))
+            .map(|e| match e {
+                Entry::Item(item) => item.enabled,
+                Entry::Slider(_) => true,
+                Entry::Separator | Entry::Note(..) => false,
+            })
             .collect();
         let actions: Rc<[Option<A>]> = self
             .entries
             .iter()
             .map(|e| match e {
                 Entry::Item(item) => Some(item.action.clone()),
+                Entry::Slider(slider) => Some(slider.entered()),
+                Entry::Separator | Entry::Note(..) => None,
+            })
+            .collect();
+        let sliders: Rc<[Option<_>]> = self
+            .entries
+            .iter()
+            .map(|e| match e {
+                Entry::Slider(slider) => Some(slider.mover()),
                 _ => None,
             })
             .collect();
+        // Whether the keys are on a slider, which then goes to `to`.
+        let slide = {
+            let on = on.clone();
+            Rc::new(
+                move |this: &mut V, to: Move, window: &mut Window, cx: &mut Context<V>| {
+                    let highlighted = slot(this).model.highlighted();
+                    let slider = highlighted.and_then(|i| sliders.get(i)?.clone());
+                    if let Some(moved) = &slider {
+                        on(this, MenuEvent::Chose(moved(to)), window, cx);
+                    }
+                    slider.is_some()
+                },
+            )
+        };
         let highlighted = state.model.highlighted();
         let step = |by: isize| {
             let choosable = choosable.clone();
@@ -261,8 +305,12 @@ impl<A: Clone + 'static> Menu<A> {
         };
         let (down, up) = (step(1), step(-1));
         let ends = |last: bool| {
-            let choosable = choosable.clone();
-            move |this: &mut V, cx: &mut Context<V>| {
+            let (choosable, slide) = (choosable.clone(), slide.clone());
+            move |this: &mut V, window: &mut Window, cx: &mut Context<V>| {
+                let end = if last { Move::Most } else { Move::Least };
+                if slide(this, end, window, cx) {
+                    return;
+                }
                 let model = &mut slot(this).model;
                 if last {
                     model.last(&choosable)
@@ -273,6 +321,20 @@ impl<A: Clone + 'static> Menu<A> {
             }
         };
         let (first, last) = (ends(false), ends(true));
+        let set: slider::Set<V, A> = {
+            let on = on.clone();
+            Rc::new(move |this, action, window, cx| on(this, MenuEvent::Chose(action), window, cx))
+        };
+        let over = |i: usize| {
+            let choosable = choosable.clone();
+            move |this: &mut V, over: &bool, _: &mut Window, cx: &mut Context<V>| {
+                let model = &mut slot(this).model;
+                if *over && model.highlighted() != Some(i) {
+                    model.hover(i, &choosable);
+                    cx.notify();
+                }
+            }
+        };
         let rows: Vec<AnyElement> = self
             .entries
             .into_iter()
@@ -296,19 +358,17 @@ impl<A: Clone + 'static> Menu<A> {
                             }
                         })
                     };
-                    let on_hover = {
-                        let choosable = choosable.clone();
-                        cx.listener(move |this, over: &bool, _, cx| {
-                            let model = &mut slot(this).model;
-                            if *over && model.highlighted() != Some(i) {
-                                model.hover(i, &choosable);
-                                cx.notify();
-                            }
-                        })
-                    };
+                    let on_hover = cx.listener(over(i));
                     let id = SharedString::from(format!("{}-{i}", self.id));
                     item_row(item, id, lit, t)
                         .when(choosable[i], |d| d.on_click(on_click).on_hover(on_hover))
+                        .into_any_element()
+                }
+                Entry::Slider(slider) => {
+                    let lit = highlighted == Some(i);
+                    let id = SharedString::from(format!("{}-{i}", self.id));
+                    slider::row(slider, id, lit, set.clone(), t, cx)
+                        .on_hover(cx.listener(over(i)))
                         .into_any_element()
                 }
             })
@@ -322,6 +382,7 @@ impl<A: Clone + 'static> Menu<A> {
                 }
             })
         };
+        let less = slide.clone();
         div()
             .id(self.id)
             .key_context(KEY_CONTEXT)
@@ -330,8 +391,14 @@ impl<A: Clone + 'static> Menu<A> {
             .aria_label(self.name)
             .on_action(cx.listener(move |this, _: &Down, _, cx| down(this, cx)))
             .on_action(cx.listener(move |this, _: &Up, _, cx| up(this, cx)))
-            .on_action(cx.listener(move |this, _: &First, _, cx| first(this, cx)))
-            .on_action(cx.listener(move |this, _: &Last, _, cx| last(this, cx)))
+            .on_action(cx.listener(move |this, _: &First, window, cx| first(this, window, cx)))
+            .on_action(cx.listener(move |this, _: &Last, window, cx| last(this, window, cx)))
+            .on_action(cx.listener(move |this, _: &Less, window, cx| {
+                less(this, Move::Less, window, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &More, window, cx| {
+                slide(this, Move::More, window, cx);
+            }))
             .on_action(choose)
             .on_action(cx.listener(move |this, _: &Dismiss, window, cx| {
                 on(this, MenuEvent::Dismissed, window, cx)

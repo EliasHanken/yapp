@@ -14,6 +14,7 @@ use yapp_protocol::http::UserDto;
 use super::{
     PersonAction, card_more_actions, everyday_actions, mention_text, person_menu, with_call,
 };
+use crate::person_volume::volume_actions;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::ui::menu::MenuEvent;
@@ -144,6 +145,13 @@ impl Shell {
             self.turn_person_menu(page, window, cx);
             return;
         }
+        // Set in place: the menu stays, to go on until it sounds right.
+        if let MenuEvent::Chose(PersonAction::Volume(volume)) = event
+            && let Some(target) = self.person_menu.target()
+        {
+            self.client.set_person_volume(target.user.id, volume);
+            return;
+        }
         // Where the menu was, for the card View profile opens beside it.
         let at = self.person_menu.point();
         let target = self.person_menu.close(window, cx);
@@ -166,6 +174,12 @@ impl Shell {
             PersonAction::Block => self.ask_to_block(&user, window, cx),
             PersonAction::Unblock => self.toggle_block(user.id, cx),
             PersonAction::Voice(action) => self.voice_chose(action, &user, window, cx),
+            PersonAction::MuteForMe(mute) => {
+                let volume = self.client.person_volume(user.id).muted(mute);
+                self.client.set_person_volume(user.id, volume);
+            }
+            // Handled above.
+            PersonAction::Volume(_) => {}
             // Only the members panel offers these: it knows each person's role and
             // workspace.
             PersonAction::Report
@@ -234,6 +248,32 @@ impl Shell {
         self.focus_composer_of(target, window, cx);
     }
 
+    /// Whether the open menu hangs from a sidebar row that has gone: they left voice or
+    /// this workspace's rooms, or the conversation did.
+    pub(crate) fn person_menu_lost_its_row(&self) -> bool {
+        match self.person_menu.target().map(|target| target.place) {
+            None | Some(MenuPlace::Window) => false,
+            Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
+            Some(MenuPlace::VoiceList(user)) => {
+                let room = self.client.voice_channel_of(user);
+                let shown = self.workspaces.get(self.ws_ix);
+                let mut rooms = shown.into_iter().flat_map(|w| &w.channels);
+                !rooms.any(|c| Some(c.id) == room)
+            }
+        }
+    }
+
+    /// Whether `target`'s menu has how loud they are for you: for anyone else in voice,
+    /// a room you aren't in too (you may be about to join). Their card is about more than
+    /// voice, so More has it only while you share a call.
+    fn offers_volume(&self, target: &PersonMenuTarget) -> bool {
+        let user = target.user.id;
+        let room = self.client.voice_channel_of(user);
+        user != self.client.user_id()
+            && room.is_some()
+            && (!target.from_card || room == self.client.my_voice_channel())
+    }
+
     /// The open menu, if it hangs from `place` (a sidebar row must be `relative`).
     pub(crate) fn render_person_menu(
         &self,
@@ -252,6 +292,9 @@ impl Shell {
         // The card has a button for it.
         if friend == Some(FriendState::Friends) && !target.from_card && self.can_call() {
             actions = with_call(actions);
+        }
+        if self.offers_volume(target) {
+            actions.extend(volume_actions(self.client.person_volume(user.id)));
         }
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));

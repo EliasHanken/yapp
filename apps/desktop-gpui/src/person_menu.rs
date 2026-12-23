@@ -9,12 +9,14 @@
 //! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
 //! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
 //! Mention; `opening` is the shell's side of it. For someone in a workspace's voice room
-//! it also has what you may do with them there (`crate::voice_host`).
+//! it also has what you may do with them there (`crate::voice_host`), and in any call how
+//! loud they are for you (`crate::person_volume`).
 
 mod opening;
 
 pub(crate) use opening::{MenuPlace, PersonMenuTarget};
 
+use yapp_client_core::call::PersonVolume;
 use yapp_client_core::friends::FriendState;
 use yapp_domain::{Role, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
@@ -22,6 +24,7 @@ use yapp_protocol::http::{MemberDto, UserDto};
 use crate::friends::FriendAction;
 use crate::icons::Icon;
 use crate::members::actions_for;
+use crate::person_volume;
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, VoiceAction};
 
@@ -52,6 +55,10 @@ pub enum PersonAction {
     Remove,
     /// Remove them and keep them out.
     Ban,
+    /// How loud they are for you: as the menu shows it, and as chosen on its slider.
+    Volume(PersonVolume),
+    /// Mute them for yourself only, or (`false`) hear them again.
+    MuteForMe(bool),
     /// Move, disconnect or mute them in the voice room they're in.
     Voice(VoiceAction),
 }
@@ -168,9 +175,10 @@ pub fn mention_text(before: &str, username: &str) -> String {
     }
 }
 
-/// The menu for `user` with `actions`: everyday actions first, then a separator before
-/// what you may do with them in voice, and one before the moderation ones. Blocking, removing and banning are in the danger colour, and
-/// each asks first when chosen.
+/// The menu for `user` with `actions`: everyday actions first, then how you hear them,
+/// what you may do with them in voice and the moderation ones, with a line between.
+/// Blocking, removing and banning are in the danger colour, and each asks first when
+/// chosen.
 pub fn person_menu(user: &UserDto, actions: &[PersonAction]) -> Menu<PersonAction> {
     let name = crate::blocking::shown_name(user).to_owned();
     let mut menu = Menu::new("person-menu", name);
@@ -181,7 +189,10 @@ pub fn person_menu(user: &UserDto, actions: &[PersonAction]) -> Menu<PersonActio
             menu = menu.separator();
         }
         last = Some(group);
-        menu = menu.item(item(action, user));
+        menu = match action {
+            PersonAction::Volume(volume) => menu.slider(person_volume::slider(volume)),
+            _ => menu.item(item(action, user)),
+        };
     }
     menu
 }
@@ -190,12 +201,16 @@ pub fn person_menu(user: &UserDto, actions: &[PersonAction]) -> Menu<PersonActio
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
     Everyday,
+    /// Only for you: how you hear them.
+    Hearing,
+    /// For everyone: what a host does.
     Voice,
     Moderation,
 }
 
 fn group(action: PersonAction) -> Group {
     match action {
+        PersonAction::Volume(_) | PersonAction::MuteForMe(_) => Group::Hearing,
         PersonAction::Voice(_) => Group::Voice,
         PersonAction::SetRole(_)
         | PersonAction::TimeOut
@@ -222,6 +237,9 @@ fn item(action: PersonAction, user: &UserDto) -> MenuItem<PersonAction> {
         PersonAction::TimeOut => (Icon::Limited, "Time out…"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
+        // Volume is a slider, not an item ([`person_menu`]): its row's words, if ever.
+        PersonAction::Volume(_) => (Icon::Voice, "Volume"),
+        PersonAction::MuteForMe(mute) => return person_volume::mute_item(mute),
         PersonAction::Voice(action) => return voice_host::item(action),
     };
     let item = MenuItem::new(action, label).icon(glyph);
