@@ -1,6 +1,6 @@
-//! What's said after a mute, as someone else in the call hears it: nothing, however late the
-//! media server hears of the mute. And what's said right after an unmute: as much of it as
-//! can be. Against a real LiveKit; skipped unless one is running (tests/calls.rs's header
+//! What's said after a mute, or after you leave, as someone else in the call hears it:
+//! nothing, however late the media server hears of it. And what's said right after an
+//! unmute: as much of it as can be. Against a real LiveKit; skipped unless one is running (tests/calls.rs's header
 //! says how).
 //!
 //! `YAPP_MUTE_ROUNDS` says how often (12 if not said; 60 for the numbers in
@@ -47,8 +47,13 @@ enum Saying {
 /// You, saying one thing or another as a microphone hands it over, and someone who listens.
 struct Spoken {
     _turn: Turn,
-    you: Placed,
+    /// Unless you left.
+    you: Option<Placed>,
     listener: Placed,
+    channel: ChannelId,
+    speaking: Headless,
+    /// LiveKit's signalling for you, if not where it is.
+    url: Option<String>,
     saying: Arc<AtomicU8>,
     /// How much of the word was heard in each piece that held some, in ms, and when.
     words: Arc<Mutex<Vec<(Instant, f64)>>>,
@@ -113,24 +118,37 @@ impl Spoken {
             pace: Pace::Live,
         };
         let listener = placed_in(channel, listening).await?;
-        let you = placed_through(relay.map(|r| r.url.as_str()), channel, speaking).await?;
-        let spoken = Spoken {
+        let mut spoken = Spoken {
             _turn: turn,
-            you,
+            you: None,
             listener,
+            channel,
+            speaking,
+            url: relay.map(|r| r.url.clone()),
             saying,
             words,
         };
-        // The listener hears you by then.
-        spoken.say(Saying::Word);
+        spoken.joins().await;
+        Some(spoken)
+    }
+
+    /// You're in the call, and heard there.
+    async fn joins(&mut self) {
+        let speaking = self.speaking.clone();
+        self.say(Saying::Word);
+        self.you = placed_through(self.url.as_deref(), self.channel, speaking).await;
         let start = Instant::now();
-        while spoken.heard_since(start).is_empty() {
+        while self.heard_since(start).is_empty() {
             assert!(start.elapsed() < super::reconnect_tests::T, "never heard");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        spoken.say(Saying::Talk);
+        self.say(Saying::Talk);
         tokio::time::sleep(SETTLES).await;
-        Some(spoken)
+    }
+
+    /// You press Leave. The call is over once what this answers is.
+    fn leaves(&mut self) -> BoxFuture<'static, ()> {
+        Box::new(self.you.take().expect("in the call").call).hang_up()
     }
 
     fn say(&self, what: Saying) {
@@ -138,7 +156,8 @@ impl Spoken {
     }
 
     fn send(&self, send: bool) {
-        self.you.call.apply(CallControls {
+        let you = self.you.as_ref().expect("in the call");
+        you.call.apply(CallControls {
             send,
             deafened: false,
             noise_suppression: NoiseSuppression::Off,
@@ -155,8 +174,10 @@ impl Spoken {
             .collect()
     }
 
-    async fn over(self) {
-        Box::new(self.you.call).hang_up().await;
+    async fn over(mut self) {
+        if self.you.is_some() {
+            self.leaves().await;
+        }
         Box::new(self.listener.call).hang_up().await;
     }
 }
@@ -208,6 +229,44 @@ async fn nothing_said_after_a_mute_is_heard_however_late_the_server_knows() {
     };
     let late = heard_after_muting(2).await.unwrap();
     assert_eq!((on_time, late), (vec![], vec![]));
+}
+
+/// How much of what's said from Leave on is heard, in ms, for each leave that let some by, if
+/// the call's end gets on only after `held_up`. After each you join again.
+async fn heard_after_leaving(held_up: Duration) -> Option<Vec<f64>> {
+    let relay = Relay::start().await?;
+    let mut spoken = Spoken::starts(Some(&relay)).await?;
+    let mut heard = Vec::new();
+    for _ in 0..rounds() {
+        relay.slow_down(2);
+        let over = spoken.leaves();
+        spoken.say(Saying::Word);
+        let left = Instant::now();
+        tokio::time::sleep(held_up).await;
+        over.await;
+        tokio::time::sleep(SETTLES).await;
+        let some: f64 = spoken.heard_since(left).iter().map(|(_, held)| held).sum();
+        heard.extend((some > 0.0).then_some(some));
+        relay.slow_down(0);
+        spoken.joins().await;
+    }
+    eprintln!(
+        "left {} times, held up for {held_up:?}: heard after {}, ms of it: {}",
+        rounds(),
+        heard.len(),
+        spread(heard.clone())
+    );
+    spoken.over().await;
+    Some(heard)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_said_after_you_leave_is_heard_however_long_leaving_takes() {
+    let Some(at_once) = heard_after_leaving(Duration::ZERO).await else {
+        return;
+    };
+    let held_up = heard_after_leaving(MUTED).await.unwrap();
+    assert_eq!((at_once, held_up), (vec![], vec![]));
 }
 
 /// The first of what's said after an unmute counts most: "no" is over in 200 ms. Some of it

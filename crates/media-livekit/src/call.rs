@@ -42,7 +42,7 @@ mod fresh_start;
 mod leaving;
 mod microphone;
 
-use microphone::{Microphone, may_speak};
+use microphone::{InCall, Microphone, may_speak};
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
@@ -56,7 +56,7 @@ pub(crate) struct LiveKitCall {
     room: Arc<Room>,
     /// Not in the room where the pass doesn't let us send it: a call to listen in. Getting
     /// it there takes a new connection, with a fresh pass (the server ends this one then).
-    microphone: Microphone,
+    microphone: InCall,
     /// Follows the room's events: what to tell client-core, and how new tracks are heard.
     follower: JoinHandle<()>,
     /// Brings the microphone back if a reconnect lost it.
@@ -162,9 +162,9 @@ impl LiveKitCall {
         let devices_opened = devices.is_some().then(|| started.elapsed());
         let track = LocalAudioTrack::create_audio_track("microphone", source);
         // Muted before it is published, so a muted join never sends a sound.
-        let microphone = Microphone::new(track.clone(), gate, controls.send);
+        let microphone = InCall(Microphone::new(track.clone(), gate, controls.send));
         let set_chain: SetChain = if devices.is_some() {
-            let microphone = microphone.clone();
+            let microphone = microphone.0.clone();
             Box::new(move |chain| microphone.set_chain(chain))
         } else {
             // Headless: libwebrtc processes nothing; there is nothing to set.
@@ -225,9 +225,9 @@ impl LiveKitCall {
                 events.clone(),
             )
         });
-        let measured = microphone.clone();
+        let measured = microphone.0.clone();
         let meter = meter::watch(move || measured.track(), events.clone());
-        let keeper = tokio::spawn(microphone.clone().keep(room.clone(), events.clone()));
+        let keeper = tokio::spawn(microphone.0.clone().keep(room.clone(), events.clone()));
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
@@ -245,7 +245,7 @@ impl LiveKitCall {
                 own_volumes: own_volumes.clone(),
             },
             watchers.clone(),
-            microphone.clone(),
+            microphone.0.clone(),
             sent.into_iter().flatten().cloned().collect(),
         ));
         let (platform, at_start) = match devices {
@@ -285,8 +285,8 @@ impl LiveKitCall {
         self.keeper.abort();
         self.meter.abort();
         self.noise_watch.abort();
-        for task in [&self.mouth, &self.watcher].into_iter().flatten() {
-            task.abort();
+        if let Some(watcher) = &self.watcher {
+            watcher.abort();
         }
         for ear in self
             .ears
@@ -330,7 +330,7 @@ impl Call for LiveKitCall {
         device: Option<ChosenDevice>,
     ) -> BoxFuture<'static, Result<(), CallError>> {
         let platform = self.devices.clone();
-        let microphone = self.microphone.clone();
+        let microphone = self.microphone.0.clone();
         Box::pin(async move {
             // Headless: there are none to switch.
             let Some(platform) = platform else {
@@ -463,7 +463,9 @@ impl Call for LiveKitCall {
         }
     }
 
+    /// Nothing you say goes out from this call on, before any of the rest is under way.
     fn hang_up(mut self: Box<Self>) -> BoxFuture<'static, ()> {
+        self.microphone.end();
         Box::pin(async move {
             self.stop_tasks();
             leaving::leave(&self.room).await;
@@ -481,6 +483,10 @@ impl Call for LiveKitCall {
 impl Drop for LiveKitCall {
     fn drop(&mut self) {
         self.stop_tasks();
+        // Only now: a device's microphone too goes on until its call has left the room.
+        if let Some(mouth) = &self.mouth {
+            mouth.abort();
+        }
     }
 }
 

@@ -19,11 +19,13 @@
 //! before is closed for good, and goes out if the SDK still puts it back late: others
 //! never get you twice.
 
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use livekit::prelude::*;
+use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
@@ -108,6 +110,25 @@ impl Now {
     }
 }
 
+/// Your microphone for as long as a call lasts, being connected included. However the call
+/// ends, nothing you say goes out from there on, also while leaving the room takes long or
+/// fails.
+pub(super) struct InCall(pub(super) Microphone);
+
+impl Deref for InCall {
+    type Target = Microphone;
+
+    fn deref(&self) -> &Microphone {
+        &self.0
+    }
+}
+
+impl Drop for InCall {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
 fn close(track: &LocalAudioTrack) {
     track.mute();
     // Muting a muted track does nothing, and publishing may have enabled this one just as
@@ -148,6 +169,20 @@ impl Microphone {
         }
         if send && self.unseen.swap(false, Ordering::SeqCst) {
             self.look();
+        }
+    }
+
+    /// The call ends: silent for good, whatever is still under way with it.
+    pub(super) fn end(&self) {
+        let mut now = self.lock();
+        now.sending = false;
+        now.gate.set_open(false);
+        // Muted too: once our processor is out of the capture hook, there's no gate. The SDK
+        // tells the server of a mute, which it can't outside a runtime.
+        if Handle::try_current().is_ok() {
+            close(&now.track);
+        } else {
+            now.track.disable();
         }
     }
 
@@ -592,6 +627,25 @@ mod tests {
         microphone.send(true);
         microphone.unseen.store(true, Ordering::SeqCst);
         assert!(microphone.is_unseen(), "looked at again by itself");
+    }
+
+    /// Nothing of the call that comes late opens it: a reconnect that puts it back, or a try
+    /// to bring it back.
+    #[tokio::test]
+    async fn once_the_call_is_over_nothing_opens_it() {
+        let microphone = InCall(microphone(true));
+        let late = microphone.0.clone();
+        let is_open = || {
+            let now = late.lock();
+            now.gate.is_open() || !now.track.is_muted()
+        };
+        assert!(is_open());
+        drop(microphone);
+        assert!(!is_open(), "at once");
+        late.lock().carry_out();
+        assert!(!is_open());
+        late.renew();
+        assert!(!is_open(), "nor a new track of it");
     }
 
     #[test]
