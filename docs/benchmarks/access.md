@@ -46,3 +46,19 @@ members of every channel on the server for a private one (the 15 ms).
 
 Not measured: the painted app, and the `reconnect_burst` load scenario. Keeping someone out
 closes no connection of a current app, so it causes no reconnects.
+
+## Channels a role opens (slice 7, mac-m5pro, 2026-12-23)
+
+The same workspace, people, messages and bans, with 50 custom roles, each of about 40
+people; half the private channels list up to five of them, and the person asking holds 20.
+Average of 3 s, two rounds, while other builds ran:
+
+| ms | Before | As built |
+|---|---|---|
+| All channels someone reads | 0.50 / 0.47 | 1.05 / 1.02 |
+| One channel | 0.14 / 0.16 | 0.17 / 0.11 |
+| Search | 39.6 / 34.6 | 40.8 / 36.7 |
+| Everyone who reads a channel | 5.4 / 5.2 | 6.7 / 6.5 |
+
+All of someone's channels takes twice as long and stays well within 5 ms: a role is looked
+up only for private channels they weren't added to. Search is 3 to 6 % slower.

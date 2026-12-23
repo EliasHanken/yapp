@@ -10,8 +10,8 @@ use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use tokio::task::JoinHandle;
 
+use crate::gate::Gated;
 use crate::headless::{self, Pace, SAMPLE_RATE, Say};
-use crate::noise::CaptureNoise;
 use crate::sent::Sent;
 
 /// The sound of a share that is up; dropping it silences it.
@@ -44,9 +44,7 @@ impl OwnSound {
                 tracing::warn!("sharing without sound: {e}");
             }
         });
-        // Noise suppression is for voices.
-        let (unchanged, _) = CaptureNoise::new(false);
-        OwnSound(headless::speak(source, say, pace, unchanged))
+        OwnSound(headless::speak(source, say, pace, Gated::passing()))
     }
 }
 

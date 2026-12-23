@@ -86,6 +86,7 @@ impl ScreenSource for TestScreens {
             picking: SharePicking::List,
             system_audio: true,
             picker_closes: true,
+            leaves_app_out: false,
         }
     }
 

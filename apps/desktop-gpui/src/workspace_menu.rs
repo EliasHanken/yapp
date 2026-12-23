@@ -26,8 +26,11 @@ pub(crate) enum Action {
     MarkRead,
     InvitePeople,
     NewChannel,
+    NewSection,
     Members,
     Welcome,
+    /// Gather the channels you haven't opened for a while, or put them back.
+    Quiet,
     /// Leave it (asks first).
     Leave,
 }
@@ -42,6 +45,10 @@ struct Facts {
     reports: u32,
     /// The server has welcome pages.
     welcome: bool,
+    /// You may arrange its channels in sections, on a server that has them.
+    sections: bool,
+    /// Quiet is on.
+    quiet: bool,
 }
 
 /// The rows, in groups with a line between two; only what you may do.
@@ -51,6 +58,7 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
     let making: Vec<Action> = [
         (may(Power::ManageInvites), InvitePeople),
         (may(Power::ManageChannels), NewChannel),
+        (f.sections, NewSection),
     ]
     .into_iter()
     .filter_map(|(may, action)| may.then_some(action))
@@ -62,6 +70,7 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
             true => vec![Members, Welcome],
             false => vec![Members],
         }),
+        Some(vec![Quiet]),
         // An owner has to hand the workspace over first, which YAPP can't do yet.
         (f.standing.level() != Level::Owner).then_some(vec![Leave]),
     ];
@@ -87,6 +96,8 @@ fn item(action: Action, f: &Facts) -> MenuItem<Action> {
         Action::MarkRead => (Icon::Check, "Mark all as read"),
         Action::InvitePeople => (Icon::Invites, "Invite people"),
         Action::NewChannel => (Icon::Add, "New channel"),
+        Action::NewSection => (Icon::Add, "New section"),
+        Action::Quiet => (Icon::Hide, "Put quiet channels away"),
         Action::Members => (Icon::Members, "Members"),
         Action::Welcome => (Icon::Info, "Welcome page and rules"),
         Action::Leave => (Icon::SignOut, "Leave workspace"),
@@ -96,6 +107,9 @@ fn item(action: Action, f: &Facts) -> MenuItem<Action> {
         (Action::Members, 1) => item.detail("1 report waiting"),
         (Action::Members, n) if n > 1 => item.detail(format!("{n} reports waiting")),
         (Action::Leave, _) => item.danger(),
+        (Action::Quiet, _) => item
+            .checked(f.quiet)
+            .detail("Those you haven't opened for two weeks"),
         _ => item,
     }
 }
@@ -107,6 +121,8 @@ impl Shell {
             unread: ws.channels.iter().any(|c| c.unread > 0),
             reports: self.client.open_reports(ws.id),
             welcome: self.client.server_has_welcome(),
+            sections: self.may_arrange_here(),
+            quiet: self.channel_list.quiet(),
         }
     }
 
@@ -197,6 +213,8 @@ impl Shell {
             Action::MarkRead => self.mark_workspace_read(cx),
             Action::InvitePeople => self.invite_people(ix, window, cx),
             Action::NewChannel => self.new_channel(window, cx),
+            Action::NewSection => self.new_section(None, window, cx),
+            Action::Quiet => self.toggle_quiet(cx),
             Action::Members => self.open_members_with(ix, None, None, window, cx),
             Action::Welcome => self.open_welcome(window, cx),
             Action::Leave => self.ask_to_leave_workspace(id, ix, window, cx),
@@ -271,23 +289,33 @@ mod tests {
             unread: false,
             reports: 0,
             welcome: true,
+            sections: false,
+            quiet: false,
         }
     }
 
     #[test]
     fn everyone_gets_only_what_they_may_do() {
         let rows = |role| actions(&facts(role)).concat();
-        assert_eq!(rows(Role::Member), [Members, Welcome, Leave]);
-        assert_eq!(rows(Role::Moderator), [Members, Welcome, Leave]);
+        assert_eq!(rows(Role::Member), [Members, Welcome, Quiet, Leave]);
+        assert_eq!(rows(Role::Moderator), [Members, Welcome, Quiet, Leave]);
         assert_eq!(
             rows(Role::Admin),
-            [InvitePeople, NewChannel, Members, Welcome, Leave]
+            [InvitePeople, NewChannel, Members, Welcome, Quiet, Leave]
         );
         assert_eq!(
             rows(Role::Owner),
-            [InvitePeople, NewChannel, Members, Welcome],
+            [InvitePeople, NewChannel, Members, Welcome, Quiet],
             "an owner can't leave"
         );
+        let sections = |role| {
+            let f = Facts {
+                sections: true,
+                ..facts(role)
+            };
+            actions(&f).concat().contains(&NewSection)
+        };
+        assert!(sections(Role::Admin), "on a server that has them");
     }
 
     #[test]
@@ -299,7 +327,12 @@ mod tests {
         };
         assert_eq!(
             actions(&f),
-            [vec![CatchUp, MarkRead], vec![Members], vec![Leave]]
+            [
+                vec![CatchUp, MarkRead],
+                vec![Members],
+                vec![Quiet],
+                vec![Leave]
+            ]
         );
     }
 

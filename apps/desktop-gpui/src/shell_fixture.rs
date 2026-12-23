@@ -7,8 +7,9 @@ use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTe
 use time::OffsetDateTime;
 use yapp_client_core::cache::Cache;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageId, Role, Seq, UserId, WorkspaceId,
+    ChannelId, ChannelKind, ChannelUse, ClientMessageId, MessageId, Role, Seq, UserId, WorkspaceId,
 };
+use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto};
 use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
 
 use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
@@ -176,6 +177,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         muted_until: None,
         slow_mode_s: 0,
         room: None,
+        access: Default::default(),
     };
     WorkspaceDto {
         id,
@@ -188,10 +190,14 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         rules_pending: false,
         everyone_moves: false,
         may_start_rooms: false,
+        may_make_events: false,
+        everyone_starts_rooms: false,
+        everyone_makes_events: false,
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
         standing: None,
+        sections: Vec::new(),
     }
 }
 
@@ -224,7 +230,20 @@ pub(crate) fn message(channel: ChannelId, n: i64, author: &UserDto, body: &str) 
         thread_seq: None,
         thread: None,
         poll: None,
+        event: None,
         silent: false,
         link_cards: None,
+    }
+}
+
+/// `what` is for others in a channel.
+pub(crate) fn not_for_you(what: ChannelUse) -> ChannelAccessDto {
+    ChannelAccessDto {
+        limits: vec![LimitDto {
+            what,
+            roles: Vec::new(),
+            you_may: false,
+        }],
+        ..ChannelAccessDto::default()
     }
 }

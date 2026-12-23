@@ -24,7 +24,7 @@ use crate::theme::Theme;
 const FAR: f64 = 8.0;
 
 /// Whether the pointer at `now` has gone far enough from `start`.
-fn far(start: Point<Pixels>, now: Point<Pixels>) -> bool {
+pub(crate) fn far(start: Point<Pixels>, now: Point<Pixels>) -> bool {
     (now - start).magnitude() >= FAR
 }
 
@@ -59,6 +59,13 @@ pub(crate) struct Carried {
 }
 
 impl Carried {
+    pub(crate) fn named(name: impl Into<SharedString>, theme: Theme) -> Self {
+        Carried {
+            name: name.into(),
+            theme,
+        }
+    }
+
     /// Drawn for a drag nothing takes, once the app's view is gone.
     pub(crate) fn nobody() -> Self {
         Carried {
@@ -101,10 +108,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Entity<Carried> {
         self.prepare_rooms(who.from, cx);
-        let carried = Carried {
-            name: shown_name(&who.user).to_owned().into(),
-            theme: self.theme,
-        };
+        let carried = Carried::named(shown_name(&who.user).to_owned(), self.theme);
         let carried = cx.new(|_| carried);
         self.person_dragging = Some(PersonDragging {
             who,
@@ -152,6 +156,7 @@ impl Shell {
 
     pub(crate) fn put_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.person_dragging = None;
+        self.put_back_in_list();
         cx.stop_active_drag(window);
         cx.notify();
     }

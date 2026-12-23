@@ -2,5 +2,6 @@
   "time_out",
   "mute",
   "lockdown",
-  "rules"
+  "rules",
+  "limited"
 ]

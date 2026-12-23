@@ -224,7 +224,7 @@ fn both_command_and_control_are_bound() {
 
 /// The composer's own actions, described in client-core with their keys, and what does the
 /// same here.
-const THE_COMPOSERS: [(Builtin, Option<Key>); 15] = [
+const THE_COMPOSERS: [(Builtin, Option<Key>); 16] = [
     (builtins::ATTACH, Some(ATTACH)),
     // The picker opens by key on its GIFs only.
     (builtins::INSERT_EMOJI, None),
@@ -237,6 +237,7 @@ const THE_COMPOSERS: [(Builtin, Option<Key>); 15] = [
     (builtins::OPEN_LATEST_THREAD, None),
     (builtins::GO_TO_MESSAGES, Some(TO_MESSAGES)),
     (builtins::CREATE_POLL, None),
+    (builtins::CREATE_EVENT, None),
     (builtins::START_ROOM, None),
     (builtins::START_PRIVATE_ROOM, None),
     (builtins::SEND_LATER, None),

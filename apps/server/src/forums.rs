@@ -188,6 +188,7 @@ pub async fn page(
     posts.sort_by_key(|m| wanted.iter().position(|id| *id == m.id.as_uuid()));
     crate::reactions::attach(&mut conn, viewer, &mut posts).await?;
     crate::polls::attach_mine(&mut conn, viewer, &mut posts).await?;
+    crate::channel_events::attach_mine(&mut conn, viewer, &mut posts).await?;
     crate::threads::attach(&mut conn, &mut posts).await?;
     Ok(ForumPageResponse {
         pinned: Vec::new(),

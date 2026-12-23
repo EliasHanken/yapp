@@ -34,6 +34,7 @@ pub enum Command {
     AddFriend,
     Requests,
     Activity,
+    Events,
     CatchUp,
     Mentions,
     Threads,
@@ -68,7 +69,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 43] = [
+    pub(crate) const ALL: [Command; 44] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -81,6 +82,7 @@ impl Command {
         Command::AddFriend,
         Command::Requests,
         Command::Activity,
+        Command::Events,
         Command::CatchUp,
         Command::Mentions,
         Command::Threads,
@@ -129,6 +131,7 @@ impl Command {
             Command::AddFriend => "Add a friend",
             Command::Requests => "Show message requests",
             Command::Activity => "Show Activity: what needs you",
+            Command::Events => "Show Events: what’s coming",
             Command::CatchUp => "Catch up, one conversation at a time",
             Command::Mentions => "Show your mentions",
             Command::Threads => "Show the threads you follow",
@@ -180,6 +183,7 @@ impl Command {
             Command::AddFriend => "new contact request username",
             Command::Requests => "strangers dm accept",
             Command::Activity => "inbox notifications unread catch up",
+            Command::Events => "calendar plans going interested meet",
             Command::CatchUp => "unread new read all next triage",
             Command::Mentions => "ping pinged tagged",
             Command::Threads => "replies following",
@@ -236,6 +240,7 @@ impl Command {
             | Command::AddFriend
             | Command::Requests
             | Command::Activity
+            | Command::Events
             | Command::CatchUp
             | Command::Mentions
             | Command::Threads
@@ -273,6 +278,7 @@ impl Command {
             Command::AddFriend => Icon::AddFriend,
             Command::Requests => Icon::NewMessage,
             Command::Activity => Icon::Bell,
+            Command::Events => Icon::Calendar,
             Command::CatchUp => Icon::Show,
             Command::Mentions => Icon::AtSign,
             Command::Threads => Icon::Thread,
@@ -317,6 +323,7 @@ impl Command {
             Command::Friends | Command::AddFriend => here.friends,
             Command::Requests => here.requests,
             Command::Activity => here.activity,
+            Command::Events => here.events,
             Command::Threads => here.threads,
             Command::Reminders => here.reminders,
             Command::StatusSentence => here.sentences,

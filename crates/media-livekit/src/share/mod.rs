@@ -112,6 +112,14 @@ impl Sharer {
             if shares.load(Ordering::SeqCst) != share {
                 return Err(CallError::ShareCancelled);
             }
+            let shows_us = {
+                let (shares, events) = (shares.clone(), events.clone());
+                move |shows| {
+                    if shares.load(Ordering::SeqCst) == share {
+                        events.send(CallEvent::ShareShowsThisApp(shows));
+                    }
+                }
+            };
             let ended_by = shares.clone();
             let ended = move |why| {
                 // Only for the share still up: a stopped one's capture may say so late.
@@ -123,8 +131,16 @@ impl Sharer {
                 let shares = shares.clone();
                 move || shares.load(Ordering::SeqCst) == share
             };
-            let (published, started) =
-                publish(&room, &sent, screens, target, preview, ended, wanted).await?;
+            let (published, started) = publish(
+                &room,
+                &sent,
+                screens,
+                target,
+                preview,
+                (ended, shows_us),
+                wanted,
+            )
+            .await?;
             // The call closed while this started (`drop_share` couldn't reach it).
             if shares.load(Ordering::SeqCst) != share {
                 drop(published);
@@ -176,7 +192,10 @@ async fn publish(
     screens: Arc<dyn ScreenSource>,
     target: ShareTarget,
     preview: Preview,
-    ended: impl Fn(yapp_client_core::call::CaptureEnd) + Send + Sync + 'static,
+    (ended, shows_us): (
+        impl Fn(yapp_client_core::call::CaptureEnd) + Send + Sync + 'static,
+        impl Fn(bool) + Send + Sync + 'static,
+    ),
     wanted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<(Published, ShareStarted), CallError> {
     // Finding a window asks the window server: not on an async worker.
@@ -194,6 +213,7 @@ async fn publish(
     let sound = opened.sound();
     let started = ShareStarted {
         shows_this_app: opened.shows_this_app(),
+        may_show_new_windows: opened.may_show_new_windows(),
     };
     let encoding = screen_encoding(size.width, size.height);
     let resolution = VideoResolution {
@@ -216,7 +236,8 @@ async fn publish(
         },
         ended,
     )
-    .with_preview(preview);
+    .with_preview(preview)
+    .with_own_windows(started.shows_this_app, shows_us);
     // Starting capture waits for ScreenCaptureKit's answer: not on an async worker.
     let capture = tokio::task::spawn_blocking(move || start_if_wanted(opened, out, &*wanted))
         .await

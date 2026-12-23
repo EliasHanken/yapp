@@ -60,9 +60,21 @@ impl Shell {
         cx: &mut Context<Self>,
         open: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
+        match pressed.is_keyboard() {
+            true => open(self, cx),
+            false => self.go_by_click(window, cx, open),
+        }
+    }
+
+    /// Go somewhere as a click on its row does ([`Self::go_and_write_unless_keyed`]).
+    pub(crate) fn go_by_click(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
         open(self, cx);
-        let stays = self.channel_covered(cx) || self.writing_beside(window, cx);
-        if !pressed.is_keyboard() && !stays {
+        if !self.channel_covered(cx) && !self.writing_beside(window, cx) {
             self.focus_composer(window, cx);
         }
     }
@@ -158,10 +170,12 @@ mod tests {
         });
         o.cx.simulate_input("half a thought");
         type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
-        let pages: [(&str, Page); 3] = [
+        client.pretend_events(Some(Vec::new()), &[]);
+        let pages: [(&str, Page); 4] = [
             ("Activity", |s, window, cx| s.open_activity(window, cx)),
             ("Requests", |s, window, cx| s.open_requests(window, cx)),
             ("Friends", |s, window, cx| s.open_friends(window, cx)),
+            ("Events", |s, window, cx| s.open_events(window, cx)),
         ];
         for (page, open) in pages {
             o.shell(open);

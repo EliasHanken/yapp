@@ -266,8 +266,10 @@ fn a_second_press_while_the_first_is_under_way_counts(cx: &mut TestAppContext) {
     let roles = |name: &str, going: &mut GoingOn| going.person(name).roles;
     assert_eq!(roles("tom", &mut going), [host]);
     assert_eq!(roles("ada", &mut going), [host]);
-    let changes = going.place.lock().unwrap().changes.clone();
-    assert_eq!(changes, ["PUT", "PUT", "DELETE"]);
+    let mut changes = going.place.lock().unwrap().changes.clone();
+    // Sent together, they may come in any order.
+    changes.sort();
+    assert_eq!(changes, ["DELETE", "PUT", "PUT"]);
 }
 
 /// Saving takes a moment, and the page stays usable meanwhile.

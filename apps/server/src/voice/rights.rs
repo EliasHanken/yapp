@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, ChannelUse, UserId};
 
 use crate::app::AppState;
 use crate::authz::{self, MediaRights};
@@ -53,10 +53,10 @@ pub(super) async fn why_silent(state: &AppState, user: UserId, channel: ChannelI
     let why = async {
         let mut conn = state.pool.acquire().await?;
         crate::peace::ensure_may_act(&mut conn, user, channel).await?;
-        match super::mutes::muted_until(&mut conn, user, channel).await? {
-            Some(until) => Err(AppError::VoiceMuted(until)),
-            None => Ok(()),
+        if let Some(until) = super::mutes::muted_until(&mut conn, user, channel).await? {
+            return Err(AppError::VoiceMuted(until));
         }
+        authz::ensure_may_use(&mut conn, user, channel, ChannelUse::Speak).await
     };
     why.await.err().unwrap_or(AppError::Forbidden)
 }

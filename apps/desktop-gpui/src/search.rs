@@ -1188,6 +1188,7 @@ mod tests {
             created_at_ms: 0,
             snippet: "zebra".into(),
             in_thread: Some(root),
+            event: None,
         };
         // By its row here: one not sent yet has no id (#237 review).
         let target = Target::of_cached(&cached);

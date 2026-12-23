@@ -131,7 +131,7 @@ pub(crate) fn stop_note(before: &YourTerminal, now: &YourTerminal) -> Option<Str
                                     it does with a time-out. To share it again, exit it and \
                                     run yapp-term."
             .to_owned(),
-        TerminalStop::NotAllowed => "You can't share a terminal in this call.".to_owned(),
+        TerminalStop::NotAllowed => crate::call_refusals::NO_TERMINAL.to_owned(),
         TerminalStop::Failed(why) => match before {
             YourTerminal::On { .. } => format!("Your terminal stopped being shared: {why}"),
             _ => format!("Couldn't share your terminal: {why}"),

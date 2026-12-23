@@ -21,7 +21,7 @@ use crate::arriving::witness::{Witness, comes_without_a_word, loudest};
 use crate::capture::{
     Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, TestScreens,
 };
-use crate::noise::CaptureNoise;
+use crate::gate::Gated;
 use crate::share::watch::tracks_of;
 use crate::{Headless, Pace, SAMPLE_RATE, Say};
 
@@ -164,10 +164,9 @@ impl Sharer {
         me.publish_track(LocalTrack::Audio(track), options)
             .await
             .unwrap();
-        let (unchanged, _) = CaptureNoise::new(false);
         let tone = Headless::tone(hz);
         self.tones
-            .push(headless::speak(sound, tone, Pace::Queued, unchanged));
+            .push(headless::speak(sound, tone, Pace::Queued, Gated::passing()));
     }
 
     async fn stops(&mut self, source: TrackSource) {

@@ -40,8 +40,8 @@ impl Changed {
     }
 }
 
-/// Add (`on`) or remove `actor`'s `emoji` on `message`. Needs the access posting needs
-/// (read access, today); deleted messages take none; in a one-to-one conversation with a block, neither may react.
+/// Add (`on`) or remove `actor`'s `emoji` on `message`. Reading the channel is
+/// enough; deleted messages take none; in a one-to-one conversation with a block, neither may react.
 pub async fn set(
     pool: &PgPool,
     actor: UserId,
