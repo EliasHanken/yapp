@@ -803,7 +803,7 @@ async fn a_share_that_isnt_hers_any_more_ends_and_so_does_the_other(pool: PgPool
 /// see a terminal that never opens, and she'd have nothing to stop it with.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_share_that_comes_after_its_cancel_ends(pool: PgPool) {
-    let w = World::new(pool).await;
+    let mut w = World::new(pool).await;
     let (hub, alice) = (w.env.hub.clone(), w.env.s.alice);
     let session = w.alices_session().await;
     let over = || async { hub.terminal_of(alice, session).is_none() };

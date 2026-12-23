@@ -147,7 +147,9 @@ async fn server(pool: PgPool, lk: &LiveKitEnv) -> Ctx {
 
 async fn share(c: &Ctx, who: &Person) {
     let r = c.ask(&who.token, Method::PUT, TERMINAL, &json!({})).await;
-    assert_eq!(r.status(), StatusCode::OK);
+    let status = r.status();
+    let said = r.text().await.unwrap_or_default();
+    assert_eq!(status, StatusCode::OK, "{said}");
 }
 
 async fn watch(c: &Ctx, who: &Person, whose: &Person) {
