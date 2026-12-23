@@ -101,7 +101,7 @@ pub(super) fn to_send(local: &str, candidates: &[String]) -> Result<String, Unus
         said.add(candidate.strip_prefix("candidate:"), |_| true);
     }
     said.can_be_reached()?;
-    let text = said.text(None);
+    let text = said.text(false);
     if text.len() > MAX_SIGNAL_BYTES {
         return Err(Unusable::TooLong);
     }
@@ -116,8 +116,7 @@ pub(super) fn received(remote: &str, addresses: &mut Addresses) -> Result<(Strin
     }
     let said = Described::read(remote, |address| addresses.take(address))?;
     said.can_be_reached()?;
-    let opus = said.opus();
-    Ok((said.text(opus.as_deref()), said.source))
+    Ok((said.text(true), said.source))
 }
 
 /// A description, taken apart.
@@ -224,20 +223,10 @@ impl Described {
         Ok(())
     }
 
-    /// The number Opus goes by.
-    fn opus(&self) -> Option<String> {
-        self.lines.iter().find_map(|line| {
-            let (number, codec) = line.strip_prefix("a=rtpmap:")?.split_once(' ')?;
-            let name = codec.split('/').next()?;
-            name.eq_ignore_ascii_case("opus").then(|| number.to_owned())
-        })
-    }
-
-    /// Written out again. With `opus`, its number, our encoder is told to send next to
-    /// nothing in pauses (DTX), as it does through the media server: it goes by what the
-    /// other side says it takes.
-    fn text(&self, opus: Option<&str>) -> String {
-        let format = opus.map(|number| format!("a=fmtp:{number} "));
+    /// Written out again. To be `quiet_in_pauses`, our encoder is told to send next to
+    /// nothing then (DTX), as it does through the media server: it goes by what the other
+    /// side says it takes, whatever that was.
+    fn text(&self, quiet_in_pauses: bool) -> String {
         let mut text = String::new();
         let mut line = |line: &str| {
             text.push_str(line);
@@ -249,15 +238,49 @@ impl Described {
                     line(&candidate.text());
                 }
             }
-            match &format {
-                Some(format) if said.starts_with(format) && !said.contains("usedtx=") => {
-                    line(&format!("{said};usedtx=1"));
-                }
-                _ => line(said),
+            let opus = said.strip_prefix("a=rtpmap:").and_then(opus_number);
+            let detail = said.strip_prefix("a=fmtp:");
+            if let Some(number) = opus.filter(|_| quiet_in_pauses) {
+                line(said);
+                line(&self.with_dtx(number));
+            } else if !(quiet_in_pauses && detail.is_some_and(|d| self.is_of_opus(d))) {
+                line(said);
             }
         }
         text
     }
+
+    /// What is said of the Opus that goes by `number`, with DTX on.
+    fn with_dtx(&self, number: &str) -> String {
+        let details = self.lines.iter().filter_map(|line| {
+            let (of, detail) = line.strip_prefix("a=fmtp:")?.split_once(' ')?;
+            (of == number).then_some(detail)
+        });
+        let kept = details.flat_map(|detail| detail.split(';')).map(str::trim);
+        let kept = kept.filter(|said| {
+            let name = said.split('=').next().unwrap_or_default().trim();
+            !name.is_empty() && !name.eq_ignore_ascii_case("usedtx")
+        });
+        let all: Vec<&str> = kept.chain(["usedtx=1"]).collect();
+        format!("a=fmtp:{number} {}", all.join(";"))
+    }
+
+    /// Whether `detail` (what follows `a=fmtp:`) is of a number Opus goes by.
+    fn is_of_opus(&self, detail: &str) -> bool {
+        let number = detail.split(' ').next();
+        let mut formats = self
+            .lines
+            .iter()
+            .filter_map(|l| l.strip_prefix("a=rtpmap:"));
+        formats.any(|format| number.is_some() && opus_number(format) == number)
+    }
+}
+
+/// The number in a `format` (what follows `a=rtpmap:`), if it's Opus's.
+fn opus_number(format: &str) -> Option<&str> {
+    let (number, codec) = format.split_once(' ')?;
+    let name = codec.split('/').next()?;
+    name.eq_ignore_ascii_case("opus").then_some(number)
 }
 
 /// The number of a voice's `format` (what follows `a=rtpmap:`), if it's Opus, or RED around
@@ -828,6 +851,27 @@ mod tests {
         let text = take(&sdp(&[HOST])).unwrap();
         assert!(text.contains("a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1\r\n"));
         assert!(text.contains("a=fmtp:63 111/111\r\n"), "RED as it was");
+        // Whatever they say of it, and by whichever number we'd send.
+        let formats = |text: &str| -> Vec<String> {
+            let formats = text.lines().filter_map(|l| l.strip_prefix("a=fmtp:"));
+            formats.map(str::to_owned).collect()
+        };
+        let said = "a=fmtp:111 minptime=10;useinbandfec=1\r\n";
+        for (theirs, ours) in [
+            ("a=fmtp:111 usedtx=0\r\n", "111 usedtx=1"),
+            (
+                "a=fmtp:111 usedtx=1; UseDTX=0 ;stereo=1\r\n",
+                "111 stereo=1;usedtx=1",
+            ),
+            ("", "111 usedtx=1"),
+        ] {
+            let text = take(&sdp(&[HOST]).replace(said, theirs)).unwrap();
+            assert_eq!(formats(&text), [ours, "63 111/111"], "{theirs}");
+        }
+        let two = sdp(&[HOST, "a=rtpmap:112 opus/48000/2"]).replace("SAVPF 63", "SAVPF 112 63");
+        let text = take(&two).unwrap();
+        assert_eq!(formats(&text).len(), 3, "{text}");
+        assert_eq!(text.matches("usedtx=1").count(), 2, "{text}");
     }
 
     /// Whatever comes, it's refused or cut down, without a panic.
