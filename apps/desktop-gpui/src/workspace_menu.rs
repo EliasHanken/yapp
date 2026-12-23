@@ -9,7 +9,7 @@ use gpui::{
     px,
 };
 use yapp_client_core::cache::WorkspaceView;
-use yapp_domain::{ChannelKind, ChannelMedium, Role, WorkspaceId};
+use yapp_domain::{ChannelKind, ChannelMedium, Level, Power, Standing, WorkspaceId};
 
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
@@ -21,6 +21,8 @@ use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
 /// Something to do with the workspace, chosen from its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
+    /// What's unread, everywhere, one conversation at a time.
+    CatchUp,
     MarkRead,
     InvitePeople,
     NewChannel,
@@ -33,7 +35,7 @@ pub(crate) enum Action {
 /// What the menu needs to know about the workspace and you.
 #[derive(Debug, Clone, Copy)]
 struct Facts {
-    role: Role,
+    standing: Standing,
     /// Something in one of its channels is unread.
     unread: bool,
     /// Reports waiting for a moderator; none unless you're one.
@@ -45,16 +47,23 @@ struct Facts {
 /// The rows, in groups with a line between two; only what you may do.
 fn actions(f: &Facts) -> Vec<Vec<Action>> {
     use Action::*;
-    let manages = f.role.manages_channels();
+    let may = |power| f.standing.may(power);
+    let making: Vec<Action> = [
+        (may(Power::ManageInvites), InvitePeople),
+        (may(Power::ManageChannels), NewChannel),
+    ]
+    .into_iter()
+    .filter_map(|(may, action)| may.then_some(action))
+    .collect();
     let groups = [
-        f.unread.then_some(vec![MarkRead]),
-        manages.then_some(vec![InvitePeople, NewChannel]),
+        f.unread.then_some(vec![CatchUp, MarkRead]),
+        (!making.is_empty()).then_some(making),
         Some(match f.welcome {
             true => vec![Members, Welcome],
             false => vec![Members],
         }),
         // An owner has to hand the workspace over first, which YAPP can't do yet.
-        (f.role != Role::Owner).then_some(vec![Leave]),
+        (f.standing.level() != Level::Owner).then_some(vec![Leave]),
     ];
     groups.into_iter().flatten().collect()
 }
@@ -74,6 +83,7 @@ fn menu(name: &str, f: &Facts) -> Menu<Action> {
 
 fn item(action: Action, f: &Facts) -> MenuItem<Action> {
     let (glyph, label) = match action {
+        Action::CatchUp => (Icon::Show, "Catch up"),
         Action::MarkRead => (Icon::Check, "Mark all as read"),
         Action::InvitePeople => (Icon::Invites, "Invite people"),
         Action::NewChannel => (Icon::Add, "New channel"),
@@ -93,7 +103,7 @@ fn item(action: Action, f: &Facts) -> MenuItem<Action> {
 impl Shell {
     fn workspace_facts(&self, ws: &WorkspaceView) -> Facts {
         Facts {
-            role: ws.role,
+            standing: ws.standing,
             unread: ws.channels.iter().any(|c| c.unread > 0),
             reports: self.client.open_reports(ws.id),
             welcome: self.client.server_has_welcome(),
@@ -183,6 +193,7 @@ impl Shell {
             return;
         };
         match action {
+            Action::CatchUp => self.catch_up(window, cx),
             Action::MarkRead => self.mark_workspace_read(cx),
             Action::InvitePeople => self.invite_people(ix, window, cx),
             Action::NewChannel => self.new_channel(window, cx),
@@ -252,10 +263,11 @@ mod tests {
     use crate::a11y_tree;
     use crate::shell::ModalKind;
     use crate::shell_fixture::{Opened, message, open, person, workspace};
+    use yapp_domain::Role;
 
     fn facts(role: Role) -> Facts {
         Facts {
-            role,
+            standing: Standing::before_roles(role),
             unread: false,
             reports: 0,
             welcome: true,
@@ -285,7 +297,10 @@ mod tests {
             welcome: false,
             ..facts(Role::Member)
         };
-        assert_eq!(actions(&f), [vec![MarkRead], vec![Members], vec![Leave]]);
+        assert_eq!(
+            actions(&f),
+            [vec![CatchUp, MarkRead], vec![Members], vec![Leave]]
+        );
     }
 
     fn rows(o: &mut Opened<'_>) -> Vec<String> {
@@ -317,7 +332,7 @@ mod tests {
         let mut o = open(cx, vec![home], vec![hello]);
         focus_name(&mut o);
         o.press("enter");
-        assert_eq!(rows(&mut o)[0], "Mark all as read");
+        assert_eq!(rows(&mut o)[..2], ["Catch up", "Mark all as read"]);
         o.cx.simulate_keystrokes("escape");
         assert!(rows(&mut o).is_empty());
 
@@ -327,7 +342,7 @@ mod tests {
         o.cx.simulate_keystrokes("escape");
 
         o.press("enter");
-        o.cx.simulate_keystrokes("home enter");
+        o.cx.simulate_keystrokes("home down enter");
         assert!(
             o.until(|s| s.workspaces[0]
                 .channels

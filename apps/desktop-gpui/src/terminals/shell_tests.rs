@@ -1,0 +1,471 @@
+//! Terminals inside the shell: what the question, the bar and the tiles offer, and where
+//! the keys go.
+
+use gpui::{Modifiers, TestAppContext, px, size};
+use yapp_client_core::call::YourCamera;
+#[cfg(unix)]
+use yapp_client_core::call::{TerminalStop, YourTerminal};
+use yapp_domain::{ChannelMedium, Role, Standing, TerminalId, UserId};
+use yapp_protocol::http::{UserDto, VoiceStateDto};
+use yapp_protocol::terminal::TerminalShareDto;
+use yapp_terminal::wire::{Row, Run, Update};
+
+use crate::a11y_tree::{A11yTree, tree};
+use crate::composer::ComposeTarget;
+use crate::escape::Layer;
+#[cfg(unix)]
+use crate::lifecycle::PutAway;
+use crate::screen_lock::TellsOfLocks;
+use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::ui::shortcut;
+use crate::watch_and_talk::ONLY_PICTURE_KEYS;
+
+struct InCall<'a> {
+    app: Opened<'a>,
+    mira: UserDto,
+}
+
+/// You, Mira and Ola in the open voice room "lounge"; Mira shares a terminal.
+fn in_call(cx: &mut TestAppContext) -> InCall<'_> {
+    let mut studio = workspace("Studio", Role::Owner, &["lounge"]);
+    studio.channels[0].medium = ChannelMedium::Voice;
+    let room = studio.channels[0].id;
+    let (mira, ola) = (person("Mira"), person("Ola"));
+    // Who wrote something is known by name.
+    let said = (1..)
+        .zip([&mira, &ola])
+        .map(|(n, who)| message(room, n, who, "hi"));
+    let mut app = open(cx, vec![studio], said.collect());
+    app.cx.simulate_resize(size(px(1440.0), px(900.0)));
+    app.cx.update(|_, cx| cx.set_global(TellsOfLocks(true)));
+    let mira_shares = mira.id;
+    let others = [mira.id, ola.id];
+    app.shell(move |s, _, cx| {
+        let seat = |user: UserId| VoiceStateDto {
+            user_id: user,
+            channel_id: room,
+            self_mute: false,
+            self_deaf: false,
+            sharing: None,
+            camera: false,
+            muted_by_staff: false,
+            terminal: (user == mira_shares).then(|| TerminalShareDto {
+                id: TerminalId::new(),
+                since: time::OffsetDateTime::UNIX_EPOCH,
+            }),
+        };
+        let me = s.client.user_id();
+        let seats = std::iter::once(me).chain(others).map(seat).collect();
+        s.client.pretend_in_call(room, seats, YourCamera::Off);
+        s.select_channel(room, cx);
+        cx.notify();
+    });
+    InCall { app, mira }
+}
+
+/// `lines` on a screen as large as they are.
+fn screen(n: u64, lines: &[&str]) -> Vec<Vec<u8>> {
+    let row = |text: &&str| Row {
+        runs: vec![Run {
+            text: (*text).to_owned(),
+            look: Default::default(),
+        }],
+        wraps: false,
+    };
+    Update::Screen {
+        epoch: 1,
+        n,
+        part: [1, 1],
+        size: [80, lines.len() as u16],
+        cursor: Some([0, 2]),
+        // Blank ones are left out, as `yapp-term` does.
+        lines: (0..)
+            .zip(lines)
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(i, text)| (i, row(text)))
+            .collect(),
+        past: Vec::new(),
+    }
+    .packets()
+}
+
+impl InCall<'_> {
+    fn tree(&mut self) -> A11yTree {
+        self.app.cx.run_until_parked();
+        tree(self.app.cx)
+    }
+
+    /// You watch Mira's terminal, which shows `lines`.
+    fn watch(&mut self, lines: &[&str]) {
+        let (mira, packets) = (self.mira.id, screen(1, lines));
+        self.app.shell(move |s, _, cx| {
+            s.client.pretend_terminal(mira, packets);
+            s.terminal_screen_came(mira, cx);
+            cx.notify();
+        });
+    }
+
+    #[cfg(unix)]
+    fn yours_is(&mut self, state: YourTerminal) {
+        self.app.shell(move |s, _, cx| {
+            s.client.pretend_your_terminal(state);
+            s.your_terminal_changed();
+            cx.notify();
+        });
+    }
+}
+
+/// What has the keys: its role and its label.
+fn has_keys(tree: &A11yTree) -> Option<(String, Option<String>)> {
+    let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref())?;
+    Some((on.role.clone(), on.label.clone()))
+}
+
+fn labels(tree: &A11yTree, role: &str) -> Vec<String> {
+    let nodes = tree.with_role(role);
+    nodes.iter().filter_map(|n| n.label.clone()).collect()
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn only_share_shares_a_terminal_and_not_an_enter_meant_for_a_message(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mut answers = call.app.shell(|s, window, cx| {
+        s.focus_composer(window, cx);
+        s.client.pretend_answers()
+    });
+    call.yours_is(YourTerminal::Asking);
+    let title = "Share this terminal with the 2 others in lounge?";
+    assert_eq!(call.tree().one("Alert").label.as_deref(), Some(title));
+
+    // It came up while you were typing.
+    call.app.cx.simulate_keystrokes("h i");
+    call.app.press("enter");
+    call.app.press("space");
+    assert_eq!(answers.next_answer(), None);
+
+    call.app.tab_to("Share");
+    call.app.press("enter");
+    assert_eq!(answers.next_answer(), Some(true));
+    call.app.tab_to("Don't share");
+    call.app.press("enter");
+    assert_eq!(answers.next_answer(), Some(false));
+}
+
+/// The strip comes up by itself and moves what was below it: a click on its way to
+/// something else can land on Share.
+#[cfg(unix)]
+#[gpui::test]
+fn a_click_that_was_on_its_way_shares_nothing(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
+    call.yours_is(YourTerminal::Asking);
+    let click = |call: &mut InCall<'_>| {
+        call.app.cx.run_until_parked();
+        let share = call.app.cx.debug_bounds("terminal-share").expect("Share");
+        call.app
+            .cx
+            .simulate_click(share.center(), Modifiers::none());
+    };
+    click(&mut call);
+    assert_eq!(answers.next_answer(), None);
+    let second = std::time::Duration::from_secs(1);
+    call.app.cx.executor().advance_clock(second);
+    click(&mut call);
+    assert_eq!(answers.next_answer(), Some(true), "it was there to be seen");
+
+    // The next time it comes up it's new again.
+    call.yours_is(YourTerminal::Off);
+    call.app.cx.run_until_parked();
+    call.yours_is(YourTerminal::Asking);
+    click(&mut call);
+    assert_eq!(answers.next_answer(), None);
+}
+
+/// You don't see what others see then, nor that anyone does.
+#[cfg(unix)]
+#[gpui::test]
+fn your_terminal_stops_when_the_screen_locks_and_you_read_why(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
+    let on = |watchers| YourTerminal::On { watchers };
+    let mira = call.mira.id;
+    for (away, why) in [
+        (PutAway::ScreenLocked, "when the screen locked"),
+        (PutAway::Asleep, "went to sleep"),
+        (PutAway::SwitchedUser, "when you switched users"),
+    ] {
+        call.yours_is(on(vec![]));
+        call.app.cx.update(|_, cx| cx.set_global(away));
+        assert_eq!(answers.next_answer(), Some(false), "{away:?}");
+        // Someone came meanwhile.
+        call.yours_is(on(vec![mira]));
+        call.yours_is(YourTerminal::Stopping);
+        call.yours_is(YourTerminal::Stopped(TerminalStop::You));
+        let notes = labels(&call.tree(), "Status");
+        assert!(notes.iter().any(|n| n.contains(why)), "{away:?}: {notes:?}");
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_closed_window_stops_nothing_but_a_locked_screen_even_the_question(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
+    call.yours_is(YourTerminal::On { watchers: vec![] });
+    call.app
+        .cx
+        .update(|_, cx| cx.set_global(PutAway::WindowClosed));
+    assert_eq!(answers.next_answer(), None, "it is still in front of you");
+    call.yours_is(YourTerminal::Asking);
+    call.app
+        .cx
+        .update(|_, cx| cx.set_global(PutAway::ScreenLocked));
+    assert_eq!(answers.next_answer(), Some(false), "no share behind it");
+    call.yours_is(YourTerminal::Off);
+    let notes = labels(&call.tree(), "Status");
+    let about = |n: &&String| n.contains("terminal");
+    assert_eq!(notes.iter().find(about), None, "nothing was shared");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn the_strip_says_when_a_lock_could_go_unnoticed(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.yours_is(YourTerminal::Asking);
+    for tells in [true, false] {
+        call.app
+            .cx
+            .update(|_, cx| cx.set_global(TellsOfLocks(tells)));
+        call.app.cx.run_until_parked();
+        let tree = call.tree();
+        let strip = tree.labelled("Share this terminal with the 2 others in lounge?");
+        let said = strip.description.clone().unwrap();
+        let warns = said.contains("YAPP can't tell when this screen is locked.");
+        assert_eq!(warns, !tells, "{said}");
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn while_you_share_the_bar_stays_and_names_who_watches(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
+    let bar = "You're sharing a terminal in lounge";
+    call.yours_is(YourTerminal::On { watchers: vec![] });
+    let tree = call.tree();
+    let said = tree.labelled(bar).description.clone();
+    assert_eq!(said.as_deref(), Some("Nobody's watching yet."));
+
+    let mira = call.mira.id;
+    call.yours_is(YourTerminal::On {
+        watchers: vec![mira],
+    });
+    // Also on another page.
+    call.app.shell(|s, window, cx| s.open_friends(window, cx));
+    let tree = call.tree();
+    let said = tree.labelled(bar).description.clone();
+    assert_eq!(said.as_deref(), Some("Mira is watching."));
+
+    call.app.tab_to("Stop sharing");
+    call.app.press("space");
+    assert_eq!(answers.next_answer(), Some(false));
+
+    call.yours_is(YourTerminal::Stopped(TerminalStop::ServerLost));
+    let tree = call.tree();
+    assert!(!labels(&tree, "Region").contains(&bar.to_owned()));
+    let notes = labels(&tree, "Status");
+    assert!(
+        notes.iter().any(|n| n.contains("the connection dropped")),
+        "{notes:?}"
+    );
+}
+
+#[gpui::test]
+fn someone_s_terminal_has_a_tile_that_asks_to_be_watched(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let tree = call.tree();
+    tree.labelled("Mira's terminal, watch");
+    assert!(
+        !tree.nodes.iter().any(|n| n.role == "Terminal"),
+        "nothing is received before you open it"
+    );
+    let people = labels(&tree, "ListItem");
+    assert!(
+        people.contains(&"Mira, sharing a terminal".to_owned()),
+        "{people:?}"
+    );
+}
+
+#[gpui::test]
+fn an_opened_terminal_takes_the_keys_and_escape_gives_them_back(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.app.shell(|s, window, cx| s.focus_composer(window, cx));
+    let composer = has_keys(&call.tree());
+    assert!(composer.is_some());
+    call.watch(&["$ cargo test", "", "all passed"]);
+    let mira = call.mira.id;
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+
+    let tree = call.tree();
+    let terminal = tree.one("Terminal");
+    assert_eq!(terminal.label.as_deref(), Some("Mira's terminal"));
+    assert_eq!(tree.focus.as_ref(), Some(&terminal.key), "it has the keys");
+    let lines = labels(&tree, "Paragraph");
+    assert_eq!(lines, ["$ cargo test", "all passed"]);
+
+    call.app.cx.simulate_keystrokes("escape");
+    let tree = call.tree();
+    assert!(tree.with_role("Terminal").is_empty());
+    tree.labelled("Mira's terminal, open");
+    assert_eq!(has_keys(&tree), composer, "back to where you wrote");
+    let watched = call.app.shell(|s, _, _| s.client.watched_terminals().len());
+    assert_eq!(watched, 1, "Escape goes back; it doesn't stop watching");
+
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    call.app.tab_to("Stop watching");
+    call.app.press("enter");
+    call.tree().labelled("Mira's terminal, watch");
+}
+
+#[gpui::test]
+fn the_keys_scroll_a_long_terminal_and_new_lines_dont_pull_you_back(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let long: Vec<String> = (0..190).map(|n| format!("line {n}")).collect();
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    call.watch(&long);
+    let mira = call.mira.id;
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    let shows = |call: &mut InCall<'_>, line: &str| {
+        // Its size is known once it was drawn.
+        call.tree();
+        labels(&call.tree(), "Paragraph").contains(&line.to_owned())
+    };
+    assert!(shows(&mut call, "line 189"), "it begins at the end");
+    assert!(!shows(&mut call, "line 0"));
+
+    call.app.cx.simulate_keystrokes("home");
+    assert!(shows(&mut call, "line 0"));
+    call.app
+        .shell(move |s, _, cx| s.terminal_screen_came(mira, cx));
+    assert!(shows(&mut call, "line 0"), "it stays where you scrolled to");
+    call.app.cx.simulate_keystrokes("pagedown");
+    assert!(!shows(&mut call, "line 0"));
+    call.app.cx.simulate_keystrokes("end");
+    assert!(shows(&mut call, "line 189"));
+}
+
+#[gpui::test]
+fn a_terminal_that_ends_leaves_nothing_on_screen(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.watch(&["$ secret"]);
+    let mira = call.mira.id;
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    assert!(!call.tree().with_role("Terminal").is_empty());
+    call.app.shell(move |s, _, cx| {
+        s.client.unwatch_terminal(mira);
+        s.terminal_screen_came(mira, cx);
+    });
+    assert!(call.tree().with_role("Terminal").is_empty());
+    let kept = call
+        .app
+        .shell(|s, _, _| (s.terminals.screens.len(), s.terminals.opened));
+    assert_eq!(kept, (0, None));
+}
+
+/// Mira would see that you watch. One you watch already stays open to look at.
+#[gpui::test]
+fn while_trying_out_a_role_no_other_terminal_is_opened(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.app.shell(|s, _, _| {
+        let studio = s.workspaces[0].id;
+        s.client.try_out(studio, Standing::built_in(Role::Member));
+    });
+    let mira = call.mira.id;
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    let says = labels(&call.tree(), "Status");
+    let why = |label: &String| label.starts_with("You're trying out a role");
+    assert!(says.iter().any(why), "{says:?}");
+
+    call.watch(&["$ make"]);
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    let opened = call.app.shell(|s, _, _| s.opened_terminal_here());
+    assert_eq!(opened, Some(mira));
+}
+
+#[gpui::test]
+fn the_tile_opens_with_a_click(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.watch(&["$"]);
+    let mira = call.mira.id;
+    let selector: &'static str = Box::leak(format!("terminal-{mira}").into_boxed_str());
+    let tile = call.app.cx.debug_bounds(selector).expect("a tile");
+    call.app.cx.simulate_click(tile.center(), Modifiers::none());
+    assert!(!call.tree().with_role("Terminal").is_empty());
+}
+
+/// A terminal is watched like a screen: with the chat beside it, and the keys still its own.
+#[gpui::test]
+fn you_can_write_beside_an_opened_terminal(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mira = call.mira.id;
+    call.watch(&["$ cargo test"]);
+    call.app.shell(move |s, window, cx| {
+        let list = s.list.as_mut().expect("lounge");
+        let said = list.row(0).expect("Mira's");
+        s.start_reply(ComposeTarget::Channel, &said, window, cx);
+        s.open_terminal(mira, window, cx)
+    });
+    let tree = call.tree();
+    assert!(tree.has("Region", "Chat") && tree.has("Region", "The call"));
+    let terminal = Some(("Terminal".to_owned(), Some("Mira's terminal".to_owned())));
+    assert_eq!(has_keys(&tree), terminal, "to scroll with");
+
+    call.app.shell(|s, window, cx| s.focus_composer(window, cx));
+    call.tree();
+    call.app.cx.simulate_input("On it");
+    let typed = (call.app).shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
+    assert_eq!(typed, "On it");
+
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    call.tree();
+    call.app.cx.simulate_keystrokes("escape");
+    let tree = call.tree();
+    assert!(tree.with_role("Terminal").is_empty(), "the terminal closed");
+    let replies = (call.app).shell(|s, _, cx| s.is_open(Layer::Reply, cx));
+    assert!(replies, "and the reply being written stayed");
+}
+
+#[gpui::test]
+fn a_terminal_can_be_alone_in_the_window(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mira = call.mira.id;
+    call.watch(&["$ cargo test"]);
+    call.app
+        .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    let button = format!("Only the terminal ({})", shortcut::label(ONLY_PICTURE_KEYS));
+    call.app.tab_to(&button);
+    call.app.press("enter");
+    let tree = call.tree();
+    assert!(!tree.has("Region", "The call") && !tree.has("List", "Channels"));
+    assert!(!tree.has("Button", "Stop watching"), "nor its own buttons");
+    assert!(tree.has("Button", "Show everything (Esc)"));
+    assert_eq!(
+        has_keys(&tree).map(|(role, _)| role).as_deref(),
+        Some("Terminal")
+    );
+
+    call.app.cx.simulate_keystrokes("escape");
+    let tree = call.tree();
+    assert!(tree.has("List", "Channels") && tree.has("Button", "Stop watching"));
+    assert_eq!(tree.with_role("Terminal").len(), 1, "still open");
+    call.app.cx.simulate_keystrokes("escape");
+    assert!(call.tree().with_role("Terminal").is_empty());
+}

@@ -127,6 +127,7 @@ pub(in crate::settings) struct Has {
     pub friends: bool,
     pub dm_requests: bool,
     pub two_factor: bool,
+    pub passkeys: bool,
     pub profile_extras: bool,
     pub devices: bool,
     pub camera: bool,
@@ -138,6 +139,7 @@ impl Has {
         friends: true,
         dm_requests: true,
         two_factor: true,
+        passkeys: true,
         profile_extras: true,
         devices: true,
         camera: true,
@@ -147,6 +149,7 @@ impl Has {
         friends: false,
         dm_requests: false,
         two_factor: false,
+        passkeys: false,
         profile_extras: false,
         devices: false,
         camera: false,
@@ -177,7 +180,7 @@ impl Has {
     }
 
     /// Each of them missing by itself, then all, then none.
-    fn each_way() -> [Has; 9] {
+    fn each_way() -> [Has; 10] {
         let all = Has::ALL;
         [
             Has {
@@ -190,6 +193,10 @@ impl Has {
             },
             Has {
                 two_factor: false,
+                ..all
+            },
+            Has {
+                passkeys: false,
                 ..all
             },
             Has {
@@ -273,6 +280,7 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("undo send", Messages, "Undo Send"),
         ("unsend", Messages, "Undo Send"),
         ("dark mode", Appearance, "Theme"),
+        ("autoplay", Appearance, "Tone"),
         ("ptt", Voice, "Mode"),
         ("push to talk", Voice, "Mode"),
         ("2fa", Account, "Two-step sign-in"),

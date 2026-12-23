@@ -204,6 +204,20 @@ pub fn new_webhook_url(name: &str) -> Ask {
     }
 }
 
+/// Deleting the role `name`, which `holders` people have.
+pub fn delete_role(name: &str, holders: usize) -> Ask {
+    let lose = match holders {
+        0 => "Nobody has it now.".to_owned(),
+        1 => "1 person has it, and loses what it lets them do.".to_owned(),
+        n => format!("{n} people have it, and lose what it lets them do."),
+    };
+    Ask {
+        title: format!("Delete the role {name}?"),
+        detail: lose,
+        action: "Delete role",
+    }
+}
+
 /// Deleting the webhook `name`, which posts in `channel`.
 pub fn delete_webhook(name: &str, channel: &str) -> Ask {
     Ask {

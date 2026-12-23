@@ -628,10 +628,7 @@ async fn refused_for_a_private_channel(r: reqwest::Response) {
     let body: Value = r.json().await.unwrap();
     assert_eq!(body["error"]["code"], "conflict");
     let message = body["error"]["message"].as_str().unwrap();
-    assert!(
-        message.contains("private channel you aren't in"),
-        "{message}"
-    );
+    assert!(message.contains("reads a channel you can't"), "{message}");
 }
 
 /// A bot's token reads what the bot reads, so nobody gets one that reads more than they

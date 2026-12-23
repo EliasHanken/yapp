@@ -226,6 +226,8 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_direct_calls: false,
             wants_inbox: false,
             wants_voice_host: false,
+            wants_terminals: false,
+            wants_passkeys: false,
         });
         rx
     };

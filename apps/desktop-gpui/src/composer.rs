@@ -11,10 +11,10 @@ use gpui::{
     ParentElement, Role, StatefulInteractiveElement as _, Styled, Task, Window, div,
     prelude::FluentBuilder, px,
 };
-use yapp_client_core::SendOptions;
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::commands::{OptionForm, PickedCommand, command_text};
 use yapp_client_core::composer::{Answer, Chip, Composer, Suggesting};
+use yapp_client_core::{SendOptions, TRYING_OUT};
 use yapp_domain::{InstallationId, MessageBody, MessageId};
 
 use std::path::PathBuf;
@@ -343,6 +343,12 @@ impl Shell {
         else {
             return;
         };
+        // Nothing is sent while a role is tried out, so what you wrote stays.
+        if self.trying_out.is_some() {
+            self.show_problem_in(target, format!("Not sent: {TRYING_OUT}"));
+            cx.notify();
+            return;
+        }
         if composer.model().form().is_some() {
             return self.submit_form(target, window, cx);
         }

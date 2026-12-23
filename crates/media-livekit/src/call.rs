@@ -21,8 +21,8 @@ use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
-    MeasuredStats, MediaPass, NoiseFrames, PersonVolume, PersonVolumes, PreviewSize, SelfView,
-    ShareFrames, ShareStarted, ShareTarget, ShareVolume, TileSize,
+    MeasuredStats, MediaPass, NoiseFrames, PacketLine, PersonVolume, PersonVolumes, PreviewSize,
+    SelfView, ShareFrames, ShareStarted, ShareTarget, ShareVolume, TileSize,
 };
 
 use crate::arriving::{keep_claimed, silent_until_ours};
@@ -33,6 +33,7 @@ use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
 use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::own_volumes::OwnVolumes;
+use crate::packets::{self, Packets};
 use crate::sent::Sent;
 use crate::share::Sharer;
 use crate::share::sound::{ShareSounds, is_share_sound};
@@ -421,6 +422,10 @@ impl Call for LiveKitCall {
         })
     }
 
+    fn packets(&self) -> Option<Arc<dyn PacketLine>> {
+        Some(Arc::new(Packets(self.room.local_participant())))
+    }
+
     fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let room = self.room.clone();
         let sharing = self.sharer.share(room, target);
@@ -646,6 +651,10 @@ async fn follow(
     sent: Vec<Sent>,
 ) {
     while let Some(event) = room_events.recv().await {
+        if let Some(packet) = packets::received(&event) {
+            events.send(packet);
+            continue;
+        }
         match event {
             RoomEvent::TrackPublished {
                 publication,

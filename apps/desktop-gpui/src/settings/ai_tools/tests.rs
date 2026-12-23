@@ -13,7 +13,7 @@ use time::macros::datetime;
 use yapp_client_core::ClientError;
 use yapp_client_core::ai_tokens::NewAiToken;
 use yapp_client_core::two_factor::NOT_A_CODE;
-use yapp_domain::{AccessTokenId, Role as WorkspaceRole, UserId, WorkspaceId};
+use yapp_domain::{AccessTokenId, Role as WorkspaceRole, Standing, UserId, WorkspaceId};
 use yapp_protocol::ai_tokens::{
     AiScope, AiTokenDto, AiTokensResponse, AiToolsResponse, MemberAiTokenDto,
 };
@@ -786,11 +786,12 @@ fn switched_on_it_lists_members_tokens_without_them_and_asks_before_ending_any(
 #[test]
 fn only_owners_and_admins_manage_a_workspaces_ai_tools() {
     use WorkspaceRole::*;
+    let manages = |role| workspace::manages(Some(Standing::before_roles(role)));
     for role in [Owner, Admin] {
-        assert!(workspace::manages(Some(role)), "{role:?}");
+        assert!(manages(role), "{role:?}");
     }
     for role in [Moderator, Member] {
-        assert!(!workspace::manages(Some(role)), "{role:?}");
+        assert!(!manages(role), "{role:?}");
     }
     assert!(!workspace::manages(None), "no workspace open");
 }

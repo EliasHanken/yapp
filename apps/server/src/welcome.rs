@@ -18,8 +18,8 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, Description, MAX_SUGGESTED_CHANNELS, Power, Role, Rules, Template, UserId,
-    WorkspaceId,
+    ChannelId, Description, MAX_SUGGESTED_CHANNELS, Power, Rules, Switch, Switches, Template,
+    UserId, WorkspaceId,
 };
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::welcome::{
@@ -28,18 +28,19 @@ use yapp_protocol::welcome::{
 
 use crate::app::AppState;
 use crate::auth::AuthedSession;
+use crate::authz;
 use crate::error::AppError;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
 use crate::peace::Gate;
-use crate::standing;
+use crate::standing::{self, Standing};
 use crate::workspaces::role_of;
 
 /// Whether someone with `role`, who agreed to version `accepted`, must still agree to
 /// the workspace's rules (`rules_version`, 0 when it has none): the gate's own answer.
-pub fn rules_pending(role: Role, rules_version: u32, accepted: u32) -> bool {
+pub fn rules_pending(who: &yapp_domain::Standing, rules_version: u32, accepted: u32) -> bool {
     Gate {
-        role: Some(role),
+        standing: Some(*who),
         rules_version,
         rules_accepted: accepted,
         ..Gate::default()
@@ -87,9 +88,15 @@ pub(crate) async fn apply_template(
             position += 1;
         }
     }
-    if template.everyone_moves {
-        sqlx::query("UPDATE workspaces SET everyone_moves = true WHERE id = $1")
+    let everyone = match template.everyone_moves {
+        true => Switches::of(&[Switch::MovePeople]),
+        false => Switches::NONE,
+    };
+    crate::roles::make_built_in(&mut *tx, workspace, everyone).await?;
+    if !template.tone.is_default() {
+        sqlx::query("UPDATE workspaces SET tone = $2 WHERE id = $1")
             .bind(workspace.as_uuid())
+            .bind(template.tone.as_str())
             .execute(&mut *tx)
             .await?;
     }
@@ -132,9 +139,7 @@ pub async fn welcome(
     workspace: WorkspaceId,
 ) -> Result<WelcomeDto, AppError> {
     let mut conn = pool.acquire().await?;
-    let Some(role) = role_of(&mut conn, viewer, workspace).await? else {
-        return Err(AppError::NotFound);
-    };
+    let standing = Standing::of(&mut conn, viewer, workspace).await?;
     let row: WelcomeRow = sqlx::query_as(
         "SELECT description, rules, rules_version, rules_changed_at FROM workspaces \
          WHERE id = $1",
@@ -149,21 +154,24 @@ pub async fn welcome(
     .bind(viewer.as_uuid())
     .fetch_one(&mut *conn)
     .await?;
-    // Only public channels: one made private since it was suggested isn't shown.
-    let suggested: Vec<(Uuid, String, String)> = sqlx::query_as(
+    // Only public channels: one made private since it was suggested isn't shown. Nor is
+    // one someone keeps them out of.
+    let suggested: Vec<(Uuid, String, String)> = sqlx::query_as(concat!(
         "SELECT c.id, c.name, c.topic FROM welcome_channels wc \
          JOIN channels c ON c.id = wc.channel_id \
-         WHERE wc.workspace_id = $1 AND c.workspace_id = $1 AND c.kind = 'public' \
-         ORDER BY wc.position",
-    )
+         WHERE wc.workspace_id = $1 AND c.workspace_id = $1 AND c.kind = 'public' AND ",
+        authz::readable_predicate!("$2"),
+        " ORDER BY wc.position",
+    ))
     .bind(workspace.as_uuid())
+    .bind(viewer.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
     let version = u32::try_from(row.rules_version).unwrap_or(0);
     let accepted = u32::try_from(accepted).unwrap_or(0);
     let in_force = if row.rules.is_empty() { 0 } else { version };
     Ok(WelcomeDto {
-        must_accept: rules_pending(role, in_force, accepted),
+        must_accept: rules_pending(standing.who(), in_force, accepted),
         description: row.description,
         rules: row.rules,
         rules_version: version,

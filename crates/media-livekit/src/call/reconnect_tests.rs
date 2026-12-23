@@ -10,7 +10,7 @@ use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{MediaBackend as _, Occupant, Pass};
+use yapp_server::media::{MaySend, MediaBackend as _, Occupant, Pass};
 
 use super::*;
 use crate::{Headless, Pace};
@@ -149,7 +149,11 @@ impl Placed {
             room: self.channel.clone(),
             identity: self.call.room.local_participant().identity().to_string(),
         };
-        let there = self.media.restrict(&who, sources).await.unwrap();
+        let may = MaySend {
+            sources: sources.to_vec(),
+            data: false,
+        };
+        let there = self.media.restrict(&who, &may).await.unwrap();
         assert!(there.is_some(), "in the room");
     }
 

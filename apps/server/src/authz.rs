@@ -1,7 +1,8 @@
 //! Server-side authorization. The single source of the "who may see a channel" rule.
 //!
 //! Rule: for a workspace channel, the user is a member of its workspace, and the channel
-//! is public or the user is an explicit member of the (private) channel. A direct-message
+//! is public or the user is an explicit member of the (private) channel; and nobody keeps
+//! them out of it ([`crate::channel_bans`]), which beats all of that. A direct-message
 //! conversation has no workspace: the user must be one of its members, and accepted. A
 //! conversation that waits on someone (a message request, DM safety) isn't theirs to read
 //! yet: it reaches none of their devices, lists or counts, and they can't act in it. They
@@ -14,9 +15,11 @@ use yapp_protocol::voice_host::HeldBackBy;
 
 use crate::error::AppError;
 
-/// SQL predicate over a `channels c` row for the user bound at parameter `$u`.
+/// SQL predicate over a `channels c` row: the user bound at parameter `$u` belongs there,
+/// whether or not someone keeps them out: they may know of it, and read it again after.
+/// Whoever asks what someone may read now asks [`readable_predicate`].
 /// A macro so every query stays a `&'static str` literal (sqlx `SqlSafeStr`).
-macro_rules! readable_predicate {
+macro_rules! belongs_predicate {
     ($u:literal) => {
         concat!(
             "((c.kind = 'direct' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ", $u, " AND cm.request IS NULL)) ",
@@ -26,7 +29,78 @@ macro_rules! readable_predicate {
         )
     };
 }
+pub(crate) use belongs_predicate;
+
+/// SQL predicate over a `channels c` row: someone keeps the user `$u` out of it now
+/// ([`crate::channel_bans`]), or, of a bot, whoever gets what it reads or speaks through it
+/// (the `bot_keepers` view: who holds its token, its app's developer).
+macro_rules! kept_out_predicate {
+    ($u:literal) => {
+        concat!(
+            "(EXISTS (SELECT 1 FROM channel_bans kb WHERE kb.channel_id = c.id ",
+            "AND kb.user_id = ",
+            $u,
+            " AND (kb.until IS NULL OR kb.until > now())) ",
+            "OR EXISTS (SELECT 1 FROM bot_keepers bk JOIN channel_bans kb ",
+            "ON kb.user_id = bk.user_id WHERE bk.bot_id = ",
+            $u,
+            " AND kb.channel_id = c.id AND (kb.until IS NULL OR kb.until > now())))"
+        )
+    };
+}
+pub(crate) use kept_out_predicate;
+
+/// SQL predicate over a `channels c` row: the user bound at parameter `$u` may read it.
+/// They belong there, and nobody keeps them out ([`kept_out_predicate`]).
+///
+/// `IS NOT TRUE` rather than `NOT`: Postgres would make that into a join with every
+/// message a search finds, where this is asked once a channel (docs/benchmarks/access.md).
+macro_rules! readable_predicate {
+    ($u:literal) => {
+        concat!(
+            "(",
+            $crate::authz::belongs_predicate!($u),
+            " AND ",
+            $crate::authz::kept_out_predicate!($u),
+            " IS NOT TRUE)"
+        )
+    };
+}
 pub(crate) use readable_predicate;
+
+/// SQL query: the `user_id`s of those who may read channel `$channel` now. Everyone who
+/// might is asked about with [`readable_predicate`], so a list of readers can't miss a
+/// rule. `OFFSET 0` keeps that to a look at the one channel for each, instead of reading
+/// the members of every channel there is.
+macro_rules! readers {
+    ($channel:literal) => {
+        concat!(
+            "SELECT r.user_id FROM (SELECT wm.user_id FROM memberships wm ",
+            "JOIN channels k ON k.workspace_id = wm.workspace_id WHERE k.id = ",
+            $channel,
+            " UNION SELECT mem.user_id FROM channel_members mem WHERE mem.channel_id = ",
+            $channel,
+            ") r WHERE EXISTS (SELECT 1 FROM channels c WHERE c.id = ",
+            $channel,
+            " AND ",
+            $crate::authz::readable_predicate!("r.user_id"),
+            " OFFSET 0)"
+        )
+    };
+}
+pub(crate) use readers;
+
+/// Those who may read `channel` now.
+pub(crate) async fn readers_of(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+) -> Result<Vec<UserId>, sqlx::Error> {
+    let readers: Vec<uuid::Uuid> = sqlx::query_scalar(readers!("$1"))
+        .bind(channel.as_uuid())
+        .fetch_all(conn)
+        .await?;
+    Ok(readers.into_iter().map(UserId::from_uuid).collect())
+}
 
 /// What a personal AI token reaches (ADR-0020 §4): [`readable_predicate`] for the token's
 /// person `$u`, narrowed, never widened, to channels of the token's workspace `$w`
@@ -122,8 +196,9 @@ pub async fn can_read_history(
         || request_of(conn, user, channel).await? == Some(DmRequest::Pending))
 }
 
-/// Does `user` read every channel of `workspace` that `other` reads? What must hold for
-/// `user` to be handed something that reads as `other` does, such as a bot's token.
+/// Does `user` read every channel of `workspace` that `other` reads, and belong wherever
+/// `other` does? What must hold for `user` to be handed something that reads as `other`
+/// does, such as a bot's token: it will read again where `other` is kept out now.
 pub async fn reads_all_that(
     conn: &mut PgConnection,
     user: UserId,
@@ -131,11 +206,15 @@ pub async fn reads_all_that(
     workspace: WorkspaceId,
 ) -> Result<bool, sqlx::Error> {
     const SQL: &str = concat!(
-        "SELECT NOT EXISTS (SELECT 1 FROM channels c WHERE c.workspace_id = $3 AND ",
+        "SELECT NOT EXISTS (SELECT 1 FROM channels c WHERE c.workspace_id = $3 AND ((",
         readable_predicate!("$2"),
         " AND NOT ",
         readable_predicate!("$1"),
-        ")"
+        ") OR (",
+        belongs_predicate!("$2"),
+        " AND NOT ",
+        belongs_predicate!("$1"),
+        ")))"
     );
     sqlx::query_scalar(SQL)
         .bind(user.as_uuid())
@@ -178,6 +257,10 @@ pub struct MediaRights {
     pub share_screen: bool,
     /// Send their camera (`camera.v1`).
     pub camera: bool,
+    /// Share a terminal (`terminal.v1`).
+    pub share_terminal: bool,
+    /// Watch a terminal shared there.
+    pub watch_terminal: bool,
     /// What holds them back from sending anything at all, if something does.
     pub held_back: Option<HeldBack>,
     /// Muted for everyone until then (`voice.host.v1`): `speak` is off.
@@ -199,6 +282,8 @@ impl MediaRights {
         speak: true,
         share_screen: true,
         camera: true,
+        share_terminal: true,
+        watch_terminal: true,
         held_back: None,
         muted_until: None,
     };
@@ -287,6 +372,9 @@ impl MediaRights {
             speak: may_act && muted_until.is_none(),
             share_screen: may_act,
             camera: may_act,
+            share_terminal: may_act,
+            // Stricter than a shared screen, which anyone in the room may watch.
+            watch_terminal: may_act,
             held_back,
             muted_until,
         }

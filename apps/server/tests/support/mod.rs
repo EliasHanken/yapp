@@ -24,6 +24,11 @@ pub const PW: &str = "pw-test-123";
 /// An HTTP client for tests. reqwest is built with rustls and no default crypto provider
 /// (slice 10), so every client is given its TLS configuration explicitly.
 pub fn http() -> reqwest::Client {
+    http_builder().build().unwrap()
+}
+
+/// [`http`], for a test that sets more about it.
+pub fn http_builder() -> reqwest::ClientBuilder {
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
         yapp_server::tls::crypto_provider(),
     ))
@@ -31,10 +36,7 @@ pub fn http() -> reqwest::Client {
     .unwrap()
     .with_root_certificates(rustls::RootCertStore::empty())
     .with_no_client_auth();
-    reqwest::Client::builder()
-        .tls_backend_preconfigured(config)
-        .build()
-        .unwrap()
+    reqwest::Client::builder().tls_backend_preconfigured(config)
 }
 
 pub struct Ctx {

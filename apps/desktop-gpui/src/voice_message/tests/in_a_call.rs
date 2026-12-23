@@ -20,6 +20,7 @@ pub(super) fn join(o: &mut Opened<'_>) {
         sharing: None,
         camera: false,
         muted_by_staff: false,
+        terminal: None,
     };
     o.client.pretend_in_voice(room, vec![you]);
 }

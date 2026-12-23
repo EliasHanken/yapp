@@ -31,6 +31,7 @@ mod camera_choice;
 mod camera_dialog;
 mod camera_pane;
 mod camera_view;
+mod catch_up;
 mod catching_up;
 mod channel_editor;
 mod channel_gone;
@@ -76,13 +77,16 @@ mod friends;
 mod gallery;
 mod gif_images;
 mod gif_library;
+mod gif_play;
 mod gif_shelf;
 mod icons;
 mod id_set;
 mod idle;
 mod image_viewer;
 mod image_zoom;
+mod in_browser;
 mod invite_offer;
+mod keeping_out;
 mod leaving;
 mod lifecycle;
 mod link_card;
@@ -110,9 +114,11 @@ mod notifications;
 mod offline_banner;
 mod one_at_a_time;
 mod palette;
+mod passkey_added;
 mod peace;
 mod people;
 mod person_menu;
+mod person_roles;
 mod person_volume;
 mod pins;
 mod poll_card;
@@ -131,6 +137,7 @@ mod reply_place;
 mod report_sheet;
 mod reporting;
 mod rich_text;
+mod role_look;
 mod room_row;
 mod rooms;
 mod root;
@@ -162,6 +169,12 @@ mod sticker_shelves;
 mod sticker_suggestions;
 mod suggestions;
 mod tabbing;
+#[cfg(unix)]
+mod terminal_door;
+mod terminal_grid;
+mod terminal_screen;
+mod terminal_start;
+mod terminals;
 mod text_input;
 mod text_layout;
 mod text_model;
@@ -171,6 +184,8 @@ mod thread_follows;
 mod thread_panel;
 mod thread_summary;
 mod toasting;
+mod tone;
+mod trying_out;
 mod typing;
 mod ui;
 mod ui_font;
@@ -292,10 +307,12 @@ fn main() {
         call_controls::bind_keys(cx);
         message_row::bind_keys(cx);
         tabbing::bind_keys(cx);
+        terminal_screen::bind_keys(cx);
         quick_capture::bind_keys(cx);
         install_quick_capture(cx);
         activity::bind_keys(cx);
         quitting::listen(cx);
+        catch_up::bind_keys(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),
@@ -304,6 +321,11 @@ fn main() {
             lifecycle::no_window(&e);
         }
         screen_lock::watch(cx);
+        #[cfg(unix)]
+        if let bridge::Source::Live { config } = &source {
+            terminal_door::open(config.data_dir.clone(), cx);
+        }
+        terminal_start::install(cx);
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {

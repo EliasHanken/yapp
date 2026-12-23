@@ -168,6 +168,14 @@ pub async fn create(
     let NewToken { req, name, scopes } = new;
     let checked = account::check_password(pool, user, &req.password).await?;
     let mut tx = pool.begin().await?;
+    // The workspace and its switch, held until this commits: leaving, removal and the
+    // switch going off wait, then revoke this token too. First, as they take it: they go
+    // on to the membership and the account, which the log names.
+    let enabled: Option<bool> =
+        sqlx::query_scalar("SELECT ai_tools_enabled FROM workspaces WHERE id = $1 FOR SHARE")
+            .bind(req.workspace_id.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
     // The account row, locked: a password change, a recovery or a deletion request
     // waits for this token and then revokes it, or goes first and the password fails.
     // It also keeps two of this person's requests from both taking the last place.
@@ -183,8 +191,6 @@ pub async fn create(
             other => other,
         })?;
 
-    // The membership and the switch, held until this commits: leaving, removal and the
-    // switch going off wait, then revoke this token too.
     let member: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2 FOR SHARE",
     )
@@ -195,12 +201,7 @@ pub async fn create(
     if member.is_none() {
         return Err(AppError::NotFound);
     }
-    let enabled: bool =
-        sqlx::query_scalar("SELECT ai_tools_enabled FROM workspaces WHERE id = $1 FOR SHARE")
-            .bind(req.workspace_id.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
-    if !enabled {
+    if enabled != Some(true) {
         return Err(AppError::Forbidden);
     }
     let live: i64 = sqlx::query_scalar(concat!(
