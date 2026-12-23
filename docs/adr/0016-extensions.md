@@ -644,7 +644,8 @@ use the SDK, the bot API and the bot gateway as every bot does.
 - **Known by `official`** on the member-readable app list, never by a name. Official names
   are still refused, with their lookalikes, to other developers' apps and to webhooks.
   The app draws **Official**, with a tick, for the authors that list names, and says which
-  server it runs on; anything it can't tell is a Bot. Its admins see `official` on the
+  server it runs on; anything it can't tell is a Bot. The list also names the official
+  bots that were switched off or removed (migration 0074): what they wrote stays theirs. Its admins see `official` on the
   installation too, and there no token to make.
 - **Installed as any app**, by an admin who approves its scopes, but nobody gets a token:
   the answer's `token` is empty and rotating is refused.
