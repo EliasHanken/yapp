@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use yapp_bot::{Card, Message};
 
 use super::game::{Game, Kind, NEEDED, Person, Phase};
+use crate::kit::plain::plain;
 
 /// Routes of the card's buttons.
 pub const IN: &str = "in";
@@ -35,31 +36,13 @@ pub const NAMELESS: &str = "Say what for, like /whosin Valorant 21:00 5";
 const MEET: &str = "Meet in any voice channel.";
 
 /// `typed` as a game's name, or why it can't be one. It ends up in the bot's own messages,
-/// so nothing in it may mention, link or format: the name of a game never pings.
+/// so nothing in it may mention, link or format ([`plain`]).
 pub fn name(typed: &str) -> Result<String, String> {
     let lower = typed.to_lowercase();
     if lower.contains("://") || lower.contains("mailto:") {
         return Err(NO_LINKS.into());
     }
-    let chars: Vec<char> = typed.chars().collect();
-    let in_a_word = |at: usize| {
-        let word = |at: Option<usize>| {
-            at.and_then(|at| chars.get(at))
-                .is_some_and(|c| c.is_alphanumeric())
-        };
-        word(at.checked_sub(1)) && word(Some(at + 1))
-    };
-    let plain: String = (chars.iter().enumerate())
-        .map(|(at, c)| match c {
-            // These look the same, and name nobody and format nothing.
-            '@' => '＠',
-            '*' => '＊',
-            '_' if !in_a_word(at) => '＿',
-            '`' => '\'',
-            c => *c,
-        })
-        .collect();
-    let name = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = plain(typed);
     let name = name.trim_end_matches(['?', ' ']);
     if name.is_empty() {
         return Err(NAMELESS.into());
