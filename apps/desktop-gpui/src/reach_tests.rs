@@ -20,8 +20,6 @@ use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 use crate::theme::Theme;
 
-use Opening::{By, OnScreen};
-
 /// The most Tabs any of them needs to come round.
 const ROUND: usize = 120;
 
@@ -327,18 +325,14 @@ fn a_dot_on_a_message_repeats_the_last_reaction(cx: &mut TestAppContext) {
     assert!(o.shell(|s, _, _| s.composer_notice.is_none()));
 }
 
-/// How each dialog opens here, or why it can't in a test.
-enum Opening {
-    By(fn(&mut Shell, &mut Window, &mut gpui::Context<Shell>)),
-    /// Not without this computer's cameras, or files of its own: walked on screen.
-    OnScreen,
-}
+/// How a dialog opens here: with nothing of this computer's, and nobody asked.
+type Opens = fn(&mut Shell, &mut Window, &mut gpui::Context<Shell>);
 
 /// [`opening`] and [`KINDS`] from one list, so a kind that isn't in it doesn't compile, and
 /// one that is, is walked.
 macro_rules! openings {
     ($($kind:ident => $how:expr,)+) => {
-        fn opening(kind: ModalKind) -> Opening {
+        fn opening(kind: ModalKind) -> Opens {
             match kind {
                 $(ModalKind::$kind => $how,)+
             }
@@ -349,31 +343,31 @@ macro_rules! openings {
 }
 
 openings! {
-    Emoji => By(|s, window, cx| {
+    Emoji => |s, window, cx| {
         let into = s.writing_target();
         s.open_emoji_picker(into, window, cx)
-    }),
-    Search => By(|s, window, cx| s.toggle_search(window, cx)),
-    Settings => By(|s, window, cx| s.toggle_settings(window, cx)),
-    NewItem => By(|s, window, cx| s.new_channel(window, cx)),
-    NewDirect => By(|s, window, cx| s.new_direct(window, cx)),
-    AddFriend => By(|s, window, cx| s.add_friend(window, cx)),
-    Members => By(|s, window, cx| s.open_members_with(0, None, None, window, cx)),
-    Mentions => By(|s, window, cx| s.open_mentions(window, cx)),
-    Saved => By(|s, window, cx| s.open_saved(window, cx)),
-    Threads => By(|s, window, cx| s.open_threads(window, cx)),
-    Pins => By(|s, window, cx| s.open_pins(window, cx)),
-    Reminders => By(|s, window, cx| s.open_reminders(window, cx)),
-    ChannelEditor => By(|s, window, cx| {
+    },
+    Search => |s, window, cx| s.toggle_search(window, cx),
+    Settings => |s, window, cx| s.toggle_settings(window, cx),
+    NewItem => |s, window, cx| s.new_channel(window, cx),
+    NewDirect => |s, window, cx| s.new_direct(window, cx),
+    AddFriend => |s, window, cx| s.add_friend(window, cx),
+    Members => |s, window, cx| s.open_members_with(0, None, None, window, cx),
+    Mentions => |s, window, cx| s.open_mentions(window, cx),
+    Saved => |s, window, cx| s.open_saved(window, cx),
+    Threads => |s, window, cx| s.open_threads(window, cx),
+    Pins => |s, window, cx| s.open_pins(window, cx),
+    Reminders => |s, window, cx| s.open_reminders(window, cx),
+    ChannelEditor => |s, window, cx| {
         let channel = s.channel.expect("open");
         s.open_channel_editor_for(channel, false, window, cx)
-    }),
-    SharePicker => By(|s, window, cx| s.press_share(crate::share::ShareAction::OurPicker, window, cx)),
-    Forward => By(|s, window, cx| {
+    },
+    SharePicker => |s, window, cx| s.press_share(crate::share::ShareAction::OurPicker, window, cx),
+    Forward => |s, window, cx| {
         let row = s.newest_answerable(crate::composer::ComposeTarget::Channel);
         s.open_forward(&row.expect("a message"), window, cx)
-    }),
-    Report => By(|s, window, cx| {
+    },
+    Report => |s, window, cx| {
         let mira = person("Mira");
         let subject = ReportSubject::Person {
             workspace: s.workspaces[0].id,
@@ -381,20 +375,25 @@ openings! {
             name: mira.display_name,
         };
         s.open_report(subject, window, cx)
-    }),
-    WhatsNew => By(|s, window, cx| s.open_whats_new(window, cx)),
-    Welcome => By(|s, window, cx| s.open_welcome(window, cx)),
-    KeepOut => By(|s, window, cx| {
+    },
+    WhatsNew => |s, window, cx| s.open_whats_new(window, cx),
+    Welcome => |s, window, cx| s.open_welcome(window, cx),
+    KeepOut => |s, window, cx| {
         let channel = s.channel.expect("open");
         s.ask_to_keep_out(person("Mira"), channel, "general".into(), window, cx)
-    }),
-    KeptOut => By(|s, window, cx| {
+    },
+    KeptOut => |s, window, cx| {
         let channel = s.channel.expect("open");
         s.open_kept_out(channel, window, cx)
-    }),
-    StartTerminal => OnScreen,
-    Camera => OnScreen,
-    CrashReport => OnScreen,
+    },
+    StartTerminal => |s, window, cx| s.open_terminal_dialog("yapp-term".into(), window, cx),
+    // One that's made up: no camera of this computer is looked for or opened.
+    Camera => |s, window, cx| {
+        let camera = crate::camera_view::shell_tests::OneCamera::default();
+        s.client.pretend_engine(std::sync::Arc::new(camera));
+        s.open_camera_dialog(window, cx)
+    },
+    CrashReport => |s, window, cx| s.pretend_crash(window, cx),
 }
 
 /// What the arrows go to from Tab's first `stops` stops, where a list or a box over one has
@@ -524,11 +523,8 @@ fn a_list_the_arrows_dont_walk_is_a_dead_end(_: &mut TestAppContext) {
 fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
     let mut wrong = Vec::new();
     for (i, &kind) in KINDS.iter().enumerate() {
-        let Opening::By(open_it) = opening(kind) else {
-            continue;
-        };
         let mut o = at_home(cx);
-        o.shell(open_it);
+        o.shell(opening(kind));
         o.run_jobs();
         let named = |what: &str| format!("dialog {i}: {what}");
         if !o.shell(|s, _, _| s.modal_is(kind)) {
