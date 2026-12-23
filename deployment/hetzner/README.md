@@ -428,11 +428,21 @@ the server moves from `chat.example.org` to `chat.example.com`.
    calls move to a new name only once it answers. If the script says a name doesn't
    answer yet, fix its records and run the same command again. Stopping it half-way is
    fine too. `setup.sh` with the new `site.conf` does the same, but also restarts Postgres.
+   Passkeys belong to one name. If `YAPP_PASSKEY_DOMAIN` in `yapp.env` isn't the new name or
+   a parent of it, it moves with the links, and the script says so: people then sign in with
+   their password and add their passkey again. The script prints which name they belonged to
+   and keeps it in a comment in `yapp.env`, so going `--back-to` the old name puts it back
+   and those passkeys work again. A `YAPP_PASSKEY_DOMAIN` that doesn't fit the public
+   address turns passkeys off at the next restart (passwords go on working): the script,
+   also with `--check`, then says so and exits with 1.
 3. **[Lead]** When nobody is in a call: `sudo systemctl restart yapp-server`. New invite
    links and calls now use the new name. Invites, webhooks and apps with the old one
    still work.
 4. **[Lead]** From outside: `curl -sI https://chat.example.com/healthz` and the same on
-   the old name both answer `200`. Then try an old invite link, a call from an app on the old
+   the old name both answer `200`. With passkeys on, `curl -s https://chat.example.com/v1/sign-in`
+   says `{"passkeys":true}`, and on the old name too. An app
+   on the old name still says where passkeys work: people sign in at the new name to add and
+   use them. Then try an old invite link, a call from an app on the old
    name, and its update check.
 5. **[Founder]** Keep publishing updates for the apps people have now **with the old
    address** (`YAPP_UPDATE_SOURCE=https://chat.example.org/desktop/`, into

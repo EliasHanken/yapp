@@ -515,6 +515,7 @@ impl Shell {
                 if this.window_active {
                     this.sight_changed(false, cx);
                     crate::motion::refresh(&mut this.motion_checked, cx);
+                    this.ask_about_added_passkey(window, cx);
                 } else {
                     this.let_go_of_talk_key();
                     this.note_mentions_seen();
@@ -886,6 +887,7 @@ impl Shell {
                 let handled = this.update_in(cx, |s, window, cx| {
                     s.on_event(ev, cx);
                     s.offer_crash_reports_if_due(window, cx);
+                    s.ask_about_added_passkey(window, cx);
                 });
                 if handled.is_err() {
                     break;
@@ -1007,6 +1009,9 @@ impl Shell {
             // The sidebar's Friends and the open Friends page.
             Some(ClientEvent::FriendsChanged) => self.friends_changed(cx),
             Some(ClientEvent::Waved { from, answers }) => self.waved(from, answers, cx),
+            // Settings › Account follows the list itself, while it's open; a new one is
+            // asked about after any event (`passkey_added.rs`).
+            Some(ClientEvent::PasskeysChanged) => {}
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {

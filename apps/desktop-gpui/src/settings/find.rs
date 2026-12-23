@@ -75,6 +75,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "Two-step sign-in",
                 "2fa mfa two factor authenticator code otp login security",
             ),
+            (
+                "Passkeys",
+                "touch id face fingerprint windows hello security key yubikey passwordless login",
+            ),
             ("Recovery codes", "backup lost phone 2fa locked out"),
             ("Your data", "export download copy archive gdpr"),
             ("Delete account", "remove close erase leave messages"),
@@ -193,6 +197,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
             client.server_has_profile_extras()
         }
         (SettingsTab::Account, "Two-step sign-in") => client.server_has_two_factor(),
+        (SettingsTab::Account, "Passkeys") => client.server_has_passkeys(),
         (SettingsTab::Voice, "Microphone" | "Speakers" | "Make everyone equally loud") => {
             client.has_audio_devices()
         }

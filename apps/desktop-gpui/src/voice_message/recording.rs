@@ -26,8 +26,9 @@ const TICK: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 50 });
 #[cfg(not(test))]
 const STUCK_AFTER: Duration = Duration::from_secs(5);
 
-/// Given up if by then the thread hasn't done so itself, which would keep what there is:
-/// it hangs, most likely in opening the microphone. Counted anew once that has opened.
+/// Given up if by then the thread hasn't done so itself: it hangs, most likely in opening
+/// the microphone. Counted anew once that has opened. Once something was recorded, it's
+/// only ended, and gets [`FINISHES_WITHIN`] to keep that.
 /// More in tests, where a slow machine may take its time to load the noise suppression.
 const HANGS_AFTER: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 6 });
 /// How long you wait after Stop when nothing was recorded yet.
@@ -148,6 +149,12 @@ impl Recording {
         };
         let opened = u64::from(self.shared.opened.load(Ordering::Relaxed));
         if self.patience.is_over(millis + opened, limit, now) {
+            if millis > 0 && !finishing {
+                log::warn!("recording a voice message stands still, {millis} ms in: ended");
+                self.shared.over.store(true, Ordering::Relaxed);
+                self.patience.restart();
+                return;
+            }
             let why = match millis {
                 0 => "the microphone didn't start",
                 _ => WENT_WRONG,
@@ -271,6 +278,10 @@ fn run(
             let nearly = yapp_protocol::voice_messages::LONGEST - Duration::from_secs(1);
             recorder.pretend_recorded(nearly)?;
         }
+        #[cfg(test)]
+        if devices.pretend == Some(super::pretend::Pretend::SlowToEncode) {
+            recorder.pretend_slow(Duration::from_millis(30));
+        }
         made = Some(recorder);
         let shared = shared.clone();
         Ok(move |sound: &[f32], channels: usize| {
@@ -338,6 +349,9 @@ fn go_on(
         }
         if recorder.is_full() {
             return Some(End::Full);
+        }
+        if shared.over.load(Ordering::Relaxed) {
+            return Some(End::Failed(WENT_WRONG.into()));
         }
         if microphone.is_broken() {
             return Some(End::Failed("the microphone stopped".into()));
@@ -522,6 +536,61 @@ mod tests {
         recording.shared.opened.store(true, Ordering::Relaxed);
         assert!((1..=nearly).all(|at| !look(&mut recording, nearly + at)));
         assert!((1..=3).any(|at| look(&mut recording, 2 * nearly + at)));
+    }
+
+    /// Parts of it are missed, as with any sound that comes too fast, but it goes on, and
+    /// ends when it's told to.
+    #[test]
+    fn a_computer_too_slow_to_encode_it_keeps_what_it_has() {
+        let mut recording = record(pretending(Pretend::SlowToEncode));
+        wait_for(&recording, Duration::from_millis(200));
+        recording.stop();
+        let outcome = outcome(&recording);
+        assert_eq!(outcome.end, End::Stopped);
+        let recorded = outcome.recorded.expect("what was said");
+        assert!(recorded.length >= Duration::from_millis(200));
+    }
+
+    /// Its thread got no turn for that long: it ends, and what was said isn't thrown away.
+    #[test]
+    fn one_that_stops_growing_ends_and_keeps_what_was_said() {
+        let mut recording = record(pretending(Pretend::Speech));
+        wait_for(&recording, Duration::from_millis(300));
+        // All these looks come within the thread's next few turns.
+        let start = Instant::now();
+        let gave_up = (1..10_000).any(|at| {
+            recording.look(start + Duration::from_millis(at * 100));
+            recording.shared.over.load(Ordering::Relaxed) || recording.shared.lock().is_some()
+        });
+        assert!(gave_up);
+        let outcome = outcome(&recording);
+        assert_eq!(outcome.end, End::Failed(WENT_WRONG.into()));
+        let recorded = outcome.recorded.expect("what was said");
+        assert!(recorded.length >= Duration::from_millis(300));
+    }
+
+    /// Also when its thread never comes back to finish it.
+    #[test]
+    fn one_that_never_finishes_is_given_up() {
+        let mut recording = record(pretending(Pretend::Hanging));
+        recording.shared.opened.store(true, Ordering::Relaxed);
+        recording.shared.millis.store(300, Ordering::Relaxed);
+        let start = Instant::now();
+        let mut looks = (0..).map(|at| start + Duration::from_millis(at * 100));
+        let mut ends_within = |wait: Duration| {
+            looks
+                .by_ref()
+                .take(wait.as_millis() as usize / 100 + 2)
+                .any(|now| {
+                    recording.look(now);
+                    recording.shared.lock().is_some()
+                })
+        };
+        assert!(!ends_within(HANGS_AFTER), "it may still finish");
+        assert!(ends_within(FINISHES_WITHIN));
+        let outcome = outcome(&recording);
+        assert_eq!(outcome.end, End::Failed(WENT_WRONG.into()));
+        assert!(!outcome.closed);
     }
 
     /// Whatever fails on the way, what was said before is there.

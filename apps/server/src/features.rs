@@ -9,7 +9,7 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_BANS, DM_REQUESTS, FEATURES_HEADER, FORUM, FRIENDS,
-    INBOX, MODERATION, ONBOARDING, PROFILE_EXTRAS, ROOMS, TERMINAL, THREADS, TWO_FACTOR,
+    INBOX, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROOMS, TERMINAL, THREADS, TWO_FACTOR,
     VOICE_HOST, VOICE_PING, WELCOME, header_names,
 };
 
@@ -60,6 +60,8 @@ pub struct ClientFeatures {
     pub channel_bans: bool,
     /// `terminal.v1`: it may share a terminal in a call, and watch one.
     pub terminals: bool,
+    /// `passkeys.v1`: it can add passkeys and sign in with one.
+    pub passkeys: bool,
 }
 
 impl ClientFeatures {
@@ -90,6 +92,7 @@ impl ClientFeatures {
             rooms: named(ROOMS),
             channel_bans: named(CHANNEL_BANS),
             terminals: named(TERMINAL),
+            passkeys: named(PASSKEYS),
         }
     }
 }

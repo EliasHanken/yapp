@@ -229,6 +229,14 @@ pub const TONE: &str = "tone.v1";
 /// the frame.
 pub const WAVES: &str = "waves.v1";
 
+/// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
+/// one through a page of the server's in the person's browser, `keep_passkeys` in
+/// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
+/// `passkeys.changed` frame. Listed only by a server its operator gave a domain for them
+/// (`--passkey-domain`); any other, and an app without it, is answered as on an unknown
+/// route. An app that isn't signed in asks `GET /v1/sign-in`.
+pub const PASSKEYS: &str = "passkeys.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -273,6 +281,7 @@ pub const FEATURES: &[&str] = &[
     TONE,
     WAVES,
     TERMINAL,
+    PASSKEYS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

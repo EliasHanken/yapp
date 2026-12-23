@@ -1,0 +1,11 @@
+{
+  "passkeys": [
+    {
+      "created_at": "2026-12-22T10:00:00Z",
+      "id": "01900000-0000-7000-8000-000000000001",
+      "last_used_at": null,
+      "name": "Blue security key",
+      "works": true
+    }
+  ]
+}

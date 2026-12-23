@@ -134,6 +134,8 @@ struct Conn {
     direct_calls: bool,
     /// Negotiated `inbox.v1`.
     inbox: bool,
+    /// Negotiated `passkeys.v1`.
+    passkeys: bool,
     /// Negotiated `voice.host.v1`: can say who moved it, and what it may send.
     voice_host: bool,
     /// Negotiated `terminal.v1`: may share a terminal in its call, and watch one.
@@ -165,6 +167,8 @@ pub enum Audience {
     Friends,
     /// Only connections that negotiated `inbox.v1`: `inbox.changed`.
     Inbox,
+    /// Only connections that negotiated `passkeys.v1`: `passkeys.changed`.
+    Passkeys,
 }
 
 impl Audience {
@@ -188,6 +192,7 @@ impl Audience {
             Audience::DmRequests => conn.dm_requests,
             Audience::Friends => conn.friends,
             Audience::Inbox => conn.inbox,
+            Audience::Passkeys => conn.passkeys,
         }
     }
 }
@@ -231,6 +236,7 @@ pub struct Registration {
     pub wants_inbox: bool,
     pub wants_voice_host: bool,
     pub wants_terminals: bool,
+    pub wants_passkeys: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -510,6 +516,7 @@ impl Hub {
             wants_inbox,
             wants_voice_host,
             wants_terminals,
+            wants_passkeys,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -533,6 +540,7 @@ impl Hub {
             inbox: wants_inbox,
             voice_host: wants_voice_host,
             terminals: wants_terminals,
+            passkeys: wants_passkeys,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();

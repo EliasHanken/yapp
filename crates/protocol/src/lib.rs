@@ -33,6 +33,7 @@ pub mod invite;
 mod kinds;
 pub mod link_cards;
 pub mod official;
+pub mod passkeys;
 pub mod peace;
 pub mod ping;
 pub mod polls;

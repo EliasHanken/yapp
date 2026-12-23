@@ -270,6 +270,32 @@ pub(crate) async fn register(
     check(resp).await?.json().await.map_err(transport)
 }
 
+/// `GET path`, with no session.
+pub(crate) async fn get<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    base: &Url,
+    path: &str,
+) -> Result<T, ApiError> {
+    let resp = http.get(join(base, path)).send().await.map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
+/// `POST path` with `req`, with no session.
+pub(crate) async fn post<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    base: &Url,
+    path: &str,
+    req: &impl Serialize,
+) -> Result<T, ApiError> {
+    let resp = http
+        .post(join(base, path))
+        .json(req)
+        .send()
+        .await
+        .map_err(transport)?;
+    check(resp).await?.json().await.map_err(transport)
+}
+
 /// `POST /v1/invites/preview`, with no session.
 pub(crate) async fn preview_invite(
     http: &reqwest::Client,
@@ -1455,7 +1481,12 @@ impl Api {
         Ok(())
     }
 
-    pub(crate) async fn change_password(&self, current: &str, new: &str) -> Result<(), ApiError> {
+    pub(crate) async fn change_password(
+        &self,
+        current: &str,
+        new: &str,
+        keep_passkeys: Vec<yapp_domain::PasskeyId>,
+    ) -> Result<(), ApiError> {
         let resp = self
             .http
             .post(join(&self.base, "/v1/account/password"))
@@ -1463,6 +1494,7 @@ impl Api {
             .json(&ChangePasswordRequest {
                 current_password: current.to_owned(),
                 new_password: new.to_owned(),
+                keep_passkeys,
             })
             .send()
             .await

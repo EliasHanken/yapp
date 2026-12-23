@@ -229,7 +229,8 @@ impl Root {
         let shell = cx.new(|cx| Shell::new(rt, client.clone(), fixture, bench, probe, window, cx));
         shell.update(cx, |s, cx| {
             s.welcome_back_if_staying(cx);
-            s.say_if_two_factor_turned_off(cx);
+            s.say_what_recovery_ended(cx);
+            s.ask_about_added_passkey(window, cx);
         });
         let sub = cx.subscribe_in(&shell, window, |this, _, e: &SignedOut, window, cx| {
             this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)

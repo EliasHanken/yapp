@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{NewPassword, SessionId, UserId, Username};
+use yapp_domain::{NewPassword, PasskeyId, SessionId, UserId, Username};
 use yapp_protocol::http::{SessionDto, UserDto};
 
 use crate::account;
@@ -304,16 +304,24 @@ pub async fn revoke_own(pool: &PgPool, user: UserId, session: SessionId) -> Resu
     Ok(())
 }
 
+/// What a password change ended, so it can be told.
+pub struct PasswordChanged {
+    /// The other sessions, whose connections are to be closed.
+    pub ended: Vec<SessionId>,
+    pub passkeys_removed: bool,
+}
+
 /// Change `user`'s password after verifying the current one, revoke every other session
-/// of theirs, and end their unused recovery codes. Returns the revoked session ids, so
-/// their connections can be closed.
+/// of theirs, end their unused recovery codes, and remove their passkeys but those in
+/// `keep_passkeys`.
 pub async fn change_password(
     pool: &PgPool,
     user: UserId,
     keep: SessionId,
+    keep_passkeys: &[PasskeyId],
     current: &str,
     new: &NewPassword,
-) -> Result<Vec<SessionId>, AppError> {
+) -> Result<PasswordChanged, AppError> {
     let checked = account::check_password(pool, user, current).await?;
     let new = new.as_str().to_owned();
     let new_hash = password_slots::run(move || hash_password(&new)).await??;
@@ -332,7 +340,9 @@ pub async fn change_password(
     .bind(keep.as_uuid())
     .fetch_all(&mut *tx)
     .await?;
-    // Whoever had the old password may have made AI tokens and recovery codes with it.
+    // Whoever had the old password may have made AI tokens, recovery codes and passkeys
+    // with it.
+    let passkeys_removed = crate::passkeys::remove_except(&mut tx, user, keep_passkeys).await? > 0;
     crate::ai_tokens::revoke_all_of(&mut tx, user).await?;
     crate::recovery::end_unused(&mut tx, user).await?;
     // After a password change only the network that made it stays trusted for the
@@ -343,10 +353,13 @@ pub async fn change_password(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(revoked
-        .into_iter()
-        .map(|(id,)| SessionId::from_uuid(id))
-        .collect())
+    Ok(PasswordChanged {
+        ended: revoked
+            .into_iter()
+            .map(|(id,)| SessionId::from_uuid(id))
+            .collect(),
+        passkeys_removed,
+    })
 }
 
 /// Seconds until the caller may retry.
