@@ -113,6 +113,7 @@ mod new_item;
 mod notifications;
 mod offline_banner;
 mod one_at_a_time;
+mod paged;
 mod palette;
 mod passkey_added;
 mod peace;
@@ -303,6 +304,7 @@ fn main() {
         form::bind_keys(cx);
         dropdown::bind_keys(cx);
         confirm::bind_keys(cx);
+        paged::bind_keys(cx);
         settings::bind_keys(cx);
         ui::menu::bind_keys(cx);
         call_controls::bind_keys(cx);

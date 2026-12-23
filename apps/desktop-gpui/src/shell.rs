@@ -33,6 +33,7 @@ use crate::message_list::{MessageList, Refreshed};
 use crate::message_panel;
 use crate::new_direct::{MayFind, NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
+use crate::paged::Paged as _;
 use crate::palette::Command;
 use crate::people::conversation_name;
 use crate::person_menu::MenuPlace;

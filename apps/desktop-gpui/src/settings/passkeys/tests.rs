@@ -355,7 +355,7 @@ fn a_password_change_waits_until_its_known_whether_there_are_any(cx: &mut TestAp
 fn a_step_opens_with_all_of_it_in_view(cx: &mut TestAppContext) {
     let mut p = page(cx, vec![passkey("Desk"), passkey("Blue key")]);
     p.cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(600.0)));
-    let scroll = (p.cx).update(|_, cx| p.panel.read(cx).page_scroll.clone());
+    let scroll = (p.cx).update(|_, cx| p.panel.read(cx).frame.scroll.clone());
     let blue = p.on(|p, _, _| p.list.loaded().unwrap()[1].id);
     for step in [Step::Password, Step::Remove(blue)] {
         p.on(|_, _, _| scroll.set_offset(Default::default()));

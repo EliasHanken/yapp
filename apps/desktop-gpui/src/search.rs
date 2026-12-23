@@ -501,7 +501,7 @@ impl SearchOverlay {
         let me = self.client.user_id();
         let commands = palette::commands(&query, &here).into_iter();
         hits.extend(commands.take(MAX_ACTIONS).map(Hit::Command));
-        let settings = find::matching(&query, &self.settings_pages, |tab, name| {
+        let settings = crate::paged::find::matching(&query, &self.settings_pages, |tab, name| {
             find::offered(&self.client, tab, name, cx)
         });
         hits.extend(settings.into_iter().take(MAX_SETTINGS).map(Hit::Setting));

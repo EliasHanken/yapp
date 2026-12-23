@@ -23,6 +23,7 @@ use crate::camera::CameraAction;
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::form::testing::{offline_client_with, run_jobs_until};
 use crate::lifecycle::PutAway;
+use crate::paged::Paged as _;
 use crate::settings::{SettingsPanel, SettingsTab};
 use crate::share_video::Fit;
 use crate::shell::{CloseTopmost, ModalKind, OpenSettings, Shell};

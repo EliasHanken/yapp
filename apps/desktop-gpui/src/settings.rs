@@ -6,9 +6,8 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window,
-    actions, div, prelude::FluentBuilder as _, px,
+    Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
@@ -19,13 +18,13 @@ use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::paged::{self, Frame, Paged, SaveChanges, Shown, TabGroup};
 use crate::profile_editor::{Dismiss, ProfileEditor};
 use crate::remote::Remote;
 use crate::shell::{CloseTopmost, input_colors};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::outcome;
 use crate::ui::section_label::section_label;
@@ -39,7 +38,6 @@ mod check;
 mod delete_account;
 mod developer;
 pub(crate) mod find;
-mod finder;
 mod friend_requests;
 mod github;
 mod in_view;
@@ -62,20 +60,11 @@ pub(crate) use ai_tools::day;
 use find::Findable as _;
 pub(crate) use voice::devices::device_to_open;
 
-/// The keys of Settings: of the finder, and of the two-step setup key.
+/// The keys of Settings' own pages; those of the window are [`crate::paged`]'s.
 pub(crate) fn bind_keys(cx: &mut App) {
     two_factor::bind_keys(cx);
-    finder::bind_keys(cx);
     roles::keys::bind_keys(cx);
-    cx.bind_keys([
-        KeyBinding::new("cmd-s", SaveChanges, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-s", SaveChanges, Some(KEY_CONTEXT)),
-    ]);
 }
-
-actions!(settings, [SaveChanges]);
-
-const KEY_CONTEXT: &str = "Settings";
 
 /// The settings window's tabs, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,13 +97,6 @@ pub enum SettingsTab {
     About,
 }
 
-/// A titled section of the settings menu.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TabGroup {
-    pub title: &'static str,
-    pub tabs: Vec<SettingsTab>,
-}
-
 impl SettingsTab {
     /// The menu's sections for this person, without empty ones: `ai_tools` adds your AI
     /// tokens' page, `developer` the Developer page (where the server has it), and
@@ -126,7 +108,7 @@ impl SettingsTab {
         developer: bool,
         camera: bool,
         workspace: Vec<SettingsTab>,
-    ) -> Vec<TabGroup> {
+    ) -> Vec<TabGroup<SettingsTab>> {
         let mut you = vec![
             SettingsTab::Profile,
             SettingsTab::Account,
@@ -340,11 +322,8 @@ pub struct SettingsPanel {
     privacy: privacy::PrivacyPage,
     /// Why the last Undo Send choice didn't save.
     undo_send_result: Option<String>,
-    tab: SettingsTab,
-    /// How far the page is scrolled.
-    page_scroll: gpui::ScrollHandle,
-    /// The field that finds a setting, over the menu.
-    finder: finder::Finder,
+    /// The window: which page is shown, and the field that finds a setting.
+    frame: Frame<SettingsTab>,
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
@@ -367,7 +346,6 @@ pub struct SettingsPanel {
     github: Option<Entity<github::GitHubPage>>,
     /// The app's updater, for About (none in tests).
     updates: Option<Entity<crate::updates::Updates>>,
-    focus: FocusHandle,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -438,8 +416,7 @@ impl SettingsPanel {
             editor
         });
         let updates = crate::updates::updates(cx);
-        let (finder, finding) = finder::Finder::new(&theme, window, cx);
-        find::forget(cx);
+        let frame = Frame::new::<Self>(SettingsTab::Profile, &theme, window, cx);
         let mut subs = vec![
             cx.subscribe(&profile, |_, _, _: &Dismiss, cx| {
                 cx.emit(SettingsEvent::Dismiss)
@@ -447,7 +424,6 @@ impl SettingsPanel {
             // Its save bar is drawn here, under the page: redraw as it changes.
             cx.observe(&profile, |_, _, cx| cx.notify()),
         ];
-        subs.extend(finding);
         for input in [&current, &new, &confirm] {
             subs.push(
                 cx.subscribe_in(input, window, |this, _, _: &Submit, window, cx| {
@@ -545,7 +521,7 @@ impl SettingsPanel {
                 cx.subscribe(page, |this, _, event: &roles::RolesEvent, cx| match event {
                     roles::RolesEvent::Confirm(c) => cx.emit(SettingsEvent::Confirm(c.clone())),
                     roles::RolesEvent::TryOut(t) => cx.emit(SettingsEvent::TryOut(t.clone())),
-                    roles::RolesEvent::Turned => this.page_scroll.set_offset(Default::default()),
+                    roles::RolesEvent::Turned => this.frame.scroll.set_offset(Default::default()),
                 }),
             );
         }
@@ -605,9 +581,8 @@ impl SettingsPanel {
             window,
             |this, _, _: &Changed, window, cx| this.two_factor_code_changed(window, cx),
         ));
-        let page_scroll = gpui::ScrollHandle::default();
         let passkeys = cx.new(|cx| {
-            let page = page_scroll.clone();
+            let page = frame.scroll.clone();
             passkeys::PasskeysSection::new(rt.clone(), client.clone(), page, theme, window, cx)
         });
         subs.push(cx.subscribe(
@@ -668,9 +643,7 @@ impl SettingsPanel {
             appearance_result: None,
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
-            tab: SettingsTab::Profile,
-            page_scroll,
-            finder,
+            frame,
             profile,
             developer,
             roles,
@@ -679,7 +652,6 @@ impl SettingsPanel {
             ai_tools: Some(ai_tools),
             workspace_ai,
             github,
-            focus: cx.focus_handle(),
             updates,
             _subs: subs,
             _tasks: Vec::new(),
@@ -720,6 +692,7 @@ impl SettingsPanel {
         ] {
             input.update(cx, |i, cx| i.set_colors(colors, cx));
         }
+        self.frame.finder.set_theme(&theme, cx);
         self.profile.update(cx, |p, cx| p.set_theme(theme, cx));
         self.passkeys.update(cx, |p, cx| p.set_theme(theme, cx));
         self.voice.set_theme(theme, cx);
@@ -795,9 +768,12 @@ impl SettingsPanel {
                 apply_admin_lookup(lookup, &mut this.invites, &mut this.rate_limits);
                 // A retry found out this isn't an admin: their pages are gone.
                 if this.invites.is_none()
-                    && matches!(this.tab, SettingsTab::Invites | SettingsTab::RateLimits)
+                    && matches!(
+                        this.frame.tab,
+                        SettingsTab::Invites | SettingsTab::RateLimits
+                    )
                 {
-                    this.tab = SettingsTab::Profile;
+                    this.frame.tab = SettingsTab::Profile;
                 }
                 cx.notify();
             });
@@ -1208,7 +1184,7 @@ fn session_title(s: &SessionDto) -> String {
 impl Focusable for SettingsPanel {
     /// The dialog itself, on every page: Tab goes on from there (#118).
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        self.frame.focus.clone()
     }
 }
 
@@ -1252,18 +1228,6 @@ impl SettingsPanel {
                         ),
                 ),
             )
-    }
-
-    /// The menu: the pages there are for you now, in their groups.
-    fn menu(&self, cx: &App) -> Vec<TabGroup> {
-        let ai_tools = self.ai_tools.as_ref().is_some_and(|p| p.read(cx).offered());
-        SettingsTab::groups(
-            self.invites.is_some(),
-            ai_tools,
-            self.developer.is_some(),
-            crate::camera::camera_shown(),
-            self.workspace_tabs(cx),
-        )
     }
 
     /// The open workspace's pages this person manages, in the menu's order.
@@ -1313,35 +1277,28 @@ impl SettingsPanel {
         self.video.update(cx, |page, cx| page.start_preview(cx));
     }
 
-    /// A page picked in the menu: nothing is being shown any more.
-    fn go_to(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
-        find::forget(cx);
-        self.select_tab(tab, cx);
-    }
-
-    pub(crate) fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
-        if tab == self.tab {
+    fn show_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if tab == self.frame.tab {
             return;
         }
-        if self.tab == SettingsTab::Voice {
+        if self.frame.tab == SettingsTab::Voice {
             self.voice.closed();
         }
         // Another page's keys are its own.
         self.stop_picking_capture_keys(cx);
         self.close_camera_preview(cx);
         // Leaving AI tools forgets a token on screen and what was typed.
-        if let (SettingsTab::AiTools, Some(page)) = (self.tab, &self.ai_tools) {
+        if let (SettingsTab::AiTools, Some(page)) = (self.frame.tab, &self.ai_tools) {
             page.update(cx, |p, cx| p.left(cx));
         }
-        if let (SettingsTab::WorkspaceAiTools, Some(page)) = (self.tab, &self.workspace_ai) {
+        if let (SettingsTab::WorkspaceAiTools, Some(page)) = (self.frame.tab, &self.workspace_ai) {
             page.update(cx, |p, _| p.left());
         }
         // Leaving Developer forgets any secret it had on screen.
-        if let (SettingsTab::Developer, Some(developer)) = (self.tab, &self.developer) {
+        if let (SettingsTab::Developer, Some(developer)) = (self.frame.tab, &self.developer) {
             developer.update(cx, |d, cx| d.left(cx));
         }
-        self.tab = tab;
-        self.page_scroll.set_offset(Default::default());
+        self.frame.turn_to(tab);
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
         }
@@ -1418,170 +1375,118 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// One entry of the menu.
-    fn render_tab(&self, tab: SettingsTab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Who you are and Sign out, under the menu.
+    fn render_foot(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let selected = tab == self.tab;
         div()
-            // By its name in code: two tabs may share a label ("AI tools").
-            .id(SharedString::from(format!("settings-tab-{tab:?}")))
-            .role(Role::Tab)
-            .aria_label(tab.label())
-            .aria_selected(selected)
-            .focusable()
-            .tab_stop(true)
-            .px(Theme::space(2))
-            .py(px(5.0))
-            .rounded(px(t.radius.sm))
-            .cursor_pointer()
-            .border_l_2()
-            .border_color(if selected {
-                c.accent
-            } else {
-                gpui::transparent_black()
-            })
-            .when(selected, |d| {
-                d.bg(c.selected).font_weight(FontWeight::SEMIBOLD)
-            })
-            .hover(|s| s.bg(c.hover))
-            .focus_visible(|s| s.bg(c.hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.go_to(tab, cx)))
-            .flex()
-            .items_center()
-            .gap(Theme::space(2))
-            .child(icon(
-                tab.icon(),
-                15.0,
-                if selected { c.text } else { c.muted },
-            ))
-            .child(tab.label())
-            // A quiet reminder: the account has no saved recovery codes.
-            .when(
-                tab == SettingsTab::Account && self.recovery.needs_codes(),
-                |d| {
-                    d.child(
-                        div()
-                            .id("settings-account-dot")
-                            .aria_label("No saved recovery codes")
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(c.accent),
-                    )
-                },
-            )
-            .when(tab == SettingsTab::About && crate::updates::dot(cx), |d| {
-                d.child(crate::updates::quiet_dot(&t))
-            })
-    }
-
-    /// The menu down the left, in sections, with who you are and Sign out at the bottom.
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        let found = self.render_found(cx);
-        let groups = match &found {
-            Some(_) => Vec::new(),
-            None => self.menu(cx),
-        };
-        div()
-            .flex_none()
-            .w(px(168.0))
-            .h_full()
-            // GPUI clips children to a rectangle, not to the panel's rounded corners:
-            // follow them (concentric, inside the 1 px border).
-            .rounded_l(px(t.radius.md - 1.0))
-            .bg(c.sidebar)
-            .border_r_1()
-            .border_color(c.line)
             .flex()
             .flex_col()
-            // The tabs scroll when they outgrow the panel; who you are and Sign out stay
-            // at the foot, in view.
+            .gap(px(2.0))
             .child(
                 div()
-                    .flex_none()
-                    .px(Theme::space(3))
-                    .pt(Theme::space(3))
-                    .child(self.render_finder(cx)),
+                    .px(Theme::space(2))
+                    .pb(Theme::space(1))
+                    .text_size(px(t.size.caption))
+                    .text_color(c.muted)
+                    .truncate()
+                    .child(format!("@{}", self.client.user().username)),
             )
             .child(
                 div()
-                    .id("settings-tabs")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(Theme::space(3))
-                    .pb(Theme::space(3))
+                    .id("settings-sign-out")
+                    .role(Role::Button)
+                    .focusable()
+                    .tab_stop(true)
+                    .px(Theme::space(2))
+                    .py(px(5.0))
+                    .rounded(px(t.radius.sm))
                     .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .children(found)
-                    .children(groups.into_iter().enumerate().map(|(g, group)| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .when(g > 0, |d| {
-                                d.mt(Theme::space(2))
-                                    .pt(Theme::space(3))
-                                    .border_t_1()
-                                    .border_color(c.line)
-                            })
-                            .child(
-                                section_label(group.title, &t)
-                                    .px(Theme::space(2))
-                                    .pb(px(4.0)),
-                            )
-                            .children(group.tabs.into_iter().map(|tab| self.render_tab(tab, cx)))
-                    })),
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .text_color(c.danger)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.hover))
+                    .focus_visible(|s| s.bg(c.hover))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SignOut)))
+                    .child(icon(Icon::SignOut, 15.0, c.danger))
+                    .child("Sign out"),
             )
-            .child(
+            .into_any_element()
+    }
+}
+
+impl Paged for SettingsPanel {
+    type Tab = SettingsTab;
+    const NAME: &'static str = "settings";
+    const FIND: &'static str = "Find a setting";
+    const NONE_FOUND: &'static str = "No setting by that name.";
+
+    fn frame(&self) -> &Frame<SettingsTab> {
+        &self.frame
+    }
+
+    fn frame_mut(&mut self) -> &mut Frame<SettingsTab> {
+        &mut self.frame
+    }
+
+    fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    fn menu(&self, cx: &App) -> Vec<TabGroup<SettingsTab>> {
+        let ai_tools = self.ai_tools.as_ref().is_some_and(|p| p.read(cx).offered());
+        SettingsTab::groups(
+            self.invites.is_some(),
+            ai_tools,
+            self.developer.is_some(),
+            crate::camera::camera_shown(),
+            self.workspace_tabs(cx),
+        )
+    }
+
+    fn is_there(&self, tab: SettingsTab, name: &str, cx: &App) -> bool {
+        find::offered(&self.client, tab, name, cx)
+    }
+
+    fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        self.show_tab(tab, cx);
+    }
+
+    fn dismiss(cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::Dismiss);
+    }
+
+    fn unfold(&mut self, found: find::Found, _: &mut Context<Self>) {
+        if found.name == find::SENSITIVITY {
+            self.voice.show_advanced();
+        }
+    }
+
+    fn beside(&self, tab: SettingsTab, cx: &App) -> Option<AnyElement> {
+        match tab {
+            // A quiet reminder: the account has no saved recovery codes.
+            SettingsTab::Account if self.recovery.needs_codes() => Some(
                 div()
-                    .flex_none()
-                    .p(Theme::space(3))
-                    .border_t_1()
-                    .border_color(c.line)
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .px(Theme::space(2))
-                            .pb(Theme::space(1))
-                            .text_size(px(t.size.caption))
-                            .text_color(c.muted)
-                            .truncate()
-                            .child(format!("@{}", self.client.user().username)),
-                    )
-                    .child(
-                        div()
-                            .id("settings-sign-out")
-                            .role(Role::Button)
-                            .focusable()
-                            .tab_stop(true)
-                            .px(Theme::space(2))
-                            .py(px(5.0))
-                            .rounded(px(t.radius.sm))
-                            .flex()
-                            .items_center()
-                            .gap(Theme::space(2))
-                            .text_color(c.danger)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c.hover))
-                            .focus_visible(|s| s.bg(c.hover))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SignOut)))
-                            .child(icon(Icon::SignOut, 15.0, c.danger))
-                            .child("Sign out"),
-                    ),
-            )
+                    .id("settings-account-dot")
+                    .aria_label("No saved recovery codes")
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(self.theme.colors.accent)
+                    .into_any_element(),
+            ),
+            SettingsTab::About if crate::updates::dot(cx) => {
+                Some(crate::updates::quiet_dot(&self.theme).into_any_element())
+            }
+            _ => None,
+        }
     }
 }
 
 impl SettingsPanel {
     /// Shown again after being put aside, as it was left.
     pub(crate) fn came_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        window.focus(&self.frame.focus, cx);
         if let Some(page) = &self.roles {
             page.update(cx, |page, cx| page.reload(cx));
         }
@@ -1596,7 +1501,7 @@ impl SettingsPanel {
 
     /// ⌘S: what the save bar of the page on screen would do.
     fn save_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match (self.tab, &self.roles) {
+        match (self.frame.tab, &self.roles) {
             (SettingsTab::Profile, _) => {
                 self.profile
                     .update(cx, |profile, cx| profile.save_by_key(window, cx));
@@ -1611,16 +1516,14 @@ impl SettingsPanel {
 
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let c = t.colors;
-        let footer = match self.tab {
+        let footer = match self.frame.tab {
             SettingsTab::Profile => self.profile.update(cx, |profile, cx| profile.save_bar(cx)),
             SettingsTab::Roles => {
                 (self.roles.as_ref()).and_then(|page| page.update(cx, |page, cx| page.save_bar(cx)))
             }
             _ => None,
         };
-        let content: AnyElement = match self.tab {
+        let content: AnyElement = match self.frame.tab {
             SettingsTab::Profile => self.profile.clone().into_any_element(),
             SettingsTab::Account => div()
                 .flex()
@@ -1687,8 +1590,14 @@ impl Render for SettingsPanel {
                 None => div().into_any_element(),
             },
         };
-        form::trap_focus(div().id("settings"), &self.focus)
-            .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
+        let shown = Shown {
+            name: "Settings".into(),
+            heading: None,
+            page: content,
+            footer: footer.map(IntoElement::into_any_element),
+            foot: Some(self.render_foot(cx)),
+        };
+        paged::window(self, shown, window, cx)
             .on_action(cx.listener(|this, _: &SaveChanges, window, cx| this.save_page(window, cx)))
             .capture_key_down(cx.listener(|this, ev, _, cx| {
                 this.capture_talk_key(ev, cx);
@@ -1699,62 +1608,6 @@ impl Render for SettingsPanel {
                     this.escape_talk_key(cx);
                 }
             }))
-            .role(Role::Dialog)
-            .aria_label("Settings")
-            .w(px(720.0))
-            .h(px(560.0))
-            .flex()
-            .rounded(px(t.radius.md))
-            .border_1()
-            .border_color(c.line)
-            .overflow_hidden()
-            .bg(c.bg)
-            .text_color(c.text)
-            .text_size(px(t.size.small))
-            .child(self.render_tabs(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("settings-content")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.page_scroll)
-                            .p(Theme::space(5))
-                            .flex()
-                            .flex_col()
-                            .gap(Theme::space(5))
-                            .child(
-                                crate::form::dialog_header(
-                                    self.tab.label(),
-                                    Some(self.tab.description().into()),
-                                    icon_button("settings-close", Icon::Close, "Close (Esc)", &t)
-                                        .focusable()
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            cx.emit(SettingsEvent::Dismiss)
-                                        })),
-                                    &t,
-                                )
-                                .findable(self.tab.label()),
-                            )
-                            .child(content),
-                    )
-                    // Under the page, not in it: Profile's save bar stays in view.
-                    .children(footer.map(|bar| {
-                        div()
-                            .flex_none()
-                            .px(Theme::space(5))
-                            .pt(Theme::space(2))
-                            .pb(Theme::space(4))
-                            .child(bar)
-                    })),
-            )
     }
 }
 
@@ -1775,7 +1628,7 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, size};
 
     use yapp_domain::Role as WorkspaceRole;
     use yapp_protocol::http::ProfileDto;
@@ -1851,6 +1704,7 @@ mod tests {
         cx.update(|cx| {
             form::bind_keys(cx);
             crate::text_input::bind_keys(cx);
+            paged::bind_keys(cx);
             bind_keys(cx);
         });
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -1910,7 +1764,7 @@ mod tests {
         let owner = Some(WorkspaceRole::Owner);
         let (view, cx, _rt, _client) = panel_in(cx, SettingsTab::Roles, workspace, owner);
         let page = view.read_with(cx, |p, _| p.roles.clone()).expect("theirs");
-        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        cx.update(|window, cx| window.focus(&view.read(cx).frame.focus.clone(), cx));
         cx.simulate_keystrokes("cmd-s");
         assert!(
             !page.read_with(cx, |p, _| roles::tests::is_saving(p)),
@@ -2406,7 +2260,7 @@ mod tests {
             });
         });
         redraw(&view, cx);
-        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        cx.update(|window, cx| window.focus(&view.read(cx).frame.focus.clone(), cx));
         cx.simulate_keystrokes("shift-x");
         let tree = a11y_tree::tree(cx);
         assert!(
@@ -2436,6 +2290,17 @@ mod tests {
             let play = tree.labelled(&format!("Play the {kind} sound"));
             assert_eq!(play.role, "Button", "{kind}");
         }
+    }
+
+    #[gpui::test]
+    fn all_of_it_is_in_the_smallest_window(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Sounds);
+        let room = size(px(crate::NARROWEST_WINDOW), px(400.0));
+        cx.simulate_resize(room);
+        cx.run_until_parked();
+        let drawn = cx.debug_bounds("settings").expect("drawn").size;
+        assert!(drawn.width < room.width, "{drawn:?}");
+        assert!(drawn.height < room.height - px(crate::shell::MODAL_TOP));
     }
 
     #[test]
@@ -2764,7 +2629,7 @@ mod tests {
         let page = offer_ai_tools(&view, cx, &rt, &client);
         view.update(cx, |p, cx| p.select_tab(SettingsTab::AiTools, cx));
         page.update(cx, |p, cx| p.open_form(cx));
-        let dialog = view.read_with(cx, |p, _| p.focus.clone());
+        let dialog = view.read_with(cx, |p, _| p.frame.focus.clone());
         cx.update(|window, cx| window.focus(&dialog, cx));
         cx.run_until_parked();
 
