@@ -60,7 +60,11 @@ fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotif
                 label: SharedString::new_static(label),
             })
             .collect(),
-        Tag::Message(_) | Tag::Reminder { .. } | Tag::Moved(_) | Tag::Disconnected(_) => Vec::new(),
+        Tag::Message(_)
+        | Tag::Reminder { .. }
+        | Tag::Event { .. }
+        | Tag::Moved(_)
+        | Tag::Disconnected(_) => Vec::new(),
     };
     // Message text is other people's: it must stay text. (The summary is plain text
     // to a freedesktop server already.)

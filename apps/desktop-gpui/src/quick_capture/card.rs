@@ -81,7 +81,7 @@ pub(crate) struct Card {
     selected: Option<Place>,
     /// What went wrong, to say above the buttons.
     problem: Option<SharedString>,
-    /// People watching your screen see this card.
+    /// People watching your screen may see this card.
     watched: bool,
     scope: FocusHandle,
     theme: Theme,
@@ -127,8 +127,13 @@ impl Card {
             cx.subscribe_in(&caption, window, |this, _, _: &Cancel, window, cx| {
                 this.back(window, cx)
             }),
+            cx.observe_window_activation(window, |_, window, cx| {
+                if !window.is_window_active() {
+                    crate::keys::window_left(cx)
+                }
+            }),
         ];
-        let watched = client.your_share_shows_this_app();
+        let watched = client.your_share_may_show_new_windows();
         let mut card = Card {
             client,
             capture,
@@ -211,7 +216,7 @@ impl Card {
                 }
             }
         }
-        self.watched = self.client.your_share_shows_this_app();
+        self.watched = self.client.your_share_may_show_new_windows();
         self.list(cx);
     }
 
@@ -558,7 +563,7 @@ impl Render for Card {
                     .map(|why| problem(why, &t).text_size(px(t.size.small))),
             )
             .child(step);
-        div()
+        crate::keys::tells(div())
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select(1, cx)))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select(-1, cx)))

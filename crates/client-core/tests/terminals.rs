@@ -943,7 +943,7 @@ async fn while_trying_out_a_role_your_terminal_goes_on_and_no_other_begins(pool:
     let mut helper = w.sharing("one").await;
     w.watched(&mut helper, "one").await;
     w.alice
-        .try_out(w.env.s.ws_a, Standing::built_in(Role::Member));
+        .try_out(w.env.s.ws_a, Standing::built_in(Role::Member), Vec::new());
     helper.changes("two");
     assert!(w.bob_sees("two").await);
     w.room.media.leave(w.env.s.alice, w.lounge);
@@ -979,7 +979,7 @@ async fn a_terminal_that_asks_is_turned_away_when_you_try_out_a_role(pool: PgPoo
     helper.hears(Tell::Welcome).await;
     w.is(YourTerminal::Asking).await;
     w.alice
-        .try_out(w.env.s.ws_a, Standing::built_in(Role::Member));
+        .try_out(w.env.s.ws_a, Standing::built_in(Role::Member), Vec::new());
     w.alice.share_terminal();
     helper.is_hung_up_on().await;
     w.is(YourTerminal::Off).await;
@@ -1000,13 +1000,13 @@ async fn while_trying_out_a_role_no_terminal_is_opened_but_an_open_one_goes_on(p
     let mut helper = w.sharing("one").await;
     w.bob_can_watch().await;
     let member = Standing::built_in(Role::Member);
-    w.bob.try_out(w.env.s.ws_a, member);
+    w.bob.try_out(w.env.s.ws_a, member, Vec::new());
     w.bob.watch_terminal(alice);
     assert!(w.bob.watched_terminals().is_empty());
     w.bob.stop_trying_out();
 
     w.watched(&mut helper, "one").await;
-    w.bob.try_out(w.env.s.ws_a, member);
+    w.bob.try_out(w.env.s.ws_a, member, Vec::new());
     w.bobs_call_drops(false).await;
     helper.hears(Tell::Fresh).await;
     helper.shows("two", Told::Fresh);

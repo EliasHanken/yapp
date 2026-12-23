@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::net::TcpListener;
 use yapp_client_core::ClientConfig;
 
@@ -19,6 +19,7 @@ const LINK: &str = "Invite link";
 type AllAsked = Arc<Mutex<Vec<(String, String)>>>;
 
 struct Screen<'a> {
+    form: Entity<SignIn>,
     cx: &'a mut VisualTestContext,
     rt: tokio::runtime::Runtime,
     asked: AllAsked,
@@ -30,10 +31,7 @@ struct Screen<'a> {
 /// The screen on "create an account", the caret where it starts, over a server that
 /// answers as `answer` says.
 fn open(cx: &mut TestAppContext, answer: fn(&str) -> (u16, String)) -> Screen<'_> {
-    cx.update(|cx| {
-        crate::form::bind_keys(cx);
-        crate::text_input::bind_keys(cx);
-    });
+    cx.update(crate::keys::bind_keys);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -51,11 +49,12 @@ fn open(cx: &mut TestAppContext, answer: fn(&str) -> (u16, String)) -> Screen<'_
     let usual = "http://127.0.0.1:1".parse().expect("an address");
     let config = ClientConfig::new(usual, dir.path().to_owned());
     let handle = rt.handle().clone();
-    let (_, cx) =
+    let (form, cx) =
         cx.add_window_view(|window, cx| SignIn::new(handle, config, None, None, window, cx));
     // Only a window in front hears of a field being left.
     cx.update(|window, _| window.activate_window());
     let mut screen = Screen {
+        form,
         cx,
         rt,
         asked,
@@ -339,4 +338,65 @@ fn a_passkey_is_offered_once_the_server_field_is_left(cx: &mut TestAppContext) {
     assert_eq!(s.paths(), ["/v1/sign-in"]);
     s.press("Have an invite? Create an account");
     assert!(!s.says(OFFER), "joining has its own way in");
+}
+
+/// The sign-in form with `server` typed over what its field had, and an account.
+fn signing_in_at(s: &mut Screen<'_>, server: &str) {
+    s.press("Already have an account? Sign in");
+    s.cx.simulate_keystrokes("cmd-a");
+    s.cx.simulate_input(server);
+    s.cx.simulate_keystrokes("tab");
+    s.cx.simulate_input("ida");
+    s.cx.simulate_keystrokes("tab");
+    s.cx.simulate_input("correct horse");
+}
+
+/// The server's name is all people know: `https://` needn't be typed.
+#[gpui::test]
+fn a_servers_name_alone_signs_in_over_https(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    signing_in_at(&mut s, "chat.example.org");
+    // The jobs don't run here, so nobody is asked.
+    s.cx.simulate_keystrokes("enter");
+    let (busy, server) = (s.form).read_with(s.cx, |form, cx| (form.busy, form.server_typed(cx)));
+    assert!(busy, "signing in");
+    let server = server.expect("an address");
+    assert_eq!(server.as_str(), "https://chat.example.org/");
+    assert!(s.tree().with_role("Alert").is_empty());
+}
+
+/// A server on this computer has no certificate: http is meant.
+#[gpui::test]
+fn this_computers_address_alone_signs_in_over_http(cx: &mut TestAppContext) {
+    let mut s = open(cx, |_| {
+        let no = r#"{"error":{"code":"invalid_credentials","message":"no"}}"#;
+        (401, no.into())
+    });
+    let host = s.host.clone();
+    signing_in_at(&mut s, &host);
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.until_it_says("Wrong username or password."));
+}
+
+#[gpui::test]
+fn what_is_no_address_says_so_and_asks_nobody(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    signing_in_at(&mut s, "ftp://chat.example.org");
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.says("“ftp://chat.example.org” is not a server address."));
+    run_jobs(&s.rt, s.cx);
+    assert_eq!(s.paths(), Vec::<String>::new());
+}
+
+/// Joining: the same field, on its own screen.
+#[gpui::test]
+fn joining_takes_a_servers_name_alone_too(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    let host = s.host.clone();
+    s.cx.simulate_input("yapp_i_abcdefghijkl");
+    s.press("Change the server");
+    s.cx.simulate_keystrokes("cmd-a");
+    s.cx.simulate_input(&host);
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.until_it_says("Join Board game club"));
 }

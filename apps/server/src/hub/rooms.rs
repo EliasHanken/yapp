@@ -56,24 +56,37 @@ impl Hub {
     /// [`Self::channel_gone`]; a grant from before this doesn't bring it back
     /// ([`Self::access_grew`]).
     pub fn channel_lost(&self, user: UserId, channel: ChannelId) {
-        self.leave_voice_in(user, channel);
+        self.channels_lost(&[user], &[channel]);
+    }
+
+    /// [`Self::channel_lost`] for all of `users` and each of `channels`, told once.
+    pub fn channels_lost(&self, users: &[UserId], channels: &[ChannelId]) {
+        for user in users {
+            for channel in channels {
+                self.leave_voice_in(*user, *channel);
+            }
+        }
         let Some(frame) = encode(&ServerFrame::DirectoryChanged) else {
-            return self.access_changed(&[user]);
+            return self.access_changed(users);
         };
         let now = Instant::now();
         let mut guard = self.write();
         let inner = &mut *guard;
         (inner.access_lost).retain(|_, at| now.duration_since(*at) < REVOCATION_MEMORY);
-        inner.access_lost.insert(user, now);
-        for id in inner.by_user.get(&user).into_iter().flat_map(|c| c.keys()) {
-            if let Some(subscribed) = inner.by_channel.get_mut(&channel) {
-                subscribed.remove(id);
-            }
-            if let Some(entry) = inner.conns.get_mut(id) {
-                entry.channels.retain(|c| *c != channel);
+        for user in users {
+            inner.access_lost.insert(*user, now);
+            for id in inner.by_user.get(user).into_iter().flat_map(|c| c.keys()) {
+                for channel in channels {
+                    if let Some(subscribed) = inner.by_channel.get_mut(channel) {
+                        subscribed.remove(id);
+                    }
+                }
+                if let Some(entry) = inner.conns.get_mut(id) {
+                    entry.channels.retain(|c| !channels.contains(c));
+                }
             }
         }
-        let dead = resync(inner, &[user], now, &frame);
+        let dead = resync(inner, users, now, &frame);
         drop(guard);
         self.forget(dead);
     }

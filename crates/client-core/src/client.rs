@@ -1,7 +1,6 @@
 //! The public client API that UIs and the CLI use.
 
 use std::collections::HashSet;
-use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,7 +10,7 @@ use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use url::{Host, Url};
+use url::Url;
 use yapp_domain::{
     AttachmentId, BodyError, ChannelId, ChannelKind, ChannelMedium, ChannelName, ClientMessageId,
     DisplayName, InviteId, MAX_ATTACHMENTS_PER_MESSAGE, MessageBody, MessageId, NewPassword,
@@ -36,6 +35,7 @@ use crate::error::{ClientError, Result, UploadKind, login_error};
 use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
 use crate::recovery_codes::RecoveryCodes;
+use crate::server_address::is_this_computer;
 use crate::session::{SavedSession, SessionStorage, TokenStore};
 
 /// How to reach a server and where to keep local data.
@@ -346,6 +346,14 @@ pub enum ClientEvent {
         newly_due: Vec<yapp_protocol::reminders::ReminderDto>,
         cleared: Vec<yapp_domain::MessageId>,
     },
+    /// What's coming changed (`events.v1`): an event, who's going, or what's yours. Read it
+    /// with [`ClientHandle::coming_events`]. `newly_due` start soon or are on and this
+    /// device hasn't told of them yet (each is told once per device), with an empty name if
+    /// you blocked their maker; the reminders on the messages `cleared` are over or put away, so their notifications can go.
+    EventsChanged {
+        newly_due: Vec<Arc<yapp_protocol::channel_events::EventDto>>,
+        cleared: Vec<yapp_domain::MessageId>,
+    },
     /// Your message requests changed (`dm_requests.v1`): one came, got a new message,
     /// or was accepted or ignored (here or on another device), or the list was fetched
     /// on connecting. Read them with [`ClientHandle::dm_requests`].
@@ -433,15 +441,9 @@ pub struct ClientHandle {
 /// HTTPS to any server; plain HTTP only to this computer, since a bearer token must
 /// never cross a network in cleartext.
 pub(crate) fn check_origin(origin: &Url) -> Result<()> {
-    let loopback = match origin.host() {
-        Some(Host::Ipv4(a)) => IpAddr::V4(a).is_loopback(),
-        Some(Host::Ipv6(a)) => IpAddr::V6(a).is_loopback(),
-        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        None => false,
-    };
     match origin.scheme() {
         "https" if origin.host().is_some() => Ok(()),
-        "http" if loopback => Ok(()),
+        "http" if is_this_computer(origin) => Ok(()),
         "http" => Err(ClientError::UnsupportedOrigin(
             "use https:// (plain http:// works only for a server on this computer)".into(),
         )),
@@ -727,6 +729,7 @@ impl ClientHandle {
             tokio::spawn(reads::read_sync_loop(shared.clone())),
             tokio::spawn(crate::inbox::watch(shared.clone(), inbox_events)),
             tokio::spawn(crate::inbox::run(shared.clone())),
+            tokio::spawn(crate::channel_events::run(shared.clone())),
             tokio::spawn(crate::profile_extras::local_time_loop(shared.clone())),
         ];
         shared.recovery_codes_unsaved.store(
@@ -763,6 +766,7 @@ impl ClientHandle {
         let (events, _) = broadcast::channel(1024);
         let (state, _) = watch::channel(initial);
         let friends = crate::friends::Friends::restored(&cache);
+        let channel_events = crate::channel_events::ChannelEvents::restored(&cache);
         let passkeys = crate::passkeys::Passkeys::restored(&cache);
         let cancel = CancellationToken::new();
         let inbox = crate::inbox::InboxState::restored(&cache);
@@ -794,6 +798,8 @@ impl ClientHandle {
             waves: Default::default(),
             link_cards: Default::default(),
             kept_out: Default::default(),
+            access: Default::default(),
+            sections: Default::default(),
             scheduled: Default::default(),
             reminders: Default::default(),
             voice: Default::default(),
@@ -847,6 +853,7 @@ impl ClientHandle {
             typists: Default::default(),
             interactions: Default::default(),
             polls: Default::default(),
+            channel_events,
             directory_order: Default::default(),
             backlog: Default::default(),
         })
@@ -924,7 +931,8 @@ impl ClientHandle {
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
         let me = &self.shared.user;
         let mut all = self.shared.cache.workspaces(me.id, &me.username)?;
-        self.shared.api.trying_out().show_in(&mut all);
+        let access = &self.shared.access;
+        self.shared.api.trying_out().show_in(&mut all, access);
         Ok(all)
     }
 
@@ -1472,8 +1480,9 @@ impl ClientHandle {
         self.apply_change(message).await
     }
 
-    async fn apply_change(&self, message: MessageDto) -> Result<()> {
+    pub(crate) async fn apply_change(&self, message: MessageDto) -> Result<()> {
         let channel = message.channel_id;
+        crate::channel_events::message_came(&self.shared, &message);
         self.shared.cache.apply_messages(vec![message]).await?;
         self.shared.messages_changed(channel);
         Ok(())
@@ -1664,7 +1673,7 @@ impl ClientHandle {
     }
 
     /// Cached messages matching `query`: words, with `from:` and `in:` filters (see
-    /// [`crate::ParsedQuery`]).
+    /// [`crate::ParsedQuery`]). Not events that are [hidden](Self::event_is_hidden).
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         self.search_since(query, None, limit)
     }
@@ -1684,7 +1693,9 @@ impl ClientHandle {
             channel: parsed.channel.as_deref(),
             since_ms,
         };
-        self.shared.cache.search_filtered(&query, limit)
+        let mut hits = self.shared.cache.search_filtered(&query, limit)?;
+        hits.retain(|h| h.event.as_ref().is_none_or(|e| !self.event_is_hidden(e)));
+        Ok(hits)
     }
 
     pub fn events(&self) -> broadcast::Receiver<ClientEvent> {

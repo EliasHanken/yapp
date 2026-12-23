@@ -46,6 +46,8 @@ use filters::{Choice, Filter};
 
 actions!(yapp_search, [SelectNext, SelectPrev]);
 
+pub(crate) const KEY_CONTEXT: &str = "Search";
+
 /// How many settings are offered at most.
 const MAX_SETTINGS: usize = 5;
 const MAX_CHANNELS: usize = 8;
@@ -1041,12 +1043,13 @@ impl Render for SearchOverlay {
             let row = self
                 .hit_row(i, hit)
                 .role(Role::ListItem)
+                .aria_selected(i == self.selected)
                 .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
             rows.push(row.into_any_element());
         }
         // The field and the filters under it take Tab; the keys for the list keep working.
         form::trap_focus(div().id("search"), &self.scope)
-            .key_context(format!("Search {}", form::KEY_CONTEXT).as_str())
+            .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .role(Role::Dialog)
@@ -1185,6 +1188,7 @@ mod tests {
             created_at_ms: 0,
             snippet: "zebra".into(),
             in_thread: Some(root),
+            event: None,
         };
         // By its row here: one not sent yet has no id (#237 review).
         let target = Target::of_cached(&cached);

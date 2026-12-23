@@ -175,6 +175,8 @@ struct Reported {
     author: Uuid,
     body: String,
     components: Option<Json<Vec<ComponentDto>>>,
+    /// What its event is about; the text above names it.
+    about: Option<String>,
     sent_at: OffsetDateTime,
     workspace: Option<Uuid>,
 }
@@ -184,12 +186,18 @@ impl Reported {
         self.components.as_ref().map_or(&[], |c| &c.0)
     }
 
-    /// Everything it said: its text, and under it the words on its card.
+    /// Everything it said: its text, and under it the words on its card, or what its
+    /// event is about.
     fn words(&self) -> String {
-        match components::card_words(self.components()) {
-            Some(card) if !card.is_empty() => format!("{}\n\n{card}", self.body),
-            _ => self.body.clone(),
-        }
+        let card = components::card_words(self.components());
+        [Some(self.body.clone()), card, self.about.clone()]
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(i, words)| *i == 0 || !words.is_empty())
+            .map(|(_, words)| words)
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 }
 
@@ -207,7 +215,8 @@ async fn reported_message(
     }
     sqlx::query_as(
         "SELECT m.author_id AS author, m.body, m.components, m.created_at AS sent_at, \
-         c.workspace_id AS workspace \
+         c.workspace_id AS workspace, \
+         (SELECT e.text FROM channel_events e WHERE e.message_id = m.id) AS about \
          FROM messages m JOIN channels c ON c.id = m.channel_id \
          WHERE m.id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL",
     )
@@ -311,8 +320,8 @@ macro_rules! about_a_member {
 ///   admins and the owner;
 /// - a report about a message only to those who can read its channel, or, when no
 ///   moderator is shown it, to the admins and the owner, except one kept out of it.
-///   That's looked for among the channel's own people: a public one is read by whoever
-///   works the queue.
+///   That's looked for only in a private channel: a public one is read by whoever works
+///   the queue.
 macro_rules! shown_to {
     ($v:literal, $s:literal) => {
         concat!(
@@ -329,10 +338,9 @@ macro_rules! shown_to {
             $s,
             "::boolean AND NOT (",
             about_a_member!(),
-            " AND EXISTS (SELECT 1 FROM channel_members among ",
-            "JOIN memberships mo ON mo.workspace_id = r.workspace_id AND mo.user_id = among.user_id ",
-            "JOIN channels c ON c.id = among.channel_id ",
-            "WHERE among.channel_id = r.channel_id AND ",
+            " AND EXISTS (SELECT 1 FROM channels c ",
+            "JOIN memberships mo ON mo.workspace_id = c.workspace_id ",
+            "WHERE c.id = r.channel_id AND c.kind = 'private' AND ",
             $crate::standing::holds!("mo", "'handle_reports'"),
             " AND mo.role NOT IN ('owner', 'admin') AND ",
             crate::authz::readable_predicate!("mo.user_id"),

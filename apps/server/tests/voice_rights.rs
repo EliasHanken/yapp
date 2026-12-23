@@ -21,7 +21,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use media::{ALL, Asked, FakeMedia, eventually};
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::json;
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code};
@@ -178,6 +178,60 @@ async fn a_time_out_reaches_someone_already_in_the_call(pool: PgPool) {
     let pass = call.c.media_pass(&call.bob).await;
     let pass: yapp_protocol::http::MediaGrantDto = pass.json().await.unwrap();
     assert!(pass.sources.is_empty());
+}
+
+/// Only some roles may do it from now on (`channel.access.v1`): what's on ends, and the rest
+/// goes on.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_limit_ends_what_was_already_on(pool: PgPool) {
+    let mut call = Call::start(pool, NEVER).await;
+    let (bob, room) = (call.bob_id(), call.room);
+    state_where(&mut call.alice_ws, bob, "bob's camera", |s| s.camera).await;
+    let limited = async |from: i32, uses: &[&str]| {
+        let limit = |what: &&str| json!({ "what": what, "roles": [] });
+        let limits: Vec<_> = uses.iter().map(limit).collect();
+        let body = json!({ "from": from, "everyone": true, "limits": limits });
+        let path = format!("/v1/channels/{room}/access");
+        let r = call.c.ask(&call.alice, Method::PUT, &path, &body).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    };
+    let kept_to =
+        |sources: &[MediaSource]| Asked::Restrict(Occupant::of(bob, room), sources.into());
+
+    limited(1, &["share"]).await;
+    let sent = [MediaSource::Microphone, MediaSource::Camera];
+    assert!(eventually(|| call.bob_may_send().as_deref() == Some(&sent[..])).await);
+    let seat = call.c.seat(room, bob).unwrap();
+    assert!(
+        seat.sharing.is_none() && seat.camera && !seat.self_mute,
+        "{seat:?}"
+    );
+
+    limited(2, &["share", "camera"]).await;
+    let sent = &sent[..1];
+    assert!(eventually(|| call.bob_may_send().as_deref() == Some(sent)).await);
+    let seat = call.c.seat(room, bob).unwrap();
+    assert!(!seat.camera && !seat.self_mute, "{seat:?}");
+
+    limited(3, &["share", "camera", "speak"]).await;
+    assert!(call.bob_is_silenced().await, "{:?}", call.bob_may_send());
+    let asked = call.media.asked_about(bob, room);
+    let each = [
+        vec![MediaSource::Microphone, MediaSource::Camera],
+        sent.to_vec(),
+        vec![],
+    ];
+    assert_eq!(asked, each.map(|s| kept_to(&s)));
+    // The others see each of it end, and that he stays.
+    let seen = state_where(&mut call.alice_ws, bob, "bob only listening", |s| {
+        s.self_mute
+    })
+    .await;
+    assert!(seen.sharing.is_none() && !seen.camera, "{seen:?}");
+    assert_eq!(seen.channel_id, room);
+    // The owner passes every limit.
+    let alice_may = call.media.may_send(call.c.s.alice, room);
+    assert_eq!(alice_may.as_deref(), Some(&ALL[..]));
 }
 
 #[sqlx::test(migrations = "./migrations")]

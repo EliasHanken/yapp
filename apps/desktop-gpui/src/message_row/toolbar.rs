@@ -6,8 +6,8 @@
 //! docs/design/hover.md.
 
 use gpui::{
-    Anchor, App, ClipboardItem, Context, Div, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Stateful,
+    Anchor, ClickEvent, ClipboardItem, Context, Div, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, div, point,
     prelude::FluentBuilder as _, px,
 };
@@ -34,23 +34,7 @@ actions!(
 );
 
 /// The message list's own context: the keys work while it has focus.
-pub(super) const LIST_CONTEXT: &str = "MessageList";
-
-pub fn bind_keys(cx: &mut App) {
-    let context = Some(LIST_CONTEXT);
-    let tools = ToolKey::ALL.map(|key| {
-        let keys = key.keys();
-        match key {
-            ToolKey::React => KeyBinding::new(keys, ReactToMessage, context),
-            ToolKey::Reply => KeyBinding::new(keys, ReplyToMessage, context),
-            ToolKey::Thread => KeyBinding::new(keys, ThreadOnMessage, context),
-            ToolKey::Save => KeyBinding::new(keys, SaveMessage, context),
-            ToolKey::Pin => KeyBinding::new(keys, PinMessage, context),
-        }
-    });
-    cx.bind_keys(tools);
-    cx.bind_keys([KeyBinding::new(model::DELETE_KEY, DeleteMessage, context)]);
-}
+pub(crate) const LIST_CONTEXT: &str = "MessageList";
 
 /// The open More menu: on which row, in which pane, whether on its Remind me page, and
 /// where it floats: at the pointer after a right-click (`at`), else under More. Every
@@ -138,7 +122,7 @@ impl Shell {
     /// The row in `pane` the message keys act on: the one whose bar the pointer is on,
     /// the keyboard's, or the one under the pointer, while the list itself has focus
     /// (not a box or a menu inside it, where letters type).
-    pub(super) fn key_target_row(
+    pub(crate) fn key_target_row(
         &self,
         pane: ComposeTarget,
         window: &Window,
@@ -166,13 +150,13 @@ impl Shell {
             model::pressed(key, &tools).map(|tool| (tool, row))
         });
         match pressed {
-            Some((tool, row)) => self.run_tool(tool, pane, &row, window, cx),
+            Some((tool, row)) => self.run_tool(tool, pane, &row, true, window, cx),
             None => cx.propagate(),
         }
     }
 
     /// The tools on `row`'s bar in `pane`.
-    fn tools_on(&self, pane: ComposeTarget, row: &MessageView) -> Vec<Tool> {
+    pub(super) fn tools_on(&self, pane: ComposeTarget, row: &MessageView) -> Vec<Tool> {
         let can = self.row_actions_for(pane, row);
         let saved = row.id.is_some_and(|m| self.is_saved(m));
         let pinned = match (self.channel, row.id) {
@@ -182,16 +166,18 @@ impl Shell {
         model::tools(&can, saved, pinned)
     }
 
+    /// Do what `tool` says to `row`; `keyed`: by key.
     fn run_tool(
         &mut self,
         tool: Tool,
         pane: ComposeTarget,
         row: &MessageView,
+        keyed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match tool {
-            Tool::React => self.toggle_quick_reactions(row.local_id, cx),
+            Tool::React => self.toggle_quick_reactions(pane, row.local_id, keyed, window, cx),
             Tool::Reply => self.start_reply(pane, row, window, cx),
             Tool::Thread => self.open_thread(row, window, cx),
             Tool::Save { saved } => {
@@ -311,9 +297,11 @@ impl Shell {
                 .shortcut(tool.keys())
                 .build(&t)
                 .debug_selector(move || format!("{tool:?}"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.run_tool(tool, pane, &row, window, cx)
-                }))
+                .on_click(cx.listener(
+                    move |this, pressed: &ClickEvent, window, cx| {
+                        this.run_tool(tool, pane, &row, pressed.is_keyboard(), window, cx)
+                    },
+                ))
             }))
             .when(!more.is_empty(), |d| {
                 d.child(self.render_more(pane, row, &more, cx))
@@ -419,7 +407,7 @@ fn more_item(action: MoreAction, reminder: Option<&str>) -> MenuItem<MoreAction>
             .detail("Takes the card off for everyone"),
         MoreAction::Delete => MenuItem::new(action, "Delete")
             .icon(Icon::Delete)
-            .shortcut(model::DELETE_KEY)
+            .shortcut(crate::keys::DELETE.shown())
             .danger(),
     }
 }

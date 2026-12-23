@@ -9,9 +9,10 @@ use gpui::{
 };
 use yapp_domain::Status;
 
-use super::model::{LocalTime, Sentence};
+use super::model::LocalTime;
 use crate::icons::{Icon, icon};
 use crate::status;
+use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::pill::bot_tag;
 use crate::ui::tooltip::Tooltip;
@@ -43,9 +44,14 @@ pub fn head(name: AnyElement, under: Under, picture: AnyElement, t: &Theme) -> D
         .flex()
         .flex_col()
         .child(name)
-        .child(handle(&under, t))
+        .child(handle(&under.username, under.bot, t))
         .child(presence(under.status, under.local_time, t))
         .children(under.sentence.map(|sentence| said(sentence, t)));
+    beside(words, picture)
+}
+
+/// Someone's `picture` at the right of the `words` about them.
+pub fn beside(words: Div, picture: AnyElement) -> Div {
     div()
         .flex()
         .items_start()
@@ -80,12 +86,13 @@ pub fn name(name: String, t: &Theme) -> Stateful<Div> {
 }
 
 /// Words a screen reader reads as they're written.
-fn label(id: &'static str, said: impl Into<SharedString>) -> Stateful<Div> {
+pub fn label(id: &'static str, said: impl Into<SharedString>) -> Stateful<Div> {
     div().id(id).role(Role::Label).aria_label(said)
 }
 
-fn handle(under: &Under, t: &Theme) -> Stateful<Div> {
-    let handle = format!("@{}", under.username);
+/// @username, with its tag for a `bot` (whether it's one of YAPP's own).
+pub fn handle(username: &str, bot: Option<bool>, t: &Theme) -> Stateful<Div> {
+    let handle = format!("@{username}");
     label("card-handle", handle.clone())
         .mt(px(3.0))
         .flex()
@@ -94,10 +101,7 @@ fn handle(under: &Under, t: &Theme) -> Stateful<Div> {
         .text_size(px(t.size.small))
         .text_color(t.colors.muted)
         .child(div().min_w_0().truncate().child(handle))
-        .children(
-            (under.bot)
-                .map(|official| bot_tag(official, t).debug_selector(|| "card-bot".to_owned())),
-        )
+        .children(bot.map(|official| bot_tag(official, t).debug_selector(|| "card-bot".to_owned())))
 }
 
 /// Their status as a shape and a word in its colour, and what time it is for them.

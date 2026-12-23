@@ -19,7 +19,8 @@
 //! have lists of their own; an app shows them beside these.
 //!
 //! A message shows here only while you can read it: not once it's deleted, nor after you
-//! lose its channel, nor while you block its author. Getting the channel back, or
+//! lose its channel, nor while you block its author. What became of an event you had
+//! answered (`events.v1`) shows also once its message is deleted, and whoever made it. Getting the channel back, or
 //! unblocking, shows it again.
 //!
 //! Answering finishes an item too: a message of yours that quotes it, or one in its
@@ -49,6 +50,15 @@ pub enum InboxKind {
     Mention,
     /// It quotes a message of yours (and may name you too).
     Reply,
+    /// An event you had said Interested or Going to has a new time
+    /// ([`InboxItemDto::event_at`]); its message shows it. This and the two below only to
+    /// apps with `events.v1`.
+    EventMoved,
+    /// Such an event was cancelled.
+    EventCancelled,
+    /// Such an event's message was deleted, and the event with it. The message is empty,
+    /// and nothing here says what it was called: that may be why it's gone.
+    EventRemoved,
     /// A reason a newer server knows: leave the item out.
     #[serde(other)]
     Unknown,
@@ -64,6 +74,13 @@ pub struct InboxItemDto {
     /// When it came to need you: the message's time, or the edit's that named you.
     #[serde(with = "time::serde::rfc3339")]
     pub since: OffsetDateTime,
+    /// About an event: when it starts now, or would have.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub event_at: Option<OffsetDateTime>,
     /// Whether you had read up to it, in its channel or its thread, when this was
     /// answered. Reading it here or on another device doesn't change the list, so
     /// `inbox.changed` doesn't tell of it: `read.updated` and `thread.state` do.

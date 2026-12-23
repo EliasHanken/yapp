@@ -171,8 +171,9 @@ picture.
 - **In a call:** voice carries on, but push-to-talk lets go if YAPP was in front. If you're
   **sharing a whole screen**, watchers could see the card and your recent places. macOS leaves
   our windows out from 15.2 (`capture/mac.rs`). On Windows we ask for the same with
-  [`WDA_EXCLUDEFROMCAPTURE`][wda] (**to verify** with our capturer). Where it can't be done,
-  the card shows no recent places and says "People watching your screen can see this".
+  [`WDA_EXCLUDEFROMCAPTURE`][wda] (**to verify** with our capturer). There, and where it can't
+  be done, the card shows no recent places and says "People watching your screen can see
+  this".
 - **Threat model:** a new row when built: capture without a key press, the picture leaving
   early, the wrong place, watchers seeing the card.
 

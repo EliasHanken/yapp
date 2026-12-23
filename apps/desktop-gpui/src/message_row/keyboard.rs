@@ -1,34 +1,29 @@
 //! Moving through a message list by keyboard (#238). ⇧Tab in a composer puts the
 //! keyboard on its list's newest row; ↑ ↓ Home End move; the row reached shows its bar
-//! and the bar's keys act on it (`toolbar.rs`); Enter opens its thread, ⌘E edits it, M
-//! opens More, Space plays its voice message, and Escape closes what's open (not the
-//! composer's own), else goes back to the composer (Tab moves focus on). Focus stays on
-//! the list, and the row is reported to screen readers as the focused item (`aria_active_descendant`).
+//! and the bar's keys act on it (`toolbar.rs`); Enter does the likeliest thing (tries again
+//! what wasn't sent, opens its thread, opens its picture), ⌘E edits it, `.` repeats your
+//! last reaction, M (or the Menu key) opens More, A its author's menu, Space plays its
+//! voice message, and Escape closes what's open (not the composer's own), else goes back to
+//! the composer (Tab moves focus on). Focus stays on the list, and the row is reported to
+//! screen readers as the focused item (`aria_active_descendant`).
 
 use gpui::{
-    App, Context, FocusHandle, Focusable as _, InteractiveElement, KeyBinding, Subscription,
-    Window, actions,
+    App, Context, FocusHandle, Focusable as _, InteractiveElement, Subscription, Window, actions,
 };
+use yapp_client_core::cache::DeliveryState;
 
 use super::cursor::{self, Move, RowCursor};
-use super::toolbar::LIST_CONTEXT;
+use super::model::Tool;
 use crate::composer::ComposeTarget;
 use crate::search::Reply;
 use crate::shell::Shell;
+use crate::ui::menu::ShowMenu;
 
 actions!(
     yapp_rows,
     [
-        FocusRows,
-        RowUp,
-        RowDown,
-        FirstRow,
-        LastRow,
-        OpenRowThread,
-        EditRow,
-        RowMore,
-        PlayRow,
-        LeaveRows
+        FocusRows, RowUp, RowDown, FirstRow, LastRow, OpenRow, ReactAgain, EditRow, RowMore,
+        RowAuthor, PlayRow, LeaveRows
     ]
 );
 
@@ -37,14 +32,18 @@ actions!(
 pub fn keys_hint(pane: ComposeTarget) -> &'static str {
     match pane {
         ComposeTarget::Channel => {
-            "Up and Down move through messages. Enter opens a thread. \
-             E reacts, R replies, T replies in a thread, S saves, P pins, Command E edits, \
-             M opens more, Space plays a voice message, Backspace deletes. Escape goes back to writing."
+            "Up and Down move through messages. Enter opens a thread or a picture, \
+             or tries again what wasn't sent. E reacts, Period repeats your last reaction, \
+             R replies, T replies in a thread, S saves, P pins, Command E edits, \
+             M opens more, A opens the author's menu, Space plays a voice message, \
+             Backspace deletes. Escape goes back to writing."
         }
         ComposeTarget::Thread => {
-            "Up and Down move through replies. \
-             E reacts, R replies, S saves, P pins, Command E edits, \
-             M opens more, Space plays a voice message, Backspace deletes. Escape goes back to writing."
+            "Up and Down move through replies. Enter opens a picture, or tries again what \
+             wasn't sent. E reacts, Period repeats your last reaction, R replies, S saves, \
+             P pins, Command E edits, \
+             M opens more, A opens the author's menu, Space plays a voice message, \
+             Backspace deletes. Escape goes back to writing."
         }
     }
 }
@@ -53,30 +52,6 @@ pub fn keys_hint(pane: ComposeTarget) -> &'static str {
 ///
 /// [`TextInput::of_kind`]: crate::text_input::TextInput::of_kind
 pub const COMPOSER_KIND: &str = "Composer";
-
-pub fn bind_keys(cx: &mut App) {
-    let list = Some(LIST_CONTEXT);
-    cx.bind_keys([
-        // From a composer only (a command's chip takes ⇧Tab itself, `text_input.rs`);
-        // every other box keeps ⇧Tab moving focus back.
-        KeyBinding::new(
-            "shift-tab",
-            FocusRows,
-            Some("TextInput && Composer && !reports_start"),
-        ),
-        KeyBinding::new("up", RowUp, list),
-        KeyBinding::new("down", RowDown, list),
-        KeyBinding::new("home", FirstRow, list),
-        KeyBinding::new("end", LastRow, list),
-        KeyBinding::new("enter", OpenRowThread, list),
-        KeyBinding::new("cmd-e", EditRow, list),
-        KeyBinding::new("ctrl-e", EditRow, list),
-        KeyBinding::new("m", RowMore, list),
-        KeyBinding::new("space", PlayRow, list),
-        // Tab and ⇧Tab move focus as anywhere else.
-        KeyBinding::new("escape", LeaveRows, list),
-    ]);
-}
 
 impl Shell {
     /// Keep [`Shell::rows_focused`] right as `pane`'s list (`handle`) gains and loses
@@ -153,13 +128,21 @@ impl Shell {
             |s, p, _, cx| s.move_cursor(p, Move::Last, cx),
             cx,
         ))
-        .on_action(Self::row_key::<OpenRowThread>(
+        .on_action(Self::row_key::<OpenRow>(pane, Self::open_cursor_row, cx))
+        .on_action(Self::row_key::<ReactAgain>(
             pane,
-            Self::open_cursor_thread,
+            Self::react_again_to_cursor_row,
             cx,
         ))
         .on_action(Self::row_key::<EditRow>(pane, Self::edit_cursor_row, cx))
         .on_action(Self::row_key::<RowMore>(pane, Self::open_cursor_more, cx))
+        // The message's own menu, as a right-click on it.
+        .on_action(Self::row_key::<ShowMenu>(pane, Self::open_cursor_more, cx))
+        .on_action(Self::row_key::<RowAuthor>(
+            pane,
+            Self::open_cursor_author,
+            cx,
+        ))
         .on_action(Self::row_key::<PlayRow>(pane, Self::play_cursor_row, cx))
         // Escape closes what's open first, as anywhere (`escape.rs`), but not what the
         // composer holds (a reply, a command, a GIF): with that, or nothing, open it
@@ -289,9 +272,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Enter: the row's thread. A root opens its own; a reply also sent to the channel
-    /// opens its thread at it.
-    fn open_cursor_thread(
+    /// Enter: what the row asks for most. One that wasn't sent is tried again. Then its
+    /// thread: a root opens its own; a reply also sent to the channel opens its thread at
+    /// it. Then its first picture.
+    fn open_cursor_row(
         &mut self,
         pane: ComposeTarget,
         window: &mut Window,
@@ -300,6 +284,11 @@ impl Shell {
         let Some(row) = self.key_target_row(pane, window) else {
             return cx.propagate();
         };
+        if matches!(row.state, DeliveryState::Failed { .. }) {
+            return self.retry(row.local_id, cx);
+        }
+        let shown = !row.deleted && !self.is_collapsed(&row);
+        let picture = (row.attachments.iter()).find(|f| shown && f.image.is_some() && !f.sticker);
         match (pane, row.thread_root, row.id, self.channel) {
             // Where its summary button is (it would open it too).
             (ComposeTarget::Channel, None, _, _) if self.summary_drawn(&row, pane) => {
@@ -307,6 +296,24 @@ impl Shell {
             }
             (ComposeTarget::Channel, Some(root), Some(id), Some(channel)) => {
                 self.open_thread_at(channel, root, Reply::Server(id), window, cx)
+            }
+            _ => match picture {
+                Some(picture) => self.open_image_viewer(picture.clone(), window, cx),
+                None => cx.propagate(),
+            },
+        }
+    }
+
+    /// `.`: your last reaction again, on a row that takes reactions.
+    fn react_again_to_cursor_row(
+        &mut self,
+        pane: ComposeTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.key_target_row(pane, window) {
+            Some(row) if self.tools_on(pane, &row).contains(&Tool::React) => {
+                self.react_again(pane, &row, window, cx)
             }
             _ => cx.propagate(),
         }
@@ -407,6 +414,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::message_row::toolbar::LIST_CONTEXT;
     use crate::text_input::TextInput;
     use crate::theme::Theme;
 
@@ -440,7 +448,7 @@ mod tests {
                         .track_focus(&self.list)
                         .on_action(move |_: &RowUp, _, _| up())
                         .on_action(move |_: &LeaveRows, _, _| leave())
-                        .on_action(move |_: &OpenRowThread, _, _| enter())
+                        .on_action(move |_: &OpenRow, _, _| enter())
                         // As `Shell::row_key` does: only while the list itself has
                         // focus, else handed back.
                         .on_action({
@@ -457,10 +465,7 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext) -> (Entity<Pane>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            crate::text_input::bind_keys(cx);
-            super::bind_keys(cx);
-        });
+        cx.update(crate::keys::bind_keys);
         let colors = crate::shell::input_colors(&Theme::load(true));
         cx.add_window_view(|_, cx| Pane {
             list: cx.focus_handle(),

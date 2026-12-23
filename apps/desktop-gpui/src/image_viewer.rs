@@ -1,10 +1,14 @@
 //! The image viewer (#147): a click on an image in a message opens it over the app on a
-//! dark backdrop, fitted to the window. ← and → step through the images loaded around
-//! it, Esc or a click on the backdrop closes (see `escape.rs`), and its toolbar saves,
-//! copies, shows the file in its folder or opens it in the system's viewer. The wheel,
-//! a pinch or + and − zoom in and out at the pointer, a drag pans, and a double-click,
+//! dark backdrop, fitted to the window. ← and → step through the images of the channel
+//! or thread it's in, Esc or a click on the backdrop closes (see `escape.rs`), and its
+//! toolbar saves, copies, shows the file in its folder or opens it in the system's
+//! viewer. The wheel, a pinch or + and − zoom in and out at the pointer, a drag pans, and a double-click,
 //! 1 and 0 switch between pixel for pixel and fitted. What it steps through is
-//! `gallery.rs`; the zoom is `image_zoom.rs`.
+//! `gallery.rs`, with more found by `image_viewer/beyond.rs`; the zoom is `image_zoom.rs`.
+
+mod beyond;
+#[cfg(test)]
+mod tests;
 
 use std::path::PathBuf;
 
@@ -15,16 +19,22 @@ use gpui::{
     ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
     Window, div, img, prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::cache::{MessageView, Timeline};
+use yapp_client_core::{ClientError, Toward};
 use yapp_protocol::http::AttachmentDto;
 
 use crate::attachments::LocalFile;
+use crate::errors;
 use crate::form::{step_focus_within, trap_focus};
 use crate::gallery::{Gallery, SIDE_ROOM, TOP_ROOM};
 use crate::icons::Icon;
+use crate::image_viewer::beyond::Beyond;
 use crate::image_zoom::{Frame, KEY_STEP, Zoom, is_click};
+use crate::keys;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::problem::outcome;
 
 /// An open image viewer.
 pub(crate) struct ImageViewer {
@@ -33,12 +43,21 @@ pub(crate) struct ImageViewer {
     /// What had focus before it opened, to go back to.
     restore: Option<FocusHandle>,
     /// A line under the image about the last action ("Copied"), until the next step.
-    note: Option<String>,
+    note: Option<Note>,
     /// How far in the shown image is, and where it sits. Fitted again on each step.
     zoom: Zoom,
     /// A press on the stage, until it's released: a drag pans, a click on the backdrop
     /// closes.
     press: Option<Press>,
+    /// Where to look for more images, near either end of `gallery`.
+    beyond: Beyond,
+}
+
+/// The line under the image.
+enum Note {
+    Said(String),
+    /// Something didn't work.
+    Failed(String),
 }
 
 /// A press on the viewer's stage, in stage coordinates (see [`stage_point`]).
@@ -58,8 +77,10 @@ fn stage_point(at: Point<Pixels>) -> (f32, f32) {
 /// something to switch to.
 fn zoom_switch(frame: Option<Frame>, zoom: Zoom) -> Option<(Icon, &'static str, &'static str)> {
     match (frame, zoom.is_fitted()) {
-        (Some(f), true) if f.actual() > 1.0 => Some((Icon::Enlarge, "Actual size", "1")),
-        (Some(_), false) => Some((Icon::Shrink, "Fit to window", "0")),
+        (Some(f), true) if f.actual() > 1.0 => {
+            Some((Icon::Enlarge, "Actual size", keys::PICTURE_ACTUAL.shown()))
+        }
+        (Some(_), false) => Some((Icon::Shrink, "Fit to window", keys::PICTURE_FITTED.shown())),
         _ => None,
     }
 }
@@ -73,15 +94,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let gallery = self
-            .list
-            .as_ref()
-            .and_then(|list| Gallery::open(self.shown_files(list.loaded_rows()), &file))
-            .or_else(|| {
-                let thread = self.thread.as_ref()?;
-                Gallery::open(self.shown_files(thread.list.loaded_rows()), &file)
-            })
-            .unwrap_or_else(|| Gallery::single(file));
+        let (gallery, beyond) = match self.message_with(&file) {
+            Some((timeline, row)) => (
+                Gallery::open(row.attachments.iter().cloned(), &file),
+                Beyond::around(timeline, &row),
+            ),
+            None => (None, Beyond::nothing()),
+        };
+        // A sticker is seen by itself.
+        let (gallery, beyond) = match gallery {
+            Some(gallery) => (gallery, beyond),
+            None => (Gallery::single(file), Beyond::nothing()),
+        };
         let focus = cx.focus_handle();
         let restore = window.focused(cx);
         window.focus(&focus, cx);
@@ -92,21 +116,21 @@ impl Shell {
             note: None,
             zoom: Zoom::FIT,
             press: None,
+            beyond,
         });
+        self.look_further(window, cx);
         cx.notify();
     }
 
-    /// The files of `rows` as the list shows them: none from people you blocked,
-    /// unless you chose to see that message anyway.
-    fn shown_files<'a>(
-        &self,
-        rows: impl Iterator<Item = &'a yapp_client_core::cache::MessageView>,
-    ) -> Vec<AttachmentDto> {
-        rows.filter(|r| {
-            !self.client.is_blocked(r.author.id) || self.shown_anyway.contains(&r.local_id)
+    /// The message on screen that `file` is in, and the list it's in: the channel's, or
+    /// the open thread's.
+    fn message_with(&self, file: &AttachmentDto) -> Option<(Timeline, MessageView)> {
+        let lists = [self.list.as_ref(), self.thread.as_ref().map(|t| &t.list)];
+        lists.into_iter().flatten().find_map(|list| {
+            let mut rows = list.loaded_rows();
+            let row = rows.find(|r| r.attachments.iter().any(|f| f.id == file.id))?;
+            Some((list.view.timeline(), row.clone()))
         })
-        .flat_map(|r| r.attachments.iter().cloned())
-        .collect()
     }
 
     /// Close the viewer, and give focus back to what had it.
@@ -150,13 +174,14 @@ impl Shell {
     }
 
     /// An arrow button's press.
-    fn arrow_pressed(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        self.step_image(by, cx);
-        let more = self.image_viewer.as_ref().is_some_and(|v| match by < 0 {
-            true => v.gallery.has_previous(),
-            false => v.gallery.has_next(),
-        });
-        if !more {
+    fn arrow_pressed(&mut self, toward: Toward, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_image(toward, window, cx);
+        self.keep_keys_from_arrow(toward, window, cx);
+    }
+
+    /// The arrow `toward` was just used: if it's gone now, the viewer takes the keys.
+    fn keep_keys_from_arrow(&self, toward: Toward, window: &mut Window, cx: &mut Context<Self>) {
+        if (self.image_viewer.as_ref()).is_some_and(|v| !v.can_step(toward)) {
             self.keys_to_viewer(window, cx);
         }
     }
@@ -171,28 +196,23 @@ impl Shell {
         }
     }
 
-    fn step_image(&mut self, by: isize, cx: &mut Context<Self>) {
-        if let Some(viewer) = &mut self.image_viewer
-            && viewer.gallery.step(by)
-        {
-            viewer.note = None;
-            viewer.zoom = Zoom::FIT;
-            viewer.press = None;
-            cx.notify();
-        }
-    }
-
     fn image_viewer_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let centre = (0.0, 0.0);
         match ev.keystroke.key.as_str() {
-            "left" => self.step_image(-1, cx),
-            "right" => self.step_image(1, cx),
-            "+" | "=" => self.zoom_image(window, cx, |z, f| z.zoom_by(KEY_STEP, centre, f)),
-            "-" => self.zoom_image(window, cx, |z, f| z.zoom_by(1.0 / KEY_STEP, centre, f)),
-            "0" => self.zoom_image(window, cx, |z, _| {
+            key if keys::PICTURE_BEFORE.is(key) => self.step_image(Toward::Older, window, cx),
+            key if keys::PICTURE_AFTER.is(key) => self.step_image(Toward::Newer, window, cx),
+            key if keys::PICTURE_LARGER.is(key) => {
+                self.zoom_image(window, cx, |z, f| z.zoom_by(KEY_STEP, centre, f))
+            }
+            key if keys::PICTURE_SMALLER.is(key) => {
+                self.zoom_image(window, cx, |z, f| z.zoom_by(1.0 / KEY_STEP, centre, f))
+            }
+            key if keys::PICTURE_FITTED.is(key) => self.zoom_image(window, cx, |z, _| {
                 std::mem::replace(z, Zoom::FIT) != Zoom::FIT
             }),
-            "1" => self.zoom_image(window, cx, |z, f| z.zoom_to_actual(centre, f)),
+            key if keys::PICTURE_ACTUAL.is(key) => {
+                self.zoom_image(window, cx, |z, f| z.zoom_to_actual(centre, f))
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -286,20 +306,45 @@ impl Shell {
         }
     }
 
-    fn note_on_image(&mut self, note: impl Into<String>, cx: &mut Context<Self>) {
+    fn note_on_image(&mut self, note: Note, cx: &mut Context<Self>) {
         if let Some(viewer) = &mut self.image_viewer {
-            viewer.note = Some(note.into());
+            viewer.note = Some(note);
             cx.notify();
         }
+    }
+
+    /// Take away a line about something that failed: it's being tried again. A line about a
+    /// look for images that still runs stays.
+    pub(crate) fn forget_image_failure(&mut self, cx: &mut Context<Self>) {
+        if let Some(viewer) = &mut self.image_viewer
+            && matches!(viewer.note, Some(Note::Failed(_)))
+        {
+            viewer.note = None;
+            cx.notify();
+        }
+    }
+
+    /// Say that `e` happened where the person looks: under the image while the viewer is
+    /// open (it covers the composer), or else under the composer. `what` says what didn't
+    /// happen ("Not saved").
+    pub(crate) fn show_file_failure(
+        &mut self,
+        what: &str,
+        e: &ClientError,
+        cx: &mut Context<Self>,
+    ) {
+        if self.image_viewer.is_none() {
+            return self.show_failure(Some(what), e, cx);
+        }
+        let why = errors::user_message(e, "the server");
+        self.note_on_image(Note::Failed(format!("{what}: {why}")), cx);
     }
 
     /// Put the shown image's pixels on the clipboard, read off the UI thread.
     fn copy_image(&mut self, file: AttachmentDto, path: PathBuf, cx: &mut Context<Self>) {
         let Some(format) = ImageFormat::from_mime_type(&file.content_type) else {
-            self.note_on_image(
-                "Couldn't copy: this kind of image can't go on the clipboard",
-                cx,
-            );
+            let why = "Couldn't copy: this kind of image can't go on the clipboard";
+            self.note_on_image(Note::Failed(why.into()), cx);
             return;
         };
         let read = cx
@@ -312,11 +357,12 @@ impl Shell {
                     cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
                         format, bytes,
                     )));
-                    this.note_on_image("Copied", cx);
+                    this.note_on_image(Note::Said("Copied".into()), cx);
                 }
                 Err(e) => {
                     log::warn!("reading an image to copy: {e}");
-                    this.note_on_image("Couldn't copy: the file couldn't be read", cx);
+                    let why = "Couldn't copy: the file couldn't be read";
+                    this.note_on_image(Note::Failed(why.into()), cx);
                 }
             });
         })
@@ -336,11 +382,16 @@ impl Shell {
             viewer.focus.clone(),
             viewer.zoom,
         );
-        let (position, note) = (viewer.gallery.position(), viewer.note.clone());
-        let (previous, next) = (viewer.gallery.has_previous(), viewer.gallery.has_next());
+        let position = (viewer.gallery).position(viewer.beyond.may_have_more());
+        let previous = viewer.can_step(Toward::Older);
+        let next = viewer.can_step(Toward::Newer);
         // Always dark, like a photo viewer, whichever appearance the app is in.
         let t = Theme::load(true);
         let c = t.colors;
+        let note = viewer.note.as_ref().map(|note| match note {
+            Note::Said(line) => outcome(Ok(line.clone()), &t),
+            Note::Failed(line) => outcome(Err(line.clone()), &t),
+        });
         let path = self.local_file(&file, cx);
         let failed = matches!(self.local_files.get(&file.id), Some(LocalFile::Failed));
         let (left, top, w, h) = frame.map_or((0.0, 0.0, 1.0, 1.0), |f| f.placed(zoom));
@@ -407,7 +458,7 @@ impl Shell {
             })
             .child(
                 IconButton::new("viewer-close", Icon::Close, "Close")
-                    .shortcut("escape")
+                    .shortcut(keys::CLOSE.shown())
                     .build(&t)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.close_image_viewer(window, cx)),
@@ -444,6 +495,7 @@ impl Shell {
                     icon_button("viewer-retry", Icon::Retry, "Try again", &t).on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.local_files.remove(&id);
+                            this.forget_image_failure(cx);
                             this.keys_to_viewer(window, cx);
                             cx.notify();
                         }),
@@ -451,14 +503,14 @@ impl Shell {
                 ),
             (None, false) => picture_box.child("Loading…"),
         };
-        let arrow = |id: &'static str, glyph, label: &'static str, keys, by: isize| {
+        let arrow = |id: &'static str, glyph, label: &'static str, keys, toward| {
             div().w(px(SIDE_ROOM)).flex().justify_center().child(
                 IconButton::new(id, glyph, label)
                     .shortcut(keys)
                     .build(&t)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.arrow_pressed(by, window, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.arrow_pressed(toward, window, cx)
+                    })),
             )
         };
         let stage = div()
@@ -472,8 +524,8 @@ impl Shell {
                     "viewer-previous",
                     Icon::Previous,
                     "Previous image",
-                    "left",
-                    -1,
+                    keys::PICTURE_BEFORE.shown(),
+                    Toward::Older,
                 ),
                 false => div().w(px(SIDE_ROOM)),
             })
@@ -515,7 +567,13 @@ impl Shell {
                     .child(picture),
             )
             .child(match next {
-                true => arrow("viewer-next", Icon::Disclose, "Next image", "right", 1),
+                true => arrow(
+                    "viewer-next",
+                    Icon::Disclose,
+                    "Next image",
+                    keys::PICTURE_AFTER.shown(),
+                    Toward::Newer,
+                ),
                 false => div().w(px(SIDE_ROOM)),
             });
         let caption = div()
@@ -525,7 +583,6 @@ impl Shell {
             .items_center()
             .justify_center()
             .text_size(px(t.size.small))
-            .text_color(c.soft)
             .children(note);
 
         Some(

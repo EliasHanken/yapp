@@ -15,12 +15,11 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use url::Url;
-use yapp_client_core::{ClientConfig, ClientError, ClientHandle};
+use yapp_client_core::{ClientError, ClientHandle};
 use yapp_protocol::invite::AppInvite;
 
 use super::username::suggested;
-use super::{Mode, SignIn};
+use super::{Mode, SignIn, address};
 use crate::errors;
 use crate::form;
 use crate::invite_offer::{Here, Offer, Stage, form_fill};
@@ -104,16 +103,10 @@ impl SignIn {
         self.mode == Mode::Register && self.joining.place().is_some()
     }
 
-    /// The address in the server field, if it is one.
-    fn origin(&self, cx: &gpui::App) -> Option<Url> {
-        let server = self.text(&self.server, cx);
-        Url::parse(server.trim()).ok().filter(Url::has_host)
-    }
-
     /// Whether the server's field is shown in place of its line: asked for, or there's
     /// no address to say.
     pub(super) fn server_shown(&self, cx: &gpui::App) -> bool {
-        self.server_open || self.origin(cx).is_none()
+        self.server_open || self.server_typed(cx).is_err()
     }
 
     /// Whether the username's field is shown in place of its line: asked for, or the
@@ -180,15 +173,15 @@ impl SignIn {
             let why = errors::user_message(&ClientError::NotAnInvite, "");
             return self.fail(why, cx);
         };
-        let Some(origin) = self.origin(cx) else {
-            let server = self.text(&self.server, cx);
-            return self.fail(format!("“{}” is not a server address.", server.trim()), cx);
+        let server = match self.server_typed(cx) {
+            Ok(server) => server,
+            Err(why) => return self.fail(why.to_string(), cx),
         };
-        let host = host_of(&origin);
+        let host = host_of(&server);
         let current = host_of(&self.config.server_origin);
         let known = host == current;
         let invite = AppInvite {
-            origin: origin.as_str().trim_end_matches('/').to_owned(),
+            origin: address(&server),
             host,
             code: link.code.clone(),
         };
@@ -201,10 +194,7 @@ impl SignIn {
         );
         // Pressing Continue with the server's address in view is the yes it takes.
         offer.trust();
-        let config = ClientConfig {
-            server_origin: origin,
-            ..self.config.clone()
-        };
+        let config = self.config_for(server);
         let job = self
             .rt
             .spawn(async move { ClientHandle::preview_invite(config, &link.code).await });
@@ -305,7 +295,8 @@ impl SignIn {
         lead: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let host = self.origin(cx).map(|o| host_of(&o)).unwrap_or_default();
+        let host =
+            (self.server_typed(cx)).map_or_else(|_| String::new(), |server| host_of(&server));
         let change = change("change-server", "Change the server", &self.theme)
             .on_click(cx.listener(|this, _, window, cx| this.change_server(window, cx)));
         said("join-server", format!("{lead}{host}"), &self.theme)

@@ -120,7 +120,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let me = self.client.user_id();
+        let (me, may_post) = (self.client.user_id(), self.may_change_words());
         let Some(list) = self.list_of(pane) else {
             return;
         };
@@ -128,7 +128,7 @@ impl Shell {
         let rows: Vec<MessageView> = (len.saturating_sub(EDIT_LOOKBACK)..len)
             .filter_map(|i| list.row(i))
             .collect();
-        if let Some(row) = last_editable(&rows, me).cloned() {
+        if let Some(row) = last_editable(&rows, me, may_post).cloned() {
             self.start_edit(pane, &row, window, cx);
         }
     }
@@ -218,6 +218,7 @@ impl Shell {
             div()
                 .id(id)
                 .role(Role::Button)
+                .aria_label(label)
                 .map(reachable)
                 .text_color(c.accent_text)
                 .cursor_pointer()

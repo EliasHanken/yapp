@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
+    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, actions, div, px,
 };
 
 use crate::form;
@@ -22,15 +22,7 @@ pub mod asks;
 
 actions!(yapp_confirm, [Yes, No]);
 
-const KEY_CONTEXT: &str = "ConfirmDialog";
-
-pub fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("enter", Yes, context),
-        KeyBinding::new("escape", No, context),
-    ]);
-}
+pub(crate) const KEY_CONTEXT: &str = "ConfirmDialog";
 
 /// What to ask: a question that names the person or thing, what happens on yes, and
 /// the action's button.
@@ -51,7 +43,12 @@ pub struct Confirmation {
     pub on_yes: OnYes,
     /// Another way out: its button, and what it runs.
     pub other: Option<(&'static str, OnYes)>,
+    /// What the button that does nothing says.
+    pub no: &'static str,
 }
+
+/// What it says unless the action is itself to cancel something.
+const CANCEL: &str = "Cancel";
 
 impl Confirmation {
     /// Ask, and on yes run `yes` on the view `cx` belongs to (if it's still open).
@@ -64,7 +61,15 @@ impl Confirmation {
             ask,
             on_yes: on_view(cx, yes),
             other: None,
+            no: CANCEL,
         }
+    }
+
+    /// Say `no` on the button that does nothing, where "Cancel" could be taken for the
+    /// action.
+    pub fn or_not(mut self, no: &'static str) -> Self {
+        self.no = no;
+        self
     }
 
     /// Offer `label` too, which runs `other`: something that can be undone.
@@ -108,6 +113,7 @@ pub struct ConfirmDialog {
     focus: FocusHandle,
     /// The other way out's button, if there is one.
     other: Option<&'static str>,
+    no: &'static str,
     /// Cancel's own handle: Enter on it means No, not the action.
     cancel: FocusHandle,
     /// The action's: with another way out, Enter means the action only there.
@@ -126,6 +132,7 @@ impl ConfirmDialog {
             theme,
             focus: cx.focus_handle(),
             other: None,
+            no: CANCEL,
             cancel: cx.focus_handle().tab_stop(true),
             action: cx.focus_handle().tab_stop(true),
         }
@@ -134,6 +141,12 @@ impl ConfirmDialog {
     /// With `other` as another way out.
     pub fn or(mut self, other: Option<&'static str>) -> Self {
         self.other = other;
+        self
+    }
+
+    /// With `no` on the button that does nothing.
+    pub fn or_not(mut self, no: &'static str) -> Self {
+        self.no = no;
         self
     }
 
@@ -194,7 +207,7 @@ impl Render for ConfirmDialog {
                     .justify_end()
                     .gap(Theme::space(2))
                     .child(
-                        button::secondary_button("confirm-no", "Cancel", &t)
+                        button::secondary_button("confirm-no", self.no, &t)
                             .track_focus(&self.cancel)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::No))),
                     )
@@ -238,7 +251,7 @@ mod tests {
         other: Option<&'static str>,
         cx: &'a mut TestAppContext,
     ) -> (&'a mut gpui::VisualTestContext, Rc<RefCell<Vec<Answer>>>) {
-        cx.update(bind_keys);
+        cx.update(crate::keys::bind_keys);
         let (dialog, cx) =
             cx.add_window_view(|_, cx| ConfirmDialog::new(ask(), Theme::load(false), cx).or(other));
         let answers = Rc::new(RefCell::new(Vec::new()));
@@ -293,7 +306,7 @@ mod tests {
     #[gpui::test]
     fn tab_walks_cancel_and_the_action_and_wraps_between_them(cx: &mut TestAppContext) {
         let (cx, answers) = dialog(cx);
-        cx.update(|_, cx| crate::form::bind_keys(cx));
+        cx.update(|_, cx| crate::keys::bind_keys(cx));
         let scope = focused_dialog(cx);
         let stops = crate::form::testing::tab_stops(cx, &scope, 3);
         assert_ne!(stops[0], stops[1], "Cancel, then the action");
@@ -304,7 +317,7 @@ mod tests {
     #[gpui::test]
     fn enter_on_cancel_says_no_and_only_no(cx: &mut TestAppContext) {
         let (cx, answers) = dialog(cx);
-        cx.update(|_, cx| crate::form::bind_keys(cx));
+        cx.update(|_, cx| crate::keys::bind_keys(cx));
         cx.simulate_keystrokes("tab");
         press_enter(cx);
         assert_eq!(*answers.borrow(), [Answer::No]);
@@ -313,7 +326,7 @@ mod tests {
     #[gpui::test]
     fn enter_on_the_action_says_yes_once(cx: &mut TestAppContext) {
         let (cx, answers) = dialog(cx);
-        cx.update(|_, cx| crate::form::bind_keys(cx));
+        cx.update(|_, cx| crate::keys::bind_keys(cx));
         cx.simulate_keystrokes("tab tab");
         press_enter(cx);
         assert_eq!(*answers.borrow(), [Answer::Yes]);
@@ -322,7 +335,7 @@ mod tests {
     #[gpui::test]
     fn another_way_out_is_what_enter_takes_until_you_tab_to_the_action(cx: &mut TestAppContext) {
         let (cx, answers) = dialog_with(Some("Go to it"), cx);
-        cx.update(|_, cx| crate::form::bind_keys(cx));
+        cx.update(|_, cx| crate::keys::bind_keys(cx));
         press_enter(cx);
         cx.simulate_keystrokes("tab tab tab");
         press_enter(cx);

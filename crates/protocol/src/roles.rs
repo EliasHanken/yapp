@@ -77,6 +77,11 @@ pub struct RoleDto {
     /// What it turns on. Only to staff: missing for everyone else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switches: Option<Vec<Switch>>,
+    /// It lets its holders into a private channel you can't read, so you can't give it
+    /// (`channel.access.v1`). Only to those who manage roles. The channels you do read say so
+    /// themselves ([`ChannelDto::access`](crate::http::ChannelDto::access)).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opens_unseen: bool,
 }
 
 /// `GET /v1/workspaces/{id}/roles`: the built-in ones first, then the others by name.

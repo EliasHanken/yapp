@@ -18,7 +18,9 @@ mod shell_tests;
 mod tests;
 mod words;
 
-pub(crate) use page::{ActivityEvent, ActivityPage, bind_keys};
+pub(crate) use page::{
+    ActivityEvent, ActivityPage, BottomRow, LIST_CONTEXT, NextRow, OpenRow, PreviousRow, TopRow,
+};
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -73,7 +75,7 @@ fn finished_words(rows: &[InboxRow]) -> String {
         return format!("Done with {}", rows.len());
     };
     match row.about {
-        InboxAbout::Reminder { .. } => "Reminder cleared",
+        InboxAbout::Reminder { .. } | InboxAbout::Event { .. } => "Reminder cleared",
         InboxAbout::Conversation { .. } | InboxAbout::Thread { .. } => "Marked read",
         InboxAbout::Reports { .. } => "Hidden until a new report comes",
         _ => "Done",
@@ -87,6 +89,7 @@ fn listed_messages(inbox: &Inbox) -> HashSet<(ChannelId, MessageId)> {
         .filter_map(|row| match &row.about {
             InboxAbout::Message(item) => Some(&item.message),
             InboxAbout::Reminder { reminder, .. } => Some(&reminder.message),
+            InboxAbout::Event { item, .. } => item.as_deref().map(|i| &i.message),
             _ => None,
         })
         .map(|m| (m.channel_id, m.id))
@@ -173,6 +176,7 @@ impl Shell {
         self.row_menu = None;
         self.close_requests();
         self.friends = None;
+        self.close_events();
         self.close_caught_up();
         let page = match &mut self.activity.open {
             Some(open) => {
@@ -223,7 +227,18 @@ impl Shell {
     /// Open what `row` is about, with the keys where you'd answer it.
     fn open_from_activity(&mut self, row: &InboxRow, window: &mut Window, cx: &mut Context<Self>) {
         match &row.about {
+            InboxAbout::Message(item) if item.event_at.is_some() => {
+                // News of an event: once you've looked, you know.
+                if !item.message.deleted {
+                    self.open_message(&item.message, window, cx);
+                }
+                self.know_of(item.message.id);
+            }
             InboxAbout::Message(item) => self.open_message(&item.message, window, cx),
+            InboxAbout::Event { event, .. } => {
+                let message = event.message_id;
+                self.keeping_activity(cx, |this, cx| this.open_event(message, window, cx));
+            }
             InboxAbout::Reminder { reminder, .. } => {
                 self.open_message(&reminder.message, window, cx)
             }
@@ -249,6 +264,16 @@ impl Shell {
             InboxAbout::Reports { workspace, .. } => self.open_reports(*workspace, window, cx),
         }
         cx.notify();
+    }
+
+    /// You looked at what the item of `message` tells: it's done, without a word.
+    fn know_of(&self, message: MessageId) {
+        let client = self.client.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = client.set_inbox_done(&[message], true).await {
+                log::debug!("finishing an event's news: {e}");
+            }
+        });
     }
 
     fn open_message(&mut self, m: &MessageDto, window: &mut Window, cx: &mut Context<Self>) {
@@ -409,7 +434,7 @@ impl Shell {
     pub(crate) fn render_back_to_activity(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.activity_aside().then(|| {
             IconButton::new("back-to-activity", Icon::Previous, "Back to Activity")
-                .shortcut(crate::back_key::here(cx))
+                .shortcut(crate::keys::BACK_TO_ACTIVITY.here(cx))
                 .build(&self.theme)
                 .debug_selector(|| "back-to-activity".to_owned())
                 .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx)))

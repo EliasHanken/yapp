@@ -8,10 +8,14 @@
 //!
 //! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
 //! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
-//! Mention; `opening` is the shell's side of it. For someone in a workspace's voice room
-//! it also has what you may do with them there (`crate::voice_host`), and in any call how
-//! loud they are for you (`crate::person_volume`).
+//! Mention; `opening` is the shell's side of it, `by_keyboard` how the keys open it. From
+//! a message's author it has the moderation ones too (`moderating`). For someone in a
+//! workspace's voice room it also has what you may do with them there
+//! (`crate::voice_host`), and in any call how loud they are for you
+//! (`crate::person_volume`).
 
+mod by_keyboard;
+mod moderating;
 mod opening;
 
 pub(crate) use opening::{MenuPlace, PersonMenuTarget};
@@ -102,6 +106,19 @@ pub fn person_actions(
     if moderation && !member.user.bot {
         actions.push(PersonAction::Report);
     }
+    actions.extend(moderation_actions(viewer, standing, member, moderation));
+    actions
+}
+
+/// The role, time-out, remove and ban actions `viewer` (who has `standing` there) may use
+/// on `member`, in menu order; none on yourself or a bot.
+pub fn moderation_actions(
+    viewer: UserId,
+    standing: Standing,
+    member: &MemberDto,
+    moderation: bool,
+) -> Vec<PersonAction> {
+    let mut actions = Vec::new();
     let may = actions_for(viewer, standing, member, moderation);
     actions.extend(may.roles.into_iter().map(PersonAction::SetRole));
     let times_out = moderation
@@ -117,9 +134,7 @@ pub fn person_actions(
 /// panel, in menu order: View profile, Message, Mention (where there's a composer to
 /// put it in, `can_mention`), Copy username, the friend actions for where you stand
 /// (`friend`, `None` where friends aren't offered), then Block or Unblock (`blocked`
-/// says which). Your own name offers View profile and Copy username. The moderation
-/// actions stay in the members panel, all but Keep out of the channel
-/// (`crate::keeping_out`), which is about where you are.
+/// says which). Your own name offers View profile and Copy username.
 pub fn everyday_actions(
     viewer: UserId,
     user: &UserDto,
@@ -276,6 +291,9 @@ fn item(action: PersonAction, user: &UserDto, here: Option<&str>) -> MenuItem<Pe
 }
 
 #[cfg(test)]
+mod shell_tests;
+
+#[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -285,7 +303,7 @@ mod tests {
     use super::*;
     use crate::a11y_tree;
     use crate::theme::Theme;
-    use crate::ui::menu::{self, MenuEvent, MenuState};
+    use crate::ui::menu::{MenuEvent, MenuState};
 
     fn member(role: Role) -> MemberDto {
         MemberDto {
@@ -680,7 +698,7 @@ mod tests {
         cx: &mut TestAppContext,
         friend: Option<FriendState>,
     ) -> (&mut VisualTestContext, Heard) {
-        cx.update(menu::bind_keys);
+        cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Person {

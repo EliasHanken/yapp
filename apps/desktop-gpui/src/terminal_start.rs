@@ -208,7 +208,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_terminal_dialog(
+    pub(crate) fn open_terminal_dialog(
         &mut self,
         command: String,
         window: &mut Window,
