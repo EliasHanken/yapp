@@ -12,7 +12,7 @@ use yapp_domain::{ChannelId, SectionId};
 
 use super::carrying::{Cargo, ListDrag, Over};
 use super::moving::section_of;
-use super::{ARRANGED, Block, Group, MoveDown, MoveUp};
+use super::{ARRANGED, Block, Group, MoveDown, MoveUp, ROOMS};
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
