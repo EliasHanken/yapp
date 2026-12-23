@@ -1,8 +1,8 @@
 # App panels: a page in a channel that a bot keeps
 
 The founder's decision (2026-12-23): YAPP makes no finished AI workflows. It gives people the parts to build their own,
-AI helpers included. **Status: approved 2026-12-23, nothing built.** The screens are drawn; section 9 has three picks
-that wait for the founder. Our code was read on main at 54b7a6fe; **not checked** marks the rest.
+AI helpers included. **Status: approved 2026-12-23, nothing built.** The screens are drawn; section 9 has what
+is decided. Our code was read on main at 54b7a6fe; **not checked** marks the rest.
 
 **In short.** A panel is a tab beside a channel's chat. A bot says what's on it, our server keeps it, and the app draws
 it with our own parts, so nothing of the developer's runs on anyone's computer. It is the Details widget we already
@@ -255,12 +255,12 @@ direct messages, where bots can't be. Widgets in Details stay. Adding and removi
 **Not checked:** the examples (not compiled), how a 150-block page scrolls on a slow computer, memory with many panels
 held on the server, and what it takes in GPUI to line up columns across rows and move them.
 
-## 9. What is decided, and what isn't
+## 9. What is decided
 
 **By the founder (2026-12-23):** a tab in the channel, so chat and panel aren't seen together until slice 7. Game night's
 Scores first. Whoever may manage the channel adds one. Slices 1 to 3, then two weeks of use. General, not specialized.
 
-**Picked by the designer, not yet confirmed by the founder:**
+**The designer's three picks, confirmed by the founder the same day:**
 
 1. **Tabs in their own row under the header**, not inside it: room for five, and the topic stays. It costs 36 px, only in
    channels with panels.
