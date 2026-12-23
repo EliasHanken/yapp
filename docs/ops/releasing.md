@@ -1,8 +1,7 @@
 # Releasing the desktop app
 
-Beta slice 2: signed builds. The Windows and Linux parts have made real
-releases (0.0.2 and 0.0.3). No macOS version has been released yet: it waits for Apple's
-check (notarization).
+Beta slice 2: signed builds. Windows and Linux have had real releases since 0.0.2, macOS
+since 0.0.4, checked by Apple (notarization).
 
 Each vendor fact is either cited or marked *to verify*.
 
