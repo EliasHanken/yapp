@@ -51,6 +51,7 @@ pub mod ffi {
         include!("livekit/peer_connection.h");
         include!("livekit/audio_track.h");
         include!("livekit/capture_processing.h");
+        include!("livekit/playout_source.h");
 
         type RtcConfiguration = crate::peer_connection::ffi::RtcConfiguration;
         type PeerConnectionState = crate::peer_connection::ffi::PeerConnectionState;
@@ -58,6 +59,7 @@ pub mod ffi {
         type IceConnectionState = crate::peer_connection::ffi::IceConnectionState;
         type IceGatheringState = crate::peer_connection::ffi::IceGatheringState;
         type CaptureProcessorSlot = crate::capture_processing::ffi::CaptureProcessorSlot;
+        type PlayoutSourceSlot = crate::playout_source::ffi::PlayoutSourceSlot;
         type AudioTrackSource = crate::audio_track::ffi::AudioTrackSource;
         type VideoTrackSource = crate::video_track::ffi::VideoTrackSource;
         type RtpCapabilities = crate::rtp_parameters::ffi::RtpCapabilities;
@@ -104,6 +106,9 @@ pub mod ffi {
         fn field_trial(self: &PeerConnectionFactory, key: &str) -> String;
 
         fn capture_processor(self: &PeerConnectionFactory) -> SharedPtr<CaptureProcessorSlot>;
+
+        // YAPP patch: the slot for a sound of the application's own in what is played.
+        fn playout_source(self: &PeerConnectionFactory) -> SharedPtr<PlayoutSourceSlot>;
 
         fn create_peer_connection(
             self: &PeerConnectionFactory,

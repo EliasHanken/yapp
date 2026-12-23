@@ -42,6 +42,14 @@ webrtc-sys (C++ glue and its cxx bridges):
   hands each source's frame to its track's processor; the comment there says how a
   source is matched to its track. A panic is caught, as in the capture hook. For making
   everyone equally loud (`crates/media-livekit/src/even/`).
+- `playout_source.{h,cpp,rs}` (new): a `PlayoutSourceSlot` on the factory for one sound of
+  the app's own (a `PlayoutSource` in Rust, mono at 48 kHz), one more source in
+  `PlayoutMixer`. So it plays on the call's device and is in the echo canceller's
+  reference, and never in what the microphone captured. While nothing is set there is no
+  source, and the mix is what it was. libwebrtc plays only while a track is received:
+  without one, setting is refused, and we don't start its playout ourselves. A panic gives
+  silence. `PlayoutMix` is the mixer by itself, for tests. For the soundboard
+  (`docs/plans/2026-12-22-soundboard.md`).
 - `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.
@@ -74,6 +82,8 @@ libwebrtc (safe Rust API):
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
 - `native::playout_processing::PlayoutProcessor`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
+- `native::playout_source`: `PlayoutSource` (the trait), `PlayoutSourceSlot` (`set`,
+  `clear`; from `PeerConnectionFactoryExt::playout_source()`) and `PlayoutMix`.
 - `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.
 - `RtcConfiguration::audio_jitter_buffer_fast_accelerate` (default false, as
   upstream) and `PeerConnectionFactoryExt::field_trial(key)`.
@@ -117,7 +127,7 @@ as one PR. Once a release has it, drop the copies and the `[patch.crates-io]` li
    `PeerConnectionFactoryDependencies::audio_mixer`) in the new libwebrtc's
    headers (`.libwebrtc/<tag>/include/`), and `third_party/opus/src/include/opus.h`,
    then run `cargo test -p yapp-media-livekit --test capture_hook --test playout_hook
-   --test opus_codec` and the noise tests. `crates/media-livekit/build.rs` fails the
+   --test playout_source --test opus_codec` and the noise tests. `crates/media-livekit/build.rs` fails the
    build if the library lost a libopus function we call.
 
 ### Platforms
