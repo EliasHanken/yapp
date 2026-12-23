@@ -12,6 +12,7 @@ use gpui::{
 use yapp_client_core::call::CallQuiet;
 use yapp_protocol::voice_messages::{LONGEST, Waveform};
 
+use super::listening::bars_played;
 use super::{LEVELS, NOTHING_HEARD, NOTHING_HEARD_AFTER, Stage};
 use crate::command_chip::key_hint;
 use crate::composer::{ComposeTarget, frame};
@@ -20,9 +21,15 @@ use crate::mic_test::level;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::primary_button;
+use crate::ui::fitting::fitting;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
 
-const BAR_HEIGHT: f32 = 24.0;
+pub(super) const BAR_HEIGHT: f32 = 24.0;
+pub(super) const CALL_CANT_HEAR: &str = "The call can't hear you while you listen.";
+/// The line while it records, between its frame's hairlines.
+const RECORDING_LINE: f32 = 44.0;
+/// The narrowest the meter gets: enough to see that you're heard.
+const METER: f32 = 36.0;
 /// From here on it says how much time is left.
 const ENDING_SOON: Duration = Duration::from_secs(30);
 
@@ -30,6 +37,11 @@ const ENDING_SOON: Duration = Duration::from_secs(30);
 pub(super) fn clock(length: Duration) -> String {
     let seconds = length.as_secs();
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// How long a recording is, as `m:ss`: whatever can be sent is a second at least.
+pub(super) fn total(length: Duration) -> String {
+    clock(length.max(Duration::from_secs(1)))
 }
 
 /// `length` in words, for a screen reader.
@@ -54,23 +66,32 @@ fn bars(levels: impl Iterator<Item = (f32, Hsla)>) -> gpui::Div {
         .gap(px(2.0))
         .h(px(BAR_HEIGHT))
         .overflow_hidden()
-        .children(levels.map(|(level, colour)| {
-            div()
-                .flex_none()
-                .w(px(2.0))
-                .h(px((level * BAR_HEIGHT).max(2.0)))
-                .rounded(px(1.0))
-                .bg(colour)
-        }))
+        .children(levels.map(|(level, colour)| bar(level, colour)))
 }
 
-fn time(length: Duration, t: &Theme) -> gpui::Div {
+pub(super) fn bar(level: f32, colour: Hsla) -> gpui::Div {
     div()
+        .flex_none()
+        .w(px(2.0))
+        .h(px((level * BAR_HEIGHT).max(2.0)))
+        .rounded(px(1.0))
+        .bg(colour)
+}
+
+/// Beside a waveform: how far in it is while it plays or was stopped, else how long it is.
+pub(super) fn place_or_total(position: Option<Duration>, length: Duration) -> String {
+    position.map_or_else(|| total(length), clock)
+}
+
+pub(super) fn time(says: String, t: &Theme) -> gpui::Div {
+    let selector = format!("time {says}");
+    div()
+        .debug_selector(|| selector)
         .flex_none()
         .w(px(34.0))
         .text_size(px(t.size.body))
         .font_weight(FontWeight::MEDIUM)
-        .child(clock(length))
+        .child(says)
 }
 
 impl Shell {
@@ -119,39 +140,87 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let timeline = self.timeline_of(target)?;
-        let Stage::Recording(under_way) = self.voice_messages.stage_in(timeline)? else {
-            return None;
+        let label = match self.voice_messages.stage_in(timeline)? {
+            Stage::Asking(_) => "Waiting for the microphone",
+            Stage::Recording(_) => "Recording a voice message",
+            _ => return None,
         };
-        let t = self.theme;
-        let c = t.colors;
         let stop = &self.voice_messages.main_button;
-        let length = under_way.recording.length();
-        let quiet = LEVELS - under_way.levels.len();
-        // Even in decibels, as the meter in Settings is.
-        let levels = std::iter::repeat_n(0.0, quiet)
-            .chain((under_way.levels.iter()).map(|level| level::fraction(level::db(*level))));
+        let line = cx.processor(move |this, with_hint, _, cx| {
+            (this.recording_line(target, with_hint, cx)).unwrap_or_else(|| div().into_any_element())
+        });
         Some(
-            frame(&t, stop.is_focused(window))
+            frame(&self.theme, stop.is_focused(window))
                 .id("voice-recording")
                 .role(Role::Group)
-                .aria_label("Recording a voice message")
-                .h(px(46.0))
-                .flex_row()
+                .aria_label(label)
+                .child(fitting(&[true, false], RECORDING_LINE, line))
+                .into_any_element(),
+        )
+    }
+
+    /// What's in that bar; with what Esc does if there's room to say so.
+    fn recording_line(
+        &self,
+        target: ComposeTarget,
+        with_hint: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let timeline = self.timeline_of(target)?;
+        let t = self.theme;
+        let c = t.colors;
+        let (goes_on, shows) = match self.voice_messages.stage_in(timeline)? {
+            Stage::Asking(asking) => (
+                !asking.is_over,
+                vec![
+                    // The hint goes before any of this is cut off.
+                    div()
+                        .flex_grow(1.0)
+                        .min_w_0()
+                        .truncate()
+                        .text_color(c.muted)
+                        .child("Waiting for your answer…"),
+                ],
+            ),
+            Stage::Recording(under_way) => {
+                let length = under_way.recording.length();
+                let quiet = LEVELS - under_way.levels.len();
+                // Even in decibels, as the meter in Settings is.
+                let levels = std::iter::repeat_n(0.0, quiet).chain(
+                    (under_way.levels.iter()).map(|level| level::fraction(level::db(*level))),
+                );
+                (
+                    under_way.ending.is_none(),
+                    vec![
+                        div().flex_none().size(px(8.0)).rounded_full().bg(c.danger),
+                        time(clock(length), &t),
+                        bars(levels.map(|level| (level, c.text)))
+                            .debug_selector(|| "voice-meter".into())
+                            .flex_grow(1.0)
+                            .w(px(METER))
+                            .justify_end(),
+                    ],
+                )
+            }
+            _ => return None,
+        };
+        let stop = &self.voice_messages.main_button;
+        Some(
+            div()
+                .w_full()
+                .h(px(RECORDING_LINE))
+                .flex()
                 .items_center()
                 .gap(Theme::space(3))
                 .pl(px(14.0))
                 .pr(px(8.0))
-                .child(div().flex_none().size(px(8.0)).rounded_full().bg(c.danger))
-                .child(time(length, &t))
-                .child(
-                    bars(levels.map(|level| (level, c.text)))
-                        .flex_1()
-                        .min_w_0()
-                        .justify_end(),
-                )
-                .child(key_hint("escape", "stop", &t).flex_none())
+                .children(shows)
+                .when(with_hint, |d| {
+                    d.child(key_hint("escape", "stop", &t).flex_none())
+                })
                 .child(
                     danger_icon_button("voice-delete", Icon::Delete, "Delete the recording", &t)
+                        .debug_selector(|| "voice-delete".into())
                         .on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.delete_voice_message(window, cx)
@@ -159,7 +228,8 @@ impl Shell {
                         ),
                 )
                 .child(
-                    primary_button("voice-stop", "Stop", under_way.ending.is_none(), &t)
+                    primary_button("voice-stop", "Stop", goes_on, &t)
+                        .debug_selector(|| "voice-stop".into())
                         .track_focus(stop)
                         .on_click(cx.listener(|this, _, _, cx| this.stop_voice_message(cx))),
                 )
@@ -175,28 +245,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let timeline = self.timeline_of(target)?;
-        let Stage::Ready {
-            recorded,
-            playing,
-            silent,
-        } = self.voice_messages.stage_in(timeline)?
-        else {
+        let Stage::Ready { recorded, silent } = self.voice_messages.stage_in(timeline)? else {
             return None;
         };
         let t = self.theme;
         let c = t.colors;
-        let position = playing.as_ref().map(|p| p.position());
-        // How many of the bars have been played.
-        let played = position.map_or(0, |at| {
-            let part = at.as_secs_f32() / recorded.length.as_secs_f32().max(0.001);
-            (part * Waveform::PARTS as f32).round() as usize
-        });
+        let position = self.voice_messages.listener.draft_at();
+        let played = position.map_or(0, |at| bars_played(at, recorded.length));
         let levels = recorded.waveform.levels().iter().enumerate();
         let levels = levels.map(|(i, level)| {
             let height = f32::from(*level) / f32::from(Waveform::LOUDEST);
             (height, if i < played { c.accent } else { c.soft })
         });
-        let (glyph, label) = match playing {
+        let (glyph, label) = match position {
             Some(_) => (Icon::Stop, "Stop playing"),
             None => (Icon::Play, "Play"),
         };
@@ -225,7 +286,7 @@ impl Shell {
                             cx.listener(|this, _, window, cx| this.play_voice_message(window, cx)),
                         ),
                 )
-                .child(time(position.unwrap_or(recorded.length), &t))
+                .child(time(place_or_total(position, recorded.length), &t))
                 .child(bars(levels).flex_1().min_w_0())
                 .when(*silent, |d| {
                     d.child(
@@ -244,6 +305,7 @@ impl Shell {
                         "Delete the voice message",
                         &t,
                     )
+                    .debug_selector(|| "voice-delete".into())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.delete_voice_message(window, cx)),
                     ),
@@ -256,6 +318,10 @@ impl Shell {
     /// to say. Read out as it changes.
     pub(crate) fn render_voice_message_status(&self, target: ComposeTarget) -> Option<AnyElement> {
         let says = match self.voice_messages.stage_in(self.timeline_of(target)?)? {
+            Stage::Asking(_) => Says {
+                calm: Some("Allow the microphone to record."),
+                ..Says::default()
+            },
             Stage::Recording(under_way) => {
                 let recording = &under_way.recording;
                 recording_says(recording.length(), recording.heard_anything())
@@ -270,7 +336,7 @@ impl Shell {
         };
         let call = self.call_quiet_for(target).map(|quiet| match quiet {
             CallQuiet::Everything => "The call can't hear you, and is silent, while you record.",
-            CallQuiet::Microphone => "The call can't hear you while you listen.",
+            CallQuiet::Microphone => CALL_CANT_HEAR,
         });
         let read_out = [says.warning_aloud, call, says.calm];
         let read_out: Vec<&str> = read_out.into_iter().flatten().collect();
@@ -278,8 +344,10 @@ impl Shell {
             return None;
         }
         let c = self.theme.colors;
+        // Each wraps inside the column, however narrow that is.
+        let line = |selector: &'static str| div().min_w_0().debug_selector(move || selector.into());
         let warning = says.warning.map(|warning| {
-            div()
+            line("voice-warning")
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c.warning)
                 .child(warning)
@@ -289,13 +357,14 @@ impl Shell {
                 .id("voice-status")
                 .role(Role::Status)
                 .aria_label(read_out.join(" "))
+                .debug_selector(|| "voice-status".into())
                 .flex()
                 .flex_wrap()
                 .gap_x(Theme::space(1))
                 .text_color(c.muted)
                 .children(warning)
-                .children(call)
-                .children(says.calm)
+                .children(call.map(|call| line("voice-call").child(call)))
+                .children(says.calm.map(|calm| line("voice-calm").child(calm)))
                 .into_any_element(),
         )
     }
@@ -347,6 +416,8 @@ mod tests {
         let s = Duration::from_secs;
         assert_eq!(clock(s(7)), "0:07");
         assert_eq!(clock(s(300)), "5:00");
+        assert_eq!(total(Duration::from_millis(500)), "0:01");
+        assert_eq!(total(s(300)), "5:00");
         assert_eq!(in_words(Duration::from_millis(300)), "1 second");
         assert_eq!(in_words(s(24)), "24 seconds");
         assert_eq!(in_words(s(60)), "1 minute");

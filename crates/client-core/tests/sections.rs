@@ -214,7 +214,7 @@ async fn an_older_cache_gains_sections_and_knows_when_you_were_last_there() {
     change(
         &path,
         "DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
-         PRAGMA user_version = 34;",
+         PRAGMA user_version = 35;",
     );
     let mut held = held;
     let work = held.section("Work", &[0]);

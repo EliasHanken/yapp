@@ -4,7 +4,7 @@
 
 use gpui::{
     AppContext as _, Context, Div, DragMoveEvent, InteractiveElement, Pixels, Point, Stateful,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 use yapp_domain::{ChannelId, SectionId};
 
@@ -113,7 +113,7 @@ impl Shell {
                 cx.notify();
             }
         }))
-        .on_drop(cx.listener(|this, _: &ListDrag, _, cx| this.let_go_in_list(cx)))
+        .on_drop(cx.listener(|this, _: &ListDrag, window, cx| this.let_go_in_list(window, cx)))
     }
 
     /// `place`, whose upper and lower half are `over(false)` and `over(true)` for the
@@ -152,7 +152,7 @@ impl Shell {
         }
     }
 
-    fn let_go_in_list(&mut self, cx: &mut Context<Self>) {
+    fn let_go_in_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         let Some(carrying) = self.channel_list.carrying.take() else {
             return;
@@ -160,7 +160,9 @@ impl Shell {
         if !carrying.far {
             // It was a press after all.
             return match carrying.cargo {
-                Cargo::Channel(channel) => self.select_channel(channel, cx),
+                Cargo::Channel(channel) => {
+                    self.go_and_write(window, cx, |this, cx| this.select_channel(channel, cx))
+                }
                 Cargo::Section(section) => self.toggle_fold(section, cx),
             };
         }

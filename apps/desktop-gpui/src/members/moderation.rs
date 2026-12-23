@@ -19,6 +19,7 @@ use crate::message_list::moment_label;
 use crate::remote::Remote;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+use crate::ui::problem::problem;
 
 /// Which kinds of the log are shown, by [`LOG_KINDS`]' index.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -250,7 +251,7 @@ impl MembersPanel {
         let c = t.colors;
         let body = match bans {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
                 div().text_color(c.muted).child("No one is banned.")
             }
@@ -307,7 +308,7 @@ impl MembersPanel {
         let c = t.colors;
         let body = match log {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().text_color(c.danger).child(e.clone()),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(log) if log.entries.is_empty() => div()
                 .text_color(c.muted)
                 .child("Nothing yet. Removals, bans, role changes, deleted messages and join links show up here."),

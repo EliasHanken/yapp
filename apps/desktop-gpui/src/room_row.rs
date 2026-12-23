@@ -134,9 +134,9 @@ impl Shell {
             .opacity(0.0)
             .group_hover(ROOM, |s| s.opacity(1.0))
             .focus_visible(|s| s.opacity(1.0).border_color(t.colors.focus_ring))
-            .on_click(cx.listener(move |this, click, _, cx| {
+            .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
-                this.join_clicked(room, click, cx)
+                this.join_clicked(room, click, window, cx)
             }))
             // A screen reader presses the button it named, wherever the pointer is. GPUI
             // would make that a click before Join has shown, which only opens the room.
@@ -180,11 +180,19 @@ impl Shell {
 
     /// Join on `room`'s row was clicked. Pressed before it could be seen, the click was
     /// for the row, and opens the room as the rest of it does.
-    fn join_clicked(&mut self, room: ChannelId, click: &ClickEvent, cx: &mut Context<Self>) {
+    fn join_clicked(
+        &mut self,
+        room: ChannelId,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let steady = self.pointed_at(room).cloned().unwrap_or_default();
         match steady.meant(click) {
             true => self.join_voice(room, cx),
-            false => self.select_channel(room, cx),
+            false => self.go_and_write_unless_keyed(click, window, cx, |this, cx| {
+                this.select_channel(room, cx)
+            }),
         }
     }
 
@@ -214,7 +222,11 @@ impl Shell {
             .hover(|s| s.bg(t.colors.hover))
             .focus_visible(|s| s.border_color(t.colors.focus_ring))
             .child(format!("{more} more"))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_channel(room, cx)))
+            .on_click(cx.listener(move |this, press, window, cx| {
+                this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                    this.select_channel(room, cx)
+                })
+            }))
             .into_any_element()
     }
 

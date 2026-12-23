@@ -8,6 +8,8 @@
 //!   docs/research/screen-capture.md, sections 4 and 9.
 //! - [`TestPattern`]: generated frames, for bots and tests; nothing on screen is read.
 //!   Each carries the time it was made ([`stamp`]), to measure delay.
+//! - [`TestScreens`]: drawn screens and a window to pick from, to walk the app without
+//!   sharing anything real.
 //!
 //! Each frame sent is also offered to the app, which draws your own share from it
 //! ([`preview`]).
@@ -27,12 +29,16 @@ pub mod desktop;
 pub mod mac;
 #[cfg(target_os = "macos")]
 pub mod mac_camera;
+#[cfg(all(target_os = "macos", not(any(test, feature = "testing"))))]
+mod mac_microphone;
 #[cfg(target_os = "macos")]
 mod mac_still;
+pub mod microphone;
 mod pattern;
 pub(crate) mod preview;
 pub mod stamp;
 pub mod still;
+mod test_screens;
 // Its plain-data parts are tested on every platform.
 #[cfg(any(target_os = "windows", test))]
 mod win_camera;
@@ -49,6 +55,18 @@ use yapp_client_core::call::{CaptureEnd, ShareSource, ShareSupport, ShareTarget}
 pub use camera::{CameraIn, CameraInfo, CameraPermission, CameraSource, TestCamera};
 pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
+pub use test_screens::TestScreens;
+
+/// Whether this app may use the camera or the microphone, as the OS says without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    Granted,
+    /// Not asked yet (macOS): [`CameraSource::ask`] and [`microphone::ask`] do, from the
+    /// person's click only.
+    NotAsked,
+    /// Refused, in the system's settings.
+    Denied,
+}
 
 /// A picture's size in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

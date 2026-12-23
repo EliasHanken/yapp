@@ -7,13 +7,16 @@ use url::Url;
 use yapp_client_core::cache::{AppliedDelta, Cache, DeliveryState, MessageQuery, Timeline};
 use yapp_client_core::paths::cache_path;
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ProfileImageId, ReactionEmoji,
-    Role, Seq, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ClientMessageId, MessageBody, MessageId, ProfileImageId,
+    ReactionEmoji, Role, Seq, UserId, WorkspaceId,
 };
 use yapp_protocol::gateway::ReactionChange;
-use yapp_protocol::http::{ChannelDto, MessageDto, ReactionDto, UserDto, WorkspaceDto};
+use yapp_protocol::http::{
+    AttachmentDto, ChannelDto, MessageDto, ReactionDto, UserDto, WorkspaceDto,
+};
 use yapp_protocol::interactions::{CardDto, ComponentDto};
 use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange};
+use yapp_protocol::voice_messages::{FILE_NAME, VoiceDto, Waveform};
 use yapp_protocol::widgets::WidgetNode;
 
 struct Fx {
@@ -850,6 +853,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              ALTER TABLE users DROP COLUMN bot;
              ALTER TABLE channels DROP COLUMN muted_until;
              DROP TABLE friends;
+             DROP TABLE voice_played;
              DROP TABLE inbox_items;
              DROP TABLE inbox_changes;
              ALTER TABLE messages DROP COLUMN thread_read_seq;
@@ -994,6 +998,9 @@ async fn message_by_client_id_tracks_delivery_for_its_author_only() {
         .unwrap();
     let row = f.cache.message_by_client_id(f.me.id, k).unwrap().unwrap();
     assert_eq!((row.state, row.seq), (DeliveryState::Pending, None));
+    let at = f.cache.message_at(row.local_id).unwrap().unwrap();
+    assert_eq!((at.body.as_str(), at.id), ("hi", None));
+    assert!(f.cache.message_at(row.local_id + 1).unwrap().is_none());
     let mut m = msg(f.x, 7, &f.me, "hi");
     m.client_message_id = k;
     f.cache.apply_messages(vec![m]).await.unwrap();
@@ -1110,6 +1117,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              ALTER TABLE messages DROP COLUMN also_in_channel;
              DROP TABLE prefs;
              DROP TABLE friends;
+             DROP TABLE voice_played;
              DROP TABLE inbox_items;
              DROP TABLE inbox_changes;
              ALTER TABLE messages DROP COLUMN thread_read_seq;
@@ -1445,6 +1453,7 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
+             DROP TABLE voice_played;
              PRAGMA user_version = 32;",
         )
         .unwrap();
@@ -1764,4 +1773,92 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
     };
     f.cache.apply_messages(vec![gone]).await.unwrap();
     assert_eq!(shown(), []);
+}
+
+/// An app from before v35 kept a voice message as a plain file. Once updated it fetches
+/// those channels again, and only those.
+#[tokio::test]
+async fn a_channel_with_voice_messages_kept_as_plain_files_is_fetched_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.sqlite3");
+    let f = fixture_in(dir).await;
+    let kim = user("kim");
+    let file = |name: &str, voice| AttachmentDto {
+        id: AttachmentId::new(),
+        name: name.into(),
+        size: 9_000,
+        content_type: "application/octet-stream".into(),
+        image: None,
+        sticker: false,
+        voice,
+    };
+    let known = VoiceDto {
+        duration_ms: 2_000,
+        waveform: Waveform::FLAT,
+    };
+    for (channel, file) in [
+        (f.x, file(FILE_NAME, None)),
+        (f.y, file(FILE_NAME, Some(known))),
+    ] {
+        let mut first = msg(channel, 1, &kim, "listen");
+        first.attachments = vec![file];
+        // Someone writing about one is not one.
+        let batch = vec![first, msg(channel, 2, &kim, FILE_NAME)];
+        f.cache.apply_messages(batch).await.unwrap();
+    }
+    let Fx {
+        _dir, cache, x, y, ..
+    } = f;
+    drop(cache);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE voice_played; DROP TABLE section_channels; DROP TABLE channel_sections;
+             DROP TABLE channel_opened; PRAGMA user_version = 34;",
+        )
+        .unwrap();
+    let cache = Cache::open(&path).unwrap();
+    assert_eq!(cache.open_channel(x).unwrap().len(), 0);
+    assert_eq!(cache.resume_map().unwrap()[&x], Seq::ZERO, "fetched anew");
+    assert_eq!(cache.open_channel(y).unwrap().len(), 2);
+    assert_eq!(cache.resume_map().unwrap()[&y], seq(2));
+    assert!(cache.voice_played().unwrap().is_empty());
+}
+
+/// Rows whose files can't be read don't keep the app from starting, nor the others from
+/// being looked at.
+#[tokio::test]
+async fn unreadable_files_do_not_stop_the_update_for_voice_messages() {
+    for unreadable in ["", "[{", "7", "[7, \"x\", null]", "[\"{\"]"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.sqlite3");
+        let f = fixture_in(dir).await;
+        let kim = user("kim");
+        for channel in [f.x, f.y] {
+            let batch = vec![msg(channel, 1, &kim, "one"), msg(channel, 2, &kim, "two")];
+            f.cache.apply_messages(batch).await.unwrap();
+        }
+        let Fx {
+            _dir, cache, x, y, ..
+        } = f;
+        drop(cache);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let set = "UPDATE messages SET attachments = ?1 WHERE seq = ?2 AND channel_id = ?3";
+        let plain = r#"[{"name": "Voice message.ogg"}]"#;
+        for channel in [x, y] {
+            let id = channel.as_uuid().as_bytes().to_vec();
+            assert_eq!(conn.execute(set, (unreadable, 1, &id)).unwrap(), 1);
+        }
+        let id = y.as_uuid().as_bytes().to_vec();
+        assert_eq!(conn.execute(set, (plain, 2, &id)).unwrap(), 1);
+        conn.execute_batch(
+            "DROP TABLE voice_played; DROP TABLE section_channels; DROP TABLE channel_sections;
+             DROP TABLE channel_opened; PRAGMA user_version = 34;",
+        )
+        .unwrap();
+        drop(conn);
+        let cache = Cache::open(&path).unwrap_or_else(|e| panic!("{unreadable}: {e}"));
+        assert_eq!(cache.resume_map().unwrap()[&x], seq(2), "{unreadable}");
+        assert_eq!(cache.resume_map().unwrap()[&y], Seq::ZERO, "{unreadable}");
+    }
 }

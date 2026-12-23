@@ -1,3 +1,6 @@
+-- At the merge: the list of audit actions below replaces the one before it. If channel bans
+-- (0075), passkeys (0076) or roles (0077) are in by then, their actions go into it too.
+--
 -- Channels in sections (docs/plans/2026-12-22-channel-sections.md): a workspace's named
 -- groups of channels, in an order its admins choose. A section's id is what later rules
 -- about who sees its channels can hang on (roles, slice 7); it carries none yet.
